@@ -10,10 +10,10 @@ const units = [1, 2, 3, 4, 5, 6, 6, 5, 4, 3, 2, 1];
 export const rate = 250;
 export const measuredSeconds = 8;
 export const warmSeconds = 10;
-export const planVersion = '4.2';
+export const planVersion = '4.3';
 export const deadlineMs = 60 * 60 * 1000;
 
-export type Window = { id: string; index: number; round: number; shape: Shape; arm: Arm; position: number };
+export type Window = { id: string; index: number; round: number; shape: Shape; arm: Arm; position: number; retry?: boolean };
 
 export function schedule(smoke: boolean): Window[] {
   const result: Window[] = [];

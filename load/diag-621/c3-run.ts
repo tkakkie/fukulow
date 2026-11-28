@@ -21,7 +21,7 @@ import { countChecks, disableMaintenance, fixtureChecks, fixtureReasons, mainten
 import { connectionEvidence, logSettings, parseTraffic } from './c3-logs.ts';
 import { attributeLateBackends, incompletePreGrow, markerPoolReason, preMarkerDisconnect, type BackendActivity } from './c3-pool.ts';
 import { settleCatalogs, settleRecorder, type CatalogSettle } from './c3-catalog-settle.ts';
-import { c3ExitCode, summarizeC3, type WindowResult } from './c3-summary.ts';
+import { c3ExitCode, retryWindows, summarizeC3, type WindowResult } from './c3-summary.ts';
 import { evictionReason, statementEvidence, statementSQL } from './c3-statements.ts';
 import { cpuWindow, DrainPending, latency, loadBoundaries, storageCoverage, storageReason, trafficReasons } from './c3-timing.ts';
 import { bounded, dump, json, read, runtime, ticks } from './c3-runtime.ts';
@@ -319,6 +319,15 @@ try {
   for (const window of plan) {
     active();
     console.log(`Window ${window.index}/${plan.length}: ${window.id}`);
+    results.push(await windowRun(window, seedFixture));
+    dump(resolve(output, 'progress.json'), results);
+    if (problems.length) break;
+  }
+  // Plan v4.3: a triple that failed only the clock check is measured once more, after the schedule.
+  const retries = problems.length ? [] : retryWindows(plan, results);
+  for (const window of retries) {
+    active();
+    console.log(`Retry ${window.index - plan.length}/${retries.length}: ${window.id}`);
     results.push(await windowRun(window, seedFixture));
     dump(resolve(output, 'progress.json'), results);
     if (problems.length) break;
