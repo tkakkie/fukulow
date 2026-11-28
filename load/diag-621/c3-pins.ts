@@ -66,6 +66,6 @@ export function verifySmoke(smoke: Smoke, pins: Pins) {
     || !Array.isArray(smoke.windows) || smoke.windows.some(row => row?.valid !== true || row.late !== false)
     || scheduleReason(true, smoke.windows.map(row => row.window))
     || arms.some(arm => smoke.pins?.[arm]?.imageId !== pins?.[arm]?.imageId || smoke.pins?.[arm]?.revision !== pins?.[arm]?.revision)) {
-    throw new Error('full run requires matching valid smoke evidence from v4.1 on the same harness revision');
+    throw new Error(`full run requires matching valid smoke evidence from v${planVersion} on the same harness revision`);
   }
 }

@@ -48,7 +48,7 @@ test('each scheduled arm restarts on its own freshly prepared and settled clone;
   assert.deepEqual(calls.slice(-2), ['clone diag_3', 'disable diag_3'], 'a failed settle cannot start the arm');
 });
 
-test('statement signatures reject wrong calls, changing query ID or text, missing families, evictions and total drift', () => {
+test('statement signatures reject wrong calls, changing query ID, missing families, evictions and total drift; stored text is a label', () => {
   assert.deepEqual(base.core, { message: 1, create: 1, fused: 0, search: 1 });
   assert.deepEqual(c3.core, { message: 0, create: 0, fused: 1, search: 1 });
   assert.deepEqual(statementReasons('c3', c3, base), []);
@@ -63,7 +63,14 @@ test('statement signatures reject wrong calls, changing query ID or text, missin
   const vary = (change: Partial<Statement>) => statementEvidence([combined[0], indexing, { ...other, ...change }], 2000);
   assert.deepEqual(statementReasons('c3', vary({ calls: 2100 }), base), []);
   assert.match(statementReasons('c3', vary({ calls: 2101 }), base).join(), /total SQL/);
-  for (const change of [{ queryid: '6' }, { query: 'ROLLBACK' }]) assert.match(statementReasons('c3', vary(change), base).join(), /signature changed/);
+  for (const change of [{ queryid: '6' }, { queryid: '6', query: 'ROLLBACK' }]) {
+    assert.match(statementReasons('c3', vary(change), base).join(), /signature changed/);
+  }
+  // pg_stat_statements may keep the literal or the $n form of one statement, whichever ran first after the reset.
+  const access = (query: string) => ({ ...other, query });
+  const literalBase = statementEvidence([...standalone.slice(0, 3), access("SELECT role IN ('owner','admin') FROM users"), probe], 2000);
+  const placeholderC3 = statementEvidence([combined[0], indexing, access('SELECT role IN ($1 /*, ... */) FROM users')], 2000);
+  assert.deepEqual(statementReasons('c3', placeholderC3, literalBase), []);
   const shift = statementEvidence([...combined, stmt('SELECT something', '99', 80), stmt('SELECT extra', '100', 80)], 2000);
   assert.deepEqual(statementReasons('c3', shift, base), ['total SQL calls per send differ from expected delta against base']);
   assert.equal(evictionReason(7, 7), undefined);
