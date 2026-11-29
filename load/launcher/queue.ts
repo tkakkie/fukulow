@@ -13,6 +13,7 @@ export type Job = {
   out: string;
   // Optional job gate run before launch, for example the d3r capacity check. Non-zero exit is a STOP.
   gate?: string[];
+  rehearsal?: { chainDir: string; job: string };
   // Containers whose logs are captured into the chain directory while the job runs (`docker ps --filter label=...`).
   postgresLogLabel?: string;
   // Image for the Docker disk headroom probe, and the free space both the host and Docker need.
@@ -36,12 +37,13 @@ export type Queue = { name: string; chainDir: string; hostBusy: string; jobs: Jo
 
 const isString = (v: unknown): v is string => typeof v === 'string' && v.trim() !== '';
 const isArgv = (v: unknown): v is string[] => Array.isArray(v) && v.length > 0 && v.every(isString);
+const isJobName = (v: unknown): v is string => isString(v) && /^[\w.-]+$/.test(v);
 
 function jobProblems(j: Record<string, unknown>, i: number): string[] {
   const at = `job ${i + 1}${isString(j.name) ? ` (${j.name})` : ''}`;
   const p: string[] = [];
   const go = j.go as Record<string, unknown> | undefined;
-  if (!isString(j.name) || !/^[\w.-]+$/.test(j.name)) p.push(`${at}: name must be [A-Za-z0-9_.-]+`);
+  if (!isJobName(j.name)) p.push(`${at}: name must be [A-Za-z0-9_.-]+`);
   if (!Number.isSafeInteger(j.issue) || (j.issue as number) < 1) p.push(`${at}: issue must be an Issue number`);
   if (!go || !isString(go.quote) || !isString(go.date)) p.push(`${at}: no quoted go from the maintainer (go.quote and go.date)`);
   if (!isString(j.worktree) || !isAbsolute(j.worktree)) p.push(`${at}: worktree must be an absolute path`);
@@ -49,6 +51,15 @@ function jobProblems(j: Record<string, unknown>, i: number): string[] {
   if (!isArgv(j.command)) p.push(`${at}: command must be a non-empty argv`);
   if (!isString(j.out) || !isAbsolute(j.out)) p.push(`${at}: out must be an absolute path`);
   if (j.gate !== undefined && !isArgv(j.gate)) p.push(`${at}: gate must be a non-empty argv`);
+  if (j.rehearsal !== undefined) {
+    const rehearsal = j.rehearsal as Record<string, unknown> | null;
+    if (typeof rehearsal !== 'object' || rehearsal === null || Array.isArray(rehearsal)) {
+      p.push(`${at}: rehearsal must be an object`);
+    } else {
+      if (!isString(rehearsal.chainDir) || !isAbsolute(rehearsal.chainDir)) p.push(`${at}: rehearsal.chainDir must be an absolute path`);
+      if (!isJobName(rehearsal.job)) p.push(`${at}: rehearsal.job must be [A-Za-z0-9_.-]+`);
+    }
+  }
   if (j.minFreeGiB !== undefined && !(typeof j.minFreeGiB === 'number' && j.minFreeGiB >= 0)) p.push(`${at}: minFreeGiB must be a number >= 0`);
   if (j.workloadLabel !== undefined && !(isString(j.workloadLabel) && /^[\w.\-/]+(=[\w.\-/]+)?$/.test(j.workloadLabel))) p.push(`${at}: workloadLabel must be key or key=value`);
   // A job that uses Docker (it names its image) must name the label of its containers, so a stop can

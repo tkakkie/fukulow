@@ -4,23 +4,24 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { arch, cpus, loadavg, platform, release, tmpdir, totalmem } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseArgs, promisify } from 'node:util';
+import { promisify } from 'node:util';
 import { diagnosticScope, k6CeilingWarnings } from './diagnostic-evidence.ts';
 import { captureUbuntuHost } from './diagnostic-host.ts';
 import type { DiagnosticSummary } from './diagnostic-integrity.ts';
-import { diagnosticLaneLabels, diagnosticRunComplete, reconcileDiagnostic } from './diagnostic-reconcile.ts';
+import { diagnosticLaneLabels, diagnosticRunComplete, reconcileDiagnostic, type DiagnosticCheck } from './diagnostic-reconcile.ts';
 import { buildDiagnosticK6, captureDiagnostic, diagnosticImage, diagnosticK6Sources, diagnosticOutput } from './diagnostic.ts';
-import { attributionLabel, diagnosticLabel, diagnosticMode, diagnosticSelection, readSampleEnvironment, rejectDiagnosticImage, remainingArmsSkipped,
+import { attributionLabel, diagnosticLabel, diagnosticMode, readSampleEnvironment, rejectDiagnosticImage, remainingArmsSkipped,
   type ReadLanes } from './diagnostic-mode.ts';
 import { capturePostgresArm } from './diagnostic-postgres.ts';
 import { buildFixture, committedMessagesSql, committedMoves, head, type Seeded } from './fixture.ts';
 import { armInvalid, infrastructureFailure, judge, type Attempt, type Measurement, type Result } from './judge.ts';
 import { latency, storage } from './measure.ts';
-import { moveLimits, plan, rehearsalPlan, rehearsalSteps, stepId, steps, thresholds, type Plan, type Step } from './plan.ts';
+import { moveLimits, stepId, thresholds, type Plan, type Step } from './plan.ts';
 import { render, renderDiagnostic } from './report.ts';
+import { parseRunArgs, selectRun } from './run-selection.ts';
 import { command, docker, sampler, sleep, startStack, type Stack } from '../slice5/stack.ts';
 import { assertDockerHeadroom } from '../harness-core/host.ts';
-import { stages, type Mode } from '../harness-core/stages.ts';
+import { stages, type RunCheck } from '../harness-core/stages.ts';
 
 const exec = promisify(execFile);
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -159,18 +160,6 @@ const usage = 'Usage: node load/move/run.ts --out NEW_DIRECTORY [--commit FULL_S
 // #758 D0 waiter value: Docker VM free space before the image builds, stacks and k6 output.
 export const headroomBytes = 20 * 1024 ** 3;
 
-// Mode, plan and arms of one invocation. Without --smoke or --rehearsal the run is the recorded job,
-// unchanged: plan(false) and every formal step, or the DIAGNOSTIC selection.
-export function selectRun(values: { smoke?: boolean; rehearsal?: boolean; diagnostic?: boolean; sizes?: string; round?: string;
-  image?: string; commit?: string; 'read-lanes'?: string }) {
-  if (values.smoke && values.rehearsal) throw new Error('Pass at most one of --smoke and --rehearsal');
-  const mode: Mode = values.smoke ? 'smoke' : values.rehearsal ? 'rehearsal' : 'recorded';
-  const selection = diagnosticSelection(values);
-  const p: Plan = selection?.plan ?? (mode === 'rehearsal' ? rehearsalPlan() : plan(mode === 'smoke'));
-  const orderedSteps = selection?.steps ?? (p.rehearsal ? rehearsalSteps(p) : steps(p));
-  return { mode, selection, p, orderedSteps };
-}
-
 // #769 fail fast: stop after the first measured arm if judge() would already call it INVALID.
 // DIAGNOSTIC arms keep their own missing-evidence stop (remainingArmsSkipped) after every arm.
 export function firstArmInvalid(p: Plan, diagnostic: boolean, row: Result) {
@@ -187,6 +176,17 @@ export function rehearsalChecks(p: Plan, results: Result[]) {
     .map(round => ({ step: `${row.part}-${row.size}-r${round.round}-functional`,
       problems: round.functional.reasons.length ? round.functional.reasons : [round.functional.status] })));
   return [...arms, ...functional];
+}
+
+export function diagnosticStatusChecks(captured: boolean, arms: { step: Step; checks: DiagnosticCheck[] }[]): RunCheck[] {
+  return [
+    { name: 'Diagnostic capture complete', passed: captured, detail: captured ? 'All scheduled arms completed' : 'Incomplete diagnostic capture' },
+    ...arms.flatMap(arm => arm.checks.map(check => ({
+      name: `${stepId(arm.step)}: ${check.metric}`,
+      passed: check.status === 'EVALUATED',
+      detail: check.reasons.join('; '),
+    }))),
+  ];
 }
 
 // Any INVALID or unjudged verdict is never evidence. A valid FAIL stays evidence-eligible but fails the run.
@@ -220,9 +220,7 @@ function postgresImage() {
 }
 
 async function main() {
-  const { values } = parseArgs({ options: { commit: { type: 'string' }, image: { type: 'string' },
-    out: { type: 'string' }, smoke: { type: 'boolean' }, rehearsal: { type: 'boolean' }, diagnostic: { type: 'boolean' },
-    sizes: { type: 'string' }, round: { type: 'string' }, 'read-lanes': { type: 'string' } } });
+  const { values } = parseRunArgs();
   const { mode, selection, p, orderedSteps } = selectRun(values);
   if (!values.out || (!selection && (!values.commit || !values.image))) throw new Error(usage);
   const commit = selection ? selection.commit : values.commit!;
@@ -427,6 +425,11 @@ async function main() {
     }
     const passed = selection ? captured : summary !== undefined && finished
       && (p.rehearsal ? summary.clean : p.smoke ? summary.report.verdict.functional === 'PASS' : summary.report.verdict.overall === 'PASS');
+    const checks = mode !== 'rehearsal' ? undefined : selection ? diagnosticStatusChecks(captured, diagnosticArms) : [
+      { name: 'Rehearsal complete and clean', passed: summary?.clean === true,
+        detail: summary?.clean ? 'All scheduled arms completed and passed' : 'Incomplete rehearsal or failed checks' },
+      ...(summary?.checks.map(check => ({ name: check.step, passed: check.problems.length === 0, detail: check.problems.join('; ') })) ?? []),
+    ];
     let line = '';
     const status = run.finish(() => {
       if (selection) {
@@ -449,7 +452,7 @@ async function main() {
       }
     }, { ...statusFlags({ passed, finished, cleanupIssues: cleanupIssues.length, stoppedEarly: stoppedEarly !== undefined, armProblem,
       diagnostic: Boolean(selection), diagnosticIncomplete: Boolean(selection) && !captured, judged: summary && { p, results, verdict: summary.report.verdict } }),
-    interrupted: abort.signal.aborted, summaryInvalidates: true });
+    interrupted: abort.signal.aborted, summaryInvalidates: true, checks });
     if (line) console.log(line);
     console.log(`Move harness status ${status.outcome} (${mode}, evidence ${status.evidence})`);
     if (!passed || status.summaryFailed) process.exitCode = 1;
