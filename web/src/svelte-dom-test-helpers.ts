@@ -1162,6 +1162,7 @@ const GLOBAL_KEYS = [
   'DocumentFragment',
   'MutationObserver',
   'CSS',
+  'customElements',
 ] as const
 
 const OBSERVER_GLOBAL_KEYS = ['ResizeObserver', 'IntersectionObserver'] as const
@@ -1204,6 +1205,8 @@ function installGlobals(options: MiniDomOptions = {}): { doc: MiniDocument; win:
       }
     },
     CSS: { escape: (s: string) => s.replace(/[^a-zA-Z0-9_-]/g, '\\$&') },
+    // Svelte 5.59.2 reads the registry for every element whose setters it caches; the app registers none.
+    customElements: { get: () => undefined },
   }
   if (options.observers) {
     patches.ResizeObserver = StubObserver

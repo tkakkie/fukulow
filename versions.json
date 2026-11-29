@@ -27,9 +27,9 @@
       "support": "latest only", "updates": "dependabot", "class": "patch-minor" },
     { "component": "sqlx", "version": "0.8.6", "file": "Cargo.lock", "pattern": "name = \"sqlx\"\\nversion = \"([^\"]+)\"",
       "support": "latest only", "updates": "dependabot", "class": "patch-minor" },
-    { "component": "Svelte", "version": "5.58.0", "file": "web/package-lock.json", "pattern": "\"node_modules/svelte\": \\{\\n\\s+\"version\": \"([^\"]+)\"",
+    { "component": "Svelte", "version": "5.59.2", "file": "web/package-lock.json", "pattern": "\"node_modules/svelte\": \\{\\n\\s+\"version\": \"([^\"]+)\"",
       "support": "latest only", "endoflife": "svelte", "updates": "dependabot", "class": "patch-minor" },
-    { "component": "Vite", "version": "8.3.8", "file": "web/package-lock.json", "pattern": "\"node_modules/vite\": \\{\\n\\s+\"version\": \"([^\"]+)\"",
+    { "component": "Vite", "version": "8.4.0", "file": "web/package-lock.json", "pattern": "\"node_modules/vite\": \\{\\n\\s+\"version\": \"([^\"]+)\"",
       "support": "latest only", "updates": "dependabot", "class": "patch-minor" },
     { "component": "TypeScript", "version": "6.0.3", "file": "web/package-lock.json", "pattern": "\"node_modules/typescript\": \\{\\n\\s+\"version\": \"([^\"]+)\"",
       "support": "latest only", "updates": "dependabot", "class": "patch-minor" }
