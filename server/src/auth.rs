@@ -1444,7 +1444,6 @@ impl Auth {
 }
 
 // Channel-owned fan-out composes this auth-owned live Session/Member projection.
-// Bindless: it projects organization_id and every caller must constrain it to $1.
 pub(crate) fn notice_members_sql() -> &'static str {
     "SELECT u.organization_id,u.id,u.role,u.membership_revision,s.token_hash FROM users u JOIN account_sessions s ON s.account_id=u.account_id WHERE u.deactivated_at IS NULL AND s.expires_at>clock_timestamp()"
 }
