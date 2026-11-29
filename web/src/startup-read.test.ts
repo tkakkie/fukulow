@@ -156,3 +156,79 @@ it('holds fallback Channel and Timeline reads until Membership is confirmed and 
     } finally { s.close() }
   }
 })
+
+it('keeps /startup data private until Membership confirms', async () => {
+  // Case 1: /startup resolves before Membership; denial drops all startup data without exposing it.
+  {
+    const membership = deferred<boolean>()
+    const startup = deferred<Result<StartupResponse>>()
+    const loadChannels = vi.fn(async (): Promise<Result<ChannelList>> => ({ ok: true, data: list }))
+    const load = vi.fn(async (): Promise<Result<TimelinePage>> => ({ ok: true, data: page }))
+    const onAuthors = vi.fn()
+    const s = startInitialSelection({
+      organizationId: 'o',
+      route: () => ({ organizationId: 'o', channelId: channel, topicId: null, panel: null }),
+      accountSignal: new AbortController().signal,
+      membershipConfirmed: membership.promise,
+      load,
+      loadStartup: () => startup.promise,
+      loadChannels,
+      onEnded: vi.fn(),
+      onUnavailableBeforeSession: vi.fn(),
+      onAuthors,
+    })
+    const channelsPromise = s.initialChannels
+    const candidate = s.initialTimeline?.take(channel)
+    let channelsSettled = false
+    let timelineSettled = false
+    void channelsPromise?.then(() => { channelsSettled = true })
+    void candidate?.result.then(() => { timelineSettled = true })
+
+    startup.resolve({ ok: true, data: { channel_list: list, timeline: { channel_id: channel, page, authors: { identities } } } })
+    await s.startupReady
+    await Promise.resolve()
+    expect(channelsSettled).toBe(false)
+    expect(timelineSettled).toBe(false)
+    expect(onAuthors).not.toHaveBeenCalled()
+
+    membership.resolve(false)
+    expect(await channelsPromise).toEqual({ ok: false, kind: 'network' })
+    expect(await candidate?.result).toBeUndefined()
+    candidate?.accept?.(page)
+    expect(onAuthors).not.toHaveBeenCalled()
+    expect(loadChannels).not.toHaveBeenCalled()
+    expect(load).not.toHaveBeenCalled()
+    s.close()
+    expect(s.initialChannels).toBeUndefined()
+  }
+
+  // Case 2: close() before /startup resolves; a late /startup success populates nothing.
+  {
+    const membership = deferred<boolean>()
+    const startup = deferred<Result<StartupResponse>>()
+    const onAuthors = vi.fn()
+    const s = startInitialSelection({
+      organizationId: 'o',
+      route: () => ({ organizationId: 'o', channelId: channel, topicId: null, panel: null }),
+      accountSignal: new AbortController().signal,
+      membershipConfirmed: membership.promise,
+      load: vi.fn(async (): Promise<Result<TimelinePage>> => ({ ok: true, data: page })),
+      loadStartup: () => startup.promise,
+      loadChannels: vi.fn(async (): Promise<Result<ChannelList>> => ({ ok: true, data: list })),
+      onEnded: vi.fn(),
+      onUnavailableBeforeSession: vi.fn(),
+      onAuthors,
+    })
+    const channelsPromise = s.initialChannels
+    const candidate = s.initialTimeline?.take(channel)
+    s.close()
+    expect(s.initialChannels).toBeUndefined()
+
+    startup.resolve({ ok: true, data: { channel_list: list, timeline: { channel_id: channel, page, authors: { identities } } } })
+    await s.startupReady
+    expect(await channelsPromise).toEqual({ ok: false, kind: 'network' })
+    expect(await candidate?.result).toBeUndefined()
+    candidate?.accept?.(page)
+    expect(onAuthors).not.toHaveBeenCalled()
+  }
+})

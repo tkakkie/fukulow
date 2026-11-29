@@ -408,6 +408,56 @@ it('denial: an Organization the Account left shows no startup data while another
   }
 })
 
+it('startup-first C10 settles with stalled /me and keeps late 401', async () => {
+  const orgLeftRead = deferred<Result<Identity>>()
+  const orgLeftStartup = deferred<Result<StartupResponse>>()
+  const readInitialChannels = vi.fn(async () => ok(channelList(['fallback'])))
+  const readInitialTimeline = vi.fn(async (_org: string, ch: string) => ok(timelinePage(ch, 1)))
+  const s = stack({
+    getOrganization: vi.fn((id: string) => id === 'org-left' ? orgLeftRead.promise : Promise.resolve(ok(orgIdentity(id)))),
+    readStartup: vi.fn((id: string) =>
+      id === 'org-left' ? orgLeftStartup.promise : Promise.resolve(startupOk([`${id}-ch`], `${id}-ch`, 4))),
+    readInitialChannels,
+    readInitialTimeline,
+  })
+  try {
+    await s.auth.load()
+    await settle()
+    s.seededAuthors.length = 0
+
+    let settled = false
+    const switching = s.auth.selectOrganization('org-left').then(() => { settled = true })
+    await settle()
+    expect(settled).toBe(false)
+
+    // /startup reports C10 while /me remains stalled: selectOrganization must settle immediately.
+    orgLeftStartup.resolve({ ok: false, kind: 'http', status: 404, error: 'organization_unavailable' })
+    await switching
+    await settle()
+    expect(settled).toBe(true)
+    expect(s.auth.organizationStatus).toBe('unavailable')
+    expect(s.auth.organization).toBeNull()
+    expect(s.auth.session).toBeNull()
+    expect(s.sessions).toHaveLength(1)
+    expect(s.seededAuthors).toEqual([])
+    expect(readInitialChannels).not.toHaveBeenCalled()
+    expect(readInitialTimeline).not.toHaveBeenCalled()
+
+    // Another Organization stays selectable while the stalled /me is still pending.
+    await s.auth.selectOrganization('org-c')
+    await settle()
+    expect(s.auth.organizationStatus).toBe('ready')
+    expect(s.auth.selectedOrganizationId).toBe('org-c')
+
+    // A late same-Session 401 from the stalled /me must still sign out the Account Session.
+    orgLeftRead.resolve({ ok: false, kind: 'http', status: 401 })
+    await settle()
+    expect(s.auth.view).toEqual({ screen: 'signin', notice: sessionEndedMessage })
+  } finally {
+    if (s.auth.view.screen === 'app') await s.auth.signOut()
+  }
+})
+
 it('denial: a private Channel in the route that the Member cannot read stays C9 unavailable with an authorized control', async () => {
   for (const authorized of [false, true]) {
     const { navigation, go } = testNavigation('org-a', 'a1')
@@ -513,36 +563,53 @@ it('denial: Guest bounds keep ungranted Channels unavailable and directory defer
 
 it('denial: access revoked while away shows no retained data on returning switch', async () => {
   const { navigation, go } = testNavigation('org-a', 'private-p')
-  let hasAccess = true
-  const readStartup = vi.fn(async (orgId: string, ch: string | null): Promise<Result<StartupResponse>> => {
+  const preRevokeStartup = deferred<Result<StartupResponse>>()
+  const postRevokeStartup = deferred<Result<StartupResponse>>()
+  const staleAuthors: DisplayIdentity[] = [{ id: 'stale-a1', name: 'Stale Member A', deactivated: false }]
+  let orgACalls = 0
+  const readStartup = vi.fn((orgId: string, ch: string | null): Promise<Result<StartupResponse>> => {
     if (orgId === 'org-a' && ch === 'private-p') {
-      return hasAccess
-        ? startupOk(['public-a', 'private-p'], 'private-p', 5, [{ id: 'a1', name: 'Member A', deactivated: false }])
-        : { ok: false, kind: 'http', status: 404, error: 'channel not found' }
+      orgACalls++
+      return orgACalls === 1 ? preRevokeStartup.promise : postRevokeStartup.promise
     }
-    return startupOk(['b1'], 'b1', 2)
+    return Promise.resolve(startupOk(['b1'], 'b1', 2))
   })
   const readInitialChannels = vi.fn(async () => ok(channelList(['public-a'])))
   const s = stack({ readStartup, readInitialChannels }, navigation)
   try {
-    await s.auth.load()
+    // Initial load of org-a leaves pre-revoke /startup for private-p in flight.
+    const initialLoad = s.auth.load()
     await settle()
-    expect(s.sessions[0].topics.get('private-p').lines).toMatchObject([{ kind: 'message', message: { id: 'id5' } }])
+    expect(orgACalls).toBe(1)
 
-    // Switch away to org-b; access to private-p is revoked while away.
+    // Switch away to org-b while org-a's pre-revoke /startup is still in flight; access is revoked while away.
     go('org-b', 'b1')
     await s.auth.selectOrganization('org-b')
     await settle()
-    hasAccess = false
+    s.seededAuthors.length = 0
 
-    // Return to org-a with route pointing to private-p.
+    // Return to org-a with route pointing to private-p while the fresh post-revoke /startup is pending.
     go('org-a', 'private-p')
-    await s.auth.selectOrganization('org-a')
+    const returning = s.auth.selectOrganization('org-a')
+    await settle()
+    expect(orgACalls).toBe(2)
+
+    // Stale in-flight pre-revoke /startup lands before the fresh returning response: must be discarded.
+    preRevokeStartup.resolve(startupOk(['public-a', 'private-p'], 'private-p', 5, staleAuthors))
+    await initialLoad
+    await settle()
+    expect(s.auth.session).toBeNull()
+    expect(s.seededAuthors).toEqual([])
+
+    // Fresh post-revoke /startup denies private-p; fallback Channel list exposes only public-a.
+    postRevokeStartup.resolve({ ok: false, kind: 'http', status: 404, error: 'channel not found' })
+    await returning
     await settle()
     const returned = s.sessions.at(-1)!
     expect(returned.channels.get().channels.map(c => c.id)).toEqual(['public-a'])
     expect(returned.sync.get().channels['private-p'].state).toBe('unavailable')
     expect(returned.topics.get('private-p').lines).toEqual([])
+    expect(s.seededAuthors).toEqual([])
     expect(s.nets.at(-1)!.socket.sent.filter(f => f.type === 'subscribe' && f.channel_id === 'private-p')).toHaveLength(0)
   } finally {
     navigation.destroy()
@@ -551,38 +618,88 @@ it('denial: access revoked while away shows no retained data on returning switch
 })
 
 it('denial: revoke then re-grant during switch rejects a late pre-revoke response', async () => {
-  const preRevokeTimeline = deferred<Result<TimelinePage>>()
-  const readStartup = vi.fn(async (orgId: string): Promise<Result<StartupResponse>> => {
-    if (orgId === 'org-b') {
-      // Simulate startup returning channel_list without preloaded timeline so initialTimeline runs in flight.
-      return ok({ channel_list: channelList(['P']), timeline: null })
+  // Part 1: stale in-flight /startup (data + authors) lands across revoke/re-grant before the fresh /startup lands.
+  {
+    const { navigation, go } = testNavigation('org-a', 'a1')
+    const preRevokeStartup = deferred<Result<StartupResponse>>()
+    const postRegrantStartup = deferred<Result<StartupResponse>>()
+    const staleAuthors: DisplayIdentity[] = [{ id: 'stale-author', name: 'Stale', deactivated: false }]
+    const freshAuthors: DisplayIdentity[] = [{ id: 'fresh-author', name: 'Fresh', deactivated: false }]
+    let orgBCalls = 0
+    const readStartup = vi.fn((orgId: string): Promise<Result<StartupResponse>> => {
+      if (orgId === 'org-b') {
+        orgBCalls++
+        return orgBCalls === 1 ? preRevokeStartup.promise : postRegrantStartup.promise
+      }
+      return Promise.resolve(startupOk([`${orgId}-ch`], `${orgId}-ch`, 1))
+    })
+    const s = stack({ readStartup }, navigation)
+    try {
+      await s.auth.load()
+      await settle()
+      s.seededAuthors.length = 0
+
+      // Start switch to org-b (pre-revoke /startup in flight).
+      go('org-b', 'P')
+      const firstSwitch = s.auth.selectOrganization('org-b')
+      await settle()
+      expect(orgBCalls).toBe(1)
+
+      // Revoke then re-grant; fresh switch to org-b starts a new /startup while pre-revoke is still in flight.
+      const secondSwitch = s.auth.selectOrganization('org-b')
+      await settle()
+      expect(orgBCalls).toBe(2)
+
+      // Stale pre-revoke /startup lands before the fresh response: must not open a Session or seed stale authors.
+      preRevokeStartup.resolve(startupOk(['P'], 'P', 2, staleAuthors))
+      await firstSwitch
+      await settle()
+      expect(s.auth.session).toBeNull()
+      expect(s.seededAuthors).toEqual([])
+
+      // Fresh post-regrant /startup lands and populates only the fresh timeline and authors.
+      postRegrantStartup.resolve(startupOk(['P'], 'P', 10, freshAuthors))
+      await secondSwitch
+      await settle()
+      const session = s.sessions.at(-1)!
+      expect(session.sync.get().channels.P.cursor).toBe(10)
+      expect(session.topics.get('P').lines).toMatchObject([{ kind: 'message', message: { id: 'id10' } }])
+      expect(s.seededAuthors).toEqual([{ organizationId: 'org-b', identities: freshAuthors }])
+    } finally {
+      navigation.destroy()
+      await s.auth.signOut()
     }
-    return startupOk(['a1'], 'a1', 1)
-  })
-  const readInitialTimeline = vi.fn(() => preRevokeTimeline.promise)
-  const s = stack({ readStartup, readInitialTimeline })
-  try {
-    await s.auth.load()
-    await settle()
+  }
 
-    await s.auth.selectOrganization('org-b')
-    await settle()
-    const session = s.sessions.at(-1)!
-    const net = s.nets.at(-1)!
-    expect(readInitialTimeline).toHaveBeenCalledOnce()
+  // Part 2: in-session revoke then re-grant discards an unclaimed startup timeline and its authors before bootstrap.
+  {
+    const staleAuthors: DisplayIdentity[] = [{ id: 'pre-revoke-author', name: 'Pre-revoke', deactivated: false }]
+    const readStartup = vi.fn(async (orgId: string): Promise<Result<StartupResponse>> => {
+      if (orgId === 'org-b') return startupOk(['P'], 'P', 2, staleAuthors)
+      return startupOk(['a1'], 'a1', 1)
+    })
+    const s = stack({ readStartup })
+    try {
+      await s.auth.load()
+      await settle()
+      s.seededAuthors.length = 0
 
-    // Revoke then re-grant while the pre-revoke initial timeline is still in flight.
-    net.timelines.P = ok(timelinePage('P', 10))
-    net.event({ type: 'channel_access_revoked', channel_id: 'P' })
-    net.event({ type: 'channel_access_gained', channel_id: 'P' })
-    await settle()
+      await s.auth.selectOrganization('org-b')
+      const session = s.sessions.at(-1)!
+      const net = s.nets.at(-1)!
+      // Deliver revoke + re-grant before initialChannels/initialTimeline finish claiming the startup snapshot.
+      net.timelines.P = ok(timelinePage('P', 10))
+      net.event({ type: 'channel_access_revoked', channel_id: 'P' })
+      net.event({ type: 'channel_access_gained', channel_id: 'P' })
+      await settle()
+      await session.sync.watch('P')
+      await settle()
 
-    // Pre-revoke response arrives late and must be rejected; only post-regrant state is shown.
-    preRevokeTimeline.resolve(ok(timelinePage('P', 2)))
-    await settle()
-    expect(session.sync.get().channels.P.cursor).toBe(10)
-    expect(session.topics.get('P').lines).toMatchObject([{ kind: 'message', message: { id: 'id10' } }])
-  } finally {
-    await s.auth.signOut()
+      expect(session.sync.get().channels.P.cursor).toBe(10)
+      expect(session.topics.get('P').lines).toMatchObject([{ kind: 'message', message: { id: 'id10' } }])
+      expect(s.seededAuthors).toEqual([])
+    } finally {
+      await s.auth.signOut()
+    }
   }
 })
