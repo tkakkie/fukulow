@@ -149,7 +149,7 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
   const canRetainInactive = (next: ReturnType<Sync['get']>, after: ChannelState | undefined, w: Window) =>
     next.running && next.organization === 'available' && next.connected &&
     after !== undefined && after.state !== 'unavailable' && !w.unavailable && !w.revoked && !channelAccess.isRevoked(w.channel) && !purgedChannels.has(w.channel) &&
-    after.cursor !== null && w.main.asOfSeq !== undefined && !w.main.hasNewer
+    after.cursor !== null && (options.isDm?.(w.channel) ? true : w.main.asOfSeq !== undefined && !w.main.hasNewer)
   const evictInactiveLimit = (channels: ReturnType<Sync['get']>['channels']) => {
     const inactive: [string, Window][] = []
     for (const [id, w] of windows) if (!channels[id]?.watched) inactive.push([id, w])
@@ -225,7 +225,6 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
         } else if (before?.watched && !after.watched) {
           if (canRetainInactive(next, after, w)) {
             w.awaitingConfirmation = true
-            w.staleSummaries.clear()
             freezeWindow(w)
             clearActivity(id)
             for (const t of w.topics.values()) t.messages.clear()
@@ -269,7 +268,7 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
           if (before?.messages !== after.messages || records?.has(id)) {
             applyIncomingRecords(id, w, before, after, records)
           }
-          if (w.awaitingConfirmation && after.subscription?.confirmed) {
+          if (w.awaitingConfirmation && (after.subscription?.confirmed || (options.isDm?.(id) && before?.latest !== undefined && after.latest === undefined && !after.historyError))) {
             w.awaitingConfirmation = false
             touchWindow(id, w)
             if (w.main.asOfSeq !== undefined) {
@@ -288,19 +287,28 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
                   staleTopics.push(topicId)
                 }
               }
-              w.staleSummaries.clear()
               if (staleTopics.length > 0) {
                 queueMicrotask(() => {
                   if (!current(id, w)) return
                   for (const topicId of staleTopics) {
+                    w.staleSummaries.delete(topicId)
                     if (w.baselines.has(topicId)) void loadSummary(id, topicId)
                   }
                 })
+              } else {
+                w.staleSummaries.clear()
               }
             } else {
               w.staleSummaries.clear()
             }
           }
+        }
+      } else if (before?.watched && after && !after.watched && options.isDm?.(id)) {
+        const dmWindow = window(id, nextGeneration++, channelAccess.generation(id))
+        if (canRetainInactive(next, after, dmWindow)) {
+          dmWindow.awaitingConfirmation = true
+          windows.set(id, dmWindow)
+          evictInactiveLimit(next.channels)
         }
       }
       snapshots.delete(id)
@@ -394,6 +402,15 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
       let t = w.topics.get(topic)
       if (!t) w.topics.set(topic, t = topicWindow())
       t.notFound = true
+      w.baselines.delete(topic)
+      w.mainTopics.delete(topic)
+      w.listTopics.delete(topic)
+      w.mainPositions.delete(topic)
+      w.summaryThrough.delete(topic)
+      w.staleSummaries.delete(topic)
+      w.evidence.sequences.delete(topic)
+      for (const [seq, m] of w.messages) if (m.topic_id === topic) w.messages.delete(seq)
+      pruneActivity(w)
     },
     mergeBaselines,
     trimMain,
@@ -483,15 +500,21 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
       const state = canonical(channel, held?.id === summary.latest_message.id ? held : undefined, summary.latest_message)
       if (!state) continue
       if (fromList) w.listTopics.add(summary.id)
-      const latestMessage = held ? latestMessageCopy(held, state) : state
+      const newer = !old || response.as_of_seq > old.asOfSeq || (response.as_of_seq === old.asOfSeq && summary.read_seq >= old.summary.read_seq)
+      const latestMessage = held
+        ? (held.deleted && !state.deleted && newer && response.as_of_seq >= held.version ? state : latestMessageCopy(held, state))
+        : state
       const equal = old && response.as_of_seq === old.asOfSeq && summary.read_seq === old.summary.read_seq
-      if (!old || response.as_of_seq > old.asOfSeq || (response.as_of_seq === old.asOfSeq && summary.read_seq >= old.summary.read_seq)) {
+      if (newer) {
         const baseline = { asOfSeq: response.as_of_seq, summary: equal
           ? { ...summary, latest_message: latestMessage, unread_count: Math.min(summary.unread_count, old.summary.unread_count),
             mention_unread_count: Math.min(summary.mention_unread_count, old.summary.mention_unread_count) }
           : { ...summary, latest_message: latestMessage } }
         topicBaselineStarts.set(baseline, startedAt)
         w.baselines.set(summary.id, baseline)
+        for (const [seq, m] of w.messages) {
+          if (m.topic_id === summary.id && m.deleted && m.version <= response.as_of_seq) w.messages.delete(seq)
+        }
       } else if (old) {
         old.summary = { ...old.summary, latest_message: latestMessage }
       }
@@ -733,7 +756,7 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
       }
       return { generation: w.generation, lines: [], topics: [],
         main: { ...paging(), hasMore: false, loading: false }, list: { ...paging(), hasMore: false, loading: false },
-        unavailable,
+        unavailable, awaitingConfirmation: false,
         topic(topicId: string) {
           let value = topicSnapshots.get(topicId)
           if (!value) topicSnapshots.set(topicId, value = topic(topicId))
@@ -749,6 +772,7 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
         main: { ...paging(), loading },
         list: { ...paging() },
         unavailable,
+        awaitingConfirmation: true,
         topic(topicId: string) {
           return {
             messages: [] as Message[],
@@ -778,7 +802,7 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
     }
     return { generation: w.generation, lines, topics: merged.filter(l => l.kind === 'topic'),
       main: { ...w.main }, list: { ...w.list },
-      unavailable,
+      unavailable, awaitingConfirmation: false,
       topic(topicId: string) {
         let value = topicSnapshots.get(topicId)
         if (!value) topicSnapshots.set(topicId, value = topic(topicId))
@@ -841,6 +865,25 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
       w.generation = nextGeneration++; w.baselines.clear()
       for (const [key, entry] of activityTargets) if (key.startsWith(`topic:${channel}:`) || key === `main:${channel}`) entry.target.invalidate('access')
       notify(channel)
+    },
+    activityTopicRead(channel: string, topicId: string, readSeq?: number) {
+      const w = windows.get(channel)
+      if (!w || !w.awaitingConfirmation) return
+      const baseline = w.baselines.get(topicId)
+      if (!baseline) return
+      if (readSeq === undefined || readSeq > baseline.summary.read_seq) w.staleSummaries.add(topicId)
+    },
+    isSummaryStale(channel: string, topicId: string) {
+      const w = windows.get(channel)
+      if (!w) return false
+      const baseline = w.baselines.get(topicId)
+      const known = w.evidence.sequences.get(topicId)?.at(-1)?.end ?? 0
+      return w.staleSummaries.has(topicId) || needsSummary(w, topicId) || (baseline !== undefined && known > baseline.asOfSeq)
+    },
+    refreshPending() {
+      const pending: string[] = []
+      for (const [id, w] of windows) if (w.awaitingConfirmation) pending.push(id)
+      if (pending.length > 0) notify(pending)
     },
     hasActivitySummary,
     readTopicSummary,

@@ -119,7 +119,10 @@ export function createSession(options: SessionOptions) {
     topicReadSeq: (id, topic) => unread.activityTopicCoverage(id, topic),
     // Subscribe rechecks Channel access (C9) and Organization Membership (C10) after the startup snapshot.
     ready: () => { dms?.ready(); sections.ready() },
-    read: notice => unread.activityRead(notice.channel_id, notice.topic_id, notice.read_seq, true),
+    read: notice => {
+      if (notice.topic_id !== null) topics.activityTopicRead(notice.channel_id, notice.topic_id, notice.read_seq)
+      unread.activityRead(notice.channel_id, notice.topic_id, notice.read_seq, true)
+    },
     revoke: id => {
       channelAccess.revoke(id)
       options.initialTimeline?.discard(id)
@@ -304,13 +307,22 @@ export function createSession(options: SessionOptions) {
       hasInitialChannels: () => initialChannels !== undefined,
     },
   )
-  const knownChannel = (id: string) => {
+  let listAccess: MemberListAccess = options.initialRole ?? 'guest'
+  const isVerifiedNonGuest = () => listAccess === 'owner' || listAccess === 'admin' || listAccess === 'member'
+  const knownPublicChannel = (id: string) => {
+    const auth = channels.authorizedList.get()
+    if (!auth.current) return false
+    const listed = auth.channels.find(c => c.id === id)
+    if (listed) return listed.visibility === 'public'
     const state = channels.get()
-    return state.channels.find(c => c.id === id) ??
-      state.archivedList?.channels.find(c => c.id === id) ??
-      (state.openChannel?.id === id && !state.openChannelPending ? state.openChannel : undefined)
+    const archived = state.archivedList?.status === 'ready'
+      ? state.archivedList.channels.find(c => c.id === id)
+      : undefined
+    if (archived) return archived.visibility === 'public'
+    return state.openChannel?.id === id && !state.openChannelPending && state.openChannel.visibility === 'public'
   }
-  isKnownOrdinary = id => channels.isOrdinary(id) && !isDm(id) && knownChannel(id)?.visibility === 'public'
+  isKnownOrdinary = id => !closed && !unavailable && isVerifiedNonGuest() && channels.isOrdinary(id) && !isDm(id) && knownPublicChannel(id)
+  const stopAuthorizedList = channels.authorizedList.subscribe(() => topics.refreshPending())
   const channelCreation = createChannelCreation(options.initialCanCreateChannels ?? false, channels.create)
   const sections = createSections({
     api: options.sectionsApi ?? sectionsApi(organizationId), activity, list: channels.authorizedList, observeAccess: reportAccess,
@@ -354,12 +366,12 @@ export function createSession(options: SessionOptions) {
   function reportOrganizationUnavailable(apply = applyUnavailable) {
     if (!closed && !unavailable && sync.get().organization === 'available') return apply()
   }
-  let listAccess: MemberListAccess = options.initialRole ?? 'guest'
   const memberListAccess = () => listAccess
   const capabilities = createActivityTarget({
     load: signal => observe(() => api.getOrganizationMe(organizationId, undefined, signal)),
     accept: identity => {
       listAccess = identity.member.role
+      topics.refreshPending()
       // Resume held lists after revalidation. A confirmed Guest starts with no rows.
       activity.invalidateMemberLists()
       options.onIdentity?.(identity)
@@ -367,6 +379,7 @@ export function createSession(options: SessionOptions) {
     },
     hide: reason => {
       if (listAccess !== null) listAccess = listAccess === 'guest' ? null : 'revalidating'
+      topics.refreshPending()
       options.onIdentityInvalidated?.()
       channelCreation.invalidate(reason)
     },
@@ -375,6 +388,7 @@ export function createSession(options: SessionOptions) {
       channelCreation.failed()
       if (listAccess === null) return
       listAccess = null
+      topics.refreshPending()
       activity.invalidateMemberLists()
     },
     terminal: r => !r.ok && accessOutcome('capabilities', 'current', api.normalizedFailure(r)) !== 'local_outcome',
@@ -493,7 +507,7 @@ export function createSession(options: SessionOptions) {
       stopActivity(); activity.close(); capabilities.close()
       navigationTargets.close(); replyCounts.close()
       stopSearchBudget(); searchAnchor.close()
-      stopFollowing(); stopSync(); stopMemberAccess(); stopMemberChannelAccess()
+      stopFollowing(); stopSync(); stopAuthorizedList(); stopMemberAccess(); stopMemberChannelAccess()
       for (const { controller } of [...memberControllers.values()]) controller.close()
       memberControllers.clear()
       channelRevokeListeners.clear()

@@ -114,6 +114,8 @@
   const currentLive = $derived(currentChannel ? currentChannel.live : false)
   const currentTopics = $derived(selected?.kind === 'channel' ? session.topics(selected.id) : null)
   const currentTopicsState = $derived(currentTopics ? currentTopics.state : null)
+  const currentProjection = $derived(selected ? session.topics(selected.id) : null)
+  const currentProjectionState = $derived(currentProjection ? currentProjection.state : null)
   const currentReplies = $derived(selected ? session.replies?.(selected.id) ?? null : null)
   const currentRepliesState = $derived(currentReplies ? currentReplies.state : null)
   const currentUnread = $derived(selected ? session.unread?.(selected.id) ?? null : null)
@@ -136,7 +138,7 @@
     replies.resolveInMemory({
       activeReplyMessageId,
       selectedChannelId: selected?.id,
-      timelineMessages: () => currentTimeline?.messages,
+      timelineMessages: () => currentProjectionState?.awaitingConfirmation ? [] : currentTimeline?.messages,
       topicLines: () => currentTopicsState?.lines,
       routedTopicMessages: () => (route?.topicId && currentTopicsState ? currentTopicsState.topic(route.topicId).messages : undefined),
       replies: () => currentRepliesState,
@@ -260,7 +262,7 @@
   $effect(() => {
     watchWorkspaceAuthors({
       topicLines: currentTopicsState?.lines,
-      timelineMessages: () => currentTimeline?.messages,
+      timelineMessages: () => currentProjectionState?.awaitingConfirmation ? [] : currentTimeline?.messages,
       topicId: () => route?.topicId,
       routedTopicMessages: id => currentTopicsState?.topic(id).messages,
       replyMessages: () => currentRepliesState?.messages,
@@ -291,7 +293,7 @@
           !currentTopicsState?.unavailable,
       )
     }
-    if (currentTimeline?.status !== 'ready' || currentTopicsState?.unavailable) return false
+    if (currentTimeline?.status !== 'ready' || currentTopicsState?.unavailable || currentProjectionState?.awaitingConfirmation) return false
     if (currentTopics) return currentTopicsState?.main.asOfSeq !== undefined
     return true
   })
@@ -312,7 +314,7 @@
         if (message.sender !== selfId) ids.add(message.sender)
       }
     } else {
-      const lines = currentTopicsState?.lines ?? (currentTimeline?.messages ?? []).map(message => ({ kind: 'message' as const, message }))
+      const lines = currentProjectionState?.lines ?? (currentTimeline?.messages ?? []).map(message => ({ kind: 'message' as const, message }))
       for (const line of lines) {
         if (line.kind === 'message' && line.message.sender !== selfId) ids.add(line.message.sender)
       }
@@ -911,6 +913,7 @@
       {currentLive}
       currentTimelineUnavailable={currentTimeline?.status === 'unavailable'}
       {currentTopics}
+      {currentProjection}
       {currentReplies}
       {currentUnread}
       activeTopicId={route?.topicId ?? null}

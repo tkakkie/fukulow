@@ -31,11 +31,13 @@ type SummaryWindow = {
   readonly summaryDemands: Map<string, number>
   readonly summaryRetries: Map<string, SummaryRetry>
   readonly awaitingConfirmation: boolean
+  readonly staleSummaries: ReadonlySet<string>
 }
 
 type SummaryOptions = {
   activity?: Activity
   requestTimeoutMs?: number
+  isKnownOrdinary?(channel: string): boolean
   api: {
     getTopicSummary(channel: string, topic: string, signal?: AbortSignal): Promise<Result<TopicSummaryResponse>>
   }
@@ -313,7 +315,8 @@ export function createTopicSummaries<W extends SummaryWindow>(options: SummaryOp
     const target = holdSummary(w, topic)
     if (!target) return
     const cached = w.baselines.get(topic)
-    if (allowCached && cached && target.idle() && !w.awaitingConfirmation && !isRevoked(channel)) {
+    const canUseCached = !w.awaitingConfirmation || (Boolean(options.isKnownOrdinary?.(channel)) && !w.staleSummaries.has(topic) && !needsSummary(w, topic))
+    if (allowCached && cached && target.idle() && canUseCached && !isRevoked(channel)) {
       const startedAt = topicBaselineStarts.get(cached) ?? 0
       const asOfSeq = Math.max(requirement.asOfSeq, getChannel(channel)?.cursor ?? 0)
       if (coversTopicCounts({ ...requirement, asOfSeq }, cached.asOfSeq, cached.summary.read_seq, startedAt)) {

@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Result, TimelinePage, UnreadChannel } from './api'
 import { channel, fakeNetwork, ok, record, settle } from './adapter-test-helpers.svelte'
 import { channelsAdapter } from './channels.svelte'
+import { dmsAdapter } from './dms.svelte'
+import { dm } from './dm-test-helpers'
 import { createNavigation, type NavigationBrowser } from './navigation'
 import { navigationTargetsAdapter } from './navigation-targets.svelte'
 import { repliesAdapter } from './replies.svelte'
@@ -26,7 +28,7 @@ async function step() {
   flushSync()
 }
 
-function mountWorkspace() {
+function mountWorkspace(opts?: { withUnread?: boolean }) {
   const net = fakeNetwork()
   const options = net.options('me')
   const timelineCalls: string[] = []
@@ -81,15 +83,34 @@ function mountWorkspace() {
   net.unreadChannels.c2 = c2Unread
   net.unreadListResult = ok({ history_generation: GEN, channels: [c1Unread, c2Unread] })
 
-  const rawSession = createSession({ selfId: 'me', onEnded: vi.fn(), ...options })
+  const dm1 = dm('dm1', { history_generation: GEN, as_of_seq: 2, read_seq: 2, main_unread_count: 0, unread_count: 0 })
+  const dmMsgs = [
+    { ...record(1, 'dm1'), id: 'dm1-m1', body: 'first dm secret', sender: 'peer' },
+    { ...record(2, 'dm1'), id: 'dm1-m2', body: 'second dm secret', sender: 'peer' },
+  ]
+  net.pages.dm1 = ok({ history_generation: GEN, as_of_seq: 2, has_more: false, messages: dmMsgs })
+  const dmRows = [dm1]
+  const rawSession = createSession({
+    selfId: 'me',
+    initialRole: 'admin',
+    onEnded: vi.fn(),
+    ...options,
+    dmsApi: {
+      changes: async ({ lane }) => ok({ dms: dmRows.map(({ id, kind, peer }) => ({ id, kind, peer })), next_cursor: lane, caught_up: true }),
+      list: async (q) => ok({ history_generation: GEN, dms: q.channel_id ? dmRows.filter(row => q.channel_id!.includes(row.id)) : dmRows, next_cursor: null }),
+      open: async () => ok(dm1),
+    },
+  })
   const sync = syncAdapter(rawSession.sync)
   const channels = channelsAdapter(rawSession.channels)
+  const dms = rawSession.dms ? dmsAdapter(rawSession.dms) : undefined
   const topicsCache = new Map<string, ReturnType<typeof topicsAdapter>>()
   const repliesCache = new Map<string, ReturnType<typeof repliesAdapter>>()
   const unreadCache = new Map<string, ReturnType<typeof unreadAdapter>>()
   const sessionModel = {
     sync,
     channels,
+    dms,
     topics(id: string) {
       let a = topicsCache.get(id)
       if (!a) topicsCache.set(id, a = topicsAdapter(rawSession.topics, id))
@@ -100,7 +121,7 @@ function mountWorkspace() {
       if (!a) repliesCache.set(id, a = repliesAdapter(rawSession.replies, id))
       return a
     },
-    unread(id: string) {
+    unread: opts?.withUnread === false ? undefined : (id: string) => {
       let a = unreadCache.get(id)
       if (!a) unreadCache.set(id, a = unreadAdapter(rawSession.unread, id))
       return a
@@ -315,6 +336,56 @@ describe('retained windows UI (#1183)', () => {
       expect(w.host.querySelector('#main-content [data-message-id="c1-m1"]')).toBeNull()
       expect(w.host.querySelector('#main-content [data-message-id="c1-m2"]')).toBeNull()
       expect(w.host.querySelector('#main-content [aria-label="メッセージを読み込み中"]')).not.toBeNull()
+    } finally {
+      w.cleanup()
+    }
+  })
+
+  it('denial: DM warm return withholds cached Messages before subscribed and never displays them when denied', async () => {
+    vi.useFakeTimers()
+    const w = mountWorkspace({ withUnread: false })
+    try {
+      await w.init()
+      w.net.event({ type: 'activity_ready' })
+      await vi.advanceTimersByTimeAsync(1_000)
+      await step()
+      expect(w.rawSession.dms?.get().rows.map(r => r.identity.id)).toEqual(['dm1'])
+
+      // Open DM dm1 and confirm subscription so its Messages are cached in sync.
+      w.navigation.navigate({ type: 'channel', organizationId: 'org-1', channelId: 'dm1' })
+      await step()
+      w.net.subscribed('dm1', 2)
+      await step()
+      expect(w.host.querySelector('#main-content [data-message-id="dm1-m1"]')).not.toBeNull()
+      expect(w.host.querySelector('#main-content [data-message-id="dm1-m2"]')).not.toBeNull()
+
+      // Switch away to c1 so dm1 becomes an inactive cached DM.
+      w.navigation.navigate({ type: 'channel', organizationId: 'org-1', channelId: 'c1' })
+      await step()
+      w.net.subscribed('c1', 2)
+      await step()
+
+      // Warm return to dm1 (no revoke notice): cached DM rows must NOT appear before subscribed!
+      w.navigation.navigate({ type: 'channel', organizationId: 'org-1', channelId: 'dm1' })
+      await step()
+      expect(w.host.querySelector('#main-content [data-message-id="dm1-m1"]')).toBeNull()
+      expect(w.host.querySelector('#main-content [data-message-id="dm1-m2"]')).toBeNull()
+      expect(w.host.querySelector('#main-content [aria-label="メッセージを読み込み中"]')).not.toBeNull()
+
+      // Server refuses dm1 subscription (C9): cached DM rows never appear through reconnect or denial.
+      w.net.pages.dm1 = { ok: false, kind: 'http', status: 404, error: 'channel_not_found' }
+      w.net.event({ type: 'error', channel_id: 'dm1', code: 'channel_not_found' })
+      await step()
+      expect(w.host.querySelector('#main-content [data-message-id="dm1-m1"]')).toBeNull()
+      expect(w.host.querySelector('#main-content [data-message-id="dm1-m2"]')).toBeNull()
+      await vi.advanceTimersByTimeAsync(1_000)
+      w.net.socket.onReady()
+      await step()
+      w.net.event({ type: 'error', channel_id: 'dm1', code: 'channel_not_found' })
+      await step()
+      expect(w.host.querySelector('#main-content [data-message-id="dm1-m1"]')).toBeNull()
+      expect(w.host.querySelector('#main-content [data-message-id="dm1-m2"]')).toBeNull()
+      expect(w.host.textContent).toContain('このチャンネルは利用できません')
     } finally {
       w.cleanup()
     }
