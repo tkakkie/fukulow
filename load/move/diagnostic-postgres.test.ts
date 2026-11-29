@@ -168,3 +168,14 @@ test('autovacuum logging is enabled only on the diagnostic DB command', () => {
   assert.ok(!dbCommand().includes('log_autovacuum_min_duration=0'));
   assert.deepEqual(dbCommand(true), [...dbCommand(), '-c', 'log_autovacuum_min_duration=0']);
 });
+
+test('buffer usage lines in the older "misses" wording are kept, with trailing text still redacted', () => {
+  const time = '2026-11-29T11:50:33.728413501Z ';
+  const header = time + '2026-11-29 11:50:33.727 UTC [98] LOG:';
+  const event = 'automatic analyze of table "fixture.public.sample_table"';
+  const kept = time + '\tbuffer usage: 120 hits, 4 misses, 2 dirtied';
+  const leaked = time + '\tbuffer usage: 120 hits, 4 misses, 2 dirtied with private data';
+  assert.deepEqual(redactPostgresLog([header + '  ' + event, kept, leaked].join('\n')), {
+    lines: [header + ' ' + event, kept], vacuumEvents: 1, redactedLines: 1,
+  });
+});
