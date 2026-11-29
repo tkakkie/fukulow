@@ -563,6 +563,45 @@ it('denial: Guest bounds keep ungranted Channels unavailable and directory defer
 
 it('denial: access revoked while away shows no retained data on returning switch', async () => {
   const { navigation, go } = testNavigation('org-a', 'private-p')
+  let hasAccess = true
+  const readStartup = vi.fn(async (orgId: string, ch: string | null): Promise<Result<StartupResponse>> => {
+    if (orgId === 'org-a' && ch === 'private-p') {
+      return hasAccess
+        ? startupOk(['public-a', 'private-p'], 'private-p', 5, [{ id: 'a1', name: 'Member A', deactivated: false }])
+        : { ok: false, kind: 'http', status: 404, error: 'channel not found' }
+    }
+    return startupOk(['b1'], 'b1', 2)
+  })
+  const readInitialChannels = vi.fn(async () => ok(channelList(['public-a'])))
+  const s = stack({ readStartup, readInitialChannels }, navigation)
+  try {
+    await s.auth.load()
+    await settle()
+    expect(s.sessions[0].topics.get('private-p').lines).toMatchObject([{ kind: 'message', message: { id: 'id5' } }])
+
+    // Switch away to org-b; access to private-p is revoked while away.
+    go('org-b', 'b1')
+    await s.auth.selectOrganization('org-b')
+    await settle()
+    hasAccess = false
+
+    // Return to org-a with route pointing to private-p.
+    go('org-a', 'private-p')
+    await s.auth.selectOrganization('org-a')
+    await settle()
+    const returned = s.sessions.at(-1)!
+    expect(returned.channels.get().channels.map(c => c.id)).toEqual(['public-a'])
+    expect(returned.sync.get().channels['private-p'].state).toBe('unavailable')
+    expect(returned.topics.get('private-p').lines).toEqual([])
+    expect(s.nets.at(-1)!.socket.sent.filter(f => f.type === 'subscribe' && f.channel_id === 'private-p')).toHaveLength(0)
+  } finally {
+    navigation.destroy()
+    await s.auth.signOut()
+  }
+})
+
+it('denial: in-flight pre-revoke /startup is discarded on returning switch after access is revoked while away', async () => {
+  const { navigation, go } = testNavigation('org-a', 'private-p')
   const preRevokeStartup = deferred<Result<StartupResponse>>()
   const postRevokeStartup = deferred<Result<StartupResponse>>()
   const staleAuthors: DisplayIdentity[] = [{ id: 'stale-a1', name: 'Stale Member A', deactivated: false }]
