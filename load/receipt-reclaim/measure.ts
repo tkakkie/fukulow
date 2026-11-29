@@ -9,17 +9,17 @@ import { cutoff, judge, sweep, type Boundary } from './judge.ts';
 import { purgeDurations, purgeEvent } from './logs.ts';
 import { sample } from './sample.ts';
 import { stack } from './stack.ts';
-import { pollInitial, waitUntil, writeArrivals, type Clock } from './workload.ts';
-import type { Cell } from './cells.ts';
+import { pollInitial, waitUntil, writeLive, type Clock } from './workload.ts';
+import { expiringRowsPerOrganization, minimumSeedLeadMs, seedRowsPerSecond, type Cell } from './cells.ts';
 import type { CpuSets } from '../harness-core/cpusets.ts';
-import type { SqlSession } from './sql.ts';
 
 type Stack = ReturnType<typeof stack>;
+type SqlClient = ReturnType<Stack['sql']>;
 type LogStream = ReturnType<Stack['appLogs']>;
 const events = (log: string) => log.trim().split('\n').filter(Boolean).map(purgeEvent)
   .filter(event => event !== null);
 
-async function observe(log: LogStream, cell: Cell, f: ReturnType<typeof fixture>, sql: SqlSession, clock: Clock) {
+async function observe(log: LogStream, cell: Cell, f: ReturnType<typeof fixture>, sql: SqlClient, clock: Clock) {
   const boundaries: Boundary[] = [];
   const warnings: NonNullable<ReturnType<typeof purgeEvent>>[] = [];
   let lastCompleteUs: number | undefined;
@@ -46,9 +46,9 @@ async function observe(log: LogStream, cell: Cell, f: ReturnType<typeof fixture>
 }
 
 export async function measure(cell: Cell, out: string, image: string, signal: AbortSignal, sets?: CpuSets,
-  startSampling: () => void = () => {}) {
-  const dbStack = stack(out, image, sets);
-  const sessions: SqlSession[] = [];
+  startSampling: () => void = () => {}, createStack = stack) {
+  const dbStack = createStack(out, image, sets);
+  const sessions: SqlClient[] = [];
   const session = (purpose: string, measured = true) => {
     const sql = dbStack.sql(purpose, measured);
     sessions.push(sql);
@@ -60,14 +60,33 @@ export async function measure(cell: Cell, out: string, image: string, signal: Ab
   try {
     const { app, db } = await dbStack.prepare();
     stop.throwIfAborted();
-    const f = fixture(cell, Date.now() * 1000);
     const seed = session('seed', false);
-    await seed.query(f.seedSql);
-    const actualChecksum = await seed.query(f.checksumSql);
-    const seedRecord = { expectedChecksum: f.expectedChecksum, actualChecksum, taggedAtUs: f.taggedAtUs };
+    await seed.query('SELECT 1;');
+    const seedStartedMs = performance.now();
+    const receiptRows = cell.initialRows + expiringRowsPerOrganization(cell) * cell.active;
+    const seedLeadMs = minimumSeedLeadMs + Math.ceil(receiptRows * 1000 / seedRowsPerSecond);
+    const startMs = seedStartedMs + seedLeadMs;
+    const startUs = (Date.now() + seedLeadMs) * 1000;
+    const f = fixture(cell, startUs);
+    let actualChecksum: string | null = null;
+    let seedError: string | null = null;
+    try {
+      await seed.query(f.seedSql);
+      actualChecksum = await seed.query(f.checksumSql);
+    } catch (error) {
+      if (performance.now() < startMs) throw error;
+      seedError = error instanceof Error ? error.message : 'Seed query failed';
+    }
+    const seedFinishedMs = performance.now();
+    const seedLate = seedFinishedMs >= startMs;
+    const seedMatches = actualChecksum === f.expectedChecksum;
+    const seedRecord = {
+      startUs, expiringRows: f.expiringRows, expectedChecksum: f.expectedChecksum, actualChecksum,
+      taggedAtUs: f.taggedAtUs, seedLeadMs, seedAndChecksumMs: seedFinishedMs - seedStartedMs, seedLate, seedError,
+    };
     await writeFile(join(out, 'seed.json'), JSON.stringify(seedRecord, null, 2) + '\n');
-    if (actualChecksum !== f.expectedChecksum)
-      return { cell, ...seedRecord, judgment: judge(cell, [], [], false) };
+    if (seedLate || !seedMatches)
+      return { cell, ...seedRecord, judgment: judge(cell, [], [], seedMatches, { seedLate }) };
 
     // PostgreSQL has no per-statement latency histogram. Log app statement duration temporarily
     // on this disposable database, with parameters suppressed, and extract only purge DELETEs.
@@ -77,32 +96,30 @@ export async function measure(cell: Cell, out: string, image: string, signal: Ab
       ANALYZE operation_receipts;`);
     seed.stop();
     const sampler = session('sample');
-    const writer = session('expiring', false);
     const liveWriter = cell.live ? session('live', false) : undefined;
     const poller = cell.initialRows ? session('initial') : undefined;
-    await Promise.all([sampler, writer, liveWriter, poller].map(sql => sql?.query('SELECT 1;')));
+    await Promise.all([sampler, liveWriter, poller].map(sql => sql?.query('SELECT 1;')));
     stop.throwIfAborted();
+    // Start discovery close to the fixed cell start so it cannot drain the
+    // tagged Organization during setup. It lies beyond the first 32 probes.
+    await waitUntil(startMs - 600, stop);
     await dbStack.start(app);
     let ready = false;
     const startupDeadline = performance.now() + 10_000;
     while (performance.now() < startupDeadline) {
       const startupLog = await dbStack.logs(app);
-      if (events(startupLog).some(event => event.kind === 'ready')) {
+      const listening = events(startupLog).find(event => event.kind === 'ready');
+      if (listening) {
+        if (listening.atUs >= startUs) throw new Error('Server did not start before planned cell start');
         ready = true;
         break;
       }
       await sleep(50, undefined, { signal: stop });
     }
     if (!ready) throw new Error('Server did not emit server_listening');
-    // The tagged Organization falls beyond the first 32 probes, so the first tick
-    // runs before the cell without visiting that Organization.
-    const leadMs = 600;
-    const startMs = performance.now() + leadMs;
-    const startUs = (Date.now() + leadMs) * 1000;
     const clock = { startMs, startUs, endUs: startUs + cell.seconds * 1_000_000 };
     const endMs = startMs + cell.seconds * 1000;
-    const arrivals = writeArrivals('expiring', cell, f, writer, clock, stop);
-    const live = liveWriter ? writeArrivals('live', cell, f, liveWriter, clock, stop) : Promise.resolve(null);
+    const live = liveWriter ? writeLive(cell, f, liveWriter, clock, stop) : Promise.resolve(null);
     const polls = poller ? pollInitial(cell, f, poller, clock, stop) : Promise.resolve([]);
     const appWindow = (async () => {
       await waitUntil(startMs, stop);
@@ -124,7 +141,7 @@ export async function measure(cell: Cell, out: string, image: string, signal: Ab
         }),
       ]);
     })();
-    const [expiring, nonExpiring, initialPolls, observed] = await Promise.all([arrivals, live, polls, appWindow]);
+    const [nonExpiring, initialPolls, observed] = await Promise.all([live, polls, appWindow]);
     const [serverLog, dbLog] = await Promise.all([dbStack.logs(app), dbStack.logs(db)]);
     await writeFile(join(out, 'server.jsonl'), serverLog);
 
@@ -147,9 +164,9 @@ export async function measure(cell: Cell, out: string, image: string, signal: Ab
     if (!observed.ready || observedIndex !== observed.boundaries.length) throw new Error('Server log observation failed');
     const durations = purgeDurations(dbLog, clock.startUs, clock.endUs);
     await writeFile(join(out, 'purge-statement-ms.json'), JSON.stringify(durations) + '\n');
-    const judgment = judge(cell, boundaries, initialPolls, true);
+    const judgment = judge(cell, boundaries, initialPolls, true, { live: nonExpiring });
     return {
-      cell, ...seedRecord, startUs, endUs: clock.endUs, arrivals: { expiring, live: nonExpiring }, boundaries, initialPolls, judgment,
+      cell, ...seedRecord, endUs: clock.endUs, arrivals: { live: nonExpiring }, boundaries, initialPolls, judgment,
       diagnostics: {
         warnings, tickBudgetOverruns: overruns.length,
         overrunTimestampsUs: overruns.map(event => event.atUs), purgeStatements: durations.length,

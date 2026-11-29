@@ -58,7 +58,7 @@ export function stack(out: string, image: string, sets?: CpuSets) {
       }
       return { app, db };
     },
-    sql(purpose: string, measured: boolean) {
+    sql(purpose: string, measured: boolean): Pick<SqlSession, 'query' | 'stop'> {
       const options = '-c timezone=UTC -c statement_timeout=100ms';
       const placement = sets ? ['--cpuset-cpus', cpuList(sets.client), '--cgroup-parent', measurementSlice] : [];
       return new SqlSession(['run', '--rm', '-i', '--pull', 'never', '--label', label,

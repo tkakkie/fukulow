@@ -1,4 +1,4 @@
-import { completionSeconds, marginUs, reachSeconds, sampleLimitMs, type Cell } from './cells.ts';
+import { completionSeconds, liveCommitLimitMs, marginUs, reachSeconds, sampleLimitMs, type Cell } from './cells.ts';
 
 export type Backlog = { rows: number; oldestUs: number };
 export type Values = { organizations: Record<string, Backlog>; total: Backlog };
@@ -26,7 +26,13 @@ export const cutoff = (atUs: number, lastCompleteUs: number | undefined) =>
 const grew = (current: Backlog, previous: Backlog) =>
   current.rows > previous.rows || current.oldestUs > previous.oldestUs;
 
-export function judge(cell: Cell, boundaries: readonly Boundary[], polls: readonly Poll[], seedMatches: boolean) {
+type LoadChecks = {
+  seedLate?: boolean;
+  live?: { lateBatches: number; scheduledRows: number; committedRows: number } | null;
+};
+
+export function judge(cell: Cell, boundaries: readonly Boundary[], polls: readonly Poll[], seedMatches: boolean,
+  { seedLate, live }: LoadChecks = {}) {
   const invalid: string[] = [];
   const failures: string[] = [];
   const sweeps = [];
@@ -34,6 +40,12 @@ export function judge(cell: Cell, boundaries: readonly Boundary[], polls: readon
   let initialRun = 0;
   let lastComplete: Boundary | undefined;
   if (!seedMatches) invalid.push('Seed checksum mismatch');
+  if (seedLate) invalid.push('Seed and checksum did not finish before planned cell start');
+  if (cell.live && live) {
+    if (live.lateBatches) invalid.push(`Live batches more than ${liveCommitLimitMs} ms late: ${live.lateBatches}`);
+    if (live.committedRows < live.scheduledRows)
+      invalid.push(`Live row shortfall: ${live.committedRows} committed of ${live.scheduledRows} scheduled`);
+  }
   if (boundaries.some(boundary => !samplePresent(boundary.sample))) invalid.push('Missing sweep sample');
 
   for (let index = 1; index < boundaries.length; index++) {

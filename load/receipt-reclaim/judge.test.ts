@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { cells, marginUs } from './cells.ts';
+import { fixture } from './fixture.ts';
 import { cutoff, judge, overall, type Boundary, type Values } from './judge.ts';
+import { writeLive } from './workload.ts';
 
 const [r1, r2, n0] = cells;
 const values = (rows = 0, oldestUs = 0): Values => ({ organizations: { busy: { rows, oldestUs } }, total: { rows, oldestUs } });
@@ -88,6 +90,38 @@ test('missing samples and a seed mismatch invalidate the cell', () => {
   const result = judge(r2, slow, [], true);
   assert.equal(result.verdict, 'INVALID');
   assert.equal(result.incomplete, 2);
+});
+
+test('one live batch more than 1 s late invalidates an otherwise passing cell', async t => {
+  const cell = { ...r2, seconds: 0.2 };
+  let elapsedMs = 0;
+  t.mock.method(performance, 'now', () => elapsedMs);
+  const clock = { startMs: 0, startUs: Date.UTC(2026, 0, 10) * 1000, endUs: 0 };
+  const f = fixture(cell, clock.startUs);
+  const sql = { query: async () => { elapsedMs += 1000; return '200'; } };
+  const signal = new AbortController().signal;
+  const onLimit = await writeLive(cell, f, sql, clock, signal);
+  assert.equal(onLimit.lateBatches, 0);
+  assert.equal(judge(cell, trace(), [], true, { live: onLimit }).verdict, 'PASS');
+  elapsedMs = 1;
+  const late = await writeLive(cell, f, sql, clock, signal);
+  assert.equal(late.lateBatches, 1);
+  assert.equal(late.committedRows, late.scheduledRows);
+  const result = judge(cell, trace(), [], true, { live: late });
+  assert.equal(result.verdict, 'INVALID');
+  assert.deepEqual(result.invalid, ['Live batches more than 1000 ms late: 1']);
+});
+
+test('committing fewer live rows than scheduled invalidates an otherwise passing cell', async () => {
+  const cell = { ...r2, seconds: 0.2 };
+  const clock = { startMs: performance.now(), startUs: Date.UTC(2026, 0, 10) * 1000, endUs: 0 };
+  const f = fixture(cell, clock.startUs);
+  const live = await writeLive(cell, f, { query: async () => '199' }, clock, new AbortController().signal);
+  assert.equal(live.scheduledRows, 200);
+  assert.equal(live.committedRows, 199);
+  const result = judge(cell, trace(), [], true, { live });
+  assert.equal(result.verdict, 'INVALID');
+  assert.deepEqual(result.invalid, ['Live row shortfall: 199 committed of 200 scheduled']);
 });
 
 test('R1-D uses 272 elapsed seconds, with reach diagnostic only and missing polls invalid', () => {

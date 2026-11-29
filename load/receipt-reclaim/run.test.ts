@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { hostRecord } from '../harness-core/host-record.ts';
+import { smoke } from './cells.ts';
+import { fixture } from './fixture.ts';
 import { judge } from './judge.ts';
 
 test('an R1 seed checksum mismatch stops before R2 and N0 and records a setup failure', async t => {
@@ -25,7 +27,8 @@ test('an R1 seed checksum mismatch stops before R2 and N0 and records a setup fa
       if (seedMatches) startSampling?.();
       return {
         cell, expectedChecksum: 'expected', actualChecksum: seedMatches ? 'expected' : 'mismatch',
-        taggedAtUs: 0, judgment: judge(cell, [], [], seedMatches),
+        startUs: 0, taggedAtUs: 0, expiringRows: 0, seedLeadMs: 0, seedAndChecksumMs: 0,
+        seedLate: false, seedError: null, judgment: judge(cell, [], [], seedMatches),
       };
     },
   });
@@ -36,4 +39,53 @@ test('an R1 seed checksum mismatch stops before R2 and N0 and records a setup fa
   assert.deepEqual({ outcome, sampling, evidence }, { outcome: 'setup-failure', sampling: false, evidence: false });
   const { judgment } = JSON.parse(readFileSync(join(out, 'R1', 'result.json'), 'utf8'));
   assert.ok(judgment.invalid.includes('Seed checksum mismatch'));
+});
+
+test('a matching checksum completed at the planned start is a pre-sampling setup failure', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'receipt-reclaim-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const cwd = process.cwd();
+  process.chdir(resolve(import.meta.dirname, '../..'));
+  t.after(() => process.chdir(cwd));
+  const { run } = await import('./run.ts');
+  const { measure } = await import('./measure.ts');
+  t.mock.method(console, 'log', () => {});
+
+  const startTime = Date.UTC(2026, 0, 10);
+  t.mock.method(Date, 'now', () => startTime);
+  let elapsedMs = 0;
+  t.mock.method(performance, 'now', () => elapsedMs);
+  // Smoke seeds 560 receipts. Its lead is 5 s plus 12 ms for those receipts.
+  const leadMs = 5012;
+  const expected = fixture(smoke, (startTime + leadMs) * 1000);
+  const queries: string[] = [];
+  const out = join(directory, 'run');
+  const verdict = await run({ mode: 'smoke', out, image: 'test', imageId: 'test' }, {
+    recordHost: path => ({ ...hostRecord(path, () => null), platform: 'test' }),
+    measureCell: (cell, path, image, signal, sets, startSampling) =>
+      measure(cell, path, image, signal, sets, startSampling, () => ({
+        prepare: async () => ({ app: 'app', db: 'db' }),
+        sql: () => ({
+          query: async sql => {
+            queries.push(sql);
+            if (sql !== expected.checksumSql) return '';
+            elapsedMs = leadMs;
+            return expected.expectedChecksum;
+          },
+          stop: () => {},
+        }),
+        start: () => assert.fail('Late seed started the server'),
+        logs: () => assert.fail('Late seed read logs'),
+        appLogs: () => assert.fail('Late seed began sampling'),
+        down: async () => {},
+      })),
+  });
+  assert.deepEqual(queries, ['SELECT 1;', expected.seedSql, expected.checksumSql]);
+  assert.equal(verdict, 'INVALID');
+  const { outcome, sampling, evidence } = JSON.parse(readFileSync(join(out, 'status.json'), 'utf8'));
+  assert.deepEqual({ outcome, sampling, evidence }, { outcome: 'setup-failure', sampling: false, evidence: false });
+  const result = JSON.parse(readFileSync(join(out, 'smoke', 'result.json'), 'utf8'));
+  assert.equal(result.actualChecksum, result.expectedChecksum);
+  assert.equal(result.seedLate, true);
+  assert.ok(result.judgment.invalid.includes('Seed and checksum did not finish before planned cell start'));
 });

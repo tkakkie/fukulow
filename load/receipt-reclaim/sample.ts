@@ -3,7 +3,7 @@ import { timestamp, type Fixture } from './fixture.ts';
 import type { Backlog, Sample, Values } from './judge.ts';
 import type { SqlSession } from './sql.ts';
 
-export async function sample(sql: SqlSession, f: Fixture, atUs: number, cutoffUs: number): Promise<Sample | null> {
+export async function sample(sql: Pick<SqlSession, 'query'>, f: Fixture, atUs: number, cutoffUs: number): Promise<Sample | null> {
   const start = performance.now();
   const eventToQueryMs = (Date.now() * 1000 - atUs) / 1000;
   const result = await sql.query(`

@@ -7,7 +7,7 @@ import { sqlState } from '../harness-core/postgres.ts';
 export class SqlSession {
   private child;
   private marker = randomUUID();
-  private pending?: { lines: string[]; finish: (state: string) => void };
+  private pending?: { lines: string[]; finish: (state: string, rowCount?: string) => void };
   private closed = false;
   private stderr = '';
 
@@ -18,28 +18,30 @@ export class SqlSession {
     this.child.on('error', () => this.stop());
     this.child.on('close', () => this.stop());
     createInterface({ input: this.child.stdout }).on('line', line => {
-      if (line.startsWith(this.marker + ' ')) this.pending?.finish(line.split(' ')[1]);
-      else this.pending?.lines.push(line);
+      if (line.startsWith(this.marker + ' ')) {
+        const [, state, rowCount] = line.split(' ');
+        this.pending?.finish(state, rowCount);
+      } else this.pending?.lines.push(line);
     });
   }
 
-  query(sql: string, missingOnTimeout = false): Promise<string | null> {
+  query(sql: string, missingOnTimeout = false, output: 'rows' | 'rowCount' = 'rows'): Promise<string | null> {
     if (this.closed && missingOnTimeout) return Promise.resolve(null);
     if (this.closed || this.pending) throw new Error('SQL session closed or already busy');
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => this.stop(), missingOnTimeout ? 2000 : 120_000);
       this.pending = {
         lines: [],
-        finish: state => {
+        finish: (state, rowCount) => {
           clearTimeout(timer);
           const result = this.pending?.lines.join('\n') ?? '';
           this.pending = undefined;
-          if (state === '00000') resolve(result);
+          if (state === '00000') resolve(output === 'rowCount' ? rowCount ?? null : result);
           else if (missingOnTimeout && (state === '57014' || state === 'closed')) resolve(null);
           else reject(new Error(`PostgreSQL query failed (${sqlState(this.stderr) ?? state})`));
         },
       };
-      this.child.stdin.write(`\\set ON_ERROR_STOP ${missingOnTimeout ? 'off' : 'on'}\n${sql}\n\\echo ${this.marker} :SQLSTATE\n`);
+      this.child.stdin.write(`\\set ON_ERROR_STOP ${missingOnTimeout ? 'off' : 'on'}\n${sql}\n\\echo ${this.marker} :SQLSTATE :ROW_COUNT\n`);
     });
   }
 

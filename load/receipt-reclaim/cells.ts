@@ -4,6 +4,13 @@ export const completionSeconds = 272;
 export const sampleLimitMs = 100;
 export const fixtureSeed = 'PREREG-883-v3';
 export const bucketMs = 200;
+export const expiryTailSeconds = 60;
+// Seed planning (lead) and the INVALID thresholds approved in PREREG-883 rev 3.2.
+export const minimumSeedLeadMs = 5_000;
+export const seedRowsPerSecond = 50_000;
+export const liveCommitLimitMs = 1_000;
+
+export const expiringRowsPerOrganization = (cell: Cell) => Math.ceil((cell.seconds + expiryTailSeconds) * cell.rate);
 
 export type Cell = {
   id: string;

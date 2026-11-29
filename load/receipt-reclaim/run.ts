@@ -111,7 +111,10 @@ export async function run({ mode, out, image, imageId, job, session, sets }: Run
       `#883 ${mode} — ${verdict}`, 'D6 comparison on the aligned sample (M = 2 s).',
       `R1-D uses ${completionSeconds} s as this measurement's threshold. It carries no product guarantee.`,
       ...(mode !== 'recorded' ? ['This stage is for validation only.'] : []),
-      ...results.map(result => `${result.cell} ${result.verdict} — ${result.diagnostics}`),
+      ...results.flatMap(result => [
+        `${result.cell} ${result.verdict} — ${result.diagnostics}`,
+        ...result.reasons.map(reason => `  ${reason}`),
+      ]),
       ...(mode !== 'smoke' && results.find(result => result.cell === 'N0')?.verdict === 'PASS'
         ? ['The negative control did not detect backlog growth.'] : []),
       ...(error ? [error] : []),
