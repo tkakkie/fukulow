@@ -21,6 +21,18 @@ impl NoticeBudget {
         Self { semaphore, gauges }
     }
 
+    fn for_pool(
+        pool: &sqlx::PgPool,
+        override_permits: Option<usize>,
+        gauges: Option<Arc<NoticePermitGauges>>,
+    ) -> Self {
+        let half = pool.options().get_max_connections() as usize / 2;
+        Self::new(
+            override_permits.unwrap_or(half.saturating_sub(1).max(1)),
+            gauges,
+        )
+    }
+
     pub(super) fn measurement(budget: &OnceLock<Self>) -> Option<&NoticePermitGauges> {
         match budget.get() {
             Some(budget) => budget.gauges.as_deref(),
@@ -38,6 +50,21 @@ impl NoticeBudget {
     }
 }
 
+impl super::Activity {
+    // Set permits_total before the sampler can run, even if no query needs a permit yet.
+    pub(crate) fn initialize_measured_notice_budget(
+        &self,
+        pool: &sqlx::PgPool,
+        override_permits: Option<usize>,
+    ) {
+        if let Some(gauges) = notice_permit_gauges() {
+            self.notice_queries.get_or_init(|| {
+                NoticeBudget::for_pool(pool, override_permits, Some(gauges.clone()))
+            });
+        }
+    }
+}
+
 pub(super) async fn notice_query_slot<'a>(
     budget: &'a OnceLock<NoticeBudget>,
     pool: &sqlx::PgPool,
@@ -48,13 +75,8 @@ pub(super) async fn notice_query_slot<'a>(
     // socket retries cannot queue ahead of it. At the minimum pool size (3),
     // allow one query from each lane and leave one connection for other work.
     // Take the permit before checkout and release it before backoff or handoff.
-    let budget = budget.get_or_init(|| {
-        let half = pool.options().get_max_connections() as usize / 2;
-        NoticeBudget::new(
-            half.saturating_sub(1).max(1),
-            notice_permit_gauges().cloned(),
-        )
-    });
+    let budget =
+        budget.get_or_init(|| NoticeBudget::for_pool(pool, None, notice_permit_gauges().cloned()));
     let wait = budget
         .gauges
         .as_deref()

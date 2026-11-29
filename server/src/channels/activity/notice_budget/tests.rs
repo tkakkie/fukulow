@@ -20,6 +20,17 @@ fn budget(record: bool) -> (OnceLock<NoticeBudget>, Arc<NoticePermitGauges>) {
     (OnceLock::from(budget), gauges)
 }
 
+#[tokio::test]
+async fn measured_notice_budget_reports_effective_permits_at_pool_twenty() {
+    let pool = pool();
+    for (override_permits, expected) in [(None, 9), (Some(12), 12), (Some(15), 15)] {
+        let gauges = Arc::<NoticePermitGauges>::default();
+        let budget = NoticeBudget::for_pool(&pool, override_permits, Some(gauges.clone()));
+        assert_eq!(budget.semaphore.available_permits(), expected);
+        assert_eq!(gauges.permits_total.load(Relaxed), expected as u64);
+    }
+}
+
 fn poll<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
     future.poll(&mut Context::from_waker(Waker::noop()))
 }

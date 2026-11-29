@@ -43,6 +43,36 @@ fn startup_rejects_invalid_measurement_send_buffers_before_database_access() {
 }
 
 #[test]
+fn startup_requires_measurement_opt_in_for_notice_permits() {
+    let mut server = server_command();
+    server.env("FUKULOW_MEASUREMENT_NOTICE_PERMITS", "12");
+    let diagnostic = "FUKULOW_MEASUREMENT_NOTICE_PERMITS requires FUKULOW_REVOCATION_MEASUREMENT=1";
+    assert_config_error(server.output().unwrap(), diagnostic);
+    assert_config_error(
+        server
+            .env("FUKULOW_REVOCATION_MEASUREMENT", "0")
+            .output()
+            .unwrap(),
+        diagnostic,
+    );
+}
+
+#[test]
+fn startup_rejects_invalid_measurement_notice_permits() {
+    for invalid in ["", "9", "20", "secret-permits"] {
+        let output = server_command()
+            .env("FUKULOW_REVOCATION_MEASUREMENT", "1")
+            .env("FUKULOW_MEASUREMENT_NOTICE_PERMITS", invalid)
+            .output()
+            .unwrap();
+        assert_config_error(
+            output,
+            "FUKULOW_MEASUREMENT_NOTICE_PERMITS must be 12 or 15",
+        );
+    }
+}
+
+#[test]
 fn measured_server_requires_a_new_dedicated_trace_file_in_both_modes() {
     let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
     std::fs::create_dir(&dir).unwrap();
@@ -317,6 +347,7 @@ fn startup_names_invalid_configuration_without_echoing_values() {
 
     for name in [
         "FUKULOW_ADDR",
+        "FUKULOW_MEASUREMENT_NOTICE_PERMITS",
         "FUKULOW_WS_ALLOWED_ORIGINS",
         "FUKULOW_TRUSTED_PROXIES",
         "FUKULOW_CLIENT_IP_HEADER",

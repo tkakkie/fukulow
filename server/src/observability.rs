@@ -67,7 +67,7 @@ where
     )
 }
 
-pub(crate) fn revocation_measurement_enabled() -> bool {
+pub fn revocation_measurement_enabled() -> bool {
     *MEASURE_REVOCATIONS
 }
 

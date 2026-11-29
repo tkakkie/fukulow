@@ -7,6 +7,7 @@ mod measurement_listener;
 mod probe;
 
 const USAGE: &str = "Usage: fukulow-server [init --version TAG@sha256:DIGEST [--domain HOST] [--proxy caddy|nginx|none] | probe | migrate [roles] | rotate-history-generation <organization UUID | --all>]";
+const NOTICE_PERMITS_ENV: &str = "FUKULOW_MEASUREMENT_NOTICE_PERMITS";
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     fukulow_server::observability::init()?;
@@ -25,12 +26,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .into()
         });
     }
-    let trace = if command.is_empty() {
-        fukulow_server::observability::revocation_trace::start()?
+    let (notice_permits, trace) = if command.is_empty() {
+        (
+            measurement_notice_permits()?,
+            fukulow_server::observability::revocation_trace::start()?,
+        )
     } else {
-        None
+        (None, None)
     };
-    let result = server_main(command);
+    let result = server_main(command, notice_permits);
     if let Some(trace) = trace {
         let drained = trace.finish();
         result?;
@@ -39,8 +43,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     result
 }
 
+fn measurement_notice_permits() -> Result<Option<usize>, Box<dyn std::error::Error>> {
+    let Some(value) = optional_env(NOTICE_PERMITS_ENV)? else {
+        return Ok(None);
+    };
+    if !fukulow_server::observability::revocation_measurement_enabled() {
+        return Err(
+            "FUKULOW_MEASUREMENT_NOTICE_PERMITS requires FUKULOW_REVOCATION_MEASUREMENT=1".into(),
+        );
+    }
+    match value.as_str() {
+        "12" => Ok(Some(12)),
+        "15" => Ok(Some(15)),
+        _ => Err("FUKULOW_MEASUREMENT_NOTICE_PERMITS must be 12 or 15".into()),
+    }
+}
+
 #[tokio::main]
-async fn server_main(command: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
+async fn server_main(
+    command: Vec<String>,
+    notice_permits: Option<usize>,
+) -> Result<(), Box<dyn std::error::Error>> {
     match command.as_slice() {
         [] => {}
         [command] if command == "migrate" => {
@@ -156,22 +179,24 @@ async fn server_main(command: Vec<String>) -> Result<(), Box<dyn std::error::Err
         shutdown.clone(),
     ));
     let metrics = tokio::spawn(fukulow_server::observability::report_periodically());
+    let state = AppState {
+        pool,
+        shutdown,
+        cookie_secure,
+        setup_token,
+        sign_in_throttle,
+        account_security_throttle: Default::default(),
+        message_delivery: fukulow_server::messages::Delivery::with_send_limit(send_limit),
+        session_changes: Default::default(),
+        session_cleanup: Default::default(),
+        ws_allowed_origins,
+        socket_gate: Default::default(),
+    };
+    state.initialize_measured_notice_budget(notice_permits);
     let revocation_holds_sampler = fukulow_server::spawn_revocation_holds_sampler();
     let completed = fukulow_server::serve(
         listener.tap_io(move |stream| measurement_listener::apply(stream, send_buffer)),
-        AppState {
-            pool,
-            shutdown,
-            cookie_secure,
-            setup_token,
-            sign_in_throttle,
-            account_security_throttle: Default::default(),
-            message_delivery: fukulow_server::messages::Delivery::with_send_limit(send_limit),
-            session_changes: Default::default(),
-            session_cleanup: Default::default(),
-            ws_allowed_origins,
-            socket_gate: Default::default(),
-        },
+        state,
         ServeOptions {
             search_engine,
             allowed_host,

@@ -79,6 +79,15 @@ pub struct AppState {
     pub socket_gate: realtime::SocketGate,
 }
 
+impl AppState {
+    pub fn initialize_measured_notice_budget(&self, override_permits: Option<usize>) {
+        self.message_delivery
+            .channel_access
+            .activity
+            .initialize_measured_notice_budget(&self.pool, override_permits);
+    }
+}
+
 #[cfg(test)]
 impl AppState {
     /// Application queries run as the restricted, RLS-subject test role (#314);
