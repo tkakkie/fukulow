@@ -120,24 +120,24 @@ index f0c6ed45..0840f885 100644
      (elapsed.as_nanos().saturating_add(999) / 1000).min(u128::from(u64::MAX)) as u64
  }
 diff --git a/server/src/main.rs b/server/src/main.rs
-index dcf014a7..edcf9f7e 100644
+index 9fce815b..bcf6159e 100644
 --- a/server/src/main.rs
 +++ b/server/src/main.rs
-@@ -128,9 +128,6 @@ async fn server_main(command: Vec<String>) -> Result<(), Box<dyn std::error::Err
+@@ -94,9 +94,6 @@ async fn server_main(command: Vec<String>) -> Result<(), Box<dyn std::error::Err
          .map_err(database_connection_error)?;
      fukulow_server::database::validate_server_version(&pool).await?;
-     fukulow_server::database::PoolConfig::validate_app_role(&pool).await?;
+     PoolConfig::validate_app_role(&pool).await?;
 -    let pool_metrics = tokio::spawn(fukulow_server::database::report_pool_periodically(
 -        pool.clone(),
 -    ));
      fukulow_server::database::validate_migrations(&pool).await?;
-     let listener = tokio::net::TcpListener::bind(&addr)
+     let listener = tokio::net::TcpListener::bind(&config.addr)
          .await
-@@ -188,7 +185,6 @@ async fn server_main(command: Vec<String>) -> Result<(), Box<dyn std::error::Err
-     reclamation.abort();
-     let _ = reclamation.await;
-     metrics.abort();
--    pool_metrics.abort();
-     if !completed {
-         tracing::warn!(target: "fukulow", event = "shutdown_drain_deadline", send_outcomes = "unknown");
-         // Runtime destruction can outlast the drain deadline while blocking tasks finish.
+@@ -130,7 +127,6 @@ async fn server_main(command: Vec<String>) -> Result<(), Box<dyn std::error::Err
+         (Some(receipt_expiry), true),
+         (Some(reclamation), true),
+         (Some(metrics), false),
+-        (Some(pool_metrics), false),
+     ];
+     let completed = fukulow_server::serve(
+         listener.tap_io(move |stream| measurement_listener::apply(stream, config.send_buffer)),
