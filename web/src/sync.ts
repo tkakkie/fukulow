@@ -309,6 +309,8 @@ export function createSync(options: SyncOptions) {
         break
       }
       case 'send': {
+        if (channelAccess.isRevoked(effect.channel)) break
+        const accessGen = channelAccess.generation(effect.channel)
         const result = await request(() => transport.sendMessage(effect.channel,
           { history_generation: effect.history_generation, client_message_id: effect.client_message_id, body: effect.body,
             ...(effect.reply_to ? { reply_to: effect.reply_to } : {}),
@@ -318,6 +320,11 @@ export function createSync(options: SyncOptions) {
         }))
         // Close cancels the wait while detached sends still observe definite refusals.
         if (result.timedOut) composerDrafts.dropSubmitted(effect.client_message_id)
+        if (result.ok && !channelAccess.isCurrent(effect.channel, accessGen)) break
+        if (!result.ok && channelAccess.isRevoked(effect.channel)) {
+          reportAccess(result)
+          if (!api.isChannelDenial(result, { statuses: [403, 404] })) break
+        }
         await dispatch(result.ok ? { type: 'ack', request: effect.id, message: result.data }
           : { type: 'send_failed', request: effect.id, retryAfterMs: result.retryAfterMs, ...api.normalizedFailure(result) })
         break

@@ -74,6 +74,8 @@ export function createSearchAnchor(sync: ReturnType<typeof createSync>, reads: R
       const guarded: SearchRequest = {
         ...request,
         isCurrent: () => request.isCurrent() && channelAccess.isCurrent(channelId, accessGen),
+        run: read => request.run(signal =>
+          channelAccess.isCurrent(channelId, accessGen) ? read(signal) : Promise.resolve({ ok: false, kind: 'network' } as never)),
       }
       installed = await executeRead(guarded, mode)
     }, () => {
@@ -276,12 +278,18 @@ export function createSearchAnchor(sync: ReturnType<typeof createSync>, reads: R
       return
     }
     if (state.historyEpoch !== old.historyEpoch || (prior?.cursor != null && channel?.cursor === null)) {
+      if (channelAccess.isRevoked(id)) {
+        requests.cancel()
+        if (!isFrozenTopic(w) && w.status !== 'missing') missing(w)
+        return
+      }
       requests.cancel()
       clearWindow()
       publish(initial(w.target))
       void read()
       return
     }
+    if (channelAccess.isRevoked(id)) return
     if (w.status === 'missing' || !changed.has(id) || !channel?.watched) return
     if (!prior?.watched && w.status === 'loading') { void read(); return }
     const incoming = records?.get(id) ?? []
@@ -339,9 +347,21 @@ export function createSearchAnchor(sync: ReturnType<typeof createSync>, reads: R
       publish({ ...w, messages, detached })
     }
   })
+  const isFrozenTopic = (w: View) => Boolean(w.target.topicId && !w.target.replyRootId) && w.status === 'ready'
   const stopAccess = channelAccess.subscribe(change => {
-    if (change.kind === 'revoke' && view && view.target.channelId === change.channelId && view.status !== 'missing') {
-      missing(view)
+    if (!view || view.target.channelId !== change.channelId) return
+    if (change.kind === 'revoke' && view.status !== 'missing') {
+      if (isFrozenTopic(view)) {
+        requests.cancel()
+        publish({ ...view, status: 'ready', paging: false, pageError: undefined, hasOlder: false, hasNewer: false })
+      } else {
+        missing(view)
+      }
+    } else if (change.kind === 'grant' && change.wasRevoked) {
+      requests.cancel()
+      clearWindow()
+      publish(initial(view.target))
+      void read()
     }
   })
   return {

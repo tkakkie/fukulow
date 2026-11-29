@@ -177,8 +177,13 @@ export function createReplies(sync: Sync, options: { api: RepliesApi; requestTim
     w.read = token; w.loading = true; w.error = false; notify(new Set([channel]))
     const isCurrent = () => current(channel, w) && channelAccess.isCurrent(channel, accessGen) && w.read === token && sync.get().channels[channel]?.versionEpoch === versionEpoch
     const anchor = w.anchor.id, generation = sync.get().historyGeneration
-    const operation = Promise.resolve().then(() => options.api.listReplyChain(channel, anchor, { history_generation: generation, as_of_seq: requestedW, after_seq: requestedAfter }))
-      .catch((): Result<ReplyChainPage> => ({ ok: false, kind: 'network' }))
+    const operation = channelAccess.defer(
+      channel,
+      accessGen,
+      () => options.api.listReplyChain(channel, anchor, { history_generation: generation, as_of_seq: requestedW, after_seq: requestedAfter }),
+      { ok: false, kind: 'network' } as Result<ReplyChainPage>,
+      isCurrent,
+    )
     observeReadAccess(sync, operation, session, () => sessionToken)
     const apply = operation.then(result => {
       if (!isCurrent()) return

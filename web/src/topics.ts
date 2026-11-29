@@ -33,7 +33,7 @@ type Paging = { asOfSeq?: number; before?: number; through?: number; hasMore: bo
 type TopicWindow = { asOfSeq?: number; messages: Map<number, Message>; before?: number; through?: number; initialized: boolean; hasMore: boolean; hasNewer: boolean; following: boolean; newerCount: number; loading: boolean; error: boolean; notFound: boolean }
 const paging = (): Paging => ({ hasMore: true, hasNewer: false, following: true, newerCount: 0, loading: false, error: false })
 const topicWindow = (): TopicWindow => ({ messages: new Map(), initialized: false, hasMore: true, hasNewer: false, following: true, newerCount: 0, loading: false, error: false, notFound: false })
-const window = (channel: string, generation: number, accessGen: number) => ({ channel, generation, accessGen, main: paging(), list: paging(), messages: new Map<number, Message>(),
+const window = (channel: string, generation: number, accessGen: number) => ({ channel, generation, accessGen, revoked: false, main: paging(), list: paging(), messages: new Map<number, Message>(),
   listRead: Promise.resolve(), listVersion: 0, listPage: undefined as symbol | undefined,
   moveRefresh: undefined as { main: boolean; list: boolean; summaries: Set<string> } | undefined,
   activeTopic: undefined as string | undefined,
@@ -147,12 +147,13 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
       const w = windows.get(id)
       if (w) {
         const before = previous.channels[id], after = next.channels[id]
+        const revoked = channelAccess.isRevoked(id)
         if (before && after && before.versionEpoch !== after.versionEpoch) freezeWindow(w)
         if (
           !after ||
           (before?.watched && !after.watched) ||
           (!before?.watched && after.watched && w.unavailable) ||
-          (before?.cursor != null && after.cursor === null) || previous.historyEpoch !== next.historyEpoch
+          (!revoked && ((before?.cursor != null && after.cursor === null) || previous.historyEpoch !== next.historyEpoch))
         ) {
           clearSummaryTimers(w)
           w.messages.clear(); w.baselines.clear(); w.listTopics.clear(); w.reads.clear()
@@ -207,8 +208,19 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
     batching = true
     try { fn() } finally { batching = false }
   }
+  const clearWindow = (channel: string, w: Window) => {
+    clearSummaryTimers(w)
+    w.messages.clear(); w.baselines.clear(); w.listTopics.clear(); w.reads.clear()
+    for (const t of w.topics.values()) t.messages.clear()
+    w.topics.clear()
+    clearActivity(channel); windows.delete(channel)
+  }
   const getWindow = (channel: string) => {
     let w = windows.get(channel)
+    if (w && w.revoked && !channelAccess.isRevoked(channel)) {
+      clearWindow(channel, w)
+      w = undefined
+    }
     if (!w) {
       windows.set(channel, w = window(channel, nextGeneration++, channelAccess.generation(channel)))
       rememberTopicMessages(w.evidence, sync.get().channels[channel]?.messages ?? [])
@@ -219,6 +231,7 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
     const w = windows.get(change.channelId)
     if (!w) return
     if (change.kind === 'revoke') {
+      w.revoked = true
       clearActivity(change.channelId)
       freezeWindow(w)
       w.messages.clear(); w.baselines.clear(); w.mainTopics.clear(); w.listTopics.clear(); w.mainPositions.clear()
@@ -227,12 +240,8 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
         if (topicId !== w.activeTopic) { t.messages.clear(); w.topics.delete(topicId) }
       }
       notify(change.channelId)
-    } else if (change.kind === 'grant' && change.wasRevoked && w.accessGen < change.generation) {
-      clearSummaryTimers(w)
-      w.messages.clear(); w.baselines.clear(); w.listTopics.clear(); w.reads.clear()
-      for (const t of w.topics.values()) t.messages.clear()
-      w.topics.clear()
-      clearActivity(change.channelId); windows.delete(change.channelId)
+    } else if (change.kind === 'grant' && change.wasRevoked && w.revoked) {
+      clearWindow(change.channelId, w)
       notify(change.channelId)
     }
   })
@@ -292,14 +301,15 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
     let earlyFallback = false
     if (early && !isCurrent()) {
       const active = sync.get().channels[channel]
-      if (bootstrap && early.signal.aborted && !closed && sync.get().running && sync.get().organization === 'available' &&
+      if (bootstrap && early.signal.aborted && !channelAccess.isRevoked(channel) && !closed &&
+        sync.get().running && sync.get().organization === 'available' &&
         windows.get(channel) === w && !w.unavailable && !w.reads.has(slot) && w.main.asOfSeq === undefined &&
         active?.watched && active.state !== 'unavailable' &&
         active.cursor === null && !active.subscription && active.latest === started?.latest && active.versionEpoch === versionEpoch) {
-        // Cold-start early Timeline was discarded by an access notice before any subscription existed;
-        // issue one fresh post-notice bootstrap read so the server decides C9 or fresh history.
+        // Non-revoked cold-start early Timeline was discarded (e.g. gain notice); issue one fresh bootstrap read.
         earlyFallback = true
         accessGen = channelAccess.generation(channel)
+        w.accessGen = accessGen
         w.reads.set(slot, token)
       } else {
         return { result: { ok: false, kind: 'network' } as Result<T>, isCurrent, startedAt }
@@ -310,7 +320,11 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
     const reuse = !earlyFallback && !early?.signal.aborted && prefetched &&
       (!prefetched.ok || knownGeneration === undefined || prefetched.data?.history_generation === knownGeneration)
     const session = sessionToken
-    const operation = (reuse ? Promise.resolve(prefetched) : Promise.resolve().then(() => { startedAt = stampTopicEvidence(); return run() })).catch((): Result<T> => ({ ok: false, kind: 'network' }))
+    const networkFailure = { ok: false, kind: 'network' } as Result<T>
+    const operation = reuse
+      ? Promise.resolve(prefetched)
+      : channelAccess.defer(channel, accessGen, () => { startedAt = stampTopicEvidence(); return run() }, networkFailure,
+        () => slot.startsWith('summary:') ? current(channel, w) : isCurrent())
     observeReadAccess(sync, operation, session, () => sessionToken)
     const deadline = withTimeout || signal ? deadlines.start<Result<T>>({ ok: false, kind: 'network' }, {
       timeoutMs: withTimeout ? options.requestTimeoutMs ?? 30_000 : undefined,
@@ -318,10 +332,6 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
     }) : undefined
     try {
       const response = reuse ? prefetched : await (deadline ? Promise.race([operation, deadline.until]) : operation)
-      if (earlyFallback && response.ok && channelAccess.isRevoked(channel) && channelAccess.generation(channel) === accessGen) {
-        channelAccess.clearRevoked(channel)
-        accessGen = channelAccess.generation(channel)
-      }
       if (isCurrent() && observeGeneration(sync, response) === 'stale') {
         const result: Result<T> = response.ok ? { ok: false, kind: 'network' } : response
         return { result, isCurrent: () => false, startedAt }

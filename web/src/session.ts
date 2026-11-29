@@ -123,7 +123,7 @@ export function createSession(options: SessionOptions) {
     revoke: id => {
       channelAccess.revoke(id)
       options.initialTimeline?.discard(id)
-      sections.hideChannel(id); dms?.access(id, true); channels.revoke(id); unread.activityRevoke(id); memberControllers.get(id)?.controller.unavailable()
+      sections.hideChannel(id); dms?.access(id, true); channels.revoke(id); unread.activityRevoke(id)
       for (const listener of [...channelRevokeListeners]) listener(id)
     },
     access: id => { channelAccess.grant(id); options.initialTimeline?.discard(id); dms?.access(id); unread.activityAccess(id); topics.activityAccess(id) },
@@ -249,6 +249,9 @@ export function createSession(options: SessionOptions) {
     }) : readChannels(signal, readId))
   }
   const hasUnread = (row: api.Channel): row is api.UnreadChannel => 'as_of_seq' in row && completeCountFields(row)
+  const restoreUnwatchedAccess = (id: string) => {
+    if (channelAccess.isRevoked(id) && sync.get().channels[id]?.watched !== true) channelAccess.grant(id)
+  }
   const channels = createChannels(
     {
       listChannels,
@@ -272,6 +275,7 @@ export function createSession(options: SessionOptions) {
     },
     activity,
     rows => {
+      for (const row of rows) restoreUnwatchedAccess(row.id)
       const baselines = rows.filter(hasUnread)
       if (baselines.length || rows.length === 0) unread.activitySnapshot(baselines)
     },
@@ -282,6 +286,7 @@ export function createSession(options: SessionOptions) {
       unavailable: id => { void sync.channelUnavailable(id) },
       onOpen: channel => unread.activityArchive(channel.id, channel.archived),
       onArchivedSnapshot: rows => {
+        for (const row of rows) restoreUnwatchedAccess(row.id)
         const active = new Set(channels.get().channels.map(c => c.id))
         unread.activityArchivedSnapshot(rows.filter(row => !active.has(row.id)))
       },
@@ -307,7 +312,7 @@ export function createSession(options: SessionOptions) {
     open: (body, signal) => observe(() => dmSource.open(body, signal)),
   }, activity, watched: id => sync.get().channels[id]?.subscription?.confirmed === true,
   waitForReady: true,
-  baseline: (dm, replace) => unread.activityDmSnapshot(dm, replace),
+  baseline: (dm, replace) => { restoreUnwatchedAccess(dm.id); unread.activityDmSnapshot(dm, replace) },
   processed: identity => {
     if (channels.get().selectedId === identity.id) channels.refreshOpen()
     topicComposition.resolveDm(identity.id)
@@ -398,21 +403,26 @@ export function createSession(options: SessionOptions) {
     entry.release?.()
     entry.release = undefined
   }
-  const stopMemberAccess = sync.subscribe(() => {
-    for (const [id, entry] of [...memberControllers]) {
-      if (memberControllers.get(id) !== entry) continue
-      const lost = sync.get().organization === 'unavailable' || sync.get().channels[id]?.state === 'unavailable' || channelAccess.isRevoked(id)
-      const wasLost = entry.lost
-      entry.lost = lost
-      if (lost) {
-        entry.release?.()
-        entry.release = undefined
-        entry.controller.unavailable()
-      } else if (wasLost) {
-        holdMembers(id, entry)
-        entry.controller.reselect()
-      }
+  function reconcileMemberEntry(id: string, entry: MemberEntry) {
+    if (memberControllers.get(id) !== entry) return
+    const lost = sync.get().organization === 'unavailable' || sync.get().channels[id]?.state === 'unavailable' || channelAccess.isRevoked(id)
+    const wasLost = entry.lost
+    entry.lost = lost
+    if (lost) {
+      entry.release?.()
+      entry.release = undefined
+      entry.controller.unavailable()
+    } else if (wasLost) {
+      holdMembers(id, entry)
+      entry.controller.reselect()
     }
+  }
+  const stopMemberAccess = sync.subscribe(() => {
+    for (const [id, entry] of [...memberControllers]) reconcileMemberEntry(id, entry)
+  })
+  const stopMemberChannelAccess = channelAccess.subscribe(change => {
+    const entry = memberControllers.get(change.channelId)
+    if (entry) reconcileMemberEntry(change.channelId, entry)
   })
   const stopFollowing = channels.subscribe(() => {
     const id = channels.get().selectedId
@@ -471,7 +481,7 @@ export function createSession(options: SessionOptions) {
       stopActivity(); activity.close(); capabilities.close()
       navigationTargets.close(); replyCounts.close()
       stopSearchBudget(); searchAnchor.close()
-      stopFollowing(); stopSync(); stopMemberAccess()
+      stopFollowing(); stopSync(); stopMemberAccess(); stopMemberChannelAccess()
       for (const { controller } of [...memberControllers.values()]) controller.close()
       memberControllers.clear()
       channelRevokeListeners.clear()

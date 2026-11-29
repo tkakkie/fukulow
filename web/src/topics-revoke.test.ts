@@ -130,3 +130,63 @@ it('re-grant after A9 revoke discards late pre-revoke Topic projection responses
     await c.sync.close()
   }
 })
+
+it('A9 revoke before the next microtask cancels a queued loadTopic transport call', async () => {
+  const c = topicClient()
+  try {
+    c.topicsApi.listTimeline.mockResolvedValueOnce(ok({
+      history_generation: generation, as_of_seq: 1,
+      items: [{ kind: 'topic', topic: { ...summary('T1', 1, 1), latest_message: msg(1, 'T1') } }],
+      has_more: false,
+    }))
+    await c.boot()
+    const callsBefore = c.topicsApi.listTopicMessages.mock.calls.length
+
+    const loading = c.topics.loadTopic('A', 'T1')
+    // Deliver A9 synchronously before the deferred microtask dispatches the GET.
+    c.sync.channelAccess.revoke('A')
+    await loading
+    await flush()
+
+    expect(c.topicsApi.listTopicMessages).toHaveBeenCalledTimes(callsBefore)
+  } finally {
+    await c.sync.close()
+  }
+})
+
+it('an Organization history reset after A9 revoke preserves the frozen open Topic until C9', async () => {
+  const c = topicClient()
+  try {
+    const t1Msg = { ...msg(1, 'T1'), body: 'frozen across history reset' }
+    c.topicsApi.listTimeline.mockResolvedValueOnce(ok({
+      history_generation: generation, as_of_seq: 2,
+      items: [{ kind: 'topic', topic: { ...summary('T1', 1, 1), latest_message: t1Msg } }],
+      has_more: false,
+    }))
+    await c.boot()
+    c.topicsApi.listTopicMessages.mockResolvedValueOnce(ok({
+      history_generation: generation, as_of_seq: 2, messages: [t1Msg], has_more: false,
+    }))
+    await c.topics.loadTopic('A', 'T1')
+    expect(c.topics.get('A').topic('T1').messages.map(m => m.id)).toEqual(['id1'])
+
+    c.sync.channelAccess.revoke('A')
+    expect(c.topics.get('A').topic('T1').messages.map(m => m.id)).toEqual(['id1'])
+
+    // Trigger an Organization history reset while A is revoked (before C9).
+    c.sync.observeHistoryGeneration('00000000-0000-4000-8000-000000000999')
+    await flush()
+
+    expect(c.sync.get().historyEpoch).toBe(1)
+    expect(c.topics.get('A').topic('T1').messages.map(m => m.id)).toEqual(['id1'])
+    expect(c.topics.get('A').lines).toEqual([])
+
+    // C9 transitions to unavailable while keeping the frozen Topic rows displayed.
+    await c.sync.channelUnavailable('A')
+    await flush()
+    expect(c.topics.get('A').unavailable).toBe(true)
+    expect(c.topics.get('A').topic('T1').messages.map(m => m.id)).toEqual(['id1'])
+  } finally {
+    await c.sync.close()
+  }
+})

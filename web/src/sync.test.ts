@@ -875,3 +875,106 @@ it('re-grant after A9 revoke resets sync history and discards a late pre-revoke 
     await client.sync.close()
   }
 })
+
+it('an already-in-flight gap-fill page is discarded across A9 revoke and across re-grant', async () => {
+  const client = controllerClient()
+  try {
+    await ready(client)
+    // Trigger a gap (seq 102 after cursor 100) and elapse the reorder grace timer so an after_seq gap-fill fetch starts.
+    await client.feed({ type: 'message', kind: 'create', seq: 102, channel: 'A', message: record(102) })
+    await vi.advanceTimersByTimeAsync(1_000)
+    await flush()
+    const gapFill = client.allEffects.filter(e => e.type === 'fetch_history' && e.channel === 'A' && e.page === 'after').at(-1)!
+    expect(gapFill).toBeDefined()
+    const resolveFetch = (effect: typeof gapFill, result: unknown) => (effect.resolve as (r: unknown) => void)(result)
+
+    // Case 1: revoke while gap-fill is in flight, then resolve gap-fill during A9-C9 interval.
+    client.sync.channelAccess.revoke('A')
+    resolveFetch(gapFill, {
+      ok: true,
+      data: {
+        history_generation: '00000000-0000-4000-8000-000000000515',
+        as_of_seq: 102,
+        events: [{ kind: 'create', seq: 101, message: record(101) }],
+        has_more: false,
+      },
+    })
+    await flush()
+    expect(client.sync.get().channels.A.cursor).toBe(100)
+    expect(client.sync.getTimeline('A').get().messages).toEqual([])
+
+    // Case 2: start another gap-fill after re-grant, revoke, re-grant again, and resolve the pre-revoke gap-fill late.
+    client.sync.channelAccess.grant('A')
+    await flush()
+    const freshLatest1 = client.allEffects.filter(e => e.type === 'fetch_history' && e.channel === 'A' && e.page === 'latest').at(-1)!
+    resolveFetch(freshLatest1, { ok: true, data: { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 100, messages: [record(100)], has_more: false } })
+    await flush()
+    await client.feed({ history_generation: '00000000-0000-4000-8000-000000000515', type: 'subscribed', channel_id: 'A', caught_up_seq: 100 })
+    await client.feed({ type: 'message', kind: 'create', seq: 105, channel: 'A', message: record(105) })
+    await vi.advanceTimersByTimeAsync(1_000)
+    await flush()
+    const preRevokeGapFill = client.allEffects.filter(e => e.type === 'fetch_history' && e.channel === 'A' && e.page === 'after').at(-1)!
+    expect(preRevokeGapFill).not.toBe(gapFill)
+
+    client.sync.channelAccess.revoke('A')
+    client.sync.channelAccess.grant('A')
+    await flush()
+    const freshLatest2 = client.allEffects.filter(e => e.type === 'fetch_history' && e.channel === 'A' && e.page === 'latest').at(-1)!
+    resolveFetch(freshLatest2, { ok: true, data: { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 120, messages: [record(120)], has_more: false } })
+    await flush()
+    expect(client.sync.getTimeline('A').get().messages.map(m => m.id)).toEqual(['id120'])
+
+    resolveFetch(preRevokeGapFill, {
+      ok: true,
+      data: {
+        history_generation: '00000000-0000-4000-8000-000000000515',
+        as_of_seq: 105,
+        events: [{ kind: 'create', seq: 104, message: record(104) }],
+        has_more: false,
+      },
+    })
+    await flush()
+    expect(client.sync.getTimeline('A').get().messages.map(m => m.id)).toEqual(['id120'])
+  } finally {
+    await client.sync.close()
+  }
+})
+
+it('a late send ACK during the A9-C9 interval does not settle or remove the visible pending row', async () => {
+  const client = controllerClient()
+  try {
+    await ready(client)
+    void client.sync.getTimeline('A').send('pending before revoke', { topic_name: 'T1' })
+    await flush()
+    const pendingBefore = client.sync.getTimeline('A').get().pending
+    expect(pendingBefore).toHaveLength(1)
+    expect(pendingBefore[0]).toMatchObject({ body: 'pending before revoke', status: 'sending' })
+    const sendEffect = client.allEffects.filter(e => e.type === 'send' && e.channel === 'A').at(-1)!
+    expect(sendEffect).toBeDefined()
+
+    // Deliver A9 revoke, then resolve the pre-revoke send with a 201 ACK before C9.
+    client.sync.channelAccess.revoke('A')
+    ;(sendEffect.resolve as (r: unknown) => void)({
+      ok: true,
+      data: { ...record(101), client_message_id: pendingBefore[0].clientMessageId, body: 'pending before revoke', topic_id: 'T1' },
+    })
+    await flush()
+
+    // The pending row must stay intact during A9-C9 so the frozen Topic view does not change.
+    expect(client.sync.getTimeline('A').get().pending).toHaveLength(1)
+    expect(client.sync.getTimeline('A').get().pending[0]).toMatchObject({
+      clientMessageId: pendingBefore[0].clientMessageId,
+      status: 'sending',
+    })
+
+    // C9 transitions the pending send to failed (discard-only).
+    await client.feed({ type: 'channel_access_lost', channel: 'A' })
+    expect(client.sync.getTimeline('A').get().pending[0]).toMatchObject({
+      clientMessageId: pendingBefore[0].clientMessageId,
+      status: 'failed',
+      retryable: false,
+    })
+  } finally {
+    await client.sync.close()
+  }
+})

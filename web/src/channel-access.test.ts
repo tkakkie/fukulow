@@ -55,3 +55,23 @@ it('tracks per-Channel revoked state, monotonic generations and multi-Channel ca
   expect(access.isRevoked('A')).toBe(false)
   expect(access.generation('A')).toBe(0)
 })
+
+it('defer skips the transport call when access is revoked or advances before the microtask runs', async () => {
+  const access = createChannelAccess()
+  const run = vi.fn(async () => 'live')
+
+  const okResult = await access.defer('A', access.generation('A'), run, 'fallback')
+  expect(okResult).toBe('live')
+  expect(run).toHaveBeenCalledTimes(1)
+
+  const revokedPromise = access.defer('A', access.generation('A'), run, 'fallback')
+  access.revoke('A')
+  expect(await revokedPromise).toBe('fallback')
+  expect(run).toHaveBeenCalledTimes(1)
+
+  access.grant('A')
+  const staleGenPromise = access.defer('A', access.generation('A'), run, 'fallback')
+  access.grant('A')
+  expect(await staleGenPromise).toBe('fallback')
+  expect(run).toHaveBeenCalledTimes(1)
+})

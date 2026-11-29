@@ -162,7 +162,10 @@ export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Top
   }
   async function request<T>(run: () => Promise<Result<T>>, channel?: string): Promise<Result<T>> {
     const account = session
-    const operation = Promise.resolve().then(run).catch((): Result<T> => ({ ok: false, kind: 'network' }))
+    const fallback: Result<T> = { ok: false, kind: 'network' }
+    const operation = channel !== undefined
+      ? channelAccess.defer(channel, channelAccess.generation(channel), run, fallback)
+      : Promise.resolve().then(run).catch(() => fallback)
     observeReadAccess(sync, operation, account, () => session)
     const historyEpoch = sync.get().historyEpoch
     const deadline = deadlines.start<Result<T>>({ ok: false, kind: 'network' }, { channel, timeoutMs: options.requestTimeoutMs ?? 30_000 })

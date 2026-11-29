@@ -14,6 +14,7 @@ export type ChannelAccess = {
   isRevoked(channelId: string): boolean
   generation(channelId: string): number
   isCurrent(channelId: string, expected: number): boolean
+  defer<T>(channelId: string, expected: number, run: () => Promise<T>, fallback: T, extraCheck?: () => boolean): Promise<T>
   capture(): ChannelAccessSnapshot
   revoke(channelId: string): number
   grant(channelId: string): number
@@ -50,6 +51,11 @@ export function createChannelAccess(): ChannelAccess {
     isRevoked,
     generation,
     isCurrent,
+    defer<T>(channelId: string, expected: number, run: () => Promise<T>, fallback: T, extraCheck?: () => boolean): Promise<T> {
+      return Promise.resolve().then(() =>
+        isCurrent(channelId, expected) && (extraCheck ? extraCheck() : true) ? run() : fallback,
+      ).catch(() => fallback)
+    },
     capture() {
       const captured = new Map<string, number>()
       for (const [id, entry] of entries) captured.set(id, entry.generation)

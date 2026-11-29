@@ -585,3 +585,17 @@ it('re-grant after A9 revoke discards a late pre-revoke Reply chain response', a
   expect(c.replies.get('A').messages.map(m => m.id)).toEqual(['id1', 'id10'])
   await c.sync.close()
 })
+
+it('A9 revoke before the next microtask cancels a queued Reply chain transport call', async () => {
+  const c = replyClient(); await c.boot()
+  const callsBefore = c.listReplyChain.mock.calls.length
+
+  const opening = c.replies.open('A', root())
+  c.sync.channelAccess.revoke('A')
+  await opening
+  await flush()
+
+  expect(c.listReplyChain).toHaveBeenCalledTimes(callsBefore)
+  expect(c.replies.get('A').messages).toEqual([])
+  await c.sync.close()
+})

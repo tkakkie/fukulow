@@ -90,3 +90,30 @@ it('re-grant after A9 revoke discards a late pre-revoke Channel list baseline an
     await c.sync.close()
   }
 })
+
+it('A9 revoke before the next microtask cancels queued Unread transport calls', async () => {
+  const c = unreadClient()
+  try {
+    c.rows[0] = row({ id: 'A', as_of_seq: 3, read_seq: 0, main_unread_count: 1, unread_count: 1 })
+    await c.boot()
+    await flush()
+
+    const summaryCallsBefore = c.unreadApi.getTopicSummary.mock.calls.length
+    const markCallsBefore = c.unreadApi.markRead.mock.calls.length
+
+    const visitId = await c.unread.enter({ channel: 'A', topicId: null })
+    expect(visitId).not.toBeNull()
+    c.unread.presented(visitId!, [3])
+    const enteringTopic = c.unread.enter({ channel: 'A', topicId: 'T1' })
+    // Deliver A9 synchronously before the deferred microtask dispatches markRead / getTopicSummary.
+    c.sync.channelAccess.revoke('A')
+    c.unread.activityRevoke('A')
+    await enteringTopic
+    await flush()
+
+    expect(c.unreadApi.getTopicSummary).toHaveBeenCalledTimes(summaryCallsBefore)
+    expect(c.unreadApi.markRead).toHaveBeenCalledTimes(markCallsBefore)
+  } finally {
+    await c.sync.close()
+  }
+})

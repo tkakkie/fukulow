@@ -104,8 +104,13 @@ export function createReplyCounts(sync: Sync, sources: { replies: Replies; topic
     }, options.requestTimeoutMs ?? 30_000) }
     c.batch = batch
     const current = () => !closed && channels.get(id) === c && c.batch === batch && usable(id) && channelAccess.isCurrent(id, accessGen)
-    void Promise.resolve().then(() => current() ? options.api(id, { ids: tickets.map(t => t.root), history_generation: historyGeneration }, abort.signal) : { ok: false, kind: 'network' } as const)
-      .catch((): Result<ReplyCountPage> => ({ ok: false, kind: 'network' }))
+    void channelAccess.defer(
+      id,
+      accessGen,
+      () => options.api(id, { ids: tickets.map(t => t.root), history_generation: historyGeneration }, abort.signal),
+      { ok: false, kind: 'network' } as Result<ReplyCountPage>,
+      current,
+    )
       .then(result => {
         // C6: cancellation/timeout/unwatch does not hide a same-Account-Session late 401.
         if (account !== session) return
