@@ -32,7 +32,7 @@ RUN mkdir -p load/bot/src server/src server/test-macros/src api-types/src client
  && cargo tree --frozen -e normal,build -p fukulow-server --target "$(rustc -vV | sed -n 's/^host: //p')" --prefix none -f '{p}' > /notices/shipped-crates.txt \
  && cargo tree --frozen -e normal,build -p fukulow-client-core --features wasm --target wasm32-unknown-unknown --prefix none -f '{p}' >> /notices/shipped-crates.txt
 
-FROM node:26.13.1-slim@sha256:e6bedef217677b276c591795e169840edd9096dbf13f29df8ef8d1856b8820bc AS web
+FROM node:26.13.1-slim@sha256:abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5 AS web
 WORKDIR /app/web
 COPY web/package*.json ./
 RUN npm ci
