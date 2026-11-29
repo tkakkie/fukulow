@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { productionPath } from '../d3r/path.ts';
+import { productionPath, sources } from '../d3r/path.ts';
 import { hash } from '../manifest.ts';
 import { loadManifest, schemaCommit, verifyPinnedSchema } from './manifest.ts';
 
@@ -13,6 +13,16 @@ test('the leak manifest freezes this harness separately from the pinned migratio
   assert.deepEqual(verifyPinnedSchema(), productionPath());
   assert.deepEqual(frozen.freeze.formal, {blocksPerArm: 10, clients: 5, measuredPerClient: 20, messages: 24_000, many: 1_000});
   assert.equal(frozen.freeze.bootstrap.resamples, 10_000);
+  const {version, sourceHashes, ...conditions} = frozen;
+  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV26();
+  assert.equal(version, previousVersion + 1);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path),
+    [...previousSources.map(source => source.path), sources.channelVisibility].sort());
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r-leak/manifest.ts', 'load/search-engines/d3r/manifest.ts', 'load/search-engines/d3r/path.ts',
+      sources.channels, sources.channelVisibility]);
 });
 
 function pinnedV21(): ReturnType<typeof loadManifest>['frozen'] {
@@ -115,8 +125,16 @@ test('leak v25 records the transaction connection guard refactor with v24 schema
     ['load/search-engines/d3r-leak/manifest.ts', 'load/search-engines/d3r/manifest.ts', 'server/src/database/context.rs']);
 });
 
+function pinnedV26(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('../manifest-d3r-leak-v26.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), 'ada3c1173826cf5bf98b7d8bc56b901667b112ae43ba7903679159c71974021f');
+  const v26 = JSON.parse(text);
+  assert.equal(v26.sha256, hash(JSON.stringify(v26.frozen)));
+  return v26.frozen;
+}
+
 test('leak v26 records the typed internal failure refactor with v25 schema and conditions', () => {
-  const {version, sourceHashes, ...conditions} = loadManifest().frozen;
+  const {version, sourceHashes, ...conditions} = pinnedV26();
   const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV25();
   assert.equal(version, previousVersion + 1);
   assert.deepEqual(conditions, previousConditions);
