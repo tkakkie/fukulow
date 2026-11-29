@@ -85,8 +85,15 @@ export async function measure(cell: Cell, out: string, image: string, signal: Ab
       taggedAtUs: f.taggedAtUs, seedLeadMs, seedAndChecksumMs: seedFinishedMs - seedStartedMs, seedLate, seedError,
     };
     await writeFile(join(out, 'seed.json'), JSON.stringify(seedRecord, null, 2) + '\n');
-    if (seedLate || !seedMatches)
-      return { cell, ...seedRecord, judgment: judge(cell, [], [], seedMatches, { seedLate }) };
+    if (seedLate || !seedMatches) {
+      const judgment: ReturnType<typeof judge> = {
+        verdict: 'INVALID',
+        invalid: [seedLate ? 'Seed and checksum did not finish before planned cell start' : 'Seed checksum mismatch'],
+        failures: [], sweeps: [], incomplete: 0, initialRun: 0, lateSweeps: 0, lateExtraSeconds: 0,
+        initialBacklog: cell.initialRows ? { reachMs: null, reachedWithinDiagnostic: false, completionMs: null } : null,
+      };
+      return { cell, ...seedRecord, judgment };
+    }
 
     // PostgreSQL has no per-statement latency histogram. Log app statement duration temporarily
     // on this disposable database, with parameters suppressed, and extract only purge DELETEs.

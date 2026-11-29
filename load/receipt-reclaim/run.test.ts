@@ -41,7 +41,16 @@ test('an R1 seed checksum mismatch stops before R2 and N0 and records a setup fa
   assert.ok(judgment.invalid.includes('Seed checksum mismatch'));
 });
 
-test('a matching checksum completed at the planned start is a pre-sampling setup failure', async t => {
+for (const { name, late, matches, reason } of [
+  {
+    name: 'a matching checksum completed at the planned start is a pre-sampling setup failure',
+    late: true, matches: true, reason: 'Seed and checksum did not finish before planned cell start',
+  },
+  {
+    name: 'a checksum mismatch before the planned start reports only the setup failure',
+    late: false, matches: false, reason: 'Seed checksum mismatch',
+  },
+]) test(name, async t => {
   const directory = mkdtempSync(join(tmpdir(), 'receipt-reclaim-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const cwd = process.cwd();
@@ -69,14 +78,14 @@ test('a matching checksum completed at the planned start is a pre-sampling setup
           query: async sql => {
             queries.push(sql);
             if (sql !== expected.checksumSql) return '';
-            elapsedMs = leadMs;
-            return expected.expectedChecksum;
+            elapsedMs = late ? leadMs : leadMs - 1;
+            return matches ? expected.expectedChecksum : 'mismatch';
           },
           stop: () => {},
         }),
-        start: () => assert.fail('Late seed started the server'),
-        logs: () => assert.fail('Late seed read logs'),
-        appLogs: () => assert.fail('Late seed began sampling'),
+        start: () => assert.fail('Setup failure started the server'),
+        logs: () => assert.fail('Setup failure read logs'),
+        appLogs: () => assert.fail('Setup failure began sampling'),
         down: async () => {},
       })),
   });
@@ -85,7 +94,12 @@ test('a matching checksum completed at the planned start is a pre-sampling setup
   const { outcome, sampling, evidence } = JSON.parse(readFileSync(join(out, 'status.json'), 'utf8'));
   assert.deepEqual({ outcome, sampling, evidence }, { outcome: 'setup-failure', sampling: false, evidence: false });
   const result = JSON.parse(readFileSync(join(out, 'smoke', 'result.json'), 'utf8'));
-  assert.equal(result.actualChecksum, result.expectedChecksum);
-  assert.equal(result.seedLate, true);
-  assert.ok(result.judgment.invalid.includes('Seed and checksum did not finish before planned cell start'));
+  assert.equal(result.actualChecksum, matches ? result.expectedChecksum : 'mismatch');
+  assert.equal(result.seedLate, late);
+  assert.equal(result.judgment.verdict, 'INVALID');
+  assert.deepEqual(result.judgment.invalid, [reason]);
+  assert.deepEqual(result.judgment.failures, []);
+  const summary = readFileSync(join(out, 'summary.txt'), 'utf8').trimEnd().split('\n');
+  assert.deepEqual(summary.filter(line => line.startsWith('  ')), [`  ${reason}`]);
+  assert.equal(summary.at(-1), `smoke setup failed: ${reason}`);
 });
