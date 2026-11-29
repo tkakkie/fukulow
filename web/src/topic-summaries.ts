@@ -31,7 +31,6 @@ type SummaryWindow = {
   readonly summaryDemands: Map<string, number>
   readonly summaryRetries: Map<string, SummaryRetry>
   readonly awaitingConfirmation: boolean
-  readonly revoked: boolean
 }
 
 type SummaryOptions = {
@@ -46,6 +45,7 @@ type SummaryDependencies<W extends SummaryWindow> = {
   activityTargets: Map<string, ProjectionActivityEntry>
   getWindow(channel: string): W
   isHeldWindow(channel: string, w: W): boolean
+  isRevoked(channel: string): boolean
   current(channel: string, w: W): boolean
   getChannel(channel: string): Pick<ChannelState, 'cursor' | 'versionEpoch'> | undefined
   readSummary(channel: string, w: W, topic: string, run: () => Promise<Result<TopicSummaryResponse>>, withTimeout?: boolean, signal?: AbortSignal):
@@ -61,7 +61,7 @@ type SummaryDependencies<W extends SummaryWindow> = {
 
 export function createTopicSummaries<W extends SummaryWindow>(options: SummaryOptions, dependencies: SummaryDependencies<W>) {
   const {
-    activityTargets, getWindow, isHeldWindow, current, getChannel, readSummary, forgetSummaryRead,
+    activityTargets, getWindow, isHeldWindow, isRevoked, current, getChannel, readSummary, forgetSummaryRead,
     markTopicNotFound, mergeBaselines, trimMain, settleSummaryHistory, notify, releaseActivity,
   } = dependencies
   const summaryListeners = new Set<(channel: string, response: TopicSummaryResponse, startedAt: number) => void>()
@@ -92,7 +92,7 @@ export function createTopicSummaries<W extends SummaryWindow>(options: SummaryOp
 
   function holdSummary(w: W, topic: string) {
     const { channel } = w
-    if (!isHeldWindow(channel, w) || !options.activity) return
+    if (!isHeldWindow(channel, w) || !options.activity || isRevoked(channel)) return
     const key = `topic:${channel}:${topic}`
     const existing = activityTargets.get(key)
     if (existing) return existing.summaryTarget
@@ -101,6 +101,7 @@ export function createTopicSummaries<W extends SummaryWindow>(options: SummaryOp
       stampRead: stampTopicEvidence,
       retryQueuedTerminal: true,
       async load(signal) {
+        if (!current(channel, w)) return { ok: false, kind: 'network' }
         w.summaries.add(topic)
         through = w.evidence.sequences.get(topic)?.at(-1)?.end ?? 0
         const epoch = getChannel(channel)?.versionEpoch
@@ -312,7 +313,7 @@ export function createTopicSummaries<W extends SummaryWindow>(options: SummaryOp
     const target = holdSummary(w, topic)
     if (!target) return
     const cached = w.baselines.get(topic)
-    if (allowCached && cached && target.idle() && !w.awaitingConfirmation && !w.revoked) {
+    if (allowCached && cached && target.idle() && !w.awaitingConfirmation && !isRevoked(channel)) {
       const startedAt = topicBaselineStarts.get(cached) ?? 0
       const asOfSeq = Math.max(requirement.asOfSeq, getChannel(channel)?.cursor ?? 0)
       if (coversTopicCounts({ ...requirement, asOfSeq }, cached.asOfSeq, cached.summary.read_seq, startedAt)) {
