@@ -1,6 +1,11 @@
 <script lang="ts">
   import { onDestroy, tick } from 'svelte'
   import type { Channel } from './channels.svelte'
+  import {
+    COLUMN_RECENT_TOPICS_MAX,
+    orderVisibleSectionGroups,
+    sectionGroupKey,
+  } from './column-navigation'
   import { createPendingFocus, type FocusableTarget } from './focus-management'
   import SectionDialogs, { type SectionDialogMode } from './SectionDialogs.svelte'
   import {
@@ -17,8 +22,7 @@
   import StatusBanner from './ui/StatusBanner.svelte'
 
   /** Maximum number of recent Topics shown under the open Channel (`docs/ui.md` §3). */
-  const RECENT_TOPICS_MAX = 5
-  const OTHER_KEY = '__other__'
+  const RECENT_TOPICS_MAX = COLUMN_RECENT_TOPICS_MAX
 
   type DialogIntent =
     | { kind: 'create' }
@@ -60,6 +64,7 @@
     channelMentionUnreadCount,
     topicUnreadCounts = {},
     sections,
+    collapsedSections = $bindable<Record<string, boolean>>({}),
     disabled = false,
     channelListHeading = null,
     onselect,
@@ -75,6 +80,7 @@
     topicUnreadCounts?: Readonly<Record<string, { readonly unreadCount: number | null; readonly mentionUnreadCount?: number | null }>>
     channelMentionUnreadCount?: (channelId: string) => number | null
     sections?: SectionsAdapter
+    collapsedSections?: Record<string, boolean>
     disabled?: boolean
     channelListHeading?: FocusableTarget | null
     onselect: (id: string) => void
@@ -95,19 +101,12 @@
   const customGroups = $derived(
     groups.filter((g): g is Extract<SectionGroup, { id: string }> => g.id !== null),
   )
-  const otherGroup = $derived(
-    groups.find((g): g is Extract<SectionGroup, { id: null }> => g.id === null),
-  )
-  const visibleGroups = $derived<readonly SectionGroup[]>([
-    ...customGroups,
-    ...(otherGroup && otherGroup.channels.length > 0 ? [otherGroup] : []),
-  ])
+  const visibleGroups = $derived<readonly SectionGroup[]>(orderVisibleSectionGroups(groups))
   const writing = $derived(Boolean(sectionsState?.writing))
   const reconnecting = $derived(Boolean(sectionsState?.reconnecting))
   const controlsDisabled = $derived(disabled || writing || reconnecting)
 
   // Collapse state is local memory only: no synchronization or web storage (docs/spec/sections.md).
-  let collapsed = $state<Record<string, boolean>>({})
   let dialogMode = $state<DialogIntent>(null)
   let dialogError = $state('')
   let inlineError = $state('')
@@ -166,7 +165,7 @@
   })
 
   function groupKeyOf(id: string | null): string {
-    return id ?? OTHER_KEY
+    return sectionGroupKey(id)
   }
 
   function clearPendingFocus() {
@@ -205,7 +204,7 @@
   })
 
   function toggleCollapse(key: string) {
-    collapsed[key] = !collapsed[key]
+    collapsedSections[key] = !collapsedSections[key]
   }
 
   function openDialog(mode: Exclude<DialogIntent, null>) {
@@ -296,7 +295,7 @@
       dialogError = sectionWriteError(result)
       return
     }
-    if (collapsed[destinationKey]) collapsed[destinationKey] = false
+    if (collapsedSections[destinationKey]) collapsedSections[destinationKey] = false
     armPendingFocusAfterWrite(token)
     dialogMode = null
   }
@@ -370,10 +369,10 @@
         customGroups.map((g) => g.id),
         p.nextSectionIds,
         p.prevSectionIds,
-        Boolean(otherGroup && otherGroup.channels.length > 0),
+        visibleGroups.some((g) => g.id === null),
       ).flatMap((target) => {
         if (target.kind === 'section') return [`[data-section-heading="${CSS.escape(target.id)}"]`]
-        if (target.kind === 'other') return [`[data-section-heading="${OTHER_KEY}"]`]
+        if (target.kind === 'other') return [`[data-section-heading="${sectionGroupKey(null)}"]`]
         return []
       }),
     }),
@@ -509,7 +508,7 @@
     {:else}
       {#each visibleGroups as group, groupIndex (groupKeyOf(group.id))}
         {@const key = groupKeyOf(group.id)}
-        {@const isCollapsed = Boolean(collapsed[key])}
+        {@const isCollapsed = Boolean(collapsedSections[key])}
         {@const groupLabel = group.id === null ? OTHER_CHANNELS_LABEL : group.name}
         {@const bodyId = `${uid}-section-${key}`}
         <section class="section-group" aria-label={groupLabel} data-section-id={key}>

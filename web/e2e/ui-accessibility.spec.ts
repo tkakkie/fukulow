@@ -67,7 +67,7 @@ async function keyboardSignIn(page: Page, org: string, doubleText = false) {
 }
 
 const composer = (page: Page) => page.getByRole('textbox', { name: 'メッセージ', exact: true })
-const panelOpener = (page: Page) => page.getByRole('button', { name: 'パネルを開く(⌘.)', exact: true })
+const panelOpener = (page: Page) => page.getByRole('button', { name: /^パネルを開く\((?:⌘\.|Ctrl\+\.)\)$/ })
 
 async function sendWithKeyboard(page: Page, channelId: string, body: string) {
   await expect(composer(page)).toBeFocused()

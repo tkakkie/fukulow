@@ -300,7 +300,7 @@ test('phone 375px: Channel and Topic badges, open Channel at first Unread with �
     await expect(summaryBtn.locator('.ui-badge--unread')).toHaveAttribute('aria-label', '未読 1件')
 
     // Open panel -> Topic list shows 未読 1件 -> tap Topic to open Topic view
-    await page.getByRole('button', { name: 'パネルを開く(⌘.)', exact: true }).click()
+    await page.getByRole('button', { name: /^パネルを開く\((?:⌘\.|Ctrl\+\.)\)$/ }).click()
     await expect(page.locator('.workspace')).toHaveAttribute('data-mobile-level', 'panel')
     const panelTopicBtn = page.locator(`#panel-content button.ui-topic-summary[data-topic-id="${topicMsg.topic_id}"]`)
     await expect(panelTopicBtn.locator('.ui-badge--unread')).toHaveAttribute('aria-label', '未読 1件')

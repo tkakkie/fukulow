@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick, type Snippet } from 'svelte'
   import { stepTabListKey } from '../composer-keys'
+  import { formatAriaLabelWithShortcut } from '../keymap-format'
   import Button from './Button.svelte'
 
   export type PanelTabId = 'topics' | 'overview' | 'members'
@@ -68,7 +69,7 @@
       </h2>
     </div>
     {#if onclose}
-      <Button variant="icon" ariaLabel="パネルを閉じる(Esc)" onclick={onclose}>×</Button>
+      <Button variant="icon" ariaLabel={formatAriaLabelWithShortcut('パネルを閉じる', 'close-layer')} onclick={onclose}>×</Button>
     {/if}
   </header>
 
