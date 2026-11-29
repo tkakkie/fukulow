@@ -690,14 +690,22 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
     if (isCurrent() && !result.ok && result.kind === 'http' && result.error === 'snapshot_expired' && !restarted) {
       for (const id of w.mainTopics) if (!w.listTopics.has(id) && !w.topics.has(id)) w.baselines.delete(id)
       w.main = paging(); w.messages.clear(); w.mainTopics.clear(); w.mainPositions.clear()
+      w.reads.delete('main')
+      if (!bootstrap && requiresConfirmedSubscription(channel)) {
+        void deferMainUntilConfirmed(channel, w)
+        return { ok: false, kind: 'network' }
+      }
       return loadMainPage(channel, bootstrap, latest, true)
     }
     // An empty log has no Message identities or Unread baselines to invalidate.
     // Its zero bootstrap cursor replays every Message, including post-snapshot arrivals.
-    const accepted = () => (isCurrent() && (bootstrap || !requiresConfirmedSubscription(channel))) || (bootstrap && channelAccess.isCurrent(channel, accessGen) && w.generation !== generation &&
+    const currentRead = isCurrent()
+    const accepted = () => (currentRead && (bootstrap || !requiresConfirmedSubscription(channel))) || (bootstrap && channelAccess.isCurrent(channel, accessGen) && w.generation !== generation &&
       current(channel, w) && w.main === p && !w.reads.has('main') &&
       result.ok && result.data.as_of_seq === 0 && result.data.items.length === 0 && !result.data.has_more)
-    if (accepted() && w.main === p) {
+    const okToAccept = accepted()
+    if (currentRead) w.reads.delete('main')
+    if (okToAccept && w.main === p) {
       p.loading = false; p.error = !result.ok
       if (result.ok) {
         if (latest) {
@@ -719,18 +727,28 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
         withSync(channel, () => { void sync.settleHistory(channel, result.data.items.map(i => i.kind === 'message' ? i.message : i.topic.latest_message)) })
       }
       notify(channel)
-    } else if (isCurrent() && w.main === p) {
-      p.loading = false
-      notify(channel)
+    } else if (currentRead && w.main === p) {
+      if (!bootstrap && !latest && requiresConfirmedSubscription(channel) && p.asOfSeq === undefined) {
+        void deferMainUntilConfirmed(channel, w)
+      } else {
+        p.loading = false
+        notify(channel)
+      }
     }
-    return accepted() ? result : { ok: false, kind: 'network' }
+    return okToAccept ? result : { ok: false, kind: 'network' }
   }
   async function reanchorMain(channel: string, w: Window) {
-    if (!current(channel, w)) return false
+    if (!current(channel, w) || requiresConfirmedSubscription(channel)) return false
     const p = w.main
     p.loading = true; p.error = false; p.hasNewer = true; notify(channel)
     const { result, isCurrent } = await read(channel, w, 'main', () => options.api.listTimeline(channel, {}))
     if (!isCurrent() || w.main !== p) return false
+    w.reads.delete('main')
+    if (requiresConfirmedSubscription(channel)) {
+      p.loading = false
+      notify(channel)
+      return false
+    }
     p.loading = false; p.error = !result.ok
     if (result.ok) {
       p.through = Math.min(result.data.as_of_seq, Math.max(p.through ?? p.asOfSeq ?? 0, sync.get().channels[channel]?.cursor ?? 0))

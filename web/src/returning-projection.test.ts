@@ -1371,3 +1371,221 @@ it('keeps the tombstone confirmation gate across disconnect and reconnect until 
     await c.sync.close()
   }
 })
+
+it('does not publish an in-flight loadMain reanchor before the replacement subscription confirms', async () => {
+  const c = ordinaryClient()
+  try {
+    await c.boot()
+    expect(c.topics.get('A').main.asOfSeq).toBe(10)
+
+    // Advance live messages past MAIN_MESSAGE_LIMIT so the earliest visible line exceeds asOfSeq (10) and loadMain reanchors.
+    for (let seq = 11; seq <= 450; seq++) c.event(seq)
+    await flush()
+    expect(c.topics.get('A').main.asOfSeq).toBe(10)
+
+    const reanchorInFlight = deferred<Result<TimelinePage>>()
+    const reanchorAfterConfirm = deferred<Result<TimelinePage>>()
+    const olderPageAfterConfirm = deferred<Result<TimelinePage>>()
+    c.topicsApi.listTimeline
+      .mockReturnValueOnce(reanchorInFlight.promise)
+      .mockReturnValueOnce(reanchorAfterConfirm.promise)
+      .mockReturnValueOnce(olderPageAfterConfirm.promise)
+    const callsBeforeLoad = c.topicsApi.listTimeline.mock.calls.length
+
+    const loadBeforeDisconnect = c.topics.loadMain('A')
+    await flush()
+    expect(c.topicsApi.listTimeline).toHaveBeenCalledTimes(callsBeforeLoad + 1)
+
+    // Disconnect and reconnect without confirming the replacement subscription.
+    c.handlers[0].onClose(1006)
+    await flush()
+    await vi.advanceTimersByTimeAsync(1_000)
+    c.handlers[1].onReady()
+    await flush()
+    expect(c.sync.get().channels.A.subscription?.confirmed).toBe(false)
+
+    // In-flight reanchor resolves before subscribed: main watermark must not advance and no older-page read may start.
+    reanchorInFlight.resolve(ok({
+      history_generation: generation,
+      as_of_seq: 450,
+      has_more: true,
+      items: [{ kind: 'message', message: { ...msg(450), body: 'unconfirmed-reanchor' } }],
+    }))
+    expect(await loadBeforeDisconnect).toBe(false)
+    await flush()
+
+    expect(c.topics.get('A').main.asOfSeq).toBe(10)
+    expect(c.topics.get('A').main.loading).toBe(false)
+    expect(c.topicsApi.listTimeline).toHaveBeenCalledTimes(callsBeforeLoad + 1)
+
+    // After the replacement subscription confirms, loadMain reanchors and loads older history normally.
+    c.handlers[1].onEvent({
+      history_generation: generation,
+      type: 'subscribed',
+      channel_id: 'A',
+      caught_up_seq: 450,
+    })
+    await flush()
+
+    const loadAfterConfirm = c.topics.loadMain('A')
+    await flush()
+    expect(c.topicsApi.listTimeline).toHaveBeenCalledTimes(callsBeforeLoad + 2)
+
+    reanchorAfterConfirm.resolve(ok({
+      history_generation: generation,
+      as_of_seq: 450,
+      has_more: true,
+      items: [{ kind: 'message', message: { ...msg(450), body: 'confirmed-reanchor' } }],
+    }))
+    await flush()
+    expect(c.topicsApi.listTimeline).toHaveBeenCalledTimes(callsBeforeLoad + 3)
+
+    olderPageAfterConfirm.resolve(ok({
+      history_generation: generation,
+      as_of_seq: 450,
+      has_more: true,
+      items: [{ kind: 'message', message: { ...msg(50), body: 'older-after-confirm' } }],
+    }))
+    expect(await loadAfterConfirm).toBe(true)
+    await flush()
+
+    expect(c.topics.get('A').main.asOfSeq).toBe(450)
+    expect(c.topics.get('A').main.loading).toBe(false)
+    expect(c.topics.get('A').lines.some(l => l.kind === 'message' && l.message.body === 'older-after-confirm')).toBe(true)
+  } finally {
+    await c.sync.close()
+  }
+})
+
+it('retries a post-Move refresh once after confirmation when its response arrives during disconnect', async () => {
+  const c = ordinaryClient()
+  try {
+    await c.boot()
+    expect(c.topics.get('A').main.asOfSeq).toBe(10)
+
+    const postMoveInFlight = deferred<Result<TimelinePage>>()
+    const postConfirmRetry = deferred<Result<TimelinePage>>()
+    c.topicsApi.listTimeline
+      .mockReturnValueOnce(postMoveInFlight.promise)
+      .mockReturnValueOnce(postConfirmRetry.promise)
+    const callsBeforeMove = c.topicsApi.listTimeline.mock.calls.length
+
+    // Move arrives while confirmed, starting the post-Move main refresh.
+    c.handlers[0].onEvent(moveEvent(11, 'id10'))
+    await flush()
+    expect(c.topicsApi.listTimeline).toHaveBeenCalledTimes(callsBeforeMove + 1)
+    expect(c.topics.get('A').main.asOfSeq).toBeUndefined()
+
+    // Socket drops while the post-Move refresh is in flight, and its response arrives during disconnect.
+    c.handlers[0].onClose(1006)
+    await flush()
+    postMoveInFlight.resolve(ok({
+      history_generation: generation,
+      as_of_seq: 11,
+      has_more: false,
+      items: [{ kind: 'message', message: { ...msg(9), body: 'discarded-during-disconnect' } }],
+    }))
+    await flush()
+
+    // Nothing publishes to main before subscribed on the replacement subscription.
+    expect(c.topics.get('A').main.asOfSeq).toBeUndefined()
+    expect(c.topics.get('A').lines.some(l => l.kind === 'message' && l.message.body === 'discarded-during-disconnect')).toBe(false)
+
+    // Reconnect sends a new subscription; still nothing publishes or fetches before subscribed.
+    await vi.advanceTimersByTimeAsync(1_000)
+    c.handlers[1].onReady()
+    await flush()
+    expect(c.sync.get().channels.A.subscription?.confirmed).toBe(false)
+    expect(c.topicsApi.listTimeline).toHaveBeenCalledTimes(callsBeforeMove + 1)
+    expect(c.topics.get('A').main.asOfSeq).toBeUndefined()
+
+    // Confirmation on the replacement subscription retries the post-Move refresh exactly once.
+    c.handlers[1].onEvent({
+      history_generation: generation,
+      type: 'subscribed',
+      channel_id: 'A',
+      caught_up_seq: 11,
+    })
+    await flush()
+    expect(c.topicsApi.listTimeline).toHaveBeenCalledTimes(callsBeforeMove + 2)
+
+    postConfirmRetry.resolve(ok({
+      history_generation: generation,
+      as_of_seq: 11,
+      has_more: false,
+      items: [{ kind: 'message', message: { ...msg(9), body: 'post-move-after-confirm' } }],
+    }))
+    await flush()
+
+    expect(c.topicsApi.listTimeline).toHaveBeenCalledTimes(callsBeforeMove + 2)
+    expect(c.topics.get('A').main.asOfSeq).toBe(11)
+    expect(c.topics.get('A').main.loading).toBe(false)
+    expect(c.topics.get('A').lines.some(l => l.kind === 'message' && l.message.body === 'post-move-after-confirm')).toBe(true)
+    expect(c.topics.get('A').lines.some(l => l.kind === 'message' && l.message.body === 'discarded-during-disconnect')).toBe(false)
+  } finally {
+    await c.sync.close()
+  }
+})
+
+it('recovers main with a fresh read after confirmation when snapshot_expired arrives during disconnect', async () => {
+  const c = ordinaryClient()
+  try {
+    await c.boot()
+    expect(c.topics.get('A').main.asOfSeq).toBe(10)
+
+    const expiredInFlight = deferred<Result<TimelinePage>>()
+    const recoveredAfterConfirm = deferred<Result<TimelinePage>>()
+    c.topicsApi.listTimeline
+      .mockReturnValueOnce(expiredInFlight.promise)
+      .mockReturnValueOnce(recoveredAfterConfirm.promise)
+    const callsBeforeLoad = c.topicsApi.listTimeline.mock.calls.length
+
+    const loadBeforeDisconnect = c.topics.loadMain('A')
+    await flush()
+    expect(c.topicsApi.listTimeline).toHaveBeenCalledTimes(callsBeforeLoad + 1)
+
+    // Socket drops while the main read is in flight, then snapshot_expired arrives during disconnect.
+    c.handlers[0].onClose(1006)
+    await flush()
+    expiredInFlight.resolve({ ok: false, kind: 'http', status: 409, error: 'snapshot_expired' })
+    expect(await loadBeforeDisconnect).toBe(false)
+    await flush()
+
+    // Nothing reaches main and no retry starts before subscribed on the replacement subscription.
+    expect(c.topicsApi.listTimeline).toHaveBeenCalledTimes(callsBeforeLoad + 1)
+    expect(c.topics.get('A').main.asOfSeq).toBeUndefined()
+
+    // Reconnect sends a new subscription; still nothing publishes or fetches before subscribed.
+    await vi.advanceTimersByTimeAsync(1_000)
+    c.handlers[1].onReady()
+    await flush()
+    expect(c.sync.get().channels.A.subscription?.confirmed).toBe(false)
+    expect(c.topicsApi.listTimeline).toHaveBeenCalledTimes(callsBeforeLoad + 1)
+    expect(c.topics.get('A').main.asOfSeq).toBeUndefined()
+
+    // Confirmation on the replacement subscription recovers main with a fresh read.
+    c.handlers[1].onEvent({
+      history_generation: generation,
+      type: 'subscribed',
+      channel_id: 'A',
+      caught_up_seq: 10,
+    })
+    await flush()
+    expect(c.topicsApi.listTimeline).toHaveBeenCalledTimes(callsBeforeLoad + 2)
+
+    recoveredAfterConfirm.resolve(ok({
+      history_generation: generation,
+      as_of_seq: 10,
+      has_more: false,
+      items: [{ kind: 'message', message: { ...msg(9), body: 'recovered-after-snapshot-expired' } }],
+    }))
+    await flush()
+
+    expect(c.topicsApi.listTimeline).toHaveBeenCalledTimes(callsBeforeLoad + 2)
+    expect(c.topics.get('A').main.asOfSeq).toBe(10)
+    expect(c.topics.get('A').main.loading).toBe(false)
+    expect(c.topics.get('A').lines.some(l => l.kind === 'message' && l.message.body === 'recovered-after-snapshot-expired')).toBe(true)
+  } finally {
+    await c.sync.close()
+  }
+})
