@@ -2015,3 +2015,32 @@ Split per step: I = input conversion (`JSON.stringify(coreInput)`, plus the fram
 In A1 the boundary is 9–12% of `step()` time; in A2 it is 7–8% of end-to-end replay time. Most time is inside wasm `core.step` (6.06 of 8.82 ms in catchup_1000); in A2 it is wasm step plus output. A1 feeds already-parsed objects, so the API-layer HTTP parse is outside A1; S1 can only understate step 1's saving.
 
 Maintainer decision (chat, 2026-11-29): S1 and S2 are final NOT MET. Steps 1–3 are not implemented and WebSocket stays JSON. The improvement order stays as recorded by PR #728. The per-milestone re-check ends; the path is revisited only when a new performance problem is observed.
+
+## Revocation hold backoff at high hold counts (#668, 2026-11-29, Ubuntu)
+
+Closed as not planned on the maintainer's decision (chat, 2026-11-29; [comment](https://github.com/tkakkie/fukulow/issues/668#issuecomment-7255605162)). **This is NOT a confirmation of safety.** Investigation ended with unmet items; re-investigation is a separate decision.
+
+**Question and setup.** Do hold retry and backoff (PR #588) stay safe with hundreds to thousands of concurrent holds, and does the 8 MiB per 4,096 holds bound hold? Matrix H512, H2048, H4096, Hcap, Hfence, short and long faults, 3 repeats; inducement: stall proxy plus Role-change revoke (`recheck` kind; `outage` out of scope). Pre-registration [v3](https://github.com/tkakkie/fukulow/issues/668#issuecomment-7064905997), approved 2026-11-22, with the v4 evidence design (S1-S4, E1-E8) approved later ([option A](https://github.com/tkakkie/fukulow/issues/668#issuecomment-7152859798)). Criteria: validity floors 1-5, fault-window gates, notice correctness, holds-end, RSS differential, E6 (all 120 stall Messages reach every target). Ubuntu host, formal-1 commit `76585168`, 9 notice permits.
+
+**Formal runs** ([session 1](https://github.com/tkakkie/fukulow/issues/668#issuecomment-7197728947), `668-u-formal-1`, 70 runs, no rerun):
+- H512 short and long: PASS (3 of 3 each). Memory: upper bound only, never PASS.
+- H2048, H4096, Hcap, Hfence, short and long: NOT EVALUATED. 46 runs INVALID on floors 4/5 only. Floor 4 (retry attempts in the fault, required 4,096 for H2048 or 8,192 for H4096, Hcap, Hfence): short faults 1,211-1,262 per run; long faults 5,815-5,856 as D1 cell means (the session 1 comment gave 1,211-1,262 for all runs; D1 separates the two). Floor 5 (retired by retries, required 1,536 or 3,072): 681-828. Hfence-long's floor 5 is 1,536 (0.75 × (4,096 − 2,048), D1); the session 1 comment grouped it with 3,072, but the archived results already used 1,536 (wording only, no outcome change). Also 6 PASS, 15 control, 3 server-start failures.
+- E6 evidence in all 18 long runs of H4096, Hcap, Hfence; not judged (INVALID).
+- Diagnosis D1-D5 ([result](https://github.com/tkakkie/fukulow/issues/668#issuecomment-7217971338)): fault-load ceiling **INCONCLUSIVE**; E6 **INCONCLUSIVE** in all 42 long runs (shortfall equals send `admission_rejected`, no per-ID reconciliation). Accepted by the maintainer ([comment](https://github.com/tkakkie/fukulow/issues/668#issuecomment-7218926592)). No verdict or criterion changed.
+- Rehearsals and preflights (not evidence): [rehearsal 2](https://github.com/tkakkie/fukulow/issues/668#issuecomment-7192028946) E6 received 93-97 of 120 (short 23-27) in 12 long cells.
+
+**Diagnostic results (never evidence).**
+- [diag-1](https://github.com/tkakkie/fukulow/issues/668#issuecomment-7235121635) (H4096 long, `c18dd32d`): E6 per ID classified, 119 of 120 delivered, 1 send never persisted. Permits: 58 of 62 samples saturated at 9, no pre-attempt deadlines.
+- M1 (permit override, unmerged `e9440ca0`, PR #1180): Go 2 preflight PASSED. Go 3 rehearsal STOPPED by S2 ([comment](https://github.com/tkakkie/fukulow/issues/668#issuecomment-7254221558)); Go 4 never ran.
+- [Log investigation](https://github.com/tkakkie/fukulow/issues/668#issuecomment-7254301193): Hcap-long at 12 permits had 12 `send_channel` admission rejections against 2-3 at 9 (formal-1, 6 runs); pool in_use max 19 against 12-14; 14 client send failures. H2048-short: +5.9% notice attempts, pool in_use max 11 to 14. Reading (an estimate; causation not established): more permits slowed per-Channel send service by roughly 8% or more. The p9 service time is inferred from the rejection count, not measured, and there was no same-block control.
+- **Limits:** one p12 run, baseline from another day and commit, no same-block p9 control, host variance not separable; p9 service time inferred, not measured.
+
+**Not verified at high load.**
+- Backoff and retry safety in H2048, H4096, Hcap, Hfence (all NOT EVALUATED).
+- The 8 MiB per 4,096 holds bound (H512 gave an upper bound only).
+- E6: whether any persisted Message is lost under long faults at high hold counts.
+- Whether 9 permits cap the fault load (ceiling INCONCLUSIVE).
+- Effect of more permits on sends and the pool without same-block controls; no per-send server timing.
+- Behaviour at 12 or 15 permits beyond the one stopped rehearsal.
+
+**Decision** (translated from Japanese, [comment](https://github.com/tkakkie/fukulow/issues/668#issuecomment-7255605162)): "The permit count stays at 9; M1 is not pursued. No Go 4, no extra measurement, no rerun, no implementation fix. The formal-run verdicts, E6 INCONCLUSIVE and the existing criteria do not change. Diagnostic PR #1180 is closed without merging." Not a confirmation of safety. Reopening M1 needs per-send server timing and a same-block Hcap p9 control, as a new decision.
