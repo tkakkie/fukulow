@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { FocusableTarget } from './focus-management'
-  import { getShortcutGroups, type KeymapPlatform } from './keymap'
+  import type { KeymapPlatform } from './keymap'
+  import { getShortcutGroups } from './keymap-format'
   import Dialog from './ui/Dialog.svelte'
 
   let {
@@ -22,6 +23,7 @@
   {open}
   title="キーボードショートカット"
   cancelLabel="閉じる"
+  scrollableBodyLabel="キーボードショートカット一覧"
   {returnFocusFallback}
   oncancel={onclose}
 >

@@ -85,7 +85,7 @@ test('bounded timelines keep keyboard navigation and anchors across refetch and 
     await page.locator(`#channel-content button`).filter({ hasText: channel.name }).first().click()
     await expect(page.getByTestId('live-status')).toHaveAttribute('data-live', 'true')
   }
-  await main.getByRole('button', { name: /^パネルを開く\((?:⌘\.|Ctrl\+\.\))$/ }).click()
+  await main.getByRole('button', { name: /^パネルを開く\((?:⌘\.|Ctrl\+\.)\)$/ }).click()
   await page.locator('#panel-content').getByRole('tab', { name: 'トピック', exact: true }).click()
   await page.locator('#panel-content button.ui-topic-summary').filter({ hasText: '窓の検証' }).click()
   const topicScroll = main.locator('.topic-view__scroll')

@@ -1,9 +1,10 @@
 /**
  * Pure command palette model (`docs/ui.md` §9): builds, filters and groups loaded
- * チャンネル, トピック and 操作 entries with shortcut hints from `keymap.ts`.
+ * チャンネル, トピック and 操作 entries with shortcut hints from `keymap-format.ts`.
  * Never calls server Search or performs I/O.
  */
-import { detectPlatform, formatShortcut, type KeymapPlatform } from './keymap'
+import { detectPlatform, type KeymapPlatform } from './keymap'
+import { formatShortcut } from './keymap-format'
 
 export type PaletteGroupKind = 'channel' | 'topic' | 'action'
 
@@ -48,11 +49,19 @@ export type PaletteTopicInput = {
   readonly unread?: boolean
 }
 
+export type PaletteActionAvailability = {
+  readonly togglePanel: boolean
+  readonly navPrev: boolean
+  readonly navNext: boolean
+  readonly navPrevUnread: boolean
+  readonly navNextUnread: boolean
+}
+
 export type PaletteSourceInput = {
   readonly channels: readonly PaletteChannelInput[]
   readonly topics: readonly PaletteTopicInput[]
-  readonly canTogglePanel: boolean
   readonly panelOpen: boolean
+  readonly availability: PaletteActionAvailability
   readonly platform?: KeymapPlatform
 }
 
@@ -64,7 +73,7 @@ const GROUP_TITLES: Readonly<Record<PaletteGroupKind, string>> = {
 
 const GROUP_ORDER: readonly PaletteGroupKind[] = ['channel', 'topic', 'action']
 
-/** Builds all palette entries from already-loaded Channels, Topics and §9 actions. */
+/** Builds all palette entries from already-loaded Channels, Topics and available §9 actions. */
 export function buildPaletteItems(input: PaletteSourceInput): PaletteItem[] {
   const platform = input.platform ?? detectPlatform()
   const items: PaletteItem[] = []
@@ -94,7 +103,7 @@ export function buildPaletteItems(input: PaletteSourceInput): PaletteItem[] {
     })
   }
 
-  if (input.canTogglePanel) {
+  if (input.availability.togglePanel) {
     items.push({
       id: 'action:toggle-panel',
       group: 'action',
@@ -105,48 +114,58 @@ export function buildPaletteItems(input: PaletteSourceInput): PaletteItem[] {
     })
   }
 
-  items.push(
-    {
-      id: 'action:open-shortcuts',
-      group: 'action',
-      label: 'ショートカット一覧を開く',
-      shortcut: formatShortcut('open-shortcuts', platform),
-      keywords: ['ショートカット', 'キーボード', 'shortcuts', 'help'],
-      command: { kind: 'open-shortcuts' },
-    },
-    {
+  items.push({
+    id: 'action:open-shortcuts',
+    group: 'action',
+    label: 'ショートカット一覧を開く',
+    shortcut: formatShortcut('open-shortcuts', platform),
+    keywords: ['ショートカット', 'キーボード', 'shortcuts', 'help'],
+    command: { kind: 'open-shortcuts' },
+  })
+
+  if (input.availability.navPrev) {
+    items.push({
       id: 'action:nav-prev',
       group: 'action',
       label: '前のチャンネル・トピックへ移動',
       shortcut: formatShortcut('nav-prev', platform),
       keywords: ['前', '移動', 'チャンネル', 'トピック'],
       command: { kind: 'nav-prev' },
-    },
-    {
+    })
+  }
+
+  if (input.availability.navNext) {
+    items.push({
       id: 'action:nav-next',
       group: 'action',
       label: '次のチャンネル・トピックへ移動',
       shortcut: formatShortcut('nav-next', platform),
       keywords: ['次', '移動', 'チャンネル', 'トピック'],
       command: { kind: 'nav-next' },
-    },
-    {
+    })
+  }
+
+  if (input.availability.navPrevUnread) {
+    items.push({
       id: 'action:nav-prev-unread',
       group: 'action',
       label: '前の未読へ移動',
       shortcut: formatShortcut('nav-prev-unread', platform),
       keywords: ['前', '未読', 'unread'],
       command: { kind: 'nav-prev-unread' },
-    },
-    {
+    })
+  }
+
+  if (input.availability.navNextUnread) {
+    items.push({
       id: 'action:nav-next-unread',
       group: 'action',
       label: '次の未読へ移動',
       shortcut: formatShortcut('nav-next-unread', platform),
       keywords: ['次', '未読', 'unread'],
       command: { kind: 'nav-next-unread' },
-    },
-  )
+    })
+  }
 
   return items
 }
@@ -189,11 +208,33 @@ export function filterAndGroupPaletteItems(
   return { groups, flat }
 }
 
-/** Steps the active listbox option index with wrap-around. */
-export function stepPaletteIndex(current: number, total: number, direction: 'next' | 'prev'): number {
-  if (total <= 0) return -1
-  if (current < 0 || current >= total) {
-    return direction === 'next' ? 0 : total - 1
+/**
+ * Resolves the active listbox option by stable ID across live list updates,
+ * falling back to the first option when `activeId` is absent or removed.
+ */
+export function resolveActivePaletteItem(
+  flat: readonly PaletteItem[],
+  activeId: string | null,
+): PaletteItem | null {
+  if (flat.length === 0) return null
+  if (activeId !== null) {
+    const found = flat.find((item) => item.id === activeId)
+    if (found) return found
   }
-  return direction === 'next' ? (current + 1) % total : (current - 1 + total) % total
+  return flat[0]
+}
+
+/** Steps the active listbox option ID with wrap-around. */
+export function stepPaletteActiveId(
+  flat: readonly PaletteItem[],
+  activeId: string | null,
+  direction: 'next' | 'prev',
+): string | null {
+  if (flat.length === 0) return null
+  const foundIndex = activeId !== null ? flat.findIndex((item) => item.id === activeId) : -1
+  const currentIndex = foundIndex >= 0 ? foundIndex : 0
+  const nextIndex = direction === 'next'
+    ? (currentIndex + 1) % flat.length
+    : (currentIndex - 1 + flat.length) % flat.length
+  return flat[nextIndex].id
 }

@@ -56,7 +56,7 @@ test('Channel, panel, Back and Forward restore URL, focus and independent drafts
   await page.goto(`/o/${org}/c/${first}`)
   await expect(composer(page)).toBeFocused()
   await composer(page).fill('未送信の下書き')
-  await page.getByRole('button', { name: /^パネルを開く\((?:⌘\.|Ctrl\+\.\))$/ }).click()
+  await page.getByRole('button', { name: /^パネルを開く\((?:⌘\.|Ctrl\+\.)\)$/ }).click()
   await expect(page).toHaveURL(new RegExp(`${first}\\?panel=topics$`))
   await expect(page.locator('#panel-content h2')).toBeFocused()
   await page.getByRole('tab', { name: '概要', exact: true }).click()
@@ -76,7 +76,7 @@ test('Channel, panel, Back and Forward restore URL, focus and independent drafts
   await expect(page.locator('#panel-content h2')).toBeFocused()
   await page.keyboard.press('Escape')
   await expect(page).toHaveURL(new RegExp(`${first}$`))
-  await expect(page.getByRole('button', { name: /^パネルを開く\((?:⌘\.|Ctrl\+\.\))$/ })).toBeFocused()
+  await expect(page.getByRole('button', { name: /^パネルを開く\((?:⌘\.|Ctrl\+\.)\)$/ })).toBeFocused()
 })
 
 test('phone list, view and panel levels preserve drafts across Back, parent replace and resizing', async ({ page }) => {
@@ -87,7 +87,7 @@ test('phone list, view and panel levels preserve drafts across Back, parent repl
   await expect(page).toHaveURL(new RegExp(`${first}$`))
   await expect(composer(page)).toBeFocused()
   await composer(page).fill('電話の下書き')
-  await page.getByRole('button', { name: /^パネルを開く\((?:⌘\.|Ctrl\+\.\))$/ }).click()
+  await page.getByRole('button', { name: /^パネルを開く\((?:⌘\.|Ctrl\+\.)\)$/ }).click()
   await expect(page.locator('.workspace')).toHaveAttribute('data-mobile-level', 'panel')
   await page.goBack()
   await expect(page.locator('.workspace')).toHaveAttribute('data-mobile-level', 'view')
@@ -335,7 +335,7 @@ test('single-Channel phone list intent and Back/Forward preserve URL and History
     await expect(composer(guestPage)).toBeFocused()
     expect(await guestPage.evaluate(() => history.length)).toBe(directLen + 1)
 
-    await guestPage.getByRole('button', { name: /^パネルを開く\((?:⌘\.|Ctrl\+\.\))$/ }).click()
+    await guestPage.getByRole('button', { name: /^パネルを開く\((?:⌘\.|Ctrl\+\.)\)$/ }).click()
     await expect(guestPage).toHaveURL(`/o/${org}/c/${singleChannel.id}?panel=topics`)
     await expect(guestPage.locator('.workspace')).toHaveAttribute('data-mobile-level', 'panel')
     await expect(guestPage.locator('#panel-content h2')).toBeFocused()
@@ -445,7 +445,7 @@ test('beforeunload warns for a draft in an Organization that is not selected, in
 test('responsive panel geometry: overlays main at 960px, 1100px and 1279px, pushes main at 1280px, and tablet 768px drawer closes on Esc', async ({ page }) => {
   const main = page.locator('#main-content')
   const panel = page.locator('#panel-content')
-  const openPanelBtn = page.getByRole('button', { name: /^パネルを開く\((?:⌘\.|Ctrl\+\.\))$/ })
+  const openPanelBtn = page.getByRole('button', { name: /^パネルを開く\((?:⌘\.|Ctrl\+\.)\)$/ })
 
   // 1. 960px, 1100px, 1279px (960-1279px inclusive): open panel overlays main from the right,
   //    stays inside the viewport, and overlaps main vertically without narrowing main

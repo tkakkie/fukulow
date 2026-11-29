@@ -55,6 +55,7 @@
     channelMentionUnreadCount,
     topicUnreadCounts = {},
     sections,
+    collapsedSections = $bindable<Record<string, boolean>>({}),
     creationAccess = 'denied',
     createChannelDraft,
     archivedList,
@@ -99,6 +100,7 @@
     channelMentionUnreadCount?: (channelId: string) => number | null
     topicUnreadCounts?: Readonly<Record<string, { readonly unreadCount: number | null; readonly mentionUnreadCount?: number | null }>>
     sections?: SectionsAdapter
+    collapsedSections?: Record<string, boolean>
     creationAccess?: ChannelCreationAccess
     createChannelDraft?: ChannelCreationDraft
     archivedList?: { status: 'loading' | 'ready' | 'error'; channels: Channel[] }
@@ -198,6 +200,7 @@
     {channelMentionUnreadCount}
     {topicUnreadCounts}
     {sections}
+    bind:collapsedSections
     disabled={organizationUnavailable}
     channelListHeading={headingRef}
     onselect={onselectchannel}

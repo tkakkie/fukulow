@@ -723,7 +723,7 @@ describe('Workspace search integration (#153)', () => {
 
       const composer = main.querySelector('textarea')!
       const rovingRow = main.querySelector('.ui-message-row[data-focusable="true"][tabindex="0"]')!
-      const panelToggle = queryAll(main, 'button').find((b) => /^パネルを開く\((?:⌘\.|Ctrl\+\.\))$/.test(b.getAttribute('aria-label') ?? ''))!
+      const panelToggle = queryAll(main, 'button').find((b) => /^パネルを開く\((?:⌘\.|Ctrl\+\.)\)$/.test(b.getAttribute('aria-label') ?? ''))!
       const backButton = queryAll(main, 'button').find((b) => b.textContent.includes('チャンネルへ戻る'))!
       const searchSubmit = queryAll(main, '[role="search"] button').find((b) => b.textContent.trim() === '検索')!
       const searchInput = main.querySelector('[role="search"] input')!

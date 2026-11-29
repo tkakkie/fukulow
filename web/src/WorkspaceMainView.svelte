@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Channel, DmDiscovery, Member, Message, SearchHit } from './api'
   import DmSendStatus from './DmSendStatus.svelte'
-  import { formatAriaLabelWithShortcut } from './keymap'
+  import { formatAriaLabelWithShortcut } from './keymap-format'
   import type { MentionName } from './mentions'
   import type { RepliesAdapter } from './replies.svelte'
   import type { SearchState, SearchTarget } from './search'

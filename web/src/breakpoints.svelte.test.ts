@@ -246,7 +246,7 @@ describe('breakpoints and MediaQuery (docs/ui.md §3)', () => {
 
       const workspace = host.querySelector('.workspace')!
       const railChannelBtn = queryAll(host, '.rail button').find((b) => b.getAttribute('aria-label') === 'チャンネル一覧')!
-      const panelToggleBtn = queryAll(host, '#main-content button').find((b) => /^パネルを開く\((?:⌘\.|Ctrl\+\.\))$/.test(b.getAttribute('aria-label') ?? ''))!
+      const panelToggleBtn = queryAll(host, '#main-content button').find((b) => /^パネルを開く\((?:⌘\.|Ctrl\+\.)\)$/.test(b.getAttribute('aria-label') ?? ''))!
       const mainComposer = host.querySelector('#main-content textarea')!
       const findPanelBackBtn = () =>
         queryAll(host, '#panel-content button').find((b) => b.getAttribute('aria-label') === '前の表示に戻る')

@@ -35,7 +35,7 @@ test('shared Member panel adds, confirms removal and leave, explains protection 
     const guestMember = (await secretSafe(() => accepted.json())).member
     await page.reload()
     await page.getByRole('button', { name: `🔒 ${name}`, exact: true }).click()
-    await page.getByRole('button', { name: /^パネルを開く\((?:⌘\.|Ctrl\+\.\))$/ }).click()
+    await page.getByRole('button', { name: /^パネルを開く\((?:⌘\.|Ctrl\+\.)\)$/ }).click()
     await page.getByRole('tab', { name: 'メンバー', exact: true }).click()
     const panel = page.getByRole('region', { name: 'チャンネルのメンバー' })
     await panel.getByRole('button', { name: `${guestName}を追加`, exact: true }).click()
@@ -70,7 +70,7 @@ test('shared Member panel adds, confirms removal and leave, explains protection 
     await expect(composer).toBeDisabled()
     await guest.getByRole('button', { name: `🔒 ${name}`, exact: true }).click()
     await expect(composer).toBeEnabled()
-    await guest.getByRole('button', { name: /^パネルを開く\((?:⌘\.|Ctrl\+\.\))$/ }).click()
+    await guest.getByRole('button', { name: /^パネルを開く\((?:⌘\.|Ctrl\+\.)\)$/ }).click()
     await guest.getByRole('tab', { name: 'メンバー', exact: true }).click()
     const gp = guest.getByRole('region', { name: 'チャンネルのメンバー' })
     await expect(gp.getByRole('button', { name: `${guestName}としてチャンネルを退出` })).toBeVisible()

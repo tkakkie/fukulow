@@ -5,7 +5,7 @@ import {
   matchMessageRowShortcut,
   matchesShortcut,
   type KeyEventLike,
-} from './keymap'
+} from './keymap-match'
 
 export { IME_COMPOSING_KEY_CODE, isImeComposing, type KeyEventLike }
 

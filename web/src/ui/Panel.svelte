@@ -1,7 +1,7 @@
 <script lang="ts">
   import { tick, type Snippet } from 'svelte'
   import { stepTabListKey } from '../composer-keys'
-  import { formatAriaLabelWithShortcut } from '../keymap'
+  import { formatAriaLabelWithShortcut } from '../keymap-format'
   import Button from './Button.svelte'
 
   export type PanelTabId = 'topics' | 'overview' | 'members'

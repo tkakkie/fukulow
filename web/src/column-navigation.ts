@@ -4,6 +4,7 @@
  */
 
 export const COLUMN_RECENT_TOPICS_MAX = 5
+export const OTHER_SECTION_KEY = '__other__'
 
 export type ColumnNavItem =
   | { readonly kind: 'channel'; readonly channelId: string; readonly unread: boolean }
@@ -17,11 +18,27 @@ export type ColumnNavGroupInput = {
 export type ColumnNavInput = {
   readonly channels: readonly { readonly id: string }[]
   readonly sectionGroups?: readonly ColumnNavGroupInput[]
+  readonly collapsedSections?: Readonly<Record<string, boolean>>
   readonly selectedChannelId: string | null
   readonly selectedChannelTopics?: readonly { readonly topicId: string }[]
   readonly dmChannelIds?: readonly string[]
   readonly channelUnreadCount?: (channelId: string) => number | null
   readonly topicUnreadCounts?: Readonly<Record<string, { readonly unreadCount: number | null }>>
+}
+
+/** Stable key identifying a Section group in UI collapse maps (`null` = ungrouped Channels). */
+export function sectionGroupKey(id: string | null): string {
+  return id ?? OTHER_SECTION_KEY
+}
+
+/**
+ * Shared rendered section order for `ChannelList.svelte` and column navigation:
+ * custom sections in order, followed by the ungrouped section only when non-empty.
+ */
+export function orderVisibleSectionGroups<G extends ColumnNavGroupInput>(groups: readonly G[]): G[] {
+  const custom = groups.filter((g) => g.id !== null)
+  const other = groups.find((g) => g.id === null)
+  return [...custom, ...(other && other.channels.length > 0 ? [other] : [])]
 }
 
 function isChannelUnread(channelId: string, unreadCount?: (id: string) => number | null): boolean {
@@ -39,17 +56,16 @@ function isTopicUnread(
 
 /**
  * Builds the flat column-order list matching `ChannelList.svelte` + `DmList.svelte`:
- * custom sections in order, then other channels, with the selected Channel's recent Topics
- * (up to 5, newest first) directly beneath it, followed by loaded DMs.
+ * custom sections in order, then other channels (skipping collapsed sections whose rows are hidden),
+ * with the selected Channel's recent Topics (up to 5, newest first) directly beneath it, followed by loaded DMs.
  */
 export function buildColumnNavItems(input: ColumnNavInput): ColumnNavItem[] {
   const orderedChannelIds: string[] = []
   const groups = input.sectionGroups ?? []
   if (groups.length > 0) {
-    const custom = groups.filter((g) => g.id !== null)
-    const other = groups.find((g) => g.id === null)
-    const visibleGroups = [...custom, ...(other && other.channels.length > 0 ? [other] : [])]
+    const visibleGroups = orderVisibleSectionGroups(groups)
     for (const group of visibleGroups) {
+      if (input.collapsedSections?.[sectionGroupKey(group.id)]) continue
       for (const ch of group.channels) {
         orderedChannelIds.push(ch.id)
       }

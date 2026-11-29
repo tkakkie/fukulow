@@ -110,7 +110,7 @@ test('phone zero-Channels reaches creation and sign-out; creating a Channel and 
   await expect(page.getByRole('list', { name: 'メッセージ一覧' }).getByText('こんにちは、世界')).toBeVisible()
 
   // 4. Phone panel level: opening the right panel updates skip-link target to #panel-content; closing returns to #main-content
-  await page.getByRole('button', { name: /^パネルを開く\((?:⌘\.|Ctrl\+\.\))$/ }).click()
+  await page.getByRole('button', { name: /^パネルを開く\((?:⌘\.|Ctrl\+\.)\)$/ }).click()
   await expect(skipLink).toHaveAttribute('href', '#panel-content')
   const panelContent = page.locator('#panel-content')
   await expect(panelContent).toBeVisible()
@@ -122,7 +122,7 @@ test('phone zero-Channels reaches creation and sign-out; creating a Channel and 
 
   // 5. Desktop width: open right panel, verify active-only aria-controls on tabs and desktop skip link, close with Escape
   await page.setViewportSize({ width: 1400, height: 900 })
-  await page.getByRole('button', { name: /^パネルを開く\((?:⌘\.|Ctrl\+\.\))$/ }).click()
+  await page.getByRole('button', { name: /^パネルを開く\((?:⌘\.|Ctrl\+\.)\)$/ }).click()
   await expect(skipLink).toHaveAttribute('href', '#main-content')
 
   const topicsTab = page.getByRole('tab', { name: 'トピック' })
@@ -144,7 +144,7 @@ test('phone zero-Channels reaches creation and sign-out; creating a Channel and 
   await expect(membersTab).not.toHaveAttribute('aria-controls')
 
   await page.keyboard.press('Escape')
-  await expect(page.getByRole('button', { name: /^パネルを開く\((?:⌘\.|Ctrl\+\.\))$/ })).toBeFocused()
+  await expect(page.getByRole('button', { name: /^パネルを開く\((?:⌘\.|Ctrl\+\.)\)$/ })).toBeFocused()
 
   expect(errors.length, 'No browser console or page errors').toBe(0)
 })

@@ -1,20 +1,27 @@
 import { describe, expect, it } from 'vitest'
 import {
-  IME_COMPOSING_KEY_CODE,
   SHORTCUTS,
   detectPlatform,
+  getShortcutsForScope,
+  type ShortcutDefinition,
+} from './keymap'
+import {
   formatAriaLabelWithShortcut,
   formatShortcut,
   getShortcutGroups,
+} from './keymap-format'
+import {
+  IME_COMPOSING_KEY_CODE,
   hasTextInField,
   isImeComposing,
   isTextField,
   matchComposerShortcut,
   matchGlobalShortcut,
   matchMessageRowShortcut,
+  matchShortcutDefinitions,
   matchesShortcut,
   type KeyEventTargetLike,
-} from './keymap'
+} from './keymap-match'
 
 function makeTarget(opts: {
   tagName: string
@@ -69,13 +76,45 @@ describe('keymap: single-source definitions, formatting and matching (docs/ui.md
     )
   })
 
-  it('derives shortcut-list groups from the same SHORTCUTS table without omission', () => {
+  it('derives shortcut-list groups and scope lists from the same SHORTCUTS table without drift', () => {
     const macGroups = getShortcutGroups('mac')
     const otherGroups = getShortcutGroups('other')
     const macIds = macGroups.flatMap((g) => g.items.map((item) => item.id))
     expect(macIds).toEqual(SHORTCUTS.map((s) => s.id))
     expect(macGroups[0].items.find((i) => i.id === 'open-palette')?.keys).toBe('⌘K')
     expect(otherGroups[0].items.find((i) => i.id === 'open-palette')?.keys).toBe('Ctrl+K')
+
+    // Every scope list is derived directly from SHORTCUTS.scopes
+    expect(getShortcutsForScope('global').map((s) => s.id)).toEqual(
+      SHORTCUTS.filter((s) => (s.scopes as readonly string[]).includes('global')).map((s) => s.id),
+    )
+    expect(getShortcutsForScope('message-row').map((s) => s.id)).toEqual(
+      SHORTCUTS.filter((s) => (s.scopes as readonly string[]).includes('message-row')).map((s) => s.id),
+    )
+    expect(getShortcutsForScope('composer').map((s) => s.id)).toEqual(
+      SHORTCUTS.filter((s) => (s.scopes as readonly string[]).includes('composer')).map((s) => s.id),
+    )
+
+    // Matching a custom registry entry requires no separate ID list
+    const customRegistry: readonly ShortcutDefinition<'custom-global'>[] = [
+      {
+        id: 'custom-global',
+        category: 'navigation',
+        scopes: ['global'],
+        label: 'カスタム操作',
+        where: 'どこでも',
+        chords: [{ key: 'j', mod: true }],
+        allowInNonEmptyTextField: true,
+      },
+    ]
+    expect(matchShortcutDefinitions(customRegistry, { key: 'j', metaKey: true }, { platform: 'mac' })).toBe(
+      'custom-global',
+    )
+
+    // Panel open button label matches both macOS (⌘.) and non-macOS (Ctrl+.)
+    const panelOpenRe = /^パネルを開く\((?:⌘\.|Ctrl\+\.)\)$/
+    expect(panelOpenRe.test(formatAriaLabelWithShortcut('パネルを開く', 'toggle-panel', 'mac'))).toBe(true)
+    expect(panelOpenRe.test(formatAriaLabelWithShortcut('パネルを開く', 'toggle-panel', 'other'))).toBe(true)
   })
 
   it('requires exact modifiers on each platform for global shortcuts', () => {

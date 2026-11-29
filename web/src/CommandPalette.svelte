@@ -2,7 +2,8 @@
   import { tick } from 'svelte'
   import {
     filterAndGroupPaletteItems,
-    stepPaletteIndex,
+    resolveActivePaletteItem,
+    stepPaletteActiveId,
     type PaletteCommand,
     type PaletteItem,
   } from './command-palette'
@@ -12,12 +13,9 @@
     stepDialogTab,
     type FocusableTarget,
   } from './focus-management'
-  import {
-    formatAriaLabelWithShortcut,
-    isImeComposing,
-    matchesShortcut,
-    type KeymapPlatform,
-  } from './keymap'
+  import type { KeymapPlatform } from './keymap'
+  import { formatAriaLabelWithShortcut } from './keymap-format'
+  import { isImeComposing, matchesShortcut } from './keymap-match'
   import Button from './ui/Button.svelte'
 
   const FOCUSABLE_SELECTOR =
@@ -27,6 +25,7 @@
     open = false,
     items = [],
     platform,
+    returnFocusTarget = null,
     returnFocusFallback = null,
     onselect,
     onclose,
@@ -34,6 +33,7 @@
     open?: boolean
     items?: readonly PaletteItem[]
     platform?: KeymapPlatform
+    returnFocusTarget?: FocusableTarget | null
     returnFocusFallback?: FocusableTarget | null
     onselect?: (command: PaletteCommand) => void
     onclose?: () => void
@@ -43,18 +43,13 @@
   let dialogEl = $state<HTMLDialogElement | null>(null)
   let inputEl = $state<HTMLInputElement | null>(null)
   let query = $state('')
-  let activeIndex = $state(0)
+  let activeId = $state<string | null>(null)
   let wasOpen = false
   let openerEl: FocusableTarget | null = null
   let suppressRestoreOnClose = false
 
   const grouped = $derived(filterAndGroupPaletteItems(items, query))
-  const clampedActiveIndex = $derived(
-    grouped.flat.length === 0 ? -1 : Math.min(Math.max(activeIndex, 0), grouped.flat.length - 1),
-  )
-  const activeItem = $derived(
-    clampedActiveIndex >= 0 ? grouped.flat[clampedActiveIndex] : null,
-  )
+  const activeItem = $derived(resolveActivePaletteItem(grouped.flat, activeId))
   const optionIdOf = (item: PaletteItem) => `${uid}-opt-${item.id.replace(/[^a-zA-Z0-9_-]/g, '_')}`
   const activeOptionId = $derived(activeItem ? optionIdOf(activeItem) : undefined)
   const closeAriaLabel = $derived(formatAriaLabelWithShortcut('閉じる', 'close-layer', platform))
@@ -71,12 +66,13 @@
         wasOpen = true
         suppressRestoreOnClose = false
         query = ''
-        activeIndex = 0
+        activeId = null
         const active = typeof document !== 'undefined' ? document.activeElement : null
         openerEl =
-          active instanceof HTMLElement && active !== document.body && active !== document.documentElement
+          returnFocusTarget ??
+          (active instanceof HTMLElement && active !== document.body && active !== document.documentElement
             ? active
-            : null
+            : null)
         if (!el.open) {
           el.showModal()
         }
@@ -99,12 +95,21 @@
       if (!skipRestore) {
         void tick().then(() => {
           const active = typeof document !== 'undefined' ? document.activeElement : null
-          const focusResetToBody = !active || active === document.body
-          if (focusResetToBody || (opener && 'isConnected' in opener && opener.isConnected === false)) {
+          const focusReset =
+            !active || active === document.body || ('isConnected' in active && active.isConnected === false)
+          if (focusReset || (opener && (active as unknown) !== opener)) {
             restoreFocusAfterDialogClose(opener, returnFocusFallback)
           }
         })
       }
+    }
+  })
+
+  $effect(() => {
+    if (!open) return
+    const nextId = activeItem?.id ?? null
+    if (activeId !== nextId) {
+      activeId = nextId
     }
   })
 
@@ -151,14 +156,14 @@
     if (e.key === 'ArrowDown' && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
       e.preventDefault()
       e.stopPropagation()
-      activeIndex = stepPaletteIndex(clampedActiveIndex, grouped.flat.length, 'next')
+      activeId = stepPaletteActiveId(grouped.flat, activeItem?.id ?? null, 'next')
       return
     }
 
     if (e.key === 'ArrowUp' && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
       e.preventDefault()
       e.stopPropagation()
-      activeIndex = stepPaletteIndex(clampedActiveIndex, grouped.flat.length, 'prev')
+      activeId = stepPaletteActiveId(grouped.flat, activeItem?.id ?? null, 'prev')
       return
     }
 
@@ -180,7 +185,7 @@
 
   function handleInput(e: Event & { currentTarget: HTMLInputElement }) {
     query = e.currentTarget.value
-    activeIndex = 0
+    activeId = null
   }
 </script>
 

@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { buildColumnNavItems, stepColumnNav } from './column-navigation'
+import {
+  buildColumnNavItems,
+  orderVisibleSectionGroups,
+  sectionGroupKey,
+  stepColumnNav,
+} from './column-navigation'
 
 describe('column-navigation: Alt+↑/↓ and Alt+Shift+↑/↓ column order (docs/ui.md §9)', () => {
   it('orders custom sections, other channels, up to 5 newest topics under the selected channel, and DMs', () => {
@@ -102,5 +107,46 @@ describe('column-navigation: Alt+↑/↓ and Alt+Shift+↑/↓ column order (doc
       selectedChannelId: 'c1',
     })
     expect(stepColumnNav(allRead, { channelId: 'c1', topicId: null }, 'next', true)).toBeNull()
+  })
+
+  it('skips collapsed sections in rendered column order so Alt+↓ jumps directly to the next visible Channel', () => {
+    const groups = [
+      { id: 'sec-1', channels: [{ id: 'c1' }] },
+      { id: 'sec-collapsed', channels: [{ id: 'c-hidden-1' }, { id: 'c-hidden-2' }] },
+      { id: null, channels: [{ id: 'c2' }] },
+    ]
+    expect(orderVisibleSectionGroups(groups).map((g) => g.id)).toEqual(['sec-1', 'sec-collapsed', null])
+
+    const items = buildColumnNavItems({
+      channels: [{ id: 'c1' }, { id: 'c-hidden-1' }, { id: 'c-hidden-2' }, { id: 'c2' }],
+      sectionGroups: groups,
+      collapsedSections: { [sectionGroupKey('sec-collapsed')]: true },
+      selectedChannelId: 'c1',
+    })
+
+    expect(items.map((item) => item.channelId)).toEqual(['c1', 'c2'])
+    expect(stepColumnNav(items, { channelId: 'c1', topicId: null }, 'next', false)).toEqual({
+      kind: 'channel',
+      channelId: 'c2',
+      unread: false,
+    })
+    expect(stepColumnNav(items, { channelId: 'c2', topicId: null }, 'prev', false)).toEqual({
+      kind: 'channel',
+      channelId: 'c1',
+      unread: false,
+    })
+
+    // Collapsing the ungrouped ("その他のチャンネル") section also skips its hidden rows
+    const otherCollapsed = buildColumnNavItems({
+      channels: [{ id: 'c1' }, { id: 'c2' }],
+      sectionGroups: [
+        { id: 'sec-1', channels: [{ id: 'c1' }] },
+        { id: null, channels: [{ id: 'c2' }] },
+      ],
+      collapsedSections: { [sectionGroupKey(null)]: true },
+      selectedChannelId: 'c1',
+    })
+    expect(otherCollapsed.map((item) => item.channelId)).toEqual(['c1'])
+    expect(stepColumnNav(otherCollapsed, { channelId: 'c1', topicId: null }, 'next', false)).toBeNull()
   })
 })
