@@ -1,5 +1,5 @@
 use super::{
-    Activity, Notice, PublicationFence, Retirement,
+    Activity, Notice, PUBLISH_DEADLINE, PublicationFence, Retirement,
     buffer::{Epoch, Pending, QueryToken, enqueue},
     dms,
     publish::ScopedNotice,
@@ -15,7 +15,6 @@ use crate::{
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
-    time::Duration,
 };
 use uuid::Uuid;
 
@@ -364,7 +363,7 @@ impl auth::activity::ActivityChange for TargetChange {
                 }
                 Ok::<_, crate::database::InternalError>(())
             };
-            let _ = tokio::time::timeout(Duration::from_secs(10), work).await;
+            let _ = tokio::time::timeout(PUBLISH_DEADLINE, work).await;
         });
     }
 }

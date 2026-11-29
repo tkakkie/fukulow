@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { command } from '../bench.ts';
 import { hash } from '../manifest.ts';
 import { removedSettings } from '../d3r/manifest.ts';
-import { productionPath, readSource, sources } from '../d3r/path.ts';
+import { productionPath, queryPathSources, readSource, sources } from '../d3r/path.ts';
 import { timeouts } from '../runtime.ts';
 import { reviewedAssignments } from './arms.ts';
 import { formal, rehearsal, smoke } from './design.ts';
@@ -13,7 +13,7 @@ import { bootstrap } from './samples.ts';
 
 export const root = fileURLToPath(new URL('../../../', import.meta.url));
 export const schemaCommit = '66e6e266477b1a860358b1d735ad271e7d4f6489';
-export const manifestFile = 'load/search-engines/manifest-d3r-leak-v26.json';
+export const manifestFile = 'load/search-engines/manifest-d3r-leak-v28.json';
 const d3rManifest = 'load/search-engines/manifest-v18.json';
 const harness = 'load/search-engines/d3r-leak';
 const smokeCandidates = [32, 128, 512];
@@ -38,7 +38,7 @@ export function snapshot(positiveK: number | null) {
     ...readdirSync(new URL('.', import.meta.url)).filter(file => file.endsWith('.ts') && !file.endsWith('.test.ts'))
       .map(file => `${harness}/${file}`),
   ];
-  return {version: 26, schemaCommit, postgres: {image: base.image, settings, removedSettings}, freeze,
+  return {version: 28, schemaCommit, postgres: {image: base.image, settings, removedSettings}, freeze,
     reviewedAssignments, positiveK,
     migrations: base.migrations, node: base.node,
     sourceHashes: [...new Set(inputs)].sort().map(path => ({path, sha256: hash(readSource(path))}))};
@@ -55,7 +55,8 @@ export function verifyPinnedSchema() {
   assert.deepEqual(files, base.migrations, 'Pinned migration list differs from d3r v18');
   const expected = new Map(base.sourceHashes.map(file => [file.path, file.sha256]));
   const historicalSources: readonly string[] = [sources.auth, sources.channels, sources.context];
-  for (const file of [...files, ...Object.values(sources).filter(file => !historicalSources.includes(file))]) {
+  // The v18 pin covers the original query path. The live manifest verifies the split source.
+  for (const file of [...files, ...Object.values(queryPathSources).filter(file => !historicalSources.includes(file))]) {
     assert.equal(hash(readSource(file)), expected.get(file), `Pinned source hash mismatch: ${file}`);
   }
   // These checkout files are frozen by the leak manifest. Use Git blobs for the historical pins.
