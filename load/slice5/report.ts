@@ -7,7 +7,7 @@ import { confirmedPartDInfrastructure, judgePartA, judgePartB, judgePartC, judge
 
 import { launchRecordProblems } from './ubuntu-launch-record.ts';
 import type { LauncherArtifacts } from './ubuntu-options.ts';
-import { judgeIdentity } from './ubuntu-judgment.ts';
+import { judgeIdentity, ubuntuArmPinsDiffer, ubuntuStopFaults } from './ubuntu-judgment.ts';
 
 type Night = { launchProblems?: string[]; metadata: { night: string; smoke: boolean; parts: string[]; node: string; scope: string; commits: Record<string, string>; images: Record<string, string>; settingsHash: string; k6Id: string;
   machine: unknown; docker: unknown; launch?: LauncherArtifacts; harnessCommit: string; harnessHashes: Record<string, string>; dirty: string; started: string };
@@ -42,7 +42,7 @@ export function scorePartDFiles(dir: string, aggregate: Night['results'] | null,
   // Each night uses a shared runs directory, including the B and C artifacts.
   const otherCells = [...partA.cells.map(cell => `A-${cell.name}`), ...partB.cells.map(cell => `B-${cell}`), ...partC.cells.map(cell => `C-${cell}`)];
   const otherRuns = new Set(expected.flatMap(({ arm, round }) => otherCells.map(cell => `${cell}-${round}-${arm}`)));
-  let names: string[] = [];
+  let names: string[] = [], ubuntuRoundStopped = false;
   try {
     names = readdirSync(`${dir}/runs`, { withFileTypes: true })
       .filter(entry => entry.name.startsWith('D-') || (entry.isDirectory() && !otherRuns.has(entry.name)))
@@ -81,7 +81,10 @@ export function scorePartDFiles(dir: string, aggregate: Night['results'] | null,
       errors.push(`${path}: corrupt Part D round data`);
       if (slot.arm !== 'A' || failure?.cause !== 'assertion' || (pins && value.commit !== pins[slot.arm])) return;
     }
-    return value as RunD;
+    const run = value as RunD;
+    if (pins && run.failure?.cause !== 'assertion' && (run.failure || run.exitCode !== 0))
+      ubuntuRoundStopped = true;
+    return run;
   };
 
   let reruns = 0;
@@ -115,7 +118,7 @@ export function scorePartDFiles(dir: string, aggregate: Night['results'] | null,
       !isDeepStrictEqual(aggregateRuns.filter(r => r.round === run.round && r.arm === run.arm), [run]))
       ? 'results.json disagrees with Part D round files' : undefined;
   return {
-    failed: errors.length > 0 || runs.some(run => !!run.failure),
+    failed: errors.length > 0 || (pins ? ubuntuRoundStopped : runs.some(run => !!run.failure)),
     verdicts: judgePartD(runs.map(run => judgeIdentity(run, pins)), errors).map(v => discrepancy ? { ...v, reasons: [...v.reasons, discrepancy] } : v),
   };
 }
@@ -144,10 +147,12 @@ export function mergeProblems(n1: Night, n2: Night): string[] {
   for (const n of [n1, n2]) {
     if (n.summary.failed || n.summary.interrupted) p.push(`night ${n.metadata.night}: ${n.summary.interrupted || 'runner failed'}`);
     if (n.summary.cleanupErrors.length) p.push(`night ${n.metadata.night}: cleanup errors`);
-    if (ubuntu) {
-      if (Object.keys(n.metadata.commits).length !== 2 || (['B', 'A'] as const).some(arm => n.metadata.commits[arm] !== nights.u1.commits[arm]))
+    if (isUbuntu(n.metadata.night)) {
+      if (ubuntuArmPinsDiffer(n.metadata.commits, n.results, nights[n.metadata.night].commits))
         p.push(`night ${n.metadata.night}: Ubuntu arm pins differ`);
       p.push(...(n.summary.invalidReasons ?? []), ...(n.launchProblems ?? ['missing launcher validation']));
+      p.push(...ubuntuStopFaults(n.summary.faults));
+      if (n.partD?.failed) p.push(`night ${n.metadata.night}: Part D stopped or its round files are invalid`);
     }
     if (n.metadata.dirty) p.push(`night ${n.metadata.night}: dirty harness checkout`);
   }
@@ -161,8 +166,11 @@ export function verdicts(n1: Night, n2: Night): { problems: string[]; verdicts: 
   let list = [...partA.cells.map(c => judgePartA(runs<RunA>('A').map(r => judgeIdentity(r, pins)), c.name)),
     ...partB.cells.map(c => judgePartB(runs<RunB>('B').map(r => judgeIdentity(r, pins)), c)),
     ...partC.cells.map(c => judgePartC(runs<RunC>('C').map(r => judgeIdentity(r, pins, pins)), c, pins)), ...(n2.partD?.verdicts ?? judgePartD([]))];
-  // A run-level problem turns every PASS into INVALID; FAIL and INVESTIGATE stay visible.
-  if (problems.length) list = list.map(v => v.status === 'PASS' ? { ...v, status: 'INVALID' as Status, reasons: [...v.reasons, ...problems], ...(pins && { metrics: [] }) } : v);
+  if (problems.length) {
+    const ubuntu = isUbuntu(n1.metadata.night) || isUbuntu(n2.metadata.night);
+    list = list.map(v => ubuntu || v.status === 'PASS'
+      ? { ...v, status: 'INVALID' as Status, reasons: [...v.reasons, ...problems], ...(ubuntu && { metrics: [] }) } : v);
+  }
   return { problems, verdicts: list, overall: worst(list.map(v => v.status).filter(s => s !== 'REPORT ONLY')) };
 }
 

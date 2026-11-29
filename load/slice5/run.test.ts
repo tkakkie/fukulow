@@ -141,7 +141,8 @@ test('PostgreSQL log collection records the allowlisted markers only, and report
 
 type Summary = { failed: boolean; cleanupErrors: string[]; verdicts: Verdict[] };
 type Options = { dbUnavailable?: boolean; inspect?: string | Error; postgresLog?: string | Error; halfCreated?: boolean;
-  failWrites?: string[]; failLastAggregate?: boolean; strict?: boolean; stopsWith?: RegExp };
+  failWrites?: string[]; failLastAggregate?: boolean; strict?: boolean; stopsWith?: RegExp;
+  validity?: Pick<Partial<Parameters<typeof finishNight>[1]>, 'failed' | 'interrupted' | 'faults' | 'cleanupErrors' | 'armCommits' | 'invalidReasons'> };
 
 async function exercise(runs: [Arm, number][], outputs: Cargo[], options: Options = {}) {
   const dir = mkdtempSync(`${tmpdir()}/slice5-run-test-`);
@@ -219,7 +220,7 @@ async function exercise(runs: [Arm, number][], outputs: Cargo[], options: Option
     if (options.stopsWith) await assert.rejects(runNight, options.stopsWith);
     else await runNight;
     const exitCode = finishNight(output, { scope: 'test', night: options.strict ? 'u2' : '2', smoke: false, failed: false,
-      interrupted: interruption(), faults, cleanupErrors, armCommits: full, pins: options.strict ? full : undefined });
+      interrupted: interruption(), faults, cleanupErrors, armCommits: full, pins: options.strict ? full : undefined, ...options.validity });
     let mergedReport = '';
     if (options.failLastAggregate) {
       writeFileSync(`${dir}/metadata.json`, JSON.stringify({ night: '2', parts: ['B', 'C', 'D'], smoke: false }));
@@ -247,18 +248,42 @@ test('strict Ubuntu Part D saves an Arm A assertion as FAIL without an infrastru
   assert.equal(nightSummary.verdicts[0].status, 'FAIL');
   assert.match(nightSummary.verdicts[0].reasons.join(' '), /A1: assertion/);
   assert.doesNotMatch(nightSummary.verdicts[0].reasons.join(' '), /disagrees/);
-  assert.equal(nightSummary.failed, true);
-  assert.equal(exitCode, 1);
+  assert.equal(nightSummary.failed, false);
+  assert.equal(exitCode, 0);
+});
+
+test('Ubuntu finishNight invalidates an Arm A assertion when a run-validity problem is present', async () => {
+  const cases: [Options['validity'], string][] = [
+    [{ invalidReasons: ['session exceeded the hard timeout'] }, 'session exceeded the hard timeout'],
+    [{ failed: true }, 'runner failed'],
+    [{ interrupted: 'interrupted' }, 'interrupted'],
+    [{ faults: ['C-1-B: setup-failure: seed'] }, 'C-1-B: setup-failure: seed'],
+    [{ faults: ['C-1-B: result-failure: generator failed'] }, 'C-1-B: result-failure: generator failed'],
+    [{ cleanupErrors: ['compose cleanup failed'] }, 'cleanup errors'],
+    [{ armCommits: { ...nights.u2.commits, A: '0'.repeat(40) } }, 'Ubuntu arm pins differ'],
+  ];
+  for (const [validity, problem] of cases) {
+    const { nightSummary, exitCode } = await exercise([['A', 1]], [assertion], { strict: true, validity });
+    assert.equal(exitCode, 1, problem);
+    assert.equal(nightSummary.failed, true, problem);
+    assert.equal(nightSummary.verdicts[0].status, 'INVALID', problem);
+    assert.deepEqual(nightSummary.verdicts[0].metrics, [], problem);
+    assert.ok(nightSummary.verdicts[0].reasons.includes(problem));
+  }
 });
 
 test('strict Ubuntu Part D saves a timeout as a result-failure and stops without rerun', async () => {
-  const { aggregate, saved, faults, starts, nightSummary } = await exercise([['B', 1], ['A', 1]], [timeout], {
+  const { aggregate, saved, faults, starts, nightSummary, exitCode } = await exercise([['A', 1], ['B', 1], ['A', 2]], [assertion, timeout], {
     strict: true, stopsWith: /D-1-B: result-failure/,
   });
-  assert.equal(starts, 1);
+  assert.equal(starts, 2);
   assert.deepEqual(aggregate, JSON.parse(JSON.stringify([...saved.values()])));
   assert.match(faults[0], /^D-1-B: result-failure: timeout \(/);
+  assert.equal(nightSummary.failed, true);
+  assert.equal(exitCode, 1);
   assert.equal(nightSummary.verdicts[0].status, 'INVALID');
+  assert.deepEqual(nightSummary.verdicts[0].metrics, []);
+  assert.match(nightSummary.verdicts[0].reasons.join(' '), /A1: assertion/);
   assert.doesNotMatch(nightSummary.verdicts[0].reasons.join(' '), /disagrees/);
 });
 

@@ -22,7 +22,7 @@ import { launcherArtifacts, launcherClaim, ubuntuCpuSets, ubuntuMode } from './u
 import { bootProblems, bootSnapshot, checkBootConditions, checkLauncherPreflight, checkRehearsalGates, hostPlacement, localHost, preflightHost, readDockerInfo, ubuntuHostProblems } from './ubuntu-host.ts';
 import { composePlacement, runPlacedClient, verifyContainer, type Placement, type VerifyPlacement } from './ubuntu-placement.ts';
 import { buildUbuntuPartD, checkUbuntuPartDBinary, saveUbuntuPartDBinary } from './ubuntu-part-d.ts';
-import { judgeIdentity } from './ubuntu-judgment.ts';
+import { judgeIdentity, ubuntuArmPinsDiffer, ubuntuStopFaults } from './ubuntu-judgment.ts';
 import { projectedSessionMinutes, type RehearsalStackTimes } from './rehearsal-time.ts';
 
 export const artifacts = {
@@ -160,11 +160,18 @@ export function finishNight({ output, parts, plan, results, save, writePartDArti
     ...plan.cellsB.map(c => judgePartB(runs<RunB>('B').map(r => judgeIdentity(r, pins)), c)), ...(plan.cellsC ?? partC.cells).map(c => judgePartC(runs<RunC>('C').map(r => judgeIdentity(r, pins, armCommits)), c, armCommits)),
     ...(scoredD?.verdicts ?? []),
   ].filter(v => parts.includes((v as { part?: string }).part ?? 'A'));
-  const summaryVerdicts = invalidReasons?.length
-    ? verdicts.map(v => ({ ...v, status: 'INVALID', reasons: [...(v.reasons ?? []), ...invalidReasons], metrics: [] }))
+  const problems = [...(invalidReasons ?? [])];
+  if (pins) {
+    if (failed || interrupted) problems.push(interrupted || 'runner failed');
+    if (cleanupErrors.length) problems.push('cleanup errors');
+    if (ubuntuArmPinsDiffer(armCommits, results, pins)) problems.push('Ubuntu arm pins differ');
+    problems.push(...ubuntuStopFaults(faults));
+    if (scoredD?.failed) problems.push('Part D stopped or its round files are invalid');
+  }
+  const summaryVerdicts = problems.length
+    ? verdicts.map(v => ({ ...v, status: 'INVALID', reasons: [...(v.reasons ?? []), ...problems], metrics: [] }))
     : verdicts;
-  if (invalidReasons?.length) failed = true;
-  failed ||= scoredD?.failed ?? false;
+  failed ||= problems.length > 0 || (!pins && (scoredD?.failed ?? false));
   const saveSummary = () => save(`${output}/${artifacts.summary}`, { scope, night, smoke, failed, interrupted, faults, cleanupErrors, verdicts: summaryVerdicts, ...(pins && { invalidReasons, rehearsalTime }), finished: new Date().toISOString() });
   if (parts.includes('D')) writePartDArtifact(artifacts.summary, saveSummary);
   else saveSummary();
@@ -583,14 +590,14 @@ if (import.meta.main) {
     if (ubuntu && wallMinutes >= config.hardTimeoutMinutes) invalidReasons.push('session exceeded the hard timeout');
     let exitCode = 1;
     const summarize = () => {
-      exitCode = finishNight(nightOutput, { scope, night, smoke: neverEvidence, failed, interrupted: interruption(), faults, cleanupErrors, armCommits,
+      exitCode = finishNight(nightOutput, { scope, night, smoke: neverEvidence, failed, interrupted: interruption(), faults, cleanupErrors, armCommits: ubuntu ? full : armCommits,
         pins: ubuntu?.commits, invalidReasons, rehearsalTime });
     };
     if (status) {
       if (rehearsalTime) console.log(`slice5: rehearsal observed ${wallMinutes.toFixed(2)} min, full session projected ${rehearsalTime.projectedFullSessionMinutes?.toFixed(2) ?? 'n/a'} min (report only), hard timeout ${config.hardTimeoutMinutes} min`);
       status.enter('aggregation');
       const finalStatus = status.finish(summarize, { get failed() { return exitCode !== 0; }, interrupted: Boolean(interruption()),
-        get invalidEvidence() { return invalidReasons.length > 0 || cleanupErrors.length > 0; }, summaryInvalidates: true });
+        get invalidEvidence() { return exitCode !== 0; }, summaryInvalidates: true });
       if (finalStatus.summaryFailed) exitCode = 1;
     } else summarize();
     console.log(`slice5: artifacts ${output}`);

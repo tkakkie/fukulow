@@ -6,3 +6,13 @@ export function judgeIdentity<T extends { arm: Arm; commit: string }>(run: T, pi
   if (!pins) return run;
   return { ...run, commit: run.commit === pins[run.arm] ? labels[run.arm] : '' };
 }
+
+export function ubuntuArmPinsDiffer(actual: Record<string, string> | undefined,
+  runs: readonly { arm: Arm; commit: string }[], pins: ArmCommits): boolean {
+  return !actual || Object.keys(actual).length !== 2 || actual.A !== pins.A || actual.B !== pins.B
+    || runs.some(run => run.commit !== pins[run.arm] || !pins[run.arm]);
+}
+
+export function ubuntuStopFaults(faults: string[]): string[] {
+  return faults.filter(fault => /: (setup|result)-failure: /.test(fault));
+}

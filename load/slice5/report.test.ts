@@ -2,10 +2,14 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { nights, scope } from './config.ts';
+import { cpus796 } from '../harness-core/frequency-layout.ts';
+import { sleepUnits, timerServices, updateUnits } from '../harness-core/host-record.ts';
+import { nights, rounds, scope } from './config.ts';
 import { parseTimeline, type RunD, type RunC, type RunB, type Counts } from './judge.ts';
 import { channelLogSQL, prefillSQL, watchedRelationsSQL } from './fixture.ts';
-import { load, mergeProblems, render, scorePartDFiles, verdicts } from './report.ts';
+import { load, mergeProblems, readResults, render, scorePartDFiles, verdicts } from './report.ts';
+import { finishNight } from './run.ts';
+import { launcherArtifacts, workloadLabelValue } from './ubuntu-options.ts';
 
 const org = '11111111-1111-4111-8111-111111111111', ch = ['22222222-2222-4222-8222-222222222222', '33333333-3333-4333-8333-333333333333'];
 test('prefill SQL rejects non-UUID input and mismatched plans', () => {
@@ -222,10 +226,10 @@ test('Ubuntu merge rejects arm pin, runner validity and finalized launcher probl
   ]);
 });
 
-test('Ubuntu report keeps Arm A assertion FAIL and saturation INVESTIGATE and invalidates every PASS', t => {
+function ubuntuResults(t: import('node:test').TestContext, cause: 'assertion' | 'infrastructure') {
   const u1 = ubuntuNight('u1'), u2 = ubuntuNight('u2');
   const { dir, writeRound } = nightFiles(t);
-  const runs = timelineRuns().map(run => ({ ...run, commit: nights.u2.commits[run.arm] }));
+  const runs: RunD[] = timelineRuns().map(run => ({ ...run, commit: nights.u2.commits[run.arm] }));
   const measured: Counts = { attempted: 60_000, accepted: 60_000, rejected429: 0, rejected503: 0, otherErrors: 0,
     clientTimeouts: 0, transportErrors: 0, droppedIterations: 0, p95: 5 };
   u2.results = ['hot-17', 'many-17'].flatMap(cell => runs.map(({ arm, round, commit }): RunB => ({
@@ -233,31 +237,82 @@ test('Ubuntu report keeps Arm A assertion FAIL and saturation INVESTIGATE and in
     acceptedPerSecond: 1000, measured, nonSuccess: 0, hostCpuMeanPercent: cell === 'many-17' && arm === 'A' ? 91 : 50,
     evidence: { samples: 60, maxSampleGapMs: 1000, samplingErrors: 0 },
   })));
+  runs[runs.length - 1] = failedRound(runs.at(-1)!, cause);
   for (const run of runs) writeRound(run);
-  u2.partD = scorePartDFiles(dir, runs, undefined, nights.u2.commits);
-  const clean = verdicts(u1, u2);
-  assert.equal(clean.verdicts.find(v => v.cell === 'hot-17' && v.part === 'B')?.status, 'PASS');
-  assert.ok(clean.verdicts.some(v => v.part === 'D' && v.status === 'PASS'));
+  const save = (path: string, value: unknown) => writeFileSync(path, JSON.stringify(value));
+  u2.results.push(...runs);
+  save(`${dir}/results.json`, u2.results);
+  u2.partD = scorePartDFiles(dir, readResults(dir), rounds, nights.u2.commits);
+  return { u1, u2, dir, save };
+}
 
-  u1.launchProblems = ['launcher clock record is unavailable'];
-  const invalid = verdicts(u1, u2);
-  assert.ok(invalid.verdicts.every(v => v.status !== 'PASS'));
-  for (const pass of clean.verdicts.filter(v => v.status === 'PASS')) {
-    const invalidated = invalid.verdicts.find(v => v.part === pass.part && v.cell === pass.cell);
-    assert.equal(invalidated?.status, 'INVALID');
-    assert.deepEqual(invalidated?.metrics, []);
-  }
+test('clean Ubuntu Arm A assertion reports FAIL and finishes with a successful launcher record', t => {
+  const { u1, u2, dir, save } = ubuntuResults(t, 'assertion');
+  const pins = nights.u2.commits;
+  const exit = finishNight({ output: dir, parts: u2.metadata.parts, plan: { rounds, cellsA: [], cellsB: ['hot-17', 'many-17'] },
+    results: u2.results, save, writePartDArtifact: (_, write) => write() },
+  { scope: u2.metadata.scope, night: 'u2', smoke: false, ...u2.summary, armCommits: pins, pins });
+  assert.equal(exit, 0);
 
-  const failure = failedRound(runs.at(-1)!, 'assertion');
-  writeRound(failure);
-  const stored = JSON.parse(JSON.stringify([...runs.slice(0, -1), failure]));
-  u2.partD = scorePartDFiles(dir, stored, undefined, nights.u2.commits);
-  u2.summary.failed = true;
-  const result = verdicts(u1, u2);
+  const launch = launcherArtifacts({ session: 'session-1', job: 'u2', marker: `${dir}/HOST-BUSY` }, dir);
+  save(`${dir}/metadata.json`, { ...u2.metadata, launch });
+  save(launch.sessionPath, { id: launch.session, outcome: 'done', hostBusy: 'released', jobs: [
+    { name: launch.job, exit, out: dir, thermalSampleSeconds: 5, workloadLabel: workloadLabelValue, confirmations: { airflow: { quote: 'airflow' } } },
+  ] });
+  save(launch.clockEvents, { launchSession: launch.session, cursor: 'cursor', ok: true, events: [], unparsed: 0 });
+  save(launch.hostAfter, { launchSession: launch.session, platform: 'linux', logicalCpus: cpus796.length,
+    governors: { performance: cpus796 }, powerProfile: 'performance', platformProfile: 'performance',
+    boost: '0', policyBoost: { 0: cpus796 }, ac: [{ online: true }], snapHold: 'absent',
+    updateUnits: [...updateUnits, ...timerServices].map(unit => ({ unit, enabled: 'disabled', active: 'inactive' })),
+    sleepUnits: sleepUnits.map(unit => ({ unit, enabled: 'masked', active: 'inactive' })),
+  });
+  const finalized = load(dir);
+  assert.equal(finalized.summary.failed, false);
+  assert.deepEqual(finalized.launchProblems, []);
+  const result = verdicts(u1, finalized);
   assert.equal(result.overall, 'FAIL');
-  assert.ok(result.verdicts.every(v => v.status !== 'PASS'));
-  assert.deepEqual(result.problems, ['launcher clock record is unavailable', 'night u2: runner failed']);
+  assert.deepEqual(result.problems, []);
+  assert.equal(result.verdicts.find(v => v.cell === 'hot-17' && v.part === 'B')?.status, 'PASS');
   assert.equal(result.verdicts.find(v => v.cell === 'many-17' && v.part === 'B')?.status, 'INVESTIGATE');
-  assert.match(render(u1, u2), /\| D \| timeline \| FAIL \| A3: assertion/);
-  assert.doesNotMatch(render(u1, u2), /results\.json disagrees/);
+  const markdown = render(u1, finalized);
+  assert.match(markdown, /\| D \| timeline \| FAIL \| A3: assertion/);
+  assert.doesNotMatch(markdown, /results\.json disagrees/);
+});
+
+const validityCases: [string, (n: ReturnType<typeof load>) => void][] = [
+  ['launcher', n => { n.launchProblems = ['launcher session did not complete under the registered settings']; }],
+  ['host', n => { n.summary.invalidReasons = ['host boot id changed or is unreadable']; }],
+  ['cpuset', n => { n.summary.invalidReasons = ['container cgroup or process cpuset mismatch']; }],
+  ['clock', n => { n.launchProblems = ['launcher clock record is unavailable']; }],
+  ['hard timeout', n => { n.summary.invalidReasons = ['session exceeded the hard timeout']; }],
+  ['metadata', n => { n.metadata.settingsHash = 'wrong'; }],
+  ['cleanup', n => { n.summary.cleanupErrors = ['compose cleanup failed']; }],
+  ['interruption', n => { n.summary.interrupted = 'interrupted'; }],
+  ['arm pin', n => { n.metadata.commits.A = '0'.repeat(40); }],
+  ['setup-failure stop', n => { n.summary.faults = ['C-1-B: setup-failure: seed']; }],
+  ['result-failure stop', n => { n.summary.faults = ['C-1-B: result-failure: generator failed']; }],
+];
+
+for (const [name, introduceProblem] of validityCases) {
+  test(`an Ubuntu ${name} problem in either night invalidates every verdict`, t => {
+    for (const index of [0, 1]) {
+      const { u1, u2 } = ubuntuResults(t, 'assertion');
+      const clean = verdicts(u1, u2);
+      for (const status of ['PASS', 'FAIL', 'INVESTIGATE'])
+        assert.ok(clean.verdicts.some(v => v.status === status), status);
+      introduceProblem([u1, u2][index]);
+      const result = verdicts(u1, u2);
+      assert.ok(result.problems.length);
+      assert.equal(result.overall, 'INVALID');
+      assert.deepEqual(result.verdicts.map(v => [v.status, v.metrics]), clean.verdicts.map(() => ['INVALID', []]));
+    }
+  });
+}
+
+test('an Ubuntu non-assertion Part D failure invalidates the merged report', t => {
+  const { u1, u2 } = ubuntuResults(t, 'infrastructure');
+  const result = verdicts(u1, u2);
+  assert.equal(result.overall, 'INVALID');
+  assert.ok(result.verdicts.length && result.verdicts.every(v => v.status === 'INVALID' && v.metrics.length === 0));
+  assert.deepEqual(result.problems, ['night u2: Part D stopped or its round files are invalid']);
 });
