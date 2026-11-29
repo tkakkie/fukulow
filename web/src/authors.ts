@@ -170,7 +170,7 @@ export function createAuthors(
       notify()
       schedule()
     },
-    invalidate() { if (!closed && !unavailable) { fence(); clearGateTimer(); notify() } },
+    invalidate() { if (!closed && !unavailable) { fence(); notify() } },
     retry,
     unavailable: stop,
     close() { closed = true; fence(); clearGateTimer(); identities = new Map(); observed.clear(); stale.clear(); listeners.clear() },

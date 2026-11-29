@@ -681,80 +681,85 @@ describe('first-paint measurement diagnostics (#954 R1)', () => {
   })
 
   it('records name-update layout shift without capturing Message bodies or sender names', async () => {
+    expect(computeNameUpdateLayoutShift({ relabelGeometrySamples: [] })).toBe(0)
     expect(
       computeNameUpdateLayoutShift({
-        timelineVisibleMs: 200,
-        timelinePaintedMs: 210,
-        firstPlaceholderRowMs: null,
-        lastNameUpdateMs: null,
-        lastNameUpdatePaintedMs: null,
-        layoutShiftEntries: [{ startTime: 220, value: 0.05, hadRecentInput: false }],
-      }),
-    ).toBe(0)
-
-    expect(
-      computeNameUpdateLayoutShift({
-        timelineVisibleMs: 200,
-        timelinePaintedMs: 210,
-        firstPlaceholderRowMs: 200,
-        lastNameUpdateMs: 260,
-        lastNameUpdatePaintedMs: 276,
-        layoutShiftEntries: [
-          { startTime: 195, value: 0.09, hadRecentInput: false }, // before timeline paint
-          { startTime: 265, value: 0.0025, hadRecentInput: false }, // during name update
-          { startTime: 270, value: 0.0017, hadRecentInput: false }, // during name update
-          { startTime: 272, value: 0.08, hadRecentInput: true }, // user input excluded
-          { startTime: 500, value: 0.07, hadRecentInput: false }, // after name update window
+        relabelGeometrySamples: [
+          { bodyOffsetDeltaPx: 0, metaHeightDeltaPx: 0, rowHeightDeltaPx: 0, maxDeltaPx: 0 },
+          { bodyOffsetDeltaPx: 43, metaHeightDeltaPx: 43, rowHeightDeltaPx: 43, maxDeltaPx: 43 },
         ],
       }),
-    ).toBe(0.0042)
+    ).toBe(43)
 
-    // End-to-end probe test: rows render as メンバー, then update to real names, and extracted metrics never leak bodies or names.
+    // End-to-end probe test: track the same row through メンバー -> named, ignore unrelated row
+    // insertions, detect relabels even when another named row disappears, and retain numeric samples only.
     await withProbeGlobals(({ doc, win, triggerMutation }) => (async () => {
-      const observers: Array<{ type: string; cb: (list: { getEntries: () => unknown[] }) => void }> = []
-      const g = globalThis as Record<string, unknown>
-      g.PerformanceObserver = class {
-        private cb: (list: { getEntries: () => unknown[] }) => void
-        constructor(cb: (list: { getEntries: () => unknown[] }) => void) { this.cb = cb }
-        observe(opts: { type?: string }) { observers.push({ type: opts.type ?? '', cb: this.cb }) }
-        disconnect() {}
-      }
-
       installFirstPaintProbe({ expectedOrg: 'org-1', expectedChannel: 'ch-1' })
       const app = doc.createElement('div')
       app.setAttribute('id', 'app')
       const list = doc.createElement('div')
       list.setAttribute('class', 'timeline-list')
-      const item = doc.createElement('div')
-      item.setAttribute('class', 'timeline-list__item')
-      const sender = doc.createElement('span')
-      sender.setAttribute('class', 'ui-message-row__sender')
-      sender.textContent = 'メンバー'
-      const body = doc.createElement('div')
-      body.textContent = 'SECRET_MESSAGE_BODY_TEXT'
-      item.appendChild(sender)
-      item.appendChild(body)
-      list.appendChild(item)
+
+      const makeRow = (initialSender: string, bodyText: string, geom: { rowHeight: number; metaHeight: number; contentOffset: number }) => {
+        const item = doc.createElement('div')
+        item.setAttribute('class', 'timeline-list__item')
+        const meta = doc.createElement('header')
+        meta.setAttribute('class', 'ui-message-row__meta')
+        const sender = doc.createElement('span')
+        sender.setAttribute('class', 'ui-message-row__sender')
+        sender.textContent = initialSender
+        const content = doc.createElement('div')
+        content.setAttribute('class', 'ui-message-row__content')
+        content.textContent = bodyText
+        meta.appendChild(sender)
+        item.appendChild(meta)
+        item.appendChild(content)
+        ;(item as unknown as { getBoundingClientRect: () => DOMRect }).getBoundingClientRect = () =>
+          ({ top: 100, height: geom.rowHeight } as DOMRect)
+        ;(meta as unknown as { getBoundingClientRect: () => DOMRect }).getBoundingClientRect = () =>
+          ({ top: 100, height: geom.metaHeight } as DOMRect)
+        ;(content as unknown as { getBoundingClientRect: () => DOMRect }).getBoundingClientRect = () =>
+          ({ top: 100 + geom.contentOffset, height: 24 } as DOMRect)
+        return { item, sender, geom }
+      }
+
+      const placeholderRow = makeRow('メンバー', 'SECRET_MESSAGE_BODY_TEXT', { rowHeight: 60, metaHeight: 20, contentOffset: 24 })
+      list.appendChild(placeholderRow.item)
       app.appendChild(list)
       doc.body.appendChild(app)
 
       triggerMutation()
-      const probe = win.__fp345 as Record<string, unknown>
+      const probe = win.__fp345 as {
+        timelineVisibleMs: number | null
+        firstNamedRowMs: number | null
+        lastNameUpdateMs: number | null
+        relabelGeometrySamples: Array<{ bodyOffsetDeltaPx: number; metaHeightDeltaPx: number; rowHeightDeltaPx: number; maxDeltaPx: number }>
+      }
       expect(probe.timelineVisibleMs).not.toBeNull()
       expect(probe.firstNamedRowMs).toBeNull()
+      expect(probe.relabelGeometrySamples).toEqual([])
 
-      // Simulate author name arrival and layout-shift entry during name update.
-      sender.textContent = 'SECRET_SENDER_NAME'
+      // An unrelated newly inserted named row must NOT count as a relabel.
+      const insertedNamedRow = makeRow('INSERTED_OTHER_AUTHOR', 'OTHER_BODY', { rowHeight: 60, metaHeight: 20, contentOffset: 24 })
+      list.appendChild(insertedNamedRow.item)
       triggerMutation()
       expect(probe.firstNamedRowMs).not.toBeNull()
-      const shiftObserver = observers.find((o) => o.type === 'layout-shift')
-      expect(shiftObserver).toBeDefined()
-      shiftObserver!.cb({
-        getEntries: () => [
-          { startTime: (probe.lastNameUpdateMs as number) + 5, value: 0.0031, hadRecentInput: false },
-          { startTime: (probe.lastNameUpdateMs as number) + 6, value: 0.05, hadRecentInput: true },
-        ],
-      })
+      expect(probe.lastNameUpdateMs).toBeNull()
+      expect(probe.relabelGeometrySamples).toEqual([])
+
+      // Remove the unrelated named row at the same time as placeholderRow relabels (net named count stays 1).
+      // Tracking the same row element still detects the relabel and captures its 43 px shift.
+      list.removeChild(insertedNamedRow.item)
+      placeholderRow.sender.textContent = 'SECRET_SENDER_NAME'
+      placeholderRow.geom.metaHeight = 63
+      placeholderRow.geom.contentOffset = 67
+      placeholderRow.geom.rowHeight = 103
+      triggerMutation()
+
+      expect(probe.lastNameUpdateMs).not.toBeNull()
+      expect(probe.relabelGeometrySamples).toEqual([
+        { bodyOffsetDeltaPx: 43, metaHeightDeltaPx: 43, rowHeightDeltaPx: 43, maxDeltaPx: 43 },
+      ])
 
       Object.assign(probe, {
         fcpMs: 90,
@@ -769,10 +774,11 @@ describe('first-paint measurement diagnostics (#954 R1)', () => {
         expectedChannel: 'ch-1',
         settleTimeoutMs: 0,
       })
-      expect(metrics.nameUpdateLayoutShift).toBe(0.0031)
+      expect(metrics.nameUpdateLayoutShift).toBe(43)
       const serialized = JSON.stringify(metrics)
       expect(serialized).not.toContain('SECRET_MESSAGE_BODY_TEXT')
       expect(serialized).not.toContain('SECRET_SENDER_NAME')
+      expect(serialized).not.toContain('INSERTED_OTHER_AUTHOR')
     })())
   })
 })

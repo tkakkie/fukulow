@@ -103,30 +103,23 @@ export function parseNetworkProfiles(rawRttList: string | undefined): NetworkPro
   return profiles
 }
 
-export type LayoutShiftSample = {
-  startTime: number
-  value: number
-  hadRecentInput: boolean
+export type RelabelGeometrySample = {
+  bodyOffsetDeltaPx: number
+  metaHeightDeltaPx: number
+  rowHeightDeltaPx: number
+  maxDeltaPx: number
 }
 
 export function computeNameUpdateLayoutShift(input: {
-  timelineVisibleMs: number | null
-  timelinePaintedMs: number | null
-  firstPlaceholderRowMs: number | null
-  lastNameUpdateMs: number | null
-  lastNameUpdatePaintedMs: number | null
-  layoutShiftEntries: ReadonlyArray<LayoutShiftSample>
+  relabelGeometrySamples: ReadonlyArray<RelabelGeometrySample>
 }): number {
-  if (input.firstPlaceholderRowMs === null || input.lastNameUpdateMs === null) return 0
-  const windowStart = input.timelinePaintedMs ?? input.timelineVisibleMs ?? input.firstPlaceholderRowMs
-  const windowEnd = Math.max(input.lastNameUpdatePaintedMs ?? input.lastNameUpdateMs + 50, input.lastNameUpdateMs + 50)
-  let total = 0
-  for (const entry of input.layoutShiftEntries) {
-    if (!entry.hadRecentInput && entry.startTime >= windowStart && entry.startTime <= windowEnd) {
-      total += entry.value
+  let maxShift = 0
+  for (const sample of input.relabelGeometrySamples) {
+    if (Number.isFinite(sample.maxDeltaPx) && sample.maxDeltaPx > maxShift) {
+      maxShift = sample.maxDeltaPx
     }
   }
-  return Number(total.toFixed(6))
+  return Number(maxShift.toFixed(6))
 }
 
 export const DIRECTORY_API_PATH = '/api/v1/orgs/{org}/members'
@@ -259,8 +252,7 @@ export function installFirstPaintProbe({
     firstNamedRowMs: null as number | null,
     lastNameUpdateMs: null as number | null,
     lastNameUpdatePaintedMs: null as number | null,
-    visibleNamedCount: 0,
-    layoutShiftEntries: [] as Array<{ startTime: number; value: number; hadRecentInput: boolean }>,
+    relabelGeometrySamples: [] as RelabelGeometrySample[],
     wsConnectStartMs: null as number | null,
     wsOpenMs: null as number | null,
     wsSubscribeSentMs: null as number | null,
@@ -277,21 +269,27 @@ export function installFirstPaintProbe({
     }
   }).observe({ type: 'paint', buffered: true })
 
-  try {
-    // Record numeric timings and CLS values only; never inspect or retain DOM sources, Message bodies or names.
-    new PerformanceObserver((list) => {
-      for (const entry of list.getEntries() as Array<PerformanceEntry & { value?: number; hadRecentInput?: boolean }>) {
-        if (typeof entry.value === 'number' && Number.isFinite(entry.value)) {
-          state.layoutShiftEntries.push({
-            startTime: entry.startTime,
-            value: entry.value,
-            hadRecentInput: Boolean(entry.hadRecentInput),
-          })
-        }
-      }
-    }).observe({ type: 'layout-shift', buffered: true })
-  } catch {
-    // layout-shift observer is optional outside Chromium
+  type TrackedRowGeometry = {
+    isPlaceholder: boolean
+    rowHeight: number
+    metaHeight: number
+    contentOffset: number
+  }
+  const trackedRows = new WeakMap<Element, TrackedRowGeometry>()
+
+  const measureRowGeometry = (row: Element) => {
+    const rowRect = typeof row.getBoundingClientRect === 'function' ? row.getBoundingClientRect() : null
+    const meta = row.querySelector('.ui-message-row__meta')
+    const content = row.querySelector('.ui-message-row__content')
+    const metaRect = meta && typeof meta.getBoundingClientRect === 'function' ? meta.getBoundingClientRect() : null
+    const contentRect = content && typeof content.getBoundingClientRect === 'function' ? content.getBoundingClientRect() : null
+    const rowHeight = rowRect && Number.isFinite(rowRect.height) ? rowRect.height : 0
+    const metaHeight = metaRect && Number.isFinite(metaRect.height) ? metaRect.height : 0
+    const contentOffset =
+      rowRect && contentRect && Number.isFinite(contentRect.top) && Number.isFinite(rowRect.top)
+        ? contentRect.top - rowRect.top
+        : 0
+    return { rowHeight, metaHeight, contentOffset }
   }
 
   const isVisibleRow = (el: Element): boolean => {
@@ -325,32 +323,51 @@ export function installFirstPaintProbe({
         })
       }
     }
-    const senders = document.querySelectorAll('.timeline-list .timeline-list__item .ui-message-row__sender')
-    let namedCount = 0
-    let hasPlaceholder = false
-    for (const el of Array.from(senders)) {
-      if (!isVisibleRow(el)) continue
-      const text = (el.textContent ?? '').trim()
-      if (text === 'メンバー') {
-        hasPlaceholder = true
-      } else if (text.length > 0) {
-        namedCount++
+    // Track each row element through メンバー -> named and retain numeric geometry deltas only.
+    const rows = document.querySelectorAll('.timeline-list .timeline-list__item')
+    for (const row of Array.from(rows)) {
+      const sender = row.querySelector('.ui-message-row__sender')
+      if (!sender || !isVisibleRow(sender)) continue
+      const text = (sender.textContent ?? '').trim()
+      const isPlaceholder = text === 'メンバー'
+      const isNamed = !isPlaceholder && text.length > 0
+      if (!isPlaceholder && !isNamed) continue
+      if (isPlaceholder && state.firstPlaceholderRowMs === null) {
+        state.firstPlaceholderRowMs = performance.now()
+      }
+      if (isNamed && state.firstNamedRowMs === null) {
+        state.firstNamedRowMs = performance.now()
+      }
+      const prev = trackedRows.get(row)
+      if (!prev) {
+        trackedRows.set(row, { isPlaceholder, ...measureRowGeometry(row) })
+      } else if (prev.isPlaceholder && isNamed) {
+        const after = measureRowGeometry(row)
+        const deltaFrom = (curr: { rowHeight: number; metaHeight: number; contentOffset: number }): RelabelGeometrySample => {
+          const bodyOffsetDeltaPx = Number(Math.abs(curr.contentOffset - prev.contentOffset).toFixed(6))
+          const metaHeightDeltaPx = Number(Math.abs(curr.metaHeight - prev.metaHeight).toFixed(6))
+          const rowHeightDeltaPx = Number(Math.abs(curr.rowHeight - prev.rowHeight).toFixed(6))
+          const maxDeltaPx = Number(Math.max(bodyOffsetDeltaPx, metaHeightDeltaPx, rowHeightDeltaPx).toFixed(6))
+          return { bodyOffsetDeltaPx, metaHeightDeltaPx, rowHeightDeltaPx, maxDeltaPx }
+        }
+        const sample = deltaFrom(after)
+        state.relabelGeometrySamples.push(sample)
+        trackedRows.set(row, { isPlaceholder: false, ...after })
+        state.lastNameUpdateMs = performance.now()
+        state.lastNameUpdatePaintedMs = null
+        requestAnimationFrame(() => {
+          const painted = measureRowGeometry(row)
+          const paintedDelta = deltaFrom(painted)
+          sample.bodyOffsetDeltaPx = Math.max(sample.bodyOffsetDeltaPx, paintedDelta.bodyOffsetDeltaPx)
+          sample.metaHeightDeltaPx = Math.max(sample.metaHeightDeltaPx, paintedDelta.metaHeightDeltaPx)
+          sample.rowHeightDeltaPx = Math.max(sample.rowHeightDeltaPx, paintedDelta.rowHeightDeltaPx)
+          sample.maxDeltaPx = Math.max(sample.maxDeltaPx, paintedDelta.maxDeltaPx)
+          state.lastNameUpdatePaintedMs = performance.now()
+        })
+      } else if (prev.isPlaceholder && isPlaceholder) {
+        trackedRows.set(row, { isPlaceholder: true, ...measureRowGeometry(row) })
       }
     }
-    if (hasPlaceholder && state.firstPlaceholderRowMs === null) {
-      state.firstPlaceholderRowMs = performance.now()
-    }
-    if (namedCount > 0 && state.firstNamedRowMs === null) {
-      state.firstNamedRowMs = performance.now()
-    }
-    if (state.firstPlaceholderRowMs !== null && namedCount > state.visibleNamedCount) {
-      state.lastNameUpdateMs = performance.now()
-      state.lastNameUpdatePaintedMs = null
-      requestAnimationFrame(() => {
-        state.lastNameUpdatePaintedMs = performance.now()
-      })
-    }
-    state.visibleNamedCount = namedCount
   }
   new MutationObserver(checkDom).observe(document, {
     childList: true,
@@ -517,7 +534,7 @@ export async function extractRunMetricsInPage(args: {
         firstNamedRowMs: number | null
         lastNameUpdateMs?: number | null
         lastNameUpdatePaintedMs?: number | null
-        layoutShiftEntries?: Array<{ startTime: number; value: number; hadRecentInput: boolean }>
+        relabelGeometrySamples?: RelabelGeometrySample[]
         wsConnectStartMs: number
         wsOpenMs: number
         wsSubscribeSentMs: number
@@ -629,12 +646,10 @@ export async function extractRunMetricsInPage(args: {
   }
 
   let nameUpdateLayoutShift = 0
-  if (s.firstPlaceholderRowMs != null && s.lastNameUpdateMs != null && Array.isArray(s.layoutShiftEntries)) {
-    const windowStart = s.timelinePaintedMs ?? s.timelineVisibleMs ?? s.firstPlaceholderRowMs
-    const windowEnd = Math.max(s.lastNameUpdatePaintedMs ?? s.lastNameUpdateMs + 50, s.lastNameUpdateMs + 50)
-    for (const entry of s.layoutShiftEntries) {
-      if (!entry.hadRecentInput && entry.startTime >= windowStart && entry.startTime <= windowEnd) {
-        nameUpdateLayoutShift += entry.value
+  if (Array.isArray(s.relabelGeometrySamples)) {
+    for (const sample of s.relabelGeometrySamples) {
+      if (Number.isFinite(sample.maxDeltaPx) && sample.maxDeltaPx > nameUpdateLayoutShift) {
+        nameUpdateLayoutShift = sample.maxDeltaPx
       }
     }
     nameUpdateLayoutShift = Number(nameUpdateLayoutShift.toFixed(6))

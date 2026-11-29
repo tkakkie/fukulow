@@ -129,13 +129,13 @@
   {#if senderName || createdAt}
     <header class="ui-message-row__meta">
       {#if senderName}
-        <span class="ui-message-row__sender">{senderName}</span>
+        <span class="ui-message-row__sender">{#if senderName.endsWith('（無効）')}<span class="ui-message-row__sender-name">{senderName.slice(0, -'（無効）'.length)}</span><span class="ui-message-row__sender-status">（無効）</span>{:else}<span class="ui-message-row__sender-name">{senderName}</span>{/if}</span>
       {/if}
       {#if createdAt}
         <time class="ui-message-row__time" datetime={createdAt}>{formattedTime}</time>
       {/if}
       {#if searchMatch}
-        <span>検索結果</span>
+        <span class="ui-message-row__badge">検索結果</span>
       {/if}
     </header>
   {/if}
@@ -239,21 +239,43 @@
 
   .ui-message-row__meta {
     display: flex;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     align-items: baseline;
     gap: var(--space-8);
     min-width: 0;
   }
 
   .ui-message-row__sender {
+    display: inline-flex;
+    align-items: baseline;
+    min-width: 0;
     font-size: var(--font-size-14);
     font-weight: var(--font-weight-semibold);
     color: var(--text);
   }
 
+  .ui-message-row__sender-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .ui-message-row__sender-status {
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+
   .ui-message-row__time {
+    flex-shrink: 0;
+    white-space: nowrap;
     font-size: var(--font-size-12);
     color: var(--muted);
+  }
+
+  .ui-message-row__badge {
+    flex-shrink: 0;
+    white-space: nowrap;
   }
 
   .ui-message-row__content {
