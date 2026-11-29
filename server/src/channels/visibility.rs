@@ -69,27 +69,37 @@ pub(crate) async fn is_visible<'e, E: sqlx::PgExecutor<'e>>(
     member_visibility(executor, organization_id, member, channel_id, false).await
 }
 
-/// In one snapshot, distinguish an unavailable Membership, an invisible Channel
-/// and a visible Channel with its archive state.
+pub(crate) enum ArchiveAccess {
+    OrganizationUnavailable,
+    ChannelUnavailable,
+    Visible { archived: bool },
+}
+
+/// In one snapshot, check Membership and Channel access before reading archive state.
 pub(crate) async fn visible_archive_state(
     connection: &mut sqlx::PgConnection,
     organization: Uuid,
     member: (Uuid, i64),
     channel: Uuid,
-) -> Result<Option<Option<bool>>, sqlx::Error> {
+) -> Result<ArchiveAccess, sqlx::Error> {
     let sql = format!(
         "SELECT (SELECT c.archived_at IS NOT NULL FROM channels c \
          WHERE c.organization_id=$1 AND c.id=$4 AND ({})) FROM ({}) u",
         visible_channel_sql(),
         auth::current_member_sql(false),
     );
-    sqlx::query_scalar(&sql)
+    let state = sqlx::query_scalar(&sql)
         .bind(organization)
         .bind(member.0)
         .bind(member.1)
         .bind(channel)
         .fetch_optional(connection)
-        .await
+        .await?;
+    Ok(match state {
+        None => ArchiveAccess::OrganizationUnavailable,
+        Some(None) => ArchiveAccess::ChannelUnavailable,
+        Some(Some(archived)) => ArchiveAccess::Visible { archived },
+    })
 }
 
 pub(crate) async fn is_visible_scoped(
