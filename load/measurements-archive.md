@@ -2110,5 +2110,5 @@ FCP p50, ms. Only the cells that matter for T2 are listed; all other FCP cells a
 - Mac-relative only. No Ubuntu number is put next to these results. The slow or failing `/startup` case is tracked in #1173 and was not part of this run.
 - #955 stays OPEN until the maintainer reviews this result. Direction B is not started.
 
-### Maintainer decision (chat, 2026-11-30)
-The formal result is approved and recorded as INCONCLUSIVE. The criteria are unchanged. Given the large Timeline gains, the maintainer accepts the remaining FCP risk (`/` throttled warm FCP p50 +8 ms, CI [4, 12], bound 11.8). There is no extra measurement and no rollback, and the current `/startup` implementation stays. Slow and failing `/startup` reads are verified in #1173. Option B is not started. Source: [#955](https://github.com/tkakkie/fukulow/issues/955) comment 7264296273.
+### Maintainer decision (chat, 2026-11-30), added after the verbatim record above
+Quoted from [#955 comment 7264659608](https://github.com/tkakkie/fukulow/issues/955#issuecomment-7264659608): "正式計測結果を承認します。正式判定は INCONCLUSIVE のまま記録し、判定基準は変更しないでください。FCP の残存リスクは、タイムラインの大幅な高速化を踏まえ、メンテナー判断として受容します。追加計測およびロールバックは不要です。現行の `/startup` 実装を維持してください。計測結果と例外受容の理由を所定のドキュメントに記録してください。遅延・失敗時の検証は #1173 で継続してください。Option B には着手しないでください。以上を記録したうえで #955 をクローズしてください。" This supersedes the "#955 stays OPEN" note in the record above, which is kept verbatim.
