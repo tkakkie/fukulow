@@ -13,6 +13,7 @@ import { cleanupCluster, names as baseNames, placement } from '../d3r-leak/clust
 import { ownershipLabel, timeouts } from '../runtime.ts';
 import { appSettings, base, db, k6Reference, sourceCommit } from './design.ts';
 import type { Options } from './options.ts';
+import { postgresArgs } from './postgres-settings.ts';
 
 const dataDir = '/var/lib/postgresql';
 const socket = '/var/run/postgresql';
@@ -91,7 +92,7 @@ export async function start(resources: Names, images: Images, session?: string, 
     ...deploy.flatMap(file => ['-v', `${process.cwd()}/deploy/${file}:${file.endsWith('.sh') ?
       '/docker-entrypoint-initdb.d/10-db-roles.sh' : '/opt/fukulow/' + file}:ro`]),
     '-e', 'POSTGRES_USER=fukulow', '-e', `POSTGRES_DB=${db}`, '-e', 'POSTGRES_PASSWORD', '-e', 'POSTGRES_APP_PASSWORD',
-    ...launch.options, images.pg, ...launch.args, 'postgres'], undefined,
+    ...launch.options, images.pg, ...launch.args, 'postgres', ...postgresArgs], undefined,
   {...process.env, POSTGRES_PASSWORD: pgPassword, POSTGRES_APP_PASSWORD: appPassword});
   docker('run', '-d', ...isolatedArgs(client, 'client', !!session), '--network=none', '--tmpfs', dataDir,
     '--mount', `${mount},readonly,volume-nocopy`, '-e', `PGHOST=${socket}`, '-e', 'LC_ALL=C',

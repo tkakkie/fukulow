@@ -53,6 +53,11 @@ export async function sends(resources: Names, images: Images, args: Options, bod
     let baseline: Promise<Tick> | undefined;
     let end: Promise<Tick> | undefined;
     const log = send(resources, images, args, mark => {
+      if (mark === 'ended') {
+        const ended = {wallMs: Date.now(), monotonicMs: performance.now()};
+        try { save(`${args.out}/w1-send-end.json`, ended); }
+        catch (error) { abort(error); }
+      }
       if (smoke) return;
       if (mark === 'prepared') {
         baseline = tick(sql, 0).then(point => {
@@ -73,7 +78,9 @@ export async function sends(resources: Names, images: Images, args: Options, bod
         end = (async () => {
           assert.ok(sampling, 'W1 workload start marker is missing');
           await sampling;
-          return tick(sql, full.sendSeconds);
+          const point = await tick(sql, full.sendSeconds);
+          save(`${args.out}/w1-end-sample.json`, point);
+          return point;
         })();
         void end.catch(abort);
       }

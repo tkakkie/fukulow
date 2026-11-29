@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { createReadStream, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { CommandTimeoutError, docker, save, SqlStatementTimeoutError } from '../bench.ts';
@@ -9,7 +8,8 @@ import { directRls, directRlsExpected, forceSearchRls, verifyRls } from '../d3r/
 import { hash, appSessionSettings } from '../manifest.ts';
 import { copySql, finishSql, fixtureSql, generate, literal, member, org } from '../seed.ts';
 import { appSql, owner, type Names } from './cluster.ts';
-import { base, db, full, sessionOverrides } from './design.ts';
+import { db, full, sessionOverrides } from './design.ts';
+import { migrationInputs } from './fixture-inputs.ts';
 import { withSession } from './session.ts';
 
 const authFixture = readSource('server/tests/auth.rs');
@@ -44,9 +44,9 @@ const positionViolations = `WITH positions AS (
 export function verifyMigrationHistory(resources: Names) {
   const error = 'Phase A requires valid SQLx migration history from the production migrate command';
   assert.equal(owner(resources, "SELECT to_regclass('public._sqlx_migrations') IS NOT NULL;"), 't', error);
-  const expected = base.migrations.map(path => {
+  const expected = migrationInputs().map(({path, sha384}) => {
     const version = path.match(/\/(\d+)_/)![1];
-    return `${version}|t|${createHash('sha384').update(readSource(path)).digest('hex')}`;
+    return `${version}|t|${sha384}`;
   }).join('\n');
   assert.ok(owner(resources, "SELECT version, success, encode(checksum, 'hex') FROM public._sqlx_migrations ORDER BY version;") === expected,
     error);

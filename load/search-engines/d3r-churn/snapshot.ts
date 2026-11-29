@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdirSync } from 'node:fs';
-import { save } from '../bench.ts';
+import { cpSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
+import { benchmark, save, SqlStatementTimeoutError } from '../bench.ts';
 import { fullySampled } from '../d3r/acceptance.ts';
-import { allPages, explainPage, prepare } from '../d3r/engine.ts';
+import { allPages, explainPage, prepare, type Sql } from '../d3r/engine.ts';
 import { productionPath } from '../d3r/path.ts';
 import type { WarmupError } from '../d3r/run.ts';
 import { timeQuery } from '../d3r/timing.ts';
@@ -48,14 +50,39 @@ export function heapFetches(node: PlanNode): number[] {
   return [fetches, ...children];
 }
 
+function searchGroups(sql: (text: string, label?: string) => Promise<string>, prefix = ''): Sql {
+  return text => {
+    const label = /^EXECUTE d3r_page\(/.test(text) ? 'execute page' :
+      text.startsWith('EXPLAIN ') ? 'explain page' :
+        text.startsWith('BEGIN ') ? 'start transaction, resolve scopes and normalize' : 'commit';
+    return sql(text, prefix + label);
+  };
+}
+
+const measure: typeof benchmark = async (container, database, script, dest, transactions, clients) => {
+  // The shared helper writes the script and transcript beside the latency logs.
+  const scratch = mkdtempSync(join(tmpdir(), 'churn-pgbench-'));
+  const run = join(scratch, basename(dest));
+  try {
+    const metrics = await benchmark(container, database, script, run, transactions, clients);
+    cpSync(run, dest, {recursive: true});
+    return metrics;
+  } catch (error) {
+    if (error instanceof SqlStatementTimeoutError) throw error;
+    throw new Error('Search pgbench did not produce a complete latency sample');
+  } finally {
+    rmSync(scratch, {recursive: true, force: true});
+  }
+};
+
 async function warmSearch(container: string, dir: string, stage: string, page: string) {
   const errors: WarmupError[] = [];
   try {
     for (let sweep = 1; sweep <= base.performance.warmupSweeps; sweep++) {
       for (const [query, raw] of queries) {
         await withSession(container, db, true, `${stage}: warm-up ${query} sweep ${sweep}`, async app => {
-          await app(prepare(page));
-          const {paginationError} = await allPages(app, [1, 2], raw, {}, true);
+          await app(prepare(page), 'prepare page');
+          const {paginationError} = await allPages(searchGroups(app), [1, 2], raw, {}, true);
           if (paginationError) errors.push({sweep, query, paginationError});
         });
       }
@@ -73,16 +100,15 @@ async function search(container: string, dir: string, stage: string, smoke: bool
   if (smoke) return {untimedQueries: queries.map(([query]) => query)};
   const latencies = [];
   for (const [query, raw] of queries) {
-    const result = await timeQuery(container, db, page, query, raw, false, `${dir}/${query}`, full.transactions, full.clients);
+    const result = await timeQuery(container, db, page, query, raw, false, `${dir}/${query}`, full.transactions, full.clients, measure);
     assert.ok(fullySampled(result), `${stage}: Incomplete search samples for ${query}`);
     latencies.push(result);
   }
   const plans = await withSession(container, db, true, `${stage}: EXPLAIN`, async app => {
-    await app(prepare(page));
+    await app(prepare(page), 'prepare page');
     const results = [];
     for (const [query, raw] of queries) {
-      const plan = await explainPage(app, raw);
-      save(`${dir}/${query}-plan.json`, plan.explain);
+      const plan = await explainPage(searchGroups(app, `${query}: `), raw);
       results.push({query, lookupExecuted: plan.searchIndex, lookupHeapFetches: heapFetches(plan.explain[0].Plan)});
     }
     return results;
@@ -94,11 +120,21 @@ export async function capture(container: string, destination: string, id: Snapsh
   const stage = `${id} snapshot`;
   const dir = `${destination}/${id.replaceAll(' ', '-').toLowerCase()}`;
   mkdirSync(dir);
-  const result = await withSession(container, db, false, `${stage}: storage`, async owner => ({
-    id, sample: parseSample(await owner(sampleSql)), physical: physical(await owner(physicalSql)),
-  }));
-  save(`${dir}/storage.json`, result);
-  const evidence = {...result, search: await search(container, dir, stage, smoke)};
+  const evidence = await withSession(container, db, false, `${stage}: storage`, async owner => {
+    const sample = parseSample(await owner(sampleSql, 'sample before search'));
+    const samplePath = `${dir}/postgres-samples.json`;
+    save(samplePath, {before: sample});
+    try {
+      const result = {id, sample, physical: physical(await owner(physicalSql, 'inspect storage'))};
+      save(`${dir}/storage.json`, result);
+      return {...result, search: await search(container, dir, stage, smoke)};
+    } finally {
+      let after;
+      try { after = parseSample(await owner(sampleSql, 'sample after search')); }
+      catch { /* The diagnostic sample must preserve the snapshot's original outcome. */ }
+      save(samplePath, {before: sample, after});
+    }
+  });
   save(`${dir}/snapshot.json`, evidence);
   return evidence;
 }

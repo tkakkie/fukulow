@@ -1,22 +1,23 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { readSource } from '../d3r/path.ts';
+import { manifestFile as movingManifest } from '../d3r/manifest.ts';
 import { hash } from '../manifest.ts';
-import { loadArchive } from './archive.ts';
-import { full, sourceCommit } from './design.ts';
-import { loadManifest, manifestFile } from './manifest.ts';
+import { full } from './design.ts';
+import { loadManifest, manifestFile, verifyProduct } from './manifest.ts';
 import { options } from './options.ts';
+import { postgresArgs } from './postgres-settings.ts';
 
 test('the independent Phase A manifest pins sources, settings and registered workloads', () => {
   const {frozen} = loadManifest();
-  assert.equal(frozen.version, 22);
+  assert.equal(frozen.version, 23);
   assert.equal(frozen.postgres.required.autovacuum, 'on');
-  assert.deepEqual(frozen.postgres.settings, {});
+  assert.deepEqual(frozen.postgres.settings, {max_wal_size: '8GB'});
+  assert.deepEqual(postgresArgs, ['-c', 'max_wal_size=8GB']);
   assert.equal(frozen.queries.length, 23);
   assert.equal(full.clients * full.transactions, 100);
   for (const path of ['load/throughput.ts', 'load/search-m1.ts', 'load/search-m1-results.ts',
@@ -25,12 +26,15 @@ test('the independent Phase A manifest pins sources, settings and registered wor
     'server/migrations/202611260620_create_from_messages.sql']) {
     assert.ok(frozen.sourceHashes.some(source => source.path === path), path);
   }
+  assert.ok(!frozen.sourceHashes.some(({path}) => path === movingManifest));
   const tampered = JSON.parse(readSource(manifestFile));
   tampered.frozen.phases.seed++;
   assert.throws(() => loadManifest(JSON.stringify(tampered)), /content hash mismatch/);
   tampered.sha256 = hash(JSON.stringify(tampered.frozen));
   assert.throws(() => loadManifest(JSON.stringify(tampered)), /source hashes differ/);
 });
+
+test('the merged checkout still uses the pinned product migration and Search inputs', () => verifyProduct());
 
 test('full-size modes refuse --messages and formal refuses without the launcher', () => {
   const out = resolve(tmpdir(), 'churn-formal-no-launch');
@@ -41,15 +45,4 @@ test('full-size modes refuse --messages and formal refuses without the launcher'
   const run = spawnSync(process.execPath, ['load/search-engines/d3r-churn/run.ts', ...args], {cwd: fileURLToPath(new URL('../../../', import.meta.url)), env, encoding: 'utf8'});
   assert.equal(run.status, 1);
   assert.match(run.stderr, /Phase A INVALID: Caller must hold runs\/HOST-BUSY/);
-});
-
-test('v18 physical backup receipts are rejected before starting a cluster', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'd3r-churn-archive-test-'));
-  try {
-    writeFileSync(join(dir, 'preserved-backfill.json'), JSON.stringify({manifestHash: 'v18'}));
-    await assert.rejects(loadArchive(dir, dir, {manifest: 'v20', image: 'pg', rows: full.rows, seed: full.seed,
-      productCommit: sourceCommit}), /production migrate command.*v18/);
-  } finally {
-    rmSync(dir, {recursive: true});
-  }
 });

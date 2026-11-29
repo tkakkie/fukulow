@@ -13,16 +13,21 @@ export function sample() {
     bytes: {heap: 90, lookup: 80, maintenance: 30}, terms: {...table}, messages: {...table},
     vacuum: [{pid: 81, phase: 'scanning heap', relid: 100, heap_blks_scanned: 6}],
     checkpointer: {num_timed: 2, num_requested: 3, num_done: 5, buffers_written: 12, write_time: 1.25, sync_time: 0,
-      stats_reset: at}};
+      stats_reset: at},
+    bgwriter: {buffers_clean: 10, stats_reset: at}, wal: {wal_records: 20, stats_reset: at},
+    activity: [{wait_event_type: 'Lock', wait_event: 'relation', state: 'active', count: 1}]};
 }
 
 test('periodic samples preserve physical sizes, vacuum counters, progress and checkpoints', () => {
   const raw = sample();
   assert.deepEqual(parseSample(JSON.stringify(raw)), raw);
-  for (const source of ['pg_relation_size', 'pg_stat_user_tables', 'pg_stat_progress_vacuum', 'pg_stat_checkpointer']) {
+  for (const source of ['pg_relation_size', 'pg_stat_user_tables', 'pg_stat_progress_vacuum', 'pg_stat_checkpointer',
+    'pg_stat_bgwriter', 'pg_stat_wal', 'pg_stat_activity']) {
     assert.ok(sampleSql.includes(source));
   }
   for (const source of ['pgstattuple', 'pgstatindex', 'pg_visibility_map_summary']) assert.ok(!sampleSql.includes(source));
+  assert.match(sampleSql, /SELECT wait_event_type, wait_event, state, count\(\*\) AS count\s+FROM pg_stat_activity WHERE state IS DISTINCT FROM 'idle'/);
+  assert.doesNotMatch(sampleSql, /\bquery\b/);
 });
 
 test('the sampler SQL converts the vacuum relation OID from a JSON string to a number', () => {

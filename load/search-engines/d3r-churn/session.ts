@@ -2,15 +2,16 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { appSessionArguments } from '../bench.ts';
 import { timeouts } from '../runtime.ts';
+import { cancellation, recordGroup } from './session-evidence.ts';
 
 const stderrCap = 4096;
 const marker = 'D3R_QUERY_DONE';
 
 export async function withSession<T>(container: string, db: string, app: boolean, stage: string,
-  work: (sql: (text: string) => Promise<string>) => Promise<T>,
+  work: (sql: (text: string, label?: string) => Promise<string>) => Promise<T>,
   open: (file: string, args: string[]) => ChildProcessWithoutNullStreams = spawn) {
   const child = open('docker', ['exec', '-i', ...(app ? appSessionArguments : []), container,
-    'psql', '-XqAt', '-v', 'ON_ERROR_STOP=1', '-v', 'VERBOSITY=sqlstate',
+    'psql', '-XqAt', '-v', 'ON_ERROR_STOP=1', '-v', 'VERBOSITY=verbose',
     '-U', app ? 'fukulow_app' : 'fukulow', '-d', db]);
   const lines = createInterface({input: child.stdout})[Symbol.asyncIterator]();
   let stderr = Buffer.alloc(0);
@@ -21,16 +22,20 @@ export async function withSession<T>(container: string, db: string, app: boolean
   child.stdin.on('error', () => child.kill());
   child.on('error', () => {}); // The close event follows even when spawning fails.
   const done = new Promise<number | null>(resolve => child.once('close', resolve));
-  const failure = (code: number | null, timedOut = false) => {
-    // Docker and client diagnostics can contain connection details. Only extract a SQLSTATE.
-    const sqlstate = stderr.toString().match(/^(?:psql:<stdin>:\d+: )?(?:ERROR|FATAL|PANIC):[ \t]+([0-9A-Z]{5})\r?$/m)?.[1];
-    const reason = timedOut ? `${timeouts.psql / 1000} s kill` :
-      sqlstate ? `SQLSTATE ${sqlstate}` : `exit code ${code ?? 'unavailable'}`;
-    return new Error(`${stage}: psql ${reason}`);
+  const failure = (group: string, start: number, code: number | null, timedOut = false) => {
+    const diagnostic = cancellation(stderr.toString(), code, timedOut);
+    recordGroup(group, start, diagnostic);
+    const reason = timedOut ? `${timeouts.psql / 1000} s kill` : diagnostic.sqlstate ?
+      `SQLSTATE ${diagnostic.sqlstate} (${diagnostic.reason})` : `exit code ${code ?? 'unavailable'}`;
+    return new Error(`${group}: psql ${reason}`);
   };
   let completed = false;
+  let groupNumber = 0;
   try {
-    const result = await work(async text => {
+    const result = await work(async (text, label) => {
+      groupNumber++;
+      const group = `${stage}: ${label ?? `group ${groupNumber}`}`;
+      const start = performance.now();
       let timedOut = false;
       const timer = setTimeout(() => {
         timedOut = true;
@@ -41,8 +46,11 @@ export async function withSession<T>(container: string, db: string, app: boolean
         const rows: string[] = [];
         for (;;) {
           const line = await lines.next();
-          if (line.done || timedOut) throw failure(await done, timedOut);
-          if (line.value === marker) return rows.join('\n');
+          if (line.done || timedOut) throw failure(group, start, await done, timedOut);
+          if (line.value === marker) {
+            recordGroup(group, start);
+            return rows.join('\n');
+          }
           rows.push(line.value);
         }
       } finally {
@@ -52,9 +60,10 @@ export async function withSession<T>(container: string, db: string, app: boolean
     completed = true;
     return result;
   } finally {
+    const closing = performance.now();
     child.stdin.end();
     if (!completed) child.kill();
     const code = await done;
-    if (completed && code !== 0) throw failure(code);
+    if (completed && code !== 0) throw failure(`${stage}: close session`, closing, code);
   }
 }

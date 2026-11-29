@@ -9,6 +9,7 @@ import * as archives from './archive.ts';
 import { appSql, images as resolveImages, maintenanceSql, refreshRestoredRole, start, startApp, stopApp, verifyApp, verifyImage, type Names } from './cluster.ts';
 import { db, full, modelLabel, sessionOverrides, stages, appSettings } from './design.ts';
 import { checkBodyHash, consistency, freshFixture, prepareBodies, recordFixtureRls, verifyMigrationHistory } from './fixture.ts';
+import { fixtureInputs } from './fixture-inputs.ts';
 import { identity } from './identity.ts';
 import { loadManifest, verifyProduct } from './manifest.ts';
 import { planModel, runModel } from './model.ts';
@@ -16,11 +17,17 @@ import type { Options } from './options.ts';
 import type { Evidence } from './report.ts';
 import { sequence } from './sequence.ts';
 import { withSession } from './session.ts';
+import { sessionEvidence, type SessionEvidence } from './session-evidence.ts';
 import { capture } from './snapshot.ts';
 import { idle, maintenance, monitor, sends } from './windows.ts';
 
-export async function worker(args: Options, resources: Names) {
-  const evidence: Evidence = {snapshots: [], windows: {}, checks: {}, errors: []};
+export function worker(args: Options, resources: Names) {
+  const sqlGroups: SessionEvidence = {snapshots: [], other: [], failures: [], omitted: 0};
+  return sessionEvidence.run(sqlGroups, () => run(args, resources, sqlGroups));
+}
+
+async function run(args: Options, resources: Names, sqlGroups: SessionEvidence) {
+  const evidence: Evidence = {snapshots: [], windows: {}, checks: {}, errors: [], sqlGroups};
   const persist = () => save(join(args.out, 'evidence.json'), evidence);
   const smoke = args.mode === 'smoke';
   const note = (message: string) => console.log(`${stages[args.mode]} | ${message}`);
@@ -28,26 +35,24 @@ export async function worker(args: Options, resources: Names) {
     const manifest = loadManifest();
     verifyProduct();
     const images = resolveImages(args);
-    const expected = archives.provenance(args, manifest.fileHash, images.pg, '');
+    const expected = fixtureInputs(args.rows, images.pg);
     const stage = join(args.out, 'staged-backfill');
     let receipt;
     if (args.from) {
       mkdirSync(stage, {mode: 0o700});
-      const {settings: _settings, ...archiveIdentity} = expected;
-      receipt = await archives.loadArchive(args.from, stage, archiveIdentity);
+      receipt = await archives.loadArchive(args.from, stage, expected);
     }
     note(receipt ? 'Restoring the verified Phase A backfill' : 'Preparing the Phase A fixture');
     const session = smoke ? undefined : callerLock().session;
     const live = await start(resources, images, session, receipt ? stage : undefined);
     save(join(args.out, 'placement.json'), live.placement);
-    verifyMigrationHistory(resources);
     evidence.initial = identity(resources, images);
+    verifyMigrationHistory(resources);
     save(join(args.out, 'settings.json'), {postgresOverrides: manifest.frozen.postgres.settings,
       postgresEffective: evidence.initial.settings, sessionOverrides, appSettings});
     if (receipt) {
       refreshRestoredRole(resources, live.appPassword);
       assert.equal(archives.systemIdentifier(resources), receipt.snapshot.systemIdentifier, 'Restored system identifier mismatch');
-      assert.equal(evidence.initial.settingsHash, receipt.provenance.settings, 'Restored PostgreSQL settings mismatch');
       const verified = await consistency(resources, args.rows, 'Restored backfill verification');
       save(join(args.out, 'restored-backfill.json'), {receipt, verified});
       assert.ok(verified.equal && verified.termRows === receipt.record.termRows, 'Restored backfill verification mismatch');
@@ -61,8 +66,7 @@ export async function worker(args: Options, resources: Names) {
     evidence.backfillVerified = true;
     persist();
     if (args.preserve && fresh) {
-      await archives.preserve(resources, args.out,
-        archives.provenance(args, manifest.fileHash, images.pg, evidence.initial.settingsHash), fresh.record, fresh.normalized);
+      await archives.preserve(resources, args.out, expected, fresh.record, fresh.normalized);
       docker('exec', resources.server, 'rm', '-rf', '/tmp/backfill');
     }
     let messageCount = args.rows;
@@ -121,7 +125,8 @@ export async function worker(args: Options, resources: Names) {
     verifyProduct();
     evidence.final = identity(resources, images);
   } catch (error) {
-    evidence.errors.push(error instanceof Error ? error.message : String(error));
+    evidence.errors.push(error instanceof SyntaxError ? 'Malformed Phase A data' :
+      error instanceof Error ? error.message : 'Unknown Phase A error');
     console.error(`Phase A INVALID: ${evidence.errors.at(-1)}`);
     process.exitCode = 1;
   } finally {

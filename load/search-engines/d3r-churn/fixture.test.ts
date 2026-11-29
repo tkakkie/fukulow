@@ -10,6 +10,7 @@ import { timeQuery } from '../d3r/timing.ts';
 import { names } from './cluster.ts';
 import { db } from './design.ts';
 import { recordFixtureRls } from './fixture.ts';
+import { identity } from './identity.ts';
 
 type Call = {args: string[]; sql: string};
 type Response = string | {error: string};
@@ -76,6 +77,16 @@ test('fixture RLS verification reports a fixed step label without raw diagnostic
 test('fixture RLS verification omits unexpected query output on mismatch', t => {
   const {dir} = stubDocker(t, [...fixtureReplies, 'private result']);
   assert.throws(() => recordFixtureRls(names(), 100, dir), {message: 'fixture RLS verification failed'});
+});
+
+test('setup refuses an effective max_wal_size of 1 GB instead of the frozen 8 GB', t => {
+  const image = 'sha256:' + '0'.repeat(64);
+  const {calls} = stubDocker(t, [image, image, JSON.stringify({
+    max_wal_size: {value: '1024', unit: 'MB', source: 'command line'},
+  })]);
+  assert.throws(() => identity(names(), {pg: image, app: image, k6: image}), /Effective PostgreSQL setting mismatch: max_wal_size/);
+  assert.equal(calls().length, 3);
+  assert.match(calls()[2].sql, /FROM pg_settings/);
 });
 
 test('measured Search uses a 10 s app session and a 2 s generic-plan transaction', async t => {

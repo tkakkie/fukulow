@@ -10,6 +10,7 @@ import { snapshots } from './sequence.ts';
 import type { SendEvidence } from './send.ts';
 import type { Snapshot } from './snapshot.ts';
 import type { WindowEvidence } from './windows.ts';
+import type { SessionEvidence } from './session-evidence.ts';
 
 export type Evidence = {
   initial?: Identity;
@@ -20,6 +21,7 @@ export type Evidence = {
   checks?: Partial<Record<'W1' | typeof modelLabel, Consistency>>;
   snapshots: Snapshot[];
   windows: Partial<Record<Window, WindowEvidence & {seconds?: number}>>;
+  sqlGroups?: SessionEvidence;
   errors: string[];
 };
 export type Exit = {cleanupVerified: boolean; hostBusy: boolean | null; idle: boolean | null; interrupted: boolean};
