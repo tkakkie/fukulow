@@ -22,6 +22,23 @@ import {
   type NetworkProfileLabel,
   type RunMetrics,
 } from './first-paint-summary.ts'
+import {
+  ORG_B_MEMBER_SETUP_SQL,
+  SCENARIO_WARMUP_RUNS,
+  measureChannelFirstVisitRun,
+  measureOrgSwitchRun,
+  measureSwitchBackRun,
+  parseScenario,
+  summarizeChannelFirstVisitCell,
+  summarizeOrgSwitchCell,
+  summarizeSwitchBackCell,
+  type ChannelFirstVisitCellSummary,
+  type ChannelFirstVisitRunMetrics,
+  type OrgSwitchCellSummary,
+  type OrgSwitchRunMetrics,
+  type SwitchBackCellSummary,
+  type SwitchBackRunMetrics,
+} from './first-paint-scenarios.ts'
 
 export {
   summarizeCell,
@@ -31,6 +48,7 @@ export {
   type PercentileSummary,
   type RunMetrics,
 } from './first-paint-summary.ts'
+export { parseScenario, type FirstPaintScenario } from './first-paint-scenarios.ts'
 
 const external = process.env.FIRST_PAINT_EXTERNAL === '1'
 const targetDomain = process.env.FIRST_PAINT_DOMAIN ?? 'localhost'
@@ -243,13 +261,32 @@ export function installFirstPaintProbe({
     latestEndedBefore: string | null
     done: Promise<void>
   }
+  type BeginPhaseOptions = {
+    expectedOrg: string
+    expectedChannel?: string | null
+    templateAnyChannel?: boolean
+    expectedUrlPrefix?: string | null
+    trackSkeleton?: boolean
+    snapshotPreviousRows?: boolean
+  }
+  let currentExpectedOrg = expectedOrg
+  let currentExpectedChannel: string | null = expectedChannel
+  let templateAnyChannel = false
+  let expectedUrlPrefix: string | null = null
+  let ignoreMessageIds: Set<string> | null = null
+  let trackSkeleton = false
+
   const state = {
     appMountMs: null as number | null,
     fcpMs: null as number | null,
     timelineVisibleMs: null as number | null,
     timelinePaintedMs: null as number | null,
+    firstRowMs: null as number | null,
     firstPlaceholderRowMs: null as number | null,
     firstNamedRowMs: null as number | null,
+    skeletonSeen: false,
+    phaseStartMs: 0,
+    phaseApiStartIndex: 0,
     lastNameUpdateMs: null as number | null,
     lastNameUpdatePaintedMs: null as number | null,
     relabelGeometrySamples: [] as RelabelGeometrySample[],
@@ -259,6 +296,8 @@ export function installFirstPaintProbe({
     wsSubscribeSentMs: null as number | null,
     wsSubscribedMs: null as number | null,
     apiCalls: [] as RawApiCall[],
+    checkDom: () => {},
+    beginPhase: (_opts: BeginPhaseOptions) => 0,
   }
   Object.assign(window, { __fp345: state })
 
@@ -326,14 +365,65 @@ export function installFirstPaintProbe({
     return true
   }
 
+  const isVisibleSkeleton = (el: Element): boolean => {
+    if ('isConnected' in el && !el.isConnected) return false
+    if (el.closest('[hidden], [aria-hidden="true"]')) return false
+    if (typeof window.getComputedStyle === 'function') {
+      const style = window.getComputedStyle(el)
+      if (style && (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse')) {
+        return false
+      }
+    }
+    return true
+  }
+
+  const isInViewportNonZero = (el: Element): boolean => {
+    if ('isConnected' in el && !el.isConnected) return false
+    if (typeof el.getBoundingClientRect !== 'function') return true
+    const rect = el.getBoundingClientRect()
+    if (!rect || !Number.isFinite(rect.width) || !Number.isFinite(rect.height) || rect.width <= 0 || rect.height <= 0) {
+      return false
+    }
+    const vw = typeof window.innerWidth === 'number' && window.innerWidth > 0 ? window.innerWidth : Number.POSITIVE_INFINITY
+    const vh = typeof window.innerHeight === 'number' && window.innerHeight > 0 ? window.innerHeight : Number.POSITIVE_INFINITY
+    return rect.bottom > 0 && rect.right > 0 && rect.top < vh && rect.left < vw
+  }
+
+  const isIgnoredRow = (el: Element): boolean => {
+    if (!ignoreMessageIds || ignoreMessageIds.size === 0) return false
+    const msgId = el.getAttribute('data-message-id') ?? el.closest('[data-message-id]')?.getAttribute('data-message-id')
+    return msgId !== null && msgId !== undefined && ignoreMessageIds.has(msgId)
+  }
+
   const checkDom = () => {
     if (state.appMountMs === null) {
       const app = document.getElementById('app')
       if (app && app.childElementCount > 0) state.appMountMs = performance.now()
     }
+    if (trackSkeleton && !state.skeletonSeen && state.firstRowMs === null) {
+      const skeletons = document.querySelectorAll('#main-content [aria-label="メッセージを読み込み中"]')
+      if (Array.from(skeletons).some(isVisibleSkeleton)) {
+        state.skeletonSeen = true
+      }
+    }
+    if (expectedUrlPrefix !== null) {
+      const currentPath = window.location?.pathname ?? ''
+      if (!currentPath.startsWith(expectedUrlPrefix)) return
+      if (state.firstRowMs === null) {
+        const msgRows = document.querySelectorAll('#main-content [data-message-id]')
+        if (Array.from(msgRows).some((el) => !isIgnoredRow(el) && isVisibleRow(el) && isInViewportNonZero(el))) {
+          state.firstRowMs = performance.now()
+          if (state.timelinePaintedMs === null) {
+            requestAnimationFrame(() => {
+              if (state.timelinePaintedMs === null) state.timelinePaintedMs = performance.now()
+            })
+          }
+        }
+      }
+    }
     if (state.timelineVisibleMs === null) {
       const items = document.querySelectorAll('.timeline-list .timeline-list__item')
-      if (Array.from(items).some(isVisibleRow)) {
+      if (Array.from(items).some((el) => !isIgnoredRow(el) && isVisibleRow(el))) {
         state.timelineVisibleMs = performance.now()
         requestAnimationFrame(() => {
           if (state.timelinePaintedMs === null) state.timelinePaintedMs = performance.now()
@@ -343,6 +433,7 @@ export function installFirstPaintProbe({
     // Track each row element through メンバー -> named and retain numeric geometry deltas only.
     const rows = document.querySelectorAll('.timeline-list .timeline-list__item')
     for (const row of Array.from(rows)) {
+      if (isIgnoredRow(row)) continue
       const sender = row.querySelector('.ui-message-row__sender')
       if (!sender || !isVisibleRow(sender)) continue
       const text = (sender.textContent ?? '').trim()
@@ -419,6 +510,47 @@ export function installFirstPaintProbe({
       }
     }
   }
+  state.checkDom = checkDom
+  state.beginPhase = (opts: BeginPhaseOptions): number => {
+    currentExpectedOrg = opts.expectedOrg
+    currentExpectedChannel = opts.expectedChannel ?? null
+    templateAnyChannel = Boolean(opts.templateAnyChannel)
+    expectedUrlPrefix = opts.expectedUrlPrefix ?? null
+    trackSkeleton = Boolean(opts.trackSkeleton)
+    if (opts.snapshotPreviousRows !== false) {
+      const prev = new Set<string>()
+      for (const el of Array.from(document.querySelectorAll('[data-message-id]'))) {
+        const id = el.getAttribute('data-message-id')
+        if (id) prev.add(id)
+      }
+      ignoreMessageIds = prev
+    } else {
+      ignoreMessageIds = null
+    }
+    state.timelineVisibleMs = null
+    state.timelinePaintedMs = null
+    state.firstRowMs = null
+    state.firstPlaceholderRowMs = null
+    state.firstNamedRowMs = null
+    state.skeletonSeen = false
+    state.wsSubscribeSentMs = null
+    state.wsSubscribedMs = null
+    state.phaseApiStartIndex = state.apiCalls.length
+    state.phaseStartMs = performance.now()
+    return state.phaseStartMs
+  }
+  if (typeof window.history !== 'undefined' && window.history) {
+    for (const method of ['pushState', 'replaceState'] as const) {
+      const orig = window.history[method]
+      if (typeof orig === 'function') {
+        window.history[method] = function (...args: Parameters<History['pushState']>) {
+          const res = orig.apply(this, args)
+          if (expectedUrlPrefix !== null) checkDom()
+          return res
+        }
+      }
+    }
+  }
   new MutationObserver(checkDom).observe(document, {
     childList: true,
     subtree: true,
@@ -431,9 +563,14 @@ export function installFirstPaintProbe({
   const counts = new Map<string, number>()
   const normalizePath = (rawUrl: string): string => {
     const u = new URL(rawUrl, window.location.origin)
-    return u.pathname
-      .replaceAll(expectedOrg, '{org}')
-      .replaceAll(expectedChannel, '{channel}')
+    let p = u.pathname
+    if (currentExpectedOrg) p = p.replaceAll(currentExpectedOrg, '{org}')
+    if (expectedOrg && currentExpectedOrg !== expectedOrg) p = p.replaceAll(expectedOrg, '{prevOrg}')
+    if (currentExpectedChannel) p = p.replaceAll(currentExpectedChannel, '{channel}')
+    if (templateAnyChannel) {
+      p = p.replace(/\/channels\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, '/channels/{channel}')
+    }
+    return p
   }
 
   const origFetch = window.fetch.bind(window)
@@ -852,6 +989,7 @@ async function measurePageLoad(
 }
 
 async function main(): Promise<void> {
+  const scenario = parseScenario(process.env.FIRST_PAINT_SCENARIO)
   mkdirSync(outDir, { recursive: true })
   if (
     !process.env.DOCKER_CONFIG &&
@@ -961,6 +1099,24 @@ async function main(): Promise<void> {
         `UPDATE accounts SET password_hash = (SELECT password_hash FROM accounts WHERE email = 'seed@example.invalid') WHERE email = '${memberEmail}';`,
       ])
 
+      if (scenario === 'org-switch') {
+        console.log('Adding measured Account as Org B Member for org-switch scenario (#1184)...')
+        dc([
+          'exec',
+          '-T',
+          'db',
+          'psql',
+          '-U',
+          'fukulow',
+          '-d',
+          'fukulow',
+          '-v',
+          'ON_ERROR_STOP=1',
+          '-c',
+          ORG_B_MEMBER_SETUP_SQL,
+        ])
+      }
+
       const signInRes = await apiContext.post('/api/v1/session', {
         data: { email: memberEmail, password: memberPassword },
       })
@@ -1012,43 +1168,7 @@ async function main(): Promise<void> {
           await warmupCtx.close()
         }
 
-        const rawCells: Record<string, RunMetrics[]> = {}
-        const summaries: CellSummary[] = []
-
-        for (const net of networkProfiles) {
-          for (const p of paths) {
-            const coldRuns: RunMetrics[] = []
-            const warmRuns: RunMetrics[] = []
-            console.log(`Measuring path=${p.label} network=${net.label} (${runsPerCell} cold + ${runsPerCell} warm runs)...`)
-
-            for (let i = 1; i <= runsPerCell; i++) {
-              const context = await browser.newContext({
-                viewport,
-                storageState,
-              })
-              try {
-                const cold = await measurePageLoad(context, baseUrl, p.path, 'cold', net, i)
-                coldRuns.push(cold)
-                const warm = await measurePageLoad(context, baseUrl, p.path, 'warm', net, i)
-                warmRuns.push(warm)
-              } finally {
-                await context.close()
-              }
-            }
-
-            const coldKey = `${p.label}|${net.label}|cold`
-            const warmKey = `${p.label}|${net.label}|warm`
-            rawCells[coldKey] = coldRuns
-            rawCells[warmKey] = warmRuns
-            summaries.push(summarizeCell(p.label, p.path, net.label, 'cold', coldRuns))
-            summaries.push(summarizeCell(p.label, p.path, net.label, 'warm', warmRuns))
-          }
-        }
-
-        const channelReads = summarizeReportChannelReads(
-          summaries.map((s) => ({ cell: `${s.pathLabel}|${s.network}|${s.cache}`, channelReads: s.channelReads })),
-        )
-        const report = {
+        const reportEnvelope = {
           proxy: profile,
           baseUrl,
           measuredAt: new Date().toISOString(),
@@ -1087,18 +1207,198 @@ async function main(): Promise<void> {
           viewport,
           runsPerCell,
           warmupRuns,
-          warmupTimelineDurationsMs: warmupMetrics.map(
-            (m) => m.apiCalls.find((c) => c.path.endsWith('/timeline'))?.duration ?? null,
-          ),
-          channelReads,
-          summaries,
-          rawCells,
         }
 
         const resultsPath = join(outDir, 'results.json')
-        writeFileSync(resultsPath, JSON.stringify(report, null, 2))
-        if (channelReads.status === 'invalid') {
-          console.warn(`Target 1 channelReads status: invalid (${channelReads.invalidCells.length} invalid cell(s))`)
+        if (scenario === 'load') {
+          const rawCells: Record<string, RunMetrics[]> = {}
+          const summaries: CellSummary[] = []
+
+          for (const net of networkProfiles) {
+            for (const p of paths) {
+              const coldRuns: RunMetrics[] = []
+              const warmRuns: RunMetrics[] = []
+              console.log(`Measuring path=${p.label} network=${net.label} (${runsPerCell} cold + ${runsPerCell} warm runs)...`)
+
+              for (let i = 1; i <= runsPerCell; i++) {
+                const context = await browser.newContext({
+                  viewport,
+                  storageState,
+                })
+                try {
+                  const cold = await measurePageLoad(context, baseUrl, p.path, 'cold', net, i)
+                  coldRuns.push(cold)
+                  const warm = await measurePageLoad(context, baseUrl, p.path, 'warm', net, i)
+                  warmRuns.push(warm)
+                } finally {
+                  await context.close()
+                }
+              }
+
+              const coldKey = `${p.label}|${net.label}|cold`
+              const warmKey = `${p.label}|${net.label}|warm`
+              rawCells[coldKey] = coldRuns
+              rawCells[warmKey] = warmRuns
+              summaries.push(summarizeCell(p.label, p.path, net.label, 'cold', coldRuns))
+              summaries.push(summarizeCell(p.label, p.path, net.label, 'warm', warmRuns))
+            }
+          }
+
+          const channelReads = summarizeReportChannelReads(
+            summaries.map((s) => ({ cell: `${s.pathLabel}|${s.network}|${s.cache}`, channelReads: s.channelReads })),
+          )
+          const report = {
+            ...reportEnvelope,
+            warmupTimelineDurationsMs: warmupMetrics.map(
+              (m) => m.apiCalls.find((c) => c.path.endsWith('/timeline'))?.duration ?? null,
+            ),
+            channelReads,
+            summaries,
+            rawCells,
+          }
+
+          writeFileSync(resultsPath, JSON.stringify(report, null, 2))
+          if (channelReads.status === 'invalid') {
+            console.warn(`Target 1 channelReads status: invalid (${channelReads.invalidCells.length} invalid cell(s))`)
+          }
+        } else if (scenario === 'org-switch') {
+          const rawCells: Record<string, OrgSwitchRunMetrics[]> = {}
+          const summaries: OrgSwitchCellSummary[] = []
+
+          for (const net of networkProfiles) {
+            console.log(
+              `Measuring scenario=org-switch network=${net.label} (${SCENARIO_WARMUP_RUNS} warm-up + ${runsPerCell} recorded runs)...`,
+            )
+            for (let w = 1; w <= SCENARIO_WARMUP_RUNS; w++) {
+              await measureOrgSwitchRun({
+                browser,
+                viewport,
+                storageState,
+                baseUrl,
+                network: net,
+                runNumber: -w,
+                installProbe: installFirstPaintProbe,
+              })
+            }
+            const runs: OrgSwitchRunMetrics[] = []
+            for (let i = 1; i <= runsPerCell; i++) {
+              runs.push(
+                await measureOrgSwitchRun({
+                  browser,
+                  viewport,
+                  storageState,
+                  baseUrl,
+                  network: net,
+                  runNumber: i,
+                  installProbe: installFirstPaintProbe,
+                }),
+              )
+            }
+            const cellKey = `org-switch|${net.label}|warm`
+            rawCells[cellKey] = runs
+            summaries.push(summarizeOrgSwitchCell(net, runs))
+          }
+
+          const report = {
+            ...reportEnvelope,
+            scenario,
+            scenarioWarmupRunsPerProfile: SCENARIO_WARMUP_RUNS,
+            summaries,
+            rawCells,
+          }
+          writeFileSync(resultsPath, JSON.stringify(report, null, 2))
+        } else if (scenario === 'switch-back') {
+          const rawCells: Record<string, SwitchBackRunMetrics[]> = {}
+          const summaries: SwitchBackCellSummary[] = []
+
+          for (const net of networkProfiles) {
+            console.log(
+              `Measuring scenario=switch-back network=${net.label} (${SCENARIO_WARMUP_RUNS} warm-up + ${runsPerCell} recorded runs)...`,
+            )
+            for (let w = 1; w <= SCENARIO_WARMUP_RUNS; w++) {
+              await measureSwitchBackRun({
+                browser,
+                viewport,
+                storageState,
+                baseUrl,
+                network: net,
+                runNumber: -w,
+                installProbe: installFirstPaintProbe,
+              })
+            }
+            const runs: SwitchBackRunMetrics[] = []
+            for (let i = 1; i <= runsPerCell; i++) {
+              runs.push(
+                await measureSwitchBackRun({
+                  browser,
+                  viewport,
+                  storageState,
+                  baseUrl,
+                  network: net,
+                  runNumber: i,
+                  installProbe: installFirstPaintProbe,
+                }),
+              )
+            }
+            const cellKey = `switch-back|${net.label}|warm`
+            rawCells[cellKey] = runs
+            summaries.push(summarizeSwitchBackCell(net, runs))
+          }
+
+          const report = {
+            ...reportEnvelope,
+            scenario,
+            scenarioWarmupRunsPerProfile: SCENARIO_WARMUP_RUNS,
+            summaries,
+            rawCells,
+          }
+          writeFileSync(resultsPath, JSON.stringify(report, null, 2))
+        } else {
+          const rawCells: Record<string, ChannelFirstVisitRunMetrics[]> = {}
+          const summaries: ChannelFirstVisitCellSummary[] = []
+
+          for (const net of networkProfiles) {
+            console.log(
+              `Measuring scenario=channel-first-visit network=${net.label} (${SCENARIO_WARMUP_RUNS} warm-up + ${runsPerCell} recorded runs)...`,
+            )
+            for (let w = 1; w <= SCENARIO_WARMUP_RUNS; w++) {
+              await measureChannelFirstVisitRun({
+                browser,
+                viewport,
+                storageState,
+                baseUrl,
+                network: net,
+                runNumber: -w,
+                installProbe: installFirstPaintProbe,
+              })
+            }
+            const runs: ChannelFirstVisitRunMetrics[] = []
+            for (let i = 1; i <= runsPerCell; i++) {
+              runs.push(
+                await measureChannelFirstVisitRun({
+                  browser,
+                  viewport,
+                  storageState,
+                  baseUrl,
+                  network: net,
+                  runNumber: i,
+                  installProbe: installFirstPaintProbe,
+                }),
+              )
+            }
+            const cellKey = `channel-first-visit|${net.label}|warm`
+            rawCells[cellKey] = runs
+            summaries.push(summarizeChannelFirstVisitCell(net, runs))
+          }
+
+          const report = {
+            ...reportEnvelope,
+            scenario,
+            scenarioWarmupRunsPerProfile: SCENARIO_WARMUP_RUNS,
+            summaries,
+            rawCells,
+          }
+          writeFileSync(resultsPath, JSON.stringify(report, null, 2))
         }
         console.log(`Saved full measurement results to ${resultsPath}`)
       } finally {

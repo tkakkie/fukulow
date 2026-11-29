@@ -91,7 +91,7 @@ export type CellSummary = {
   timingChain: string[]
 }
 
-function summarizeNumbers(values: number[]): PercentileSummary {
+export function summarizeNumbers(values: number[]): PercentileSummary {
   return {
     p50: firstPaintPercentile(values, 50),
     p90: firstPaintPercentile(values, 90),
@@ -100,7 +100,7 @@ function summarizeNumbers(values: number[]): PercentileSummary {
   }
 }
 
-function summarizeOptionalNumbers(values: Array<number | null>): PercentileSummary | null {
+export function summarizeOptionalNumbers(values: Array<number | null>): PercentileSummary | null {
   const present = values.filter((v): v is number => v !== null)
   return present.length > 0 ? summarizeNumbers(present) : null
 }
