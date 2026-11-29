@@ -1997,6 +1997,25 @@ Closed on the maintainer's decision (chat, 2026-11-29) with no further measureme
 - `chain.log`: `f1d47a7da21c67698b10af6aa5bacf3244f5c454c16c640115e1253d16617494`
 - `ab980.ts`: `1c583f7720f3eca0e02a59a6ff1bdd4a201daa99466e11b97ac308f4a36da3bf`
 
+## JS ↔ wasm receive path (#727, 2026-11-28, Mac)
+
+Formal run on the maintainer's go (chat, 2026-11-28) under the criteria approved on 2026-11-22 ([#727](https://github.com/tkakkie/fukulow/issues/727)), unchanged after the run started. `node --expose-gc web/scripts/measure-wasm-core.ts --core wasm --out <dir> --round N` for N = 1..5, then `node web/scripts/aggregate-receive-path.ts <dir>`; launcher queue `1128-formal`, commit `3938ebd5` (clean worktree), Node v26.13.1, #487 idle gate. 30 warm-up and 100 measured trials per round, nearest-rank p95 per round, median of 5 rounds [min–max]. Every scenario also ran uninstrumented; overhead stayed within the 10% rule and no metric exceeded the 10% spread rule.
+
+Split per step: I = input conversion (`JSON.stringify(coreInput)`, plus the frame `JSON.parse` in A2), V = `isServerEvent`, W = wasm `core.step`, O = output parse and reconstruction, C = controller work. Only I counts. S1 (A1): I share ≥ 30% and per-trial I p95 ≥ 3 ms in one scenario. S2 (A2, 1,000 frames): total p95 ≥ 100 ms and I share ≥ 30%.
+
+| Scenario | Uninstrumented p95 ms | Instrumented p95 ms (overhead) | Boundary p95 ms | Boundary share % | Status |
+|---|---:|---:|---:|---:|---|
+| A1 history_8x50 | 2.62 [2.56–2.63] | 2.58 (1.3%) | 0.31 | 11.5 | S1 NOT MET |
+| A1 history_2x200 | 2.45 [2.42–2.46] | 2.46 (0.3%) | 0.30 | 11.8 | S1 NOT MET |
+| A1 catchup_250 | 1.94 [1.92–1.95] | 1.93 (0.5%) | 0.22 | 11.0 | S1 NOT MET |
+| A1 catchup_1000 | 8.82 [8.75–8.88] | 8.82 (0.1%) | 0.83 | 9.4 | S1 NOT MET |
+| A2 250 frames | 4.67 [4.64–4.72] | 4.78 (2.3%) | 0.40 | 8.3 | report-only |
+| A2 1,000 frames | 21.16 [21.08–21.40] | 21.83 (3.1%) | 1.66 | 7.4 | S2 NOT MET |
+
+In A1 the boundary is 9–12% of `step()` time; in A2 it is 7–8% of end-to-end replay time. Most time is inside wasm `core.step` (6.06 of 8.82 ms in catchup_1000); in A2 it is wasm step plus output. A1 feeds already-parsed objects, so the API-layer HTTP parse is outside A1; S1 can only understate step 1's saving.
+
+Maintainer decision (chat, 2026-11-29): S1 and S2 are final NOT MET. Steps 1–3 are not implemented and WebSocket stays JSON. The improvement order stays as recorded by PR #728. The per-milestone re-check ends; the path is revisited only when a new performance problem is observed.
+
 ## Revocation hold backoff at high hold counts (#668, 2026-11-29, Ubuntu)
 
 Closed as not planned on the maintainer's decision (chat, 2026-11-29; [comment](https://github.com/tkakkie/fukulow/issues/668#issuecomment-7255605162)). **This is NOT a confirmation of safety.** Investigation ended with unmet items; re-investigation is a separate decision.
