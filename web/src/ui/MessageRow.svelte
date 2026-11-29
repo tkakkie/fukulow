@@ -99,6 +99,7 @@
   let senderHeaderInView = $state(true)
   let pointerDownSeen = false
   let wasRevealedOnDown = false
+  let lastRevealMinHeight = 0
 
   const isRowFocusable = $derived(!pendingStatus && (focusable || Boolean(onopenreplies)))
   const linkTabindex = $derived<0 | -1>(
@@ -162,10 +163,20 @@
     }
   }
 
-  function isHeaderInBounds(metaRect: DOMRect, bounds: ScrollportBounds): boolean {
+  function getRevealMinHeight(revealEl: HTMLElement): number {
+    const style = getComputedStyle(revealEl)
+    const paddingY = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0)
+    const borderY = (parseFloat(style.borderTopWidth) || 0) + (parseFloat(style.borderBottomWidth) || 0)
+    const parsedLineHeight = parseFloat(style.lineHeight)
+    const lineHeight = Number.isFinite(parsedLineHeight) ? parsedLineHeight : (parseFloat(style.fontSize) || 0)
+    return paddingY + borderY + lineHeight
+  }
+
+  function isHeaderInBounds(metaRect: DOMRect, bounds: ScrollportBounds, minHeight = 0): boolean {
     return (
       bounds.right > bounds.left &&
       bounds.bottom > bounds.top &&
+      bounds.bottom - bounds.top >= minHeight &&
       metaRect.bottom > bounds.top &&
       metaRect.top < bounds.bottom &&
       metaRect.right > bounds.left &&
@@ -211,7 +222,10 @@
     const metaEl = metaRef
     if (!metaEl) return
     const bounds = getScrollportBounds(metaEl)
-    const inView = isHeaderInBounds(metaEl.getBoundingClientRect(), bounds)
+    if (senderRevealRef) {
+      lastRevealMinHeight = getRevealMinHeight(senderRevealRef)
+    }
+    const inView = isHeaderInBounds(metaEl.getBoundingClientRect(), bounds, lastRevealMinHeight)
     senderHeaderInView = inView
     if (inView && senderRevealRef) {
       positionSenderReveal(metaEl, senderRevealRef, bounds)
@@ -245,13 +259,14 @@
     void senderName
     if (!senderRevealWanted) {
       senderHeaderInView = true
+      lastRevealMinHeight = 0
       return
     }
     const metaEl = metaRef
     if (!metaEl) return
 
     const initialBounds = getScrollportBounds(metaEl)
-    senderHeaderInView = isHeaderInBounds(metaEl.getBoundingClientRect(), initialBounds)
+    senderHeaderInView = isHeaderInBounds(metaEl.getBoundingClientRect(), initialBounds, lastRevealMinHeight)
 
     const offResize = on(window, 'resize', syncRevealPosition)
     const offScroll = on(window, 'scroll', syncRevealPosition, { passive: true, capture: true })
@@ -268,6 +283,13 @@
     const revealEl = senderRevealRef
     if (!metaEl || !revealEl) return
 
+    const bounds = getScrollportBounds(metaEl)
+    lastRevealMinHeight = getRevealMinHeight(revealEl)
+    if (!isHeaderInBounds(metaEl.getBoundingClientRect(), bounds, lastRevealMinHeight)) {
+      senderHeaderInView = false
+      return
+    }
+
     if (typeof revealEl.showPopover === 'function') {
       try {
         revealEl.showPopover()
@@ -275,7 +297,7 @@
         // Already open or non-popover environment.
       }
     }
-    positionSenderReveal(metaEl, revealEl, getScrollportBounds(metaEl))
+    positionSenderReveal(metaEl, revealEl, bounds)
 
     return () => {
       if (typeof revealEl.hidePopover === 'function') {

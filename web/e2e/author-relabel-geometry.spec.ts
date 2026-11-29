@@ -543,4 +543,60 @@ test('open sender reveal stays inside scrollport client rect when timeline heigh
   // Reveal must re-measure via scrollport ResizeObserver and stay capped inside the shrunk scrollport client rect.
   await expect(article).toBeFocused()
   await expectRevealInsideBounds(row, reveal)
+
+  // Shrink further below the reveal's minimum rendered height while keeping the sender header intersecting the scrollport.
+  const tinyHeight = 8
+  await scrollContainer.evaluate((el, h) => {
+    const htmlEl = el as HTMLElement
+    htmlEl.style.flex = '0 0 auto'
+    htmlEl.style.padding = '0'
+    htmlEl.style.height = `${h}px`
+    htmlEl.style.maxHeight = `${h}px`
+  }, tinyHeight)
+
+  await expect
+    .poll(async () => scrollContainer.evaluate((el) => el.clientHeight))
+    .toBeLessThanOrEqual(tinyHeight)
+
+  await row.evaluate((el) => {
+    const scrollEl = el.closest('.timeline-scroll')!
+    const metaEl = el.querySelector('.ui-message-row__meta')!
+    const scrollRect = scrollEl.getBoundingClientRect()
+    const metaRect = metaEl.getBoundingClientRect()
+    const clientTop = scrollRect.top + scrollEl.clientTop
+    scrollEl.scrollTop += metaRect.top - clientTop
+  })
+
+  const tinyGeometry = await row.evaluate((el) => {
+    const scrollEl = el.closest('.timeline-scroll')!
+    const metaEl = el.querySelector('.ui-message-row__meta')!
+    const scrollRect = scrollEl.getBoundingClientRect()
+    const metaRect = metaEl.getBoundingClientRect()
+    const clientTop = scrollRect.top + scrollEl.clientTop
+    const clientBottom = clientTop + scrollEl.clientHeight
+    return {
+      clientHeight: scrollEl.clientHeight,
+      headerIntersects: metaRect.bottom > clientTop && metaRect.top < clientBottom,
+    }
+  })
+  expect(tinyGeometry.clientHeight).toBeLessThanOrEqual(tinyHeight)
+  expect(tinyGeometry.headerIntersects).toBe(true)
+
+  await expect(article).toBeFocused()
+  await expect(reveal).toBeHidden()
+
+  // Grow the scrollport back: focus stays on the row and the reveal returns fully inside bounds.
+  await scrollContainer.evaluate((el) => {
+    const htmlEl = el as HTMLElement
+    htmlEl.style.flex = ''
+    htmlEl.style.padding = ''
+    htmlEl.style.height = ''
+    htmlEl.style.maxHeight = ''
+  })
+  await expect
+    .poll(async () => scrollContainer.evaluate((el) => el.clientHeight))
+    .toBeGreaterThan(shrunkHeight)
+
+  await expect(article).toBeFocused()
+  await expectRevealInsideBounds(row, reveal)
 })
