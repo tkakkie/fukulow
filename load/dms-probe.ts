@@ -63,7 +63,8 @@ writeFileSync(`${output}/endpoints.json`, JSON.stringify(results, null, 2));
 // Extract production SQL rather than maintain a parallel copy. Both plan modes
 // matter: SQLx promotes repeated prepared statements to a PostgreSQL generic plan.
 const queryRoot = process.env.DM_QUERY_SOURCE || '.';
-const source = readFileSync(process.env.DM_SELECTOR_SOURCE || `${queryRoot}/server/src/channels/dms.rs`, 'utf8');
+const selectorPath = `${queryRoot}/server/src/channels/dms/identity.rs`;
+const source = readFileSync(process.env.DM_SELECTOR_SOURCE || (existsSync(selectorPath) ? selectorPath : `${queryRoot}/server/src/channels/dms.rs`), 'utf8');
 const select = source.match(/(?:query_as\(|let sql = )"(SELECT cm.channel_id[^"\n]+)"/)?.[1];
 if (!select) throw new Error('DM selector extraction must match production SQL');
 const discovery = readFileSync(`${queryRoot}/server/src/channels/dms/discovery.rs`, 'utf8').match(/"((?:SELECT d.channel_id|WITH candidates AS MATERIALIZED)[^"\n]+)"/)?.[1].replaceAll('{column}', 'latest_position');
