@@ -206,7 +206,17 @@ export async function sendApiMessage(
 export async function waitForChannelListLoad(page: Page, action: () => Promise<unknown>): Promise<UnreadChannel[]> {
   const responses: Promise<UnreadChannel[]>[] = []
   const onResponse = (res: import('@playwright/test').Response) => {
-    if (res.request().method() === 'GET' && /\/api\/v1\/orgs\/[^/]+\/channels$/.test(new URL(res.url()).pathname)) {
+    if (res.request().method() !== 'GET') return
+    const { pathname } = new URL(res.url())
+    if (/\/api\/v1\/orgs\/[^/]+\/startup$/.test(pathname)) {
+      responses.push(
+        (async () => {
+          expect(res.ok()).toBe(true)
+          const body = (await secretSafe(() => res.json())) as StartupResponse
+          return body.channel_list.channels
+        })(),
+      )
+    } else if (/\/api\/v1\/orgs\/[^/]+\/channels$/.test(pathname)) {
       responses.push(
         (async () => {
           expect(res.ok()).toBe(true)
