@@ -198,7 +198,7 @@ test('PostgreSQL aggregation keeps query IDs precise and leaves sampling gaps un
   assert.equal(evidence.coveredMs, 100);
   assert.deepEqual(evidence.waits.map(row => [row.event, row.observations, row.estimatedBackendMs]), [['advisory', 4, 200], ['WALSync', 2, 100]]);
   assert.deepEqual(evidence.statements[0], { queryId: id, group: 'channel_advisory_write', calls: 3,
-    execMs: 250, text: null, estimatedLockMs: 200, estimatedExecExcludingLockMs: 50 });
+    execMs: 250, estimatedLockMs: 200, estimatedExecExcludingLockMs: 50 });
   assert.equal(dbEvidence([sample(100), sample(200)], [{ ...stats[0], execMs: 50 }]).statements[0].estimatedExecExcludingLockMs, null);
   assert.equal(dbEvidence([], stats).statements[0].estimatedExecExcludingLockMs, null);
   assert.throws(() => parseStatements(JSON.stringify({ id: 10, group: 'other', calls: 3, execMs: 4 })), /Invalid PostgreSQL statement/);
@@ -332,12 +332,10 @@ test('statement groups keep the write groups first and identify the Part D read 
   assert.deepEqual(cases.map(([query]) => statementGroup(query)), cases.map(([, group]) => group));
 });
 
-test('statement summaries accept bounded normalized text only', () => {
+test('statement summaries discard any SQL text and extra fields', () => {
   const row = { id: '1', group: 'topic_page', calls: 1, execMs: 2 };
-  assert.equal(parseStatements(JSON.stringify({ ...row, text: 'SELECT $1' }))[0].text, 'SELECT $1');
-  assert.equal(parseStatements(JSON.stringify({ ...row, text: null }))[0].text, null);
-  assert.throws(() => parseStatements(JSON.stringify({ ...row, text: 'x'.repeat(201) })), /Invalid PostgreSQL statement/);
-  assert.throws(() => parseStatements(JSON.stringify({ ...row, text: 3 })), /Invalid PostgreSQL statement/);
+  assert.deepEqual(parseStatements(JSON.stringify({ ...row, text: "SELECT 'private Message'", parameters: ['credential'] })),
+    [{ queryId: '1', group: 'topic_page', calls: 1, execMs: 2 }]);
   assert.throws(() => parseStatements(JSON.stringify({ ...row, group: 'unknown' })), /Invalid PostgreSQL statement/);
 });
 
