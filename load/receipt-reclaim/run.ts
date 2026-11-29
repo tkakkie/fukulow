@@ -4,11 +4,11 @@ import { cpus } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { outsideCheckout } from '../harness-core/checkout.ts';
-import { allowedCpus, parseCpuSets } from '../harness-core/cpusets.ts';
+import { allowedCpus, parseCpuSets, type CpuSets } from '../harness-core/cpusets.ts';
 import { matches796 } from '../harness-core/frequency-layout.ts';
 import { assertNewOutput } from '../harness-core/host.ts';
 import { hostRecord, linuxViolations } from '../harness-core/host-record.ts';
-import { modeOf, stages } from '../harness-core/stages.ts';
+import { modeOf, stages, type Mode } from '../harness-core/stages.ts';
 import { parseHostBusy } from '../launcher/host-busy.ts';
 import { cells, completionSeconds, fixtureSeed, smoke } from './cells.ts';
 import { overall, type Verdict } from './judge.ts';
@@ -20,12 +20,11 @@ const usage = `node load/receipt-reclaim/run.ts --smoke --image IMAGE --out NEW_
 Ubuntu launcher job (#883, workloadLabel "${workloadLabel}"):
   taskset -c CLIENT_CPUS node load/receipt-reclaim/run.ts (--rehearsal | --recorded)
     --image REPOSITORY@sha256:DIGEST --cpu-sets 'server=LIST;client=LIST;housekeeping=LIST' --out NEW_DIRECTORY`;
-const { values } = parseArgs({ options: {
-  smoke: { type: 'boolean' }, rehearsal: { type: 'boolean' }, recorded: { type: 'boolean' },
-  image: { type: 'string' }, out: { type: 'string' }, 'cpu-sets': { type: 'string' }, help: { type: 'boolean' },
-} });
-
-async function run() {
+async function main() {
+  const { values } = parseArgs({ options: {
+    smoke: { type: 'boolean' }, rehearsal: { type: 'boolean' }, recorded: { type: 'boolean' },
+    image: { type: 'string' }, out: { type: 'string' }, 'cpu-sets': { type: 'string' }, help: { type: 'boolean' },
+  } });
   if (values.help) { console.log(usage); return; }
   if (!values.out || !values.image || values.image.startsWith('-')) throw new Error(usage);
   const mode = modeOf(values);
@@ -45,7 +44,17 @@ async function run() {
   } else if (sets) {
     throw new Error('Run the local smoke without --cpu-sets');
   }
-  const image = execFileSync('docker', ['image', 'inspect', '--format', '{{.Id}}', values.image], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  const imageId = execFileSync('docker', ['image', 'inspect', '--format', '{{.Id}}', values.image], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  const verdict = await run({ mode, out, image: values.image, imageId, job, session, sets });
+  if (verdict !== 'PASS') process.exitCode = 1;
+}
+
+type RunConfig = {
+  mode: Mode; out: string; image: string; imageId: string; job?: string; session?: string; sets?: CpuSets;
+};
+
+export async function run({ mode, out, image, imageId, job, session, sets }: RunConfig,
+  { measureCell = measure, recordHost = hostRecord } = {}) {
   mkdirSync(out);
   const state = stages(out, mode, session);
   const write = (name: string, data: unknown) => writeFileSync(join(out, name), JSON.stringify(data, null, 2) + '\n');
@@ -56,20 +65,25 @@ async function run() {
   const results: { cell: string; verdict: Verdict; reasons: string[]; diagnostics: string }[] = [];
   let failed = true;
   let error: string | null = null;
+  let verdict: Verdict;
   try {
-    const before = hostRecord(out);
+    const before = recordHost(out);
     write('host-before.json', before);
     if (mode !== 'smoke' && linuxViolations(before).length) throw new Error('Host failed #796 preflight');
     write('provenance.json', {
       commit: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
-      files: provenance(), image, fixtureSeed, mode, job, session, sets,
+      files: provenance(), image: imageId, fixtureSeed, mode, job, session, sets,
     });
     for (const cell of mode === 'smoke' ? [smoke] : cells) {
       controller.signal.throwIfAborted();
       state.enter(cell.id);
       const directory = join(out, cell.id);
       mkdirSync(directory);
-      const result = await measure(cell, directory, values.image, controller.signal, sets, () => state.startSampling());
+      let cellSampling = false;
+      const result = await measureCell(cell, directory, image, controller.signal, sets, () => {
+        cellSampling = true;
+        state.startSampling();
+      });
       write(`${cell.id}/result.json`, result);
       const j = result.judgment;
       const completion = j.initialBacklog?.completionMs;
@@ -77,9 +91,11 @@ async function run() {
       const backlog = j.initialBacklog ? `, tagged reach ${reach == null ? 'unobserved' : (reach / 1000).toFixed(3) + ' s'}, completion ${completion == null ? 'unobserved' : (completion / 1000).toFixed(3) + ' s'}` : '';
       const diagnostics = `${j.sweeps.length - j.incomplete} complete sweeps, ${j.lateSweeps} late (+${j.lateExtraSeconds.toFixed(3)} s)${backlog}`;
       results.push({ cell: cell.id, verdict: j.verdict, reasons: [...j.invalid, ...j.failures], diagnostics });
+      if (j.verdict === 'INVALID' && !cellSampling)
+        throw new Error(`${cell.id} setup failed: ${j.invalid.join(', ')}`);
       state.done(cell.id);
     }
-    const after = hostRecord(out);
+    const after = recordHost(out);
     write('host-after.json', after);
     if (mode !== 'smoke' && linuxViolations(after).length) throw new Error('Host failed #796 postflight');
     failed = false;
@@ -88,7 +104,7 @@ async function run() {
   } finally {
     process.removeListener('SIGINT', interrupt);
     process.removeListener('SIGTERM', interrupt);
-    const verdict = failed ? 'INVALID' : mode === 'smoke' ? results[0].verdict
+    verdict = failed ? 'INVALID' : mode === 'smoke' ? results[0].verdict
       : overall(results[0].verdict, results[1].verdict, results[2].verdict);
     write('summary.json', { mode, comparison: 'D6 comparison on the aligned sample (M = 2 s)', completionThresholdSeconds: completionSeconds, verdict, results, error });
     const summary = [
@@ -103,8 +119,8 @@ async function run() {
     writeFileSync(join(out, 'summary.txt'), summary);
     state.write({ failed: failed || verdict !== 'PASS', interrupted: controller.signal.aborted, invalidEvidence: verdict === 'INVALID' });
     console.log(summary.trimEnd());
-    if (verdict !== 'PASS') process.exitCode = 1;
   }
+  return verdict;
 }
 
-run().catch(error => { console.error(error.message); process.exitCode = 1; });
+if (import.meta.main) main().catch(error => { console.error(error.message); process.exitCode = 1; });
