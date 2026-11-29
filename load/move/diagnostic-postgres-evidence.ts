@@ -71,7 +71,8 @@ export function redactPostgresLog(raw: string) {
   const time = '\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z';
   const entry = new RegExp(`^(${time} \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}\\.\\d+ (?:UTC|GMT) \\[\\d+\\] (?:LOG|NOTICE|WARNING|ERROR|FATAL|PANIC):) +(.+)$`);
   const continuation = new RegExp(`^${time} \\t(.+)$`);
-  // PostgreSQL 18.6 prints "reads" for both operations. Per-index lines carry names.
+  // PostgreSQL 18.6 prints "reads" for both operations; releases before 17 print "misses", accepted so a version
+  // change cannot silently drop the line. Per-index lines carry names.
   const stats = [
     /^pages: \d+ removed, \d+ remain, \d+ scanned \(\d+\.\d{2}% of total\), \d+ eagerly scanned$/,
     /^tuples: \d+ removed, \d+ remain, \d+ are dead but not yet removable$/,
@@ -86,7 +87,7 @@ export function redactPostgresLog(raw: string) {
     /^delay time: \d+\.\d{3} ms$/,
     /^I\/O timings: read: \d+\.\d{3} ms, write: \d+\.\d{3} ms$/,
     /^avg read rate: \d+\.\d{3} MB\/s, avg write rate: \d+\.\d{3} MB\/s$/,
-    /^buffer usage: \d+ hits, \d+ reads, \d+ dirtied$/,
+    /^buffer usage: \d+ hits, \d+ (?:reads|misses), \d+ dirtied$/,
     /^WAL usage: \d+ records, \d+ full page images, \d+ bytes, \d+ buffers full$/,
     /^system usage: CPU: user: \d+\.\d{2} s, system: \d+\.\d{2} s, elapsed: \d+\.\d{2} s$/,
   ];
