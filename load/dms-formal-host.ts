@@ -140,6 +140,7 @@ async function app(s: HostState) {
   save(`${root}/app.env`,env);
   await launchApp(s);
   await docker(['cp',`${s.id}-caddy:/data/caddy/pki/authorities/local/root.crt`,`${root}/ca.crt`]);
+  save(`${root}/image.json`,await docker(['image','inspect',image(s)]));
 }
 async function launchApp(s:HostState,tag=image(s)) {
   await docker(['run','-d','--log-driver','json-file','--log-opt','max-size=10m','--log-opt','max-file=3','--name',`${s.id}-app-1`,'--label',`dm-formal=${s.id}`,'--network',`${s.id}-edge`,'--network-alias','app','--cpus',s.target==='local'?String(s.limits.appCpu):s.mode === 'smoke' ? '1' : '8','--memory',s.target==='local'?s.limits.appMemory:s.mode === 'smoke' ? '1g' : '4g','--ulimit','nofile=65536:65536','--env-file',`${root}/app.env`,tag]);
@@ -333,6 +334,109 @@ async function cleanup(s: HostState) {
   save(`${root}/cleanup-retained.json`,{privateScratch:root,sharedBaseImagesAndBuildCache:true,rawEvidence:'retained on generator until operator deletion'});
   // Pinned shared base images/build cache are deliberately retained.
 }
+async function checkRtt(s: HostState) {
+  const target = s.role === 'app' ? s.dbAddress : s.appAddress;
+  const raw = await command('ping',['-n','-c','20','-i','0.1','-W','2',target]);
+  save(`${root}/rtt.txt`,raw);
+  const values = /(?:rtt|round-trip)[^=]+=\s*([\d.]+)\/([\d.]+)\/([\d.]+)/.exec(raw);
+  if (!values || !/\b0% packet loss/.test(raw) || (s.mode !== 'smoke' && Number(values[3])>1)) throw new Error('RTT must be <=1 ms with no loss');
+}
+
+async function build(s: HostState) {
+  await clone(s);
+  if(s.target==='local')for(const pin of dockerfileBases(readFileSync(root+'/source/Dockerfile','utf8')))await docker(['image','inspect',pin]);
+  if(s.pilotImage) {
+    if(!s.pilot||s.target!=='local'||await docker(['image','inspect','--format','{{index .Config.Labels "org.opencontainers.image.revision"}}',s.pilotImage])!==s.sha)throw new Error('Pilot image source revision mismatch');
+    await docker(['tag',s.pilotImage,image(s)]);
+  } else await docker(['build',...(s.target==='local'?['--network=none','--pull=false','--force-rm']:[]),'--label',`dm-formal=${s.id}`,'--label',`org.opencontainers.image.revision=${s.sha}`,'-t',image(s),`${root}/source`],undefined,7200000);
+  save(`${root}/image.json`,await docker(['image','inspect',image(s)]));
+  if(s.overhead)await recordBuildToolchains();
+  if (buildsBaseline(s)) await buildBaseline(s);
+}
+
+async function buildBaseline(s: HostState) {
+  const patch=root+'/harness/load/pool-overhead-baseline.patch';
+  if(createHash('sha256').update(readFileSync(patch)).digest('hex')!==s.patchSha256)throw new Error('Reviewed patch digest mismatch');
+  const originals=await Promise.all(baselinePaths.map(p=>command('git',['-C',root+'/source','show','HEAD:'+p])));
+  await command('git',['-C',root+'/source','apply','--check',patch]);
+  await command('git',['-C',root+'/source','apply',patch]);
+  if(await command('git',['-C',root+'/source','diff','--summary']))throw new Error('Baseline mode/rename change');
+  const paths=(await command('git',['-C',root+'/source','diff','--name-only'])).split('\n').sort();
+  if(JSON.stringify(paths)!==JSON.stringify([...baselinePaths].sort()))throw new Error('Baseline path allowlist mismatch');
+  baselinePaths.forEach((p,i)=>{if(readFileSync(root+'/source/'+p,'utf8').trimEnd()!==baselineSource(p,originals[i]!+'\n').trimEnd())throw new Error('Baseline hunk mismatch');});
+  await docker(['build',...(s.target==='local'?['--network=none','--pull=false','--force-rm']:[]),'--label',`dm-formal=${s.id}`,'--label',`org.opencontainers.image.revision=${s.sha}`,'-t',s.id+':baseline',root+'/source'],undefined,7200000);
+  save(root+'/overhead-images.json',{B:await docker(['image','inspect','--format','{{.Id}}',s.id+':baseline']),C:await docker(['image','inspect','--format','{{.Id}}',image(s)])});
+  await command('git',['-C',root+'/source','apply','--reverse',patch]);
+}
+
+async function ship(s: HostState, attempt: number) {
+  const directory=`${root}/attempt-${attempt}`;
+  if(s.target==='local') {
+    const destination=s.localRoot+'/generator/attempt-'+attempt;mkdirSync(destination,{recursive:true,mode:0o700});
+    for(const file of readdirSync(directory))await localCopy(execute,directory+'/'+file,destination+'/'+file,900000);
+    if(s.role==='db')await command('gzip',['-f',destination+'/durable.jsonl'],900000);
+    return;
+  }
+  if(s.role==='db') {
+    await command('gzip',['-f',directory+'/durable.jsonl'],900000);
+    await command('scp',['-o','BatchMode=yes','-o','StrictHostKeyChecking=yes',directory+'/durable.jsonl.gz',s.generatorTarget+':'+directory+'/durable.jsonl.gz'],900000);
+  }
+  for(const file of readdirSync(directory).filter(file=>!file.startsWith('durable')))await command('scp',['-o','BatchMode=yes','-o','StrictHostKeyChecking=yes',directory+'/'+file,s.generatorTarget+':'+directory+'/'+file],120000);
+}
+
+async function reduce(s: HostState, attempt: number) {
+  const directory=`${root}/attempt-${attempt}`;
+  requireHeadroom(root,directoryBytes(directory)+(s.mode==='smoke'||s.target==='local'?GiB:20*GiB));
+  await command('gzip',['-df',directory+'/durable.jsonl.gz'],900000);
+  if(s.pilot)await reportPilot(directory);else if(s.overhead)await reportOverheadArm(directory,execute,s.label);else {
+    const report=await reportAttempt(directory,s.mode,s.target==='local'?command=>execute({...command,env:{...process.env,DM_FORMAL_TARGET:'local'}}):execute,s.scenario);
+    if(s.target==='local') {
+      save(directory+'/judgment.json',{...report,label:'MAC-RELATIVE',acceptance:false});
+      save(directory+'/judgment.md',readFileSync(directory+'/judgment.md','utf8').replace(/^NON-ACCEPTANCE/,'MAC-RELATIVE'));
+    }
+  }
+  rmSync(directory+'/ledger-buckets',{recursive:true,force:true});
+  await command('tar',['-czf',`${root}/raw-${attempt}.tgz.tmp`,'-C',directory,...readdirSync(directory).filter(file=>file!=='extended' && !file.startsWith('organization-'))],1800000);
+  renameSync(`${root}/raw-${attempt}.tgz.tmp`,`${root}/raw-${attempt}.tgz`);
+  const archive=`${root}/raw-${attempt}.tgz`;
+  const hash=await fileHash(s,archive);
+  save(directory+'/manifest.json',{reductionHost:s.generatorTarget,rawPath:archive,rawBytes:statSync(archive).size,sha256:hash.split(' ')[0],retention:'Until operator deletes VM; raw download opt-in'});
+  await command('tar',['-czf',`${root}/summary-${attempt}.tgz`,'-C',directory,...['judgment.json','judgment.md','manifest.json','combined.json'].filter(file=>existsSync(directory+'/'+file))],120000);
+  if(statSync(`${root}/summary-${attempt}.tgz`).size>summaryLimit)throw new Error('Summary exceeds 32 MiB transfer budget');
+  rmSync(directory,{recursive:true,force:true});
+}
+
+async function retainRaw(s: HostState, attempt: number) {
+  const directory=`${root}/attempt-${attempt}`,archive=`${root}/raw-${attempt}.tgz`;
+  if(existsSync(directory) && !existsSync(archive)) {
+    requireHeadroom(root,directoryBytes(directory)+GiB);
+    await command('tar',['-czf',archive+'.tmp','-C',directory,'.'],1800000);
+    renameSync(archive+'.tmp',archive);
+    save(`${root}/raw-${attempt}-manifest.json`,{rawPath:archive,rawBytes:statSync(archive).size,sha256:(await fileHash(s,archive)).split(' ')[0],incompleteAttempt:true});
+    rmSync(directory,{recursive:true,force:true});
+  }
+}
+
+async function stopGenerators(s: HostState) {
+  const ids=(await docker(['ps','-aq','--filter',`label=dm-formal=${s.id}`,...(s.target==='local'?['--filter',`name=${s.id}-k6-`]:[])])).split(/\s+/).filter(Boolean);
+  if(ids.length)await docker(['rm','-f',...ids]);
+}
+
+async function prepareGenerator(s: HostState) {
+  if(s.target!=='local')await docker(['pull',s.k6],undefined,600000);
+  save(`${root}/k6-image.json`,await docker(['image','inspect',s.k6]));
+}
+
+async function startOverheadArm(s: HostState, attempt: number) {
+  await docker(['rm','-f',`${s.id}-app-1`]);
+  await launchApp(s,overheadOrder[attempt-1]==='B'?s.id+':baseline':image(s));
+}
+
+async function restartApp(s: HostState) {
+  await docker(['start',`${s.id}-app-1`]);
+  await delay(5000);
+}
+
 async function main() {
   const s = state(), phase = process.argv[2], attempt = Number(process.argv[3]), epoch = Number(process.argv[4]);
   if (!/^dm-formal-[a-f0-9-]+$/.test(s.id)) throw new Error('Invalid run identity');
@@ -341,99 +445,22 @@ async function main() {
   // Keep ownership records after exit for independent cleanup.
   switch(phase) {
     case 'preflight': console.log(JSON.stringify(await preflight(s))); break;
-    case 'rtt': {
-      const target = s.role === 'app' ? s.dbAddress : s.appAddress;
-      const raw = await command('ping',['-n','-c','20','-i','0.1','-W','2',target]);
-      save(`${root}/rtt.txt`,raw);
-      const values = /(?:rtt|round-trip)[^=]+=\s*([\d.]+)\/([\d.]+)\/([\d.]+)/.exec(raw);
-      if (!values || !/\b0% packet loss/.test(raw) || (s.mode !== 'smoke' && Number(values[3])>1)) throw new Error('RTT must be <=1 ms with no loss');
-      break;
-    }
-    case 'build': await clone(s);
-      if(s.target==='local')for(const pin of dockerfileBases(readFileSync(root+'/source/Dockerfile','utf8')))await docker(['image','inspect',pin]);
-      if(s.pilotImage) {
-        if(!s.pilot||s.target!=='local'||await docker(['image','inspect','--format','{{index .Config.Labels "org.opencontainers.image.revision"}}',s.pilotImage])!==s.sha)throw new Error('Pilot image source revision mismatch');
-        await docker(['tag',s.pilotImage,image(s)]);
-      } else await docker(['build',...(s.target==='local'?['--network=none','--pull=false','--force-rm']:[]),'--label',`dm-formal=${s.id}`,'--label',`org.opencontainers.image.revision=${s.sha}`,'-t',image(s),`${root}/source`],undefined,7200000); save(`${root}/image.json`,await docker(['image','inspect',image(s)]));
-      if(s.overhead)await recordBuildToolchains();
-      if(buildsBaseline(s)) {
-        const patch=root+'/harness/load/pool-overhead-baseline.patch';
-        if(createHash('sha256').update(readFileSync(patch)).digest('hex')!==s.patchSha256)throw new Error('Reviewed patch digest mismatch');
-        const originals=await Promise.all(baselinePaths.map(p=>command('git',['-C',root+'/source','show','HEAD:'+p])));
-        await command('git',['-C',root+'/source','apply','--check',patch]);
-        await command('git',['-C',root+'/source','apply',patch]);
-        if(await command('git',['-C',root+'/source','diff','--summary']))throw new Error('Baseline mode/rename change');
-        const paths=(await command('git',['-C',root+'/source','diff','--name-only'])).split('\n').sort();
-        if(JSON.stringify(paths)!==JSON.stringify([...baselinePaths].sort()))throw new Error('Baseline path allowlist mismatch');
-        baselinePaths.forEach((p,i)=>{if(readFileSync(root+'/source/'+p,'utf8').trimEnd()!==baselineSource(p,originals[i]!+'\n').trimEnd())throw new Error('Baseline hunk mismatch');});
-        await docker(['build',...(s.target==='local'?['--network=none','--pull=false','--force-rm']:[]),'--label',`dm-formal=${s.id}`,'--label',`org.opencontainers.image.revision=${s.sha}`,'-t',s.id+':baseline',root+'/source'],undefined,7200000);
-        save(root+'/overhead-images.json',{B:await docker(['image','inspect','--format','{{.Id}}',s.id+':baseline']),C:await docker(['image','inspect','--format','{{.Id}}',image(s)])});
-        await command('git',['-C',root+'/source','apply','--reverse',patch]);
-      }
-      break;
-    case 'stop-generators': { const ids=(await docker(['ps','-aq','--filter',`label=dm-formal=${s.id}`,...(s.target==='local'?['--filter',`name=${s.id}-k6-`]:[])])).split(/\s+/).filter(Boolean); if(ids.length)await docker(['rm','-f',...ids]); break; }
-    case 'prepare-generator': if(s.target!=='local')await docker(['pull',s.k6],undefined,600000); save(`${root}/k6-image.json`,await docker(['image','inspect',s.k6])); break;
+    case 'rtt': return checkRtt(s);
+    case 'build': return build(s);
+    case 'stop-generators': return stopGenerators(s);
+    case 'prepare-generator': return prepareGenerator(s);
     case 'database': await database(s); break;
-    case 'app': await app(s); save(`${root}/image.json`,await docker(['image','inspect',image(s)])); break;
+    case 'app': await app(s); break;
     case 'seed': await seed(s); break;
     case 'stop-workers': await stopRecordedGroups(root); break;
     case 'stop-copy': await removeCopy(execute,`${s.id}-copy-${attempt}`); break;
-    case 'ship': {
-      const directory=`${root}/attempt-${attempt}`;
-      if(s.target==='local') {
-        const destination=s.localRoot+'/generator/attempt-'+attempt;mkdirSync(destination,{recursive:true,mode:0o700});
-        for(const file of readdirSync(directory))await localCopy(execute,directory+'/'+file,destination+'/'+file,900000);
-        if(s.role==='db')await command('gzip',['-f',destination+'/durable.jsonl'],900000);
-        break;
-      }
-      if(s.role==='db') {
-        await command('gzip',['-f',directory+'/durable.jsonl'],900000);
-        await command('scp',['-o','BatchMode=yes','-o','StrictHostKeyChecking=yes',directory+'/durable.jsonl.gz',s.generatorTarget+':'+directory+'/durable.jsonl.gz'],900000);
-      }
-      for(const file of readdirSync(directory).filter(file=>!file.startsWith('durable')))await command('scp',['-o','BatchMode=yes','-o','StrictHostKeyChecking=yes',directory+'/'+file,s.generatorTarget+':'+directory+'/'+file],120000);
-      break;
-    }
-    case 'overhead-arm': {
-      await docker(['rm','-f',`${s.id}-app-1`]);
-      await launchApp(s,overheadOrder[attempt-1]==='B'?s.id+':baseline':image(s));
-      break;
-    }
-    case 'reduce': {
-      const directory=`${root}/attempt-${attempt}`;
-      requireHeadroom(root,directoryBytes(directory)+(s.mode==='smoke'||s.target==='local'?GiB:20*GiB));
-      await command('gzip',['-df',directory+'/durable.jsonl.gz'],900000);
-      if(s.pilot)await reportPilot(directory);else if(s.overhead)await reportOverheadArm(directory,execute,s.label);else {
-        const report=await reportAttempt(directory,s.mode,s.target==='local'?command=>execute({...command,env:{...process.env,DM_FORMAL_TARGET:'local'}}):execute,s.scenario);
-        if(s.target==='local') {
-          save(directory+'/judgment.json',{...report,label:'MAC-RELATIVE',acceptance:false});
-          save(directory+'/judgment.md',readFileSync(directory+'/judgment.md','utf8').replace(/^NON-ACCEPTANCE/,'MAC-RELATIVE'));
-        }
-      }
-      rmSync(directory+'/ledger-buckets',{recursive:true,force:true});
-      await command('tar',['-czf',`${root}/raw-${attempt}.tgz.tmp`,'-C',directory,...readdirSync(directory).filter(file=>file!=='extended' && !file.startsWith('organization-'))],1800000);
-      renameSync(`${root}/raw-${attempt}.tgz.tmp`,`${root}/raw-${attempt}.tgz`);
-      const archive=`${root}/raw-${attempt}.tgz`;
-      const hash=await fileHash(s,archive);
-      save(directory+'/manifest.json',{reductionHost:s.generatorTarget,rawPath:archive,rawBytes:statSync(archive).size,sha256:hash.split(' ')[0],retention:'Until operator deletes VM; raw download opt-in'});
-      await command('tar',['-czf',`${root}/summary-${attempt}.tgz`,'-C',directory,...['judgment.json','judgment.md','manifest.json','combined.json'].filter(file=>existsSync(directory+'/'+file))],120000);
-      if(statSync(`${root}/summary-${attempt}.tgz`).size>summaryLimit)throw new Error('Summary exceeds 32 MiB transfer budget');
-      rmSync(directory,{recursive:true,force:true});
-      break;
-    }
+    case 'ship': return ship(s,attempt);
+    case 'overhead-arm': return startOverheadArm(s,attempt);
+    case 'reduce': return reduce(s,attempt);
     case 'restore': await restore(s,attempt); break;
-    case 'retain-raw': {
-      const directory=`${root}/attempt-${attempt}`,archive=`${root}/raw-${attempt}.tgz`;
-      if(existsSync(directory) && !existsSync(archive)) {
-        requireHeadroom(root,directoryBytes(directory)+GiB);
-        await command('tar',['-czf',archive+'.tmp','-C',directory,'.'],1800000);
-        renameSync(archive+'.tmp',archive);
-        save(`${root}/raw-${attempt}-manifest.json`,{rawPath:archive,rawBytes:statSync(archive).size,sha256:(await fileHash(s,archive)).split(' ')[0],incompleteAttempt:true});
-        rmSync(directory,{recursive:true,force:true});
-      }
-      break;
-    }
+    case 'retain-raw': return retainRaw(s,attempt);
     case 'stop-app': await docker(['stop','--time','75',`${s.id}-app-1`]); break;
-    case 'start-app': await docker(['start',`${s.id}-app-1`]); await delay(5000); break;
+    case 'start-app': return restartApp(s);
     case 'observe': await observe(s,attempt,epoch); break;
     case 'generators': await generators(s,attempt,epoch); break;
     case 'durable': await durable(s,attempt); break;

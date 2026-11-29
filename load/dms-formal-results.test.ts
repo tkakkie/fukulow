@@ -2,6 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFileSync, mkdirSync, readFileSync, cpSync } from 'node:fs';
 import type { Runtime } from './dms-formal-run.ts';
+import { judge, judgeLatencies } from './dms-formal-judgment.ts';
+import { renderJudgment } from './dms-formal-judgment-markdown.ts';
 import { execute } from './dms-formal-exec.ts';
 import { temporary } from './dms-formal-run-fixture.ts';
 
@@ -129,5 +131,56 @@ test('Q4 reduction checks concurrent connection/send/open/O5 evidence and keeps 
     assert.ok(report.latencyJudgment.rows.filter(row=>row.organization!=='browsing').every(row=>!['first','deep'].includes(row.shape)));
     assert.equal(report.acceptance,false);
     assert.match(readFileSync(path+'/judgment.md','utf8'),/Separate browsing Organization/);
+  }
+});
+
+test('renderJudgment preserves the previous Markdown for the same inputs', () => {
+  const scenario = 'held200';
+  const failed = { ...judge({},'smoke',scenario), label:'MAC-RELATIVE' };
+  assert.equal(renderJudgment(failed,scenario), `${failed.label} — scenario: ${scenario}
+
+Acceptance: NOT PASSED
+
+| Budget | Limit | Observed | Judgment |
+|---|---:|---:|---|
+${failed.rows.map(row=>`| ${row.budget} | ${row.limit} | ${row.value ?? 'missing'} | ${row.status} |`).join('\n')}
+`);
+  assert.equal(renderJudgment(failed,scenario,'reduction-failed'),
+    failed.label+' — scenario: '+scenario+'\n\nAcceptance: NOT PASSED; evidence reduction failed. All budgets NOT EVALUATED.\n');
+
+  const window = { from:0, to:1000 };
+  const sample = { samples:10000, p95:40, p99:60 };
+  const latencyJudgment = judgeLatencies({ 'dm_latency_ms:send':sample }, [], {
+    latencies:{ 'dm_latency_ms:first':sample }, window, core:window, fullMixedLoad:true, reasons:[],
+  });
+  const judgment = judge({ errors:0 },'formal',scenario,latencyJudgment);
+  for (const pool of [
+    { evidence:{}, reasons:['No baseline','No outcome counters'] },
+    { evidence:{ 'pool.p95':10, 'pool.acquire_success':12, 'pool.acquire_timeout':0 }, reasons:[] },
+  ]) {
+    assert.equal(renderJudgment(judgment,scenario,{pool,latencyJudgment}), `${judgment.label} — scenario: ${scenario}
+
+Acceptance: ${judgment.acceptance ? 'PASSED' : 'NOT PASSED'}
+
+Pool evidence: ${pool.reasons.length?pool.reasons.join('; '):'evaluated from production pool_stats v1'}
+
+Pool outcome deltas: ${Object.entries(pool.evidence).filter(([key])=>key.startsWith('pool.acquire_')).map(([key,value])=>key+'='+value).join(', ') || 'NOT EVALUATED'}
+
+| Budget | Limit | Observed | Judgment |
+|---|---:|---:|---|
+${judgment.rows.map(row=>`| ${row.budget} | ${row.limit} | ${row.value ?? 'missing'} | ${row.status} |`).join('\n')}
+
+| Organization | Class | Percentile | Samples | Minimum | Limit | Observed | Judgment | Additional measurement |
+|---|---|---|---:|---:|---:|---:|---|---|
+${latencyJudgment.rows.filter(row=>row.organization!=='browsing').map(row=>`| ${row.organization} | ${row.shape} | ${row.percentile} | ${row.samples} | ${row.minimum} | ${row.limit} | ${row.value ?? 'missing'} | ${row.status} | ${row.reason ?? ''} |`).join('\n')}
+
+${latencyJudgment.mixedPopulationNote}
+
+Separate browsing Organization (core window only): ${latencyJudgment.browsingReasons.join('; ') || 'full mixed load established'}
+
+| Class | Percentile | Samples | Minimum | Limit | Observed | Judgment | Reason |
+|---|---|---:|---:|---:|---:|---|---|
+${latencyJudgment.browsingRows.map(row=>`| ${row.shape} | ${row.percentile} | ${row.samples} | ${row.minimum} | ${row.limit} | ${row.value ?? 'missing'} | ${row.status} | ${row.reason ?? ''} |`).join('\n')}
+`);
   }
 });
