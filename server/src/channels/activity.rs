@@ -28,6 +28,7 @@ mod target_change;
 #[cfg(test)]
 mod test_hooks;
 use authorize::Authorization;
+pub(super) use authorize::joined_access_sql;
 #[cfg(test)]
 use authorize::{authorize_batch, directory_guests};
 use buffer::{Buffer, Epoch, Pending, enqueue};
