@@ -9,6 +9,7 @@ import { poolOverheadDesign, judgeOverhead, type OverheadArm } from './dms-forma
 import { isMixedScenario, scenarioAcceptance } from './dms-formal-scenarios.ts';
 import { scaledLoad, localLimits, localCopy } from './dms-formal-local.ts';
 import { deferredScenarios, judge } from './dms-formal-judgment.ts';
+import { renderJudgment } from './dms-formal-judgment-markdown.ts';
 import { failureDetails, writeDiagnostic } from './dms-formal-diagnostics.ts';
 import { redactSeedDbLogs, saveSeedDbLogs, seedFailure, seedRehearsal, type SeedStop } from './dms-formal-seed-diagnostic.ts';
 import { batchSummaryFailures, seedBatchSummary, seedShape, startSeedSamplers, type SeedSamplerRecord, type StopOptions } from './dms-formal-seed-samplers.ts';
@@ -36,7 +37,8 @@ export const samplerStopEndMs=(end:number)=>end-seedDbLogMs.fast-hostStopMaxMs-a
 export const dbLogCommand=(container:string)=>`sh -c 'out=$(docker container inspect "$1" 2>&1 >/dev/null) || { case "$out" in *"No such container"*|*"No such object"*) exit 3;; esac; exit 4; }; exec docker logs --timestamps "$1" 2>&1' db-log ${quote(container)}`;
 export const attemptBudgetMs=(mode:'formal'|'smoke')=>mode==='formal'?150*60*1000:30*60*1000;
 export const canStartAttempt=(config:Config,now=Date.now())=>config.deadline===undefined || config.deadline-now>=(config.pilot?(30+(config.pilotSeconds ?? 60)+90+120)*1000:attemptBudgetMs(config.mode))+cleanupReserveMs;
-export async function run(config:Config, runtime:Runtime=defaultRuntime) {
+
+function planRun(config: Config) {
   const overhead=config.scenario==='pool-overhead', local=config.target==='local', pilot=config.pilot===true;
   if(local && (config.scenario==='main'||config.scenario==='held200'||(!overhead && config.mode!=='smoke')))throw new Error('Local main/held200 acceptance scenarios are refused');
   if(pilot && (!local||!overhead))throw new Error('Pilot requires local pool-overhead');
@@ -51,27 +53,48 @@ export async function run(config:Config, runtime:Runtime=defaultRuntime) {
   if(overhead && (config.mode!=='formal' || config.attempts!==3 || config.reviewedPatchSha256!==patchSha256))throw new Error('Pool overhead requires formal mode, three pairs and the reviewed patch SHA256');
   const design={...poolOverheadDesign,label,procedure:local?'MAC-RELATIVE: three pairs B/C, C/B, B/C; identical restored main fixture, scale and recorded resources; 300 s ramp, 300 s warm-up, 300 s judged core; all three roles share the developer Mac and Docker Desktop VM. Raw logs retained.':poolOverheadDesign.procedure};
   const totalArms=diagnostic?0:pilot?1:overhead?6:config.attempts;
-  if(!isMixedScenario(config.scenario) && !overhead && config.scenario!=='smoke') {
-    mkdirSync(config.output,{mode:0o700});
-    const summary={scenario:config.scenario,label,status:'NOT EVALUATED',acceptance:false,reason:'Deferred scenario; not implemented.',...(config.scenario==='pool-overhead'?{design}:{})};
-    writeFileSync(`${config.output}/summary.json`,JSON.stringify(summary,null,2),{mode:0o600});
-    return {...summary,infrastructureFailure:false,attempts:[]};
-  }
+  return { overhead, local, pilot, diagnostic, baseline, rehearsal, marked, load, label, patchSha256, design, totalArms };
+}
+
+type RunPlan = ReturnType<typeof planRun>;
+
+function createRunControl(config: Config, runtime: Runtime, plan: RunPlan) {
+  const { local, diagnostic, marked, label, totalArms } = plan;
   const id=`dm-formal-${randomUUID()}`, root=`${local?realpathSync('/tmp'):'/tmp'}/${id}`, checkout=resolve(import.meta.dirname,'..');
   const roleRoot=(host:string)=>local?root+'/'+host:root;
   const json=(name:string,value:unknown)=>{const path=`${config.output}/${name}`,temp=path+'.tmp';writeFileSync(temp,JSON.stringify(Array.isArray(value)?value:{scenario:config.scenario,...value as object,label},null,2),{mode:0o600});renameSync(temp,path);};
-  let seedStop:SeedStop|undefined;
-  let phase='initializing', attempt=0, lastError:string|null=null, interrupted=false, interruptedAtMs:number|undefined;
+  const progress = {
+    phase: 'initializing',
+    operation: 'initializing',
+    outcome: 'running',
+    attempt: 0,
+    lastError: null as string | null,
+    interrupted: false,
+    interruptedAtMs: undefined as number | undefined,
+    seedStop: undefined as SeedStop | undefined,
+    infrastructureFailure: false,
+    statusWriteFailed: false,
+  };
   const start=new Date().toISOString();
-  let operation='initializing',outcome='running',infrastructureFailure=false,statusWriteFailed=false;
-  const status=()=>{try {json('status.json',{id,label,phase,operation,outcome,attempt:Math.min(attempt,totalArms),started:start,updated:new Date().toISOString(),lastError,...(diagnostic?{status:'NOT EVALUATED',seedStop,...marked}:{})});}catch {statusWriteFailed=true;console.error('Status write failed; cleanup remains active');}};
+  const status = () => {
+    try {
+      json('status.json',{
+        id,label,phase:progress.phase,operation:progress.operation,outcome:progress.outcome,
+        attempt:Math.min(progress.attempt,totalArms),started:start,updated:new Date().toISOString(),lastError:progress.lastError,
+        ...(diagnostic?{status:'NOT EVALUATED',seedStop:progress.seedStop,...marked}:{}),
+      });
+    } catch {
+      progress.statusWriteFailed=true;
+      console.error('Status write failed; cleanup remains active');
+    }
+  };
   const abort = new AbortController();
-  const bounded=(timeout:number)=>phase==='cleanup'||config.deadline===undefined?timeout:Math.max(1000,Math.min(timeout,config.deadline-Date.now()-cleanupReserveMs));
+  const bounded=(timeout:number)=>progress.phase==='cleanup'||config.deadline===undefined?timeout:Math.max(1000,Math.min(timeout,config.deadline-Date.now()-cleanupReserveMs));
   const hosts=[config.app,config.db,config.generator];
-  const remote=(host:string,command:string,timeout=120000,log?:string)=>checked(runtime.exec,{program:local?'sh':'ssh',args:local?['-c',command.replaceAll(root,roleRoot(host))]:[...sshOptions,host,command],timeout:bounded(timeout),log,signal:phase==='cleanup' ? undefined : abort.signal});
+  const remote=(host:string,command:string,timeout=120000,log?:string)=>checked(runtime.exec,{program:local?'sh':'ssh',args:local?['-c',command.replaceAll(root,roleRoot(host))]:[...sshOptions,host,command],timeout:bounded(timeout),log,signal:progress.phase==='cleanup' ? undefined : abort.signal});
   const invocation=(op:string,n:number,epoch:number)=>`env NODE_EXTRA_CA_CERTS=${quote(root+'/ca.crt')} ${local?quote(process.execPath):'node'} ${quote(root+'/harness/load/dms-formal-host.ts')} ${quote(op)} ${n} ${epoch}`;
-  const worker=async(host:string,op:string,n=attempt,epoch=0,timeout=120000)=>{
-    operation=op;status();
+  const worker=async(host:string,op:string,n=progress.attempt,epoch=0,timeout=120000)=>{
+    progress.operation=op;status();
     const limit=bounded(timeout),path=`${config.output}/host-${hosts.indexOf(host)}-${op}-${n}`;
     try {
       return await remote(host,local?invocation(op,n,epoch):`timeout --signal=KILL ${Math.max(1,Math.ceil(limit/1000)-5)}s sh -c 'export DM_FORMAL_OWNED_GROUP=$PPID; exec "$@"' dm-worker ${invocation(op,n,epoch)}`,limit,path+'.log');
@@ -97,7 +120,7 @@ export async function run(config:Config, runtime:Runtime=defaultRuntime) {
   };
   let cleanupPromise:Promise<void>|undefined;
   const cleanup=()=>cleanupPromise ??= (async()=>{
-    phase='cleanup';status();
+    progress.phase='cleanup';status();
     if(!diagnostic)await saveRunDbLog();
     // Local roles share one daemon: cleanup is sequential to avoid racing the
     // same run-owned containers, networks, volumes and image tags.
@@ -115,259 +138,374 @@ export async function run(config:Config, runtime:Runtime=defaultRuntime) {
     json('cleanup.json',failures.map((result,index)=>({role:['app','db','generator'][index],ok:result.status==='fulfilled',retained:result.status==='fulfilled'?'Private scratch/raw evidence and shared base images/cache (if bootstrapped)':'Removal failed; inspect host cleanup log'})));
     if (failures.some(result=>result.status==='rejected')) throw new Error('Remote cleanup incomplete; see cleanup.json and private state');
   })();
-  const signal=()=>{interrupted=true;interruptedAtMs ??= Date.now();abort.abort();lastError='Interrupted by signal';status();if(!diagnostic || phase!=='seed')void cleanup().catch(()=>{});};
+  const signal=()=>{progress.interrupted=true;progress.interruptedAtMs ??= Date.now();abort.abort();progress.lastError='Interrupted by signal';status();if(!diagnostic || progress.phase!=='seed')void cleanup().catch(()=>{});};
   // Registered before the first remote directory, image, container or volume exists.
   runtime.on('SIGINT',signal);runtime.on('SIGTERM',signal);
   const heartbeat=setInterval(status,15000);
-  const deadlineTimer=config.deadline===undefined?undefined:setTimeout(()=>{lastError='Configured deadline cleanup reserve reached';signal();},Math.max(0,config.deadline-Date.now()-cleanupReserveMs));
-  const checkpoint=()=>{if(interrupted)throw new Error('Interrupted');};
-  const change=(next:string)=>{checkpoint();phase=next;status();console.log(`${label} ${config.scenario}: ${phase}${attempt ? ` (attempt ${attempt})` : ''}`);};
+  const deadlineTimer=config.deadline===undefined?undefined:setTimeout(()=>{progress.lastError='Configured deadline cleanup reserve reached';signal();},Math.max(0,config.deadline-Date.now()-cleanupReserveMs));
+  const checkpoint=()=>{if(progress.interrupted)throw new Error('Interrupted');};
+  const change=(next:string)=>{checkpoint();progress.phase=next;status();console.log(`${label} ${config.scenario}: ${progress.phase}${progress.attempt ? ` (attempt ${progress.attempt})` : ''}`);};
   // cp and scp can print home paths and run paths; transfer.log keeps only the redacted text.
   let runSecrets:string[]=[];
   const transferRedact=(text:string)=>redactHostText(text,{secrets:runSecrets});
   const artifact=async(host:string,path:string,destination:string,raw=false)=>{
-    operation='transfer:'+path;status();
+    progress.operation='transfer:'+path;status();
     if(!raw) { const size=local?Number(await checked(runtime.exec,{program:process.execPath,args:[resolve(import.meta.dirname,'dms-formal-local.ts'),'size',roleRoot(host)+'/'+path],timeout:bounded(10000),signal:abort.signal})):Number(await remote(host,`du -sb ${quote(root+'/'+path)} | cut -f1`,10000));if(!Number.isFinite(size)||size>summaryLimit)throw new Error('Artifact exceeds bounded 32 MiB transfer'); }
     if(local) {await localCopy(runtime.exec,roleRoot(host)+'/'+path,lstatSync(roleRoot(host)+'/'+path).isDirectory()?destination+'/'+path.split('/').at(-1):destination,bounded(raw?3600000:120000),abort.signal,`${config.output}/transfer.log`,transferRedact);return;}
     // scp is bounded, uses SSH config aliases, and never interpolates credentials.
     await checked(runtime.exec,{program:'scp',args:[...sshOptions,'-r',`${host}:${root}/${path}`,destination],timeout:bounded(raw?3600000:120000),signal:abort.signal,log:`${config.output}/transfer.log`,redactLog:transferRedact});
   };
   const upload=async(host:string,source:string,dest:string)=>{if(local){await localCopy(runtime.exec,source,roleRoot(host)+'/'+dest,bounded(600000),abort.signal,`${config.output}/transfer.log`,transferRedact);return;}return checked(runtime.exec,{program:'scp',args:[...sshOptions,source,`${host}:${root}/${dest}`],timeout:600000,signal:abort.signal,log:`${config.output}/transfer.log`,redactLog:transferRedact});};
+  const setRunSecrets = (secrets: string[]) => { runSecrets = secrets; };
+  const finish = async () => {
+    try {
+      await cleanup();
+    } catch (error) {
+      progress.lastError='Remote cleanup incomplete';
+      throw error;
+    } finally {
+      clearInterval(heartbeat);
+      clearTimeout(deadlineTimer);
+      runtime.off('SIGINT',signal);
+      runtime.off('SIGTERM',signal);
+      progress.phase=progress.lastError?'failed':'complete';
+      progress.outcome=progress.lastError?'infrastructure-failed':'complete';
+      status();
+    }
+  };
+  return { config, runtime, plan, id, root, checkout, roleRoot, json, progress, status, abort,
+    bounded, hosts, remote, worker, checkpoint, change, artifact, upload, setRunSecrets, finish };
+}
+
+type RunControl = ReturnType<typeof createRunControl>;
+
+
+async function preflight(control: RunControl) {
+  const { config, runtime, id, root, checkout, roleRoot, json, hosts, change, checkpoint,
+    remote, upload, worker, artifact, setRunSecrets } = control;
+  const { diagnostic, overhead, baseline, rehearsal, marked, design, label, load, local, pilot, patchSha256, totalArms } = control.plan;
+  mkdirSync(config.output,{mode:0o700});
+  if(diagnostic)json('summary.json',{status:'NOT EVALUATED',acceptance:false,attempts:[],...marked});
+  else if(overhead)json('summary.json',{scenario:'pool-overhead',status:'NOT EVALUATED',acceptance:false,design});
+  requireHeadroom(config.output,2*GiB);
+  json('metadata.json',{id,mode:config.mode,label,load,pilot,limits:local?(config.limits ?? localLimits):undefined,sha:config.sha,acceptance:false,...marked});
+  change('preflight');
+  const address=async(host:string)=>{
+    const text=await checked(runtime.exec,{program:'ssh',args:['-G',host],timeout:10000});
+    const value=/^hostname (\S+)$/m.exec(text)?.[1];
+    if(!value || !/^[a-zA-Z0-9][a-zA-Z0-9.-]*$/.test(value))throw new Error('SSH HostName must be a routable IPv4 address or DNS name');return value;
+  };
+  const [appAddress,dbAddress]=local?['localhost','db']:await Promise.all([address(config.app),address(config.db)]);
+  if(!local && isIP(appAddress))throw new Error('Remote app SSH HostName must be a DNS hostname: HTTPS clients omit TLS SNI for IP addresses, which Caddy strict_sni_host rejects');
+  const pin=(file:string,pattern:RegExp)=>{const value=pattern.exec(readFileSync(`${checkout}/${file}`,'utf8'))?.[1];if(!value)throw new Error('Missing repository image pin');return value;};
+  const common={...(diagnostic?{seedDiagnostic:true}:{}),...(baseline?{seedBaseline:true}:{}),...(rehearsal?{seedRehearsal:true}:{}),id,overhead,pilot,pilotImage:config.pilotImage,pilotSeconds:config.pilotSeconds ?? 60,target:config.target ?? 'ssh',loadScale:load.factor,load,limits:local?(config.limits ?? localLimits):undefined,sourceCheckout:checkout,localRoot:root,label,patchSha256,scenario:overhead||config.scenario==='smoke'?'main':config.scenario,sha:config.sha,mode:config.mode,appAddress,dbAddress,generatorTarget:config.generator,attempts:totalArms,dbPassword:randomBytes(32).toString('hex'),appPassword:randomBytes(32).toString('hex'),setupToken:randomBytes(32).toString('hex'),postgres:pin('load/compose.yml',/image: (postgres:\S+)/),k6:pin('Makefile',/K6_IMAGE := (\S+)/),caddy:pin('compose.yml',/image: (caddy:\S+)/),nodeVersion:readFileSync(`${checkout}/.node-version`,'utf8').trim()};
+  setRunSecrets([common.dbPassword,common.appPassword,common.setupToken]);
+  if(!diagnostic)json('private-state.json',{...common,hosts});
+  await checked(runtime.exec,{program:'tar',args:['--exclude=node_modules','-czf',`${config.output}/harness.tgz`,'-C',checkout,'load','web/src','deploy/Caddyfile'],timeout:120000});
+  chmodSync(`${config.output}/harness.tgz`,0o600);
+  for(const [index,host] of hosts.entries()) {
+    checkpoint();
+    await remote(host,`umask 077; mkdir ${local?'-p ':''}${quote(root)}; mkdir ${quote(root+'/harness')}`);
+    await upload(host,`${config.output}/harness.tgz`,'harness.tgz');
+    const hostState={...common,role:['app','db','generator'][index]};
+    if(diagnostic)writeFileSync(roleRoot(host)+'/state.json',JSON.stringify(hostState),{mode:0o600});
+    else {
+      json('host-state.json',hostState);
+      await upload(host,`${config.output}/host-state.json`,'state.json');
+    }
+    await remote(host,`tar -xzf ${quote(root+'/harness.tgz')} -C ${quote(root+'/harness')}`);
+    await worker(host,'preflight');
+    await artifact(host,'preflight.json',`${config.output}/preflight-${index}.json`);
+  }
+  const identities=hosts.map((_,i)=>JSON.parse(readFileSync(`${config.output}/preflight-${i}.json`,'utf8')).machine);
+  if(!local && new Set(identities).size!==3)throw new Error('Hosts are not three separate machines');
+  if(!local){await worker(config.app,'rtt');await worker(config.generator,'rtt');}
+  return { common, identities };
+}
+
+async function buildAndStartServices(control: RunControl): Promise<string> {
+  const { config, runtime, id, roleRoot, abort, change, checkpoint, worker, artifact, upload } = control;
+  const { local, overhead, diagnostic, pilot } = control.plan;
+  change('build');
+  await worker(config.app,'build',0,0,overhead?15000000:7500000);
+  for(const host of local?[]:[config.db,config.generator]) {
+    checkpoint();await runtime.transfer([...sshOptions,config.app,`timeout --signal=KILL 600s docker save ${quote(id+':release')}`],[...sshOptions,host,'timeout --signal=KILL 600s docker load'],600000,abort.signal);
+  }
+  change('services');
+  await worker(config.generator,'prepare-generator',0,0,720000);
+  await worker(config.db,'database',0,0,900000);
+  await worker(config.app,'app',0,0,300000);
+  if(overhead && !diagnostic) {
+    if(!pilot) {
+      await artifact(config.app,'overhead-images.json',`${config.output}/overhead-images.json`);
+      await upload(config.generator,`${config.output}/overhead-images.json`,'overhead-images.json');
+    }
+    await artifact(config.app,'source-toolchains.json',`${config.output}/source-toolchains.json`);
+    await upload(config.generator,`${config.output}/source-toolchains.json`,'source-toolchains.json');
+  }
+  if(!diagnostic)await artifact(config.app,'image.json',`${config.output}/image.json`);
+  const imageId=JSON.parse(readFileSync(diagnostic?roleRoot(config.app)+'/image.json':`${config.output}/image.json`,'utf8'))[0].Id;
+  if(!diagnostic)await artifact(config.db,'image.json',`${config.output}/db-image.json`);
+  if(JSON.parse(readFileSync(diagnostic?roleRoot(config.db)+'/image.json':`${config.output}/db-image.json`,'utf8'))[0].Id!==imageId)throw new Error('Transferred image digest mismatch');
+  const ca=diagnostic?roleRoot(config.app)+'/ca.crt':`${config.output}/ca.crt`;
+  if(!diagnostic)await artifact(config.app,'ca.crt',ca);
+  for(const host of [config.db,config.generator])await upload(host,ca,'ca.crt');
+  return imageId;
+}
+
+async function collectSeedDiagnostic(control: RunControl, preflightResult: Awaited<ReturnType<typeof preflight>>, imageId: string) {
+  const { config, runtime, id, roleRoot, worker, abort, bounded, checkpoint, json, progress, status } = control;
+  const { baseline, rehearsal, marked, load } = control.plan;
+  const { common, identities } = preflightResult;
+  progress.operation='seed';
+  const directory=`${config.output}/formal`, scratch=roleRoot(config.db)+'/formal', container=id+'-db-1';
+  const arm=baseline?'baseline':'instrumented';
+  // The run conditions, compared between the arms by dms-formal-seed-effect.ts (the machine as a digest, not its name).
+  // The seed diagnostic is pool-overhead only, which seeds the main fixture.
+  const conditions={sha:config.sha,machine:createHash('sha256').update(String(identities[0])).digest('hex').slice(0,16),load:load.factor,limits:common.limits,scenario:common.scenario,mode:config.mode,
+    postgres:common.postgres,imageDigest:imageId,shape:rehearsal?{...seedRehearsal}:seedShape('main'),
+    harnessSha256:createHash('sha256').update(readFileSync(`${config.output}/harness.tgz`)).digest('hex')};
+  const startedAtMs=Date.now();
+  let stopSamplers:((options?:StopOptions)=>Promise<SeedSamplerRecord>)|undefined, stopHost:(()=>Promise<HostSampleCoverage>)|undefined, seedError:unknown;
+  let stopDbLog:((options?:LogStopOptions)=>Promise<DbLogStreamRecord>)|undefined, stopVmLog:((options?:LogStopOptions)=>VmLogStreamRecord)|undefined, dbLogStream:DbLogStreamRecord|undefined;
+  let samplers:SeedSamplerRecord|undefined, host:HostSampleCoverage|undefined;
+  const collectionFailures:string[]=[];
+  const redact=(text:string)=>redactHostText(text,{secrets:[common.dbPassword,common.appPassword,common.setupToken]});
+  try {
+    mkdirSync(directory,{mode:0o700});
+    // The baseline arm runs no sampler: only the seed's own timing rows are recorded.
+    if(!baseline) {
+      // Raw sampler output stays in the private run scratch, outside the artifact directory.
+      const raw=roleRoot(config.db)+'/sampler-raw';mkdirSync(raw,{recursive:true,mode:0o700});
+      stopSamplers=startSeedSamplers(runtime.exec,container,{kernel:directory+'/db-kernel.txt',postgres:directory+'/db-samples.txt'},raw,redact);
+      stopHost=startHostSampler(runtime.exec,directory+'/host-samples.jsonl');
+      // The DB log rotates during a full-size seed (B7 pair 1), so the instrumented arm follows it while it runs.
+      stopDbLog=startDbLogStream(runtime.exec,container,directory+'/db.log',raw);
+    }
+    // So do the Docker VM logs: both arms collect them with this same collector (maintainer decision, #426 option A).
+    stopVmLog=startVmLogStream(runtime.vmLogDirectory ?? dockerVmLogDirectory(),directory+'/docker-vm',redact);
+    await worker(config.db,'seed',0,0,90000000);
+    checkpoint();
+  } catch(error) {
+    seedError=error;
+    try {progress.seedStop=JSON.parse(readFileSync(scratch+'/seed-stop.json','utf8')) as SeedStop;}
+    catch {progress.seedStop=seedFailure(startedAtMs,Date.now());}
+    status();
+  }
+  const endedAtMs=Date.now();
+  // After an interrupt or the deadline, also one that arrives during the stop, collection is cut short so
+  // container removal keeps its allowances: every step ends by collectionEnd().
+  const collectionEnd=()=>collectionEndMs(config.deadline,progress.interruptedAtMs);
+  if(!baseline) {
+    try {samplers=await stopSamplers?.({hurry:abort.signal,untilMs:()=>samplerStopEndMs(collectionEnd())});} catch {samplers=undefined;}
+    try {host=await stopHost?.();} catch {host=undefined;}
+    if(!samplers)collectionFailures.push('db-kernel.txt','db-samples.txt');
+    else collectionFailures.push(...samplers.failures.map(reason=>(reason.startsWith('kernel')?'db-kernel.txt: ':'db-samples.txt: ')+reason));
+    if(!host?.complete)collectionFailures.push('host-samples.jsonl');
+  }
+  const dbLogMs=Math.min(progress.interrupted?seedDbLogMs.fast:seedDbLogMs.normal,collectionEnd()-Date.now());
+  let dbLog:string|undefined;
+  if(stopDbLog) {
+    // Stopped also with no time left: the follower ends and the raw stream is removed; the record then fails.
+    // The live collection end also applies, so an interrupt during the stop shortens it.
+    const dbLogEnd=Date.now()+Math.max(0,dbLogMs);
+    try {dbLogStream=await stopDbLog({hurry:abort.signal,untilMs:()=>Math.min(dbLogEnd,collectionEnd())});} catch {dbLogStream=undefined;}
+    if(!dbLogStream)collectionFailures.push('db.log: stream stop failed');
+    else collectionFailures.push(...dbLogStream.failures);
+    for(const path of [directory+'/db.log',directory+'/db.log.partial'])if(dbLog===undefined)try {dbLog=readFileSync(path,'utf8');} catch {/* the other name, or none */}
+  }
+  else if(dbLogMs<1_000)collectionFailures.push('db.log: skipped, no time left before cleanup');
+  else try {await saveSeedDbLogs(runtime.exec,container,directory+'/db.log',dbLogMs);dbLog=readFileSync(directory+'/db.log','utf8');}
+  catch {collectionFailures.push('db.log');}
+  let batches:Omit<ReturnType<typeof seedBatchSummary>,'perBatch'>|null=null;
+  try {
+    copyFileSync(scratch+'/seed-timing.jsonl',directory+'/seed-timing.jsonl');
+    const {perBatch,...summary}=seedBatchSummary(readFileSync(directory+'/seed-timing.jsonl','utf8'),dbLog,{shape:conditions.shape,stop:progress.seedStop,arm});batches=summary;
+    if(!baseline)writeFileSync(directory+'/seed-batch-server.jsonl',perBatch.map(row=>JSON.stringify(row)+'\n').join(''),{mode:0o600});
+  } catch {collectionFailures.push('seed-timing.jsonl');}
+  // Every expected row is present, in order and in full (batch 0 included); in the instrumented arm each batch also
+  // carries its clock rows and its complete server-reported time. Anything else is a collection failure.
+  if(batches)collectionFailures.push(...batchSummaryFailures(batches));
+  // The VM log stream's final read, bounded by the collection end; missing, partial, failed or skipped is recorded.
+  const vmLogs=stopVmLog?stopVmLog({untilMs:collectionEnd}):{status:'failed' as const,reason:'Docker VM log stream not started'};
+  const hostLog=await saveHostLog(runtime.exec,directory+'/host.log',startedAtMs,endedAtMs,redact,{timeoutMs:bounded(600000),signal:abort.signal,skip:progress.interrupted});
+  for(const [name,record] of [['docker-vm',vmLogs],['host.log',hostLog]] as const)if(record.status!=='complete')collectionFailures.push(`${name}: ${record.status}`);
+  const overhead={
+    instrumentationEffect:baseline?'baseline-arm':'unevaluated',
+    instrumentationEffectNote:baseline
+      ?'This arm runs the seed with every instrumentation off (formal seed and DB command, no samplers). dms-formal-seed-effect.ts compares its batch times with an instrumented arm under the same conditions.'
+      :'Every figure here is measured with the instrumentation on. Its effect on the seed is evaluated only by the matched comparison with a baseline arm (--seed-diagnostic-baseline, same conditions) in dms-formal-seed-effect.ts.',
+    dbClockSpanNote:'medianDbClockSpanMs is the server clock span between the two clock rows of each batch: PostgreSQL time plus any psql client time between the statements (descheduling, pipe I/O). It is an upper bound on PostgreSQL time, not PostgreSQL time alone.',
+    serverNote:'medianServerMs is the server-reported time of each batch: the summed log_duration of its session statements between the clock rows, joined from db.log by backend PID (per batch in seed-batch-server.jsonl). A gap between it and the clock span is time outside statement execution. log_duration is set for the diagnostic batch sessions only and adds one log line per statement.',
+    dockerExecs:samplers?.dockerExecs ?? null,dbLogDockerExecs:dbLogStream?.dockerExecs ?? null,kernelLoopCpuSeconds:samplers?.kernel?.loopCpuSeconds ?? null,
+    postgresLoopCpuSeconds:samplers?.postgres?.loopCpuSeconds ?? null,postgresSnapshotQueryMs:samplers?.postgres?.queryMs ?? null,
+    hostCommands:host?.commands ?? null,hostSampleMs:host?.sampleMs ?? null,seedSeconds:(endedAtMs-startedAtMs)/1000,
+    recorderMs:batches?.recorderMs ?? null,batches};
+  json('summary.json',{status:'NOT EVALUATED',acceptance:false,attempts:[],...marked,load,arm,conditions,
+    infrastructureFailure:progress.interrupted || !!progress.seedStop || collectionFailures.length>0,seedStop:progress.seedStop,collectionFailures,
+    collectionMissing:samplers?.missing ?? [],samplers:samplers??null,hostSamples:host??null,dbLogStream:dbLogStream??null,vmLogs,hostLog,overhead});
+  if(progress.seedStop)throw seedError;
+  checkpoint();
+  if(collectionFailures.length)throw new Error('Seed diagnostic record collection failed');
+}
+
+async function seedFixture(control: RunControl) {
+  const { config, root, worker, artifact, json, progress, remote, upload } = control;
+  try {await worker(config.db,'seed',0,0,90000000);}
+  catch(error) {
+    try {
+      mkdirSync(`${config.output}/formal`,{mode:0o700});
+      await artifact(config.db,'formal/seed-timing.jsonl',`${config.output}/formal/seed-timing.jsonl`);
+    } catch {
+      json('seed-timing-transfer-failure.json',{remoteRoot:root,operation:'transfer:formal/seed-timing.jsonl'});
+    }
+    progress.operation='seed';
+    throw error;
+  }
+  await artifact(config.db,'formal',config.output);await artifact(config.db,'deep.json',`${config.output}/deep.json`);
+  // Mode 0600 seeds travel through bounded local copies or authenticated SSH.
+  for(const file of ['deep.json',...Array.from({length:config.mode==='smoke'?1:10},(_,i)=>`formal/org-${i}.json`)]) {
+    if(file.startsWith('formal/'))await remote(config.generator,`mkdir -p ${quote(root+'/formal')}`);
+    await upload(config.generator,`${config.output}/${file}`,file);
+  }
+}
+
+function recordFixture(control: RunControl, common: Awaited<ReturnType<typeof preflight>>['common'], imageId: string) {
+  const { config, id, json } = control;
+  const { label, load, pilot, totalArms, overhead, patchSha256 } = control.plan;
+  json('metadata.json',{id,mode:config.mode,label,load,pilot,limits:common.limits,sha:config.sha,harnessSha256:createHash('sha256').update(readFileSync(`${config.output}/harness.tgz`)).digest('hex'),imageDigest:imageId,scenario:config.scenario,attempts:totalArms,...(overhead?{pairs:pilot?0:3,patchSha256}:{}),images:{postgres:common.postgres,k6:common.k6,caddy:common.caddy},sampleExtension:pilot?'Pilot only: 15 s ramp, 15 s warm-up, configured short core':overhead?'none; core is minute 10–15':config.mode==='formal'?'Minutes 40-44 supplement the fixed minute-10–40 core to exceed 10,000 aggregate create/renew samples at unchanged rates.':'none',tls:'Per-run Caddy internal CA; generator SSL_CERT_FILE=/ca.crt, Node NODE_EXTRA_CA_CERTS. Verification enabled.',deferredScenarios});
+}
+
+async function runAttempt(control: RunControl, attempt: number, directory: string, results: unknown[]) {
+  const { config, runtime, root, change, worker, artifact, json, checkpoint, progress } = control;
+  const { pilot, overhead } = control.plan;
+  change('restore');
+  await worker(config.generator,'stop-generators');
+  await worker(config.app,'stop-app');
+  await worker(config.db,'restore',attempt,0,7500000);
+  await worker(config.app,overhead&&!pilot?'overhead-arm':'start-app');
+
+  // Fixed epoch aligns warm-up and the judged core; startup misses fail the generators.
+  const epoch=Date.now()+(pilot?15000:60000), end=epoch+(pilot?(30+(config.pilotSeconds ?? 60)+90)*1000:config.mode==='smoke'?270000:overhead?990000:2790000);
+  json(`attempt-${attempt}/schedule.json`,{epoch,until:end});
+  change('timing');
+  const runs=await Promise.allSettled([
+    worker(config.app,'observe',attempt,end,end-Date.now()+120000),
+    worker(config.db,'observe',attempt,end,end-Date.now()+120000),
+    worker(config.generator,'generators',attempt,epoch,end-Date.now()+120000),
+  ]);
+  checkpoint();
+
+  change('collect');
+  await worker(config.db,'durable',attempt,0,900000);
+  await worker(config.app,'ship',attempt,0,300000);
+  await worker(config.db,'ship',attempt,0,1200000);
+  await worker(config.generator,'reduce',attempt,0,5400000);
+  await artifact(config.generator,`summary-${attempt}.tgz`,`${directory}/summary.tgz`);
+  await checked(runtime.exec,{program:'tar',args:['-xzf',`${directory}/summary.tgz`,'-C',directory],timeout:30000});
+  if(config.downloadRaw)try {await artifact(config.generator,`raw-${attempt}.tgz`,`${directory}/raw.tgz`,true);}catch {progress.infrastructureFailure=true;json(`attempt-${attempt}/raw-download-failure.json`,{remoteArchive:`${root}/raw-${attempt}.tgz`,operation:'raw-download'});}
+  if(runs.some(result=>result.status==='rejected')) {
+    json(`attempt-${attempt}/infrastructure-failure.json`,{failed:true});
+    throw new Error('Remote timing/observation failure');
+  }
+  const report=JSON.parse(readFileSync(`${directory}/judgment.json`,'utf8'));
+  if(report.infrastructureFailure)progress.infrastructureFailure=true;
+  results.push({attempt,...report});
+  progress.outcome=report.infrastructureFailure?'infrastructure-failed':'evaluated';
+}
+
+async function retainAttempt(control: RunControl, attempt: number) {
+  const { config, hosts, root, worker, json, progress } = control;
+  // Verify every previous command group is stopped before retention or retry.
+  await Promise.all(hosts.map(host=>worker(host,'stop-workers',attempt,0,60000)));
+  await worker(config.db,'stop-copy',attempt,0,60000);
+  const retained=await Promise.allSettled(hosts.map(host=>worker(host,'retain-raw',attempt,0,2400000)));
+  await Promise.all(hosts.map(host=>worker(host,'stop-workers',attempt,0,60000)));
+  if(retained.some(row=>row.status==='rejected')) {progress.infrastructureFailure=true;json(`attempt-${attempt}/raw-retention-failure.json`,{remoteRoot:root,operation:'retain-raw',roles:retained.map((row,i)=>({role:['app','db','generator'][i],ok:row.status==='fulfilled'})),retained:'Uncompressed remote evidence on failed hosts; compression failed'});}
+}
+
+async function runAttempts(control: RunControl, results: unknown[]) {
+  const { config, json, progress, status } = control;
+  const { totalArms, label, overhead } = control.plan;
+  for(progress.attempt=1;progress.attempt<=totalArms;progress.attempt++) {
+    const attempt = progress.attempt;
+    if(!canStartAttempt(config)) {progress.infrastructureFailure=true;progress.lastError='Insufficient time before deadline for next attempt and cleanup';results.push({attempt,status:'not started',operation:'deadline-admission',acceptance:false});break;}
+    requireHeadroom(config.output,2*GiB);progress.outcome='running';
+    const directory=`${config.output}/attempt-${attempt}`;mkdirSync(directory,{mode:0o700});
+    try {
+      await runAttempt(control,attempt,directory,results);
+    } catch(error) {
+      if(progress.interrupted)throw error;
+      progress.infrastructureFailure=true;progress.outcome='infrastructure-failed';progress.lastError=error instanceof Error?error.message:'Attempt infrastructure/evidence failure';status();
+      const failed={attempt,...judge({},config.mode,config.scenario),label,operation:progress.operation,error:progress.lastError};
+      json(`attempt-${attempt}/judgment.json`,failed);
+      writeFileSync(`${directory}/judgment.md`,renderJudgment(failed,config.scenario),{mode:0o600});
+      results.push(overhead?{arm:undefined,metrics:{},samples:{},conditions:{},imageDigest:'',reasons:[progress.lastError]}:failed);
+    } finally {
+      if(!progress.interrupted)await retainAttempt(control,attempt);
+    }
+    json('summary.json',{label,acceptance:false,attempts:results,deferredScenarios});
+  }
+}
+
+async function retainHostEvidence(control: RunControl) {
+  const { config, runtime, root, roleRoot, hosts, change, remote, artifact, json, progress } = control;
+  const { local } = control.plan;
+  change('retain');
+  for(const [host,index] of hosts.map((host,index)=>[host,index] as const)) {
+    const destination=`${config.output}/host-${index}`;mkdirSync(destination,{mode:0o700});
+    // Avoid copying the huge local DB directories; all SQL/plan/cap/seed evidence is at root.
+    if(local)await checked(runtime.exec,{program:'tar',args:['-czf',roleRoot(host)+'/evidence.tgz','-C',roleRoot(host),...readdirSync(roleRoot(host)).filter(f=>!f.endsWith('.tgz')&&lstatSync(roleRoot(host)+'/'+f).isFile())],timeout:120000});
+    else await remote(host,`find ${quote(root)} -maxdepth 1 -type f ! -name '*.tgz' -print0 | tar --null -T - -czf ${quote(root+'/evidence.tgz')}`,120000);
+    try {await artifact(host,'evidence.tgz',`${destination}/evidence.tgz`);}catch {progress.infrastructureFailure=true;json(`host-${index}/transfer-failure.json`,{operation:'retain',remoteRoot:root});}
+  }
+}
+
+function writeRunSummary(control: RunControl, results: unknown[]) {
+  const { config, json } = control;
+  const { overhead, pilot, label } = control.plan;
+  json('summary.json',{...(overhead&&!pilot?{status:judgeOverhead(results as OverheadArm[]).status,overhead:judgeOverhead(results as OverheadArm[])}:{}),label,acceptance:false,attempts:results,deferredScenarios,requiredScenarios:['main','held200'],scenarioAcceptance:scenarioAcceptance(results.map((row)=>({...row as {attempt:number;acceptance:boolean},scenario:config.scenario,mode:config.mode})),deferredScenarios),reason:'Acceptance requires main and held200, each with three consecutive passing formal attempts, and all deferred scenarios; missing evidence is NOT EVALUATED.'});
+}
+
+export async function run(config:Config, runtime:Runtime=defaultRuntime) {
+  const plan = planRun(config);
+  const { label, design, overhead, diagnostic, pilot, marked, patchSha256 } = plan;
+  if(!isMixedScenario(config.scenario) && !overhead && config.scenario!=='smoke') {
+    mkdirSync(config.output,{mode:0o700});
+    const summary={scenario:config.scenario,label,status:'NOT EVALUATED',acceptance:false,reason:'Deferred scenario; not implemented.',...(config.scenario==='pool-overhead'?{design}:{})};
+    writeFileSync(`${config.output}/summary.json`,JSON.stringify(summary,null,2),{mode:0o600});
+    return {...summary,infrastructureFailure:false,attempts:[]};
+  }
+  const control = createRunControl(config,runtime,plan);
+  const { change, json, progress, finish } = control;
   const results:unknown[]=[];
   try {
-    mkdirSync(config.output,{mode:0o700});
-    if(diagnostic)json('summary.json',{status:'NOT EVALUATED',acceptance:false,attempts:[],...marked});
-    else if(overhead)json('summary.json',{scenario:'pool-overhead',status:'NOT EVALUATED',acceptance:false,design});
-    requireHeadroom(config.output,2*GiB);
-    json('metadata.json',{id,mode:config.mode,label,load,pilot,limits:local?(config.limits ?? localLimits):undefined,sha:config.sha,acceptance:false,...marked});
-    change('preflight');
-    const address=async(host:string)=>{
-      const text=await checked(runtime.exec,{program:'ssh',args:['-G',host],timeout:10000});
-      const value=/^hostname (\S+)$/m.exec(text)?.[1];
-      if(!value || !/^[a-zA-Z0-9][a-zA-Z0-9.-]*$/.test(value))throw new Error('SSH HostName must be a routable IPv4 address or DNS name');return value;
-    };
-    const [appAddress,dbAddress]=local?['localhost','db']:await Promise.all([address(config.app),address(config.db)]);
-    if(!local && isIP(appAddress))throw new Error('Remote app SSH HostName must be a DNS hostname: HTTPS clients omit TLS SNI for IP addresses, which Caddy strict_sni_host rejects');
-    const pin=(file:string,pattern:RegExp)=>{const value=pattern.exec(readFileSync(`${checkout}/${file}`,'utf8'))?.[1];if(!value)throw new Error('Missing repository image pin');return value;};
-    const common={...(diagnostic?{seedDiagnostic:true}:{}),...(baseline?{seedBaseline:true}:{}),...(rehearsal?{seedRehearsal:true}:{}),id,overhead,pilot,pilotImage:config.pilotImage,pilotSeconds:config.pilotSeconds ?? 60,target:config.target ?? 'ssh',loadScale:load.factor,load,limits:local?(config.limits ?? localLimits):undefined,sourceCheckout:checkout,localRoot:root,label,patchSha256,scenario:overhead||config.scenario==='smoke'?'main':config.scenario,sha:config.sha,mode:config.mode,appAddress,dbAddress,generatorTarget:config.generator,attempts:totalArms,dbPassword:randomBytes(32).toString('hex'),appPassword:randomBytes(32).toString('hex'),setupToken:randomBytes(32).toString('hex'),postgres:pin('load/compose.yml',/image: (postgres:\S+)/),k6:pin('Makefile',/K6_IMAGE := (\S+)/),caddy:pin('compose.yml',/image: (caddy:\S+)/),nodeVersion:readFileSync(`${checkout}/.node-version`,'utf8').trim()};
-    runSecrets=[common.dbPassword,common.appPassword,common.setupToken];
-    if(!diagnostic)json('private-state.json',{...common,hosts});
-    await checked(runtime.exec,{program:'tar',args:['--exclude=node_modules','-czf',`${config.output}/harness.tgz`,'-C',checkout,'load','web/src','deploy/Caddyfile'],timeout:120000});
-    chmodSync(`${config.output}/harness.tgz`,0o600);
-    for(const [index,host] of hosts.entries()) {
-      checkpoint();
-      await remote(host,`umask 077; mkdir ${local?'-p ':''}${quote(root)}; mkdir ${quote(root+'/harness')}`);
-      await upload(host,`${config.output}/harness.tgz`,'harness.tgz');
-      const hostState={...common,role:['app','db','generator'][index]};
-      if(diagnostic)writeFileSync(roleRoot(host)+'/state.json',JSON.stringify(hostState),{mode:0o600});
-      else {
-        json('host-state.json',hostState);
-        await upload(host,`${config.output}/host-state.json`,'state.json');
-      }
-      await remote(host,`tar -xzf ${quote(root+'/harness.tgz')} -C ${quote(root+'/harness')}`);
-      await worker(host,'preflight');
-      await artifact(host,'preflight.json',`${config.output}/preflight-${index}.json`);
-    }
-    const identities=hosts.map((_,i)=>JSON.parse(readFileSync(`${config.output}/preflight-${i}.json`,'utf8')).machine);
-    if(!local && new Set(identities).size!==3)throw new Error('Hosts are not three separate machines');
-    if(!local){await worker(config.app,'rtt');await worker(config.generator,'rtt');}
-    change('build');await worker(config.app,'build',0,0,overhead?15000000:7500000);
-    for(const host of local?[]:[config.db,config.generator]) {
-      checkpoint();await runtime.transfer([...sshOptions,config.app,`timeout --signal=KILL 600s docker save ${quote(id+':release')}`],[...sshOptions,host,'timeout --signal=KILL 600s docker load'],600000,abort.signal);
-    }
-    change('services');await worker(config.generator,'prepare-generator',0,0,720000);await worker(config.db,'database',0,0,900000);await worker(config.app,'app',0,0,300000);
-    if(overhead && !diagnostic) {
-      if(!pilot) {
-        await artifact(config.app,'overhead-images.json',`${config.output}/overhead-images.json`);
-        await upload(config.generator,`${config.output}/overhead-images.json`,'overhead-images.json');
-      }
-      await artifact(config.app,'source-toolchains.json',`${config.output}/source-toolchains.json`);
-      await upload(config.generator,`${config.output}/source-toolchains.json`,'source-toolchains.json');
-    }
-    if(!diagnostic)await artifact(config.app,'image.json',`${config.output}/image.json`);
-    const imageId=JSON.parse(readFileSync(diagnostic?roleRoot(config.app)+'/image.json':`${config.output}/image.json`,'utf8'))[0].Id;
-    if(!diagnostic)await artifact(config.db,'image.json',`${config.output}/db-image.json`);
-    if(JSON.parse(readFileSync(diagnostic?roleRoot(config.db)+'/image.json':`${config.output}/db-image.json`,'utf8'))[0].Id!==imageId)throw new Error('Transferred image digest mismatch');
-    const ca=diagnostic?roleRoot(config.app)+'/ca.crt':`${config.output}/ca.crt`;
-    if(!diagnostic)await artifact(config.app,'ca.crt',ca);
-    for(const host of [config.db,config.generator])await upload(host,ca,'ca.crt');
+    const fixture = await preflight(control);
+    const imageId = await buildAndStartServices(control);
     change('seed');
     if(diagnostic) {
-      operation='seed';
-      const directory=`${config.output}/formal`, scratch=roleRoot(config.db)+'/formal', container=id+'-db-1';
-      const arm=baseline?'baseline':'instrumented';
-      // The run conditions, compared between the arms by dms-formal-seed-effect.ts (the machine as a digest, not its name).
-      // The seed diagnostic is pool-overhead only, which seeds the main fixture.
-      const conditions={sha:config.sha,machine:createHash('sha256').update(String(identities[0])).digest('hex').slice(0,16),load:load.factor,limits:common.limits,scenario:common.scenario,mode:config.mode,
-        postgres:common.postgres,imageDigest:imageId,shape:rehearsal?{...seedRehearsal}:seedShape('main'),
-        harnessSha256:createHash('sha256').update(readFileSync(`${config.output}/harness.tgz`)).digest('hex')};
-      const startedAtMs=Date.now();
-      let stopSamplers:((options?:StopOptions)=>Promise<SeedSamplerRecord>)|undefined, stopHost:(()=>Promise<HostSampleCoverage>)|undefined, seedError:unknown;
-      let stopDbLog:((options?:LogStopOptions)=>Promise<DbLogStreamRecord>)|undefined, stopVmLog:((options?:LogStopOptions)=>VmLogStreamRecord)|undefined, dbLogStream:DbLogStreamRecord|undefined;
-      let samplers:SeedSamplerRecord|undefined, host:HostSampleCoverage|undefined;
-      const collectionFailures:string[]=[];
-      const redact=(text:string)=>redactHostText(text,{secrets:[common.dbPassword,common.appPassword,common.setupToken]});
-      try {
-        mkdirSync(directory,{mode:0o700});
-        // The baseline arm runs no sampler: only the seed's own timing rows are recorded.
-        if(!baseline) {
-          // Raw sampler output stays in the private run scratch, outside the artifact directory.
-          const raw=roleRoot(config.db)+'/sampler-raw';mkdirSync(raw,{recursive:true,mode:0o700});
-          stopSamplers=startSeedSamplers(runtime.exec,container,{kernel:directory+'/db-kernel.txt',postgres:directory+'/db-samples.txt'},raw,redact);
-          stopHost=startHostSampler(runtime.exec,directory+'/host-samples.jsonl');
-          // The DB log rotates during a full-size seed (B7 pair 1), so the instrumented arm follows it while it runs.
-          stopDbLog=startDbLogStream(runtime.exec,container,directory+'/db.log',raw);
-        }
-        // So do the Docker VM logs: both arms collect them with this same collector (maintainer decision, #426 option A).
-        stopVmLog=startVmLogStream(runtime.vmLogDirectory ?? dockerVmLogDirectory(),directory+'/docker-vm',redact);
-        await worker(config.db,'seed',0,0,90000000);
-        checkpoint();
-      } catch(error) {
-        seedError=error;
-        try {seedStop=JSON.parse(readFileSync(scratch+'/seed-stop.json','utf8')) as SeedStop;}
-        catch {seedStop=seedFailure(startedAtMs,Date.now());}
-        status();
-      }
-      const endedAtMs=Date.now();
-      // After an interrupt or the deadline, also one that arrives during the stop, collection is cut short so
-      // container removal keeps its allowances: every step ends by collectionEnd().
-      const collectionEnd=()=>collectionEndMs(config.deadline,interruptedAtMs);
-      if(!baseline) {
-        try {samplers=await stopSamplers?.({hurry:abort.signal,untilMs:()=>samplerStopEndMs(collectionEnd())});} catch {samplers=undefined;}
-        try {host=await stopHost?.();} catch {host=undefined;}
-        if(!samplers)collectionFailures.push('db-kernel.txt','db-samples.txt');
-        else collectionFailures.push(...samplers.failures.map(reason=>(reason.startsWith('kernel')?'db-kernel.txt: ':'db-samples.txt: ')+reason));
-        if(!host?.complete)collectionFailures.push('host-samples.jsonl');
-      }
-      const dbLogMs=Math.min(interrupted?seedDbLogMs.fast:seedDbLogMs.normal,collectionEnd()-Date.now());
-      let dbLog:string|undefined;
-      if(stopDbLog) {
-        // Stopped also with no time left: the follower ends and the raw stream is removed; the record then fails.
-        // The live collection end also applies, so an interrupt during the stop shortens it.
-        const dbLogEnd=Date.now()+Math.max(0,dbLogMs);
-        try {dbLogStream=await stopDbLog({hurry:abort.signal,untilMs:()=>Math.min(dbLogEnd,collectionEnd())});} catch {dbLogStream=undefined;}
-        if(!dbLogStream)collectionFailures.push('db.log: stream stop failed');
-        else collectionFailures.push(...dbLogStream.failures);
-        for(const path of [directory+'/db.log',directory+'/db.log.partial'])if(dbLog===undefined)try {dbLog=readFileSync(path,'utf8');} catch {/* the other name, or none */}
-      }
-      else if(dbLogMs<1_000)collectionFailures.push('db.log: skipped, no time left before cleanup');
-      else try {await saveSeedDbLogs(runtime.exec,container,directory+'/db.log',dbLogMs);dbLog=readFileSync(directory+'/db.log','utf8');}
-      catch {collectionFailures.push('db.log');}
-      let batches:Omit<ReturnType<typeof seedBatchSummary>,'perBatch'>|null=null;
-      try {
-        copyFileSync(scratch+'/seed-timing.jsonl',directory+'/seed-timing.jsonl');
-        const {perBatch,...summary}=seedBatchSummary(readFileSync(directory+'/seed-timing.jsonl','utf8'),dbLog,{shape:conditions.shape,stop:seedStop,arm});batches=summary;
-        if(!baseline)writeFileSync(directory+'/seed-batch-server.jsonl',perBatch.map(row=>JSON.stringify(row)+'\n').join(''),{mode:0o600});
-      } catch {collectionFailures.push('seed-timing.jsonl');}
-      // Every expected row is present, in order and in full (batch 0 included); in the instrumented arm each batch also
-      // carries its clock rows and its complete server-reported time. Anything else is a collection failure.
-      if(batches)collectionFailures.push(...batchSummaryFailures(batches));
-      // The VM log stream's final read, bounded by the collection end; missing, partial, failed or skipped is recorded.
-      const vmLogs=stopVmLog?stopVmLog({untilMs:collectionEnd}):{status:'failed' as const,reason:'Docker VM log stream not started'};
-      const hostLog=await saveHostLog(runtime.exec,directory+'/host.log',startedAtMs,endedAtMs,redact,{timeoutMs:bounded(600000),signal:abort.signal,skip:interrupted});
-      for(const [name,record] of [['docker-vm',vmLogs],['host.log',hostLog]] as const)if(record.status!=='complete')collectionFailures.push(`${name}: ${record.status}`);
-      const overhead={
-        instrumentationEffect:baseline?'baseline-arm':'unevaluated',
-        instrumentationEffectNote:baseline
-          ?'This arm runs the seed with every instrumentation off (formal seed and DB command, no samplers). dms-formal-seed-effect.ts compares its batch times with an instrumented arm under the same conditions.'
-          :'Every figure here is measured with the instrumentation on. Its effect on the seed is evaluated only by the matched comparison with a baseline arm (--seed-diagnostic-baseline, same conditions) in dms-formal-seed-effect.ts.',
-        dbClockSpanNote:'medianDbClockSpanMs is the server clock span between the two clock rows of each batch: PostgreSQL time plus any psql client time between the statements (descheduling, pipe I/O). It is an upper bound on PostgreSQL time, not PostgreSQL time alone.',
-        serverNote:'medianServerMs is the server-reported time of each batch: the summed log_duration of its session statements between the clock rows, joined from db.log by backend PID (per batch in seed-batch-server.jsonl). A gap between it and the clock span is time outside statement execution. log_duration is set for the diagnostic batch sessions only and adds one log line per statement.',
-        dockerExecs:samplers?.dockerExecs ?? null,dbLogDockerExecs:dbLogStream?.dockerExecs ?? null,kernelLoopCpuSeconds:samplers?.kernel?.loopCpuSeconds ?? null,
-        postgresLoopCpuSeconds:samplers?.postgres?.loopCpuSeconds ?? null,postgresSnapshotQueryMs:samplers?.postgres?.queryMs ?? null,
-        hostCommands:host?.commands ?? null,hostSampleMs:host?.sampleMs ?? null,seedSeconds:(endedAtMs-startedAtMs)/1000,
-        recorderMs:batches?.recorderMs ?? null,batches};
-      json('summary.json',{status:'NOT EVALUATED',acceptance:false,attempts:[],...marked,load,arm,conditions,
-        infrastructureFailure:interrupted || !!seedStop || collectionFailures.length>0,seedStop,collectionFailures,
-        collectionMissing:samplers?.missing ?? [],samplers:samplers??null,hostSamples:host??null,dbLogStream:dbLogStream??null,vmLogs,hostLog,overhead});
-      if(seedStop)throw seedError;
-      checkpoint();
-      if(collectionFailures.length)throw new Error('Seed diagnostic record collection failed');
-      return {scenario:config.scenario,acceptance:false,infrastructureFailure:statusWriteFailed,attempts:results};
+      await collectSeedDiagnostic(control,fixture,imageId);
+      return {scenario:config.scenario,acceptance:false,infrastructureFailure:progress.statusWriteFailed,attempts:results};
     }
-    try {await worker(config.db,'seed',0,0,90000000);}
-    catch(error) {
-      try {
-        mkdirSync(`${config.output}/formal`,{mode:0o700});
-        await artifact(config.db,'formal/seed-timing.jsonl',`${config.output}/formal/seed-timing.jsonl`);
-      } catch {
-        json('seed-timing-transfer-failure.json',{remoteRoot:root,operation:'transfer:formal/seed-timing.jsonl'});
-      }
-      operation='seed';
-      throw error;
-    }
-    await artifact(config.db,'formal',config.output);await artifact(config.db,'deep.json',`${config.output}/deep.json`);
-    // Mode 0600 seeds travel through bounded local copies or authenticated SSH.
-    for(const file of ['deep.json',...Array.from({length:config.mode==='smoke'?1:10},(_,i)=>`formal/org-${i}.json`)]) {
-      if(file.startsWith('formal/'))await remote(config.generator,`mkdir -p ${quote(root+'/formal')}`);
-      await upload(config.generator,`${config.output}/${file}`,file);
-    }
-    json('metadata.json',{id,mode:config.mode,label,load,pilot,limits:common.limits,sha:config.sha,harnessSha256:createHash('sha256').update(readFileSync(`${config.output}/harness.tgz`)).digest('hex'),imageDigest:imageId,scenario:config.scenario,attempts:totalArms,...(overhead?{pairs:pilot?0:3,patchSha256}:{}),images:{postgres:common.postgres,k6:common.k6,caddy:common.caddy},sampleExtension:pilot?'Pilot only: 15 s ramp, 15 s warm-up, configured short core':overhead?'none; core is minute 10–15':config.mode==='formal'?'Minutes 40-44 supplement the fixed minute-10–40 core to exceed 10,000 aggregate create/renew samples at unchanged rates.':'none',tls:'Per-run Caddy internal CA; generator SSL_CERT_FILE=/ca.crt, Node NODE_EXTRA_CA_CERTS. Verification enabled.',deferredScenarios});
-    for(attempt=1;attempt<=totalArms;attempt++) {
-      if(!canStartAttempt(config)) {infrastructureFailure=true;lastError='Insufficient time before deadline for next attempt and cleanup';results.push({attempt,status:'not started',operation:'deadline-admission',acceptance:false});break;}
-      requireHeadroom(config.output,2*GiB);outcome='running';
-      const directory=`${config.output}/attempt-${attempt}`;mkdirSync(directory,{mode:0o700});
-      try {
-      change('restore');await worker(config.generator,'stop-generators');await worker(config.app,'stop-app');await worker(config.db,'restore',attempt,0,7500000);await worker(config.app,overhead&&!pilot?'overhead-arm':'start-app');
-      // Fixed epoch aligns warm-up and the judged core; startup misses fail the generators.
-      const epoch=Date.now()+(pilot?15000:60000), end=epoch+(pilot?(30+(config.pilotSeconds ?? 60)+90)*1000:config.mode==='smoke'?270000:overhead?990000:2790000);
-      json(`attempt-${attempt}/schedule.json`,{epoch,until:end});
-      change('timing');
-      const runs=await Promise.allSettled([worker(config.app,'observe',attempt,end,end-Date.now()+120000),worker(config.db,'observe',attempt,end,end-Date.now()+120000),worker(config.generator,'generators',attempt,epoch,end-Date.now()+120000)]);
-      checkpoint();
-      change('collect');await worker(config.db,'durable',attempt,0,900000);
-      await worker(config.app,'ship',attempt,0,300000);await worker(config.db,'ship',attempt,0,1200000);
-      await worker(config.generator,'reduce',attempt,0,5400000);
-      await artifact(config.generator,`summary-${attempt}.tgz`,`${directory}/summary.tgz`);
-      await checked(runtime.exec,{program:'tar',args:['-xzf',`${directory}/summary.tgz`,'-C',directory],timeout:30000});
-      if(config.downloadRaw)try {await artifact(config.generator,`raw-${attempt}.tgz`,`${directory}/raw.tgz`,true);}catch {infrastructureFailure=true;json(`attempt-${attempt}/raw-download-failure.json`,{remoteArchive:`${root}/raw-${attempt}.tgz`,operation:'raw-download'});}
-      if(runs.some(result=>result.status==='rejected')) { json(`attempt-${attempt}/infrastructure-failure.json`,{failed:true});throw new Error('Remote timing/observation failure'); }
-      else {
-        const report=JSON.parse(readFileSync(`${directory}/judgment.json`,'utf8'));
-        if(report.infrastructureFailure)infrastructureFailure=true;
-        results.push({attempt,...report});outcome=report.infrastructureFailure?'infrastructure-failed':'evaluated';
-      }
-      } catch(error) {
-        if(interrupted)throw error;
-        infrastructureFailure=true;outcome='infrastructure-failed';lastError=error instanceof Error?error.message:'Attempt infrastructure/evidence failure';status();
-        const failed={attempt,...judge({},config.mode,config.scenario),label,operation,error:lastError};
-        json(`attempt-${attempt}/judgment.json`,failed);
-        writeFileSync(`${directory}/judgment.md`,`${failed.label} — scenario: ${config.scenario}\n\nAcceptance: NOT PASSED\n\n| Budget | Limit | Observed | Judgment |\n|---|---:|---:|---|\n${failed.rows.map(row=>`| ${row.budget} | ${row.limit} | ${row.value ?? 'missing'} | ${row.status} |`).join('\n')}\n`,{mode:0o600});
-        results.push(overhead?{arm:undefined,metrics:{},samples:{},conditions:{},imageDigest:'',reasons:[lastError]}:failed);
-      } finally {
-        if(!interrupted) {
-          // Verify every previous command group is stopped before retention or retry.
-          await Promise.all(hosts.map(host=>worker(host,'stop-workers',attempt,0,60000)));
-          await worker(config.db,'stop-copy',attempt,0,60000);
-          const retained=await Promise.allSettled(hosts.map(host=>worker(host,'retain-raw',attempt,0,2400000)));
-          await Promise.all(hosts.map(host=>worker(host,'stop-workers',attempt,0,60000)));
-          if(retained.some(row=>row.status==='rejected')) {infrastructureFailure=true;json(`attempt-${attempt}/raw-retention-failure.json`,{remoteRoot:root,operation:'retain-raw',roles:retained.map((row,i)=>({role:['app','db','generator'][i],ok:row.status==='fulfilled'})),retained:'Uncompressed remote evidence on failed hosts; compression failed'});}
-        }
-      }
-      json('summary.json',{label,acceptance:false,attempts:results,deferredScenarios});
-    }
+    await seedFixture(control);
+    recordFixture(control,fixture.common,imageId);
+    await runAttempts(control,results);
     if(pilot)json('pilot.json',{pilot:true,acceptance:false,...results[0] as object});
     if(overhead && !pilot)json('overhead-comparison.json',{...judgeOverhead(results as OverheadArm[]),design,patchSha256,sha:config.sha});
-    change('retain');
-    for(const [host,index] of hosts.map((host,index)=>[host,index] as const)) {
-      const destination=`${config.output}/host-${index}`;mkdirSync(destination,{mode:0o700});
-      // Avoid copying the huge local DB directories; all SQL/plan/cap/seed evidence is at root.
-      if(local)await checked(runtime.exec,{program:'tar',args:['-czf',roleRoot(host)+'/evidence.tgz','-C',roleRoot(host),...readdirSync(roleRoot(host)).filter(f=>!f.endsWith('.tgz')&&lstatSync(roleRoot(host)+'/'+f).isFile())],timeout:120000});
-      else await remote(host,`find ${quote(root)} -maxdepth 1 -type f ! -name '*.tgz' -print0 | tar --null -T - -czf ${quote(root+'/evidence.tgz')}`,120000);
-      try {await artifact(host,'evidence.tgz',`${destination}/evidence.tgz`);}catch {infrastructureFailure=true;json(`host-${index}/transfer-failure.json`,{operation:'retain',remoteRoot:root});}
-    }
-    json('summary.json',{...(overhead&&!pilot?{status:judgeOverhead(results as OverheadArm[]).status,overhead:judgeOverhead(results as OverheadArm[])}:{}),label,acceptance:false,attempts:results,deferredScenarios,requiredScenarios:['main','held200'],scenarioAcceptance:scenarioAcceptance(results.map((row)=>({...row as {attempt:number;acceptance:boolean},scenario:config.scenario,mode:config.mode})),deferredScenarios),reason:'Acceptance requires main and held200, each with three consecutive passing formal attempts, and all deferred scenarios; missing evidence is NOT EVALUATED.'});
+    await retainHostEvidence(control);
+    writeRunSummary(control,results);
   } catch(error) {
-    lastError=diagnostic?failureDetails(error).message:error instanceof Error?error.message:'Runner failed';
+    progress.lastError=diagnostic?failureDetails(error).message:error instanceof Error?error.message:'Runner failed';
+    const {phase, attempt, lastError, seedStop} = progress;
     json('failure.json',{label,phase,attempt,lastError,acceptance:false,...(diagnostic?{status:'NOT EVALUATED',seedStop,...marked}:{})});
     if(phase==='seed' && !diagnostic)json('summary.json',{status:'NOT EVALUATED',acceptance:false,infrastructureFailure:true,attempts:results,phase,reason:lastError,...(overhead?{design}:{})});
     throw error;
+  } finally {
+    await finish();
   }
-  finally {
-    try {await cleanup();}catch(error){lastError='Remote cleanup incomplete';throw error;}finally {clearInterval(heartbeat);clearTimeout(deadlineTimer);runtime.off('SIGINT',signal);runtime.off('SIGTERM',signal);phase=lastError?'failed':'complete';outcome=lastError?'infrastructure-failed':'complete';status();}
-  }
-  return {scenario:config.scenario,acceptance:false,infrastructureFailure:infrastructureFailure||statusWriteFailed,attempts:results};
+  return {scenario:config.scenario,acceptance:false,infrastructureFailure:progress.infrastructureFailure||progress.statusWriteFailed,attempts:results};
 }
+
 if(process.argv[1]===import.meta.filename) {
   try {const config=readRunConfig(process.argv.slice(2),resolve(import.meta.dirname,'..'));run(config).then(result=>{process.exitCode=result.infrastructureFailure?1:config.seedDiagnostic?0:config.pilot?(result.attempts[0] as {sustained?:boolean})?.sustained?0:2:2;}).catch(()=>{console.error('DM formal run failed; inspect private status.json and failure.json');process.exitCode=1;});}
   catch(error){console.error(error instanceof Error?error.message:'Invalid config');process.exitCode=1;}

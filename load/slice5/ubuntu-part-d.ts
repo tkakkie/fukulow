@@ -29,9 +29,15 @@ export function saveUbuntuPartDBinary(source: string, stdout: string) {
   writeFileSync(executableFile(source), path + '\n');
 }
 
+// Cargo before Rust 1.100 puts the libtest binary in `deps/`; 1.100 reports it under `build/<package>/<hash>/out/`.
+export function validUbuntuPartDPath(path: string) {
+  return /^target\/release\/deps\/fukulow_server-[a-f0-9]+$/.test(path)
+    || /^target\/release\/build\/fukulow-server\/([a-f0-9]+)\/out\/fukulow_server-\1$/.test(path);
+}
+
 export function checkUbuntuPartDBinary(source: string) {
   const path = readFileSync(executableFile(source), 'utf8').trim();
-  if (!/^target\/release\/deps\/fukulow_server-[a-f0-9]+$/.test(path)) throw new Error('Invalid Part D executable path');
+  if (!validUbuntuPartDPath(path)) throw new Error('Invalid Part D executable path');
   accessSync(join(source, path), constants.X_OK);
   const image = rustImage(source);
   docker('image', 'inspect', '--format', '{{.Id}}', image);

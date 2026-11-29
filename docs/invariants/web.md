@@ -52,7 +52,7 @@ Web UI shell: sign-in/session UI, navigation, tokens, timeline, a11y, setup. Wri
 - [channels](channels.md): `guest_directory_refetch_removes_revoked_inactive_and_stale_peers_and_keeps_past_authors`
 - [sync](sync.md): `bounds sync bodies during an unresolved gap and keeps evicted continuation evidence through replay reconnect and C8`, `preserves Topic counts and latest activity after body eviction and duplicate replay with old W pages`, `bounds Topic and Reply stores with independent continuations and releases inactive Topic history`
 - [replies](replies.md): `keeps an unknown descendant Reply visible with retry and discard after its parent body is evicted`
-- [sync](sync.md): `DM discovery neither watches nor marks read and selection bootstraps the first Message through common sync`, `peer refusal never automatically resends or renews and only explicit renewal clears its send block`
+- [dms](dms.md): `DM discovery neither watches nor marks read and selection bootstraps the first Message through common sync`, `peer refusal never automatically resends or renews and only explicit renewal clears its send block`
 - [unread](unread.md): `Mention Topic marks preserve independent positions and refetch the aggregate after confirmation`
 - [messages](messages.md): `dm_mentions_participant_roles_replies_mark_read_and_renewal_share_batched_counts`
 - [realtime](realtime.md): `dm_mention_access_loss_fences_live_replay_and_rest_counts_and_renewal_baselines`

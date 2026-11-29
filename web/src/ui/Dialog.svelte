@@ -39,6 +39,7 @@
     description,
     confirmLabel,
     cancelLabel = 'キャンセル',
+    scrollableBodyLabel,
     returnFocusFallback = null,
     onconfirm,
     oncancel,
@@ -51,6 +52,7 @@
     description?: string
     confirmLabel?: string
     cancelLabel?: string
+    scrollableBodyLabel?: string
     returnFocusFallback?: FocusableTarget | null
     onconfirm?: () => void
     oncancel?: () => void
@@ -142,9 +144,22 @@
 
 {#snippet dialogContent()}
   {#if children}
-    <div class="ui-dialog__body">
-      {@render children()}
-    </div>
+    {#if scrollableBodyLabel}
+      <!-- Scrollable dialog body needs a named tab stop so keyboard-only users can scroll at short viewports / 200% zoom. -->
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+      <div
+        class="ui-dialog__body"
+        role="region"
+        aria-label={scrollableBodyLabel}
+        tabindex="0"
+      >
+        {@render children()}
+      </div>
+    {:else}
+      <div class="ui-dialog__body">
+        {@render children()}
+      </div>
+    {/if}
   {/if}
   {#if onconfirm || oncancel}
     <footer class="ui-dialog__actions">
@@ -250,6 +265,7 @@
     overflow-y: auto;
     padding: var(--space-4);
     margin: calc(-1 * var(--space-4));
+    border-radius: var(--radius-8);
   }
 
   .ui-dialog__actions {

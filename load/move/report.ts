@@ -40,8 +40,39 @@ export function render(p: Plan, results: Result[], complete: boolean) {
   };
 }
 
+type DiagnosticReconciliation = ReturnType<typeof reconcileDiagnostic>;
+type ArmDiagnostics = Pick<DiagnosticReconciliation, 'sendTimeout' | 'utilisation'> & {
+  committedMessages?: { at: number; count: number } | null;
+  postgres?: { tableSnapshots: number; logAutovacuumMinDurationMs: number | null; activitySamples: number;
+    sampleSeconds: number; countsIntervals: number; log: { file: string; vacuumEvents: number } | null; failures: string[] };
+  host?: { records: number; thermalSamples: number; sampleSeconds: number };
+};
+
+function renderArmDiagnostics(id: string, diagnostics: ArmDiagnostics) {
+  const { sendTimeout, utilisation, committedMessages, postgres, host } = diagnostics;
+  const { clientTimeouts, longWaits, matches, collectorFault } = sendTimeout;
+  return [
+    '**Report only**',
+    '',
+    `- Main-timeline send lane · ${sendTimeout.state}. Client timeouts ${clientTimeouts ?? 'unavailable'}, sampled admission waits over 10 s ${longWaits}, temporal matches ${matches.length}.` +
+      (collectorFault && sendTimeout.state !== 'collector fault' ? ' A separate collector fault was observed.' : ''),
+    '- Temporal matches use overlapping client timeout and sampled wait timestamps as evidence for the send lane.',
+    `- Committed Messages in the hot Channel observed after the arm · ${committedMessages?.count ?? 'unavailable'}.`,
+    `- Per-Channel utilisation · ${utilisation.fraction === null ? 'unavailable' : (100 * utilisation.fraction).toFixed(1) + '%'}` +
+      ` at ${utilisation.offeredPerSecond}/s with admitted_work p50 ${utilisation.admittedWorkP50Us ?? 'unavailable'} µs and one permit.`,
+    ...(postgres ? [
+      `- PostgreSQL · ${postgres.tableSnapshots}/2 table snapshots, log_autovacuum_min_duration ${postgres.logAutovacuumMinDurationMs ?? 'unavailable'} ms, ` +
+      `${postgres.activitySamples} all-backend activity samples, ${postgres.countsIntervals} usable Channel-list counts statement intervals (sample period ${postgres.sampleSeconds} s).`,
+      `- PostgreSQL container log · ${postgres.log ? `[${postgres.log.file}](${postgres.log.file}) with ${postgres.log.vacuumEvents} autovacuum or autoanalyze events` : 'unavailable'}.`,
+      ...(postgres.failures.length ? [`- Missing PostgreSQL readings · ${[...new Set(postgres.failures)].join(', ')}.`] : []),
+    ] : ['- Supplemental PostgreSQL capture unavailable.']),
+    ...(host ? [`- Ubuntu host · ${host.records}/2 host records and ${host.thermalSamples} thermal samples (sample period ${host.sampleSeconds} s).`] : []),
+    `- [Per-arm capture](DIAGNOSTIC-${id}.json)`, '',
+  ];
+}
+
 export function renderDiagnostic(arms: { step: Step; problem?: string; checks: DiagnosticCheck[];
-  clock?: ReturnType<typeof reconcileDiagnostic>['clock'] }[], skipped: string[], complete: boolean, readLanes: ReadLanes) {
+  clock?: DiagnosticReconciliation['clock']; diagnostics?: ArmDiagnostics }[], skipped: string[], complete: boolean, readLanes: ReadLanes) {
   return [
     '# Part D diagnostic', '',
     `Main-timeline send performance under mixed read load${readLanes === 'channels' ? '' : ' and the Topic-list change'}. DIAGNOSTIC evidence: false.`,
@@ -59,6 +90,7 @@ export function renderDiagnostic(arms: { step: Step; problem?: string; checks: D
       ...(arm.problem ? [`**NOT EVALUATED** — Arm attribution (${arm.problem}).`, ''] : []),
       ...arm.checks.map(row => `- **${row.status}** — ${row.metric}${row.reasons.length ? ` (${row.reasons.join('; ')})` : ''}`),
       '',
+      ...(arm.diagnostics ? renderArmDiagnostics(stepId(arm.step), arm.diagnostics) : []),
     ]),
     ...skipped.map(id => `- **NOT EVALUATED** — ${id} (arm skipped)`),
     '', 'See DIAGNOSTIC-results.json and the per-arm JSON files for collector records and raw values.', '',

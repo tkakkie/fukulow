@@ -4,6 +4,9 @@ use crate::test_support::{Blocked, Count, wait_blocked};
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
+const EXPECTED_BEGIN: &str = "BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY; \
+     SET LOCAL plan_cache_mode = force_generic_plan";
+
 async fn plan_cache_mode(pool: &PgPool) -> String {
     sqlx::query_scalar("SELECT current_setting('plan_cache_mode')")
         .fetch_one(pool)
@@ -59,7 +62,7 @@ async fn generic_statement_rolls_back_body_errors_to_a_clean_connection(pool: Pg
 async fn generic_statement_interrupted_at_each_round_trip_discards(pool: PgPool) {
     let pools = pools(pool).await;
     let sql = organization_statement_sql("SELECT 515515");
-    for statement in [generic_plan::BEGIN, sql.as_str(), "ROLLBACK"] {
+    for statement in [EXPECTED_BEGIN, sql.as_str(), "ROLLBACK"] {
         super::interrupted::at(
             &pools.admin,
             &pools.app,
@@ -117,6 +120,7 @@ async fn generic_statement_cancelled_during_rls_read_discards(pool: PgPool) {
     .await;
     pending.abort();
     assert!(pending.await.unwrap_err().is_cancelled());
+    assert_eq!(single.size(), 0, "cancellation detaches synchronously");
     let replacement = tokio::time::timeout(std::time::Duration::from_secs(5), clean(&single))
         .await
         .unwrap();
@@ -183,10 +187,10 @@ async fn generic_statement_context_dependent_error_rolls_back_to_a_clean_connect
 #[fukulow_test::test]
 async fn generic_statement_failed_set_local_discards_before_the_body(pool: PgPool) {
     let pools = pools(pool).await;
-    let failing = generic_plan::BEGIN.replace("force_generic_plan", "no_such_mode");
+    let failing = EXPECTED_BEGIN.replace("force_generic_plan", "no_such_mode");
     super::interrupted::failed_start(
         &pools.app,
-        generic_plan::BEGIN,
+        EXPECTED_BEGIN,
         &failing,
         async |single: &PgPool, pid| {
             let ran = std::cell::Cell::new(false);
@@ -257,10 +261,45 @@ async fn generic_statement_failed_rollback_discards_with_and_without_a_body_erro
                     "{error:?}"
                 );
             }
+            assert_eq!(single.size(), 0, "failed ROLLBACK detaches synchronously");
             assert_ne!(clean(single).await, pid, "failed ROLLBACK must discard");
             assert_eq!(plan_cache_mode(single).await, "auto");
         })
         .await;
     }
+    pools.app.close().await;
+}
+
+#[fukulow_test::test]
+async fn generic_statement_keeps_body_error_after_connection_loss(pool: PgPool) {
+    let pools = pools(pool).await;
+    let single = single_connection_pool(&pools.app).await;
+    let pid = clean(&single).await;
+    let result = generic_plan::organization_statement_generic(
+        &single,
+        "SELECT pg_backend_pid()",
+        async |connection: &mut PgConnection, sql: &str| {
+            let observed: i32 = sqlx::query_scalar(sql)
+                .bind(Uuid::new_v4())
+                .fetch_one(connection)
+                .await?;
+            assert_eq!(observed, pid);
+            let terminated: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1, 5000)")
+                .bind(pid)
+                .fetch_one(&pools.admin)
+                .await?;
+            assert!(terminated);
+            Err::<(), _>(sqlx::Error::RowNotFound)
+        },
+    )
+    .await;
+    assert!(
+        matches!(result, Err(sqlx::Error::RowNotFound)),
+        "{result:?}"
+    );
+    assert_eq!(single.size(), 0, "an unconfirmed ROLLBACK detaches");
+    assert_ne!(clean(&single).await, pid);
+    assert_eq!(plan_cache_mode(&single).await, "auto");
+    single.close().await;
     pools.app.close().await;
 }

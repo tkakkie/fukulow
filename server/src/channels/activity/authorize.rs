@@ -114,6 +114,31 @@ pub(super) async fn directory_guests(
     .await?;
     Ok(rows.into_iter().collect())
 }
+// The callers join the Channel as c, the current Member as u, and its grant as cm.
+pub(in crate::channels) fn joined_access_sql() -> (String, String) {
+    let public_roles = auth::authorization::channel_roles_sql(false);
+    let explicit_roles = auth::authorization::channel_roles_sql(true);
+    let visible = format!(
+        "(c.kind='channel' AND c.visibility='public' AND u.role IN ({public_roles})) OR (u.role IN ({explicit_roles}) AND cm.grant_id IS NOT NULL AND (c.kind='channel' OR u.id IN(c.lower_member_id,c.higher_member_id)))"
+    );
+    let grant = format!(
+        "CASE WHEN c.visibility='public' AND u.role IN ({public_roles}) THEN NULL ELSE cm.grant_id END"
+    );
+    (visible, grant)
+}
+
+// Keep generic plans correlated to supplied Session keys rather than
+// materializing unrelated Sessions before matching the notice recipients.
+fn authorize_batch_sql() -> String {
+    let (visible, grant) = joined_access_sql();
+    format!("SELECT u.role, {grant} AS grant_id, r.n
+        FROM unnest($2::uuid[], $3::bigint[], $4::bytea[], $5::uuid[]) WITH ORDINALITY r(member_id,revision,hash,channel,n)
+        LEFT JOIN LATERAL (SELECT * FROM ({}) candidate WHERE candidate.organization_id=$1 AND candidate.id=r.member_id AND candidate.membership_revision=r.revision AND candidate.token_hash=r.hash OFFSET 0) u ON true
+        LEFT JOIN channels c ON c.organization_id=$1 AND c.id=r.channel
+        LEFT JOIN channel_members cm ON cm.organization_id=$1 AND cm.channel_id=c.id AND cm.member_id=u.id AND cm.membership_revision=u.membership_revision
+        WHERE r.channel IS NULL OR ({visible}) ORDER BY r.n", auth::notice_members_sql())
+}
+
 pub(super) async fn authorize_batch(
     pool: &sqlx::PgPool,
     selected: &[(Arc<Entry>, Option<Uuid>)],
@@ -123,16 +148,7 @@ pub(super) async fn authorize_batch(
     let Some(first) = entries.first() else {
         return Ok(Vec::new());
     };
-    let public_roles = auth::authorization::channel_roles_sql(false);
-    let explicit_roles = auth::authorization::channel_roles_sql(true);
-    // Keep generic plans correlated to supplied Session keys rather than
-    // materializing unrelated Sessions before matching the notice recipients.
-    let sql = format!("SELECT u.role, CASE WHEN c.visibility='public' AND u.role IN ({public_roles}) THEN NULL ELSE cm.grant_id END AS grant_id, r.n
-        FROM unnest($2::uuid[], $3::bigint[], $4::bytea[], $5::uuid[]) WITH ORDINALITY r(member_id,revision,hash,channel,n)
-        LEFT JOIN LATERAL (SELECT * FROM ({}) candidate WHERE candidate.organization_id=$1 AND candidate.id=r.member_id AND candidate.membership_revision=r.revision AND candidate.token_hash=r.hash OFFSET 0) u ON true
-        LEFT JOIN channels c ON c.organization_id=$1 AND c.id=r.channel
-        LEFT JOIN channel_members cm ON cm.organization_id=$1 AND cm.channel_id=c.id AND cm.member_id=u.id AND cm.membership_revision=u.membership_revision
-        WHERE r.channel IS NULL OR ((c.kind='channel' AND c.visibility='public' AND u.role IN ({public_roles})) OR (u.role IN ({explicit_roles}) AND cm.grant_id IS NOT NULL AND (c.kind='channel' OR u.id IN(c.lower_member_id,c.higher_member_id)))) ORDER BY r.n", auth::notice_members_sql());
+    let sql = authorize_batch_sql();
     let rows: Vec<(Option<Role>, Option<Uuid>, i64)> = crate::database::organization_statement(
         pool,
         &sql,
@@ -186,5 +202,29 @@ impl Activity {
         }
         let slot = notice_query_slot(&self.notice_queries, pool, caller).await?;
         Ok(authorize_batch(pool, selected, Some(&slot)).await?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn authorize_batch_sql_is_pinned() {
+        let batch = "SELECT u.role, CASE WHEN c.visibility='public' AND u.role IN ('owner','admin','member') THEN NULL ELSE cm.grant_id END AS grant_id, r.n
+        FROM unnest($2::uuid[], $3::bigint[], $4::bytea[], $5::uuid[]) WITH ORDINALITY r(member_id,revision,hash,channel,n)
+        LEFT JOIN LATERAL (SELECT * FROM (SELECT u.organization_id,u.id,u.role,u.membership_revision,s.token_hash FROM users u JOIN account_sessions s ON s.account_id=u.account_id WHERE u.deactivated_at IS NULL AND s.expires_at>clock_timestamp()) candidate WHERE candidate.organization_id=$1 AND candidate.id=r.member_id AND candidate.membership_revision=r.revision AND candidate.token_hash=r.hash OFFSET 0) u ON true
+        LEFT JOIN channels c ON c.organization_id=$1 AND c.id=r.channel
+        LEFT JOIN channel_members cm ON cm.organization_id=$1 AND cm.channel_id=c.id AND cm.member_id=u.id AND cm.membership_revision=u.membership_revision
+        WHERE r.channel IS NULL OR ((c.kind='channel' AND c.visibility='public' AND u.role IN ('owner','admin','member')) OR (u.role IN ('owner','admin','member','guest') AND cm.grant_id IS NOT NULL AND (c.kind='channel' OR u.id IN(c.lower_member_id,c.higher_member_id)))) ORDER BY r.n";
+        let sql = authorize_batch_sql();
+        assert_eq!(sql, batch);
+        assert_eq!(
+            crate::database::organization_statement_sql(&sql),
+            format!(
+                "WITH fukulow_context AS MATERIALIZED (SELECT set_config('fukulow.organization_id', $1::uuid::text, true) AS id) \
+                 SELECT data.* FROM fukulow_context CROSS JOIN LATERAL (SELECT * FROM ({batch}) scoped WHERE fukulow_context.id IS NOT NULL OFFSET 0) data"
+            ),
+        );
     }
 }

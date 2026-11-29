@@ -28,6 +28,7 @@ mod target_change;
 #[cfg(test)]
 mod test_hooks;
 use authorize::Authorization;
+pub(super) use authorize::joined_access_sql;
 #[cfg(test)]
 use authorize::{authorize_batch, directory_guests};
 use buffer::{Buffer, Epoch, Pending, enqueue};
@@ -47,6 +48,9 @@ use revocations::{Capture, Check, Revocations};
 use test_hooks::test_fault;
 #[cfg(test)]
 pub(crate) use test_hooks::{TestFault, fail, pause, pause_member, test_pause};
+
+const PUBLISH_CAPACITY: u32 = 40;
+const PUBLISH_DEADLINE: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -145,7 +149,7 @@ impl Default for Activity {
     fn default() -> Self {
         Self {
             entries: Default::default(),
-            capacity: Arc::new(Semaphore::new(40)),
+            capacity: Arc::new(Semaphore::new(PUBLISH_CAPACITY as usize)),
             notice_queries: Default::default(),
             batches: Default::default(),
             #[cfg(test)]

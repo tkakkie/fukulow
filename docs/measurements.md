@@ -9,7 +9,7 @@ Raw logs, artifacts and paths outside Git may be gone. [Check](../load/measureme
 ## Measurement hosts (#796)
 
 - **Mac (M5):** development; #689, #519, #426 B7 and Mac-approved plans keep Mac conditions.
-- **Ubuntu (Zen 5/Zen 5c):** formal, default for new series since #796 PASS, no Mac comparison or gate. AC, masked sleep, performance governor, held updates, HOST-BUSY, fixed CPU sets, pre/post records. Boost on except #796 cooling.
+- **Ubuntu (Zen 5/Zen 5c):** formal, default for new series since #796 PASS, no Mac comparison or gate. AC, masked sleep, performance governor, held updates, HOST-BUSY, fixed CPU sets, pre/post records. Formal series keep the #997 setup (#515 Q5).
 - **#796 PASS:** 3/3 formal runs valid at `2b441bd9`; spread TPS ≤ 0.68 % (limit 5 %), WAL/send ≤ 0.29 % (limit 2 %). [Full record](../load/measurements-archive.md#ubuntu-host-qualification-796-2026-11-25) · [Harness](../load/harness-core/README.md#796-frequency-validity-v3)
 - Move series only with fresh Ubuntu baselines and criteria fixed first, never for Mac failures. First: #515.
 
@@ -133,11 +133,11 @@ Run `node load/hot-plans/fanout.ts <container> <database> <out>` on `load/hot-pl
 
 ## Rust/wasm sync core (#466, #487)
 
-2026-11-21. [Rust/wasm default](decisions/web.md#web-client) accepted despite throttled cold `/` Timeline p95 +16% (#466, `d2fc5ea`). #487 (`c02e1a78`, 5 rounds): `step()` p95 426 → 346 µs, 100 msg/s p95 1.94 → 1.70 ms, 18.19 → 18.35 MiB. Bulk INCONCLUSIVE, slope HOLD (#489). #954 preload (#962) MISSED, early list (#978) MET ([records](../load/measurements-archive.md#wasm-preload-954-2026-11-25)). #488 Map `ff681721` `step()` p50 +20.7% MISSED. Fix `3482ee02` (5 rounds) met all gates, `step()` p50 +1.0%, bulk −6 to −17%, slope HOLD as B ([record](../load/measurements-archive.md#wasm-merge-map-488-2026-11-27-mac)).
+2026-11-21. [Rust/wasm default](decisions/web.md#web-client) accepted despite throttled cold `/` Timeline p95 +16% (#466, `d2fc5ea`). #487 (`c02e1a78`): `step()` p95 426 → 346 µs, 100 msg/s p95 1.94 → 1.70 ms, 18.19 → 18.35 MiB. Bulk INCONCLUSIVE, slope HOLD (#489). #954 preload (#962) MISSED, early list (#978) MET ([records](../load/measurements-archive.md#wasm-preload-954-2026-11-25)). #488 Map MISSED (`ff681721`); fix `3482ee02` met gates (`step()` p50 +1.0%, bulk −6 to −17%) ([record](../load/measurements-archive.md#wasm-merge-map-488-2026-11-27-mac)). #727 receive path S1/S2 NOT MET ([record](../load/measurements-archive.md#js--wasm-receive-path-727-2026-11-28-mac)).
 
 Run `FIRST_PAINT_IMAGE=fukulow-466:<arm> FIRST_PAINT_RUNS=5 node web/scripts/first-paint.ts`; `node --expose-gc web/scripts/measure-wasm-core.ts --core wasm --arm B|W --out <dir> --round <n>`, then `--aggregate`. Mac, Node 26.13.1. [Record](../load/measurements-archive.md#rustwasm-sync-core-typed-deltas-487-2026-11-21-jst-mac)
 
-#491 Wasm vs. `55cba1a8` measured 573,681 → 573,507 B raw, 165,034 → 164,717 B gzip-6 (cap 196,608 B), and 125,194 → 124,788 B Brotli-11. Clean `--release` build median (3 each) 50.71 → 46.11 s on a shared M5 Mac (macOS 27.0.1, Rust 1.100.0, wasm-bindgen 0.2.130, Node 26.13.1). [#1128 commands](../load/measurements-archive.md#release-wasm-size-1128)
+#491 Wasm vs. `55cba1a8` measured 573,681 → 573,507 B raw, 165,034 → 164,717 B gzip-6 (cap 196,608 B), and 125,194 → 124,788 B Brotli-11. Clean `--release` build median (3 each) 50.71 → 46.11 s on a shared M5 Mac. [#1128 commands](../load/measurements-archive.md#release-wasm-size-1128)
 
 ## Pool before and after PR #511 (#196 B)
 

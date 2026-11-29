@@ -28,7 +28,7 @@ use rustc_span::{
 };
 use std::{collections::HashSet, process::ExitCode};
 
-const MODULES: [&str; 9] = [
+const MODULES: [&str; 11] = [
     "auth",
     "channels",
     "messages",
@@ -38,8 +38,10 @@ const MODULES: [&str; 9] = [
     "database",
     "shutdown",
     "observability",
+    "bot",
+    "server",
 ];
-const ALLOWED_EDGES: [(&str, &str); 19] = [
+const ALLOWED_EDGES: [(&str, &str); 21] = [
     ("realtime", "messages"),
     ("realtime", "channels"),
     ("realtime", "auth"),
@@ -49,6 +51,8 @@ const ALLOWED_EDGES: [(&str, &str); 19] = [
     ("messages", "fukulow_api"),
     ("realtime", "fukulow_api"),
     ("fukulow_client_core", "fukulow_api"),
+    ("bot", "fukulow_client_core"),
+    ("bot", "fukulow_api"),
     ("auth", "database"),
     ("channels", "database"),
     ("messages", "database"),
@@ -128,6 +132,10 @@ fn edge_table() -> Result<HashSet<(usize, usize)>, String> {
     Ok(allowed)
 }
 
+fn node_index(name: &str) -> Option<usize> {
+    MODULES.iter().position(|module| *module == name)
+}
+
 struct Check {
     allowed: HashSet<(usize, usize)>,
 }
@@ -164,8 +172,10 @@ struct Direction<'tcx> {
 impl<'tcx> Direction<'tcx> {
     fn module_index(&self, mut id: DefId) -> Option<usize> {
         let crate_name = self.tcx.crate_name(id.krate);
-        if matches!(crate_name.as_str(), "fukulow_api" | "fukulow_client_core") {
-            return MODULES.iter().position(|name| *name == crate_name.as_str());
+        match crate_name.as_str() {
+            "fukulow_load_bot" => return node_index("bot"),
+            "fukulow_api" | "fukulow_client_core" => return node_index(crate_name.as_str()),
+            _ => {}
         }
         // Domain modules in the server retain their identity across crate boundaries.
         // Unrelated dependency crates are outside this graph.
@@ -221,10 +231,18 @@ impl<'tcx> Direction<'tcx> {
     }
 
     fn edge(&mut self, owner: LocalDefId, target: DefId, span: Span) {
-        if let (Some(from), Some(to)) = (
-            self.module_index(owner.to_def_id()),
-            self.module_index(target),
-        ) && from != to
+        let owner = owner.to_def_id();
+        let owner_crate = self.tcx.crate_name(owner.krate);
+        let target_crate = self.tcx.crate_name(target.krate);
+        // Composition roots are exempt from domain edges, but bot/server isolation
+        // applies to the whole crates.
+        let nodes = match (owner_crate.as_str(), target_crate.as_str()) {
+            ("fukulow_load_bot", "fukulow_server") => (node_index("bot"), node_index("server")),
+            ("fukulow_server", "fukulow_load_bot") => (node_index("server"), node_index("bot")),
+            _ => (self.module_index(owner), self.module_index(target)),
+        };
+        if let (Some(from), Some(to)) = nodes
+            && from != to
             && !self.allowed.contains(&(from, to))
             && self.reported.insert((span, from, to))
         {
@@ -241,7 +259,9 @@ impl<'tcx> Direction<'tcx> {
     }
 
     fn inferred_type(&mut self, owner: LocalDefId, ty: ty::Ty<'tcx>, span: Span) {
-        if self.module_index(owner.to_def_id()).is_none() {
+        if self.module_index(owner.to_def_id()).is_none()
+            && self.tcx.crate_name(LOCAL_CRATE).as_str() != "fukulow_server"
+        {
             return;
         }
         // Walk type arguments and structural types, never nominal ADT fields.

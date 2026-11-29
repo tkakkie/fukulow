@@ -262,9 +262,11 @@ pub(crate) fn member_write_error(error: sqlx::Error) -> ApiError {
 }
 
 // Batched Channel fallback composes this projection; auth retains table ownership.
+// Bindless: it projects organization_id and every caller must constrain it to $1.
 pub(crate) const ACTIVE_SCOPED_MEMBERS_SQL: &str = "SELECT organization_id,id,name,role,membership_revision FROM users WHERE deactivated_at IS NULL";
 
 // Revisions only increase; a strictly older revision can never regain authority.
+// Bindless: it projects organization_id and every caller must constrain it to $1.
 pub(crate) const MEMBER_REVISIONS_SQL: &str =
     "SELECT organization_id,id,membership_revision FROM users";
 

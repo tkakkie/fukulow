@@ -1,7 +1,7 @@
 #[cfg(test)]
 use super::test_hooks::{test_fault, test_pause};
 use super::{
-    Activity, Notice,
+    Activity, Notice, PUBLISH_DEADLINE,
     authorize::{Authorization, directory_guests},
     buffer::{Epoch, Pending, enqueue},
 };
@@ -10,7 +10,6 @@ use crate::{auth::Role, lock_ignoring_poison, observability::notice_permits::Not
 use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
-    time::Duration,
 };
 use uuid::Uuid;
 
@@ -143,7 +142,7 @@ impl Activity {
                     Some(&batch),
                     PublicationFence::default(),
                 );
-                let _ = tokio::time::timeout(Duration::from_secs(10), work).await;
+                let _ = tokio::time::timeout(PUBLISH_DEADLINE, work).await;
                 let mut batches = lock_ignoring_poison(&this.batches);
                 if batches.get(&key).is_none_or(ActivityBatch::is_empty) {
                     batches.remove(&key);
@@ -372,7 +371,7 @@ impl Activity {
         fence: PublicationFence,
     ) {
         let _ = tokio::time::timeout(
-            Duration::from_secs(10),
+            PUBLISH_DEADLINE,
             self.publish_scoped(pool, organization, scoped, None, fence),
         )
         .await;

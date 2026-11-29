@@ -15,6 +15,7 @@ mod access;
 mod archive;
 mod races;
 mod rest;
+mod storage;
 
 const SECTIONS: &str = "/me/sections";
 const SECTION_ORDER: &str = "/me/sections/order";

@@ -13,6 +13,23 @@ where
 pub(super) enum Access {
     ReadWrite,
     Snapshot,
+    StatementGeneric,
+}
+
+impl Access {
+    fn begin_statement(&self) -> &'static str {
+        match self {
+            Self::ReadWrite => "BEGIN",
+            Self::Snapshot => "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY",
+            // READ COMMITTED takes the snapshot at execution. REPEATABLE READ
+            // could fix it at Parse on a cache miss, missing a revocation
+            // committed between Parse and Execute.
+            Self::StatementGeneric => {
+                "BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY; \
+                 SET LOCAL plan_cache_mode = force_generic_plan"
+            }
+        }
+    }
 }
 
 pub(super) enum Discard {
@@ -36,16 +53,9 @@ where
         .insert(crate::database::acquire(pool).await?);
     // SQLx 0.8.6 records transaction depth only after BEGIN's response, so its
     // rollback-on-drop cannot recover a BEGIN cancelled before that response.
-    sqlx::Executor::execute(
-        &mut **connection,
-        match access {
-            Access::Snapshot => "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY",
-            Access::ReadWrite => "BEGIN",
-        },
-    )
-    .await?;
+    sqlx::Executor::execute(&mut **connection, access.begin_statement()).await?;
     let result = body(connection).await;
-    // Read snapshots always roll back; writes commit only a successful body.
+    // Read-only modes always roll back; writes commit only a successful body.
     let end = if matches!(access, Access::ReadWrite) && result.is_ok() {
         "COMMIT"
     } else {

@@ -111,6 +111,24 @@ async fn denied_recipient(pool: PgPool, denial: &str) {
             role(&pool, &f, outsider, denial).await;
             denied_auth = extract_auth(f.state.clone(), &token).await;
         }
+        "nonparticipant_with_grant" => {
+            let (outsider, token) = member(&pool, f.organization).await;
+            denied_auth = extract_auth(f.state.clone(), &token).await;
+            // Inject a current grant, then restore the storage guard before publication.
+            let mut tx = pool.begin().await.unwrap();
+            sqlx::query("ALTER TABLE channel_members DISABLE TRIGGER channel_members_dm")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO channel_members (organization_id,channel_id,member_id,membership_revision) VALUES ($1,$2,$3,$4)")
+                .bind(f.organization).bind(channel).bind(outsider).bind(denied_auth.membership_revision)
+                .execute(&mut *tx).await.unwrap();
+            sqlx::query("ALTER TABLE channel_members ENABLE TRIGGER channel_members_dm")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+        }
         "foreign" => {
             let foreign = organization(&pool).await;
             sqlx::query("INSERT INTO users (organization_id,id,account_id,name,role) SELECT $1,id,account_id,'Other Organization','member' FROM users WHERE organization_id=$2 AND id=$3")
@@ -230,6 +248,10 @@ async fn dm_notice_denies_nonparticipant_owner_with_participant_control(pool: Pg
 #[fukulow_test::test]
 async fn dm_notice_denies_nonparticipant_admin_with_participant_control(pool: PgPool) {
     denied_recipient(pool, "admin").await;
+}
+#[fukulow_test::test]
+async fn dm_notice_denies_nonparticipant_with_current_grant_and_live_session(pool: PgPool) {
+    denied_recipient(pool, "nonparticipant_with_grant").await;
 }
 #[fukulow_test::test]
 async fn dm_notice_denies_other_organization_with_participant_control(pool: PgPool) {

@@ -6,29 +6,33 @@ use sqlx::{PgConnection, PgPool, Row};
 use uuid::Uuid;
 
 mod purge;
-#[cfg(test)]
-pub(super) use purge::Purge;
 pub use purge::purge_periodically;
+#[cfg(test)]
+pub(super) use purge::{Purge, ReclaimOutcome};
 
-pub type Digest = sha2::digest::Output<sha2::Sha256>;
+type Digest = sha2::digest::Output<sha2::Sha256>;
 
 /// Lifetime approved on #515. A receipt older than this is ignored and may be
 /// replaced. The retry is then a new request, and its stale `expected_version`
 /// keeps it from re-executing.
-pub const LIFETIME: &str = "7 days";
+const LIFETIME: &str = "7 days";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind {
+pub(crate) enum Kind {
+    #[cfg(test)]
     Edit,
     Move,
+    #[cfg(test)]
     Delete,
 }
 
 impl Kind {
     fn as_str(self) -> &'static str {
         match self {
+            #[cfg(test)]
             Self::Edit => "edit",
             Self::Move => "move",
+            #[cfg(test)]
             Self::Delete => "delete",
         }
     }
@@ -37,27 +41,27 @@ impl Kind {
 /// One client operation. The key is `(organization, actor, operation_id)`; the
 /// kind, Channel, target and intent digest must all match on a retry.
 #[derive(Clone, Copy, Debug)]
-pub struct Operation {
-    pub actor: Uuid,
-    pub operation_id: Uuid,
-    pub kind: Kind,
-    pub channel: Uuid,
-    pub target: Uuid,
+pub(crate) struct Operation {
+    pub(crate) actor: Uuid,
+    pub(crate) operation_id: Uuid,
+    pub(crate) kind: Kind,
+    pub(crate) channel: Uuid,
+    pub(crate) target: Uuid,
     /// SHA-256 of the operation's canonical intent.
-    pub intent: Digest,
+    pub(crate) intent: Digest,
 }
 
 /// What the committed operation produced: the version it wrote, and whether
 /// the target is now deleted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Outcome {
-    pub version: i64,
-    pub deleted: bool,
-    pub event_seq: Option<i64>,
+pub(crate) struct Outcome {
+    pub(crate) version: i64,
+    pub(crate) deleted: bool,
+    pub(crate) event_seq: Option<i64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Resolution {
+pub(crate) enum Resolution {
     /// No receipt within the lifetime: evaluate as a new request.
     New,
     /// Same key and same intent: answer this outcome, allocate nothing.
@@ -69,7 +73,7 @@ pub enum Resolution {
 const WITHIN_LIFETIME: &str = "created_at > now() - $4::interval";
 
 /// Reads the receipt for this key in the caller's transaction.
-pub async fn resolve(
+pub(crate) async fn resolve(
     tx: &mut PgConnection,
     organization: Uuid,
     operation: &Operation,
@@ -108,7 +112,7 @@ pub async fn resolve(
 /// rolls back and resolves again.
 /// Requires READ COMMITTED, where the conflict re-check sees the committed
 /// winner; under REPEATABLE READ or SERIALIZABLE the same race fails with 40001.
-pub async fn record(
+pub(crate) async fn record(
     tx: &mut PgConnection,
     organization: Uuid,
     operation: &Operation,

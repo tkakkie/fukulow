@@ -1,5 +1,6 @@
 import { newerMentionResponse, rememberIdentityResponse } from './identity-order'
 import type { ActivityNotice } from './activity'
+import { createChannelAccess, type ChannelAccess } from './channel-access'
 import {
   createComposerDrafts,
   type ChannelComposerState,
@@ -47,6 +48,7 @@ export type SyncOptions = {
   delay?: (attempt: number) => number
   random?: () => number
   requestTimeoutMs?: number
+  channelAccess?: ChannelAccess
   schedule?: (fn: () => void, ms: number, effect: Wait) => unknown
   cancel?: (handle: unknown) => void
 }
@@ -93,6 +95,7 @@ export function createSync(options: SyncOptions) {
     }
   })
   const core = createCore(options.selfId)
+  const channelAccess = options.channelAccess ?? createChannelAccess()
   let state = core.get()
   let socket: { id: number; transport: Connection } | undefined
   const timers = new Map<number, unknown>()
@@ -123,6 +126,10 @@ export function createSync(options: SyncOptions) {
   }
 
   function dispatch(input: Input, observe?: (result: HistoryObservationResult | undefined) => void): Promise<void> {
+    if ((input.type === 'event' || input.type === 'socket_frame') && input.event.type === 'message') {
+      const channel = 'message' in input.event ? input.event.message.channel_id : input.event.channel_id
+      if (channelAccess.isRevoked(channel)) return Promise.resolve()
+    }
     if ((input.type === 'event' || input.type === 'socket_frame') && input.event.type === 'message' && 'message' in input.event) rememberIdentityResponse(input.event.message)
     else if (input.type === 'ack') rememberIdentityResponse(input.message)
     else if (input.type === 'history_result' || input.type === 'events_result') rememberIdentityResponse(input.page)
@@ -139,6 +146,12 @@ export function createSync(options: SyncOptions) {
     const previousRequest = input.type === 'history_failed' ? core.request(input.request) : undefined
     const result = core.step(input)
     state = core.get()
+    if (input.type === 'session_start' || input.type === 'session_replaced' || input.type === 'stop') {
+      for (const channel of Object.keys(previous.channels)) channelAccess.setUnavailable(channel, false)
+    }
+    for (const channel of result.changedChannels) {
+      channelAccess.setUnavailable(channel, state.channels[channel]?.state === 'unavailable')
+    }
     if (observe) observe(result.historyObservation)
     if (input.type === 'observe_history_generation' &&
       (input.result.kind === 'prefetched' || result.historyObservation === 'ignored' || result.historyObservation === 'stale')) {
@@ -276,8 +289,18 @@ export function createSync(options: SyncOptions) {
         }
         break
       case 'fetch_history': {
+        if (channelAccess.isRevoked(effect.channel)) {
+          await dispatch({ type: 'drop_request', request: effect.id })
+          break
+        }
+        const accessGen = channelAccess.generation(effect.channel)
         if (effect.page === 'after') {
           const result = await request(() => transport.listChannelEvents(effect.channel, { after_seq: effect.seq!, history_generation: effect.history_generation }))
+          if (!channelAccess.isCurrent(effect.channel, accessGen)) {
+            if (!result.ok) reportAccess(result)
+            await dispatch({ type: 'drop_request', request: effect.id })
+            break
+          }
           await dispatch(result.ok ? { type: 'events_result', request: effect.id, page: result.data }
             : { type: 'history_failed', request: effect.id, ...api.normalizedFailure(result) })
           break
@@ -285,11 +308,23 @@ export function createSync(options: SyncOptions) {
         const query = { before_seq: effect.seq, as_of_seq: effect.as_of_seq, history_generation: effect.history_generation }
         const result = await request(() => effect.page === 'latest'
           ? transport.listMessages(effect.channel, { history_generation: effect.history_generation }) : transport.listMessages(effect.channel, query))
+        const earlyReplaced = effect.page === 'latest' && !channelAccess.isRevoked(effect.channel) &&
+          state.channels[effect.channel]?.cursor === null && state.channels[effect.channel]?.latest === effect.id
+        if (!channelAccess.isCurrent(effect.channel, accessGen) && !earlyReplaced) {
+          if (!result.ok) reportAccess(result)
+          await dispatch({ type: 'drop_request', request: effect.id })
+          break
+        }
         await dispatch(result.ok ? { type: 'history_result', request: effect.id, page: result.data }
           : { type: 'history_failed', request: effect.id, ...api.normalizedFailure(result) })
         break
       }
       case 'send': {
+        if (channelAccess.isRevoked(effect.channel)) {
+          await dispatch({ type: 'drop_request', request: effect.id })
+          break
+        }
+        const accessGen = channelAccess.generation(effect.channel)
         const result = await request(() => transport.sendMessage(effect.channel,
           { history_generation: effect.history_generation, client_message_id: effect.client_message_id, body: effect.body,
             ...(effect.reply_to ? { reply_to: effect.reply_to } : {}),
@@ -299,6 +334,11 @@ export function createSync(options: SyncOptions) {
         }))
         // Close cancels the wait while detached sends still observe definite refusals.
         if (result.timedOut) composerDrafts.dropSubmitted(effect.client_message_id)
+        if (!channelAccess.isCurrent(effect.channel, accessGen)) {
+          if (!result.ok) reportAccess(result)
+          await dispatch({ type: 'drop_request', request: effect.id })
+          break
+        }
         await dispatch(result.ok ? { type: 'ack', request: effect.id, message: result.data }
           : { type: 'send_failed', request: effect.id, retryAfterMs: result.retryAfterMs, ...api.normalizedFailure(result) })
         break
@@ -332,13 +372,15 @@ export function createSync(options: SyncOptions) {
     let snapshot: TimelineState
     let last: ChannelState | undefined | null = null
     let lastOlderError: boolean | null = null
+    let lastRevoked: boolean | null = null
     const topicComposers = new Map<string, ReturnType<typeof createTopicComposer>>()
     const replyComposers = new Map<string, ReturnType<typeof createReplyComposer>>()
     const listeners = new Set<() => void>()
     channelListeners.set(channel, listeners)
     const channelTarget: ComposerTarget = { channelId: channel }
     const canSend = () =>
-      state.running && state.organization !== 'unavailable' && state.channels[channel]?.state !== 'unavailable'
+      state.running && state.organization !== 'unavailable' &&
+      !channelAccess.isRevoked(channel) && state.channels[channel]?.state !== 'unavailable'
     function restorePending(target: ComposerTarget, clientMessageId: string): boolean {
       if (!state.running) return false
       const p = state.channels[channel]?.pending.find(entry => entry.clientMessageId === clientMessageId)
@@ -418,13 +460,15 @@ export function createSync(options: SyncOptions) {
       get(): TimelineState {
         const c = state.channels[channel]
         const olderError = olderErrors.has(channel)
-        if (last === c && lastOlderError === olderError) return snapshot
+        const revoked = channelAccess.isRevoked(channel)
+        if (last === c && lastOlderError === olderError && lastRevoked === revoked) return snapshot
         last = c
         lastOlderError = olderError
+        lastRevoked = revoked
         snapshot = {
           // Content visibility depends on the base; subscription confirmation drives the separate live indicator.
           status: c?.state === 'unavailable' ? 'unavailable' : c?.historyError ? 'error' : c && c.cursor !== null ? 'ready' : 'loading',
-          messages: c?.messages ?? [],
+          messages: revoked ? [] : c?.messages ?? [],
           pending: (c?.pending ?? []).map(p => ({
             clientMessageId: p.clientMessageId,
             body: p.body,
@@ -435,8 +479,9 @@ export function createSync(options: SyncOptions) {
             retryable: p.state !== 'failed',
             failureCode: p.failureCode,
           })),
-          hasOlder: c?.hasOlder ?? false, loadingOlder: c?.older !== undefined,
-          olderError,
+          hasOlder: revoked ? false : c?.hasOlder ?? false,
+          loadingOlder: revoked ? false : c?.older !== undefined,
+          olderError: revoked ? false : olderError,
         }
         return snapshot
       },
@@ -445,8 +490,8 @@ export function createSync(options: SyncOptions) {
         get: (): ChannelComposerState => composerDrafts.getChannel(channel),
         subscribe: (listener: () => void) => composerDrafts.subscribe(channelTarget, listener),
       },
-      loadLatest: () => dispatch({ type: 'refresh', channel }),
-      loadOlder: () => dispatch({ type: 'load_older', channel }),
+      loadLatest: () => channelAccess.isRevoked(channel) ? Promise.resolve() : dispatch({ type: 'refresh', channel }),
+      loadOlder: () => channelAccess.isRevoked(channel) ? Promise.resolve() : dispatch({ type: 'load_older', channel }),
       setDraft: (draft: string) => composerDrafts.setDraft(channelTarget, draft),
       setTopicDraft: (topicDraft: string) => composerDrafts.setTopicDraft(channel, topicDraft),
       submit() {
@@ -476,20 +521,50 @@ export function createSync(options: SyncOptions) {
     }
   }
 
+  const stopAccess = channelAccess.subscribe(change => {
+    if (change.kind === 'grant' && change.wasRevoked && state.running && state.channels[change.channelId]) {
+      void dispatch({ type: 'channel_reset', channel: change.channelId })
+      return
+    }
+    channelListeners.get(change.channelId)?.forEach(l => l())
+  })
+
   return {
+    channelAccess,
     onInput(listener: (input: Input, result: ReturnType<SyncCore['step']>, previous: ReturnType<SyncCore['get']>) => void) { inputListeners.add(listener); return () => { inputListeners.delete(listener) } },
     onActivity(listener: (notice: ActivityNotice, connection: number) => void) { noticeListeners.add(listener); return () => { noticeListeners.delete(listener) } },
     get: () => state,
     reportAccess,
     request: (id: number) => core.request(id),
+    requestCount: () => core.requestCount(),
     timer: (id: number) => core.timer(id),
     subscribe(listener: SyncListener) { listeners.add(listener); return () => { listeners.delete(listener) } },
     start: () => dispatch({ type: 'session_start', selfId: options.selfId }),
-    replaceSession: (selfId: string) => dispatch({ type: 'session_replaced', selfId }),
-    watch: (channel: string) => dispatch({ type: 'watch', channel }),
+    replaceSession(selfId: string) {
+      if (!options.channelAccess) channelAccess.reset()
+      return dispatch({ type: 'session_replaced', selfId })
+    },
+    async watch(channel: string) {
+      if (channelAccess.isRevoked(channel)) {
+        channelAccess.clearRevoked(channel)
+        if (state.channels[channel]) await dispatch({ type: 'channel_reset', channel })
+      }
+      return dispatch({ type: 'watch', channel })
+    },
     channelUnavailable: (channel: string) => dispatch({ type: 'channel_unavailable', channel }),
-    unwatch: (channel: string) => dispatch({ type: 'unwatch', channel }),
-    close: () => dispatch({ type: 'stop' }),
+    async unwatch(channel: string) {
+      const revoked = channelAccess.isRevoked(channel)
+      await dispatch({ type: 'unwatch', channel })
+      if (revoked) {
+        if (state.channels[channel]) await dispatch({ type: 'channel_reset', channel })
+        channelAccess.clearRevoked(channel)
+      }
+    },
+    close() {
+      stopAccess()
+      if (!options.channelAccess) channelAccess.reset()
+      return dispatch({ type: 'stop' })
+    },
     unavailable: () => dispatch({ type: 'organization_unavailable' }),
     historyIssue: () => core.historyIssue(),
     observeHistoryResult(result: HistoryObservation, issue: number | undefined, lifetime: AccessLifetime) {
@@ -498,7 +573,8 @@ export function createSync(options: SyncOptions) {
     observeHistoryGeneration(generation?: string) {
       return dispatchObservation({ type: 'history_generation', generation }) !== 'reset'
     },
-    settleHistory: (channel: string, messages: Message[]) => dispatch({ type: 'settle_history', channel, messages }),
+    settleHistory: (channel: string, messages: Message[]) =>
+      channelAccess.isRevoked(channel) ? Promise.resolve() : dispatch({ type: 'settle_history', channel, messages }),
     hasUnsavedChanges(): boolean {
       return composerDrafts.hasDrafts() || core.hasPending()
     },

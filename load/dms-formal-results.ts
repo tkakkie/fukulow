@@ -3,6 +3,7 @@ import { createInterface } from 'node:readline';
 import { resolve } from 'node:path';
 import { checked, type Executor } from './dms-formal-exec.ts';
 import { commonWindow, judge, judgeLatencies, reconcile, type LedgerRow, type Evidence } from './dms-formal-judgment.ts';
+import { renderJudgment } from './dms-formal-judgment-markdown.ts';
 import { percentile } from './dms-workload.ts';
 import { concurrentBrowsingReasons } from './dms-formal-concurrency.ts';
 import { productionPoolEvidence } from './dms-formal-pool.ts';
@@ -140,7 +141,7 @@ async function reduceAttempt(directory: string, mode: 'formal' | 'smoke', exec: 
   const judgment=judge(evidence,mode,scenario,latencyJudgment);
   const report={...judgment,pool,latencyJudgment,browsingOrganization,browsingLoad:browsing,window:{from,to},offered,issuedTimed,acceptedInWindow:accepted,drain:existsSync(`${directory}/drain.json`) ? JSON.parse(readFileSync(`${directory}/drain.json`,'utf8')) : null,reconciliation:{missing,duplicates,unexpected},evidence,organizations,organizationsCore,core:combined,sampleExtension:mode==='formal'?{from,to:to+240000,latencies:sampleSummary.latencies,aggregateTen:aggregateTen.latencies}:null,limitations:['Q3: each mixed-load Organization needs 1,000/class; the ten-Organization aggregate needs 10,000/class. Insufficiency or a budget miss requires additional measurement or cause investigation.',latencyJudgment.mixedPopulationNote,'Pool statistics require complete production log coverage; see pool.reasons. Instrumentation overhead remains deferred NOT EVALUATED.','Plan/SQL qualification and deferred scenarios require separate evidence; raw probes are not an automatic plan PASS.','Counts and latency judgments use the same extended population; fixed core retained separately. RSS needs 99% distinct one-second bins and growth needs 297 bins in each five-minute endpoint.']};
   writeFileSync(`${directory}/judgment.json`,JSON.stringify(report,null,2),{mode:0o600});
-  writeFileSync(`${directory}/judgment.md`,`${judgment.label} — scenario: ${scenario}\n\nAcceptance: ${judgment.acceptance ? 'PASSED' : 'NOT PASSED'}\n\nPool evidence: ${pool.reasons.length?pool.reasons.join('; '):'evaluated from production pool_stats v1'}\n\nPool outcome deltas: ${Object.entries(pool.evidence).filter(([key])=>key.startsWith('pool.acquire_')).map(([key,value])=>key+'='+value).join(', ') || 'NOT EVALUATED'}\n\n| Budget | Limit | Observed | Judgment |\n|---|---:|---:|---|\n${judgment.rows.map(row=>`| ${row.budget} | ${row.limit} | ${row.value ?? 'missing'} | ${row.status} |`).join('\n')}\n\n| Organization | Class | Percentile | Samples | Minimum | Limit | Observed | Judgment | Additional measurement |\n|---|---|---|---:|---:|---:|---:|---|---|\n${latencyJudgment.rows.filter(row=>row.organization!=='browsing').map(row=>`| ${row.organization} | ${row.shape} | ${row.percentile} | ${row.samples} | ${row.minimum} | ${row.limit} | ${row.value ?? 'missing'} | ${row.status} | ${row.reason ?? ''} |`).join('\n')}\n\n${latencyJudgment.mixedPopulationNote}\n\nSeparate browsing Organization (core window only): ${latencyJudgment.browsingReasons.join('; ') || 'full mixed load established'}\n\n| Class | Percentile | Samples | Minimum | Limit | Observed | Judgment | Reason |\n|---|---|---:|---:|---:|---:|---|---|\n${latencyJudgment.browsingRows.map(row=>`| ${row.shape} | ${row.percentile} | ${row.samples} | ${row.minimum} | ${row.limit} | ${row.value ?? 'missing'} | ${row.status} | ${row.reason ?? ''} |`).join('\n')}\n`,{mode:0o600});
+  writeFileSync(`${directory}/judgment.md`,renderJudgment(judgment,scenario,{pool,latencyJudgment}),{mode:0o600});
   return report;
 }
 export async function reportAttempt(directory:string,mode:'formal'|'smoke',exec:Executor,scenario:MixedScenario='main') {
@@ -148,7 +149,7 @@ export async function reportAttempt(directory:string,mode:'formal'|'smoke',exec:
   catch(error) {
     const report={...judge({},mode,scenario),infrastructureFailure:true,evidence:{},error:error instanceof Error?error.message:'Malformed evidence'};
     writeFileSync(`${directory}/judgment.json`,JSON.stringify(report,null,2),{mode:0o600});
-    writeFileSync(`${directory}/judgment.md`,report.label+' — scenario: '+scenario+'\n\nAcceptance: NOT PASSED; evidence reduction failed. All budgets NOT EVALUATED.\n',{mode:0o600});
+    writeFileSync(`${directory}/judgment.md`,renderJudgment(report,scenario,'reduction-failed'),{mode:0o600});
     return report;
   }
 }
