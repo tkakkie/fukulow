@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from 'svelte'
+  import { tick, untrack } from 'svelte'
   import {
     filterAndGroupPaletteItems,
     resolveActivePaletteItem,
@@ -66,7 +66,7 @@
         wasOpen = true
         suppressRestoreOnClose = false
         query = ''
-        activeId = null
+        activeId = untrack(() => filterAndGroupPaletteItems(items, '').flat[0]?.id ?? null)
         const active = typeof document !== 'undefined' ? document.activeElement : null
         openerEl =
           returnFocusTarget ??
@@ -185,7 +185,7 @@
 
   function handleInput(e: Event & { currentTarget: HTMLInputElement }) {
     query = e.currentTarget.value
-    activeId = null
+    activeId = filterAndGroupPaletteItems(items, query).flat[0]?.id ?? null
   }
 </script>
 

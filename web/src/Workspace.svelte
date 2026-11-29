@@ -781,10 +781,36 @@
     paletteReturnFocusTarget = null
   }
 
-  function buildCommandSnapshot(): WorkspaceCommandSnapshot {
+  function buildColumnNavContext(includeUnread: boolean) {
     const activeChannelId = routeChannelId ?? s.selectedId
     const selectedTopics =
       currentTopicsState && selected?.id === activeChannelId ? currentTopicsState.topics : []
+    return {
+      organizationUnavailable,
+      columnNav: {
+        channels: s.channels,
+        sectionGroups: sectionsState?.groups,
+        collapsedSections,
+        selectedChannelId: activeChannelId,
+        selectedChannelTopics: selectedTopics,
+        dmChannelIds: (dmState?.rows ?? []).map((row) => row.identity.id),
+        ...(includeUnread
+          ? {
+              channelUnreadCount,
+              topicUnreadCounts: selectedChannelUnreadState?.topics ?? {},
+            }
+          : {}),
+      },
+      currentTarget: { channelId: activeChannelId, topicId: route?.topicId ?? null },
+    }
+  }
+
+  function canTogglePanel(): boolean {
+    return Boolean(panelOpen || (selected && currentChannel && selected.kind !== 'dm'))
+  }
+
+  function buildCommandSnapshot(): WorkspaceCommandSnapshot {
+    const navContext = buildColumnNavContext(true)
     const loadedChannels = organizationUnavailable
       ? []
       : [
@@ -810,28 +836,11 @@
             unread: (selectedChannelUnreadState?.topics[t.topicId]?.unreadCount ?? 0) > 0,
           }))
     return {
-      organizationUnavailable,
+      ...navContext,
       channels: loadedChannels,
       topics: loadedTopics,
-      columnNav: {
-        channels: s.channels,
-        sectionGroups: sectionsState?.groups,
-        collapsedSections,
-        selectedChannelId: activeChannelId,
-        selectedChannelTopics: selectedTopics,
-        dmChannelIds: (dmState?.rows ?? []).map((row) => row.identity.id),
-        channelUnreadCount,
-        topicUnreadCounts: selectedChannelUnreadState?.topics ?? {},
-      },
-      currentTarget: { channelId: activeChannelId, topicId: route?.topicId ?? null },
-      canTogglePanel: Boolean(panelOpen || (selected && currentChannel && selected.kind !== 'dm')),
+      canTogglePanel: canTogglePanel(),
       panelOpen,
-      drawerOpen,
-      searchOpen,
-      messageRowFocused: Boolean(
-        typeof document !== 'undefined' && document.activeElement?.closest('.ui-message-row'),
-      ),
-      canFocusComposer: Boolean(mainComposerRef),
       platform: keymapPlatform,
     }
   }
@@ -863,7 +872,26 @@
     if (typeof document !== 'undefined' && document.querySelector('dialog:modal')) {
       return
     }
-    if (dispatchWorkspaceShortcut(e, buildCommandSnapshot(), commandActions)) {
+    if (
+      dispatchWorkspaceShortcut(
+        e,
+        {
+          platform: keymapPlatform,
+          getColumnNav: buildColumnNavContext,
+          canTogglePanel,
+          getLayerState: () => ({
+            drawerOpen,
+            panelOpen,
+            searchOpen,
+            messageRowFocused: Boolean(
+              typeof document !== 'undefined' && document.activeElement?.closest('.ui-message-row'),
+            ),
+            canFocusComposer: Boolean(mainComposerRef),
+          }),
+        },
+        commandActions,
+      )
+    ) {
       e.preventDefault()
     }
   }

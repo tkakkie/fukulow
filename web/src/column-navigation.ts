@@ -7,8 +7,14 @@ export const COLUMN_RECENT_TOPICS_MAX = 5
 export const OTHER_SECTION_KEY = '__other__'
 
 export type ColumnNavItem =
-  | { readonly kind: 'channel'; readonly channelId: string; readonly unread: boolean }
-  | { readonly kind: 'topic'; readonly channelId: string; readonly topicId: string; readonly unread: boolean }
+  | { readonly kind: 'channel'; readonly channelId: string; readonly unread: boolean; readonly collapsed?: boolean }
+  | {
+      readonly kind: 'topic'
+      readonly channelId: string
+      readonly topicId: string
+      readonly unread: boolean
+      readonly collapsed?: boolean
+    }
 
 export type ColumnNavGroupInput = {
   readonly id: string | null
@@ -56,23 +62,24 @@ function isTopicUnread(
 
 /**
  * Builds the flat column-order list matching `ChannelList.svelte` + `DmList.svelte`:
- * custom sections in order, then other channels (skipping collapsed sections whose rows are hidden),
+ * custom sections in order, then other channels (keeping collapsed section rows marked `collapsed: true`
+ * as position anchors while skipping them as destinations),
  * with the selected Channel's recent Topics (up to 5, newest first) directly beneath it, followed by loaded DMs.
  */
 export function buildColumnNavItems(input: ColumnNavInput): ColumnNavItem[] {
-  const orderedChannelIds: string[] = []
+  const orderedChannels: { readonly id: string; readonly collapsed: boolean }[] = []
   const groups = input.sectionGroups ?? []
   if (groups.length > 0) {
     const visibleGroups = orderVisibleSectionGroups(groups)
     for (const group of visibleGroups) {
-      if (input.collapsedSections?.[sectionGroupKey(group.id)]) continue
+      const collapsed = Boolean(input.collapsedSections?.[sectionGroupKey(group.id)])
       for (const ch of group.channels) {
-        orderedChannelIds.push(ch.id)
+        orderedChannels.push({ id: ch.id, collapsed })
       }
     }
   } else {
     for (const ch of input.channels) {
-      orderedChannelIds.push(ch.id)
+      orderedChannels.push({ id: ch.id, collapsed: false })
     }
   }
 
@@ -81,11 +88,12 @@ export function buildColumnNavItems(input: ColumnNavInput): ColumnNavItem[] {
     : []
 
   const items: ColumnNavItem[] = []
-  for (const channelId of orderedChannelIds) {
+  for (const { id: channelId, collapsed } of orderedChannels) {
     items.push({
       kind: 'channel',
       channelId,
-      unread: isChannelUnread(channelId, input.channelUnreadCount),
+      unread: collapsed ? false : isChannelUnread(channelId, input.channelUnreadCount),
+      ...(collapsed ? { collapsed: true } : {}),
     })
     if (channelId === input.selectedChannelId) {
       for (const topic of recentTopics) {
@@ -93,7 +101,8 @@ export function buildColumnNavItems(input: ColumnNavInput): ColumnNavItem[] {
           kind: 'topic',
           channelId,
           topicId: topic.topicId,
-          unread: isTopicUnread(topic.topicId, input.topicUnreadCounts),
+          unread: collapsed ? false : isTopicUnread(topic.topicId, input.topicUnreadCounts),
+          ...(collapsed ? { collapsed: true } : {}),
         })
       }
     }
@@ -113,8 +122,9 @@ export function buildColumnNavItems(input: ColumnNavInput): ColumnNavItem[] {
 }
 
 /**
- * Steps to the previous or next item (optionally restricted to Unread items) in column order.
- * Returns `null` if no distinct destination exists.
+ * Steps to the previous or next visible item (optionally restricted to Unread items) in column order.
+ * Keeps a collapsed current row as the position anchor while skipping collapsed rows as destinations.
+ * Returns `null` if no distinct visible destination exists.
  */
 export function stepColumnNav(
   items: readonly ColumnNavItem[],
@@ -137,25 +147,23 @@ export function stepColumnNav(
 
   const delta = direction === 'next' ? 1 : -1
 
-  if (!unreadOnly) {
-    if (currentIndex === -1) {
-      return direction === 'next' ? items[0] : items[len - 1]
-    }
-    if (len === 1) return null
-    return items[(currentIndex + delta + len) % len]
-  }
-
   if (currentIndex === -1) {
     for (let step = 0; step < len; step++) {
       const idx = direction === 'next' ? step : len - 1 - step
-      if (items[idx].unread) return items[idx]
+      const candidate = items[idx]
+      if (candidate.collapsed) continue
+      if (unreadOnly && !candidate.unread) continue
+      return candidate
     }
     return null
   }
 
   for (let offset = 1; offset < len; offset++) {
     const idx = (currentIndex + delta * offset + len) % len
-    if (items[idx].unread) return items[idx]
+    const candidate = items[idx]
+    if (candidate.collapsed) continue
+    if (unreadOnly && !candidate.unread) continue
+    return candidate
   }
   return null
 }

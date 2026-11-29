@@ -20,22 +20,36 @@ import {
 import type { KeymapPlatform } from './keymap'
 import { matchGlobalShortcut, type KeyEventLike } from './keymap-match'
 
-export type WorkspaceCommandSnapshot = {
+export type WorkspaceColumnNavContext = {
   readonly organizationUnavailable: boolean
-  readonly channels: readonly PaletteChannelInput[]
-  readonly topics: readonly PaletteTopicInput[]
   readonly columnNav: ColumnNavInput
   readonly currentTarget: {
     readonly channelId: string | null
     readonly topicId: string | null
   }
-  readonly canTogglePanel: boolean
-  readonly panelOpen: boolean
+}
+
+export type WorkspaceLayerState = {
   readonly drawerOpen: boolean
+  readonly panelOpen: boolean
   readonly searchOpen: boolean
   readonly messageRowFocused: boolean
   readonly canFocusComposer: boolean
+}
+
+export type WorkspaceCommandSnapshot = WorkspaceColumnNavContext & {
+  readonly channels: readonly PaletteChannelInput[]
+  readonly topics: readonly PaletteTopicInput[]
+  readonly canTogglePanel: boolean
+  readonly panelOpen: boolean
   readonly platform: KeymapPlatform
+}
+
+export type WorkspaceShortcutContext = {
+  readonly platform: KeymapPlatform
+  readonly getColumnNav: (includeUnread: boolean) => WorkspaceColumnNavContext
+  readonly canTogglePanel: () => boolean
+  readonly getLayerState: () => WorkspaceLayerState
 }
 
 export type WorkspaceCommandActions = {
@@ -140,16 +154,16 @@ export function dispatchWorkspacePaletteCommand(
 
 /**
  * Dispatches a global window keyboard event using the shared command availability.
+ * Matches the key against the keymap first and queries only the state needed by the matched shortcut.
  * Returns `true` only when an available command handled the event (caller should `preventDefault`).
  */
 export function dispatchWorkspaceShortcut(
   event: KeyEventLike,
-  snapshot: WorkspaceCommandSnapshot,
+  context: WorkspaceShortcutContext,
   actions: WorkspaceCommandActions,
 ): boolean {
-  const shortcut = matchGlobalShortcut(event, snapshot.platform)
+  const shortcut = matchGlobalShortcut(event, context.platform)
   if (!shortcut) return false
-  const plan = resolveWorkspaceCommandPlan(snapshot)
 
   switch (shortcut) {
     case 'open-palette':
@@ -159,34 +173,46 @@ export function dispatchWorkspaceShortcut(
       actions.openShortcuts()
       return true
     case 'toggle-panel':
-      if (!plan.availability.togglePanel) return false
+      if (!context.canTogglePanel()) return false
       actions.togglePanel()
       return true
     case 'nav-prev':
-      return navigateColumnTarget(plan.navTargets.prev, actions)
-    case 'nav-next':
-      return navigateColumnTarget(plan.navTargets.next, actions)
+    case 'nav-next': {
+      const nav = context.getColumnNav(false)
+      const navItems = nav.organizationUnavailable ? [] : buildColumnNavItems(nav.columnNav)
+      return navigateColumnTarget(
+        stepColumnNav(navItems, nav.currentTarget, shortcut === 'nav-prev' ? 'prev' : 'next', false),
+        actions,
+      )
+    }
     case 'nav-prev-unread':
-      return navigateColumnTarget(plan.navTargets.prevUnread, actions)
-    case 'nav-next-unread':
-      return navigateColumnTarget(plan.navTargets.nextUnread, actions)
-    case 'close-layer':
-      if (snapshot.drawerOpen) {
+    case 'nav-next-unread': {
+      const nav = context.getColumnNav(true)
+      const navItems = nav.organizationUnavailable ? [] : buildColumnNavItems(nav.columnNav)
+      return navigateColumnTarget(
+        stepColumnNav(navItems, nav.currentTarget, shortcut === 'nav-prev-unread' ? 'prev' : 'next', true),
+        actions,
+      )
+    }
+    case 'close-layer': {
+      const layers = context.getLayerState()
+      if (layers.drawerOpen) {
         actions.closeDrawer()
         return true
       }
-      if (snapshot.panelOpen) {
+      if (layers.panelOpen) {
         actions.closePanel()
         return true
       }
-      if (snapshot.searchOpen) {
+      if (layers.searchOpen) {
         actions.closeSearch()
         return true
       }
-      if (snapshot.messageRowFocused && snapshot.canFocusComposer) {
+      if (layers.messageRowFocused && layers.canFocusComposer) {
         actions.focusComposer()
         return true
       }
       return false
+    }
   }
 }

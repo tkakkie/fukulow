@@ -96,7 +96,8 @@ describe('command-palette: grouping, filtering, availability and stable active I
 
     expect(stepPaletteActiveId(initial, 'channel:c1', 'next')).toBe('channel:c2')
     expect(stepPaletteActiveId(initial, 'channel:c1', 'prev')).toBe('action:open-shortcuts')
-    expect(stepPaletteActiveId(initial, null, 'next')).toBe('channel:c2')
+    expect(stepPaletteActiveId(initial, null, 'next')).toBe('channel:c1')
+    expect(stepPaletteActiveId(initial, null, 'prev')).toBe('action:open-shortcuts')
     expect(stepPaletteActiveId([], null, 'next')).toBeNull()
 
     // Insert a new channel above c2: active item stays c2
@@ -120,9 +121,10 @@ describe('command-palette: grouping, filtering, availability and stable active I
     })
     expect(resolveActivePaletteItem(inserted, 'channel:c2')?.id).toBe('channel:c2')
 
-    // Removing the active item falls back to the first item
+    // Removing the active item clears the active selection instead of falling back to the first item
     const removed = inserted.filter((item) => item.id !== 'channel:c2')
-    expect(resolveActivePaletteItem(removed, 'channel:c2')?.id).toBe('channel:c0')
+    expect(resolveActivePaletteItem(removed, 'channel:c2')).toBeNull()
+    expect(resolveActivePaletteItem(removed, null)).toBeNull()
     expect(resolveActivePaletteItem([], 'channel:c2')).toBeNull()
   })
 })

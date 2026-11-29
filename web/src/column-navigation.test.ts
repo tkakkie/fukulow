@@ -124,7 +124,7 @@ describe('column-navigation: Alt+↑/↓ and Alt+Shift+↑/↓ column order (doc
       selectedChannelId: 'c1',
     })
 
-    expect(items.map((item) => item.channelId)).toEqual(['c1', 'c2'])
+    expect(items.filter((item) => !item.collapsed).map((item) => item.channelId)).toEqual(['c1', 'c2'])
     expect(stepColumnNav(items, { channelId: 'c1', topicId: null }, 'next', false)).toEqual({
       kind: 'channel',
       channelId: 'c2',
@@ -146,7 +146,31 @@ describe('column-navigation: Alt+↑/↓ and Alt+Shift+↑/↓ column order (doc
       collapsedSections: { [sectionGroupKey(null)]: true },
       selectedChannelId: 'c1',
     })
-    expect(otherCollapsed.map((item) => item.channelId)).toEqual(['c1'])
+    expect(otherCollapsed.filter((item) => !item.collapsed).map((item) => item.channelId)).toEqual(['c1'])
     expect(stepColumnNav(otherCollapsed, { channelId: 'c1', topicId: null }, 'next', false)).toBeNull()
+  })
+
+  it('keeps the selected row as the position anchor when its section is collapsed and skips collapsed rows only as destinations', () => {
+    const items = buildColumnNavItems({
+      channels: [{ id: 'A' }, { id: 'B' }, { id: 'C' }, { id: 'D' }],
+      sectionGroups: [
+        { id: 'sec-a', channels: [{ id: 'A' }] },
+        { id: 'sec-b', channels: [{ id: 'B' }] },
+        { id: 'sec-cd', channels: [{ id: 'C' }, { id: 'D' }] },
+      ],
+      collapsedSections: { [sectionGroupKey('sec-b')]: true },
+      selectedChannelId: 'B',
+    })
+
+    expect(stepColumnNav(items, { channelId: 'B', topicId: null }, 'next', false)).toEqual({
+      kind: 'channel',
+      channelId: 'C',
+      unread: false,
+    })
+    expect(stepColumnNav(items, { channelId: 'B', topicId: null }, 'prev', false)).toEqual({
+      kind: 'channel',
+      channelId: 'A',
+      unread: false,
+    })
   })
 })

@@ -80,9 +80,29 @@
     }
   }
 
-  function buildSnapshot(): WorkspaceCommandSnapshot {
+  function buildColumnNavContext(includeUnread: boolean) {
     return {
       organizationUnavailable: false,
+      columnNav: {
+        channels,
+        selectedChannelId,
+        selectedChannelTopics: currentTopics,
+        ...(includeUnread
+          ? {
+              channelUnreadCount: (id: string) => (channels.find((c) => c.id === id)?.unread ? 1 : 0),
+              topicUnreadCounts: Object.fromEntries(
+                currentTopics.map((t) => [t.topicId, { unreadCount: t.unread ? 1 : 0 }]),
+              ),
+            }
+          : {}),
+      },
+      currentTarget: { channelId: selectedChannelId, topicId: activeTopicId },
+    }
+  }
+
+  function buildSnapshot(): WorkspaceCommandSnapshot {
+    return {
+      ...buildColumnNavContext(true),
       channels,
       topics: currentTopics.map((t) => ({
         topicId: t.topicId,
@@ -90,20 +110,8 @@
         channelName: selectedChannel.name,
         unread: t.unread,
       })),
-      columnNav: {
-        channels,
-        selectedChannelId,
-        selectedChannelTopics: currentTopics,
-        channelUnreadCount: (id) => (channels.find((c) => c.id === id)?.unread ? 1 : 0),
-        topicUnreadCounts: Object.fromEntries(currentTopics.map((t) => [t.topicId, { unreadCount: t.unread ? 1 : 0 }])),
-      },
-      currentTarget: { channelId: selectedChannelId, topicId: activeTopicId },
       canTogglePanel: true,
       panelOpen,
-      drawerOpen: false,
-      searchOpen: false,
-      messageRowFocused: false,
-      canFocusComposer: Boolean(composerEl),
       platform,
     }
   }
@@ -132,7 +140,24 @@
 
   function handleWindowKeydown(e: KeyboardEvent) {
     if (document.querySelector('dialog:modal')) return
-    if (dispatchWorkspaceShortcut(e, buildSnapshot(), actions)) {
+    if (
+      dispatchWorkspaceShortcut(
+        e,
+        {
+          platform,
+          getColumnNav: buildColumnNavContext,
+          canTogglePanel: () => true,
+          getLayerState: () => ({
+            drawerOpen: false,
+            panelOpen,
+            searchOpen: false,
+            messageRowFocused: false,
+            canFocusComposer: Boolean(composerEl),
+          }),
+        },
+        actions,
+      )
+    ) {
       e.preventDefault()
     }
   }

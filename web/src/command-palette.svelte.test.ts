@@ -88,6 +88,83 @@ describe('CommandPalette.svelte and ShortcutListDialog.svelte (#215)', () => {
     host.remove()
   })
 
+  it('clears the active selection and dispatches nothing on Enter when a live update removes the highlighted option', async () => {
+    const host = dom.doc.createElement('div')
+    dom.doc.body.appendChild(host)
+
+    const onselect = vi.fn<(command: PaletteCommand) => void>()
+    const nextUnreadItem: PaletteItem = {
+      id: 'action:nav-next-unread',
+      group: 'action',
+      label: '次の未読へ移動',
+      shortcut: '⌥⇧↓',
+      command: { kind: 'nav-next-unread' },
+    }
+    const state = $state({
+      open: true,
+      items: [
+        makeChannelItem('c1', 'general'),
+        makeChannelItem('c2', 'design'),
+        nextUnreadItem,
+      ] as PaletteItem[],
+    })
+
+    const instance = mount(CommandPalette, {
+      target: host as unknown as Element,
+      props: {
+        get open() { return state.open },
+        get items() { return state.items },
+        platform: 'mac',
+        onselect,
+        onclose: () => { state.open = false },
+      },
+    })
+    flushSync()
+    await tick()
+
+    const input = host.querySelector('input[role="combobox"]')!
+    expect(input).not.toBeNull()
+
+    // Highlight "next Unread" (3rd option: ArrowUp wraps from first option to last)
+    input.dispatchEvent(new MiniDomEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }))
+    flushSync()
+    await tick()
+
+    const unreadOption = host
+      .querySelectorAll('[role="option"]')
+      .find((el) => el.textContent?.includes('次の未読へ移動'))!
+    expect(unreadOption.getAttribute('aria-selected')).toBe('true')
+    expect(input.getAttribute('aria-activedescendant')).toBe(unreadOption.getAttribute('id'))
+
+    // Live update removes "next Unread" before Enter is pressed
+    state.items = [
+      makeChannelItem('c1', 'general'),
+      makeChannelItem('c2', 'design'),
+    ]
+    flushSync()
+    await tick()
+
+    // Active selection must be cleared, not silently moved to c1
+    expect(input.getAttribute('aria-activedescendant')).toBeNull()
+    expect(host.querySelectorAll('[role="option"][aria-selected="true"]')).toHaveLength(0)
+
+    // Pressing Enter with no explicit active option must not open any Channel
+    input.dispatchEvent(new MiniDomEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    flushSync()
+    expect(onselect).not.toHaveBeenCalled()
+
+    // Explicitly stepping with ArrowDown selects the first Channel again
+    input.dispatchEvent(new MiniDomEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
+    flushSync()
+    await tick()
+    const firstOption = host.querySelectorAll('[role="option"]')[0]
+    expect(firstOption.getAttribute('aria-selected')).toBe('true')
+    expect(input.getAttribute('aria-activedescendant')).toBe(firstOption.getAttribute('id'))
+
+    unmount(instance)
+    host.remove()
+  })
+
   it('restores focus to an explicit rail button invoker even when focus remained on the Composer', async () => {
     const host = dom.doc.createElement('div')
     dom.doc.body.appendChild(host)

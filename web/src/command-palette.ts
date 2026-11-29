@@ -209,22 +209,19 @@ export function filterAndGroupPaletteItems(
 }
 
 /**
- * Resolves the active listbox option by stable ID across live list updates,
- * falling back to the first option when `activeId` is absent or removed.
+ * Resolves the active listbox option by stable ID across live list updates.
+ * Returns `null` when `activeId` is absent or was removed from `flat` so live updates
+ * never silently retarget Enter to an unrelated option.
  */
 export function resolveActivePaletteItem(
   flat: readonly PaletteItem[],
   activeId: string | null,
 ): PaletteItem | null {
-  if (flat.length === 0) return null
-  if (activeId !== null) {
-    const found = flat.find((item) => item.id === activeId)
-    if (found) return found
-  }
-  return flat[0]
+  if (activeId === null || flat.length === 0) return null
+  return flat.find((item) => item.id === activeId) ?? null
 }
 
-/** Steps the active listbox option ID with wrap-around. */
+/** Steps the active listbox option ID with wrap-around, selecting the first or last option when none is active. */
 export function stepPaletteActiveId(
   flat: readonly PaletteItem[],
   activeId: string | null,
@@ -232,9 +229,11 @@ export function stepPaletteActiveId(
 ): string | null {
   if (flat.length === 0) return null
   const foundIndex = activeId !== null ? flat.findIndex((item) => item.id === activeId) : -1
-  const currentIndex = foundIndex >= 0 ? foundIndex : 0
+  if (foundIndex === -1) {
+    return direction === 'next' ? flat[0].id : flat[flat.length - 1].id
+  }
   const nextIndex = direction === 'next'
-    ? (currentIndex + 1) % flat.length
-    : (currentIndex - 1 + flat.length) % flat.length
+    ? (foundIndex + 1) % flat.length
+    : (foundIndex - 1 + flat.length) % flat.length
   return flat[nextIndex].id
 }
