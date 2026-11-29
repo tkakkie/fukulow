@@ -980,4 +980,107 @@ describe('retained inactive projection windows (#1183)', () => {
       await c.sync.close()
     }
   })
+
+  it('denial: between A9 revoke and C9, new Channel reads return no pre-revoke data while only the open Topic stays frozen', async () => {
+    const activity = createActivity({ watched: () => true })
+    const c = topicClient(activity)
+    try {
+      const mainMsg: Message = { ...channelMsg('A', 1), body: 'pre-revoke main body' }
+      const openTopicMsg: Message = { ...channelMsg('A', 2, 'T1'), body: 'pre-revoke open topic body' }
+      const otherTopicMsg: Message = { ...channelMsg('A', 3, 'T2'), body: 'pre-revoke other topic body' }
+      c.topicsApi.listTimeline.mockResolvedValueOnce(ok({
+        history_generation: GEN,
+        as_of_seq: 3,
+        has_more: false,
+        items: [
+          { kind: 'message', message: mainMsg },
+          { kind: 'topic', topic: { ...summary('T1', 2, 1), latest_message: openTopicMsg } },
+          { kind: 'topic', topic: { ...summary('T2', 3, 1), latest_message: otherTopicMsg } },
+        ],
+      }))
+      c.topicsApi.listTopicMessages.mockResolvedValueOnce(ok({
+        history_generation: GEN,
+        as_of_seq: 3,
+        has_more: false,
+        messages: [openTopicMsg],
+      }))
+      await c.sync.start()
+      c.handlers[0].onReady()
+      await c.sync.watch('A')
+      c.handlers[0].onEvent({ history_generation: GEN, type: 'subscribed', channel_id: 'A', caught_up_seq: 3 })
+      await flush()
+      await c.topics.loadTopic('A', 'T1')
+      await flush()
+      expect(c.topics.get('A').lines).toHaveLength(3)
+      expect(c.topics.get('A').topics).toHaveLength(2)
+      expect(c.topics.get('A').topic('T1').messages.map(m => m.id)).toEqual([openTopicMsg.id])
+
+      // A9 revoke arrives before C9 (channel_access_lost is NOT delivered yet).
+      c.topics.activityRevoke('A')
+      const timelineCalls = c.topicsApi.listTimeline.mock.calls.length
+      const listCalls = c.topicsApi.listTopics.mock.calls.length
+      const topicMsgCalls = c.topicsApi.listTopicMessages.mock.calls.length
+      const summaryCalls = c.topicsApi.getTopicSummary.mock.calls.length
+
+      // Only the already-displayed open Topic stays frozen; main window, Topic lines, summaries, other Topics, and countMessages expose no pre-revoke data.
+      expect(c.topics.get('A').unavailable).toBe(false)
+      expect(c.topics.get('A').topic('T1').messages.map(m => m.id)).toEqual([openTopicMsg.id])
+      expect(c.topics.get('A').lines).toEqual([])
+      expect(c.topics.get('A').topics).toEqual([])
+      expect(c.topics.get('A').main.asOfSeq).toBeUndefined()
+      expect(c.topics.get('A').topic('T2').messages).toEqual([])
+      expect([...c.topics.countMessages('A')].flatMap(iter => [...iter])).toEqual([])
+
+      // Cached Topic summary reads must return no pre-revoke baseline or latest_message.
+      const cachedT1 = await c.topics.readTopicSummary('A', 'T1', { asOfSeq: 0, readSeq: 0, after: 0 }, true)
+      const cachedT2 = await c.topics.readTopicSummary('A', 'T2', { asOfSeq: 0, readSeq: 0, after: 0 }, true)
+      expect(cachedT1).toBeUndefined()
+      expect(cachedT2).toBeUndefined()
+
+      // Other new reads of the Channel are fenced until C9 or re-grant.
+      const summaryRes = await c.topics.activitySummary('A', 'T1')
+      expect(summaryRes.ok).toBe(false)
+      await c.topics.loadSummary('A', 'T1')
+      await c.topics.ensureSummary('A', 'T2')
+      expect(await c.topics.loadMain('A')).toBe(false)
+      expect(await c.topics.loadMainLatest('A')).toBeUndefined()
+      await c.topics.loadList('A')
+      await c.topics.loadTopic('A', 'T2')
+      await c.topics.loadTopicLatest('A', 'T1')
+      await flush()
+
+      expect(c.topicsApi.listTimeline).toHaveBeenCalledTimes(timelineCalls)
+      expect(c.topicsApi.listTopics).toHaveBeenCalledTimes(listCalls)
+      expect(c.topicsApi.listTopicMessages).toHaveBeenCalledTimes(topicMsgCalls)
+      expect(c.topicsApi.getTopicSummary).toHaveBeenCalledTimes(summaryCalls)
+      expect(c.topics.get('A').lines).toEqual([])
+      expect(c.topics.get('A').topics).toEqual([])
+      expect(c.topics.get('A').topic('T2').messages).toEqual([])
+      expect(c.topics.get('A').topic('T1').messages.map(m => m.id)).toEqual([openTopicMsg.id])
+
+      // Incoming sync events between A9 and C9 do not repopulate the revoked window.
+      c.handlers[0].onEvent({ type: 'message', kind: 'create', seq: 4, message: channelMsg('A', 4) })
+      await flush()
+      expect(c.topics.get('A').lines).toEqual([])
+      expect(c.topics.get('A').topic('T1').messages.map(m => m.id)).toEqual([openTopicMsg.id])
+
+      // Re-grant drops the frozen pre-revoke window and allows fresh authorized reads.
+      c.topics.activityAccess('A')
+      expect(c.topics.get('A').topic('T1').messages).toEqual([])
+      expect(c.topics.get('A').lines).toEqual([])
+      const freshMsg: Message = { ...channelMsg('A', 10), body: 'post-regrant body' }
+      c.topicsApi.listTimeline.mockResolvedValueOnce(ok({
+        history_generation: GEN,
+        as_of_seq: 10,
+        has_more: false,
+        items: [{ kind: 'message', message: freshMsg }],
+      }))
+      expect(await c.topics.loadMain('A')).toBe(true)
+      await flush()
+      expect(c.topics.get('A').lines.map(l => l.kind === 'message' ? l.message.id : l.topicId)).toEqual([freshMsg.id])
+    } finally {
+      activity.close()
+      await c.sync.close()
+    }
+  })
 })

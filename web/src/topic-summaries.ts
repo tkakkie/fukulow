@@ -30,6 +30,8 @@ type SummaryWindow = {
   readonly summaries: Set<string>
   readonly summaryDemands: Map<string, number>
   readonly summaryRetries: Map<string, SummaryRetry>
+  readonly awaitingConfirmation: boolean
+  readonly revoked: boolean
 }
 
 type SummaryOptions = {
@@ -310,7 +312,7 @@ export function createTopicSummaries<W extends SummaryWindow>(options: SummaryOp
     const target = holdSummary(w, topic)
     if (!target) return
     const cached = w.baselines.get(topic)
-    if (allowCached && cached && target.idle()) {
+    if (allowCached && cached && target.idle() && !w.awaitingConfirmation && !w.revoked) {
       const startedAt = topicBaselineStarts.get(cached) ?? 0
       const asOfSeq = Math.max(requirement.asOfSeq, getChannel(channel)?.cursor ?? 0)
       if (coversTopicCounts({ ...requirement, asOfSeq }, cached.asOfSeq, cached.summary.read_seq, startedAt)) {
