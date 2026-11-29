@@ -689,6 +689,13 @@ async fn sixteen_concurrent_sends_leave_reserved_capacity_for_new_subscription(p
     .execute(&pool)
     .await
     .unwrap();
+    // Open the restricted app pool's connections before the burst so the COMMIT
+    // wait measures send progress without concurrent connection authentication.
+    let mut connections = Vec::new();
+    for _ in 0..f.state.pool.options().get_max_connections() {
+        connections.push(f.state.pool.acquire().await.unwrap());
+    }
+    drop(connections);
     let mut socket = connect_at(f.server.address, &foreign_token).await;
     let barrier = Arc::new(tokio::sync::Barrier::new(17));
     let mut sends = tokio::task::JoinSet::new();
