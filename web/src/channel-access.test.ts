@@ -32,6 +32,11 @@ it('tracks per-Channel revoked state, monotonic generations and multi-Channel ca
   expect(preRevokeSnapshot.isCurrent('A')).toBe(false)
   expect(preRevokeSnapshot.isCurrent('B')).toBe(true)
 
+  const redundantGen = access.grant('A')
+  expect(redundantGen).toBe(2)
+  expect(access.generation('A')).toBe(2)
+  expect(access.isCurrent('A', 2)).toBe(true)
+
   access.revoke('B')
   access.clearRevoked('B')
   expect(access.isRevoked('B')).toBe(false)
@@ -47,6 +52,7 @@ it('tracks per-Channel revoked state, monotonic generations and multi-Channel ca
   expect(changes).toEqual([
     { channelId: 'A', revoked: true, wasRevoked: false, generation: 1, kind: 'revoke' },
     { channelId: 'A', revoked: false, wasRevoked: true, generation: 2, kind: 'grant' },
+    { channelId: 'A', revoked: false, wasRevoked: false, generation: 2, kind: 'grant' },
     { channelId: 'B', revoked: true, wasRevoked: false, generation: 1, kind: 'revoke' },
     { channelId: 'B', revoked: false, wasRevoked: true, generation: 2, kind: 'clear' },
   ])
@@ -70,8 +76,14 @@ it('defer skips the transport call when access is revoked or advances before the
   expect(run).toHaveBeenCalledTimes(1)
 
   access.grant('A')
+  const redundantGrantPromise = access.defer('A', access.generation('A'), run, 'fallback')
+  access.grant('A')
+  expect(await redundantGrantPromise).toBe('live')
+  expect(run).toHaveBeenCalledTimes(2)
+
   const staleGenPromise = access.defer('A', access.generation('A'), run, 'fallback')
+  access.revoke('A')
   access.grant('A')
   expect(await staleGenPromise).toBe('fallback')
-  expect(run).toHaveBeenCalledTimes(1)
+  expect(run).toHaveBeenCalledTimes(2)
 })

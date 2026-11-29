@@ -46,7 +46,8 @@ export function createChannelAccess(): ChannelAccess {
   function transition(channelId: string, revoked: boolean, kind: ChannelAccessChange['kind']): number {
     const existing = entries.get(channelId)
     const wasRevoked = existing?.revoked === true
-    const nextGeneration = (existing?.generation ?? 0) + 1
+    const currentGeneration = existing?.generation ?? 0
+    const nextGeneration = kind === 'grant' && !wasRevoked ? currentGeneration : currentGeneration + 1
     entries.set(channelId, { revoked, unavailable: existing?.unavailable === true, generation: nextGeneration })
     notify({ channelId, revoked, wasRevoked, generation: nextGeneration, kind })
     return nextGeneration

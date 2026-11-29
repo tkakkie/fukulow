@@ -30,7 +30,7 @@ export function createNavigationTargets(reads: Reads, channelAccess?: ChannelAcc
       state = { topic, reply: idle }
       publish()
     } else if (change.kind === 'grant') {
-      generation++
+      if (change.wasRevoked) generation++
       key = ''
     }
   })

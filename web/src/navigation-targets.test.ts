@@ -158,3 +158,17 @@ it('re-grant after A9 revoke discards a late pre-revoke route lookup and loads f
   expect(resolver.get().topic).toEqual({ status: 'ready', name: 'Fresh Topic' })
   resolver.close()
 })
+
+it('redundant grant without prior revoke does not stall an in-flight route lookup', async () => {
+  const access = createChannelAccess()
+  let completeTopic!: (result: Result<TopicSummaryResponse>) => void
+  const topic = vi.fn(() => new Promise<Result<TopicSummaryResponse>>(resolve => { completeTopic = resolve }))
+  const resolver = createNavigationTargets({ topic, reply: async () => failure('reply_chain_not_found'), channelUnavailable: vi.fn() }, access)
+
+  const pending = resolver.load({ ...target, panel: null })
+  access.grant('channel')
+  completeTopic({ ok: true, data: { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 5, topic: { name: 'Loaded Topic' } } as TopicSummaryResponse })
+  await pending
+  expect(resolver.get().topic).toEqual({ status: 'ready', name: 'Loaded Topic' })
+  resolver.close()
+})

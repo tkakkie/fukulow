@@ -1085,3 +1085,122 @@ it('repeated revoke and gain cycles remove completed and dropped requests from R
     await client.sync.close()
   }
 })
+
+it('redundant grant without prior revoke lets an in-flight send refusal or timeout reach Rust', async () => {
+  // Case 1: server refusal reaches Rust and marks the pending row failed.
+  const refusalClient = controllerClient()
+  try {
+    await ready(refusalClient)
+    void refusalClient.sync.getTimeline('A').send('refused after redundant grant', { topic_name: 'T1' })
+    await flush()
+    const pendingBefore = refusalClient.sync.getTimeline('A').get().pending
+    expect(pendingBefore).toHaveLength(1)
+    expect(pendingBefore[0]).toMatchObject({ status: 'sending' })
+    const sendEffect = refusalClient.allEffects.filter(e => e.type === 'send' && e.channel === 'A').at(-1)!
+    expect(sendEffect).toBeDefined()
+
+    refusalClient.sync.channelAccess.grant('A')
+    ;(sendEffect.resolve as (r: unknown) => void)({ ok: false, kind: 'http', status: 400, error: 'validation_error' })
+    await flush()
+
+    expect(refusalClient.sync.getTimeline('A').get().pending[0]).toMatchObject({
+      clientMessageId: pendingBefore[0].clientMessageId,
+      status: 'failed',
+      retryable: false,
+      failureCode: 'validation_error',
+    })
+    expect(refusalClient.sync.requestCount()).toBe(0)
+  } finally {
+    await refusalClient.sync.close()
+  }
+
+  // Case 2: request timeout reaches Rust and moves the pending row to retryable unknown instead of staying sending.
+  const timeoutClient = controllerClient()
+  try {
+    await ready(timeoutClient)
+    void timeoutClient.sync.getTimeline('A').send('timed out after redundant grant', { topic_name: 'T1' })
+    await flush()
+    const pendingBefore = timeoutClient.sync.getTimeline('A').get().pending
+    expect(pendingBefore).toHaveLength(1)
+    expect(pendingBefore[0]).toMatchObject({ status: 'sending' })
+
+    timeoutClient.sync.channelAccess.grant('A')
+    await vi.advanceTimersByTimeAsync(30_000)
+    await flush()
+
+    expect(timeoutClient.sync.getTimeline('A').get().pending[0]).toMatchObject({
+      clientMessageId: pendingBefore[0].clientMessageId,
+      status: 'failed',
+      retryable: true,
+    })
+    expect(timeoutClient.sync.requestCount()).toBe(0)
+  } finally {
+    await timeoutClient.sync.close()
+  }
+})
+
+it('redundant grant without prior revoke lets an in-flight gap-fill history result or failure reach Rust', async () => {
+  // Case 1: in-flight gap-fill result is applied after a redundant grant.
+  const okClient = controllerClient()
+  try {
+    await ready(okClient)
+    await okClient.feed({ type: 'message', kind: 'create', seq: 102, channel: 'A', message: record(102) })
+    await vi.advanceTimersByTimeAsync(1_000)
+    await flush()
+    const gapFill = okClient.allEffects.filter(e => e.type === 'fetch_history' && e.channel === 'A' && e.page === 'after').at(-1)!
+    expect(gapFill).toBeDefined()
+
+    okClient.sync.channelAccess.grant('A')
+    ;(gapFill.resolve as (r: unknown) => void)({
+      ok: true,
+      data: {
+        history_generation: '00000000-0000-4000-8000-000000000515',
+        events: [{ type: 'message', kind: 'create', seq: 101, message: record(101) }],
+        has_more: false,
+      },
+    })
+    await flush()
+
+    expect(okClient.sync.get().channels.A.cursor).toBe(102)
+    expect(okClient.sync.getTimeline('A').get().messages.map(m => m.id)).toEqual(['id100', 'id101', 'id102'])
+    expect(okClient.sync.requestCount()).toBe(0)
+  } finally {
+    await okClient.sync.close()
+  }
+
+  // Case 2: in-flight gap-fill failure is forwarded to Rust so backoff schedules a replacement fetch.
+  const failClient = controllerClient()
+  try {
+    await ready(failClient)
+    await failClient.feed({ type: 'message', kind: 'create', seq: 102, channel: 'A', message: record(102) })
+    await vi.advanceTimersByTimeAsync(1_000)
+    await flush()
+    const firstFill = failClient.allEffects.filter(e => e.type === 'fetch_history' && e.channel === 'A' && e.page === 'after').at(-1)!
+    expect(firstFill).toBeDefined()
+
+    failClient.sync.channelAccess.grant('A')
+    ;(firstFill.resolve as (r: unknown) => void)({ ok: false, kind: 'network' })
+    await flush()
+
+    await vi.advanceTimersByTimeAsync(5_000)
+    await flush()
+    const retryFill = failClient.allEffects.filter(e => e.type === 'fetch_history' && e.channel === 'A' && e.page === 'after').at(-1)!
+    expect(retryFill).not.toBe(firstFill)
+
+    ;(retryFill.resolve as (r: unknown) => void)({
+      ok: true,
+      data: {
+        history_generation: '00000000-0000-4000-8000-000000000515',
+        events: [{ type: 'message', kind: 'create', seq: 101, message: record(101) }],
+        has_more: false,
+      },
+    })
+    await flush()
+
+    expect(failClient.sync.get().channels.A.cursor).toBe(102)
+    expect(failClient.sync.getTimeline('A').get().messages.map(m => m.id)).toEqual(['id100', 'id101', 'id102'])
+    expect(failClient.sync.requestCount()).toBe(0)
+  } finally {
+    await failClient.sync.close()
+  }
+})
