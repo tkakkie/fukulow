@@ -781,4 +781,110 @@ describe('first-paint measurement diagnostics (#954 R1)', () => {
       expect(serialized).not.toContain('INSERTED_OTHER_AUTHOR')
     })())
   })
+
+  it('excludes rows detached or with zero rect before the animation-frame sample instead of counting them as shifts', async () => {
+    await withProbeGlobals(({ doc, win, triggerMutation }) => (async () => {
+      const rafQueue: Array<() => void> = []
+      const g = globalThis as Record<string, unknown>
+      g.requestAnimationFrame = (cb: () => void) => {
+        rafQueue.push(cb)
+        return rafQueue.length
+      }
+      const flushRaf = () => {
+        while (rafQueue.length > 0) rafQueue.shift()!()
+      }
+
+      installFirstPaintProbe({ expectedOrg: 'org-1', expectedChannel: 'ch-1' })
+      const app = doc.createElement('div')
+      app.setAttribute('id', 'app')
+      const list = doc.createElement('div')
+      list.setAttribute('class', 'timeline-list')
+      app.appendChild(list)
+      doc.body.appendChild(app)
+
+      const makeRow = (initialSender: string, geom: { rowHeight: number; metaHeight: number; contentOffset: number; width?: number }) => {
+        const item = doc.createElement('div')
+        item.setAttribute('class', 'timeline-list__item')
+        const meta = doc.createElement('header')
+        meta.setAttribute('class', 'ui-message-row__meta')
+        const sender = doc.createElement('span')
+        sender.setAttribute('class', 'ui-message-row__sender')
+        sender.textContent = initialSender
+        const content = doc.createElement('div')
+        content.setAttribute('class', 'ui-message-row__content')
+        content.textContent = 'BODY_DETACHED_CHECK'
+        meta.appendChild(sender)
+        item.appendChild(meta)
+        item.appendChild(content)
+        ;(item as unknown as { getBoundingClientRect: () => DOMRect }).getBoundingClientRect = () =>
+          item.isConnected
+            ? ({ top: 100, width: geom.width ?? 300, height: geom.rowHeight } as DOMRect)
+            : ({ top: 0, width: 0, height: 0 } as DOMRect)
+        ;(meta as unknown as { getBoundingClientRect: () => DOMRect }).getBoundingClientRect = () =>
+          meta.isConnected
+            ? ({ top: 100, width: geom.width ?? 300, height: geom.metaHeight } as DOMRect)
+            : ({ top: 0, width: 0, height: 0 } as DOMRect)
+        ;(content as unknown as { getBoundingClientRect: () => DOMRect }).getBoundingClientRect = () =>
+          content.isConnected
+            ? ({ top: 100 + geom.contentOffset, width: geom.width ?? 300, height: geom.rowHeight > 0 ? 24 : 0 } as DOMRect)
+            : ({ top: 0, width: 0, height: 0 } as DOMRect)
+        return { item, sender, geom }
+      }
+
+      // Case 1: row is detached before the rAF sample runs.
+      const detachedRow = makeRow('メンバー', { rowHeight: 60, metaHeight: 20, contentOffset: 24 })
+      list.appendChild(detachedRow.item)
+      triggerMutation()
+      flushRaf()
+
+      detachedRow.sender.textContent = 'DETACHED_AUTHOR_NAME'
+      triggerMutation()
+      list.removeChild(detachedRow.item)
+      flushRaf()
+
+      const probe = win.__fp345 as {
+        relabelGeometrySamples: Array<{ maxDeltaPx: number }>
+        relabelGeometryExcluded?: { detached: number; zeroRect: number }
+      }
+      expect(probe.relabelGeometrySamples).toEqual([])
+      expect(probe.relabelGeometryExcluded).toEqual({ detached: 1, zeroRect: 0 })
+
+      // Case 2: connected row collapses to a zero rect before the rAF sample runs.
+      const zeroRectRow = makeRow('メンバー', { rowHeight: 60, metaHeight: 20, contentOffset: 24 })
+      list.appendChild(zeroRectRow.item)
+      triggerMutation()
+      flushRaf()
+
+      zeroRectRow.sender.textContent = 'ZERO_RECT_AUTHOR_NAME'
+      triggerMutation()
+      zeroRectRow.geom.rowHeight = 0
+      zeroRectRow.geom.metaHeight = 0
+      zeroRectRow.geom.contentOffset = 0
+      zeroRectRow.geom.width = 0
+      flushRaf()
+
+      expect(probe.relabelGeometrySamples).toEqual([])
+      expect(probe.relabelGeometryExcluded).toEqual({ detached: 1, zeroRect: 1 })
+
+      Object.assign(probe, {
+        fcpMs: 90,
+        wsConnectStartMs: 110,
+        wsOpenMs: 120,
+        wsSubscribeSentMs: 125,
+        wsSubscribedMs: 140,
+      })
+      const metrics = await extractRunMetricsInPage({
+        run: 1,
+        expectedOrg: 'org-1',
+        expectedChannel: 'ch-1',
+        settleTimeoutMs: 0,
+      })
+      expect(metrics.nameUpdateLayoutShift).toBe(0)
+      expect(metrics.relabelGeometryExcluded).toEqual({ detached: 1, zeroRect: 1 })
+      const serialized = JSON.stringify(metrics)
+      expect(serialized).not.toContain('DETACHED_AUTHOR_NAME')
+      expect(serialized).not.toContain('ZERO_RECT_AUTHOR_NAME')
+      expect(serialized).not.toContain('BODY_DETACHED_CHECK')
+    })())
+  })
 })

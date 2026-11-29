@@ -155,7 +155,7 @@ Keyboard first: every action has a keyboard path; frequent ones have shortcuts a
 - Individual commands beyond moving, panel and shortcut list come in follow-up Issues.
 
 ## 10. Japanese copy
-- Every Message view and announcement retains `名前（無効）` for deactivated authors (full-width parentheses, no space). Show the whole name and state as visible, ordinary accessible text in the sender label. Never use colour alone.
+- Every Message view and announcement retains `名前（無効）` for deactivated authors (full-width parentheses, no space). Long names truncate on one line with an ellipsis while keeping `（無効）` visible outside the ellipsis, revealing the full name on hover, row focus and tap; keep the full name and state as ordinary accessible text for screen readers. Never use colour alone.
 - Polite plain tone (です・ます), short; no exclamation marks; no blame.
 - Errors: what happened + what to do, for example `メッセージを読み込めませんでした。通信状況を確認して、もう一度お試しください。` Never show raw codes, HTTP status or English error values.
 - Desktop notifications (#413): `新しいダイレクトメッセージがあります` for DMs, else `新しいメンションがあります`; no body, sender, names or count.

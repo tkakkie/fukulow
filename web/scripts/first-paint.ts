@@ -253,6 +253,7 @@ export function installFirstPaintProbe({
     lastNameUpdateMs: null as number | null,
     lastNameUpdatePaintedMs: null as number | null,
     relabelGeometrySamples: [] as RelabelGeometrySample[],
+    relabelGeometryExcluded: { detached: 0, zeroRect: 0 },
     wsConnectStartMs: null as number | null,
     wsOpenMs: null as number | null,
     wsSubscribeSentMs: null as number | null,
@@ -277,19 +278,35 @@ export function installFirstPaintProbe({
   }
   const trackedRows = new WeakMap<Element, TrackedRowGeometry>()
 
-  const measureRowGeometry = (row: Element) => {
+  const isZeroRect = (rect: DOMRect | null): boolean =>
+    !rect ||
+    !Number.isFinite(rect.height) ||
+    rect.height <= 0 ||
+    (typeof rect.width === 'number' && (!Number.isFinite(rect.width) || rect.width <= 0))
+
+  const measureRowGeometry = (
+    row: Element,
+  ):
+    | { ok: true; rowHeight: number; metaHeight: number; contentOffset: number }
+    | { ok: false; reason: 'detached' | 'zeroRect' } => {
+    if ('isConnected' in row && !row.isConnected) {
+      return { ok: false, reason: 'detached' }
+    }
     const rowRect = typeof row.getBoundingClientRect === 'function' ? row.getBoundingClientRect() : null
     const meta = row.querySelector('.ui-message-row__meta')
     const content = row.querySelector('.ui-message-row__content')
     const metaRect = meta && typeof meta.getBoundingClientRect === 'function' ? meta.getBoundingClientRect() : null
     const contentRect = content && typeof content.getBoundingClientRect === 'function' ? content.getBoundingClientRect() : null
-    const rowHeight = rowRect && Number.isFinite(rowRect.height) ? rowRect.height : 0
-    const metaHeight = metaRect && Number.isFinite(metaRect.height) ? metaRect.height : 0
+    if (isZeroRect(rowRect) || isZeroRect(metaRect) || isZeroRect(contentRect)) {
+      return { ok: false, reason: 'zeroRect' }
+    }
+    const rowHeight = rowRect!.height
+    const metaHeight = metaRect!.height
     const contentOffset =
-      rowRect && contentRect && Number.isFinite(contentRect.top) && Number.isFinite(rowRect.top)
-        ? contentRect.top - rowRect.top
+      Number.isFinite(contentRect!.top) && Number.isFinite(rowRect!.top)
+        ? contentRect!.top - rowRect!.top
         : 0
-    return { rowHeight, metaHeight, contentOffset }
+    return { ok: true, rowHeight, metaHeight, contentOffset }
   }
 
   const isVisibleRow = (el: Element): boolean => {
@@ -340,9 +357,22 @@ export function installFirstPaintProbe({
       }
       const prev = trackedRows.get(row)
       if (!prev) {
-        trackedRows.set(row, { isPlaceholder, ...measureRowGeometry(row) })
+        const measured = measureRowGeometry(row)
+        if (measured.ok) {
+          trackedRows.set(row, {
+            isPlaceholder,
+            rowHeight: measured.rowHeight,
+            metaHeight: measured.metaHeight,
+            contentOffset: measured.contentOffset,
+          })
+        }
       } else if (prev.isPlaceholder && isNamed) {
         const after = measureRowGeometry(row)
+        if (!after.ok) {
+          state.relabelGeometryExcluded[after.reason] += 1
+          trackedRows.delete(row)
+          continue
+        }
         const deltaFrom = (curr: { rowHeight: number; metaHeight: number; contentOffset: number }): RelabelGeometrySample => {
           const bodyOffsetDeltaPx = Number(Math.abs(curr.contentOffset - prev.contentOffset).toFixed(6))
           const metaHeightDeltaPx = Number(Math.abs(curr.metaHeight - prev.metaHeight).toFixed(6))
@@ -352,11 +382,23 @@ export function installFirstPaintProbe({
         }
         const sample = deltaFrom(after)
         state.relabelGeometrySamples.push(sample)
-        trackedRows.set(row, { isPlaceholder: false, ...after })
+        trackedRows.set(row, {
+          isPlaceholder: false,
+          rowHeight: after.rowHeight,
+          metaHeight: after.metaHeight,
+          contentOffset: after.contentOffset,
+        })
         state.lastNameUpdateMs = performance.now()
         state.lastNameUpdatePaintedMs = null
         requestAnimationFrame(() => {
           const painted = measureRowGeometry(row)
+          if (!painted.ok) {
+            state.relabelGeometryExcluded[painted.reason] += 1
+            const idx = state.relabelGeometrySamples.indexOf(sample)
+            if (idx !== -1) state.relabelGeometrySamples.splice(idx, 1)
+            state.lastNameUpdatePaintedMs = performance.now()
+            return
+          }
           const paintedDelta = deltaFrom(painted)
           sample.bodyOffsetDeltaPx = Math.max(sample.bodyOffsetDeltaPx, paintedDelta.bodyOffsetDeltaPx)
           sample.metaHeightDeltaPx = Math.max(sample.metaHeightDeltaPx, paintedDelta.metaHeightDeltaPx)
@@ -365,7 +407,15 @@ export function installFirstPaintProbe({
           state.lastNameUpdatePaintedMs = performance.now()
         })
       } else if (prev.isPlaceholder && isPlaceholder) {
-        trackedRows.set(row, { isPlaceholder: true, ...measureRowGeometry(row) })
+        const measured = measureRowGeometry(row)
+        if (measured.ok) {
+          trackedRows.set(row, {
+            isPlaceholder: true,
+            rowHeight: measured.rowHeight,
+            metaHeight: measured.metaHeight,
+            contentOffset: measured.contentOffset,
+          })
+        }
       }
     }
   }
@@ -535,6 +585,7 @@ export async function extractRunMetricsInPage(args: {
         lastNameUpdateMs?: number | null
         lastNameUpdatePaintedMs?: number | null
         relabelGeometrySamples?: RelabelGeometrySample[]
+        relabelGeometryExcluded?: { detached: number; zeroRect: number }
         wsConnectStartMs: number
         wsOpenMs: number
         wsSubscribeSentMs: number
@@ -676,6 +727,12 @@ export async function extractRunMetricsInPage(args: {
     timelinePaintedMs: Number(s.timelinePaintedMs.toFixed(2)),
     firstNamedRowMs: s.firstNamedRowMs !== null ? Number(s.firstNamedRowMs.toFixed(2)) : null,
     nameUpdateLayoutShift,
+    relabelGeometryExcluded: s.relabelGeometryExcluded
+      ? {
+          detached: Number(s.relabelGeometryExcluded.detached) || 0,
+          zeroRect: Number(s.relabelGeometryExcluded.zeroRect) || 0,
+        }
+      : { detached: 0, zeroRect: 0 },
     apiCalls,
     channelReadMarks,
     timingChain: chain,

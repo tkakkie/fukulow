@@ -43,6 +43,7 @@ export type RunMetrics = {
   timelinePaintedMs: number
   firstNamedRowMs: number | null
   nameUpdateLayoutShift?: number
+  relabelGeometryExcluded?: { detached: number; zeroRect: number }
   directoryStartMs: number | null
   authorLookupStartMs: number | null
   apiCalls: ApiTiming[]

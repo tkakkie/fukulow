@@ -87,10 +87,46 @@
   }
 
   let replyBtnRef = $state<HTMLButtonElement | null>(null)
+  let senderNameRef = $state<HTMLSpanElement | null>(null)
+  let senderTruncated = $state(false)
+  let senderHovered = $state(false)
+  let rowFocused = $state(false)
+  let senderTapped = $state(false)
+  let revealDismissed = $state(false)
+  let pointerDownSeen = false
+  let wasRevealedOnDown = false
+
   const isRowFocusable = $derived(!pendingStatus && (focusable || Boolean(onopenreplies)))
   const linkTabindex = $derived<0 | -1>(
     Boolean(pendingStatus) || (isRowFocusable && rovingTabindex === 0) ? 0 : -1,
   )
+  const isDeactivatedSender = $derived(Boolean(senderName && senderName.endsWith('（無効）')))
+  const senderBaseName = $derived(
+    senderName && isDeactivatedSender ? senderName.slice(0, -'（無効）'.length) : (senderName ?? ''),
+  )
+  const senderRevealVisible = $derived(
+    Boolean(senderName) && senderTruncated && !revealDismissed && (senderHovered || rowFocused || senderTapped),
+  )
+
+  function checkSenderTruncated(): boolean {
+    const truncated = Boolean(senderNameRef && senderNameRef.scrollWidth > senderNameRef.clientWidth)
+    senderTruncated = truncated
+    return truncated
+  }
+
+  $effect(() => {
+    void senderName
+    const el = senderNameRef
+    if (!el) {
+      senderTruncated = false
+      return
+    }
+    senderTruncated = el.scrollWidth > el.clientWidth
+    if (!senderTruncated) {
+      senderTapped = false
+      revealDismissed = false
+    }
+  })
 
   const formattedTime = $derived(
     createdAt ? formatMessageTime(createdAt) : '',
@@ -98,7 +134,54 @@
 
   function handleFocus(e: FocusEvent) {
     if (!isRowFocusable || e.target !== e.currentTarget) return
+    checkSenderTruncated()
+    rowFocused = true
+    revealDismissed = false
     onrowfocus?.()
+  }
+
+  function handleBlur(e: FocusEvent) {
+    if (!isRowFocusable || e.target !== e.currentTarget) return
+    rowFocused = false
+    senderTapped = false
+    revealDismissed = false
+  }
+
+  function handleSenderPointerEnter(e: PointerEvent) {
+    if (e.pointerType === 'touch') return
+    checkSenderTruncated()
+    senderHovered = true
+    revealDismissed = false
+  }
+
+  function handleSenderPointerLeave(e: PointerEvent) {
+    if (e.pointerType === 'touch') return
+    senderHovered = false
+  }
+
+  function handleSenderPointerDown() {
+    checkSenderTruncated()
+    pointerDownSeen = true
+    wasRevealedOnDown = senderRevealVisible
+  }
+
+  function handleSenderClick(e: MouseEvent) {
+    const wasRevealed = pointerDownSeen ? wasRevealedOnDown : senderRevealVisible
+    pointerDownSeen = false
+    wasRevealedOnDown = false
+    if (!checkSenderTruncated()) {
+      senderTapped = false
+      revealDismissed = false
+      return
+    }
+    e.stopPropagation()
+    if (wasRevealed) {
+      senderTapped = false
+      revealDismissed = true
+    } else {
+      senderTapped = true
+      revealDismissed = false
+    }
   }
 
   function handleKeydown(e: KeyboardEvent) {
@@ -124,12 +207,24 @@
   tabindex={isRowFocusable ? rovingTabindex : -1}
   data-focusable={isRowFocusable ? 'true' : undefined}
   onfocus={isRowFocusable ? handleFocus : undefined}
+  onblur={isRowFocusable ? handleBlur : undefined}
   onkeydown={isRowFocusable ? handleKeydown : undefined}
 >
   {#if senderName || createdAt}
     <header class="ui-message-row__meta">
       {#if senderName}
-        <span class="ui-message-row__sender">{#if senderName.endsWith('（無効）')}<span class="ui-message-row__sender-name">{senderName.slice(0, -'（無効）'.length)}</span><span class="ui-message-row__sender-status">（無効）</span>{:else}<span class="ui-message-row__sender-name">{senderName}</span>{/if}</span>
+        <!-- Keyboard users reveal a truncated sender name via row focus (no extra tab stop per row; docs/ui.md §9, §10). -->
+        <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+        <span
+          class="ui-message-row__sender"
+          onpointerenter={handleSenderPointerEnter}
+          onpointerleave={handleSenderPointerLeave}
+          onpointerdown={handleSenderPointerDown}
+          onclick={handleSenderClick}
+        >{#if isDeactivatedSender}<span bind:this={senderNameRef} class="ui-message-row__sender-name">{senderBaseName}</span><span class="ui-message-row__sender-status">（無効）</span>{:else}<span bind:this={senderNameRef} class="ui-message-row__sender-name">{senderName}</span>{/if}</span>
+        {#if senderRevealVisible}
+          <span class="ui-message-row__sender-full" aria-hidden="true">{senderName}</span>
+        {/if}
       {/if}
       {#if createdAt}
         <time class="ui-message-row__time" datetime={createdAt}>{formattedTime}</time>
@@ -238,6 +333,7 @@
   }
 
   .ui-message-row__meta {
+    position: relative;
     display: flex;
     flex-wrap: nowrap;
     align-items: baseline;
@@ -264,6 +360,25 @@
   .ui-message-row__sender-status {
     flex-shrink: 0;
     white-space: nowrap;
+  }
+
+  .ui-message-row__sender-full {
+    position: absolute;
+    top: calc(100% + var(--space-4));
+    left: 0;
+    z-index: 10;
+    max-width: 100%;
+    padding: var(--space-4) var(--space-8);
+    border: 1px solid var(--border-input);
+    border-radius: var(--radius-8);
+    background-color: var(--surface);
+    color: var(--text);
+    font-size: var(--font-size-13);
+    font-weight: var(--font-weight-semibold);
+    line-height: var(--line-height-base);
+    white-space: normal;
+    overflow-wrap: anywhere;
+    pointer-events: none;
   }
 
   .ui-message-row__time {

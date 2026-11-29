@@ -185,4 +185,30 @@ describe('sender lookup scope', () => {
     await settle()
     expect(w.authors.get().get('alice')?.name).toBe('post-regrant')
   })
+
+  it('re-issues a fresh authorized lookup after an unrelated revoke even when directory refresh fails', async () => {
+    await w.start()
+    w.session.channels.selectHint('c2')
+    await settle()
+    w.net.subscribed('c2', 1)
+    w.authors.watch(['alice'], 'c2')
+    await settle()
+    expect(w.lookup).toHaveBeenCalledTimes(2)
+
+    // Unrelated Channel c1 is revoked while active Channel c2 has an in-flight lookup.
+    // Directory refresh fails (replaceMembers is never called), so recovery cannot depend on it.
+    w.net.event({ type: 'channel_access_revoked', channel_id: 'c1' })
+    await settle()
+
+    // Late pre-revoke response must still be rejected by the fence.
+    w.resolve(1, identity('alice', 'pre-revoke'))
+    await settle()
+    expect(w.authors.get().has('alice')).toBe(false)
+
+    // A fresh authorized lookup was issued and relabels alice.
+    expect(w.lookup).toHaveBeenCalledTimes(3)
+    w.resolve(2, identity('alice', 'post-revoke-fresh'))
+    await settle()
+    expect(w.authors.get().get('alice')?.name).toBe('post-revoke-fresh')
+  })
 })
