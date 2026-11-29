@@ -806,3 +806,72 @@ it('ignores access loss after unwatch without reconnecting', async () => {
     }
   }
 })
+
+it('A9 revoke hides timeline snapshots, drops live replay and gap-fill records, starts no history reads and still delivers C9', async () => {
+  const client = controllerClient()
+  try {
+    await ready(client)
+    const bLatest = (await client.feed({ type: 'watch', channel: 'B' })).find(e => e.type === 'fetch_history')!
+    await client.feed({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 1, type: 'history_result', respond_to: bLatest, messages: [record(1, 'B')], has_more: false })
+    await client.feed({ history_generation: '00000000-0000-4000-8000-000000000515', type: 'subscribed', channel_id: 'B', caught_up_seq: 1 })
+    expect(client.sync.getTimeline('A').get().messages.map(m => m.id)).toEqual(['id100'])
+
+    const effectsBefore = client.allEffects.length
+    client.sync.channelAccess.revoke('A')
+
+    // Subscription stays open until C9, while cached pre-revoke Messages are hidden.
+    expect(client.allEffects.slice(effectsBefore).filter(e => e.type === 'unsubscribe' && e.channel === 'A')).toHaveLength(0)
+    expect(client.sync.getTimeline('A').get()).toMatchObject({ status: 'ready', messages: [], hasOlder: false, loadingOlder: false })
+
+    // Live, gap-triggering and replay records for A are dropped; B still updates normally.
+    await client.feed({ type: 'message', kind: 'create', seq: 101, channel: 'A', message: record(101) })
+    await client.feed({ type: 'message', kind: 'create', seq: 103, channel: 'A', message: record(103) })
+    await vi.advanceTimersByTimeAsync(1_000)
+    await client.sync.getTimeline('A').loadOlder()
+    await client.sync.getTimeline('A').loadLatest()
+    expect(client.allEffects.slice(effectsBefore).filter(e => e.type === 'fetch_history' && e.channel === 'A')).toHaveLength(0)
+    expect(client.sync.get().channels.A.cursor).toBe(100)
+    expect(client.sync.getTimeline('A').get().messages).toEqual([])
+
+    await client.feed({ type: 'message', kind: 'create', seq: 2, channel: 'B', message: record(2, 'B') })
+    expect(client.sync.getTimeline('B').get().messages.map(m => m.id)).toEqual(['id1', 'id2'])
+
+    // C9 still reaches the open subscription.
+    await client.feed({ type: 'channel_access_lost', channel: 'A' })
+    expect(client.sync.get().channels.A.state).toBe('unavailable')
+    expect(client.sync.getTimeline('A').get()).toMatchObject({ status: 'unavailable', messages: [] })
+  } finally {
+    await client.sync.close()
+  }
+})
+
+it('re-grant after A9 revoke resets sync history and discards a late pre-revoke history response', async () => {
+  const client = controllerClient()
+  try {
+    await ready(client)
+    void client.sync.getTimeline('A').loadOlder()
+    await flush()
+    const preRevokeOlder = client.allEffects.filter(e => e.type === 'fetch_history' && e.channel === 'A' && e.page === 'before').at(-1)!
+    expect(preRevokeOlder).toBeDefined()
+
+    client.sync.channelAccess.revoke('A')
+    expect(client.sync.getTimeline('A').get().messages).toEqual([])
+
+    // Re-grant resets A and requests fresh latest history.
+    client.sync.channelAccess.grant('A')
+    await flush()
+    const freshLatest = client.allEffects.filter(e => e.type === 'fetch_history' && e.channel === 'A' && e.page === 'latest').at(-1)!
+    expect(freshLatest).toBeDefined()
+    const resolveFetch = (effect: typeof freshLatest, result: unknown) => (effect.resolve as (r: unknown) => void)(result)
+    resolveFetch(freshLatest, { ok: true, data: { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 110, messages: [record(110)], has_more: false } })
+    await flush()
+    expect(client.sync.getTimeline('A').get().messages.map(m => m.id)).toEqual(['id110'])
+
+    // Late pre-revoke response is discarded after re-grant.
+    resolveFetch(preRevokeOlder, { ok: true, data: { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 100, messages: [record(99)], has_more: false } })
+    await flush()
+    expect(client.sync.getTimeline('A').get().messages.map(m => m.id)).toEqual(['id110'])
+  } finally {
+    await client.sync.close()
+  }
+})

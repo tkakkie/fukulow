@@ -1,4 +1,5 @@
 import type { Message, Result, TopicSummaryResponse, ReplyChainPage } from './api'
+import type { ChannelAccess } from './channel-access'
 import type { NavigationTarget } from './navigation-url'
 import { createRequestDeadlines } from './request-deadlines'
 
@@ -11,7 +12,7 @@ type Reads = {
 }
 
 /** Resolves URL hints without rendering Topic/Reply content, owned/fenced by the Organization session. */
-export function createNavigationTargets(reads: Reads) {
+export function createNavigationTargets(reads: Reads, channelAccess?: ChannelAccess) {
   let state = { topic: idle, reply: idle }
   let generation = 0
   let key = ''
@@ -20,10 +21,24 @@ export function createNavigationTargets(reads: Reads) {
   const deadlines = createRequestDeadlines()
   const listeners = new Set<() => void>()
   const publish = () => listeners.forEach(listener => listener())
+  const stopAccess = channelAccess?.subscribe(change => {
+    if (closed || currentTarget?.channelId !== change.channelId) return
+    if (change.kind === 'revoke') {
+      generation++
+      deadlines.cancel()
+      const topic = state.topic.status === 'ready' ? state.topic : idle
+      state = { topic, reply: idle }
+      publish()
+    } else if (change.kind === 'grant') {
+      generation++
+      key = ''
+    }
+  })
   function bounded<T>(read: Promise<Result<T>>): Promise<Result<T>> {
     return deadlines.wait(read, { ok: false, kind: 'network' }, { timeoutMs: 10_000 })
   }
   async function load(target: NavigationTarget, retry = false) {
+    const previousTarget = currentTarget
     currentTarget = target
     const nextKey = JSON.stringify([target.channelId, target.topicId, target.panel?.startsWith('reply:') ? target.panel : null])
     if (closed || (!retry && nextKey === key)) return
@@ -31,6 +46,15 @@ export function createNavigationTargets(reads: Reads) {
     const mine = ++generation
     const channel = target.channelId
     const reply = target.panel?.startsWith('reply:') ? target.panel.slice(6) : null
+    if (channel && channelAccess?.isRevoked(channel)) {
+      deadlines.cancel()
+      const keepTopic = state.topic.status === 'ready' &&
+        previousTarget?.channelId === channel && previousTarget?.topicId === target.topicId
+      state = { topic: keepTopic ? state.topic : idle, reply: idle }
+      publish()
+      return
+    }
+    const accessGen = channel && channelAccess ? channelAccess.generation(channel) : undefined
     state = {
       topic: channel && target.topicId ? { status: 'loading', name: '' } : idle,
       reply: channel && reply ? { status: 'loading', name: '', targetId: reply } : idle,
@@ -38,7 +62,7 @@ export function createNavigationTargets(reads: Reads) {
     publish()
     if (!channel) return
     const apply = (slot: 'topic' | 'reply', result: Result<unknown>, name: string) => {
-      if (closed || mine !== generation) return
+      if (closed || mine !== generation || (channelAccess && accessGen !== undefined && !channelAccess.isCurrent(channel, accessGen))) return
       const unavailable = !result.ok && result.kind === 'http' && (result.status === 403 || result.status === 404)
       // Resource-not-found affects this hint only; Channel/Organization denial keeps C9/C10 semantics.
       if (unavailable && result.error !== 'topic_not_found' && result.error !== 'reply_chain_not_found' && result.error !== 'organization_unavailable') reads.channelUnavailable(channel)
@@ -72,6 +96,6 @@ export function createNavigationTargets(reads: Reads) {
       state = { topic: idle, reply: idle }; publish()
       if (currentTarget) void load(currentTarget)
     },
-    close() { closed = true; generation++; deadlines.cancel(); listeners.clear() },
+    close() { closed = true; stopAccess?.(); generation++; deadlines.cancel(); listeners.clear() },
   }
 }

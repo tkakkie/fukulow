@@ -163,6 +163,16 @@ impl Step<'_> {
                 }
             }
             Input::ChannelUnavailable { channel } => self.unavailable(channel),
+            Input::ChannelReset { channel: id } => {
+                if self.core.channels.contains_key(&id) {
+                    let watched = self.channel(id).watched;
+                    let unavailable = self.channel(id).state == Availability::Unavailable;
+                    self.clear_channel_history(id);
+                    if watched && !unavailable && self.core.session.running {
+                        self.history(id, Page::Latest, None);
+                    }
+                }
+            }
             Input::Unwatch { channel: id } => {
                 let connected = self.core.session.connected;
                 let c = self.channel(id);

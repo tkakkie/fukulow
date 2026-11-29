@@ -4,6 +4,7 @@ import { createNavigationTargets } from './navigation-targets'
 import { createSearchAnchor, SEARCH_WINDOW_LIMIT } from './search-anchor'
 import { createDefaultSearchSource } from './search-source'
 import * as api from './api'
+import { createChannelAccess } from './channel-access'
 import { createChannelCreation } from './channel-creation'
 import { createChannelMembers } from './channel-members'
 import type { MemberListAccess } from './members'
@@ -106,6 +107,7 @@ export function createSession(options: SessionOptions) {
   const observe = <T>(run: () => Promise<api.Result<T>>) => observeResponse(run, reportAccess)
   // These controllers report access through sync.reportAccess.
   const observeHistory = <T>(run: () => Promise<api.Result<T>>) => observeResponse(run)
+  const channelAccess = createChannelAccess()
   const channelRevokeListeners = new Set<(channelId: string) => void>()
   const activity = createActivity({
     kind: id => isDm(id) ? 'dm' : channels.isOrdinary(id) ? 'channel' : undefined,
@@ -119,11 +121,12 @@ export function createSession(options: SessionOptions) {
     ready: () => { dms?.ready(); sections.ready() },
     read: notice => unread.activityRead(notice.channel_id, notice.topic_id, notice.read_seq, true),
     revoke: id => {
+      channelAccess.revoke(id)
       options.initialTimeline?.discard(id)
       sections.hideChannel(id); dms?.access(id, true); channels.revoke(id); unread.activityRevoke(id); memberControllers.get(id)?.controller.unavailable()
       for (const listener of [...channelRevokeListeners]) listener(id)
     },
-    access: id => { options.initialTimeline?.discard(id); dms?.access(id); unread.activityAccess(id); topics.activityAccess(id) },
+    access: id => { channelAccess.grant(id); options.initialTimeline?.discard(id); dms?.access(id); unread.activityAccess(id); topics.activityAccess(id) },
     reconcile: () => unread.activityReconcile(),
     random: options.sync?.random,
   })
@@ -139,7 +142,7 @@ export function createSession(options: SessionOptions) {
   const topicSource = options.topicsApi ?? topicsApi(organizationId, () => history?.get().historyGeneration)
   const replySource = options.repliesApi ?? repliesApi(organizationId)
   const unreadSource = options.unreadApi ?? unreadApi(organizationId, () => history?.get().historyGeneration)
-  const topicComposition = createTopicSync({ ...options.sync, activity, selfId: options.selfId, organizationId,
+  const topicComposition = createTopicSync({ ...options.sync, activity, channelAccess, selfId: options.selfId, organizationId,
     isDm, initialTimeline: options.initialTimeline,
     api: { listChannelEvents: (channel, query) => observe(() => timeline.listChannelEvents(channel, query)),
       listMessages: (channel, query) => observe(() => timeline.listMessages(channel, query)),
@@ -163,6 +166,7 @@ export function createSession(options: SessionOptions) {
   const replyComposition = createReplySync(
     {
       ...options.sync,
+      channelAccess,
       selfId: options.selfId,
       organizationId,
       repliesApi: {
@@ -178,6 +182,7 @@ export function createSession(options: SessionOptions) {
   const { sync, unread } = createUnreadSync(
     {
       ...options.sync,
+      channelAccess,
       selfId: options.selfId,
       organizationId,
       refreshList: !options.channelsApi ? async () => { await Promise.resolve().then(() => channels.load()) } : undefined,
@@ -198,7 +203,7 @@ export function createSession(options: SessionOptions) {
   sync.unavailable = async () => reportOrganizationUnavailable()
   const replyCounts = createReplyCounts(sync, { replies, topics }, {
     api: (channel, body, signal) => observeHistory(() => options.replyCountsApi ? options.replyCountsApi(channel, body, signal) : api.getReplyCounts(organizationId, channel, body, signal)),
-    requestTimeoutMs: options.sync?.requestTimeoutMs, random: options.sync?.random,
+    requestTimeoutMs: options.sync?.requestTimeoutMs, random: options.sync?.random, channelAccess,
   })
   const moveChain = createMoveChain(sync, replies, {
     newId: options.sync?.newId, requestTimeoutMs: options.sync?.requestTimeoutMs,
@@ -212,7 +217,7 @@ export function createSession(options: SessionOptions) {
     topic: (channel, topic) => observe(() => topicSource.getTopicSummary(channel, topic)),
     reply: (channel, message) => observe(() => replySource.listReplyChain(channel, message, { limit: 1 })),
     channelUnavailable: channel => { void sync.channelUnavailable(channel) },
-  })
+  }, channelAccess)
   const searchAnchor = createSearchAnchor(sync, {
     timeline: ({ channelId }, query, signal) => observe(() => topicSource.listTimeline(channelId, query, signal)),
     messages: ({ channelId, topicId }, query, signal) => observe(() => topicId
@@ -223,7 +228,7 @@ export function createSession(options: SessionOptions) {
       const combined = account && signal ? AbortSignal.any([account, signal]) : account ?? signal
       return observe(() => replySource.listReplyChain(channelId, messageId, query, combined))
     },
-  })
+  }, channelAccess)
   const stopSearchBudget = searchAnchor.subscribe(() => {
     const view = searchAnchor.get()
     const target = view?.status === 'missing' || view?.target.replyRootId ? undefined : view?.target
@@ -396,7 +401,7 @@ export function createSession(options: SessionOptions) {
   const stopMemberAccess = sync.subscribe(() => {
     for (const [id, entry] of [...memberControllers]) {
       if (memberControllers.get(id) !== entry) continue
-      const lost = sync.get().organization === 'unavailable' || sync.get().channels[id]?.state === 'unavailable'
+      const lost = sync.get().organization === 'unavailable' || sync.get().channels[id]?.state === 'unavailable' || channelAccess.isRevoked(id)
       const wasLost = entry.lost
       entry.lost = lost
       if (lost) {
@@ -449,7 +454,7 @@ export function createSession(options: SessionOptions) {
         rawClose()
         return managed
       }
-      const lost = sync.get().organization === 'unavailable' || sync.get().channels[channel]?.state === 'unavailable'
+      const lost = sync.get().organization === 'unavailable' || sync.get().channels[channel]?.state === 'unavailable' || channelAccess.isRevoked(channel)
       const entry: MemberEntry = { controller: managed, lost }
       memberControllers.set(channel, entry)
       if (lost) managed.unavailable()
@@ -474,6 +479,7 @@ export function createSession(options: SessionOptions) {
       sections.close()
       dms?.close()
       void sync.close()
+      channelAccess.reset()
     },
   }
 }

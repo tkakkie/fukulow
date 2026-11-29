@@ -589,3 +589,67 @@ it('keeps previously displayed search Messages on terminal Organization loss and
     session.close()
   }
 })
+
+it('A9 revoke clears search anchor rows, blocks paging and fences a pending search page', async () => {
+  const delayed = deferred<Result<MessagePage>>()
+  const read = vi.fn(async (query?: ListMessagesQuery) => query?.after_seq === 40 ? delayed.promise
+    : query?.before_seq !== undefined ? page([], 100) : page([record(40)], 100, true))
+  const { anchor, session, net, ready } = client(read)
+  try {
+    await ready()
+    anchor.open(target)
+    await flush()
+    expect(anchor.get()?.messages.map(m => m.id)).toEqual(['id40'])
+
+    const paging = anchor.loadNewer()
+    await flush()
+    const callsBefore = read.mock.calls.length
+
+    net.event({ type: 'channel_access_revoked', channel_id: 'A' })
+    await flush()
+    expect(anchor.get()).toMatchObject({ status: 'missing', messages: [] })
+
+    delayed.resolve(page([record(50)], 100))
+    await paging
+    expect(anchor.get()).toMatchObject({ status: 'missing', messages: [] })
+
+    await anchor.loadOlder()
+    await anchor.loadNewer()
+    await anchor.retry()
+    anchor.open({ ...target, messageId: 'id41', createdSeq: 41 })
+    await flush()
+    expect(read).toHaveBeenCalledTimes(callsBefore)
+    expect(anchor.get()).toMatchObject({ status: 'missing', messages: [] })
+  } finally {
+    session.close()
+  }
+})
+
+it('re-grant after A9 revoke discards a late pre-revoke search anchor page', async () => {
+  const preRevoke = deferred<Result<MessagePage>>()
+  let phase: 'pre' | 'post' = 'pre'
+  const read = vi.fn(async (query?: ListMessagesQuery) => {
+    if (phase === 'pre' && query?.after_seq === 39) return preRevoke.promise
+    return query?.before_seq !== undefined ? page([], 200) : page([record(40)], 200)
+  })
+  const { anchor, session, net, ready } = client(read, 100, () => ({ watermark: phase === 'pre' ? 100 : 200, generation }))
+  try {
+    await ready()
+    anchor.open(target)
+    await flush()
+
+    net.event({ type: 'channel_access_revoked', channel_id: 'A' })
+    await flush()
+    expect(anchor.get()).toMatchObject({ status: 'missing', messages: [] })
+
+    phase = 'post'
+    net.event({ type: 'channel_access_gained', channel_id: 'A' })
+    await flushSearch()
+    anchor.open({ ...target, messageId: 'id40', createdSeq: 40 })
+    preRevoke.resolve(page([{ ...record(40), body: 'pre-revoke' }], 100))
+    await flushSearch()
+    expect(anchor.get()).toMatchObject({ status: 'ready', asOfSeq: 200, messages: [record(40)] })
+  } finally {
+    session.close()
+  }
+})

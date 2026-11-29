@@ -97,7 +97,7 @@ export type Input = (
   | { type: 'membership_checked'; connection: number; status?: Failure; error?: string }
   | { type: 'event'; connection: number; event: ServerEvent; subscription?: number }
   | { type: 'socket_frame'; connection: number; event: ServerEvent }
-  | { type: 'watch' | 'unwatch' | 'channel_unavailable' | 'refresh' | 'load_older'; channel: string }
+  | { type: 'watch' | 'unwatch' | 'channel_unavailable' | 'channel_reset' | 'refresh' | 'load_older'; channel: string }
   | (SendTarget & { replyRootId?: string; type: 'user_send'; channel: string; clientMessageId: string; body: string })
   | { type: 'user_retry' | 'user_discard'; channel: string; clientMessageId: string }
   | { type: 'events_result'; request: number; page: components['schemas']['ChannelEventPage'] }

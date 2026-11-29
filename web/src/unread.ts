@@ -1,4 +1,5 @@
 import * as api from './api'
+import { createChannelAccess, type ChannelAccess } from './channel-access'
 import { markChannelsRead } from './channels'
 import { createRequestDeadlines } from './request-deadlines'
 import type { ChannelList, Dm, MarkReadRequest, Message, ReadPosition, Result, TopicSummaryResponse, UnreadChannel } from './api'
@@ -44,7 +45,8 @@ type Channel = ReturnType<typeof channelState>
 type Visit = { id: symbol; scope: UnreadScope; boundary: number | null; unreadAtEntry: number | null; presented: Set<number>; covered: Coverage[]; needsPresentation: boolean; firstUnread?: UnreadRecord }
 
 /** Session/Organization-owned CRUD controller. The sync protocol supplies records and lifecycle only. */
-export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Topics; readTopicSummary?: Topics['readTopicSummary']; requestTimeoutMs?: number; refreshList?: () => Promise<void>; ensureList?: () => Promise<void>; refreshArchived?(): void; refreshDms?(): void; isDm?(id: string): boolean }) {
+export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Topics; readTopicSummary?: Topics['readTopicSummary']; requestTimeoutMs?: number; refreshList?: () => Promise<void>; ensureList?: () => Promise<void>; refreshArchived?(): void; refreshDms?(): void; isDm?(id: string): boolean; channelAccess?: ChannelAccess }) {
+  const channelAccess = options.channelAccess ?? sync.channelAccess ?? createChannelAccess()
   const channels = new Map<string, Channel>()
   const listeners = new Set<() => void>()
   const channelListeners = new Map<string, Set<() => void>>()
@@ -139,7 +141,7 @@ export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Top
     return true
   }
   const active = () => !closed && sync.get().running && sync.get().organization === 'available'
-  const watched = (id: string) => active() && sync.get().channels[id]?.watched === true && sync.get().channels[id]?.state !== 'unavailable' && !getChannel(id).stopped
+  const watched = (id: string) => active() && !channelAccess.isRevoked(id) && sync.get().channels[id]?.watched === true && sync.get().channels[id]?.state !== 'unavailable' && !channels.get(id)?.stopped
   const stopScope = (s: Scope) => {
     if (s.timer !== undefined) clearTimeout(s.timer)
     s.timer = undefined; s.operation = undefined; s.intent = undefined; s.queued = undefined
@@ -203,6 +205,7 @@ export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Top
     if (list) { queuedList = true; return }
     if (listTimer !== undefined) { clearTimeout(listTimer); listTimer = undefined }
     const token = Symbol(), generation = epoch, number = ++issue
+    const accessSnapshot = channelAccess.capture()
     list = token
     const tokens = new Map([...channels].filter(([id, c]) => eligible(id, c)).map(([id, c]) => [id, c.token]))
     const r = await request(() => options.api.listChannels(undefined, markChannelsRead([discovering ? 'initial' : 'reconcile'])))
@@ -212,6 +215,7 @@ export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Top
       const blocked = visitBlocked()
       const changed = new Set<string>()
       for (const row of r.data.channels) {
+        if (!accessSnapshot.isCurrent(row.id)) continue
         if (retryTokens && !discovering && !tokens.has(row.id)) continue
         const existing = channels.get(row.id)
         if (existing && tokens.get(row.id) !== existing.token) continue
@@ -355,10 +359,11 @@ export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Top
     const intent = s.intent
     if (!intent) return
     const token = Symbol(), generation = c.token
+    const accessGen = channelAccess.generation(v.scope.channel)
     const { historyEpoch, connection } = sync.get(), account = session
     s.operation = token
     const r = await request(() => options.api.markRead(v.scope, intent), v.scope.channel)
-    if (!isVisit(v) || c.token !== generation || s.operation !== token) return
+    if (!isVisit(v) || !channelAccess.isCurrent(v.scope.channel, accessGen) || c.token !== generation || s.operation !== token) return
     s.operation = undefined
     if (r.ok) {
       if (v.scope.topicId !== null) {
@@ -421,6 +426,7 @@ export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Top
     if (c.summaryReads.has(topic)) { c.queuedSummaries.add(topic); return }
     if (c.summaryTimers.has(topic)) return
     const operation = Symbol()
+    const accessGen = channelAccess.generation(id)
     c.summaryReads.set(topic, operation)
     let startedAt = 0
     const r = await request(async () => {
@@ -434,7 +440,7 @@ export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Top
       startedAt = read.startedAt
       return read.result
     }, id)
-    if (!watched(id) || c.token !== token || c.summaryReads.get(topic) !== operation) return
+    if (!watched(id) || !channelAccess.isCurrent(id, accessGen) || c.token !== token || c.summaryReads.get(topic) !== operation) return
     c.summaryReads.delete(topic)
     const queued = c.queuedSummaries.delete(topic)
     const superseded = ordinarySummaryFailure(r) && startedAt < (s.recovery?.invalidatedAt ?? 0)
@@ -531,6 +537,11 @@ export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Top
       ? syncChanged
       : new Set([...channels.keys(), ...Object.keys(next.channels)])
     for (const id of candidates) {
+      if (channelAccess.isRevoked(id)) {
+        const existing = channels.get(id)
+        if (existing) { fence(id, existing); channels.delete(id); changed.add(id) }
+        continue
+      }
       const existed = channels.has(id)
       const old = before.channels[id], now = next.channels[id]
       if (!selfChanged && old === now && existed) continue
@@ -637,12 +648,26 @@ export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Top
       }
     }
   }
+  const stopAccess = channelAccess.subscribe(change => {
+    if (change.kind === 'revoke') {
+      const c = channels.get(change.channelId)
+      if (c) fence(change.channelId, c)
+      channels.delete(change.channelId)
+      notify(change.channelId)
+    } else if (change.kind === 'grant' && change.wasRevoked) {
+      const c = channels.get(change.channelId)
+      if (c) fence(change.channelId, c)
+      channels.set(change.channelId, channelState())
+      notify(change.channelId)
+    }
+  })
   const unsubscribe = sync.subscribe(reconcile)
   const unsubscribeTopics = options.topics?.subscribe(topicChannels => {
     if (!active()) return
     const changed = new Set<string>()
     const targets = topicChannels && topicChannels.size > 0 ? topicChannels : channels.keys()
     for (const id of targets) {
+      if (channelAccess.isRevoked(id)) continue
       const c = channels.get(id)
       if (!c) continue
       if (collect(id, c) || visit?.scope.channel === id) changed.add(id)
@@ -665,6 +690,11 @@ export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Top
     }
   })
   function snapshot(id: string) {
+    if (channelAccess.isRevoked(id)) {
+      return { generation: null, asOfSeq: null, unreadCount: null, mentionUnreadCount: null,
+        main: { position: null, unreadCount: null, mentionUnreadCount: null, stopped: true, error: false },
+        topics: {}, entry: null, stopped: true, error: false }
+    }
     const c = channels.get(id)
     const topicRecords = new Map<string, UnreadRecord[]>()
     for (const m of c?.records.values() ?? []) if (m.topic_id !== null && c?.topics.has(m.topic_id)) {
@@ -692,7 +722,9 @@ export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Top
   }
   function leave(id?: symbol) {
     if (!visit || (id !== undefined && visit.id !== id)) return
-    const channel = visit.scope.channel, c = getChannel(channel)
+    const channel = visit.scope.channel
+    if (channelAccess.isRevoked(channel)) { visit = undefined; notify(channel); return }
+    const c = getChannel(channel)
     fence(channel, c); prune(c); notify(channel)
     if (!c.stopped) {
       // fence() drops in-flight and scheduled list retries for this Channel; restart any recovery they owned.
@@ -715,7 +747,7 @@ export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Top
     return () => { listeners.delete(listener) }
   }
   function acceptListBaseline(row: UnreadChannel) {
-    if (!completeCountFields(row)) return
+    if (!completeCountFields(row) || channelAccess.isRevoked(row.id)) return
     const c = getChannel(row.id)
     if (c.stopped) return
     c.archived = row.archived
@@ -766,13 +798,13 @@ export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Top
       notify(rows.map(row => row.id))
     },
     activityArchive(id: string, archived: boolean) {
-      if (!active()) return
+      if (!active() || channelAccess.isRevoked(id)) return
       const c = getChannel(id)
       if (c.stopped || c.archived === archived) return
       c.archived = archived; notify(id)
     },
     activityDmSnapshot(row: Dm, replace: boolean) {
-      if (!active() || !completeCountFields(row) || sync.get().channels[row.id]?.state === 'unavailable') return
+      if (!active() || channelAccess.isRevoked(row.id) || !completeCountFields(row) || sync.get().channels[row.id]?.state === 'unavailable') return
       const blocked = visitBlocked()
       let c = getChannel(row.id)
       if (c.stopped) return
@@ -820,7 +852,7 @@ export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Top
     refresh: () => refresh(),
     async enter(scope: UnreadScope) {
       leave()
-      if (!active() || !sync.get().channels[scope.channel]?.watched || sync.get().channels[scope.channel]?.state === 'unavailable') return
+      if (!active() || channelAccess.isRevoked(scope.channel) || !sync.get().channels[scope.channel]?.watched || sync.get().channels[scope.channel]?.state === 'unavailable') return
       let c = getChannel(scope.channel)
       if (c.stopped) { fence(scope.channel, c); channels.set(scope.channel, c = channelState()); void refresh() }
       const s = getScope(c, scope.topicId), wasStopped = s.stopped || s.error || s.recovery !== undefined
@@ -844,7 +876,7 @@ export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Top
     leave,
     visibility(value: boolean) {
       visible = value
-      if (visit) {
+      if (visit && !channelAccess.isRevoked(visit.scope.channel)) {
         const c = getChannel(visit.scope.channel), s = getScope(c, visit.scope.topicId)
         if (!value) {
           stopScope(s); deadlines.cancel(visit.scope.channel)
@@ -868,7 +900,7 @@ export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Top
       enqueue(visit)
     },
     replaceSession() { session++; reset() },
-    close() { closed = true; unsubscribe(); unsubscribeTopics?.(); unsubscribeSummaries?.(); reset(); listeners.clear(); channelListeners.clear() },
+    close() { closed = true; stopAccess(); unsubscribe(); unsubscribeTopics?.(); unsubscribeSummaries?.(); reset(); listeners.clear(); channelListeners.clear() },
   }
 }
 export type Unread = ReturnType<typeof createUnread>

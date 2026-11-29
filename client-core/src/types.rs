@@ -323,6 +323,9 @@ pub enum Input {
     ChannelUnavailable {
         channel: Uuid,
     },
+    ChannelReset {
+        channel: Uuid,
+    },
     Refresh {
         channel: Uuid,
     },

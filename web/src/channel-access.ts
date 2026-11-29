@@ -1,0 +1,74 @@
+export type ChannelAccessChange = {
+  channelId: string
+  revoked: boolean
+  wasRevoked: boolean
+  generation: number
+  kind: 'revoke' | 'grant' | 'clear'
+}
+
+export type ChannelAccessSnapshot = {
+  isCurrent(channelId: string): boolean
+}
+
+export type ChannelAccess = {
+  isRevoked(channelId: string): boolean
+  generation(channelId: string): number
+  isCurrent(channelId: string, expected: number): boolean
+  capture(): ChannelAccessSnapshot
+  revoke(channelId: string): number
+  grant(channelId: string): number
+  clearRevoked(channelId: string): void
+  subscribe(listener: (change: ChannelAccessChange) => void): () => void
+  reset(): void
+}
+
+type Entry = { revoked: boolean; generation: number }
+
+/** Per-Channel access state owner: tracks A9 revoke fences and monotonic access generations. */
+export function createChannelAccess(): ChannelAccess {
+  const entries = new Map<string, Entry>()
+  const listeners = new Set<(change: ChannelAccessChange) => void>()
+
+  const isRevoked = (channelId: string) => entries.get(channelId)?.revoked === true
+  const generation = (channelId: string) => entries.get(channelId)?.generation ?? 0
+  const isCurrent = (channelId: string, expected: number) => !isRevoked(channelId) && generation(channelId) === expected
+
+  function notify(change: ChannelAccessChange) {
+    for (const listener of [...listeners]) listener(change)
+  }
+
+  function transition(channelId: string, revoked: boolean, kind: ChannelAccessChange['kind']): number {
+    const existing = entries.get(channelId)
+    const wasRevoked = existing?.revoked === true
+    const nextGeneration = (existing?.generation ?? 0) + 1
+    entries.set(channelId, { revoked, generation: nextGeneration })
+    notify({ channelId, revoked, wasRevoked, generation: nextGeneration, kind })
+    return nextGeneration
+  }
+
+  return {
+    isRevoked,
+    generation,
+    isCurrent,
+    capture() {
+      const captured = new Map<string, number>()
+      for (const [id, entry] of entries) captured.set(id, entry.generation)
+      return {
+        isCurrent: (channelId: string) => !isRevoked(channelId) && (captured.get(channelId) ?? 0) === generation(channelId),
+      }
+    },
+    revoke: (channelId: string) => transition(channelId, true, 'revoke'),
+    grant: (channelId: string) => transition(channelId, false, 'grant'),
+    clearRevoked(channelId: string) {
+      if (!isRevoked(channelId)) return
+      transition(channelId, false, 'clear')
+    },
+    subscribe(listener: (change: ChannelAccessChange) => void) {
+      listeners.add(listener)
+      return () => { listeners.delete(listener) }
+    },
+    reset() {
+      entries.clear()
+    },
+  }
+}
