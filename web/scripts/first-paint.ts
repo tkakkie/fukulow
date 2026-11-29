@@ -25,6 +25,7 @@ import {
 import {
   ORG_B_MEMBER_SETUP_SQL,
   SCENARIO_WARMUP_RUNS,
+  fetchSwitchBackExpectedRowCount,
   measureChannelFirstVisitRun,
   measureOrgSwitchRun,
   measureSwitchBackRun,
@@ -268,6 +269,7 @@ export function installFirstPaintProbe({
     expectedUrlPrefix?: string | null
     trackSkeleton?: boolean
     snapshotPreviousRows?: boolean
+    switchBackExpectedRowCount?: number | null
   }
   let currentExpectedOrg = expectedOrg
   let currentExpectedChannel: string | null = expectedChannel
@@ -275,6 +277,7 @@ export function installFirstPaintProbe({
   let expectedUrlPrefix: string | null = null
   let ignoreMessageIds: Set<string> | null = null
   let trackSkeleton = false
+  let switchBackExpectedRowCount: number | null = null
 
   const state = {
     appMountMs: null as number | null,
@@ -395,14 +398,58 @@ export function installFirstPaintProbe({
     return msgId !== null && msgId !== undefined && ignoreMessageIds.has(msgId)
   }
 
+  const countMainTimelineRows = (): { rowCount: number; hasInViewportRow: boolean } => {
+    const msgRows = Array.from(document.querySelectorAll('#main-content [data-message-id]'))
+    const visibleRows = msgRows.filter((el) => !isIgnoredRow(el) && isVisibleRow(el))
+    if (visibleRows.length === 0) return { rowCount: 0, hasInViewportRow: false }
+    const hasInViewportRow = visibleRows.some(isInViewportNonZero)
+    let rowCount = visibleRows.length
+    for (const el of visibleRows) {
+      const rawSetSize = el.getAttribute('aria-setsize')
+      if (rawSetSize && /^\d+$/.test(rawSetSize)) {
+        const parsed = Number(rawSetSize)
+        if (parsed > rowCount) rowCount = parsed
+      }
+    }
+    return { rowCount, hasInViewportRow }
+  }
+
+  const isSkeletonRendered = (): boolean => {
+    const skeletons = document.querySelectorAll(
+      '#main-content .ui-skeleton, #main-content [aria-label="メッセージを読み込み中"]',
+    )
+    return Array.from(skeletons).some(isVisibleSkeleton)
+  }
+
+  const isMainTimelineLoading = (): boolean => {
+    for (let i = state.phaseApiStartIndex; i < state.apiCalls.length; i++) {
+      const c = state.apiCalls[i]
+      if (
+        c.method === 'GET' &&
+        c.path === '/api/v1/orgs/{org}/channels/{channel}/timeline' &&
+        c.end === null
+      ) {
+        return true
+      }
+    }
+    const main = document.getElementById('main-content')
+    if (main) {
+      if (main.getAttribute('aria-busy') === 'true') return true
+      const loadingEl = main.querySelector(
+        '.timeline-section[aria-busy="true"], .timeline-scroll[aria-busy="true"], .timeline-scroll[inert], .timeline-scroll--positioning, .timeline-older button[disabled]',
+      )
+      if (loadingEl) return true
+    }
+    return false
+  }
+
   const checkDom = () => {
     if (state.appMountMs === null) {
       const app = document.getElementById('app')
       if (app && app.childElementCount > 0) state.appMountMs = performance.now()
     }
     if (trackSkeleton && !state.skeletonSeen && state.firstRowMs === null) {
-      const skeletons = document.querySelectorAll('#main-content [aria-label="メッセージを読み込み中"]')
-      if (Array.from(skeletons).some(isVisibleSkeleton)) {
+      if (isSkeletonRendered()) {
         state.skeletonSeen = true
       }
     }
@@ -410,13 +457,28 @@ export function installFirstPaintProbe({
       const currentPath = window.location?.pathname ?? ''
       if (!currentPath.startsWith(expectedUrlPrefix)) return
       if (state.firstRowMs === null) {
-        const msgRows = document.querySelectorAll('#main-content [data-message-id]')
-        if (Array.from(msgRows).some((el) => !isIgnoredRow(el) && isVisibleRow(el) && isInViewportNonZero(el))) {
-          state.firstRowMs = performance.now()
-          if (state.timelinePaintedMs === null) {
-            requestAnimationFrame(() => {
-              if (state.timelinePaintedMs === null) state.timelinePaintedMs = performance.now()
-            })
+        if (switchBackExpectedRowCount !== null) {
+          const { rowCount, hasInViewportRow } = countMainTimelineRows()
+          const rowsReady =
+            rowCount >= switchBackExpectedRowCount &&
+            (switchBackExpectedRowCount === 0 || hasInViewportRow)
+          if (rowsReady && !isSkeletonRendered() && !isMainTimelineLoading()) {
+            state.firstRowMs = performance.now()
+            if (state.timelinePaintedMs === null) {
+              requestAnimationFrame(() => {
+                if (state.timelinePaintedMs === null) state.timelinePaintedMs = performance.now()
+              })
+            }
+          }
+        } else {
+          const msgRows = document.querySelectorAll('#main-content [data-message-id]')
+          if (Array.from(msgRows).some((el) => !isIgnoredRow(el) && isVisibleRow(el) && isInViewportNonZero(el))) {
+            state.firstRowMs = performance.now()
+            if (state.timelinePaintedMs === null) {
+              requestAnimationFrame(() => {
+                if (state.timelinePaintedMs === null) state.timelinePaintedMs = performance.now()
+              })
+            }
           }
         }
       }
@@ -425,9 +487,11 @@ export function installFirstPaintProbe({
       const items = document.querySelectorAll('.timeline-list .timeline-list__item')
       if (Array.from(items).some((el) => !isIgnoredRow(el) && isVisibleRow(el))) {
         state.timelineVisibleMs = performance.now()
-        requestAnimationFrame(() => {
-          if (state.timelinePaintedMs === null) state.timelinePaintedMs = performance.now()
-        })
+        if (switchBackExpectedRowCount === null) {
+          requestAnimationFrame(() => {
+            if (state.timelinePaintedMs === null) state.timelinePaintedMs = performance.now()
+          })
+        }
       }
     }
     // Track each row element through メンバー -> named and retain numeric geometry deltas only.
@@ -517,6 +581,8 @@ export function installFirstPaintProbe({
     templateAnyChannel = Boolean(opts.templateAnyChannel)
     expectedUrlPrefix = opts.expectedUrlPrefix ?? null
     trackSkeleton = Boolean(opts.trackSkeleton)
+    switchBackExpectedRowCount =
+      typeof opts.switchBackExpectedRowCount === 'number' ? opts.switchBackExpectedRowCount : null
     if (opts.snapshotPreviousRows !== false) {
       const prev = new Set<string>()
       for (const el of Array.from(document.querySelectorAll('[data-message-id]'))) {
@@ -556,7 +622,7 @@ export function installFirstPaintProbe({
     subtree: true,
     characterData: true,
     attributes: true,
-    attributeFilter: ['class', 'inert', 'aria-busy', 'hidden', 'aria-hidden', 'style'],
+    attributeFilter: ['class', 'inert', 'aria-busy', 'hidden', 'aria-hidden', 'style', 'disabled', 'aria-setsize'],
   })
   document.addEventListener('DOMContentLoaded', checkDom)
 
@@ -627,6 +693,9 @@ export function installFirstPaintProbe({
         if (record.end === null) {
           record.end = performance.now()
           resolveDone()
+          if (switchBackExpectedRowCount !== null && state.firstRowMs === null) {
+            queueMicrotask(checkDom)
+          }
         }
       }
       const origJson = response.json.bind(response)
@@ -653,6 +722,9 @@ export function installFirstPaintProbe({
     } catch (err) {
       record.end = performance.now()
       resolveDone()
+      if (switchBackExpectedRowCount !== null && state.firstRowMs === null) {
+        queueMicrotask(checkDom)
+      }
       throw err
     }
   }
@@ -1308,12 +1380,13 @@ async function main(): Promise<void> {
           }
           writeFileSync(resultsPath, JSON.stringify(report, null, 2))
         } else if (scenario === 'switch-back') {
+          const switchBackReadiness = await fetchSwitchBackExpectedRowCount(apiContext, orgId, hotChannelId)
           const rawCells: Record<string, SwitchBackRunMetrics[]> = {}
           const summaries: SwitchBackCellSummary[] = []
 
           for (const net of networkProfiles) {
             console.log(
-              `Measuring scenario=switch-back network=${net.label} (${SCENARIO_WARMUP_RUNS} warm-up + ${runsPerCell} recorded runs)...`,
+              `Measuring scenario=switch-back network=${net.label} (${SCENARIO_WARMUP_RUNS} warm-up + ${runsPerCell} recorded runs, expectedRowCount=${switchBackReadiness.expectedRowCount})...`,
             )
             for (let w = 1; w <= SCENARIO_WARMUP_RUNS; w++) {
               await measureSwitchBackRun({
@@ -1323,6 +1396,7 @@ async function main(): Promise<void> {
                 baseUrl,
                 network: net,
                 runNumber: -w,
+                expectedRowCount: switchBackReadiness.expectedRowCount,
                 installProbe: installFirstPaintProbe,
               })
             }
@@ -1336,6 +1410,7 @@ async function main(): Promise<void> {
                   baseUrl,
                   network: net,
                   runNumber: i,
+                  expectedRowCount: switchBackReadiness.expectedRowCount,
                   installProbe: installFirstPaintProbe,
                 }),
               )
@@ -1349,6 +1424,7 @@ async function main(): Promise<void> {
             ...reportEnvelope,
             scenario,
             scenarioWarmupRunsPerProfile: SCENARIO_WARMUP_RUNS,
+            switchBackReadiness,
             summaries,
             rawCells,
           }

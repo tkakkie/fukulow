@@ -1,6 +1,6 @@
 // In-SPA perceived-speed scenarios for #1184 (org-switch), #1183 (switch-back), and #1181 (channel-first-visit).
 import { setTimeout as delay } from 'node:timers/promises'
-import type { Browser, CDPSession, Page } from '@playwright/test'
+import type { APIRequestContext, Browser, CDPSession, Page } from '@playwright/test'
 import {
   summarizeNumbers,
   summarizeOptionalNumbers,
@@ -23,6 +23,36 @@ export const SCENARIO_TIMEOUT_MS = 30_000
 export const SCENARIO_SETTLE_MS = 1_000
 export const SCENARIO_WARMUP_RUNS = 2
 export const SWITCH_BACK_TIMELINE_WINDOW_MS = 2_000
+export const SWITCH_BACK_EXPECTED_ROWS_CAP = 50
+export const SWITCH_BACK_EXPECTED_ROWS_SOURCE = 'pre-run GET /api/v1/orgs/{org}/channels/{channel}/timeline'
+
+export function computeSwitchBackExpectedRowCount(serverHeldRows: number): number {
+  if (!Number.isInteger(serverHeldRows) || serverHeldRows < 0) {
+    throw new Error(`Invalid serverHeldRows "${serverHeldRows}"; expected a non-negative integer.`)
+  }
+  return Math.min(SWITCH_BACK_EXPECTED_ROWS_CAP, serverHeldRows)
+}
+
+export async function fetchSwitchBackExpectedRowCount(
+  apiContext: Pick<APIRequestContext, 'get'>,
+  orgId: string = ORG_A_ID,
+  channelId: string = HOT_CHANNEL_ID,
+): Promise<{ source: string; serverHeldRows: number; expectedRowCount: number }> {
+  const res = await apiContext.get(`/api/v1/orgs/${orgId}/channels/${channelId}/timeline`)
+  if (res.status() !== 200) {
+    throw new Error(`Pre-run switch-back timeline read failed with status ${res.status()}`)
+  }
+  const body = (await res.json()) as { items?: unknown }
+  if (!Array.isArray(body?.items)) {
+    throw new Error('Pre-run switch-back timeline response missing items array')
+  }
+  const serverHeldRows = body.items.length
+  return {
+    source: SWITCH_BACK_EXPECTED_ROWS_SOURCE,
+    serverHeldRows,
+    expectedRowCount: computeSwitchBackExpectedRowCount(serverHeldRows),
+  }
+}
 
 // Org B has 10 public Channels and 0 private Channels / Topics.
 // Inserting into users triggers unread_member_access (202611110201_unread_access.sql),
@@ -128,6 +158,7 @@ export type OrgSwitchCellSummary = {
 
 export type SwitchBackRawCapture = {
   run: number
+  expectedRowCount?: number
   targetChannelMatched: boolean
   firstRowMs: number | null
   timelinePaintedMs: number | null
@@ -141,6 +172,7 @@ export type SwitchBackRunMetrics = {
   run: number
   valid: boolean
   invalidReason: string | null
+  expectedRowCount: number
   targetChannelMatched: boolean
   firstRowMs: number | null
   timelinePaintedMs: number | null
@@ -158,7 +190,9 @@ export type SwitchBackCellSummary = {
   runs: number
   validRuns: number
   invalidRuns: number
+  incompletePageCount: number
   invalidReasons: Record<string, number>
+  expectedRowCount: number | null
   firstRowMs: PercentileSummary | null
   timelinePaintedMs: PercentileSummary | null
   wsResubscribedMs: PercentileSummary | null
@@ -262,6 +296,7 @@ export function classifyOrgSwitchRun(raw: OrgSwitchRawCapture): OrgSwitchRunMetr
 }
 
 export function classifySwitchBackRun(raw: SwitchBackRawCapture): SwitchBackRunMetrics {
+  const expectedRowCount = raw.expectedRowCount ?? SWITCH_BACK_EXPECTED_ROWS_CAP
   const windowEnd =
     raw.firstRowMs !== null ? raw.firstRowMs + SWITCH_BACK_TIMELINE_WINDOW_MS : Number.POSITIVE_INFINITY
   const listTimelineCalls = raw.apiCalls.filter(
@@ -275,7 +310,7 @@ export function classifySwitchBackRun(raw: SwitchBackRawCapture): SwitchBackRunM
   let invalidReason: string | null = raw.failureReason ?? null
   if (!invalidReason) {
     if (!raw.targetChannelMatched) invalidReason = 'target_channel_mismatch'
-    else if (raw.firstRowMs === null) invalidReason = 'missing_first_row'
+    else if (raw.firstRowMs === null) invalidReason = 'incomplete_page'
     else if (raw.timelinePaintedMs === null) invalidReason = 'missing_timeline_painted'
   }
 
@@ -283,6 +318,7 @@ export function classifySwitchBackRun(raw: SwitchBackRawCapture): SwitchBackRunM
     run: raw.run,
     valid: invalidReason === null,
     invalidReason,
+    expectedRowCount,
     targetChannelMatched: raw.targetChannelMatched,
     firstRowMs: raw.firstRowMs,
     timelinePaintedMs: raw.timelinePaintedMs,
@@ -407,6 +443,7 @@ export function summarizeSwitchBackCell(
   runs: SwitchBackRunMetrics[],
 ): SwitchBackCellSummary {
   const valid = runs.filter((r) => r.valid)
+  const incompletePageCount = runs.filter((r) => !r.valid && r.invalidReason === 'incomplete_page').length
   return {
     scenario: 'switch-back',
     network: network.label,
@@ -415,7 +452,9 @@ export function summarizeSwitchBackCell(
     runs: runs.length,
     validRuns: valid.length,
     invalidRuns: runs.length - valid.length,
+    incompletePageCount,
     invalidReasons: countInvalidReasons(runs),
+    expectedRowCount: runs[0]?.expectedRowCount ?? null,
     firstRowMs: summarizeOptionalNumbers(valid.map((r) => r.firstRowMs)),
     timelinePaintedMs: summarizeOptionalNumbers(valid.map((r) => r.timelinePaintedMs)),
     wsResubscribedMs: summarizeOptionalNumbers(valid.map((r) => r.wsResubscribedMs)),
@@ -694,8 +733,10 @@ export async function measureSwitchBackRun(options: {
   baseUrl: string
   network: ScenarioNetworkProfile
   runNumber: number
+  expectedRowCount?: number
   installProbe: (args: { expectedOrg: string; expectedChannel: string }) => void
 }): Promise<SwitchBackRunMetrics> {
+  const expectedRowCount = options.expectedRowCount ?? SWITCH_BACK_EXPECTED_ROWS_CAP
   const context = await options.browser.newContext({
     viewport: options.viewport,
     storageState: options.storageState,
@@ -760,6 +801,7 @@ export async function measureSwitchBackRun(options: {
     if (!clickedC2) {
       return classifySwitchBackRun({
         run: options.runNumber,
+        expectedRowCount,
         targetChannelMatched: false,
         firstRowMs: null,
         timelinePaintedMs: null,
@@ -794,7 +836,7 @@ export async function measureSwitchBackRun(options: {
     await applyRttProfile(cdp, options.network)
 
     const clickedC1 = await page.evaluate(
-      ({ orgA, c1 }) => {
+      ({ orgA, c1, expectedRows }) => {
         const btn = document.querySelector<HTMLButtonElement>(
           `li.channel-list__item[data-channel-id="${c1}"] button.ui-list-row`,
         )
@@ -809,6 +851,7 @@ export async function measureSwitchBackRun(options: {
                 expectedUrlPrefix?: string | null
                 trackSkeleton?: boolean
                 snapshotPreviousRows?: boolean
+                switchBackExpectedRowCount?: number | null
               }) => number
             }
           }
@@ -821,16 +864,18 @@ export async function measureSwitchBackRun(options: {
           expectedUrlPrefix: `/o/${orgA}/c/${c1}`,
           trackSkeleton: true,
           snapshotPreviousRows: true,
+          switchBackExpectedRowCount: expectedRows,
         })
         btn.click()
         return { ok: true as const }
       },
-      { orgA: ORG_A_ID, c1: HOT_CHANNEL_ID },
+      { orgA: ORG_A_ID, c1: HOT_CHANNEL_ID, expectedRows: expectedRowCount },
     )
 
     if (!clickedC1.ok) {
       return classifySwitchBackRun({
         run: options.runNumber,
+        expectedRowCount,
         targetChannelMatched: false,
         firstRowMs: null,
         timelinePaintedMs: null,
@@ -842,7 +887,7 @@ export async function measureSwitchBackRun(options: {
     }
 
     const expectedC1Path = `/o/${ORG_A_ID}/c/${HOT_CHANNEL_ID}`
-    let failureReason: string | null = null
+    let timedOut = false
     try {
       await page.waitForFunction(
         (expectedPath) => {
@@ -863,11 +908,11 @@ export async function measureSwitchBackRun(options: {
         { timeout: SCENARIO_TIMEOUT_MS },
       )
     } catch {
-      failureReason = 'timeout_30s'
+      timedOut = true
     }
 
     // Observe the full [switchStart, firstRow + 2,000 ms] window for /timeline GETs and WS resubscribe.
-    if (!failureReason) {
+    if (!timedOut) {
       await page.evaluate(async (windowMs) => {
         const s = (window as unknown as { __fp345?: { firstRowMs: number | null } }).__fp345
         const firstRowAbs = s?.firstRowMs
@@ -882,9 +927,16 @@ export async function measureSwitchBackRun(options: {
     const snapshot = await page.evaluate(extractPhaseMetricsInPage, {
       settleTimeoutMs: 500,
     })
+    const targetChannelMatched = snapshot.pathname === expectedC1Path
+    const failureReason = timedOut
+      ? targetChannelMatched
+        ? 'incomplete_page'
+        : 'timeout_30s'
+      : null
     return classifySwitchBackRun({
       run: options.runNumber,
-      targetChannelMatched: snapshot.pathname === expectedC1Path,
+      expectedRowCount,
+      targetChannelMatched,
       firstRowMs: snapshot.firstRowMs,
       timelinePaintedMs: snapshot.timelinePaintedMs,
       skeletonSeen: snapshot.skeletonSeen,
@@ -895,6 +947,7 @@ export async function measureSwitchBackRun(options: {
   } catch {
     return classifySwitchBackRun({
       run: options.runNumber,
+      expectedRowCount,
       targetChannelMatched: false,
       firstRowMs: null,
       timelinePaintedMs: null,

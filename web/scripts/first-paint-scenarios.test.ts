@@ -9,10 +9,14 @@ import {
   ORG_B_ID,
   ORG_B_MEMBER_SETUP_SQL,
   SWITCH_BACK_CHANNEL_2_ID,
+  SWITCH_BACK_EXPECTED_ROWS_CAP,
+  SWITCH_BACK_EXPECTED_ROWS_SOURCE,
   classifyChannelFirstVisitRun,
   classifyOrgSwitchRun,
   classifySwitchBackRun,
+  computeSwitchBackExpectedRowCount,
   extractPhaseMetricsInPage,
+  fetchSwitchBackExpectedRowCount,
   isOrgBChannelPathname,
   parseScenario,
   summarizeChannelFirstVisitCell,
@@ -267,6 +271,7 @@ describe('first-paint perceived-speed scenarios (#1184, #1183, #1181)', () => {
     expect(
       classifySwitchBackRun({
         run: 3,
+        expectedRowCount: 50,
         targetChannelMatched: true,
         firstRowMs: null,
         timelinePaintedMs: null,
@@ -274,7 +279,21 @@ describe('first-paint perceived-speed scenarios (#1184, #1183, #1181)', () => {
         wsResubscribedMs: null,
         apiCalls: [],
       }),
-    ).toMatchObject({ valid: false, invalidReason: 'missing_first_row' })
+    ).toMatchObject({ valid: false, invalidReason: 'incomplete_page', expectedRowCount: 50 })
+
+    expect(
+      classifySwitchBackRun({
+        run: 4,
+        expectedRowCount: 12,
+        targetChannelMatched: true,
+        firstRowMs: null,
+        timelinePaintedMs: null,
+        skeletonSeen: false,
+        wsResubscribedMs: null,
+        apiCalls: [],
+        failureReason: 'incomplete_page',
+      }),
+    ).toMatchObject({ valid: false, invalidReason: 'incomplete_page', expectedRowCount: 12 })
   })
 
   it('classifies channel-first-visit runs including authorLag and validity rules', () => {
@@ -700,5 +719,294 @@ describe('first-paint perceived-speed scenarios (#1184, #1183, #1181)', () => {
         'POST /api/v1/orgs/{org}/message-authors',
       ])
     })())
+  })
+
+  it('computes switch-back expectedRowCount as min(50, held) from pre-run timeline read', async () => {
+    expect(SWITCH_BACK_EXPECTED_ROWS_CAP).toBe(50)
+    expect(computeSwitchBackExpectedRowCount(0)).toBe(0)
+    expect(computeSwitchBackExpectedRowCount(12)).toBe(12)
+    expect(computeSwitchBackExpectedRowCount(50)).toBe(50)
+    expect(computeSwitchBackExpectedRowCount(100)).toBe(50)
+    expect(() => computeSwitchBackExpectedRowCount(-1)).toThrow(/serverHeldRows/)
+
+    const mockApiHeldLessThan50 = {
+      get: vi.fn(async () => ({
+        status: () => 200,
+        json: async () => ({ items: Array.from({ length: 12 }, (_, i) => ({ kind: 'message', id: `m-${i}` })) }),
+      })),
+    }
+    const lessRes = await fetchSwitchBackExpectedRowCount(mockApiHeldLessThan50 as never, ORG_A_ID, HOT_CHANNEL_ID)
+    expect(lessRes).toEqual({
+      source: SWITCH_BACK_EXPECTED_ROWS_SOURCE,
+      serverHeldRows: 12,
+      expectedRowCount: 12,
+    })
+    expect(mockApiHeldLessThan50.get).toHaveBeenCalledWith(`/api/v1/orgs/${ORG_A_ID}/channels/${HOT_CHANNEL_ID}/timeline`)
+
+    const mockApiHeldMoreThan50 = {
+      get: vi.fn(async () => ({
+        status: () => 200,
+        json: async () => ({ items: Array.from({ length: 65 }, (_, i) => ({ kind: 'message', id: `m-${i}` })) }),
+      })),
+    }
+    const moreRes = await fetchSwitchBackExpectedRowCount(mockApiHeldMoreThan50 as never, ORG_A_ID, HOT_CHANNEL_ID)
+    expect(moreRes).toEqual({
+      source: SWITCH_BACK_EXPECTED_ROWS_SOURCE,
+      serverHeldRows: 65,
+      expectedRowCount: 50,
+    })
+  })
+
+  it('switch-back readiness requires all three conditions (rows, no Skeleton, not loading) and supports held < 50', async () => {
+    const makeRow = (doc: MiniDocument, id: string, setSize?: number) => {
+      const item = doc.createElement('li')
+      item.setAttribute('class', 'timeline-list__item')
+      item.setAttribute('data-message-id', id)
+      if (setSize !== undefined) item.setAttribute('aria-setsize', String(setSize))
+      ;(item as unknown as { getBoundingClientRect: () => DOMRect }).getBoundingClientRect = () =>
+        ({ top: 100, left: 100, bottom: 160, right: 500, width: 400, height: 60 } as DOMRect)
+      return item
+    }
+
+    // Negative test 1: too few rows (< expectedRowCount), even with no Skeleton and not loading.
+    await withScenarioProbeGlobals(`/o/${ORG_A_ID}/c/${SWITCH_BACK_CHANNEL_2_ID}`, ({ doc, win, triggerMutation }) => (async () => {
+      installFirstPaintProbe({ expectedOrg: ORG_A_ID, expectedChannel: HOT_CHANNEL_ID })
+      const main = doc.createElement('main')
+      main.setAttribute('id', 'main-content')
+      const list = doc.createElement('ul')
+      list.setAttribute('class', 'timeline-list')
+      main.appendChild(list)
+      doc.body.appendChild(main)
+
+      const probe = win.__fp345 as {
+        beginPhase: (opts: Record<string, unknown>) => number
+        firstRowMs: number | null
+        timelinePaintedMs: number | null
+      }
+      probe.beginPhase({
+        expectedOrg: ORG_A_ID,
+        expectedChannel: HOT_CHANNEL_ID,
+        expectedUrlPrefix: `/o/${ORG_A_ID}/c/${HOT_CHANNEL_ID}`,
+        trackSkeleton: true,
+        snapshotPreviousRows: true,
+        switchBackExpectedRowCount: 50,
+      })
+      ;(win.history as History).pushState(null, '', `/o/${ORG_A_ID}/c/${HOT_CHANNEL_ID}`)
+
+      // Single truncated retained row (aria-setsize=1) must NOT be ready.
+      list.appendChild(makeRow(doc, 'msg-1', 1))
+      triggerMutation()
+      expect(probe.firstRowMs).toBeNull()
+      expect(probe.timelinePaintedMs).toBeNull()
+
+      // 49 rows (< 50) must still NOT be ready.
+      for (let i = 2; i <= 49; i++) list.appendChild(makeRow(doc, `msg-${i}`))
+      triggerMutation()
+      expect(probe.firstRowMs).toBeNull()
+      expect(probe.timelinePaintedMs).toBeNull()
+
+      // 50th row completes the page -> ready.
+      list.appendChild(makeRow(doc, 'msg-50'))
+      triggerMutation()
+      expect(probe.firstRowMs).not.toBeNull()
+      expect(probe.timelinePaintedMs).not.toBeNull()
+    })())
+
+    // Negative test 2: Skeleton is rendered, even with >= expectedRowCount rows and not loading.
+    await withScenarioProbeGlobals(`/o/${ORG_A_ID}/c/${SWITCH_BACK_CHANNEL_2_ID}`, ({ doc, win, triggerMutation }) => (async () => {
+      installFirstPaintProbe({ expectedOrg: ORG_A_ID, expectedChannel: HOT_CHANNEL_ID })
+      const main = doc.createElement('main')
+      main.setAttribute('id', 'main-content')
+      const list = doc.createElement('ul')
+      list.setAttribute('class', 'timeline-list')
+      main.appendChild(list)
+      doc.body.appendChild(main)
+
+      const probe = win.__fp345 as {
+        beginPhase: (opts: Record<string, unknown>) => number
+        firstRowMs: number | null
+        timelinePaintedMs: number | null
+        skeletonSeen: boolean
+      }
+      probe.beginPhase({
+        expectedOrg: ORG_A_ID,
+        expectedChannel: HOT_CHANNEL_ID,
+        expectedUrlPrefix: `/o/${ORG_A_ID}/c/${HOT_CHANNEL_ID}`,
+        trackSkeleton: true,
+        snapshotPreviousRows: true,
+        switchBackExpectedRowCount: 50,
+      })
+      ;(win.history as History).pushState(null, '', `/o/${ORG_A_ID}/c/${HOT_CHANNEL_ID}`)
+
+      const skeleton = doc.createElement('div')
+      skeleton.setAttribute('class', 'ui-skeleton')
+      skeleton.setAttribute('aria-busy', 'true')
+      skeleton.setAttribute('aria-label', 'メッセージを読み込み中')
+      main.appendChild(skeleton)
+      // Virtualized window reports aria-setsize=50, but Skeleton is still rendered.
+      for (let i = 1; i <= 12; i++) list.appendChild(makeRow(doc, `msg-${i}`, 50))
+      triggerMutation()
+      expect(probe.skeletonSeen).toBe(true)
+      expect(probe.firstRowMs).toBeNull()
+      expect(probe.timelinePaintedMs).toBeNull()
+
+      // Removing Skeleton satisfies all three conditions.
+      main.removeChild(skeleton)
+      triggerMutation()
+      expect(probe.firstRowMs).not.toBeNull()
+      expect(probe.timelinePaintedMs).not.toBeNull()
+    })())
+
+    // Negative test 3: main timeline is loading (in-flight GET /timeline or disabled older loader),
+    // even with >= expectedRowCount rows and no Skeleton.
+    await withScenarioProbeGlobals(`/o/${ORG_A_ID}/c/${SWITCH_BACK_CHANNEL_2_ID}`, ({ doc, win, triggerMutation }) => (async () => {
+      let resolveTimeline!: () => void
+      const pendingTimeline = new Promise<Response>((resolve) => {
+        resolveTimeline = () => resolve(new Response('{"items":[]}', { status: 200 }))
+      })
+      win.fetch = vi.fn(async () => pendingTimeline)
+      installFirstPaintProbe({ expectedOrg: ORG_A_ID, expectedChannel: HOT_CHANNEL_ID })
+      const fetchFn = win.fetch as typeof fetch
+
+      const main = doc.createElement('main')
+      main.setAttribute('id', 'main-content')
+      const olderWrap = doc.createElement('div')
+      olderWrap.setAttribute('class', 'timeline-older')
+      const olderBtn = doc.createElement('button')
+      olderWrap.appendChild(olderBtn)
+      const list = doc.createElement('ul')
+      list.setAttribute('class', 'timeline-list')
+      main.appendChild(olderWrap)
+      main.appendChild(list)
+      doc.body.appendChild(main)
+
+      const probe = win.__fp345 as {
+        beginPhase: (opts: Record<string, unknown>) => number
+        firstRowMs: number | null
+        timelinePaintedMs: number | null
+      }
+      probe.beginPhase({
+        expectedOrg: ORG_A_ID,
+        expectedChannel: HOT_CHANNEL_ID,
+        expectedUrlPrefix: `/o/${ORG_A_ID}/c/${HOT_CHANNEL_ID}`,
+        trackSkeleton: true,
+        snapshotPreviousRows: true,
+        switchBackExpectedRowCount: 50,
+      })
+      ;(win.history as History).pushState(null, '', `/o/${ORG_A_ID}/c/${HOT_CHANNEL_ID}`)
+
+      // Start an in-flight GET /timeline and render 50 rows with no Skeleton.
+      const timelineReq = fetchFn(`/api/v1/orgs/${ORG_A_ID}/channels/${HOT_CHANNEL_ID}/timeline`)
+      for (let i = 1; i <= 12; i++) list.appendChild(makeRow(doc, `msg-${i}`, 50))
+      triggerMutation()
+      expect(probe.firstRowMs).toBeNull()
+      expect(probe.timelinePaintedMs).toBeNull()
+
+      // Even after the fetch finishes, DOM loading indicator (.timeline-older button[disabled]) still blocks ready.
+      olderBtn.setAttribute('disabled', '')
+      resolveTimeline()
+      const res = await timelineReq
+      await res.json()
+      await Promise.resolve()
+      triggerMutation()
+      expect(probe.firstRowMs).toBeNull()
+      expect(probe.timelinePaintedMs).toBeNull()
+
+      // Clearing loading allows readiness to be recorded on that frame.
+      olderBtn.removeAttribute('disabled')
+      triggerMutation()
+      expect(probe.firstRowMs).not.toBeNull()
+      expect(probe.timelinePaintedMs).not.toBeNull()
+    })())
+
+    // min(50, held) rule with held < 50 (e.g. held = 12): 11 rows is not ready, 12 rows is ready.
+    await withScenarioProbeGlobals(`/o/${ORG_A_ID}/c/${SWITCH_BACK_CHANNEL_2_ID}`, ({ doc, win, triggerMutation }) => (async () => {
+      installFirstPaintProbe({ expectedOrg: ORG_A_ID, expectedChannel: HOT_CHANNEL_ID })
+      const main = doc.createElement('main')
+      main.setAttribute('id', 'main-content')
+      const list = doc.createElement('ul')
+      list.setAttribute('class', 'timeline-list')
+      main.appendChild(list)
+      doc.body.appendChild(main)
+
+      const probe = win.__fp345 as {
+        beginPhase: (opts: Record<string, unknown>) => number
+        firstRowMs: number | null
+        timelinePaintedMs: number | null
+      }
+      probe.beginPhase({
+        expectedOrg: ORG_A_ID,
+        expectedChannel: HOT_CHANNEL_ID,
+        expectedUrlPrefix: `/o/${ORG_A_ID}/c/${HOT_CHANNEL_ID}`,
+        trackSkeleton: true,
+        snapshotPreviousRows: true,
+        switchBackExpectedRowCount: computeSwitchBackExpectedRowCount(12),
+      })
+      ;(win.history as History).pushState(null, '', `/o/${ORG_A_ID}/c/${HOT_CHANNEL_ID}`)
+
+      for (let i = 1; i <= 11; i++) list.appendChild(makeRow(doc, `small-${i}`))
+      triggerMutation()
+      expect(probe.firstRowMs).toBeNull()
+      expect(probe.timelinePaintedMs).toBeNull()
+
+      list.appendChild(makeRow(doc, 'small-12'))
+      triggerMutation()
+      expect(probe.firstRowMs).not.toBeNull()
+      expect(probe.timelinePaintedMs).not.toBeNull()
+    })())
+  })
+
+  it('records and counts incomplete_page runs per cell in switch-back summary without inflating valid runs', () => {
+    const [rtt80] = parseNetworkProfiles('80')
+    const runs: SwitchBackRunMetrics[] = [
+      classifySwitchBackRun({
+        run: 1,
+        expectedRowCount: 50,
+        targetChannelMatched: true,
+        firstRowMs: 14,
+        timelinePaintedMs: 28,
+        skeletonSeen: false,
+        wsResubscribedMs: 90,
+        apiCalls: [],
+      }),
+      classifySwitchBackRun({
+        run: 2,
+        expectedRowCount: 50,
+        targetChannelMatched: true,
+        firstRowMs: null,
+        timelinePaintedMs: null,
+        skeletonSeen: false,
+        wsResubscribedMs: 85,
+        apiCalls: [],
+        failureReason: 'incomplete_page',
+      }),
+      classifySwitchBackRun({
+        run: 3,
+        expectedRowCount: 50,
+        targetChannelMatched: true,
+        firstRowMs: null,
+        timelinePaintedMs: null,
+        skeletonSeen: true,
+        wsResubscribedMs: null,
+        apiCalls: [],
+      }),
+    ]
+    const summary = summarizeSwitchBackCell(rtt80, runs)
+    expect(summary.runs).toBe(3)
+    expect(summary.validRuns).toBe(1)
+    expect(summary.invalidRuns).toBe(2)
+    expect(summary.incompletePageCount).toBe(2)
+    expect(summary.invalidReasons).toEqual({ incomplete_page: 2 })
+    expect(summary.expectedRowCount).toBe(50)
+    expect(summary.firstRowMs).toEqual({ p50: 14, p90: 14, p95: 14, max: 14 })
+    expect(summary.skeletonSeenCount).toBe(0)
+
+    const allIncomplete = summarizeSwitchBackCell(rtt80, [runs[1], runs[2]])
+    expect(allIncomplete.validRuns).toBe(0)
+    expect(allIncomplete.invalidRuns).toBe(2)
+    expect(allIncomplete.incompletePageCount).toBe(2)
+    expect(allIncomplete.invalidReasons).toEqual({ incomplete_page: 2 })
+    expect(allIncomplete.firstRowMs).toBeNull()
+    expect(allIncomplete.timelinePaintedMs).toBeNull()
   })
 })
