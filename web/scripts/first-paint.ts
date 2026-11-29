@@ -25,7 +25,8 @@ import {
 import {
   ORG_B_MEMBER_SETUP_SQL,
   SCENARIO_WARMUP_RUNS,
-  fetchSwitchBackExpectedRowCount,
+  SWITCH_BACK_FIXTURE_HELD_ROWS,
+  SWITCH_BACK_FIXTURE_SOURCE,
   measureChannelFirstVisitRun,
   measureOrgSwitchRun,
   measureSwitchBackRun,
@@ -33,6 +34,7 @@ import {
   summarizeChannelFirstVisitCell,
   summarizeOrgSwitchCell,
   summarizeSwitchBackCell,
+  verifySwitchBackExpectedRowCount,
   type ChannelFirstVisitCellSummary,
   type ChannelFirstVisitRunMetrics,
   type OrgSwitchCellSummary,
@@ -252,6 +254,7 @@ export function installFirstPaintProbe({
     seq: number
     method: string
     path: string
+    rawPathname: string
     search: string
     readId: string | null
     label: string
@@ -278,6 +281,9 @@ export function installFirstPaintProbe({
   let ignoreMessageIds: Set<string> | null = null
   let trackSkeleton = false
   let switchBackExpectedRowCount: number | null = null
+  let phaseEpoch = 0
+  let pendingSwitchBackPaintRaf = false
+  let switchBackCandidateFirstRowMs: number | null = null
 
   const state = {
     appMountMs: null as number | null,
@@ -398,20 +404,49 @@ export function installFirstPaintProbe({
     return msgId !== null && msgId !== undefined && ignoreMessageIds.has(msgId)
   }
 
-  const countMainTimelineRows = (): { rowCount: number; hasInViewportRow: boolean } => {
-    const msgRows = Array.from(document.querySelectorAll('#main-content [data-message-id]'))
-    const visibleRows = msgRows.filter((el) => !isIgnoredRow(el) && isVisibleRow(el))
-    if (visibleRows.length === 0) return { rowCount: 0, hasInViewportRow: false }
-    const hasInViewportRow = visibleRows.some(isInViewportNonZero)
-    let rowCount = visibleRows.length
-    for (const el of visibleRows) {
-      const rawSetSize = el.getAttribute('aria-setsize')
-      if (rawSetSize && /^\d+$/.test(rawSetSize)) {
-        const parsed = Number(rawSetSize)
-        if (parsed > rowCount) rowCount = parsed
+  const isVisibleInScrollport = (el: Element, scrollRect: DOMRect): boolean => {
+    if ('isConnected' in el && !el.isConnected) return false
+    if (typeof el.getBoundingClientRect !== 'function') return false
+    const rect = el.getBoundingClientRect()
+    if (
+      !rect ||
+      !Number.isFinite(rect.width) ||
+      !Number.isFinite(rect.height) ||
+      rect.width <= 0 ||
+      rect.height <= 0
+    ) {
+      return false
+    }
+    return (
+      rect.bottom > scrollRect.top &&
+      rect.top < scrollRect.bottom &&
+      rect.right > scrollRect.left &&
+      rect.left < scrollRect.right
+    )
+  }
+
+  const countMainTimelineRows = (): number => {
+    const scrollEl = document.querySelector('#main-content .timeline-scroll')
+    if (!scrollEl || ('isConnected' in scrollEl && !scrollEl.isConnected)) return 0
+    if (typeof scrollEl.getBoundingClientRect !== 'function') return 0
+    const scrollRect = scrollEl.getBoundingClientRect()
+    if (
+      !scrollRect ||
+      !Number.isFinite(scrollRect.width) ||
+      !Number.isFinite(scrollRect.height) ||
+      scrollRect.width <= 0 ||
+      scrollRect.height <= 0
+    ) {
+      return 0
+    }
+    const msgRows = Array.from(scrollEl.querySelectorAll('[data-message-id]'))
+    let count = 0
+    for (const el of msgRows) {
+      if (!isIgnoredRow(el) && isVisibleRow(el) && isVisibleInScrollport(el, scrollRect)) {
+        count += 1
       }
     }
-    return { rowCount, hasInViewportRow }
+    return count
   }
 
   const isSkeletonRendered = (): boolean => {
@@ -422,13 +457,16 @@ export function installFirstPaintProbe({
   }
 
   const isMainTimelineLoading = (): boolean => {
-    for (let i = state.phaseApiStartIndex; i < state.apiCalls.length; i++) {
+    const targetTimelinePathname =
+      currentExpectedOrg && currentExpectedChannel
+        ? `/api/v1/orgs/${currentExpectedOrg}/channels/${currentExpectedChannel}/timeline`
+        : null
+    for (let i = 0; i < state.apiCalls.length; i++) {
       const c = state.apiCalls[i]
-      if (
-        c.method === 'GET' &&
-        c.path === '/api/v1/orgs/{org}/channels/{channel}/timeline' &&
-        c.end === null
-      ) {
+      if (c.method !== 'GET' || c.end !== null) continue
+      if (targetTimelinePathname !== null) {
+        if (c.rawPathname === targetTimelinePathname) return true
+      } else if (c.path === '/api/v1/orgs/{org}/channels/{channel}/timeline') {
         return true
       }
     }
@@ -441,6 +479,19 @@ export function installFirstPaintProbe({
       if (loadingEl) return true
     }
     return false
+  }
+
+  const isSwitchBackReadyNow = (): boolean => {
+    if (switchBackExpectedRowCount === null) return false
+    if (expectedUrlPrefix !== null) {
+      const currentPath = window.location?.pathname ?? ''
+      if (!currentPath.startsWith(expectedUrlPrefix)) return false
+    }
+    return (
+      countMainTimelineRows() >= switchBackExpectedRowCount &&
+      !isSkeletonRendered() &&
+      !isMainTimelineLoading()
+    )
   }
 
   const checkDom = () => {
@@ -458,17 +509,30 @@ export function installFirstPaintProbe({
       if (!currentPath.startsWith(expectedUrlPrefix)) return
       if (state.firstRowMs === null) {
         if (switchBackExpectedRowCount !== null) {
-          const { rowCount, hasInViewportRow } = countMainTimelineRows()
-          const rowsReady =
-            rowCount >= switchBackExpectedRowCount &&
-            (switchBackExpectedRowCount === 0 || hasInViewportRow)
-          if (rowsReady && !isSkeletonRendered() && !isMainTimelineLoading()) {
-            state.firstRowMs = performance.now()
-            if (state.timelinePaintedMs === null) {
+          if (isSwitchBackReadyNow()) {
+            if (switchBackCandidateFirstRowMs === null) {
+              switchBackCandidateFirstRowMs = performance.now()
+            }
+            if (!pendingSwitchBackPaintRaf) {
+              pendingSwitchBackPaintRaf = true
+              const epoch = phaseEpoch
               requestAnimationFrame(() => {
-                if (state.timelinePaintedMs === null) state.timelinePaintedMs = performance.now()
+                if (epoch !== phaseEpoch) return
+                pendingSwitchBackPaintRaf = false
+                if (state.timelinePaintedMs !== null) return
+                if (!isSwitchBackReadyNow()) {
+                  switchBackCandidateFirstRowMs = null
+                  return
+                }
+                const paintedNow = performance.now()
+                if (state.firstRowMs === null) {
+                  state.firstRowMs = switchBackCandidateFirstRowMs ?? paintedNow
+                }
+                state.timelinePaintedMs = paintedNow
               })
             }
+          } else {
+            switchBackCandidateFirstRowMs = null
           }
         } else {
           const msgRows = document.querySelectorAll('#main-content [data-message-id]')
@@ -574,8 +638,29 @@ export function installFirstPaintProbe({
       }
     }
   }
+  const baseObserverOptions: MutationObserverInit = {
+    childList: true,
+    subtree: true,
+    characterData: true,
+    attributes: true,
+    attributeFilter: ['class', 'inert', 'aria-busy', 'hidden', 'aria-hidden', 'style'],
+  }
+  const switchBackObserverOptions: MutationObserverInit = {
+    childList: true,
+    subtree: true,
+    characterData: true,
+    attributes: true,
+    attributeFilter: ['class', 'inert', 'aria-busy', 'hidden', 'aria-hidden', 'style', 'disabled'],
+  }
+  let observerExpandedForSwitchBack = false
+  const domObserver = new MutationObserver(checkDom)
+  domObserver.observe(document, baseObserverOptions)
+
   state.checkDom = checkDom
   state.beginPhase = (opts: BeginPhaseOptions): number => {
+    phaseEpoch += 1
+    pendingSwitchBackPaintRaf = false
+    switchBackCandidateFirstRowMs = null
     currentExpectedOrg = opts.expectedOrg
     currentExpectedChannel = opts.expectedChannel ?? null
     templateAnyChannel = Boolean(opts.templateAnyChannel)
@@ -583,6 +668,12 @@ export function installFirstPaintProbe({
     trackSkeleton = Boolean(opts.trackSkeleton)
     switchBackExpectedRowCount =
       typeof opts.switchBackExpectedRowCount === 'number' ? opts.switchBackExpectedRowCount : null
+    const needsSwitchBackObserver = switchBackExpectedRowCount !== null
+    if (needsSwitchBackObserver !== observerExpandedForSwitchBack) {
+      domObserver.disconnect()
+      domObserver.observe(document, needsSwitchBackObserver ? switchBackObserverOptions : baseObserverOptions)
+      observerExpandedForSwitchBack = needsSwitchBackObserver
+    }
     if (opts.snapshotPreviousRows !== false) {
       const prev = new Set<string>()
       for (const el of Array.from(document.querySelectorAll('[data-message-id]'))) {
@@ -617,13 +708,6 @@ export function installFirstPaintProbe({
       }
     }
   }
-  new MutationObserver(checkDom).observe(document, {
-    childList: true,
-    subtree: true,
-    characterData: true,
-    attributes: true,
-    attributeFilter: ['class', 'inert', 'aria-busy', 'hidden', 'aria-hidden', 'style', 'disabled', 'aria-setsize'],
-  })
   document.addEventListener('DOMContentLoaded', checkDom)
 
   const counts = new Map<string, number>()
@@ -674,6 +758,7 @@ export function installFirstPaintProbe({
       seq: state.apiCalls.length + 1,
       method,
       path,
+      rawPathname: parsedUrl.pathname,
       search: parsedUrl.search,
       readId,
       label,
@@ -693,7 +778,7 @@ export function installFirstPaintProbe({
         if (record.end === null) {
           record.end = performance.now()
           resolveDone()
-          if (switchBackExpectedRowCount !== null && state.firstRowMs === null) {
+          if (switchBackExpectedRowCount !== null && state.timelinePaintedMs === null) {
             queueMicrotask(checkDom)
           }
         }
@@ -722,7 +807,7 @@ export function installFirstPaintProbe({
     } catch (err) {
       record.end = performance.now()
       resolveDone()
-      if (switchBackExpectedRowCount !== null && state.firstRowMs === null) {
+      if (switchBackExpectedRowCount !== null && state.timelinePaintedMs === null) {
         queueMicrotask(checkDom)
       }
       throw err
@@ -1210,6 +1295,16 @@ async function main(): Promise<void> {
       }
       const spkiHashes = await getServerSpkiHashes(Number(port))
 
+      const switchBackReadiness =
+        scenario === 'switch-back'
+          ? await verifySwitchBackExpectedRowCount(apiContext, {
+              orgId,
+              channelId: hotChannelId,
+              fixtureHeldRows: SWITCH_BACK_FIXTURE_HELD_ROWS,
+              fixtureSource: SWITCH_BACK_FIXTURE_SOURCE,
+            })
+          : null
+
       // Trust Caddy's ephemeral SPKI at the CertVerifier layer so Chromium's HTTP disk cache
       // stores immutable static assets just like a production CA-signed deployment.
       const browser = await chromium.launch({
@@ -1380,7 +1475,9 @@ async function main(): Promise<void> {
           }
           writeFileSync(resultsPath, JSON.stringify(report, null, 2))
         } else if (scenario === 'switch-back') {
-          const switchBackReadiness = await fetchSwitchBackExpectedRowCount(apiContext, orgId, hotChannelId)
+          if (!switchBackReadiness) {
+            throw new Error('Setup failure: missing pre-warmup switchBackReadiness')
+          }
           const rawCells: Record<string, SwitchBackRunMetrics[]> = {}
           const summaries: SwitchBackCellSummary[] = []
 

@@ -24,7 +24,16 @@ export const SCENARIO_SETTLE_MS = 1_000
 export const SCENARIO_WARMUP_RUNS = 2
 export const SWITCH_BACK_TIMELINE_WINDOW_MS = 2_000
 export const SWITCH_BACK_EXPECTED_ROWS_CAP = 50
-export const SWITCH_BACK_EXPECTED_ROWS_SOURCE = 'pre-run GET /api/v1/orgs/{org}/channels/{channel}/timeline'
+export const SWITCH_BACK_FIXTURE_SOURCE = 'load/hot-plans/seed.sql'
+export const SWITCH_BACK_FIXTURE_HELD_ROWS = 100_000
+
+export type SwitchBackReadinessConfig = {
+  source: string
+  fixtureHeldRows: number
+  expectedRowCount: number
+  serverWindowRows: number
+  verifiedBeforeWarmup: true
+}
 
 export function computeSwitchBackExpectedRowCount(serverHeldRows: number): number {
   if (!Number.isInteger(serverHeldRows) || serverHeldRows < 0) {
@@ -33,24 +42,42 @@ export function computeSwitchBackExpectedRowCount(serverHeldRows: number): numbe
   return Math.min(SWITCH_BACK_EXPECTED_ROWS_CAP, serverHeldRows)
 }
 
-export async function fetchSwitchBackExpectedRowCount(
+export async function verifySwitchBackExpectedRowCount(
   apiContext: Pick<APIRequestContext, 'get'>,
-  orgId: string = ORG_A_ID,
-  channelId: string = HOT_CHANNEL_ID,
-): Promise<{ source: string; serverHeldRows: number; expectedRowCount: number }> {
+  options: {
+    orgId?: string
+    channelId?: string
+    fixtureHeldRows?: number
+    fixtureSource?: string
+  } = {},
+): Promise<SwitchBackReadinessConfig> {
+  const orgId = options.orgId ?? ORG_A_ID
+  const channelId = options.channelId ?? HOT_CHANNEL_ID
+  const fixtureHeldRows = options.fixtureHeldRows ?? SWITCH_BACK_FIXTURE_HELD_ROWS
+  const source = options.fixtureSource ?? SWITCH_BACK_FIXTURE_SOURCE
+  const expectedRowCount = computeSwitchBackExpectedRowCount(fixtureHeldRows)
+
   const res = await apiContext.get(`/api/v1/orgs/${orgId}/channels/${channelId}/timeline`)
   if (res.status() !== 200) {
-    throw new Error(`Pre-run switch-back timeline read failed with status ${res.status()}`)
+    throw new Error(`Setup failure: pre-warmup switch-back timeline read failed with status ${res.status()}`)
   }
   const body = (await res.json()) as { items?: unknown }
   if (!Array.isArray(body?.items)) {
-    throw new Error('Pre-run switch-back timeline response missing items array')
+    throw new Error('Setup failure: pre-warmup switch-back timeline response missing items array')
   }
-  const serverHeldRows = body.items.length
+  const serverWindowRows = body.items.length
+  const serverExpectedRowCount = computeSwitchBackExpectedRowCount(serverWindowRows)
+  if (serverExpectedRowCount !== expectedRowCount) {
+    throw new Error(
+      `Setup failure: switch-back server timeline window disagrees with fixed fixture expectation (source=${source}, fixtureHeldRows=${fixtureHeldRows}, expectedRowCount=${expectedRowCount}, serverWindowRows=${serverWindowRows}, serverExpectedRowCount=${serverExpectedRowCount}). Both arms must match the fixed fixture row count.`,
+    )
+  }
   return {
-    source: SWITCH_BACK_EXPECTED_ROWS_SOURCE,
-    serverHeldRows,
-    expectedRowCount: computeSwitchBackExpectedRowCount(serverHeldRows),
+    source,
+    fixtureHeldRows,
+    expectedRowCount,
+    serverWindowRows,
+    verifiedBeforeWarmup: true,
   }
 }
 
@@ -182,6 +209,14 @@ export type SwitchBackRunMetrics = {
   apiCalls: ScenarioApiCall[]
 }
 
+export type SwitchBackComparisonStatus = 'eligible' | 'INCONCLUSIVE'
+
+export type SwitchBackComparisonEligibility = {
+  status: SwitchBackComparisonStatus
+  metEligible: boolean
+  reasons: string[]
+}
+
 export type SwitchBackCellSummary = {
   scenario: 'switch-back'
   network: NetworkProfileLabel
@@ -191,6 +226,10 @@ export type SwitchBackCellSummary = {
   validRuns: number
   invalidRuns: number
   incompletePageCount: number
+  readinessFailureCount: number
+  metEligible: boolean
+  comparisonStatus: SwitchBackComparisonStatus
+  ineligibleReason: string | null
   invalidReasons: Record<string, number>
   expectedRowCount: number | null
   firstRowMs: PercentileSummary | null
@@ -438,12 +477,63 @@ export function summarizeOrgSwitchCell(
   }
 }
 
+const SWITCH_BACK_READINESS_FAILURE_REASONS = new Set([
+  'incomplete_page',
+  'missing_timeline_painted',
+  'timeout_30s',
+  'target_channel_mismatch',
+])
+
+export function isSwitchBackReadinessFailure(invalidReason: string | null): boolean {
+  return invalidReason !== null && SWITCH_BACK_READINESS_FAILURE_REASONS.has(invalidReason)
+}
+
+export function resolveSwitchBackPostClickFailure(args: { timedOut: boolean }): 'incomplete_page' | null {
+  return args.timedOut ? 'incomplete_page' : null
+}
+
+export function evaluateSwitchBackComparison(
+  before: SwitchBackCellSummary,
+  after: SwitchBackCellSummary,
+): SwitchBackComparisonEligibility {
+  const reasons: string[] = []
+  if (!before.metEligible) {
+    reasons.push(`before:${before.ineligibleReason ?? 'ineligible'}`)
+  }
+  if (!after.metEligible) {
+    reasons.push(`after:${after.ineligibleReason ?? 'ineligible'}`)
+  }
+  if (
+    before.expectedRowCount !== null &&
+    after.expectedRowCount !== null &&
+    before.expectedRowCount !== after.expectedRowCount
+  ) {
+    reasons.push(`expected_row_count_mismatch:${before.expectedRowCount}!=${after.expectedRowCount}`)
+  }
+  const metEligible = reasons.length === 0
+  return {
+    status: metEligible ? 'eligible' : 'INCONCLUSIVE',
+    metEligible,
+    reasons,
+  }
+}
+
 export function summarizeSwitchBackCell(
   network: ScenarioNetworkProfile,
   runs: SwitchBackRunMetrics[],
 ): SwitchBackCellSummary {
   const valid = runs.filter((r) => r.valid)
   const incompletePageCount = runs.filter((r) => !r.valid && r.invalidReason === 'incomplete_page').length
+  const readinessFailureCount = runs.filter((r) => !r.valid && isSwitchBackReadinessFailure(r.invalidReason)).length
+  const metEligible = runs.length > 0 && valid.length > 0 && incompletePageCount === 0 && readinessFailureCount === 0
+  const comparisonStatus: SwitchBackComparisonStatus = metEligible ? 'eligible' : 'INCONCLUSIVE'
+  const ineligibleReason = metEligible
+    ? null
+    : incompletePageCount > 0
+      ? 'incomplete_page'
+      : readinessFailureCount > 0
+        ? 'readiness_failure'
+        : 'no_valid_runs'
   return {
     scenario: 'switch-back',
     network: network.label,
@@ -453,6 +543,10 @@ export function summarizeSwitchBackCell(
     validRuns: valid.length,
     invalidRuns: runs.length - valid.length,
     incompletePageCount,
+    readinessFailureCount,
+    metEligible,
+    comparisonStatus,
+    ineligibleReason,
     invalidReasons: countInvalidReasons(runs),
     expectedRowCount: runs[0]?.expectedRowCount ?? null,
     firstRowMs: summarizeOptionalNumbers(valid.map((r) => r.firstRowMs)),
@@ -928,11 +1022,7 @@ export async function measureSwitchBackRun(options: {
       settleTimeoutMs: 500,
     })
     const targetChannelMatched = snapshot.pathname === expectedC1Path
-    const failureReason = timedOut
-      ? targetChannelMatched
-        ? 'incomplete_page'
-        : 'timeout_30s'
-      : null
+    const failureReason = resolveSwitchBackPostClickFailure({ timedOut })
     return classifySwitchBackRun({
       run: options.runNumber,
       expectedRowCount,
