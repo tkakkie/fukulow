@@ -523,9 +523,10 @@ export function summarizeSwitchBackCell(
   runs: SwitchBackRunMetrics[],
 ): SwitchBackCellSummary {
   const valid = runs.filter((r) => r.valid)
+  const invalidRuns = runs.length - valid.length
   const incompletePageCount = runs.filter((r) => !r.valid && r.invalidReason === 'incomplete_page').length
   const readinessFailureCount = runs.filter((r) => !r.valid && isSwitchBackReadinessFailure(r.invalidReason)).length
-  const metEligible = runs.length > 0 && valid.length > 0 && incompletePageCount === 0 && readinessFailureCount === 0
+  const metEligible = runs.length > 0 && invalidRuns === 0
   const comparisonStatus: SwitchBackComparisonStatus = metEligible ? 'eligible' : 'INCONCLUSIVE'
   const ineligibleReason = metEligible
     ? null
@@ -533,7 +534,9 @@ export function summarizeSwitchBackCell(
       ? 'incomplete_page'
       : readinessFailureCount > 0
         ? 'readiness_failure'
-        : 'no_valid_runs'
+        : invalidRuns > 0
+          ? 'failed_runs'
+          : 'no_valid_runs'
   return {
     scenario: 'switch-back',
     network: network.label,
@@ -541,7 +544,7 @@ export function summarizeSwitchBackCell(
     cache: 'warm',
     runs: runs.length,
     validRuns: valid.length,
-    invalidRuns: runs.length - valid.length,
+    invalidRuns,
     incompletePageCount,
     readinessFailureCount,
     metEligible,
@@ -828,9 +831,11 @@ export async function measureSwitchBackRun(options: {
   network: ScenarioNetworkProfile
   runNumber: number
   expectedRowCount?: number
+  settleMs?: number
   installProbe: (args: { expectedOrg: string; expectedChannel: string }) => void
 }): Promise<SwitchBackRunMetrics> {
   const expectedRowCount = options.expectedRowCount ?? SWITCH_BACK_EXPECTED_ROWS_CAP
+  const settleMs = options.settleMs ?? SCENARIO_SETTLE_MS
   const context = await options.browser.newContext({
     viewport: options.viewport,
     storageState: options.storageState,
@@ -855,7 +860,7 @@ export async function measureSwitchBackRun(options: {
       state: 'attached',
       timeout: SCENARIO_TIMEOUT_MS,
     })
-    await delay(SCENARIO_SETTLE_MS)
+    if (settleMs > 0) await delay(settleMs)
 
     // Step 2: Still UNTHROTTLED, switch to c2 and wait until c2's timeline is visible+painted + settle.
     const clickedC2 = await page.evaluate(
@@ -924,7 +929,7 @@ export async function measureSwitchBackRun(options: {
       `/o/${ORG_A_ID}/c/${SWITCH_BACK_CHANNEL_2_ID}`,
       { timeout: SCENARIO_TIMEOUT_MS },
     )
-    await delay(SCENARIO_SETTLE_MS)
+    if (settleMs > 0) await delay(settleMs)
 
     // Step 3: Apply RTT profile only for the timed switch-back to c1.
     await applyRttProfile(cdp, options.network)

@@ -20,6 +20,7 @@ import {
   evaluateSwitchBackComparison,
   extractPhaseMetricsInPage,
   isOrgBChannelPathname,
+  measureSwitchBackRun,
   parseScenario,
   resolveSwitchBackPostClickFailure,
   summarizeChannelFirstVisitCell,
@@ -28,6 +29,7 @@ import {
   verifySwitchBackExpectedRowCount,
   type ChannelFirstVisitRunMetrics,
   type OrgSwitchRunMetrics,
+  type PhaseMetricsSnapshot,
   type SwitchBackRunMetrics,
 } from './first-paint-scenarios.ts'
 
@@ -809,7 +811,7 @@ describe('first-paint perceived-speed scenarios (#1184, #1183, #1181)', () => {
     expect(verifyIdx).toBeLessThan(warmupIdx)
   })
 
-  it('switch-back readiness counts only non-zero rows intersecting .timeline-scroll, requires no Skeleton and not loading, and supports held < 50', async () => {
+  it('switch-back readiness counts non-zero visible rows in .timeline-list with >=1 intersecting .timeline-scroll, requires no Skeleton and not loading, and supports held < 50', async () => {
     const makeScrollport = (doc: MiniDocument, rect = { top: 100, left: 0, bottom: 500, right: 800, width: 800, height: 400 }) => {
       const scroll = doc.createElement('div')
       scroll.setAttribute('class', 'timeline-scroll')
@@ -864,24 +866,21 @@ describe('first-paint perceived-speed scenarios (#1184, #1183, #1181)', () => {
       expect(probe.firstRowMs).toBeNull()
       expect(probe.timelinePaintedMs).toBeNull()
 
-      // 49 visible rows in scrollport + 1 clipped overscan row (inside browser viewport [0,800] but below .timeline-scroll bottom 500)
-      // + 1 zero-box row must STILL NOT be ready.
+      // 49 visible non-zero rows + 1 hidden row + 1 zero-box row must STILL NOT be ready.
       for (let i = 2; i <= 49; i++) list.appendChild(makeRow(doc, `msg-${i}`, { setSize: 50 }))
-      const clippedOverscan = makeRow(doc, 'msg-overscan', {
-        setSize: 50,
-        rect: { top: 550, left: 20, bottom: 610, right: 420, width: 400, height: 60 },
-      })
+      const hiddenRow = makeRow(doc, 'msg-hidden', { setSize: 50 })
+      hiddenRow.setAttribute('hidden', '')
       const zeroBoxRow = makeRow(doc, 'msg-zero', {
         setSize: 50,
         rect: { top: 120, left: 20, bottom: 120, right: 20, width: 0, height: 0 },
       })
-      list.appendChild(clippedOverscan)
+      list.appendChild(hiddenRow)
       list.appendChild(zeroBoxRow)
       triggerMutation()
       expect(probe.firstRowMs).toBeNull()
       expect(probe.timelinePaintedMs).toBeNull()
 
-      // 50th non-zero row intersecting .timeline-scroll completes the gate -> ready.
+      // 50th non-zero visible row in .timeline-list completes the gate -> ready.
       list.appendChild(makeRow(doc, 'msg-50'))
       triggerMutation()
       expect(probe.firstRowMs).not.toBeNull()
@@ -1277,22 +1276,66 @@ describe('first-paint perceived-speed scenarios (#1184, #1183, #1181)', () => {
     expect(allIncomplete.timelinePaintedMs).toBeNull()
   })
 
-  it('counts post-click switch-back readiness timeouts as incomplete_page even when target URL is never reached', () => {
+  it('counts post-click switch-back readiness timeouts as incomplete_page through measureSwitchBackRun even when target URL is never reached', async () => {
     const [rtt80] = parseNetworkProfiles('80')
     expect(resolveSwitchBackPostClickFailure({ timedOut: false })).toBeNull()
     expect(resolveSwitchBackPostClickFailure({ timedOut: true })).toBe('incomplete_page')
 
-    const neverReachedTargetUrl = classifySwitchBackRun({
-      run: 1,
+    let waitForFunctionCalls = 0
+    let evaluateCalls = 0
+    const mockPage = {
+      addInitScript: vi.fn(async () => {}),
+      goto: vi.fn(async () => null),
+      waitForSelector: vi.fn(async () => null),
+      waitForFunction: vi.fn(async () => {
+        waitForFunctionCalls += 1
+        // 1: start timeline on c1, 2: switch to c2, 3: post-click wait for switch-back to c1 -> times out.
+        if (waitForFunctionCalls === 3) {
+          throw new Error('page.waitForFunction: Timeout 30000ms exceeded.')
+        }
+        return null
+      }),
+      evaluate: vi.fn(async () => {
+        evaluateCalls += 1
+        if (evaluateCalls === 1) return true // clickedC2
+        if (evaluateCalls === 2) return { ok: true as const } // clickedC1
+        const snapshot: PhaseMetricsSnapshot = {
+          pathname: `/o/${ORG_A_ID}/c/${SWITCH_BACK_CHANNEL_2_ID}`,
+          phaseStartMs: 1000,
+          timelineVisibleMs: null,
+          timelinePaintedMs: null,
+          firstNamedRowMs: null,
+          firstRowMs: null,
+          skeletonSeen: false,
+          wsResubscribedMs: null,
+          apiCalls: [],
+        }
+        return snapshot
+      }),
+      close: vi.fn(async () => {}),
+    }
+    const mockContext = {
+      newPage: vi.fn(async () => mockPage),
+      newCDPSession: vi.fn(async () => ({ send: vi.fn(async () => {}) })),
+      close: vi.fn(async () => {}),
+    }
+    const mockBrowser = {
+      newContext: vi.fn(async () => mockContext),
+    }
+
+    const neverReachedTargetUrl = await measureSwitchBackRun({
+      browser: mockBrowser as never,
+      viewport: { width: 1280, height: 800 },
+      storageState: { cookies: [], origins: [] },
+      baseUrl: 'http://127.0.0.1:4173',
+      network: rtt80,
+      runNumber: 1,
       expectedRowCount: 50,
-      targetChannelMatched: false,
-      firstRowMs: null,
-      timelinePaintedMs: null,
-      skeletonSeen: false,
-      wsResubscribedMs: null,
-      apiCalls: [],
-      failureReason: resolveSwitchBackPostClickFailure({ timedOut: true }),
+      settleMs: 0,
+      installProbe: () => {},
     })
+
+    expect(waitForFunctionCalls).toBe(3)
     expect(neverReachedTargetUrl.valid).toBe(false)
     expect(neverReachedTargetUrl.invalidReason).toBe('incomplete_page')
     expect(neverReachedTargetUrl.targetChannelMatched).toBe(false)
@@ -1371,5 +1414,219 @@ describe('first-paint perceived-speed scenarios (#1184, #1183, #1181)', () => {
       expect(observerCalls).toHaveLength(3)
       expect(observerCalls[2].options).toEqual(expectedBaseOptions)
     })
+  })
+
+  it('passes the 50-row switch-back gate with realistic 32 px rows + 4 px gap in an 800 px viewport and requires >=1 row intersecting the scrollport', async () => {
+    const makeScrollport = (
+      doc: MiniDocument,
+      rect = { top: 0, left: 0, bottom: 800, right: 1280, width: 1280, height: 800 },
+    ) => {
+      const scroll = doc.createElement('div')
+      scroll.setAttribute('class', 'timeline-scroll')
+      ;(scroll as unknown as { getBoundingClientRect: () => DOMRect }).getBoundingClientRect = () => rect as DOMRect
+      return scroll
+    }
+    const makeStackedRow = (doc: MiniDocument, id: string, index: number, topOffset = 0) => {
+      const item = doc.createElement('li')
+      item.setAttribute('class', 'timeline-list__item')
+      item.setAttribute('data-message-id', id)
+      const top = topOffset + index * (32 + 4)
+      const rect = { top, left: 16, bottom: top + 32, right: 1200, width: 1184, height: 32 }
+      ;(item as unknown as { getBoundingClientRect: () => DOMRect }).getBoundingClientRect = () => rect as DOMRect
+      return item
+    }
+
+    // 50 rows of 32 px + 4 px gap in an 800 px scrollport: only 23 intersect [0, 800], yet all 50 are rendered non-zero and not hidden -> ready.
+    await withScenarioProbeGlobals(`/o/${ORG_A_ID}/c/${SWITCH_BACK_CHANNEL_2_ID}`, ({ doc, win, triggerMutation }) => (async () => {
+      installFirstPaintProbe({ expectedOrg: ORG_A_ID, expectedChannel: HOT_CHANNEL_ID })
+      const main = doc.createElement('main')
+      main.setAttribute('id', 'main-content')
+      const scroll = makeScrollport(doc)
+      const list = doc.createElement('ul')
+      list.setAttribute('class', 'timeline-list')
+      scroll.appendChild(list)
+      main.appendChild(scroll)
+      doc.body.appendChild(main)
+
+      const probe = win.__fp345 as {
+        beginPhase: (opts: Record<string, unknown>) => number
+        firstRowMs: number | null
+        timelinePaintedMs: number | null
+      }
+      probe.beginPhase({
+        expectedOrg: ORG_A_ID,
+        expectedChannel: HOT_CHANNEL_ID,
+        expectedUrlPrefix: `/o/${ORG_A_ID}/c/${HOT_CHANNEL_ID}`,
+        trackSkeleton: true,
+        snapshotPreviousRows: true,
+        switchBackExpectedRowCount: 50,
+      })
+      ;(win.history as History).pushState(null, '', `/o/${ORG_A_ID}/c/${HOT_CHANNEL_ID}`)
+
+      for (let i = 0; i < 49; i++) list.appendChild(makeStackedRow(doc, `real-${i + 1}`, i))
+      triggerMutation()
+      expect(probe.firstRowMs).toBeNull()
+      expect(probe.timelinePaintedMs).toBeNull()
+
+      list.appendChild(makeStackedRow(doc, 'real-50', 49))
+      triggerMutation()
+      expect(probe.firstRowMs).not.toBeNull()
+      expect(probe.timelinePaintedMs).not.toBeNull()
+    })())
+
+    // 50 rendered non-zero rows that are ALL outside the scrollport (0 intersecting) must NOT satisfy readiness.
+    await withScenarioProbeGlobals(`/o/${ORG_A_ID}/c/${SWITCH_BACK_CHANNEL_2_ID}`, ({ doc, win, triggerMutation }) => (async () => {
+      installFirstPaintProbe({ expectedOrg: ORG_A_ID, expectedChannel: HOT_CHANNEL_ID })
+      const main = doc.createElement('main')
+      main.setAttribute('id', 'main-content')
+      const scroll = makeScrollport(doc)
+      const list = doc.createElement('ul')
+      list.setAttribute('class', 'timeline-list')
+      scroll.appendChild(list)
+      main.appendChild(scroll)
+      doc.body.appendChild(main)
+
+      const probe = win.__fp345 as {
+        beginPhase: (opts: Record<string, unknown>) => number
+        firstRowMs: number | null
+        timelinePaintedMs: number | null
+      }
+      probe.beginPhase({
+        expectedOrg: ORG_A_ID,
+        expectedChannel: HOT_CHANNEL_ID,
+        expectedUrlPrefix: `/o/${ORG_A_ID}/c/${HOT_CHANNEL_ID}`,
+        trackSkeleton: true,
+        snapshotPreviousRows: true,
+        switchBackExpectedRowCount: 50,
+      })
+      ;(win.history as History).pushState(null, '', `/o/${ORG_A_ID}/c/${HOT_CHANNEL_ID}`)
+
+      for (let i = 0; i < 50; i++) list.appendChild(makeStackedRow(doc, `offscreen-${i + 1}`, i, 900))
+      triggerMutation()
+      expect(probe.firstRowMs).toBeNull()
+      expect(probe.timelinePaintedMs).toBeNull()
+    })())
+  })
+
+  it('marks switch-back cells INCONCLUSIVE (not MET-eligible) for any failed run including setup_or_navigation_error', () => {
+    const [rtt80] = parseNetworkProfiles('80')
+    const nineFastOneSetupError: SwitchBackRunMetrics[] = [
+      ...Array.from({ length: 9 }, (_, i) =>
+        classifySwitchBackRun({
+          run: i + 1,
+          expectedRowCount: 50,
+          targetChannelMatched: true,
+          firstRowMs: 40,
+          timelinePaintedMs: 40,
+          skeletonSeen: false,
+          wsResubscribedMs: 90,
+          apiCalls: [],
+        }),
+      ),
+      classifySwitchBackRun({
+        run: 10,
+        expectedRowCount: 50,
+        targetChannelMatched: false,
+        firstRowMs: null,
+        timelinePaintedMs: null,
+        skeletonSeen: false,
+        wsResubscribedMs: null,
+        apiCalls: [],
+        failureReason: 'setup_or_navigation_error',
+      }),
+    ]
+    const cell = summarizeSwitchBackCell(rtt80, nineFastOneSetupError)
+    expect(cell.runs).toBe(10)
+    expect(cell.validRuns).toBe(9)
+    expect(cell.invalidRuns).toBe(1)
+    expect(cell.invalidReasons).toEqual({ setup_or_navigation_error: 1 })
+    // Valid-run percentiles are retained for diagnosis.
+    expect(cell.firstRowMs).toEqual({ p50: 40, p90: 40, p95: 40, max: 40 })
+    // Any failed run makes the cell and comparison ineligible for MET.
+    expect(cell.metEligible).toBe(false)
+    expect(cell.comparisonStatus).toBe('INCONCLUSIVE')
+    expect(cell.ineligibleReason).toBe('failed_runs')
+
+    const cleanRuns: SwitchBackRunMetrics[] = Array.from({ length: 10 }, (_, i) =>
+      classifySwitchBackRun({
+        run: i + 1,
+        expectedRowCount: 50,
+        targetChannelMatched: true,
+        firstRowMs: 100,
+        timelinePaintedMs: 100,
+        skeletonSeen: false,
+        wsResubscribedMs: 90,
+        apiCalls: [],
+      }),
+    )
+    const clean = summarizeSwitchBackCell(rtt80, cleanRuns)
+    expect(evaluateSwitchBackComparison(clean, cell)).toEqual({
+      status: 'INCONCLUSIVE',
+      metEligible: false,
+      reasons: ['after:failed_runs'],
+    })
+  })
+
+  it('records switch-back firstRowMs on the first ready animation frame rather than backdating to an earlier DOM sample', async () => {
+    let fakeNow = 100
+    const nowSpy = vi.spyOn(performance, 'now').mockImplementation(() => fakeNow)
+    try {
+      await withScenarioProbeGlobals(
+        `/o/${ORG_A_ID}/c/${SWITCH_BACK_CHANNEL_2_ID}`,
+        ({ doc, win, triggerMutation, flushRaf }) => (async () => {
+          installFirstPaintProbe({ expectedOrg: ORG_A_ID, expectedChannel: HOT_CHANNEL_ID })
+          const main = doc.createElement('main')
+          main.setAttribute('id', 'main-content')
+          const scroll = doc.createElement('div')
+          scroll.setAttribute('class', 'timeline-scroll')
+          ;(scroll as unknown as { getBoundingClientRect: () => DOMRect }).getBoundingClientRect = () =>
+            ({ top: 0, left: 0, bottom: 800, right: 1280, width: 1280, height: 800 } as DOMRect)
+          const list = doc.createElement('ul')
+          list.setAttribute('class', 'timeline-list')
+          scroll.appendChild(list)
+          main.appendChild(scroll)
+          doc.body.appendChild(main)
+
+          const probe = win.__fp345 as {
+            beginPhase: (opts: Record<string, unknown>) => number
+            firstRowMs: number | null
+            timelinePaintedMs: number | null
+          }
+          fakeNow = 100
+          probe.beginPhase({
+            expectedOrg: ORG_A_ID,
+            expectedChannel: HOT_CHANNEL_ID,
+            expectedUrlPrefix: `/o/${ORG_A_ID}/c/${HOT_CHANNEL_ID}`,
+            trackSkeleton: true,
+            snapshotPreviousRows: true,
+            switchBackExpectedRowCount: 5,
+          })
+          ;(win.history as History).pushState(null, '', `/o/${ORG_A_ID}/c/${HOT_CHANNEL_ID}`)
+
+          for (let i = 0; i < 5; i++) {
+            const item = doc.createElement('li')
+            item.setAttribute('class', 'timeline-list__item')
+            item.setAttribute('data-message-id', `raf-ts-${i + 1}`)
+            ;(item as unknown as { getBoundingClientRect: () => DOMRect }).getBoundingClientRect = () =>
+              ({ top: i * 36, left: 16, bottom: i * 36 + 32, right: 1200, width: 1184, height: 32 } as DOMRect)
+            list.appendChild(item)
+          }
+
+          // DOM becomes ready at t=110; paint frame arrives 15 ms later at t=125.
+          fakeNow = 110
+          triggerMutation()
+          expect(probe.firstRowMs).toBeNull()
+          expect(probe.timelinePaintedMs).toBeNull()
+
+          fakeNow = 125
+          expect(flushRaf()).toBe(1)
+          expect(probe.firstRowMs).toBe(125)
+          expect(probe.timelinePaintedMs).toBe(125)
+        })(),
+        { deferRaf: true },
+      )
+    } finally {
+      nowSpy.mockRestore()
+    }
   })
 })

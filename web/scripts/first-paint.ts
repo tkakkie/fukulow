@@ -283,7 +283,6 @@ export function installFirstPaintProbe({
   let switchBackExpectedRowCount: number | null = null
   let phaseEpoch = 0
   let pendingSwitchBackPaintRaf = false
-  let switchBackCandidateFirstRowMs: number | null = null
 
   const state = {
     appMountMs: null as number | null,
@@ -404,9 +403,9 @@ export function installFirstPaintProbe({
     return msgId !== null && msgId !== undefined && ignoreMessageIds.has(msgId)
   }
 
-  const isVisibleInScrollport = (el: Element, scrollRect: DOMRect): boolean => {
-    if ('isConnected' in el && !el.isConnected) return false
-    if (typeof el.getBoundingClientRect !== 'function') return false
+  const getNonZeroRect = (el: Element): DOMRect | null => {
+    if ('isConnected' in el && !el.isConnected) return null
+    if (typeof el.getBoundingClientRect !== 'function') return null
     const rect = el.getBoundingClientRect()
     if (
       !rect ||
@@ -415,38 +414,37 @@ export function installFirstPaintProbe({
       rect.width <= 0 ||
       rect.height <= 0
     ) {
-      return false
+      return null
     }
-    return (
-      rect.bottom > scrollRect.top &&
-      rect.top < scrollRect.bottom &&
-      rect.right > scrollRect.left &&
-      rect.left < scrollRect.right
-    )
+    return rect
   }
 
-  const countMainTimelineRows = (): number => {
+  const rectIntersects = (rect: DOMRect, bounds: DOMRect): boolean =>
+    rect.bottom > bounds.top &&
+    rect.top < bounds.bottom &&
+    rect.right > bounds.left &&
+    rect.left < bounds.right
+
+  const countMainTimelineRows = (): { renderedCount: number; intersectingCount: number } => {
     const scrollEl = document.querySelector('#main-content .timeline-scroll')
-    if (!scrollEl || ('isConnected' in scrollEl && !scrollEl.isConnected)) return 0
-    if (typeof scrollEl.getBoundingClientRect !== 'function') return 0
-    const scrollRect = scrollEl.getBoundingClientRect()
-    if (
-      !scrollRect ||
-      !Number.isFinite(scrollRect.width) ||
-      !Number.isFinite(scrollRect.height) ||
-      scrollRect.width <= 0 ||
-      scrollRect.height <= 0
-    ) {
-      return 0
+    if (!scrollEl || ('isConnected' in scrollEl && !scrollEl.isConnected)) {
+      return { renderedCount: 0, intersectingCount: 0 }
     }
-    const msgRows = Array.from(scrollEl.querySelectorAll('[data-message-id]'))
-    let count = 0
+    const scrollRect = getNonZeroRect(scrollEl)
+    if (!scrollRect) return { renderedCount: 0, intersectingCount: 0 }
+    const msgRows = Array.from(scrollEl.querySelectorAll('.timeline-list [data-message-id]'))
+    let renderedCount = 0
+    let intersectingCount = 0
     for (const el of msgRows) {
-      if (!isIgnoredRow(el) && isVisibleRow(el) && isVisibleInScrollport(el, scrollRect)) {
-        count += 1
+      if (isIgnoredRow(el) || !isVisibleRow(el)) continue
+      const rect = getNonZeroRect(el)
+      if (!rect) continue
+      renderedCount += 1
+      if (rectIntersects(rect, scrollRect)) {
+        intersectingCount += 1
       }
     }
-    return count
+    return { renderedCount, intersectingCount }
   }
 
   const isSkeletonRendered = (): boolean => {
@@ -487,11 +485,12 @@ export function installFirstPaintProbe({
       const currentPath = window.location?.pathname ?? ''
       if (!currentPath.startsWith(expectedUrlPrefix)) return false
     }
-    return (
-      countMainTimelineRows() >= switchBackExpectedRowCount &&
-      !isSkeletonRendered() &&
-      !isMainTimelineLoading()
-    )
+    const { renderedCount, intersectingCount } = countMainTimelineRows()
+    const hasExpectedRows =
+      switchBackExpectedRowCount === 0
+        ? true
+        : renderedCount >= switchBackExpectedRowCount && intersectingCount > 0
+    return hasExpectedRows && !isSkeletonRendered() && !isMainTimelineLoading()
   }
 
   const checkDom = () => {
@@ -509,30 +508,20 @@ export function installFirstPaintProbe({
       if (!currentPath.startsWith(expectedUrlPrefix)) return
       if (state.firstRowMs === null) {
         if (switchBackExpectedRowCount !== null) {
-          if (isSwitchBackReadyNow()) {
-            if (switchBackCandidateFirstRowMs === null) {
-              switchBackCandidateFirstRowMs = performance.now()
-            }
-            if (!pendingSwitchBackPaintRaf) {
-              pendingSwitchBackPaintRaf = true
-              const epoch = phaseEpoch
-              requestAnimationFrame(() => {
-                if (epoch !== phaseEpoch) return
-                pendingSwitchBackPaintRaf = false
-                if (state.timelinePaintedMs !== null) return
-                if (!isSwitchBackReadyNow()) {
-                  switchBackCandidateFirstRowMs = null
-                  return
-                }
-                const paintedNow = performance.now()
-                if (state.firstRowMs === null) {
-                  state.firstRowMs = switchBackCandidateFirstRowMs ?? paintedNow
-                }
-                state.timelinePaintedMs = paintedNow
-              })
-            }
-          } else {
-            switchBackCandidateFirstRowMs = null
+          if (isSwitchBackReadyNow() && !pendingSwitchBackPaintRaf) {
+            pendingSwitchBackPaintRaf = true
+            const epoch = phaseEpoch
+            requestAnimationFrame(() => {
+              if (epoch !== phaseEpoch) return
+              pendingSwitchBackPaintRaf = false
+              if (state.timelinePaintedMs !== null) return
+              if (!isSwitchBackReadyNow()) return
+              const paintedNow = performance.now()
+              if (state.firstRowMs === null) {
+                state.firstRowMs = paintedNow
+              }
+              state.timelinePaintedMs = paintedNow
+            })
           }
         } else {
           const msgRows = document.querySelectorAll('#main-content [data-message-id]')
@@ -660,7 +649,6 @@ export function installFirstPaintProbe({
   state.beginPhase = (opts: BeginPhaseOptions): number => {
     phaseEpoch += 1
     pendingSwitchBackPaintRaf = false
-    switchBackCandidateFirstRowMs = null
     currentExpectedOrg = opts.expectedOrg
     currentExpectedChannel = opts.expectedChannel ?? null
     templateAnyChannel = Boolean(opts.templateAnyChannel)
