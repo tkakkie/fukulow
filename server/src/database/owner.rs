@@ -1,5 +1,5 @@
 use super::acquire;
-use sqlx::{PgPool, migrate::MigrateError};
+use sqlx::{PgPool, Postgres, Transaction, migrate::MigrateError};
 
 pub(crate) const LOCK_TIMEOUT_SQL: &str = "SET LOCAL lock_timeout = '5s'";
 
@@ -76,10 +76,15 @@ pub async fn grants(pool: &PgPool) -> Result<(), sqlx::Error> {
     sqlx::query(LOCK_TIMEOUT_SQL)
         .execute(&mut *transaction)
         .await?;
-    sqlx::raw_sql(include_str!("../../../deploy/db-grants.sql"))
-        .execute(&mut *transaction)
-        .await?;
+    apply_grants(&mut transaction).await?;
     transaction.commit().await
+}
+
+async fn apply_grants(transaction: &mut Transaction<'_, Postgres>) -> Result<(), sqlx::Error> {
+    sqlx::raw_sql(include_str!("../../../deploy/db-grants.sql"))
+        .execute(&mut **transaction)
+        .await?;
+    Ok(())
 }
 
 pub async fn roles(pool: &PgPool, password: &str) -> Result<(), Box<dyn std::error::Error>> {
@@ -109,9 +114,7 @@ async fn update_roles(pool: &PgPool, password: &str) -> Result<(), sqlx::Error> 
     sqlx::raw_sql(include_str!("../../../deploy/db-roles.sql"))
         .execute(&mut *transaction)
         .await?;
-    sqlx::raw_sql(include_str!("../../../deploy/db-grants.sql"))
-        .execute(&mut *transaction)
-        .await?;
+    apply_grants(&mut transaction).await?;
     transaction.commit().await
 }
 

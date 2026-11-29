@@ -49,11 +49,7 @@ async fn server_main(command: Vec<String>) -> Result<(), Box<dyn std::error::Err
                 .await
                 .map_err(|failure| match failure {
                     MigrationFailure::Precondition(error) => error,
-                    MigrationFailure::Database(operation, error) => {
-                        tracing::info_span!(target: "fukulow", "database", operation)
-                            .in_scope(|| fukulow_server::observability::database_failure(&error));
-                        "Database migration failed (diagnostics suppressed)".into()
-                    }
+                    MigrationFailure::Database(operation, error) => suppressed(operation, &error),
                 });
         }
         [command, action] if command == "migrate" && action == "roles" => {
@@ -205,6 +201,12 @@ async fn migration_pool() -> Result<sqlx::PgPool, Box<dyn std::error::Error>> {
         .connect(&database_url()?)
         .await
         .map_err(database_connection_error)?)
+}
+
+fn suppressed(operation: &'static str, error: &sqlx::Error) -> Box<dyn std::error::Error> {
+    tracing::info_span!(target: "fukulow", "database", operation)
+        .in_scope(|| fukulow_server::observability::database_failure(error));
+    "Database migration failed (diagnostics suppressed)".into()
 }
 
 fn database_url() -> Result<String, &'static str> {
