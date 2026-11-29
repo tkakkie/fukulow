@@ -1,0 +1,293 @@
+import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
+import test from 'node:test';
+import { hash, settings, snapshot as baseSnapshot } from './manifest.ts';
+import { argumentsForPostgres, loadManifest, removedSettings } from './d3r/manifest.ts';
+import { productionPath, sources } from './d3r/path.ts';
+import { searchTables } from './d3r/rls.ts';
+
+test('the current d3r manifest freezes the approved settings and every production migration', () => {
+  const {sha256, frozen} = loadManifest();
+  const baseline = baseSnapshot();
+  assert.equal(sha256, hash(JSON.stringify(frozen)));
+  assert.equal(frozen.image, 'postgres:18.6@sha256:e3d24f6906d0760bf4da0dae872415391ededefad23fd471c47dc53b0ddf3c42');
+  assert.deepEqual(frozen.performance, {
+    ...Object.fromEntries(Object.entries(baseline.performance).filter(([key]) =>
+      !['order', 'writeTransactions', 'writeWarmTransactions'].includes(key))),
+  });
+  assert.equal(frozen.queryPath.history, 'full');
+  assert.equal(frozen.queryPath.role, 'fukulow_app');
+  assert.equal(frozen.queryPath.pageSize, 20);
+  assert.deepEqual(frozen.setup.forceSearchRls.split('\n'),
+    searchTables.map(table => `ALTER TABLE public.${table} FORCE ROW LEVEL SECURITY;`));
+  assert.deepEqual(frozen.generator, baseline.generator);
+  assert.deepEqual(frozen.settings, Object.fromEntries(Object.entries(settings).filter(([name]) => !(name in removedSettings))));
+  assert.ok(Object.values(frozen.removedSettings).every(reason => reason.length > 0));
+  assert.equal(argumentsForPostgres.length, 1 + (Object.keys(frozen.settings).length - 1) * 2);
+  assert.equal(argumentsForPostgres.some(arg => arg.includes('pgroonga')), false);
+  assert.deepEqual(frozen.migrations, readdirSync(new URL('../../server/migrations/', import.meta.url))
+    .filter(name => name.endsWith('.sql')).sort().map(name => 'server/migrations/' + name));
+  for (const [path, digest] of Object.entries(productionPath().hashes)) {
+    assert.equal(frozen.sourceHashes.find(source => source.path === path)?.sha256, digest);
+  }
+  const {version, sourceHashes, ...conditions} = pinnedV25().frozen;
+  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV24().frozen;
+  assert.equal(version, previousVersion + 1);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path),
+    [...previousSources.map(source => source.path), sources.channelVisibility].sort());
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r/manifest.ts', 'load/search-engines/d3r/path.ts', sources.channels, sources.channelVisibility]);
+
+  const {version: currentVersion, sourceHashes: currentSources, ...currentConditions} = frozen;
+  assert.equal(currentVersion, version + 1);
+  assert.deepEqual(currentConditions, conditions);
+  assert.deepEqual(currentSources.map(source => source.path), sourceHashes.map(source => source.path));
+  const v25Hashes = new Map(sourceHashes.map(source => [source.path, source.sha256]));
+  assert.deepEqual(currentSources.filter(source => v25Hashes.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r/manifest.ts', sources.channels, sources.channelVisibility]);
+});
+
+test('v14 stays pinned and v15 differs from it only by the rehearsal, the new migration and its sources', () => {
+  const v14Text = readFileSync(new URL('./manifest-v14.json', import.meta.url), 'utf8');
+  assert.equal(hash(v14Text), '602128371da4975e4a56f2a9e0a5838b0c2a14c4b3f8cd680f3a559ad1b9addd');
+  const v14 = JSON.parse(v14Text);
+  assert.equal(v14.sha256, 'a7210a32e53b9adacc5fd6951520167ad2171d6f8a6a5b07d3210bdb0f4ba9c5');
+  assert.equal(v14.sha256, hash(JSON.stringify(v14.frozen)));
+  const {frozen} = pinnedV15();
+  const keys = [...new Set([...Object.keys(v14.frozen), ...Object.keys(frozen)])];
+  const changed = keys.filter(key => JSON.stringify(v14.frozen[key]) !== JSON.stringify((frozen as Record<string, unknown>)[key]));
+  assert.deepEqual(changed.sort(), ['migrations', 'rehearsal', 'sourceHashes', 'version']);
+  for (const key of ['generator', 'node', 'image', 'shmBytes', 'settings', 'removedSettings', 'sessionPolicy', 'setup',
+    'queryPath', 'performance', 'smoke', 'timing', 'criteria']) assert.deepEqual((frozen as Record<string, unknown>)[key], v14.frozen[key], key);
+  assert.equal(v14.frozen.version, 14);
+  assert.equal(frozen.version, 15);
+  assert.equal(v14.frozen.rehearsal, undefined);
+  assert.deepEqual(frozen.rehearsal, {label: 'REHEARSAL / NON-EVALUATION', performance: {rounds: 1},
+    evidence: 'never; only completeness against the formal checks is recorded'});
+  const added = 'server/migrations/202611221100_unread_counts.sql';
+  assert.deepEqual(frozen.migrations, [...v14.frozen.migrations, added].sort());
+  const before = new Map<string, string>(v14.frozen.sourceHashes.map((s: {path: string; sha256: string}) => [s.path, s.sha256]));
+  assert.ok([...before.keys()].every(path => frozen.sourceHashes.some(source => source.path === path)));
+  assert.deepEqual(frozen.sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path), [
+    'load/search-engines/d3r/acceptance.ts', 'load/search-engines/d3r/headroom.ts', 'load/search-engines/d3r/labels.ts',
+    'load/search-engines/d3r/manifest.ts',
+    'load/search-engines/d3r/run.ts', 'load/search-engines/d3r/snapshot.ts', added]);
+});
+
+function pinnedV15(): ReturnType<typeof loadManifest> {
+  const text = readFileSync(new URL('./manifest-v15.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '1130166b3d772080a2db37da3c03b9c1f71586a39550e78b52f740e35600c1cd');
+  const v15 = JSON.parse(text);
+  assert.equal(v15.sha256, 'e28d1b584f2e27544ab967ee21f1dd0e0f42c0d3a1c51fbb5c8a92a7b51e1b66');
+  assert.equal(v15.sha256, hash(JSON.stringify(v15.frozen)));
+  return v15;
+}
+
+test('v15 stays pinned and v16 differs from it only by the date, the new migration and its sources', () => {
+  const v15 = pinnedV15();
+  const {frozen} = pinnedV16();
+  const keys = [...new Set([...Object.keys(v15.frozen), ...Object.keys(frozen)])];
+  const changed = keys.filter(key => JSON.stringify((v15.frozen as Record<string, unknown>)[key]) !== JSON.stringify((frozen as Record<string, unknown>)[key]));
+  assert.deepEqual(changed.sort(), ['date', 'migrations', 'sourceHashes', 'version']);
+  assert.equal(v15.frozen.version, 15);
+  assert.equal(frozen.version, 16);
+  const added = 'server/migrations/202611221101_topics_page.sql';
+  assert.deepEqual(frozen.migrations, [...v15.frozen.migrations, added].sort());
+  const before = new Map<string, string>(v15.frozen.sourceHashes.map((s: {path: string; sha256: string}) => [s.path, s.sha256]));
+  assert.ok([...before.keys()].every(path => frozen.sourceHashes.some(source => source.path === path)));
+  assert.deepEqual(frozen.sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r/manifest.ts', added]);
+});
+
+function pinnedV16(): ReturnType<typeof loadManifest> {
+  const text = readFileSync(new URL('./manifest-v16.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '97a26dd8fd50182108fb5b4974aa8857af42c48a3bb05bfa765409296bf6eef5');
+  const v16 = JSON.parse(text);
+  assert.equal(v16.sha256, '539a25e180192a1bd542c822abdd02546f711df90223699103d8d84622892088');
+  assert.equal(v16.sha256, hash(JSON.stringify(v16.frozen)));
+  return v16;
+}
+
+function pinnedV17(): ReturnType<typeof loadManifest> {
+  const text = readFileSync(new URL('./manifest-v17.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '2753a5aacfffe7fc974baa4b9ae52275540ae2ab110558c1bf0bc5959c987195');
+  const v17 = JSON.parse(text);
+  assert.equal(v17.sha256, 'd096806e8cedfcbc20e8b638c9f6aad9494908e7603f15d11b724de8a47b3f03');
+  assert.equal(v17.sha256, hash(JSON.stringify(v17.frozen)));
+  return v17;
+}
+
+test('v16 stays pinned and v17 differs from it only by the new migration and its sources', () => {
+  const v16 = pinnedV16();
+  const {frozen} = pinnedV17();
+  const keys = [...new Set([...Object.keys(v16.frozen), ...Object.keys(frozen)])];
+  const changed = keys.filter(key => JSON.stringify((v16.frozen as Record<string, unknown>)[key]) !== JSON.stringify((frozen as Record<string, unknown>)[key]));
+  assert.deepEqual(changed.sort(), ['migrations', 'sourceHashes', 'version']);
+  assert.equal(v16.frozen.version, 16);
+  assert.equal(frozen.version, 17);
+  const added = 'server/migrations/202611231100_unread_counts_update_first.sql';
+  assert.deepEqual(frozen.migrations, [...v16.frozen.migrations, added].sort());
+  const before = new Map<string, string>(v16.frozen.sourceHashes.map((s: {path: string; sha256: string}) => [s.path, s.sha256]));
+  assert.ok([...before.keys()].every(path => frozen.sourceHashes.some(source => source.path === path)));
+  assert.deepEqual(frozen.sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r/manifest.ts', added]);
+});
+
+function pinnedV18(): ReturnType<typeof loadManifest> {
+  const text = readFileSync(new URL('./manifest-v18.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '094587ccf3aee1068fe0d4af7ca72917e3ec000282ada33fa7580617e2bc9454');
+  const v18 = JSON.parse(text);
+  assert.equal(v18.sha256, 'a038803ee87a8ef066dccef4b88f6f354ddc4ee45e0efa061b92e9492e7c38c8');
+  assert.equal(v18.sha256, hash(JSON.stringify(v18.frozen)));
+  return v18;
+}
+
+test('v18 records the replay and Search 429 sources with v17 conditions', () => {
+  const {version, date, migrations, sourceHashes, ...conditions} = pinnedV18().frozen;
+  const {version: previousVersion, date: previousDate, migrations: previousMigrations,
+    sourceHashes: previousSources, ...previousConditions} = pinnedV17().frozen;
+  assert.equal(version, previousVersion + 1);
+  assert.deepEqual([previousDate, date], ['2026-11-23', '2026-11-27']);
+  assert.deepEqual(conditions, previousConditions);
+  const added = 'server/migrations/202611260620_create_from_messages.sql';
+  assert.deepEqual(migrations, [...previousMigrations, added].sort());
+  assert.deepEqual(sourceHashes.map(source => source.path), [...previousSources.map(source => source.path), added].sort());
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path), [
+    '.gitattributes', 'load/search-engines/d3r/manifest.ts', 'load/search-engines/manifest.ts', 'load/search-engines/summarize.ts',
+    'deploy/db-grants.sql', 'server/src/messages/search.rs', added,
+  ].sort());
+});
+
+function pinnedV19(): ReturnType<typeof loadManifest> {
+  const text = readFileSync(new URL('./manifest-v19.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), 'b53d17065b65c96534bd2f049dee8356a73bdc4224a212e385eafeee53c6c25f');
+  const v19 = JSON.parse(text);
+  assert.equal(v19.sha256, 'e1daacb402ef6ad4d938634589f189427b38684596f58bf0f6c0fc4702441243');
+  assert.equal(v19.sha256, hash(JSON.stringify(v19.frozen)));
+  return v19;
+}
+
+test('v19 records Message retention with v18 conditions', () => {
+  const {version, date, migrations, sourceHashes, ...conditions} = pinnedV19().frozen;
+  const {version: previousVersion, date: previousDate, migrations: previousMigrations,
+    sourceHashes: previousSources, ...previousConditions} = pinnedV18().frozen;
+  assert.equal(version, previousVersion + 1);
+  assert.deepEqual([previousDate, date], ['2026-11-27', '2026-11-28']);
+  assert.deepEqual(conditions, previousConditions);
+  const added = 'server/migrations/202611280001_messages_no_delete.sql';
+  assert.deepEqual(migrations, [...previousMigrations, added].sort());
+  assert.deepEqual(sourceHashes.map(source => source.path), [...previousSources.map(source => source.path), added].sort());
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r/manifest.ts', added]);
+});
+
+function pinnedV20(): ReturnType<typeof loadManifest> {
+  const text = readFileSync(new URL('./manifest-v20.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), 'a844b1b3cfd34eeb40b7eda301e4e3ad7b2fd46a0477848a29d9ec5e42ea3130');
+  const v20 = JSON.parse(text);
+  assert.equal(v20.sha256, 'b3a47b34bd6b2d587fbe2a30fd6cbcd98da0878052473b8cbabe7b7b254c0907');
+  assert.equal(v20.sha256, hash(JSON.stringify(v20.frozen)));
+  return v20;
+}
+
+test('v20 records the database context refactor with v19 conditions', () => {
+  const {version, sourceHashes, ...conditions} = pinnedV20().frozen;
+  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV19().frozen;
+  assert.equal(version, previousVersion + 1);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path), previousSources.map(source => source.path));
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r/manifest.ts', 'server/src/database/context.rs']);
+});
+
+function pinnedV21(): ReturnType<typeof loadManifest> {
+  const text = readFileSync(new URL('./manifest-v21.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), 'ae7f8cac55ee3efaa7ce8d8e2819d1056140a30016c5ebae00c4c60232ce42e1');
+  const v21 = JSON.parse(text);
+  assert.equal(v21.sha256, 'e48cdeeb9d8da843bb917f184818e6411d4bf8a2bf2cef8de6f34d426f2736e2');
+  assert.equal(v21.sha256, hash(JSON.stringify(v21.frozen)));
+  return v21;
+}
+
+test('v21 records typed API errors with v20 conditions', () => {
+  const {version, sourceHashes, ...conditions} = pinnedV21().frozen;
+  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV20().frozen;
+  assert.equal(version, previousVersion + 1);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path), previousSources.map(source => source.path));
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r/manifest.ts', 'server/src/auth.rs', 'server/src/channels.rs']);
+});
+
+function pinnedV22(): ReturnType<typeof loadManifest> {
+  const text = readFileSync(new URL('./manifest-v22.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), 'a450e3662c7d7019143e87f8cbfe3ed4caab9428af362fed7cd1db7865ae4827');
+  const v22 = JSON.parse(text);
+  assert.equal(v22.sha256, '552de1dfc300dfde84f500d2613ca9b42a40aa0105dbdc1c5b2211ccb22609e6');
+  assert.equal(v22.sha256, hash(JSON.stringify(v22.frozen)));
+  return v22;
+}
+
+test('v22 records the ServeOptions refactor with v21 conditions', () => {
+  const {version, sourceHashes, ...conditions} = pinnedV22().frozen;
+  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV21().frozen;
+  assert.equal(version, previousVersion + 1);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path), previousSources.map(source => source.path));
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r/manifest.ts', 'server/src/auth.rs']);
+});
+
+function pinnedV23(): ReturnType<typeof loadManifest> {
+  const text = readFileSync(new URL('./manifest-v23.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), 'ffa26c9be8bd9769211b95f424b8f2d5212054ee5d3e4e808d969f13abecc249');
+  const v23 = JSON.parse(text);
+  assert.equal(v23.sha256, '8dbc50d689fd27da0ff33da347137553f49859cd97ff84a8e65fb2352a3dfdef');
+  assert.equal(v23.sha256, hash(JSON.stringify(v23.frozen)));
+  return v23;
+}
+
+test('v23 records the transaction connection guard refactor with v22 conditions', () => {
+  const {version, sourceHashes, ...conditions} = pinnedV23().frozen;
+  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV22().frozen;
+  assert.equal(version, previousVersion + 1);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path), previousSources.map(source => source.path));
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r/manifest.ts', 'server/src/database/context.rs']);
+});
+
+function pinnedV24(): ReturnType<typeof loadManifest> {
+  const text = readFileSync(new URL('./manifest-v24.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '946b9854b817d41e92ca8ef8beb532b0982bb07306ac3a91caa260bbdee3e984');
+  const v24 = JSON.parse(text);
+  assert.equal(v24.sha256, hash(JSON.stringify(v24.frozen)));
+  return v24;
+}
+
+function pinnedV25(): ReturnType<typeof loadManifest> {
+  const text = readFileSync(new URL('./manifest-v25.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '4596c89459f46450f18ba9618ee708045126df81dc7ac5a93610892baf2e08e6');
+  const v25 = JSON.parse(text);
+  assert.equal(v25.sha256, hash(JSON.stringify(v25.frozen)));
+  return v25;
+}
+
+test('v24 records the typed internal failure refactor with v23 conditions', () => {
+  const {version, sourceHashes, ...conditions} = pinnedV24().frozen;
+  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV23().frozen;
+  assert.equal(version, previousVersion + 1);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path), previousSources.map(source => source.path));
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r/manifest.ts', 'server/src/auth.rs', 'server/src/channels.rs']);
+});

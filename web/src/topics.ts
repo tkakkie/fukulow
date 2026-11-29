@@ -34,7 +34,7 @@ type Paging = { asOfSeq?: number; before?: number; through?: number; hasMore: bo
 type TopicWindow = { asOfSeq?: number; messages: Map<number, Message>; before?: number; through?: number; initialized: boolean; hasMore: boolean; hasNewer: boolean; following: boolean; newerCount: number; loading: boolean; error: boolean; notFound: boolean }
 const paging = (): Paging => ({ hasMore: true, hasNewer: false, following: true, newerCount: 0, loading: false, error: false })
 const topicWindow = (): TopicWindow => ({ messages: new Map(), initialized: false, hasMore: true, hasNewer: false, following: true, newerCount: 0, loading: false, error: false, notFound: false })
-type MainConfirmGate = { done: Promise<boolean>; resolve: (ok: boolean) => void; releasing: boolean }
+type MainConfirmGate = { done: Promise<boolean>; resolve: (ok: boolean) => void; releasing: boolean; restarted: boolean; older: boolean }
 const window = (channel: string, generation: number, accessGen: number) => ({ channel, generation, accessGen, revoked: false, main: paging(), list: paging(), messages: new Map<number, Message>(),
   mainConfirmGate: undefined as MainConfirmGate | undefined,
   listRead: Promise.resolve(), listVersion: 0, listPage: undefined as symbol | undefined,
@@ -79,12 +79,16 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
     if (!published && !w.reads.has('main')) w.main.loading = false
     gate.resolve(published)
   }
-  function deferMainUntilConfirmed(channel: string, w: Window): Promise<boolean> {
-    if (w.mainConfirmGate) return w.mainConfirmGate.done
+  function deferMainUntilConfirmed(channel: string, w: Window, restarted = false, older = false): Promise<boolean> {
+    if (w.mainConfirmGate) {
+      if (restarted) w.mainConfirmGate.restarted = true
+      if (older) w.mainConfirmGate.older = true
+      return w.mainConfirmGate.done
+    }
     let resolve!: (ok: boolean) => void
     const done = new Promise<boolean>(r => { resolve = r })
-    w.mainConfirmGate = { done, resolve, releasing: false }
-    if (w.main.asOfSeq === undefined) {
+    w.mainConfirmGate = { done, resolve, releasing: false, restarted, older }
+    if (w.main.asOfSeq === undefined || older) {
       w.main.loading = true
       w.main.error = false
       snapshots.delete(channel)
@@ -219,31 +223,35 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
             clearActivity(id); freezeWindow(w)
           } else if (after.moveEpoch !== undefined && before?.moveEpoch !== after.moveEpoch) {
             refetchMovedWindow(id, w)
-          } else if (before?.messages !== after.messages || records?.has(id)) {
-            const incoming = records?.get(id) ?? after.messages
-            rememberTopicMessages(w.evidence, incoming)
-            if (!w.main.following && w.messages.size + w.baselines.size >= mainLimit) w.main.hasNewer = true
-            for (const m of incoming) {
-              const baseline = m.topic_id && w.baselines.get(m.topic_id)
-              if (baseline && baseline.summary.latest_message.id === m.id) {
-                baseline.summary = { ...baseline.summary, latest_message: latestMessageCopy(baseline.summary.latest_message, m) }
-              }
-              const arrived = m.created_seq > (before?.cursor ?? Infinity) && !before?.messages.some(old => old.created_seq === m.created_seq)
-              if (arrived && w.main.hasNewer) w.main.newerCount++
-              if (w.messages.get(m.created_seq)?.id === m.id || (!m.deleted && m.version === m.created_seq && m.created_seq > (w.main.asOfSeq ?? 0) && (!w.main.hasNewer || (m.topic_id && w.baselines.has(m.topic_id))))) { const state = canonical(id, w.messages.get(m.created_seq), m); if (state) w.messages.set(m.created_seq, state) }
-              for (const [topicId, t] of w.topics) {
-                if (m.topic_id !== topicId) {
-                  const held = t.messages.get(m.created_seq)
-                  if (held?.id === m.id && held.version < m.version) t.messages.delete(m.created_seq)
-                  continue
+          } else {
+            // A window created before watch() was not current yet; bump generation once watched so views retry initial loads.
+            if (!before?.watched && after.watched) w.generation = nextGeneration++
+            if (before?.messages !== after.messages || records?.has(id)) {
+              const incoming = records?.get(id) ?? after.messages
+              rememberTopicMessages(w.evidence, incoming)
+              if (!w.main.following && w.messages.size + w.baselines.size >= mainLimit) w.main.hasNewer = true
+              for (const m of incoming) {
+                const baseline = m.topic_id && w.baselines.get(m.topic_id)
+                if (baseline && baseline.summary.latest_message.id === m.id) {
+                  baseline.summary = { ...baseline.summary, latest_message: latestMessageCopy(baseline.summary.latest_message, m) }
                 }
-                if (!t.following && t.messages.size >= topicLimit) t.hasNewer = true
-                if (arrived && t.hasNewer) t.newerCount++
-                if (!t.hasNewer || t.messages.has(m.created_seq)) { const state = canonical(id, t.messages.get(m.created_seq), m); if (state) t.messages.set(m.created_seq, state) }
+                const arrived = m.created_seq > (before?.cursor ?? Infinity) && !before?.messages.some(old => old.created_seq === m.created_seq)
+                if (arrived && w.main.hasNewer) w.main.newerCount++
+                if (w.messages.get(m.created_seq)?.id === m.id || (!m.deleted && m.version === m.created_seq && m.created_seq > (w.main.asOfSeq ?? 0) && (!w.main.hasNewer || (m.topic_id && w.baselines.has(m.topic_id))))) { const state = canonical(id, w.messages.get(m.created_seq), m); if (state) w.messages.set(m.created_seq, state) }
+                for (const [topicId, t] of w.topics) {
+                  if (m.topic_id !== topicId) {
+                    const held = t.messages.get(m.created_seq)
+                    if (held?.id === m.id && held.version < m.version) t.messages.delete(m.created_seq)
+                    continue
+                  }
+                  if (!t.following && t.messages.size >= topicLimit) t.hasNewer = true
+                  if (arrived && t.hasNewer) t.newerCount++
+                  if (!t.hasNewer || t.messages.has(m.created_seq)) { const state = canonical(id, t.messages.get(m.created_seq), m); if (state) t.messages.set(m.created_seq, state) }
+                }
               }
+              trimMain(w, w.main.hasNewer ? 'older' : 'newer')
+              for (const t of w.topics.values()) trimTopic(t, 'newer')
             }
-            trimMain(w, w.main.hasNewer ? 'older' : 'newer')
-            for (const t of w.topics.values()) trimTopic(t, 'newer')
           }
         }
         const hasTombstone = Boolean(records?.get(id)?.some(m => m.deleted))
@@ -274,11 +282,18 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
             activeWindow.mainConfirmGate = undefined
             if (activeWindow.main.asOfSeq !== undefined) {
               if (!activeWindow.reads.has('main')) activeWindow.main.loading = false
-              gate.resolve(true)
+              if (gate.older) {
+                void controller.loadMain(id).then(ok => {
+                  if (!ok && current(id, activeWindow) && !activeWindow.reads.has('main')) notify(id)
+                  gate.resolve(ok)
+                })
+              } else {
+                gate.resolve(true)
+              }
               return
             }
             if (!activeWindow.reads.has('main')) activeWindow.main.loading = false
-            void loadMainPage(id).then(res => gate.resolve(res.ok))
+            void loadMainPage(id, false, false, gate.restarted).then(res => gate.resolve(res.ok))
           })
         }
         snapshots.delete(id)
@@ -692,7 +707,7 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
       w.main = paging(); w.messages.clear(); w.mainTopics.clear(); w.mainPositions.clear()
       w.reads.delete('main')
       if (!bootstrap && requiresConfirmedSubscription(channel)) {
-        void deferMainUntilConfirmed(channel, w)
+        void deferMainUntilConfirmed(channel, w, true)
         return { ok: false, kind: 'network' }
       }
       return loadMainPage(channel, bootstrap, latest, true)
@@ -729,7 +744,7 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
       notify(channel)
     } else if (currentRead && w.main === p) {
       if (!bootstrap && !latest && requiresConfirmedSubscription(channel) && p.asOfSeq === undefined) {
-        void deferMainUntilConfirmed(channel, w)
+        void deferMainUntilConfirmed(channel, w, restarted)
       } else {
         p.loading = false
         notify(channel)
@@ -902,6 +917,7 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
       if (!current(channel, w)) return false
       if (requiresConfirmedSubscription(channel)) {
         if (p.asOfSeq === undefined) void deferMainUntilConfirmed(channel, w)
+        else if (p.hasMore && !p.loading) void deferMainUntilConfirmed(channel, w, false, true)
         return false
       }
       if (w.mainConfirmGate) return w.mainConfirmGate.done
@@ -915,6 +931,7 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
       const w = getWindow(channel)
       if (!current(channel, w)) return
       returning.drop(channel)
+      clearMainConfirmGate(w, false)
       options.initialTimeline?.discard(channel)
       const previous = w.main, next = paging()
       w.reads.delete('main'); w.main = next

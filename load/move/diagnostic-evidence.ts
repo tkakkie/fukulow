@@ -213,9 +213,10 @@ export async function k6Evidence(lines: AsyncIterable<string>, fusedRank = false
   const busy: Record<Lane, { at: number; change: number }[]> = { send: [], move: [] };
   const completed503: Record<Scenario, number> = Object.fromEntries(scenarios.map(s => [s, 0])) as Record<Scenario, number>;
   const stream = diagnosticStream(fusedRank);
+  const sendTimeouts: number[] = [];
   for await (const line of lines) {
     stream.add(line);
-    const match = /"metric"\s*:\s*"(vus|vus_max|dropped_iterations|iteration_duration|http_reqs|move_request_dispatch)"/.exec(line);
+    const match = /"metric"\s*:\s*"(vus|vus_max|dropped_iterations|iteration_duration|http_reqs|move_request_dispatch|move_clientTimeouts)"/.exec(line);
     if (!match) continue;
     let point;
     try { point = parseLine(line); } catch (error) {
@@ -228,7 +229,9 @@ export async function k6Evidence(lines: AsyncIterable<string>, fusedRank = false
     const at = time(timestamp);
     const { scenario, status } = object(tags);
     if (!Number.isFinite(at) || !nonnegative(value)) continue;
-    if (metric === 'move_request_dispatch' && value === 1 && member(scenarios, scenario)) {
+    if (metric === 'move_clientTimeouts' && scenario === 'send' && value === 1) {
+      sendTimeouts.push(at);
+    } else if (metric === 'move_request_dispatch' && value === 1 && member(scenarios, scenario)) {
       const group = dispatches[scenario] ??= { count: 0, firstMs: at, lastMs: at };
       group.count++;
       group.firstMs = Math.min(group.firstMs, at);
@@ -255,14 +258,14 @@ export async function k6Evidence(lines: AsyncIterable<string>, fusedRank = false
       activeAtDrop.set(drop, inFlight);
     }
   }
-  return { stream: stream.finish(), dispatches, vus: [...vus.values()].sort((a, b) => a.at - b.at), completed503,
+  return { stream: stream.finish(), dispatches, vus: [...vus.values()].sort((a, b) => a.at - b.at), completed503, sendTimeouts,
     drops: drops.map(drop => ({ ...drop, reconstructedWriteIterationsInFlight: activeAtDrop.get(drop) ?? null })) };
 }
 
 const queryId = (id: unknown): id is string => typeof id === 'string' && /^-?\d{1,20}$/.test(id);
 export const dbSampleIntervalMs = 100;
 export type DbSample = { at: number; waits: { queryId: string | null; type: string; event: string; count: number }[] };
-export type Statement = { queryId: string; group: string; calls: number; execMs: number; text: string | null };
+export type Statement = { queryId: string; group: string; calls: number; execMs: number };
 const waitTypes = ['Lock', 'LWLock', 'IO', 'BufferPin', 'Client', 'IPC', 'Timeout', 'Extension', 'Activity', 'running'] as const;
 // First match wins. Read-lane groups follow the write groups so those keep their membership;
 // markers avoid literals and $n numbers: pg_stat_statements replaces literals with $n and may renumber.
@@ -314,11 +317,10 @@ export function parseDbSample(line: string): DbSample {
 
 export function parseStatements(raw: string): Statement[] {
   return raw ? raw.split('\n').map(line => {
-    const { id, group, calls, execMs, text = null } = parseLine(line);
-    if (!queryId(id) || !member(queryGroups, group) || !integer(calls) || !nonnegative(execMs) ||
-        !(text === null || (typeof text === 'string' && [...text].length <= 200)))
+    const { id, group, calls, execMs } = parseLine(line);
+    if (!queryId(id) || !member(queryGroups, group) || !integer(calls) || !nonnegative(execMs))
       throw new Error('Invalid PostgreSQL statement summary');
-    return { queryId: id, group, calls, execMs, text };
+    return { queryId: id, group, calls, execMs };
   }) : [];
 }
 

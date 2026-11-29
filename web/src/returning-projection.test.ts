@@ -1589,3 +1589,121 @@ it('recovers main with a fresh read after confirmation when snapshot_expired arr
     await c.sync.close()
   }
 })
+
+it('stops after one deferred snapshot_expired recovery read when an Edit makes the fresh response stale', async () => {
+  const c = ordinaryClient()
+  try {
+    await c.boot()
+    expect(c.topics.get('A').main.asOfSeq).toBe(10)
+
+    const expiredInFlight = deferred<Result<TimelinePage>>()
+    const recoveredAfterConfirm = deferred<Result<TimelinePage>>()
+    c.topicsApi.listTimeline
+      .mockReturnValueOnce(expiredInFlight.promise)
+      .mockReturnValueOnce(recoveredAfterConfirm.promise)
+    const callsBeforeLoad = c.topicsApi.listTimeline.mock.calls.length
+
+    const loadBeforeDisconnect = c.topics.loadMain('A')
+    await flush()
+    expect(c.topicsApi.listTimeline).toHaveBeenCalledTimes(callsBeforeLoad + 1)
+
+    // Socket drops while the main read is in flight, then snapshot_expired arrives during disconnect.
+    c.handlers[0].onClose(1006)
+    await flush()
+    expiredInFlight.resolve({ ok: false, kind: 'http', status: 409, error: 'snapshot_expired' })
+    expect(await loadBeforeDisconnect).toBe(false)
+    await flush()
+
+    // Reconnect and confirm the replacement subscription to release the single recovery read.
+    await vi.advanceTimersByTimeAsync(1_000)
+    c.handlers[1].onReady()
+    await flush()
+    c.handlers[1].onEvent({
+      history_generation: generation,
+      type: 'subscribed',
+      channel_id: 'A',
+      caught_up_seq: 10,
+    })
+    await flush()
+    expect(c.topicsApi.listTimeline).toHaveBeenCalledTimes(callsBeforeLoad + 2)
+
+    // An Edit arrives while the recovery read is in flight, advancing mutationSeq above the response's as_of_seq.
+    c.handlers[1].onEvent({
+      type: 'message',
+      kind: 'create',
+      seq: 11,
+      message: { ...msg(11), body: 'edited-during-recovery', version: 12 },
+    })
+    await flush()
+    expect(c.sync.get().channels.A.mutationSeq).toBe(12)
+
+    recoveredAfterConfirm.resolve(ok({
+      history_generation: generation,
+      as_of_seq: 10,
+      has_more: false,
+      items: [{ kind: 'message', message: { ...msg(9), body: 'stale-recovery-response' } }],
+    }))
+    await flush()
+
+    // Single-retry invariant: the stale recovery response must fail instead of issuing a second recovery read.
+    expect(c.topicsApi.listTimeline).toHaveBeenCalledTimes(callsBeforeLoad + 2)
+    expect(c.topics.get('A').main.asOfSeq).toBeUndefined()
+    expect(c.topics.get('A').main.loading).toBe(false)
+    expect(c.topics.get('A').main.error).toBe(true)
+  } finally {
+    await c.sync.close()
+  }
+})
+
+it('defers an older loadMain request during an unconfirmed subscription and runs it once subscribed', async () => {
+  const c = ordinaryClient()
+  try {
+    c.topicsApi.listTimeline.mockResolvedValueOnce(ok({
+      history_generation: generation,
+      as_of_seq: 10,
+      has_more: true,
+      items: [{ kind: 'message', message: { ...msg(10), body: 'boot-latest' } }],
+    }))
+    await c.sync.start()
+    await c.sync.watch('A')
+    await flush()
+    // Bootstrap finished, but the WebSocket subscription is not yet confirmed.
+    expect(c.topics.get('A').main.asOfSeq).toBe(10)
+    expect(c.topics.get('A').main.hasMore).toBe(true)
+    expect(c.sync.get().channels.A.subscription?.confirmed).not.toBe(true)
+
+    const olderPage = deferred<Result<TimelinePage>>()
+    c.topicsApi.listTimeline.mockReturnValueOnce(olderPage.promise)
+    const callsBeforeOlder = c.topicsApi.listTimeline.mock.calls.length
+
+    // Older paging requested before subscribed defers until confirmation instead of silently dropping.
+    expect(await c.topics.loadMain('A')).toBe(false)
+    expect(c.topicsApi.listTimeline).toHaveBeenCalledTimes(callsBeforeOlder)
+    expect(c.topics.get('A').main.loading).toBe(true)
+
+    c.handlers[0].onReady()
+    await flush()
+    c.handlers[0].onEvent({
+      history_generation: generation,
+      type: 'subscribed',
+      channel_id: 'A',
+      caught_up_seq: 10,
+    })
+    await flush()
+    expect(c.topicsApi.listTimeline).toHaveBeenCalledTimes(callsBeforeOlder + 1)
+
+    olderPage.resolve(ok({
+      history_generation: generation,
+      as_of_seq: 10,
+      has_more: false,
+      items: [{ kind: 'message', message: { ...msg(1), body: 'first-unread-older-page' } }],
+    }))
+    await flush()
+
+    expect(c.topics.get('A').main.loading).toBe(false)
+    expect(c.topics.get('A').main.hasMore).toBe(false)
+    expect(c.topics.get('A').lines.some(l => l.kind === 'message' && l.message.body === 'first-unread-older-page')).toBe(true)
+  } finally {
+    await c.sync.close()
+  }
+})

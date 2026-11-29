@@ -24,13 +24,21 @@ test('the leak manifest freezes this harness separately from the pinned migratio
     ['load/search-engines/d3r-leak/manifest.ts', 'load/search-engines/d3r/manifest.ts', 'load/search-engines/d3r/path.ts',
       sources.channels, sources.channelVisibility]);
 
-  const {version: currentVersion, sourceHashes: currentSources, ...currentConditions} = frozen;
-  assert.equal(currentVersion, version + 1);
-  assert.deepEqual(currentConditions, conditions);
-  assert.deepEqual(currentSources.map(source => source.path), sourceHashes.map(source => source.path));
+  const {version: v28Version, sourceHashes: v28Sources, ...v28Conditions} = pinnedV28();
+  assert.equal(v28Version, version + 1);
+  assert.deepEqual(v28Conditions, conditions);
+  assert.deepEqual(v28Sources.map(source => source.path), sourceHashes.map(source => source.path));
   const v27Hashes = new Map(sourceHashes.map(source => [source.path, source.sha256]));
-  assert.deepEqual(currentSources.filter(source => v27Hashes.get(source.path) !== source.sha256).map(source => source.path),
+  assert.deepEqual(v28Sources.filter(source => v27Hashes.get(source.path) !== source.sha256).map(source => source.path),
     ['load/search-engines/d3r-leak/manifest.ts', 'load/search-engines/d3r/manifest.ts', sources.channels, sources.channelVisibility]);
+
+  const {version: currentVersion, sourceHashes: currentSources, ...currentConditions} = frozen;
+  assert.equal(currentVersion, v28Version + 1);
+  assert.deepEqual(currentConditions, v28Conditions);
+  assert.deepEqual(currentSources.map(source => source.path), v28Sources.map(source => source.path));
+  const v28Hashes = new Map(v28Sources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(currentSources.filter(source => v28Hashes.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/launcher/launcher.ts', 'load/search-engines/d3r-leak/manifest.ts']);
 });
 
 function pinnedV21(): ReturnType<typeof loadManifest>['frozen'] {
@@ -147,6 +155,14 @@ function pinnedV27(): ReturnType<typeof loadManifest>['frozen'] {
   const v27 = JSON.parse(text);
   assert.equal(v27.sha256, hash(JSON.stringify(v27.frozen)));
   return v27.frozen;
+}
+
+function pinnedV28(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('../manifest-d3r-leak-v28.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '36e6b4b73623a6b0f81dc1e9db311051e4d14cf3a267e24379829d9609ea3db9');
+  const v28 = JSON.parse(text);
+  assert.equal(v28.sha256, hash(JSON.stringify(v28.frozen)));
+  return v28.frozen;
 }
 
 test('leak v26 records the typed internal failure refactor with v25 schema and conditions', () => {

@@ -66,6 +66,10 @@ jobs:
       - run: npm --prefix load ci --ignore-scripts
       - run: npm --prefix load run check && npm --prefix load test
       - run: rustup toolchain install --profile minimal
+      - name: Native load bot checks against a scripted loopback server
+        run: |
+          cargo clippy --locked -p fukulow-load-bot --all-targets -- -D warnings
+          cargo test --locked -p fukulow-load-bot
       - name: MSR helper checks without hardware access
         working-directory: load/harness-core/perf-helper
         run: |

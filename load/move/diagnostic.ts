@@ -13,7 +13,6 @@ import { timestamp } from './diagnostic-stream.ts';
 import { diagnosticLabel } from './diagnostic-mode.ts';
 
 const exec = promisify(execFile);
-const topStatementTexts = 25;
 
 export const diagnosticK6Sources = ['load/move/k6-diagnostic.Dockerfile', 'load/move/k6-exact-arrivals.patch'];
 
@@ -47,15 +46,12 @@ FROM (SELECT query_id, coalesce(wait_event_type, 'running') AS kind, coalesce(wa
   FROM pg_stat_activity WHERE datname = current_database() AND usename = 'fukulow_app' AND state = 'active'
   GROUP BY 1, 2, 3) AS activity`;
 
-// Text is kept for the top statements only, and only for DML: normalized $n placeholders carry no values.
+// Classify within PostgreSQL so no statement text reaches the collector.
 const statementsSql = `SELECT json_build_object('id', queryid::text, 'calls', calls, 'execMs', total_exec_time,
-  'group', ${statementGroupSql()},
-  'text', CASE WHEN rank <= ${topStatementTexts} AND query ~* '^[[:space:]]*(SELECT|WITH|INSERT|UPDATE|DELETE)[[:space:]]'
-    THEN left(query, 200) END)
-FROM (SELECT queryid, calls, total_exec_time, query, row_number() OVER (ORDER BY total_exec_time DESC, queryid) AS rank
-  FROM pg_stat_statements WHERE toplevel AND userid = 'fukulow_app'::regrole
-    AND dbid = (SELECT oid FROM pg_database WHERE datname = current_database())) AS ranked
-ORDER BY rank`;
+  'group', ${statementGroupSql()})
+FROM pg_stat_statements WHERE toplevel AND userid = 'fukulow_app'::regrole
+  AND dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
+ORDER BY total_exec_time DESC, queryid`;
 
 function samplePostgres(stack: Stack) {
   const child = spawn('docker', ['exec', '-i', stack.db, 'psql', '-XAtq', '-v', 'ON_ERROR_STOP=1',
