@@ -14,7 +14,7 @@ import { completeCountFields } from './unread-counts'
 import type { createSync } from './sync'
 import { selectMainTimeline, selectTopicMessages, type TopicBaseline } from './topic-selectors'
 import { countSequencesAfter, rememberTopicMessages, trimMessages, topicEvidence, boundTopicEvidence } from './message-window'
-import { MAIN_MESSAGE_LIMIT, TOPIC_MESSAGE_LIMIT } from './protocol-types'
+import { MAIN_MESSAGE_LIMIT, TOPIC_MESSAGE_LIMIT, type ChannelState, type SyncView } from './protocol-types'
 import { latestMessageCopy, knownMessageState } from './identity-order'
 
 type Sync = ReturnType<typeof createSync>
@@ -102,7 +102,7 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
     for (const id of changed) channelListeners.get(id)?.forEach(l => l())
     listeners.forEach(l => l(changed))
   }
-  function refetchMovedWindow(channel: string, stale: Window) {
+  function refetchMovedWindow(channel: string, stale: Window, state: SyncView, after: ChannelState) {
     const prefix = `topic:${channel}:`
     const refresh = {
       main: stale.main.asOfSeq !== undefined || stale.main.loading || !!stale.moveRefresh?.main,
@@ -120,10 +120,13 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
     fresh.activeTopic = topic
     if (topic !== undefined) fresh.topics.set(topic, topicWindow())
     windows.set(channel, fresh)
+    if (refresh.main && after.subscription && !after.subscription.confirmed) {
+      returning.deferUntilConfirmed(channel, state, after)
+    }
     queueMicrotask(() => {
       if (!current(channel, fresh)) return
       const pages = []
-      if (refresh.main && fresh.main.asOfSeq === undefined) pages.push(loadMainPage(channel))
+      if (refresh.main && fresh.main.asOfSeq === undefined && !returning.awaitActive(channel)) pages.push(loadMainPage(channel))
       if (refresh.list && fresh.list.asOfSeq === undefined) pages.push(controller.loadList(channel))
       if (topic !== undefined && fresh.activeTopic === topic && !fresh.topics.get(topic)?.initialized) void controller.loadTopic(channel, topic)
       if (topic !== undefined && refresh.summaries.has(topic)) void ensureSummary(channel, topic)
@@ -182,7 +185,7 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
           } else if (!next.running || next.organization === 'unavailable' || after.state === 'unavailable' || channelAccess.isRevoked(id)) {
             clearActivity(id); freezeWindow(w)
           } else if (after.moveEpoch !== undefined && before?.moveEpoch !== after.moveEpoch) {
-            refetchMovedWindow(id, w)
+            refetchMovedWindow(id, w, next, after)
           } else if (before?.messages !== after.messages || records?.has(id)) {
             const incoming = records?.get(id) ?? after.messages
             rememberTopicMessages(w.evidence, incoming)

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { Channel, Result, TimelinePage } from './api'
 import { createActivity } from './activity'
 import { dm } from './dm-test-helpers'
+import { moveEvent } from './protocol-test-helpers'
 import { createSession } from './session'
 import { flush } from './sync-test-helpers'
 import { deferred, msg, ok, summary, topicClient } from './topic-test-helpers'
@@ -741,6 +742,425 @@ it('denial: Organization switch, C10 unavailability and Session end drop the hel
     expect(c2.topics.get('A').lines.some(l => l.kind === 'message' && l.message.body === 'org-lost-secret')).toBe(false)
   } finally {
     activity.close()
+    await c2.sync.close()
+  }
+})
+
+it('gates Move replay before subscribed behind the same access gate and never publishes unconfirmed', async () => {
+  // 1) Move replay before subscribed holds main.loading and defers the refetch until confirmation.
+  const c1 = ordinaryClient()
+  try {
+    await c1.boot()
+    await c1.sync.unwatch('A')
+
+    const preMove = deferred<Result<TimelinePage>>()
+    const postMove = deferred<Result<TimelinePage>>()
+    c1.topicsApi.listTimeline
+      .mockReturnValueOnce(preMove.promise)
+      .mockReturnValueOnce(postMove.promise)
+    const callsBeforeReturn = c1.topicsApi.listTimeline.mock.calls.length
+
+    await c1.sync.watch('A')
+    await flush()
+    expect(c1.topicsApi.listTimeline).toHaveBeenCalledTimes(callsBeforeReturn + 1)
+
+    preMove.resolve(ok({
+      history_generation: generation,
+      as_of_seq: 10,
+      has_more: false,
+      items: [{ kind: 'message', message: { ...msg(10), body: 'pre-move-held' } }],
+    }))
+    await flush()
+
+    // Move replay arrives BEFORE subscribed confirms.
+    c1.handlers[0].onEvent(moveEvent(11, 'id10'))
+    await flush()
+
+    // Interval before subscribed: no unguarded read starts, loading stays true, nothing publishes.
+    expect(c1.topicsApi.listTimeline).toHaveBeenCalledTimes(callsBeforeReturn + 1)
+    expect(c1.topics.get('A').main.loading).toBe(true)
+    expect(c1.topics.get('A').main.asOfSeq).toBeUndefined()
+    expect(c1.topics.get('A').lines.some(l => l.kind === 'message' && l.message.body === 'pre-move-held')).toBe(false)
+
+    // Even an explicit loadMain during the unconfirmed interval waits for subscribed.
+    const loadDuringUnconfirmed = c1.topics.loadMain('A')
+    await flush()
+    expect(c1.topicsApi.listTimeline).toHaveBeenCalledTimes(callsBeforeReturn + 1)
+
+    // Confirmation releases the gate and runs the normal post-move read.
+    c1.handlers[0].onEvent({
+      history_generation: generation,
+      type: 'subscribed',
+      channel_id: 'A',
+      caught_up_seq: 11,
+    })
+    await flush()
+    expect(c1.topicsApi.listTimeline).toHaveBeenCalledTimes(callsBeforeReturn + 2)
+
+    postMove.resolve(ok({
+      history_generation: generation,
+      as_of_seq: 11,
+      has_more: false,
+      items: [{ kind: 'message', message: { ...msg(9), body: 'post-move-fresh' } }],
+    }))
+    await loadDuringUnconfirmed
+    await flush()
+
+    expect(c1.topics.get('A').main.asOfSeq).toBe(11)
+    expect(c1.topics.get('A').main.loading).toBe(false)
+    expect(c1.topics.get('A').lines.some(l => l.kind === 'message' && l.message.body === 'post-move-fresh')).toBe(true)
+    expect(c1.topics.get('A').lines.some(l => l.kind === 'message' && l.message.body === 'pre-move-held')).toBe(false)
+  } finally {
+    await c1.sync.close()
+  }
+
+  // 2) Move replay followed by denial before subscribed never starts a second main read.
+  const c2 = ordinaryClient()
+  try {
+    await c2.boot()
+    await c2.sync.unwatch('A')
+
+    const preMove = deferred<Result<TimelinePage>>()
+    c2.topicsApi.listTimeline.mockReturnValueOnce(preMove.promise)
+    const callsBeforeReturn = c2.topicsApi.listTimeline.mock.calls.length
+
+    await c2.sync.watch('A')
+    await flush()
+    c2.handlers[0].onEvent(moveEvent(11, 'id10'))
+    await flush()
+    expect(c2.topicsApi.listTimeline).toHaveBeenCalledTimes(callsBeforeReturn + 1)
+    expect(c2.topics.get('A').main.loading).toBe(true)
+
+    c2.handlers[0].onEvent({ type: 'error', channel_id: 'A', code: 'subscription_limit' })
+    await flush()
+
+    expect(c2.topicsApi.listTimeline).toHaveBeenCalledTimes(callsBeforeReturn + 1)
+    expect(c2.topics.get('A').unavailable).toBe(true)
+    expect(c2.topics.get('A').main.asOfSeq).toBeUndefined()
+  } finally {
+    await c2.sync.close()
+  }
+})
+
+it('gates tombstone arrival before subscribed without clearing main.loading or allowing an unguarded read', async () => {
+  for (const resolvedBeforeTombstone of [true, false]) {
+    const c = ordinaryClient()
+    try {
+      await c.boot()
+      await c.sync.unwatch('A')
+
+      const preTombstone = deferred<Result<TimelinePage>>()
+      const postTombstone = deferred<Result<TimelinePage>>()
+      c.topicsApi.listTimeline
+        .mockReturnValueOnce(preTombstone.promise)
+        .mockReturnValueOnce(postTombstone.promise)
+      const callsBeforeReturn = c.topicsApi.listTimeline.mock.calls.length
+
+      await c.sync.watch('A')
+      await flush()
+
+      if (resolvedBeforeTombstone) {
+        preTombstone.resolve(ok({
+          history_generation: generation,
+          as_of_seq: 11,
+          has_more: false,
+          items: [{ kind: 'message', message: { ...msg(11), body: 'deleted-secret', version: 11 } }],
+        }))
+        await flush()
+      }
+
+      // Tombstone arrives BEFORE subscribed; flush to inspect the unconfirmed interval.
+      c.handlers[0].onEvent({
+        type: 'message',
+        kind: 'create',
+        seq: 11,
+        message: { ...msg(11), body: '', deleted: true, version: 12 },
+      })
+      await flush()
+
+      // main.loading stays true and no unguarded read starts before subscribed.
+      expect(c.topics.get('A').main.loading).toBe(true)
+      expect(c.topics.get('A').main.asOfSeq).toBeUndefined()
+      expect(c.topicsApi.listTimeline).toHaveBeenCalledTimes(callsBeforeReturn + 1)
+
+      if (!resolvedBeforeTombstone) {
+        // Late pre-tombstone response resolving before subscribed must stay discarded.
+        preTombstone.resolve(ok({
+          history_generation: generation,
+          as_of_seq: 11,
+          has_more: false,
+          items: [{ kind: 'message', message: { ...msg(11), body: 'deleted-secret', version: 11 } }],
+        }))
+        await flush()
+        expect(c.topics.get('A').main.loading).toBe(true)
+        expect(c.topics.get('A').main.asOfSeq).toBeUndefined()
+      }
+
+      const loadDuringUnconfirmed = c.topics.loadMain('A')
+      await flush()
+      expect(c.topicsApi.listTimeline).toHaveBeenCalledTimes(callsBeforeReturn + 1)
+
+      // Confirmation triggers the fallback read after access is confirmed.
+      c.handlers[0].onEvent({
+        history_generation: generation,
+        type: 'subscribed',
+        channel_id: 'A',
+        caught_up_seq: 11,
+      })
+      await flush()
+      expect(c.topicsApi.listTimeline).toHaveBeenCalledTimes(callsBeforeReturn + 2)
+
+      postTombstone.resolve(ok({
+        history_generation: generation,
+        as_of_seq: 12,
+        has_more: false,
+        items: [{ kind: 'message', message: { ...msg(11), body: '', deleted: true, version: 12 } }],
+      }))
+      await loadDuringUnconfirmed
+      await flush()
+
+      expect(c.topics.get('A').main.asOfSeq).toBe(12)
+      expect(c.topics.get('A').main.loading).toBe(false)
+      expect(c.topics.get('A').lines.some(l => l.kind === 'message' && l.message.body === 'deleted-secret')).toBe(false)
+    } finally {
+      await c.sync.close()
+    }
+  }
+})
+
+it('runs the normal fallback read when confirmation wins the race and the overlapped read then fails transiently', async () => {
+  for (const failure of [
+    { ok: false, kind: 'network' } as const,
+    { ok: false, kind: 'http', status: 503, error: 'service_unavailable' } as const,
+  ]) {
+    const c = ordinaryClient()
+    try {
+      await c.boot()
+      await c.sync.unwatch('A')
+
+      const overlapped = deferred<Result<TimelinePage>>()
+      c.topicsApi.listTimeline
+        .mockReturnValueOnce(overlapped.promise)
+        .mockResolvedValueOnce(ok({
+          history_generation: generation,
+          as_of_seq: 10,
+          has_more: false,
+          items: [{ kind: 'message', message: { ...msg(10), body: 'fallback-after-confirm' } }],
+        }))
+      const callsBeforeReturn = c.topicsApi.listTimeline.mock.calls.length
+
+      await c.sync.watch('A')
+      await flush()
+      expect(c.topicsApi.listTimeline).toHaveBeenCalledTimes(callsBeforeReturn + 1)
+
+      // Confirmation wins the race while the overlap read is still in flight.
+      c.handlers[0].onEvent({
+        history_generation: generation,
+        type: 'subscribed',
+        channel_id: 'A',
+        caught_up_seq: 10,
+      })
+      await flush()
+      expect(c.topics.get('A').main.loading).toBe(true)
+      expect(c.topics.get('A').main.error).toBe(false)
+
+      // Overlapped read fails transiently AFTER confirmation -> normal read runs (no stuck main.error).
+      overlapped.resolve(failure)
+      await flush()
+
+      expect(c.topicsApi.listTimeline).toHaveBeenCalledTimes(callsBeforeReturn + 2)
+      expect(c.topics.get('A').main.error).toBe(false)
+      expect(c.topics.get('A').main.loading).toBe(false)
+      expect(c.topics.get('A').main.asOfSeq).toBe(10)
+      expect(c.topics.get('A').lines.some(l => l.kind === 'message' && l.message.body === 'fallback-after-confirm')).toBe(true)
+    } finally {
+      await c.sync.close()
+    }
+  }
+})
+
+it('denial: private Channel non-member with a retained cursor starts no speculative overlap (known-ordinary gate)', async () => {
+  const c = ordinaryClient()
+  let memberOfPrivate = true
+  const listTimeline = vi.fn(async (channel: string): Promise<Result<TimelinePage>> => ok({
+    history_generation: generation,
+    as_of_seq: 10,
+    has_more: false,
+    items: [{ kind: 'message', message: { ...msg(10), channel_id: channel, body: `body-${channel}` } }],
+  }))
+  const session = createSession({
+    selfId: 'member-1',
+    initialRole: 'member',
+    onEnded: vi.fn(),
+    channelsApi: {
+      listChannels: async () => ok({
+        history_generation: generation,
+        channels: memberOfPrivate
+          ? [publicChannel('public-a'), publicChannel('private-c', 'private')]
+          : [publicChannel('public-a')],
+      }),
+      createChannel: async () => ok(publicChannel('public-a')),
+    },
+    topicsApi: { ...c.topicsApi, listTimeline },
+    sync: {
+      api: { listChannelEvents: c.listChannelEvents, listMessages: c.listMessages, sendMessage: c.sendMessage },
+      connect(h) { c.handlers.push(h); return { send: m => { c.controls.push(m) }, close: vi.fn() } },
+    },
+  })
+  try {
+    c.handlers[0].onReady()
+    await flush()
+    c.handlers[0].onEvent({ history_generation: generation, type: 'subscribed', channel_id: 'public-a', caught_up_seq: 10 })
+    await flush()
+
+    // Visit private-c while a member so its cursor is retained.
+    session.channels.select('private-c')
+    await flush()
+    c.handlers[0].onEvent({ history_generation: generation, type: 'subscribed', channel_id: 'private-c', caught_up_seq: 10 })
+    await flush()
+    expect(session.sync.get().channels['private-c'].cursor).toBe(10)
+
+    // Switch away to public-a; cursor for private-c remains retained.
+    session.channels.select('public-a')
+    await flush()
+    c.handlers[0].onEvent({ history_generation: generation, type: 'subscribed', channel_id: 'public-a', caught_up_seq: 10 })
+    await flush()
+
+    // User is removed from private-c; Channel list refresh drops it from known ordinary Channels.
+    memberOfPrivate = false
+    await session.channels.load()
+    await flush()
+    expect(session.channels.isOrdinary('private-c')).toBe(false)
+    expect(session.sync.get().channels['private-c'].cursor).toBe(10)
+
+    // Returning to private-c via URL hint exercises the returning path (retained cursor) without known-ordinary status.
+    const callsBeforeReturn = listTimeline.mock.calls.length
+    session.channels.selectHint('private-c')
+    await flush()
+
+    // Known-ordinary gate blocks speculative overlap despite the retained cursor.
+    expect(session.sync.get().channels['private-c'].watched).toBe(true)
+    expect(session.sync.get().channels['private-c'].cursor).toBe(10)
+    expect(listTimeline).toHaveBeenCalledTimes(callsBeforeReturn)
+
+    // Server denies subscription; private-c becomes unavailable with zero speculative projection reads.
+    c.handlers[0].onEvent({ type: 'error', channel_id: 'private-c', code: 'channel_not_found' })
+    await flush()
+    await vi.advanceTimersByTimeAsync(1_000)
+    c.handlers[1].onReady()
+    c.handlers[1].onEvent({ type: 'error', channel_id: 'private-c', code: 'channel_not_found' })
+    await flush()
+
+    expect(listTimeline).toHaveBeenCalledTimes(callsBeforeReturn)
+    expect(session.topics.get('private-c').unavailable).toBe(true)
+    expect(session.topics.get('private-c').main.asOfSeq).toBeUndefined()
+  } finally {
+    await session.close()
+    await c.sync.close()
+  }
+})
+
+it('denial: Organization switch fences a late successful page from the old Organization so it populates neither view', async () => {
+  const c1 = ordinaryClient()
+  const c2 = ordinaryClient()
+  const onEnded = vi.fn()
+  const org1ListTimeline = vi.fn(async (channel: string): Promise<Result<TimelinePage>> => ok({
+    history_generation: generation,
+    as_of_seq: 10,
+    has_more: false,
+    items: [{ kind: 'message', message: { ...msg(10), channel_id: channel, body: `org1-init-${channel}` } }],
+  }))
+  const org2ListTimeline = vi.fn(async (channel: string): Promise<Result<TimelinePage>> => ok({
+    history_generation: generation,
+    as_of_seq: 5,
+    has_more: false,
+    items: [{ kind: 'message', message: { ...msg(5), channel_id: channel, body: `org2-init-${channel}` } }],
+  }))
+  const org1 = createSession({
+    selfId: 'me',
+    organizationId: 'org-1',
+    onEnded,
+    channelsApi: {
+      listChannels: async () => ok({ history_generation: generation, channels: [publicChannel('A'), publicChannel('B')] }),
+      createChannel: async () => ok(publicChannel('A')),
+    },
+    topicsApi: { ...c1.topicsApi, listTimeline: org1ListTimeline },
+    sync: {
+      api: { listChannelEvents: c1.listChannelEvents, listMessages: c1.listMessages, sendMessage: c1.sendMessage },
+      connect(h) { c1.handlers.push(h); return { send: m => { c1.controls.push(m) }, close: vi.fn() } },
+    },
+  })
+  let org2: ReturnType<typeof createSession> | undefined
+  try {
+    c1.handlers[0].onReady()
+    await flush()
+    c1.handlers[0].onEvent({ history_generation: generation, type: 'subscribed', channel_id: 'A', caught_up_seq: 10 })
+    await flush()
+
+    org1.channels.select('B')
+    await flush()
+    c1.handlers[0].onEvent({ history_generation: generation, type: 'subscribed', channel_id: 'B', caught_up_seq: 10 })
+    await flush()
+
+    const org1Overlap = deferred<Result<TimelinePage>>()
+    org1ListTimeline.mockReturnValueOnce(org1Overlap.promise)
+    org1.channels.select('A')
+    await flush()
+
+    // Switch Organizations: close org-1 and open org-2 with the same Channel ID 'A'.
+    await org1.close()
+    const org2Bootstrap = deferred<Result<TimelinePage>>()
+    org2ListTimeline.mockReturnValueOnce(org2Bootstrap.promise)
+    org2 = createSession({
+      selfId: 'me',
+      organizationId: 'org-2',
+      onEnded,
+      channelsApi: {
+        listChannels: async () => ok({ history_generation: generation, channels: [publicChannel('A')] }),
+        createChannel: async () => ok(publicChannel('A')),
+      },
+      topicsApi: { ...c2.topicsApi, listTimeline: org2ListTimeline },
+      sync: {
+        api: { listChannelEvents: c2.listChannelEvents, listMessages: c2.listMessages, sendMessage: c2.sendMessage },
+        connect(h) { c2.handlers.push(h); return { send: m => { c2.controls.push(m) }, close: vi.fn() } },
+      },
+    })
+    c2.handlers[0].onReady()
+    await flush()
+
+    // Late successful page from org-1 arrives after switching to org-2 -> must populate neither view.
+    org1Overlap.resolve(ok({
+      history_generation: generation,
+      as_of_seq: 20,
+      has_more: false,
+      items: [{ kind: 'message', message: { ...msg(20), body: 'org1-late-secret' } }],
+    }))
+    await flush()
+
+    expect(org1.topics.get('A').main.asOfSeq).toBeUndefined()
+    expect(org1.topics.get('A').lines.some(l => l.kind === 'message' && l.message.body === 'org1-late-secret')).toBe(false)
+    expect(org2.topics.get('A').main.asOfSeq).toBeUndefined()
+    expect(org2.topics.get('A').lines.some(l => l.kind === 'message' && l.message.body === 'org1-late-secret')).toBe(false)
+    expect(onEnded).not.toHaveBeenCalled()
+
+    // org-2's own page loads cleanly without contamination from org-1.
+    org2Bootstrap.resolve(ok({
+      history_generation: generation,
+      as_of_seq: 5,
+      has_more: false,
+      items: [{ kind: 'message', message: { ...msg(5), body: 'org2-fresh-body' } }],
+    }))
+    await flush()
+    c2.handlers[0].onEvent({ history_generation: generation, type: 'subscribed', channel_id: 'A', caught_up_seq: 5 })
+    await flush()
+
+    expect(org2.topics.get('A').main.asOfSeq).toBe(5)
+    expect(org2.topics.get('A').lines.some(l => l.kind === 'message' && l.message.body === 'org2-fresh-body')).toBe(true)
+    expect(org2.topics.get('A').lines.some(l => l.kind === 'message' && l.message.body === 'org1-late-secret')).toBe(false)
+    expect(org1.topics.get('A').main.asOfSeq).toBeUndefined()
+  } finally {
+    await org2?.close()
+    await c1.sync.close()
     await c2.sync.close()
   }
 })
