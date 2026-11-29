@@ -31,9 +31,10 @@ test('module direction uses compiler resolution in production and tests', async 
   }
 
   await t.test('production table contains exactly the approved modules and direct edges', () => {
-    assert.deepEqual(names, ['auth', 'channels', 'messages', 'realtime', 'fukulow_api', 'fukulow_client_core', 'database', 'shutdown', 'observability'])
+    assert.deepEqual(names, ['auth', 'channels', 'messages', 'realtime', 'fukulow_api', 'fukulow_client_core', 'database', 'shutdown', 'observability', 'bot', 'server'])
     assert.deepEqual(edges.toSorted(), [
       'auth->database', 'auth->observability',
+      'bot->fukulow_api', 'bot->fukulow_client_core',
       'channels->auth', 'channels->database', 'channels->observability',
       'fukulow_client_core->fukulow_api',
       'messages->auth', 'messages->channels', 'messages->database', 'messages->fukulow_api', 'messages->observability', 'messages->shutdown',
@@ -164,6 +165,7 @@ pub mod messages {
     pub fn make() -> Item { Item { count: 1 } }
     pub use crate::empty;
 }
+pub struct Root;
 pub type Alias = messages::Item;
 pub type Chain = Alias;
 pub type Wrapped = Option<Vec<Chain>>;
@@ -183,7 +185,23 @@ pub type Alias = Item;
 pub fn make() -> Item { Item { count: 1 } }
 #[macro_export] macro_rules! empty { () => {}; }
 `)
+    const bot = library('fukulow_load_bot', 'pub struct Item;')
     for (const tests of [false, true]) {
+      for (const [from, to, source, dep, edge] of [
+        ['fukulow_load_bot', 'fukulow_server', 'fn f(_: renamed::Root) {}', server, 'bot must not reference server'],
+        ['fukulow_load_bot', 'fukulow_server', 'mod nested { fn f(_: renamed::messages::Item) {} }', server, 'bot must not reference server'],
+        ['fukulow_server', 'fukulow_load_bot', 'fn f(_: renamed::Item) {}', bot, 'server must not reference bot'],
+        ['fukulow_load_bot', 'fukulow_api', 'fn f(_: renamed::Item) {}', leaf, ''],
+        ['fukulow_load_bot', 'fukulow_client_core', 'fn f(_: renamed::Item) {}', core, ''],
+      ] as const) {
+        const body = tests ? '#[cfg(test)] mod tests { ' + source + ' }' : source
+        const extra = ['--extern', 'renamed=' + dep]
+        const baseline = compile(body, false, tests, extra, undefined, from)
+        assert.equal(baseline.status, 0, `invalid ${from} -> ${to} fixture: ${baseline.stderr}`)
+        const result = compile(body, true, tests, extra, undefined, from)
+        assert.equal(result.status, edge ? 1 : 0, result.stderr)
+        if (edge) assert.match(result.stderr, new RegExp('module direction: ' + edge))
+      }
       for (const [from, to, external, accepted] of [
         ['fukulow_client_core', 'fukulow_api', leaf, true],
         ['fukulow_client_core', 'fukulow_server', server, false],
