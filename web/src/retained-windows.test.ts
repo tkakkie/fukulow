@@ -142,19 +142,33 @@ describe('retained inactive projection windows (#1183)', () => {
       expect(c.topics.get('bigC').main.asOfSeq).toBe(100)
       await c.sync.unwatch('bigC')
 
-      // bigA was evicted (cold on return); bigB and bigC were retained (warm on return).
+      // bigA was evicted (cold on return); bigB and bigC were retained (warm on return) within the shared cap.
       const callsBeforeVerify = c.topicsApi.listTimeline.mock.calls.length
+      let totalHeld = 0
       await c.sync.watch('bigA')
       c.handlers[0].onEvent({ history_generation: GEN, type: 'subscribed', channel_id: 'bigA', caught_up_seq: 200 })
       await flush()
       expect(c.topics.get('bigA').main.asOfSeq).toBeUndefined()
+      totalHeld += c.topics.get('bigA').lines.length
       await c.sync.unwatch('bigA')
 
       await c.sync.watch('bigB')
       c.handlers[0].onEvent({ history_generation: GEN, type: 'subscribed', channel_id: 'bigB', caught_up_seq: 200 })
       await flush()
       expect(c.topics.get('bigB').main.asOfSeq).toBe(200)
-      expect(c.topics.get('bigB').lines.length).toBeLessThanOrEqual(MAIN_MESSAGE_LIMIT)
+      expect(c.topics.get('bigB').lines.length).toBe(200)
+      totalHeld += c.topics.get('bigB').lines.length
+      await c.sync.unwatch('bigB')
+
+      await c.sync.watch('bigC')
+      c.handlers[0].onEvent({ history_generation: GEN, type: 'subscribed', channel_id: 'bigC', caught_up_seq: 100 })
+      await flush()
+      expect(c.topics.get('bigC').main.asOfSeq).toBe(100)
+      expect(c.topics.get('bigC').lines.length).toBe(100)
+      totalHeld += c.topics.get('bigC').lines.length
+      await c.sync.unwatch('bigC')
+
+      expect(totalHeld).toBeLessThanOrEqual(MAIN_MESSAGE_LIMIT)
       expect(c.topicsApi.listTimeline).toHaveBeenCalledTimes(callsBeforeVerify)
     } finally {
       await c.sync.close()
@@ -640,19 +654,30 @@ describe('retained inactive projection windows (#1183)', () => {
       expect(c.topics.get('A').main.asOfSeq).toBeUndefined()
       expect(c.topics.get('A').main.loading).toBe(false)
 
-      // Direct C9 right after warm return (e.g. REST 404 before subscribed) also purges instead of freezing.
+      // Real projection REST 404 right after warm return (before subscribed) purges and must NOT reinsert the withheld window.
       await c.sync.watch('B')
       c.handlers.at(-1)!.onEvent({ history_generation: GEN, type: 'subscribed', channel_id: 'B', caught_up_seq: 3 })
       await c.topics.loadMain('B')
       await flush()
+      expect(c.topics.get('B').main.asOfSeq).toBe(3)
       await c.sync.unwatch('B')
       await c.sync.watch('B')
       expect(c.topics.get('B').lines).toEqual([])
-      await c.sync.channelUnavailable('B')
+      c.topicsApi.listTopics.mockResolvedValueOnce({ ok: false, kind: 'http', status: 404, error: 'channel_not_found' })
+      await c.topics.loadList('B')
       await flush()
       expect(c.topics.get('B').unavailable).toBe(true)
       expect(c.topics.get('B').lines).toEqual([])
       expect(c.topics.get('B').main.asOfSeq).toBeUndefined()
+
+      // Reselecting B later must start cold (proving the dropped window was not reinserted into windows).
+      await c.sync.watch('B')
+      // First subscribed may settle the retired pre-C9 subscription; second confirms the fresh subscription.
+      c.handlers.at(-1)!.onEvent({ history_generation: GEN, type: 'subscribed', channel_id: 'B', caught_up_seq: 3 })
+      c.handlers.at(-1)!.onEvent({ history_generation: GEN, type: 'subscribed', channel_id: 'B', caught_up_seq: 3 })
+      await flush()
+      expect(c.topics.get('B').main.asOfSeq).toBeUndefined()
+      expect(c.topics.get('B').lines).toEqual([])
     } finally {
       await c.sync.close()
     }
@@ -790,6 +815,168 @@ describe('retained inactive projection windows (#1183)', () => {
       expect(c.topics.get('A').topics.find(t => t.topicId === 'T')?.baseline?.summary).toMatchObject({ read_seq: 10, unread_count: 0 })
     } finally {
       activity.close()
+      await c.sync.close()
+    }
+  })
+
+  it('withholds retained Topic summaries during warm-return REST bootstrap until subscription confirms', async () => {
+    const c = topicClient()
+    try {
+      // Seed A with an empty main timeline (so sync body cache is empty while cursor=10) and a Topic summary in baselines.
+      c.topicsApi.listTimeline.mockResolvedValueOnce(ok({
+        history_generation: GEN,
+        as_of_seq: 10,
+        has_more: false,
+        items: [],
+      }))
+      c.topicsApi.listTopics.mockResolvedValueOnce(ok({
+        history_generation: GEN,
+        as_of_seq: 10,
+        has_more: false,
+        topics: [{ ...summary('T_old', 9, 2), latest_message: channelMsg('A', 9, 'T_old') }],
+      }))
+      await c.sync.start()
+      c.handlers[0].onReady()
+      await c.sync.watch('A')
+      c.handlers[0].onEvent({ history_generation: GEN, type: 'subscribed', channel_id: 'A', caught_up_seq: 10 })
+      await flush()
+      await c.topics.loadList('A')
+      await flush()
+      expect(c.topics.get('A').topics.map(t => t.topicId)).toEqual(['T_old'])
+      expect(c.sync.get().channels['A']?.messages).toEqual([])
+
+      // Unwatch A -> retained window is withheld on warm return.
+      await c.sync.unwatch('A')
+
+      // Warm return to A: a REST bootstrap arrives with a fresh page omitting T_old BEFORE subscribed confirms.
+      c.listMessages.mockResolvedValueOnce(ok({
+        history_generation: GEN,
+        as_of_seq: 12,
+        has_more: false,
+        messages: [channelMsg('A', 12)],
+      }))
+      c.topicsApi.listTimeline.mockResolvedValueOnce(ok({
+        history_generation: GEN,
+        as_of_seq: 12,
+        has_more: false,
+        items: [{ kind: 'message', message: channelMsg('A', 12) }],
+      }))
+      await c.sync.watch('A')
+      await c.topics.bootstrap('A')
+      await flush()
+
+      // Before subscribed confirms, retained summaries (T_old) and rows must stay withheld.
+      expect(c.topics.get('A').topics).toEqual([])
+      expect(c.topics.get('A').lines).toEqual([])
+      expect(c.topics.get('A').main.asOfSeq).toBeUndefined()
+      expect(c.topics.get('A').main.loading).toBe(true)
+
+      // Once subscribed confirms, the window reveals.
+      c.topicsApi.getTopicSummary.mockResolvedValueOnce({ ok: false, kind: 'http', status: 404, error: 'topic_not_found' })
+      c.handlers[0].onEvent({ history_generation: GEN, type: 'subscribed', channel_id: 'A', caught_up_seq: 12 })
+      await flush()
+      expect(c.topics.get('A').main.asOfSeq).toBe(12)
+      expect(c.topics.get('A').main.loading).toBe(false)
+      expect(c.topics.get('A').lines.map(l => l.kind === 'message' ? l.message.created_seq : l.position)).toEqual([12])
+    } finally {
+      await c.sync.close()
+    }
+  })
+
+  it('retrying main load during stalled warm-return confirmation recovers via fresh authorized read or fails cleanly', async () => {
+    const c = topicClient()
+    try {
+      c.topicsApi.listTimeline.mockResolvedValueOnce(ok(pageFor('A', 1, 3)))
+      await c.sync.start()
+      c.handlers[0].onReady()
+      await c.sync.watch('A')
+      c.handlers[0].onEvent({ history_generation: GEN, type: 'subscribed', channel_id: 'A', caught_up_seq: 3 })
+      await flush()
+      await c.sync.unwatch('A')
+
+      // 1) Warm return with socket open and stalled confirmation; Retry recovers with fresh authorized page.
+      await c.sync.watch('A')
+      expect(c.topics.get('A').main.loading).toBe(true)
+      expect(c.topics.get('A').lines).toEqual([])
+
+      c.topicsApi.listTimeline.mockResolvedValueOnce(ok(pageFor('A', 1, 4)))
+      expect(await c.topics.loadMain('A')).toBe(true)
+      await flush()
+      expect(c.topics.get('A').main.asOfSeq).toBe(4)
+      expect(c.topics.get('A').main.loading).toBe(false)
+      expect(c.topics.get('A').lines).toHaveLength(4)
+
+      // 2) Warm return with stalled confirmation; Retry hitting network failure surfaces retryable error.
+      c.handlers[0].onEvent({ history_generation: GEN, type: 'subscribed', channel_id: 'A', caught_up_seq: 4 })
+      await flush()
+      await c.sync.unwatch('A')
+      await c.sync.watch('A')
+      expect(c.topics.get('A').main.loading).toBe(true)
+
+      c.topicsApi.listTimeline.mockResolvedValueOnce({ ok: false, kind: 'network' })
+      expect(await c.topics.loadMain('A')).toBe(false)
+      await flush()
+      expect(c.topics.get('A').main.error).toBe(true)
+      expect(c.topics.get('A').main.loading).toBe(false)
+      expect(c.topics.get('A').lines).toEqual([])
+
+      // 3) Warm return with stalled confirmation; Retry hitting C9 denial marks Channel unavailable with no retained rows.
+      c.topicsApi.listTimeline.mockResolvedValueOnce(ok(pageFor('A', 1, 4)))
+      expect(await c.topics.loadMain('A')).toBe(true)
+      c.handlers[0].onEvent({ history_generation: GEN, type: 'subscribed', channel_id: 'A', caught_up_seq: 4 })
+      await flush()
+      await c.sync.unwatch('A')
+      await c.sync.watch('A')
+      expect(c.topics.get('A').main.loading).toBe(true)
+
+      c.topicsApi.listTimeline.mockResolvedValueOnce({ ok: false, kind: 'http', status: 404, error: 'channel_not_found' })
+      expect(await c.topics.loadMain('A')).toBe(false)
+      await flush()
+      expect(c.topics.get('A').unavailable).toBe(true)
+      expect(c.topics.get('A').lines).toEqual([])
+      expect(c.topics.get('A').main.asOfSeq).toBeUndefined()
+    } finally {
+      await c.sync.close()
+    }
+  })
+
+  it('regression: channel_access_revoked on a watched open Topic keeps displayed messages visible during C9 and purges on unwatch', async () => {
+    const c = topicClient()
+    try {
+      const topicMsg = channelMsg('A', 2, 'T')
+      c.topicsApi.listTimeline.mockResolvedValueOnce(ok({
+        history_generation: GEN,
+        as_of_seq: 2,
+        has_more: false,
+        items: [{ kind: 'topic', topic: { ...summary('T', 2, 1), latest_message: topicMsg } }],
+      }))
+      c.topicsApi.listTopicMessages.mockResolvedValueOnce(ok({
+        history_generation: GEN,
+        as_of_seq: 2,
+        has_more: false,
+        messages: [topicMsg],
+      }))
+      await c.sync.start()
+      c.handlers[0].onReady()
+      await c.sync.watch('A')
+      c.handlers[0].onEvent({ history_generation: GEN, type: 'subscribed', channel_id: 'A', caught_up_seq: 2 })
+      await flush()
+      await c.topics.loadTopic('A', 'T')
+      await flush()
+      expect(c.topics.get('A').topic('T').messages.map(m => m.id)).toEqual([topicMsg.id])
+
+      // Removing a member delivers both channel_access_revoked and channel_access_lost while the Topic is open.
+      c.topics.activityRevoke('A')
+      c.handlers[0].onEvent({ type: 'channel_access_lost', channel_id: 'A' })
+      await flush()
+      expect(c.topics.get('A').unavailable).toBe(true)
+      expect(c.topics.get('A').topic('T').messages.map(m => m.id)).toEqual([topicMsg.id])
+
+      // Navigating away purges the revoked window so it is not retained.
+      await c.sync.unwatch('A')
+      expect(c.topics.get('A').main.asOfSeq).toBeUndefined()
+      expect(c.topics.get('A').topic('T').messages).toEqual([])
+    } finally {
       await c.sync.close()
     }
   })

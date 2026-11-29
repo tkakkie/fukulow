@@ -146,7 +146,7 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
   }
   const canRetainInactive = (next: ReturnType<Sync['get']>, after: ChannelState | undefined, w: Window) =>
     next.running && next.organization === 'available' && next.connected &&
-    after !== undefined && after.state !== 'unavailable' && !w.unavailable &&
+    after !== undefined && after.state !== 'unavailable' && !w.unavailable && !purgedChannels.has(w.channel) &&
     after.cursor !== null && w.main.asOfSeq !== undefined && !w.main.hasNewer
   const evictInactiveLimit = (channels: ReturnType<Sync['get']>['channels']) => {
     const inactive: [string, Window][] = []
@@ -381,7 +381,6 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
         w.unavailable = true
         freezeWindow(w)
         withSync(channel, () => { void sync.channelUnavailable(channel) })
-        windows.set(channel, w)
         notify(channel)
       }
       return { result, startedAt, isCurrent: reuse ? () => !early?.signal.aborted && isCurrent() : isCurrent }
@@ -531,8 +530,7 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
   function applyMain(w: Window, page: TimelinePage, startedAt: number) {
     const { channel } = w
     if (windows.get(channel) !== w) return
-    w.awaitingConfirmation = false
-    purgedChannels.delete(channel)
+    if (!w.awaitingConfirmation) purgedChannels.delete(channel)
     touchWindow(channel, w)
     const older = w.main.asOfSeq !== undefined
     for (const item of page.items) {
@@ -543,7 +541,7 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
         mergeBaselines(w, { as_of_seq: page.as_of_seq, topics: [item.topic] }, startedAt)
       }
     }
-    holdMain(w)
+    if (!w.awaitingConfirmation) holdMain(w)
     w.main.asOfSeq = page.as_of_seq
     w.main.through ??= page.as_of_seq
     w.main.before = page.items[0] && (page.items[0].kind === 'message' ? page.items[0].message.created_seq : page.items[0].topic.last_seq)
@@ -738,8 +736,16 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
       purgedChannels.add(channel)
       const w = windows.get(channel)
       if (w) {
-        if (!sync.get().channels[channel]?.watched || w.main.asOfSeq !== undefined) {
+        const watched = Boolean(sync.get().channels[channel]?.watched)
+        const hasDisplayed = w.main.asOfSeq !== undefined || [...w.topics.values()].some(t => t.initialized)
+        if (!watched || w.awaitingConfirmation) {
           dropWindow(channel, w, true)
+        } else if (hasDisplayed) {
+          // Keep already-displayed active view content frozen for C9 while fencing pre-revoke reads and preventing retention on unwatch.
+          freezeWindow(w)
+          clearActivity(channel)
+          w.generation = nextGeneration++
+          snapshots.delete(channel)
         } else {
           // Fence every pending read token and clear cached state while keeping the watched window so bootstrap() can retry.
           freezeWindow(w)
@@ -777,7 +783,12 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
         return sync.get().channels[channel]?.cursor !== null
       }
       const w = getWindow(channel), p = w.main
-      if (w.awaitingConfirmation) return false
+      if (w.awaitingConfirmation) {
+        if (!current(channel, w)) return false
+        dropWindow(channel, w, true)
+        notify(channel)
+        return (await loadMainPage(channel)).ok
+      }
       const first = snapshot(channel).lines[0]
       if (p.asOfSeq !== undefined && first && !p.loading &&
         (first.kind === 'message' ? first.message.created_seq : first.position) > p.asOfSeq &&
