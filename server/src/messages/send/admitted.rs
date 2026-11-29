@@ -120,7 +120,7 @@ async fn persist_admitted(
             .await?;
         accepted
     } else {
-        let (visible, archived, accepted) = channels::authorize_send_targets(
+        let access = channels::authorize_send_targets(
             tx.connection_mut()?,
             organization_id,
             member,
@@ -128,8 +128,8 @@ async fn persist_admitted(
             &targets,
         )
         .await?;
-        check_visibility(visible)?;
-        if archived {
+        check_visibility(access.sender_visible)?;
+        if access.archived {
             // Another send can commit before our Channel lock is granted.
             // Resolve its receipt in the locked state before refusing new work.
             let canonical = receipt(
@@ -147,7 +147,7 @@ async fn persist_admitted(
                 None => Err(MessageError::ChannelArchived),
             };
         }
-        accepted
+        access.accepted_targets
     };
     #[cfg(test)]
     crate::messages::tests::removal::pause(input.client_message_id).await;

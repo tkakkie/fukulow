@@ -1,4 +1,4 @@
-use super::{Activity, Notice, Registration, Uuid};
+use super::{Activity, Notice, PUBLISH_CAPACITY, Registration, Uuid};
 use crate::test_support::{Gate, Gates};
 use std::{
     collections::HashMap,
@@ -63,13 +63,17 @@ impl Activity {
         let _permits = self
             .capacity
             .clone()
-            .acquire_many_owned(40 - active)
+            .acquire_many_owned(PUBLISH_CAPACITY - active)
             .await
             .unwrap();
     }
 
     pub(crate) async fn saturate(&self) -> tokio::sync::OwnedSemaphorePermit {
-        self.capacity.clone().acquire_many_owned(40).await.unwrap()
+        self.capacity
+            .clone()
+            .acquire_many_owned(PUBLISH_CAPACITY)
+            .await
+            .unwrap()
     }
     // One abort handle per key: this aborts the most recent spawn for (organization, channel).
     pub(crate) fn cancel(&self, organization: Uuid, channel: Uuid) {
