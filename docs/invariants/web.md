@@ -59,7 +59,7 @@ Rows that also govern this area, listed by a test name unique to the row in that
 
 - [replies](replies.md): `keeps an unknown descendant Reply visible with retry and discard after its parent body is evicted`
 
-- [sync](sync.md): `DM discovery neither watches nor marks read and selection bootstraps the first Message through common sync`, `peer refusal never automatically resends or renews and only explicit renewal clears its send block`
+- [dms](dms.md): `DM discovery neither watches nor marks read and selection bootstraps the first Message through common sync`, `peer refusal never automatically resends or renews and only explicit renewal clears its send block`
 - [unread](unread.md): `Mention Topic marks preserve independent positions and refetch the aggregate after confirmation`
 
 - [messages](messages.md): `dm_mentions_participant_roles_replies_mark_read_and_renewal_share_batched_counts`
