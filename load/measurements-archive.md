@@ -1969,3 +1969,30 @@ Closed on the maintainer's decision (chat, 2026-11-27) after plan v4. **Not an o
 ## Release Wasm size (#1128)
 
 #1128 release Wasm (`a878e090`): 558,619 B raw, 161,082 B gzip (level 6). macOS 27.0.1 arm64 (M5), Rust 1.100.0, wasm-bindgen 0.2.130, Node 26.13.1. From root run `(cd web && node ../scripts/build-wasm.ts)` then `node scripts/check-wasm-budget.ts web/wasm`. CI reuses `npm --prefix web run build` on `ubuntu-latest` and skips the PR delta to avoid a second build.
+
+## Startup REST reads (#980, 2026-11-26, Mac)
+
+Closed on the maintainer's decision (chat, 2026-11-29) with no further measurement. **INCONCLUSIVE, and the improvement target is NOT MET.** The #1006 implementation (`cb8bb08a`, no repeated DM discovery or member list read on a cold startup) stays on `main`. [Pre-registration](https://github.com/tkakkie/fukulow/issues/980#issuecomment-7163748477) · [Decisions before the run](https://github.com/tkakkie/fukulow/issues/980#issuecomment-7164174515) · [Result](https://github.com/tkakkie/fukulow/issues/980#issuecomment-7181305508)
+
+**Conditions.** Harness `web/scripts/first-paint.ts` at `201ab427` with the `ab980.ts` evaluator (exact BigInt LCG bootstrap, seed 954, 10,000 resamples). Arms B `ddd6255d`, A `cb8bb08a`. 8 cells: `/` and `/o/:org/c/:channel` × unthrottled and throttled (1.6 Mbps, 150 ms RTT) × cold and warm. Mac M5, MAC-RELATIVE. `FIRST_PAINT_RUNS=5`, interleaved rounds, 5 extended to 9 under the pre-registered rule, 0 void rounds, one attempt, no rerun. Target 1: throttled cold Timeline p50 paired-delta CI upper < 0 on both routes. Target 2: Timeline and FCP p50 within +5.0 % in all 8 cells. Target 3: Timeline p95 within +10.0 % in all 8 cells. Target 4 (startup read counts) was dropped before the run, because the harness records calls only up to the first-display milestones.
+
+**Verdict.** 20 of 26 gated cells MET.
+
+- Target 1 NOT MET in both cells: `/` throttled cold Δ −2.8 ms (CI −13.8 … 6.0), Channel throttled cold Δ −1.5 ms (CI −8.5 … 21.8). No measurable improvement.
+- Target 2: 4 cells INCONCLUSIVE after 9 rounds, 0 MISSED (B median round p50, +5.0 % bound in brackets): `/` unthrottled warm Timeline Δ +14.3 ms (CI 4.5 … 248.4; B 123.9, bound 6.2), Channel unthrottled cold Timeline Δ +3.4 ms (CI −5.4 … 9.0; B 125.0, bound 6.25), Channel unthrottled warm Timeline Δ +2.2 ms (CI −6.7 … 240.6; B 366.8, bound 18.3), `/` throttled warm FCP Δ +4.0 ms (CI −4.0 … 12.0; B 232, bound 11.6).
+- Target 3 MET in all 8 cells.
+
+**Limits.**
+
+- **A regression is not ruled out.** The 4 INCONCLUSIVE Target 2 cells mean these runs cannot show that #1006 has no first-display cost within the +5.0 % bound. They do not show a regression either: no cell is MISSED.
+- **#1033 step.** Both arms predate the #1033 fix (`7696be3c`, Ready replacement of a fenced pre-connect read without the A10 debounce). Unthrottled Timeline rounds sit at about 123 ms or about 360–370 ms in both arms, the ~250 ms step that #1033 diagnosed, which widens the unthrottled CIs (upper ends near 240–250 ms). #983 v4 removed the step from both arms and still left unthrottled cells INCONCLUSIVE, so the step is not the only source of width. A possible few-ms cost after the fix is tracked in #1043.
+- **FCP resolution.** `fcpMs` is reported in 4 ms steps, so FCP round deltas and CI ends are multiples of 4 ms. In `/` throttled warm the CI upper end can only be 8.0 or 12.0 ms, either side of the 11.6 ms bound, so the cell is INCONCLUSIVE at 12.0 ms.
+- **Read counts (reported only).** Largest count per read in arm A within the harness window: `channels` 3, `me` 3, `me/sections` 3, `dms/changes` 4, `members` 1; typically 2. The 3s come from single runs. The count proof stays with the merged startup-read test and the E2E bound.
+
+**Raw data:** the bundle (`fp980/` with `fp-evaluation.json`, `arms.json`, per-round directories and build logs; `fp980.log`, host records, queues, chain log and `ab980.ts`) is kept outside Git on the maintainer's Mac, retained at least until 2027-11-29. sha256 values:
+
+- Bundle `chain-1126-mac-fp980.tar.gz`: `a29336667d6e96fd1b1e1f49bb7a585f5709201fd59c7e05f0623d3e58b20b06`
+- `fp-evaluation.json`: `c53cab868cf85bec84b94285c611aa5e110386b0de70502c8eb2e8aae2ce4b29`
+- `fp980.log`: `366fe889914fc2b7be6156db8b47d3bcb29d7e15b283c6b1981c7b8f3e82a8c6`
+- `chain.log`: `f1d47a7da21c67698b10af6aa5bacf3244f5c454c16c640115e1253d16617494`
+- `ab980.ts`: `1c583f7720f3eca0e02a59a6ff1bdd4a201daa99466e11b97ac308f4a36da3bf`
