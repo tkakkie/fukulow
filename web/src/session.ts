@@ -308,7 +308,15 @@ export function createSession(options: SessionOptions) {
     },
   )
   let listAccess: MemberListAccess = options.initialRole ?? 'guest'
+  let roleFreshVersion = 0
+  let listFreshVersion = 0
+  const leftAccess = new Map<string, { role: number; list: number }>()
+  const prevWatched = new Set<string>()
   const isVerifiedNonGuest = () => listAccess === 'owner' || listAccess === 'admin' || listAccess === 'member'
+  const hasFreshAccess = (id: string) => {
+    const left = leftAccess.get(id)
+    return left !== undefined && roleFreshVersion > left.role && listFreshVersion > left.list
+  }
   const knownPublicChannel = (id: string) => {
     const auth = channels.authorizedList.get()
     if (!auth.current) return false
@@ -321,8 +329,11 @@ export function createSession(options: SessionOptions) {
     if (archived) return archived.visibility === 'public'
     return state.openChannel?.id === id && !state.openChannelPending && state.openChannel.visibility === 'public'
   }
-  isKnownOrdinary = id => !closed && !unavailable && isVerifiedNonGuest() && channels.isOrdinary(id) && !isDm(id) && knownPublicChannel(id)
-  const stopAuthorizedList = channels.authorizedList.subscribe(() => topics.refreshPending())
+  isKnownOrdinary = id => !closed && !unavailable && isVerifiedNonGuest() && hasFreshAccess(id) && channels.isOrdinary(id) && !isDm(id) && knownPublicChannel(id)
+  const stopAuthorizedList = channels.authorizedList.subscribe(() => {
+    if (channels.authorizedList.get().current) listFreshVersion++
+    topics.refreshPending()
+  })
   const channelCreation = createChannelCreation(options.initialCanCreateChannels ?? false, channels.create)
   const sections = createSections({
     api: options.sectionsApi ?? sectionsApi(organizationId), activity, list: channels.authorizedList, observeAccess: reportAccess,
@@ -371,6 +382,7 @@ export function createSession(options: SessionOptions) {
     load: signal => observe(() => api.getOrganizationMe(organizationId, undefined, signal)),
     accept: identity => {
       listAccess = identity.member.role
+      roleFreshVersion++
       topics.refreshPending()
       // Resume held lists after revalidation. A confirmed Guest starts with no rows.
       activity.invalidateMemberLists()
@@ -409,6 +421,20 @@ export function createSession(options: SessionOptions) {
     }
     if (!state.connected) activity.disconnected()
     if (state.organization === 'unavailable') { retireOrganization(); return }
+    for (const [id, ch] of Object.entries(state.channels)) {
+      if (ch.watched) {
+        prevWatched.add(id)
+        if (ch.subscription?.confirmed) leftAccess.delete(id)
+      } else if (prevWatched.delete(id)) {
+        leftAccess.set(id, { role: roleFreshVersion, list: listFreshVersion })
+      }
+    }
+    for (const id of [...prevWatched]) {
+      if (!state.channels[id]?.watched) {
+        prevWatched.delete(id)
+        leftAccess.set(id, { role: roleFreshVersion, list: listFreshVersion })
+      }
+    }
     const id = channels.get().selectedId
     const nextUnavailable = id !== null && state.channels[id]?.state === 'unavailable'
     if (nextUnavailable !== openUnavailable) {

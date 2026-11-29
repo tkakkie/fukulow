@@ -572,6 +572,7 @@ export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Top
         const oldVisit = resetHistory && visit?.scope.channel === id ? visit : undefined
         const archived = c.archived
         const sameHistory = !resetHistory && old?.state !== 'unavailable' && !c.stopped
+        const prevRequiredBase = sameHistory ? c.requiredBase : 0
         const lostThrough = sameHistory ? Math.max(c.lostThrough, c.unwatchedThrough, now?.cursor ?? 0) : 0
         const requiredBase = sameHistory ? Math.max(c.requiredBase, lostThrough) : 0
         const keepBaseline = sameHistory && options.refreshList !== undefined && !c.error &&
@@ -593,16 +594,33 @@ export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Top
           const topicId = b.summary.id
           const prevScope = prevTopics?.get(topicId)
           const keepTopic = sameHistory &&
-            b.asOfSeq >= requiredBase &&
+            b.asOfSeq >= prevRequiredBase &&
             !prevScope?.error && !prevScope?.stopped && !prevScope?.topicMissing &&
             !prevScope?.recovery &&
             b.summary.read_seq >= Math.max(prevScope?.position ?? 0, prevScope?.requiredPosition ?? 0) &&
             !options.topics?.isSummaryStale?.(id, topicId)
-          if (!keepTopic) {
+          if (keepTopic) {
+            const scope = getScope(c, topicId)
+            scope.baseline = topicBaseline(Math.max(b.asOfSeq, requiredBase), b.summary)
+            scope.position = Math.max(prevScope?.position ?? 0, b.summary.read_seq)
+            scope.requiredPosition = Math.max(prevScope?.requiredPosition ?? 0, scope.position)
+            c.observedBaselines.add(b)
+          } else {
             anyStaleTopic = true
             c.ignoredBaselines.add(b)
             const scope = getScope(c, topicId)
             if (sameHistory && prevScope) {
+              scope.position = prevScope.position
+              scope.requiredPosition = Math.max(prevScope.requiredPosition, prevScope.position)
+              if (prevScope.recovery) scope.recovery = { ...prevScope.recovery }
+            }
+          }
+        }
+        if (sameHistory && prevTopics) {
+          for (const [topicId, prevScope] of prevTopics) {
+            if (c.topics.has(topicId)) continue
+            if (prevScope.position > 0 || prevScope.requiredPosition > 0 || prevScope.recovery) {
+              const scope = getScope(c, topicId)
               scope.position = prevScope.position
               scope.requiredPosition = Math.max(prevScope.requiredPosition, prevScope.position)
               if (prevScope.recovery) scope.recovery = { ...prevScope.recovery }

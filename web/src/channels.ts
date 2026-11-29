@@ -91,8 +91,8 @@ export function createChannels(api: ChannelsApi, onReselect?: (id: string) => vo
   let awaitingReady = false
   let authorized: { channels: readonly Channel[]; current: boolean } = { channels: [], current: false }
   const authorizedListeners = new Set<() => void>()
-  const setAuthorized = (channels: readonly Channel[], current: boolean) => {
-    if (authorized.channels === channels && authorized.current === current) return
+  const setAuthorized = (channels: readonly Channel[], current: boolean, force = false) => {
+    if (!force && authorized.channels === channels && authorized.current === current) return
     authorized = { channels, current }
     authorizedListeners.forEach(l => l())
   }
@@ -208,7 +208,7 @@ export function createChannels(api: ChannelsApi, onReselect?: (id: string) => vo
         status: 'ready', channels: data.channels, selectedId: state.selectedId ?? details?.initialHint?.() ?? data.channels[0]?.id ?? null,
         ...(departed ? { openChannel: previous, openChannelPending: true } : {}),
       })
-      setAuthorized(data.channels, true)
+      setAuthorized(data.channels, true, true)
     },
     hide: () => setAuthorized(authorized.channels, false),
     error: () => {

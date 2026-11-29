@@ -1,6 +1,7 @@
 import { flushSync, mount, unmount } from 'svelte'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { Result, TimelinePage, UnreadChannel } from './api'
+import * as api from './api'
+import type { Identity, Result, TimelinePage, UnreadChannel } from './api'
 import { channel, fakeNetwork, ok, record, settle } from './adapter-test-helpers.svelte'
 import { channelsAdapter } from './channels.svelte'
 import { dmsAdapter } from './dms.svelte'
@@ -182,6 +183,35 @@ function mountWorkspace(opts?: { withUnread?: boolean }) {
       net.subscribed('c1', 2)
       await step()
     },
+    async establishFreshAccess() {
+      const identity: Identity = {
+        organization: {
+          organization_id: 'org-1',
+          name: 'Org 1',
+          capabilities: {
+            can_create_channels: { allowed: true },
+            can_invite: { allowed: true },
+            can_deactivate_members: { allowed: true },
+            can_manage_roles: { allowed: true },
+          },
+        },
+        member: { id: 'me', name: '自分', role: 'admin' },
+      }
+      const meSpy = vi.spyOn(api, 'getOrganizationMe').mockResolvedValueOnce(ok(identity))
+      try {
+        const listsBefore = net.lists.length
+        net.event({ type: 'members_changed' })
+        net.event({ type: 'channel_list_changed' })
+        await vi.advanceTimersByTimeAsync(250)
+        await step()
+        if (net.lists.length > listsBefore) {
+          net.lists.at(-1)!.resolve(ok({ history_generation: GEN, channels: [c1Unread, c2Unread] }))
+        }
+        await step()
+      } finally {
+        meSpy.mockRestore()
+      }
+    },
     cleanup() {
       unmount(instance)
       rawSession.close()
@@ -192,6 +222,7 @@ function mountWorkspace(opts?: { withUnread?: boolean }) {
 
 describe('retained windows UI (#1183)', () => {
   it('shows retained rows immediately before subscription confirmation on warm switch-back for a known-ordinary Channel without listTimeline refetch, then reconciles replay', async () => {
+    vi.useFakeTimers()
     const w = mountWorkspace()
     try {
       await w.init()
@@ -205,7 +236,10 @@ describe('retained windows UI (#1183)', () => {
       await step()
       expect(w.host.querySelector('#main-content [data-message-id="c2-m1"]')).not.toBeNull()
 
-      // Switch back to c1 (known-ordinary public): retained rows render immediately before subscribed with no Skeleton and no listTimeline refetch.
+      // Establish fresh non-Guest Role and public Channel list after leaving c1.
+      await w.establishFreshAccess()
+
+      // Switch back to c1 (known-ordinary public with current access established): retained rows render immediately before subscribed with no Skeleton and no listTimeline refetch.
       w.navigation.navigate({ type: 'channel', organizationId: 'org-1', channelId: 'c1' })
       await step()
       expect(w.timelineCalls.filter(c => c === 'c1')).toHaveLength(1)
@@ -229,6 +263,7 @@ describe('retained windows UI (#1183)', () => {
   })
 
   it('drops retained rows at once when revoke notice is absent and warm-return subscription is refused (C9)', async () => {
+    vi.useFakeTimers()
     const w = mountWorkspace()
     try {
       await w.init()
@@ -237,7 +272,9 @@ describe('retained windows UI (#1183)', () => {
       w.net.subscribed('c2', 1)
       await step()
 
-      // No channel_access_revoked notice arrives (delayed, coalesced, or missed per A6-A8).
+      // Fresh access was established while on c2, then server revokes c1 without a notice.
+      await w.establishFreshAccess()
+
       // Switch back to c1 (still known-ordinary public): retained rows show while confirmation is pending.
       w.net.timelines.c1 = { ok: false, kind: 'http', status: 404, error: 'channel_not_found' }
       w.navigation.navigate({ type: 'channel', organizationId: 'org-1', channelId: 'c1' })
@@ -259,6 +296,7 @@ describe('retained windows UI (#1183)', () => {
   })
 
   it('removes retained rows from display when C10 arrives immediately after warm return', async () => {
+    vi.useFakeTimers()
     const w = mountWorkspace()
     try {
       await w.init()
@@ -266,6 +304,7 @@ describe('retained windows UI (#1183)', () => {
       await step()
       w.net.subscribed('c2', 1)
       await step()
+      await w.establishFreshAccess()
 
       // Warm return to c1, then C10 (4003) arrives before subscription confirmation.
       w.navigation.navigate({ type: 'channel', organizationId: 'org-1', channelId: 'c1' })

@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createActivity } from './activity'
 import * as api from './api'
-import type { ChannelEventPage, ChannelList, Message, MessagePage, Result, TimelinePage, TopicSummaryResponse, UnreadChannel } from './api'
+import type { Channel, ChannelEventPage, ChannelList, Identity, Message, MessagePage, Result, TimelinePage, TopicSummaryResponse, UnreadChannel } from './api'
+import { dm } from './dm-test-helpers'
 import { startInitialTimeline } from './initial-timeline'
 import { INACTIVE_CHANNEL_LIMIT, MAIN_MESSAGE_LIMIT } from './protocol-types'
 import { createSession } from './session'
@@ -32,6 +33,37 @@ const pageFor = (channelId: string, from: number, count: number, generation = GE
     as_of_seq: from + count - 1,
     has_more: from > 1,
     items,
+  }
+}
+
+const memberIdentity = (role: api.Role = 'member'): Identity => ({
+  organization: {
+    organization_id: 'org-1',
+    name: 'Org 1',
+    capabilities: {
+      can_create_channels: { allowed: role !== 'guest' },
+      can_invite: { allowed: role === 'owner' || role === 'admin' },
+      can_deactivate_members: { allowed: role === 'owner' || role === 'admin' },
+      can_manage_roles: { allowed: role === 'owner' || role === 'admin' },
+    },
+  },
+  member: { id: 'me', name: '自分', role },
+})
+
+async function establishFreshAccess(net: ReturnType<typeof fakeNetwork>, channels: Channel[], role: api.Role = 'member') {
+  const meSpy = vi.spyOn(api, 'getOrganizationMe').mockResolvedValueOnce(ok(memberIdentity(role)))
+  try {
+    const listsBefore = net.lists.length
+    net.event({ type: 'members_changed' })
+    net.event({ type: 'channel_list_changed' })
+    await vi.advanceTimersByTimeAsync(250)
+    await settle()
+    if (net.lists.length > listsBefore) {
+      net.lists.at(-1)!.resolve(ok({ history_generation: GEN, channels }))
+    }
+    await settle()
+  } finally {
+    meSpy.mockRestore()
   }
 }
 
@@ -904,6 +936,13 @@ describe('retained inactive projection windows (#1183)', () => {
       net.subscribed('pub2', 1)
       await settle()
 
+      // Establish fresh non-Guest Role and public Channel list after leaving pub1.
+      await establishFreshAccess(net, [
+        channel('pub1', 'general'),
+        { ...channel('priv1', 'secret'), visibility: 'private' },
+        channel('pub2', 'random'),
+      ])
+
       // Switch back to known-ordinary public pub1: retained rows show immediately before subscribed with no loading state.
       session.channels.select('pub1')
       await settle()
@@ -1003,6 +1042,7 @@ describe('retained inactive projection windows (#1183)', () => {
       await settle()
       net.subscribed('c2', 2)
       await settle()
+      await establishFreshAccess(net, [channel('c1', 'one'), channel('c2', 'two')])
 
       // Switch back to known-ordinary c1: retained rows appear immediately while subscribed is pending.
       session.channels.select('c1')
@@ -1038,6 +1078,7 @@ describe('retained inactive projection windows (#1183)', () => {
       await settle()
       net1.subscribed('c2', 2)
       await settle()
+      await establishFreshAccess(net1, [channel('c1', 'one'), channel('c2', 'two')])
 
       // Switch back to c1 in org-1: retained rows show while confirmation is pending.
       session1.channels.select('c1')
@@ -1954,13 +1995,13 @@ describe('retained inactive projection windows (#1183)', () => {
 
       session.channels.select('c1')
       await settle()
-      expect(session.topics.get('c1').lines).toHaveLength(2)
       expect(summarySpy).not.toHaveBeenCalled()
       expect(timelineSpy).not.toHaveBeenCalled()
       expect(listChannelsSpy).toHaveBeenCalledTimes(listCallsBefore)
 
       net.subscribed('c1', 5)
       await settle()
+      expect(session.topics.get('c1').lines).toHaveLength(2)
       expect(summarySpy).not.toHaveBeenCalled()
       expect(timelineSpy).not.toHaveBeenCalled()
       expect(session.unread.get('c1').topics.T1?.unreadCount).toBe(0)
@@ -2235,6 +2276,385 @@ describe('retained inactive projection windows (#1183)', () => {
       expect(c.topics.get('A').lines.map(l => l.kind === 'topic' ? l.topicId : '')).toEqual(['T2'])
       expect(c.topics.get('A').topics.map(t => t.topicId)).toEqual(['T2'])
       expect(c.topics.get('A').topic('T1').notFound).toBe(true)
+    } finally {
+      activity.close()
+      await c.sync.close()
+    }
+  })
+
+  it('denial: unobserved demotion or Organization removal without notice withholds retained public rows and never exposes them', async () => {
+    const net = fakeNetwork()
+    const session = createSession({ selfId: 'me', initialRole: 'member', onEnded: vi.fn(), ...net.options('me') })
+    try {
+      net.timelines.pub1 = ok(pageFor('pub1', 1, 2))
+      net.timelines.pub2 = ok(pageFor('pub2', 1, 1))
+      net.lists[0].resolve(ok({
+        history_generation: GEN,
+        channels: [channel('pub1', 'general'), channel('pub2', 'random')],
+      }))
+      net.socket.onReady()
+      await settle()
+      net.subscribed('pub1', 2)
+      await settle()
+      expect(session.topics.get('pub1').lines).toHaveLength(2)
+
+      // Leave pub1 for pub2. Server demotes member or removes from Organization and NO notice arrives.
+      session.channels.select('pub2')
+      await settle()
+      net.subscribed('pub2', 1)
+      await settle()
+
+      // Track whether any retained row ever appears on pub1 after returning.
+      let sawRowsOnReturn = false
+      const unsub = session.topics.subscribe(() => {
+        if (session.topics.get('pub1').lines.length > 0) sawRowsOnReturn = true
+      }, 'pub1')
+      try {
+        session.channels.select('pub1')
+        await settle()
+        expect(session.topics.get('pub1').awaitingConfirmation).toBe(true)
+        expect(session.topics.get('pub1').lines).toEqual([])
+        expect(session.topics.get('pub1').main.loading).toBe(true)
+
+        // Server refuses subscription (C9 after unobserved demotion + revoke): rows never appear.
+        net.timelines.pub1 = { ok: false, kind: 'http', status: 404, error: 'channel_not_found' }
+        net.event({ type: 'error', channel_id: 'pub1', code: 'channel_not_found' })
+        await settle()
+        await vi.advanceTimersByTimeAsync(1_000)
+        net.socket.onReady()
+        await settle()
+        net.event({ type: 'error', channel_id: 'pub1', code: 'channel_not_found' })
+        await settle()
+        expect(sawRowsOnReturn).toBe(false)
+        expect(session.topics.get('pub1').lines).toEqual([])
+        expect(session.topics.get('pub1').unavailable).toBe(true)
+      } finally {
+        unsub()
+      }
+    } finally {
+      session.close()
+    }
+  })
+
+  it('denial: evicted DM window still withholds cached Messages before subscribed and never exposes them when denied', async () => {
+    const net = fakeNetwork()
+    const dm1 = dm('dm1', { history_generation: GEN, as_of_seq: 2, read_seq: 2, main_unread_count: 0, unread_count: 0 })
+    const dmMsgs = [
+      { ...record(1, 'dm1'), id: 'dm1-m1', body: 'first dm secret', sender: 'peer' },
+      { ...record(2, 'dm1'), id: 'dm1-m2', body: 'second dm secret', sender: 'peer' },
+    ]
+    net.pages.dm1 = ok({ history_generation: GEN, as_of_seq: 2, has_more: false, messages: dmMsgs })
+    net.timelines.c1 = ok(pageFor('c1', 1, 2))
+    const session = createSession({
+      selfId: 'me',
+      initialRole: 'admin',
+      onEnded: vi.fn(),
+      ...net.options('me'),
+      dmsApi: {
+        changes: async ({ lane }) => ok({ dms: [{ id: dm1.id, kind: dm1.kind, peer: dm1.peer }], next_cursor: lane, caught_up: true }),
+        list: async () => ok({ history_generation: GEN, dms: [dm1], next_cursor: null }),
+        open: async () => ok(dm1),
+      },
+    })
+    try {
+      net.lists[0].resolve(ok({ history_generation: GEN, channels: [channel('c1', 'general')] }))
+      net.socket.onReady()
+      await settle()
+      net.subscribed('c1', 2)
+      await settle()
+      net.event({ type: 'activity_ready' })
+      await vi.advanceTimersByTimeAsync(1_000)
+      await settle()
+      expect(session.dms?.get().rows.map(r => r.identity.id)).toEqual(['dm1'])
+
+      // Open DM dm1 and confirm subscription so sync holds its cached Messages.
+      session.channels.selectHint('dm1')
+      await settle()
+      net.subscribed('dm1', 2)
+      await settle()
+      expect(session.topics.get('dm1').lines).toHaveLength(2)
+
+      // Leave dm1 for c1, then evict inactive projection windows via a Search reservation.
+      session.channels.select('c1')
+      await settle()
+      net.subscribed('c1', 2)
+      await settle()
+      session.topics.reserveSearch('c1', 'main', MAIN_MESSAGE_LIMIT)
+      session.topics.reserveSearch(undefined, 'main', 0)
+      await settle()
+      expect(session.sync.get().channels.dm1?.messages.length).toBeGreaterThan(0)
+
+      // Return to dm1: cached DM rows must stay withheld before subscribed even after window eviction.
+      let sawDmRows = false
+      const unsub = session.topics.subscribe(() => {
+        if (session.topics.get('dm1').lines.length > 0) sawDmRows = true
+      }, 'dm1')
+      try {
+        session.channels.selectHint('dm1')
+        await settle()
+        expect(session.topics.get('dm1').awaitingConfirmation).toBe(true)
+        expect(session.topics.get('dm1').lines).toEqual([])
+        expect(session.topics.get('dm1').main.loading).toBe(true)
+
+        // Server refuses dm1 subscription (C9): cached DM rows never appear.
+        net.pages.dm1 = { ok: false, kind: 'http', status: 404, error: 'channel_not_found' }
+        net.event({ type: 'error', channel_id: 'dm1', code: 'channel_not_found' })
+        await settle()
+        await vi.advanceTimersByTimeAsync(1_000)
+        net.socket.onReady()
+        await settle()
+        net.event({ type: 'error', channel_id: 'dm1', code: 'channel_not_found' })
+        await settle()
+        expect(sawDmRows).toBe(false)
+        expect(session.topics.get('dm1').lines).toEqual([])
+        expect(session.topics.get('dm1').unavailable).toBe(true)
+      } finally {
+        unsub()
+      }
+    } finally {
+      session.close()
+    }
+  })
+
+  it('confirmed authorized DM renders cached Messages after disconnect and reconnect', async () => {
+    const net = fakeNetwork()
+    const dm1 = dm('dm1', { history_generation: GEN, as_of_seq: 2, read_seq: 2, main_unread_count: 0, unread_count: 0 })
+    const dmMsgs = [
+      { ...record(1, 'dm1'), id: 'dm1-m1', body: 'first dm', sender: 'peer' },
+      { ...record(2, 'dm1'), id: 'dm1-m2', body: 'second dm', sender: 'peer' },
+    ]
+    net.pages.dm1 = ok({ history_generation: GEN, as_of_seq: 2, has_more: false, messages: dmMsgs })
+    net.timelines.c1 = ok(pageFor('c1', 1, 2))
+    const session = createSession({
+      selfId: 'me',
+      initialRole: 'admin',
+      onEnded: vi.fn(),
+      ...net.options('me'),
+      dmsApi: {
+        changes: async ({ lane }) => ok({ dms: [{ id: dm1.id, kind: dm1.kind, peer: dm1.peer }], next_cursor: lane, caught_up: true }),
+        list: async () => ok({ history_generation: GEN, dms: [dm1], next_cursor: null }),
+        open: async () => ok(dm1),
+      },
+    })
+    try {
+      net.lists[0].resolve(ok({ history_generation: GEN, channels: [channel('c1', 'general')] }))
+      net.socket.onReady()
+      await settle()
+      net.subscribed('c1', 2)
+      await settle()
+      net.event({ type: 'activity_ready' })
+      await vi.advanceTimersByTimeAsync(1_000)
+      await settle()
+
+      // Open DM dm1 and confirm subscription so sync holds its Messages.
+      session.channels.selectHint('dm1')
+      await settle()
+      net.subscribed('dm1', 2)
+      await settle()
+      expect(session.topics.get('dm1').lines).toHaveLength(2)
+
+      // Switch to c1 so dm1 is inactive, then drop the connection.
+      session.channels.select('c1')
+      await settle()
+      net.subscribed('c1', 2)
+      await settle()
+      net.socket.onClose(1006)
+      await settle()
+
+      // Switch back to dm1 while disconnected: withheld before reconnect confirmation.
+      session.channels.selectHint('dm1')
+      await settle()
+      expect(session.topics.get('dm1').lines).toEqual([])
+
+      // Reconnect and confirm dm1: the confirmed, authorized DM renders its Messages from sync.
+      await vi.advanceTimersByTimeAsync(10_000)
+      net.socket.onReady()
+      await settle()
+      expect(session.topics.get('dm1').awaitingConfirmation).toBe(true)
+      expect(session.topics.get('dm1').lines).toEqual([])
+
+      net.subscribed('dm1', 2)
+      await settle()
+      expect(session.topics.get('dm1').awaitingConfirmation).toBe(false)
+      expect(session.topics.get('dm1').lines.length).toBeGreaterThan(0)
+      expect(session.topics.get('dm1').lines.map(l => l.kind === 'message' ? l.message.id : '')).toEqual(
+        session.sync.get().channels.dm1?.messages.map(m => m.id),
+      )
+    } finally {
+      session.close()
+    }
+  })
+
+  it('quiet switch-back after an unrelated main-timeline Message advances the cursor issues zero reads for unchanged Topics and refreshes only a changed Topic', async () => {
+    const c1Unread: UnreadChannel = {
+      ...channel('c1', 'general'),
+      history_generation: GEN,
+      as_of_seq: 5,
+      read_seq: 5,
+      unread_count: 0,
+      main_unread_count: 0,
+      mention_unread_count: 0,
+      main_mention_unread_count: 0,
+    }
+    const c2Unread: UnreadChannel = {
+      ...channel('c2', 'random'),
+      history_generation: GEN,
+      as_of_seq: 1,
+      read_seq: 1,
+      unread_count: 0,
+      main_unread_count: 0,
+      mention_unread_count: 0,
+      main_mention_unread_count: 0,
+    }
+    let listChannelsResult: ChannelList = { history_generation: GEN, channels: [c1Unread, c2Unread] }
+    const listChannelsSpy = vi.spyOn(api, 'listChannels').mockImplementation(async () => ok(listChannelsResult))
+    const net = fakeNetwork()
+    const opts = net.options('me')
+    const summarySpy = vi.fn(async (ch: string, topicId: string): Promise<Result<TopicSummaryResponse>> => ok({
+      history_generation: GEN,
+      as_of_seq: 7,
+      topic: { ...summary(topicId, topicId === 'T1' ? 3 : 7, 3), read_seq: 5, unread_count: topicId === 'T2' ? 1 : 0, latest_message: channelMsg(ch, topicId === 'T1' ? 3 : 7, topicId) },
+    }))
+    const timelineSpy = vi.fn(opts.topicsApi!.listTimeline)
+    const session = createSession({
+      selfId: 'me',
+      organizationId: 'org-1',
+      initialRole: 'member',
+      onEnded: vi.fn(),
+      ...opts,
+      channelsApi: undefined,
+      unreadApi: undefined,
+      topicsApi: { ...opts.topicsApi!, listTimeline: timelineSpy, getTopicSummary: summarySpy },
+    })
+    try {
+      net.timelines.c1 = ok({
+        history_generation: GEN,
+        as_of_seq: 5,
+        has_more: false,
+        items: [
+          { kind: 'topic', topic: { ...summary('T1', 3, 2), read_seq: 3, unread_count: 0, latest_message: channelMsg('c1', 3, 'T1') } },
+          { kind: 'topic', topic: { ...summary('T2', 5, 2), read_seq: 5, unread_count: 0, latest_message: channelMsg('c1', 5, 'T2') } },
+        ],
+      })
+      net.timelines.c2 = ok(pageFor('c2', 1, 1))
+      net.socket.onReady()
+      await settle()
+      net.subscribed('c1', 5)
+      await settle()
+      expect(session.topics.get('c1').lines).toHaveLength(2)
+
+      // An unrelated main-timeline Message advances c1's cursor from 5 to 6 before leaving.
+      net.event({ type: 'message', kind: 'create', seq: 6, message: { ...channelMsg('c1', 6, null), sender: 'other', body: 'main-only' } })
+      await settle()
+      expect(session.sync.get().channels.c1?.cursor).toBe(6)
+      listChannelsResult = { history_generation: GEN, channels: [{ ...c1Unread, as_of_seq: 6, unread_count: 1, main_unread_count: 1 }, c2Unread] }
+
+      // Leave c1 for c2, then quietly switch back to c1.
+      session.channels.select('c2')
+      await settle()
+      net.subscribed('c2', 1)
+      await settle()
+
+      summarySpy.mockClear()
+      timelineSpy.mockClear()
+
+      session.channels.select('c1')
+      await settle()
+      net.subscribed('c1', 6)
+      await settle()
+      await settle()
+
+      // Zero Topic summary reads for unchanged T1 and T2 even though cursor (6) > baseline as_of_seq (5).
+      expect(summarySpy).not.toHaveBeenCalled()
+      expect(timelineSpy).not.toHaveBeenCalled()
+      expect(session.unread.get('c1').topics.T1?.unreadCount).toBe(0)
+      expect(session.unread.get('c1').topics.T2?.unreadCount).toBe(0)
+
+      // Now leave c1 again and replay a new Message in T2 (seq 7) on return; only T2 refreshes, T1 stays at zero reads.
+      session.channels.select('c2')
+      await settle()
+      net.subscribed('c2', 1)
+      await settle()
+      summarySpy.mockClear()
+
+      session.channels.select('c1')
+      await settle()
+      net.event({ type: 'message', kind: 'create', seq: 7, message: { ...channelMsg('c1', 7, 'T2'), sender: 'other', body: 'new in T2' } })
+      net.subscribed('c1', 7)
+      await settle()
+      await settle()
+
+      expect(summarySpy).toHaveBeenCalledWith('c1', 'T2', expect.anything())
+      expect(summarySpy.mock.calls.every(([, topic]) => topic === 'T2')).toBe(true)
+    } finally {
+      session.close()
+      listChannelsSpy.mockRestore()
+    }
+  })
+
+  it('delayed 404 topic_not_found summary response older than a newer Create does not erase the Topic', async () => {
+    const activity = createActivity({ watched: () => true })
+    const c = topicClient(activity)
+    try {
+      const onlyMsg = { ...channelMsg('A', 3, 'T1'), body: 'last message in T1' }
+      const t2Msg = { ...channelMsg('A', 5, 'T2'), body: 'surviving T2' }
+      const delayed404 = deferred<Result<TopicSummaryResponse>>()
+      c.topicsApi.listTimeline.mockImplementation((async (ch = 'A') => ch === 'A'
+        ? ok({
+            history_generation: GEN,
+            as_of_seq: 5,
+            has_more: false,
+            items: [
+              { kind: 'topic', topic: { ...summary('T1', 3, 1), latest_message: onlyMsg } },
+              { kind: 'topic', topic: { ...summary('T2', 5, 1), latest_message: t2Msg } },
+            ],
+          })
+        : ok(pageFor(ch, 1, 1))) as typeof c.topicsApi.listTimeline)
+      c.topicsApi.getTopicSummary.mockReturnValueOnce(delayed404.promise)
+
+      await c.sync.start()
+      c.handlers[0].onReady()
+      await c.sync.watch('A')
+      c.handlers[0].onEvent({ history_generation: GEN, type: 'subscribed', channel_id: 'A', caught_up_seq: 5 })
+      await flush()
+
+      await c.sync.unwatch('A')
+      await c.sync.watch('B')
+      c.handlers[0].onEvent({ history_generation: GEN, type: 'subscribed', channel_id: 'B', caught_up_seq: 1 })
+      await flush()
+
+      // Return to A with delete of T1's last Message; summary read for T1 starts and is held.
+      await c.sync.unwatch('B')
+      await c.sync.watch('A')
+      c.handlers[0].onEvent({
+        type: 'message',
+        kind: 'delete',
+        seq: 6,
+        message: { ...onlyMsg, version: 6, deleted: true, body: undefined, mentions: undefined },
+      })
+      c.handlers[0].onEvent({ history_generation: GEN, type: 'subscribed', channel_id: 'A', caught_up_seq: 6 })
+      await flush()
+      await flush()
+      expect(c.topicsApi.getTopicSummary).toHaveBeenCalledWith('A', 'T1', expect.anything())
+
+      // While the 404 summary response is held, a newer Create arrives in T1 at seq 7.
+      const revived = { ...channelMsg('A', 7, 'T1'), body: 'revived in T1' }
+      c.handlers[0].onEvent({ type: 'message', kind: 'create', seq: 7, message: revived })
+      await flush()
+
+      // Release the delayed 404 topic_not_found: T1 must stay with the newer Create.
+      delayed404.resolve({ ok: false, kind: 'http', status: 404, error: 'topic_not_found' })
+      await flush()
+      await flush()
+
+      const t1Line = c.topics.get('A').lines.find(l => l.kind === 'topic' && l.topicId === 'T1')
+      expect(t1Line?.kind).toBe('topic')
+      if (t1Line?.kind === 'topic') {
+        expect(t1Line.latestMessage.id).toBe(revived.id)
+        expect(t1Line.latestMessage.body).toBe('revived in T1')
+      }
+      expect(c.topics.get('A').topics.map(t => t.topicId)).toEqual(['T2', 'T1'])
+      expect(c.topics.get('A').topic('T1').notFound).toBe(false)
     } finally {
       activity.close()
       await c.sync.close()

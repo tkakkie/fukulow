@@ -27,6 +27,7 @@ type SummaryWindow = {
   readonly evidence: { readonly floor: number; readonly sequences: ReadonlyMap<string, readonly { readonly end: number }[]> }
   readonly evidenceRefresh: Set<string>
   readonly summaryThrough: Map<string, number>
+  readonly topicLatestCreate: ReadonlyMap<string, number>
   readonly summaries: Set<string>
   readonly summaryDemands: Map<string, number>
   readonly summaryRetries: Map<string, SummaryRetry>
@@ -99,6 +100,7 @@ export function createTopicSummaries<W extends SummaryWindow>(options: SummaryOp
     const existing = activityTargets.get(key)
     if (existing) return existing.summaryTarget
     let through = 0
+    let startedCreate = 0
     const target = createActivityTarget<TopicSummaryResponse>({
       stampRead: stampTopicEvidence,
       retryQueuedTerminal: true,
@@ -106,6 +108,7 @@ export function createTopicSummaries<W extends SummaryWindow>(options: SummaryOp
         if (!current(channel, w)) return { ok: false, kind: 'network' }
         w.summaries.add(topic)
         through = w.evidence.sequences.get(topic)?.at(-1)?.end ?? 0
+        startedCreate = w.topicLatestCreate.get(topic) ?? 0
         const epoch = getChannel(channel)?.versionEpoch
         const pending = options.api.getTopicSummary(channel, topic, signal)
         try {
@@ -151,7 +154,7 @@ export function createTopicSummaries<W extends SummaryWindow>(options: SummaryOp
         w.summaries.delete(topic)
         clearSummaryRetry(w, topic)
         if (r.kind === 'http' && r.status === 404 && r.error === 'topic_not_found') {
-          markTopicNotFound(w, topic)
+          if ((w.topicLatestCreate.get(topic) ?? 0) <= startedCreate) markTopicNotFound(w, topic)
         } else w.summaryRetries.set(topic, { attempt: 0, terminal: r.kind === 'network' || r.status === 429 || r.status >= 500 ? 'retryable' : 'non_retryable' })
         notify(channel)
       },
@@ -188,6 +191,7 @@ export function createTopicSummaries<W extends SummaryWindow>(options: SummaryOp
     }
     w.summaries.add(topicId)
     const through = w.evidence.sequences.get(topicId)?.at(-1)?.end ?? 0
+    const startedCreate = w.topicLatestCreate.get(topicId) ?? 0
     const { result, isCurrent, startedAt } = await readSummary(channel, w, topicId, () => options.api.getTopicSummary(channel, topicId))
     if (!isCurrent()) return
     if (!result.ok && result.kind === 'http' && result.error === 'snapshot_expired' && !restarted) {
@@ -203,7 +207,7 @@ export function createTopicSummaries<W extends SummaryWindow>(options: SummaryOp
       settleSummaryHistory(channel, result.data)
     } else if (result.kind === 'http' && result.status === 404 && result.error === 'topic_not_found') {
       clearSummaryRetry(w, topicId)
-      markTopicNotFound(w, topicId)
+      if ((w.topicLatestCreate.get(topicId) ?? 0) <= startedCreate) markTopicNotFound(w, topicId)
     }
     return result
   }
