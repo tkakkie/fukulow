@@ -150,7 +150,7 @@ export function createAuth(deps: AuthDeps = defaults, navigation?: Navigation) {
   const route = () => navigation ? navigation.get().target
     : typeof window !== 'undefined' ? parseNavigation(window.location.href) : null
 
-  async function selectOrganization(id: string, restoring = false) {
+  async function selectOrganization(id: string) {
     if (view.screen !== 'app') return
     operations.clearError()
     closeOrganization()
@@ -158,29 +158,51 @@ export function createAuth(deps: AuthDeps = defaults, navigation?: Navigation) {
     organizationStatus = 'loading'
     const account = accountGeneration, selection = selectionGeneration
     const reportEnded = reportAccountRejection
-    const result = await deps.getOrganization(id)
-    // Account Session rejection remains authoritative even when this selection was replaced.
-    if (isSessionEnded(result)) { reportEnded(); return }
-    if (account !== accountGeneration || selection !== selectionGeneration) return
+    let confirmMembership!: (confirmed: boolean) => void
+    const membershipConfirmed = new Promise<boolean>(resolve => { confirmMembership = resolve })
+    let settleRead!: () => void
+    const readStopped = new Promise<undefined>(resolve => { settleRead = () => resolve(undefined) })
+    let initial: ReturnType<typeof startInitialSelection> | undefined
+    const stopStartup = () => {
+      confirmMembership(false)
+      initial?.close()
+      settleRead()
+      if (closeStartup === stopStartup) closeStartup = undefined
+    }
+    const organizationRead = deps.getOrganization(id)
+    // Account Session rejection remains authoritative even when this selection closes or is replaced.
+    void organizationRead.then(result => {
+      if (isSessionEnded(result)) { stopStartup(); reportEnded() }
+    }, () => undefined)
+    initial = startInitialSelection({
+      organizationId: id, route, navigation, accountSignal: accountRequests.signal,
+      membershipConfirmed,
+      loadStartup: deps.readStartup, loadChannels: deps.readInitialChannels, load: deps.readInitialTimeline,
+      onEnded: reportEnded,
+      onUnavailableBeforeSession: () => {
+        if (account === accountGeneration && selection === selectionGeneration) organizationStatus = 'unavailable'
+        stopStartup()
+      },
+      onAuthors: identities => members?.authors.seed(identities),
+    })
+    closeStartup = stopStartup
+    const result = await Promise.race([organizationRead, readStopped])
+    if (!result || isSessionEnded(result)) { stopStartup(); return }
+    if (account !== accountGeneration || selection !== selectionGeneration) { stopStartup(); return }
     if (!result.ok) {
-      if (isOrganizationUnavailable(result)) organizationStatus = 'unavailable'
+      stopStartup()
+      if (isOrganizationUnavailable(result) || initial.unavailable) organizationStatus = 'unavailable'
       else organizationStatus = 'error'
       return
     }
-    const initial = startInitialSelection({
-      organizationId: id, route, navigation, accountSignal: accountRequests.signal,
-      loadStartup: restoring ? deps.readStartup : undefined, loadChannels: deps.readInitialChannels, load: deps.readInitialTimeline,
-      onEnded: reportEnded,
-      onUnavailableBeforeSession: () => { organizationStatus = 'unavailable' },
-      onAuthors: identities => members?.authors.seed(identities),
-    })
-    closeStartup = initial.close
+    if (initial.unavailable) { stopStartup(); return }
+    confirmMembership(true)
     if (deps.coreReady || initial.startupReady) {
       // Have the combined list ready before the socket can fence pre-Ready reads (A11).
-      try { await Promise.all([deps.coreReady?.(), initial.startupReady]) } catch { initial.close(); return }
-      if (account !== accountGeneration || selection !== selectionGeneration) return
+      try { await Promise.all([deps.coreReady?.(), initial.startupReady]) } catch { stopStartup(); return }
+      if (account !== accountGeneration || selection !== selectionGeneration) { stopStartup(); return }
     }
-    if (initial.unavailable) return
+    if (initial.unavailable) { stopStartup(); return }
     const { initialChannelHint, initialChannels, initialTimeline } = initial
     organization = result.data
     const opened = deps.openSession(result.data.member.id, reportEnded, id, drafts.scope(), identity => {
@@ -210,7 +232,7 @@ export function createAuth(deps: AuthDeps = defaults, navigation?: Navigation) {
     }, currentMembers?.onLoad)
     changes++
   }
-  async function show(next: AuthState, restoring = false) {
+  async function show(next: AuthState) {
     closeOrganization()
     security?.close(); security = null
     drafts.clear()
@@ -227,7 +249,7 @@ export function createAuth(deps: AuthDeps = defaults, navigation?: Navigation) {
       security = accountSecurityAdapter((deps.openSecurity ?? createAccountSecurity)(reportAccountRejection))
       const requested = route()?.organizationId
       const id = requested ?? next.identity.organizations[0]?.organization_id
-      if (id) await selectOrganization(id, restoring)
+      if (id) await selectOrganization(id)
     }
   }
 
