@@ -1,10 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createActivity } from './activity'
-import type { Message, MessagePage, Result, TimelinePage, TopicSummaryResponse } from './api'
+import type { ChannelEventPage, Message, MessagePage, Result, TimelinePage, TopicSummaryResponse } from './api'
+import { startInitialTimeline } from './initial-timeline'
 import { INACTIVE_CHANNEL_LIMIT, MAIN_MESSAGE_LIMIT } from './protocol-types'
 import { createSession } from './session'
 import { flush } from './sync-test-helpers'
 import { deferred, msg, ok, summary, topicClient } from './topic-test-helpers'
+import { createTopicSync } from './topic-sync'
+import { createTopics } from './topics'
 import { channel, fakeNetwork, record, settle } from './adapter-test-helpers.svelte'
 
 const GEN = '00000000-0000-4000-8000-000000000515'
@@ -280,13 +283,16 @@ describe('retained inactive projection windows (#1183)', () => {
 
       await c.sync.unwatch('A')
       // Revoke while away purges retained window and fences pre-revoke responses.
-      c.topics.activityRevoke('A')
+      c.sync.channelAccess.revoke('A')
       expect(c.topics.get('A').main.asOfSeq).toBeUndefined()
       expect(c.topics.get('A').lines).toEqual([])
 
       // Re-grant while away still must not expose pre-revoke rows.
-      c.topics.activityAccess('A')
-      await c.sync.watch('A')
+      const freshPage = deferred<Result<TimelinePage>>()
+      c.topicsApi.listTimeline.mockReturnValueOnce(freshPage.promise)
+      c.sync.channelAccess.grant('A')
+      const watching = c.sync.watch('A')
+      await flush()
       expect(c.topics.get('A').lines).toEqual([])
       expect(c.topics.get('A').main.asOfSeq).toBeUndefined()
 
@@ -299,13 +305,13 @@ describe('retained inactive projection windows (#1183)', () => {
       expect(c.topics.get('A').main.asOfSeq).toBeUndefined()
 
       // Fresh authorized read populates the post-grant window.
-      c.topicsApi.listTimeline.mockResolvedValueOnce(ok({
+      freshPage.resolve(ok({
         history_generation: GEN,
         as_of_seq: 20,
         has_more: false,
         items: [{ kind: 'message', message: channelMsg('A', 20) }],
       }))
-      await c.topics.loadMain('A')
+      await watching
       await flush()
       expect(c.topics.get('A').main.asOfSeq).toBe(20)
       expect(c.topics.get('A').lines.map(l => l.kind === 'message' ? l.message.created_seq : l.position)).toEqual([20])
@@ -741,7 +747,7 @@ describe('retained inactive projection windows (#1183)', () => {
       await flush()
 
       // Revoke fires while the initial request is still pending (still watched, no unwatch).
-      c.topics.activityRevoke('A')
+      c.sync.channelAccess.revoke('A')
       // Topic history must respect the purge marker and not leak cached sync bodies.
       expect(c.topics.get('A').topic('T').messages).toEqual([])
 
@@ -966,7 +972,7 @@ describe('retained inactive projection windows (#1183)', () => {
       expect(c.topics.get('A').topic('T').messages.map(m => m.id)).toEqual([topicMsg.id])
 
       // Removing a member delivers both channel_access_revoked and channel_access_lost while the Topic is open.
-      c.topics.activityRevoke('A')
+      c.sync.channelAccess.revoke('A')
       c.handlers[0].onEvent({ type: 'channel_access_lost', channel_id: 'A' })
       await flush()
       expect(c.topics.get('A').unavailable).toBe(true)
@@ -1016,7 +1022,7 @@ describe('retained inactive projection windows (#1183)', () => {
       expect(c.topics.get('A').topic('T1').messages.map(m => m.id)).toEqual([openTopicMsg.id])
 
       // A9 revoke arrives before C9 (channel_access_lost is NOT delivered yet).
-      c.topics.activityRevoke('A')
+      c.sync.channelAccess.revoke('A')
       const timelineCalls = c.topicsApi.listTimeline.mock.calls.length
       const listCalls = c.topicsApi.listTopics.mock.calls.length
       const topicMsgCalls = c.topicsApi.listTopicMessages.mock.calls.length
@@ -1065,17 +1071,18 @@ describe('retained inactive projection windows (#1183)', () => {
       expect(c.topics.get('A').topic('T1').messages.map(m => m.id)).toEqual([openTopicMsg.id])
 
       // Re-grant drops the frozen pre-revoke window and allows fresh authorized reads.
-      c.topics.activityAccess('A')
+      const freshMsg: Message = { ...channelMsg('A', 10), body: 'post-regrant body' }
+      const freshPage = deferred<Result<TimelinePage>>()
+      c.topicsApi.listTimeline.mockReturnValueOnce(freshPage.promise)
+      c.sync.channelAccess.grant('A')
       expect(c.topics.get('A').topic('T1').messages).toEqual([])
       expect(c.topics.get('A').lines).toEqual([])
-      const freshMsg: Message = { ...channelMsg('A', 10), body: 'post-regrant body' }
-      c.topicsApi.listTimeline.mockResolvedValueOnce(ok({
+      freshPage.resolve(ok({
         history_generation: GEN,
         as_of_seq: 10,
         has_more: false,
         items: [{ kind: 'message', message: freshMsg }],
       }))
-      expect(await c.topics.loadMain('A')).toBe(true)
       await flush()
       expect(c.topics.get('A').lines.map(l => l.kind === 'message' ? l.message.id : l.topicId)).toEqual([freshMsg.id])
     } finally {
@@ -1106,8 +1113,16 @@ describe('retained inactive projection windows (#1183)', () => {
       await flush()
       expect(c.topics.get('A').lines).toHaveLength(2)
 
+      // Start an in-flight gap fill before A9 revoke so its late response is also tested between A9 and C9.
+      const pendingGapFill = deferred<Result<ChannelEventPage>>()
+      c.listChannelEvents.mockReturnValueOnce(pendingGapFill.promise)
+      c.handlers[0].onEvent({ type: 'message', kind: 'create', seq: 4, message: channelMsg('A', 4) })
+      await vi.advanceTimersByTimeAsync(150)
+      await flush()
+      expect(c.listChannelEvents).toHaveBeenCalledTimes(1)
+
       // A9 revoke on watched main timeline with no open Topic.
-      c.topics.activityRevoke('A')
+      c.sync.channelAccess.revoke('A')
       const timelineCalls = c.topicsApi.listTimeline.mock.calls.length
       const listCalls = c.topicsApi.listTopics.mock.calls.length
       const topicMsgCalls = c.topicsApi.listTopicMessages.mock.calls.length
@@ -1135,16 +1150,24 @@ describe('retained inactive projection windows (#1183)', () => {
       expect(c.topicsApi.listTopicMessages).toHaveBeenCalledTimes(topicMsgCalls)
       expect(c.topicsApi.getTopicSummary).toHaveBeenCalledTimes(summaryCalls)
 
-      // Live/replay records between A9 and C9 must not be applied to topics state.
-      c.handlers[0].onEvent({ type: 'message', kind: 'create', seq: 3, message: channelMsg('A', 3) })
-      c.handlers[0].onEvent({ type: 'message', kind: 'create', seq: 4, message: channelMsg('A', 4, 'T1') })
+      // Live Creates, subscription replay, and in-flight gap-fill responses between A9 and C9 must not update topics state.
+      c.handlers[0].onEvent({ type: 'message', kind: 'create', seq: 5, message: channelMsg('A', 5) })
+      c.handlers[0].onEvent({ type: 'message', kind: 'create', seq: 6, message: channelMsg('A', 6, 'T1') })
+      c.handlers[0].onEvent({ history_generation: GEN, type: 'subscribed', channel_id: 'A', caught_up_seq: 6 })
+      pendingGapFill.resolve(ok({
+        history_generation: GEN,
+        events: [
+          { type: 'message', kind: 'create', seq: 3, message: channelMsg('A', 3) },
+          { type: 'message', kind: 'create', seq: 4, message: channelMsg('A', 4, 'T1') },
+        ],
+        has_more: false,
+      }))
       await flush()
       expect(c.topics.get('A').lines).toEqual([])
       expect(c.topics.get('A').topics).toEqual([])
       expect(c.topics.get('A').topic('T1').messages).toEqual([])
 
       // Re-grant reopens fresh authorized reads.
-      c.topics.activityAccess('A')
       const freshMsg: Message = { ...channelMsg('A', 10), body: 'post-regrant' }
       c.topicsApi.listTimeline.mockResolvedValueOnce(ok({
         history_generation: GEN,
@@ -1152,7 +1175,7 @@ describe('retained inactive projection windows (#1183)', () => {
         has_more: false,
         items: [{ kind: 'message', message: freshMsg }],
       }))
-      expect(await c.topics.loadMain('A')).toBe(true)
+      c.sync.channelAccess.grant('A')
       await flush()
       expect(c.topics.get('A').lines.map(l => l.kind === 'message' ? l.message.id : l.topicId)).toEqual([freshMsg.id])
     } finally {
@@ -1185,7 +1208,7 @@ describe('retained inactive projection windows (#1183)', () => {
       await flush()
       expect(c.topics.get('A').topic('T1').initialized).toBe(false)
 
-      c.topics.activityRevoke('A')
+      c.sync.channelAccess.revoke('A')
       const timelineCalls = c.topicsApi.listTimeline.mock.calls.length
       const listCalls = c.topicsApi.listTopics.mock.calls.length
       const topicMsgCalls = c.topicsApi.listTopicMessages.mock.calls.length
@@ -1246,7 +1269,7 @@ describe('retained inactive projection windows (#1183)', () => {
       await flush()
 
       // A9 revoke arrives while A has no window in topics.
-      c.topics.activityRevoke('A')
+      c.sync.channelAccess.revoke('A')
       const timelineCalls = c.topicsApi.listTimeline.mock.calls.length
       const listCalls = c.topicsApi.listTopics.mock.calls.length
       const topicMsgCalls = c.topicsApi.listTopicMessages.mock.calls.length
@@ -1273,7 +1296,6 @@ describe('retained inactive projection windows (#1183)', () => {
       expect(c.topics.get('A').topics).toEqual([])
 
       // Re-grant clears the per-Channel revoke even when no window existed.
-      c.topics.activityAccess('A')
       const freshMsg: Message = { ...channelMsg('A', 10), body: 'regranted' }
       c.topicsApi.listTimeline.mockResolvedValueOnce(ok({
         history_generation: GEN,
@@ -1281,7 +1303,7 @@ describe('retained inactive projection windows (#1183)', () => {
         has_more: false,
         items: [{ kind: 'message', message: freshMsg }],
       }))
-      expect(await c.topics.loadMain('A')).toBe(true)
+      c.sync.channelAccess.grant('A')
       await flush()
       expect(c.topics.get('A').lines.map(l => l.kind === 'message' ? l.message.id : l.topicId)).toEqual([freshMsg.id])
     } finally {
@@ -1317,23 +1339,20 @@ describe('retained inactive projection windows (#1183)', () => {
       expect(c.topics.get('A').topic('T1').messages.map(m => m.id)).toEqual([openTopicMsg.id])
 
       // A9 revoke arrives before C9.
-      c.topics.activityRevoke('A')
-      const epochBefore = c.sync.get().channels['A'].versionEpoch
+      c.sync.channelAccess.revoke('A')
+      const epochBefore = c.sync.get().historyEpoch
 
-      // Trigger a versionEpoch change between A9 and C9; this drops the window.
-      await c.sync.settleHistory('A', Array.from({ length: 1501 }, (_, i) => ({
-        ...channelMsg('A', 100 + i, 'T1'),
-        version: 10_000 + i,
-      })))
+      // Trigger an Organization history epoch change between A9 and C9; the frozen open Topic stays displayed until C9.
+      c.sync.observeHistoryGeneration(GEN_2)
       await flush()
-      expect(c.sync.get().channels['A'].versionEpoch).toBeGreaterThan(epochBefore)
+      expect(c.sync.get().historyEpoch).toBeGreaterThan(epochBefore)
 
       const timelineCalls = c.topicsApi.listTimeline.mock.calls.length
       const listCalls = c.topicsApi.listTopics.mock.calls.length
       const topicMsgCalls = c.topicsApi.listTopicMessages.mock.calls.length
       const summaryCalls = c.topicsApi.getTopicSummary.mock.calls.length
 
-      // Even after the window is dropped by the epoch change, reads and incoming records stay fenced until C9 or re-grant.
+      // Reads and incoming records stay fenced until C9 or re-grant while the already-displayed open Topic stays frozen.
       expect(await c.topics.readTopicSummary('A', 'T1', { asOfSeq: 0, readSeq: 0, after: 0 }, true)).toBeUndefined()
       expect((await c.topics.activitySummary('A', 'T1')).ok).toBe(false)
       expect(await c.topics.loadMain('A')).toBe(false)
@@ -1348,33 +1367,190 @@ describe('retained inactive projection windows (#1183)', () => {
       expect(c.topicsApi.listTopicMessages).toHaveBeenCalledTimes(topicMsgCalls)
       expect(c.topicsApi.getTopicSummary).toHaveBeenCalledTimes(summaryCalls)
 
-      c.handlers[0].onEvent({ type: 'message', kind: 'create', seq: 3, message: channelMsg('A', 3) })
+      c.handlers.at(-1)!.onEvent({ type: 'message', kind: 'create', seq: 3, message: channelMsg('A', 3, null, GEN_2) })
       await flush()
       expect(c.topics.get('A').lines).toEqual([])
       expect(c.topics.get('A').topics).toEqual([])
-      expect(c.topics.get('A').topic('T1').messages).toEqual([])
+      expect(c.topics.get('A').topic('T1').messages.map(m => m.id)).toEqual([openTopicMsg.id])
 
-      // C9 arrives, then explicit re-selection (or re-grant) reopens reads.
-      c.handlers[0].onEvent({ type: 'channel_access_lost', channel_id: 'A' })
+      // C9 arrives, keeping the frozen open Topic visible, then re-grant reopens reads.
+      await c.sync.channelUnavailable('A')
       await flush()
       expect(c.topics.get('A').unavailable).toBe(true)
+      expect(c.topics.get('A').topic('T1').messages.map(m => m.id)).toEqual([openTopicMsg.id])
 
-      c.topics.activityAccess('A')
-      await c.sync.watch('A')
-      c.handlers[0].onEvent({ history_generation: GEN, type: 'subscribed', channel_id: 'A', caught_up_seq: 3 })
-      await flush()
-      const freshMsg: Message = { ...channelMsg('A', 20), body: 'post-c9-regrant' }
+      const freshMsg: Message = { ...channelMsg('A', 20, null, GEN_2), body: 'post-c9-regrant' }
       c.topicsApi.listTimeline.mockResolvedValueOnce(ok({
-        history_generation: GEN,
+        history_generation: GEN_2,
         as_of_seq: 20,
         has_more: false,
         items: [{ kind: 'message', message: freshMsg }],
       }))
-      expect(await c.topics.loadMain('A')).toBe(true)
+      c.sync.channelAccess.grant('A')
+      await c.sync.watch('A')
+      c.handlers.at(-1)!.onReady()
+      c.handlers.at(-1)!.onEvent({ history_generation: GEN_2, type: 'subscribed', channel_id: 'A', caught_up_seq: 20 })
       await flush()
       expect(c.topics.get('A').lines.map(l => l.kind === 'message' ? l.message.id : l.topicId)).toEqual([freshMsg.id])
     } finally {
       activity.close()
+      await c.sync.close()
+    }
+  })
+
+  it('denial: cold-start A9 revoke during early Timeline fences Topic reads and late pre-revoke ACK', async () => {
+    const earlyRead = deferred<Result<TimelinePage>>()
+    const early = startInitialTimeline({
+      organizationId: 'o',
+      channelHint: 'A',
+      accountSignal: new AbortController().signal,
+      load: () => earlyRead.promise,
+      onEnded: vi.fn(),
+      onUnavailable: vi.fn(),
+    })
+    const net = fakeNetwork()
+    const sendAck = deferred<Result<Message>>()
+    const rawSyncApi = net.options('me').sync!.api!
+    const topicsApi = {
+      ...net.options('me').topicsApi!,
+      listTimeline: vi.fn(net.options('me').topicsApi!.listTimeline),
+      listTopics: vi.fn(net.options('me').topicsApi!.listTopics),
+      listTopicMessages: vi.fn(net.options('me').topicsApi!.listTopicMessages),
+      getTopicSummary: vi.fn(net.options('me').topicsApi!.getTopicSummary),
+    }
+    const { sync, topics } = createTopicSync({
+      selfId: 'me',
+      ...net.options('me').sync,
+      api: { ...rawSyncApi, sendMessage: vi.fn(() => sendAck.promise) },
+      topicsApi,
+      initialTimeline: early,
+    })
+    try {
+      await sync.start()
+      net.socket.onReady()
+      const watchPromise = sync.watch('A')
+      await flush()
+      const sending = sync.getTimeline('A').send('pre-revoke send')
+      await flush()
+
+      // A9 revoke arrives while early Timeline and pre-revoke send are both pending.
+      sync.channelAccess.revoke('A')
+      early.discard('A')
+      await flush()
+
+      // Unrelated Topic reads stay fenced.
+      await topics.loadList('A')
+      await topics.loadTopic('A', 'T1')
+      await topics.loadSummary('A', 'T1')
+      await flush()
+      expect(topicsApi.listTimeline).not.toHaveBeenCalled()
+      expect(topicsApi.listTopics).not.toHaveBeenCalled()
+      expect(topicsApi.listTopicMessages).not.toHaveBeenCalled()
+      expect(topicsApi.getTopicSummary).not.toHaveBeenCalled()
+
+      // Late pre-revoke ACK and early Timeline response must not appear in the main projection.
+      sendAck.resolve(ok({ ...channelMsg('A', 9), sender: 'me', body: 'pre-revoke send' }))
+      earlyRead.resolve(ok(pageFor('A', 1, 2)))
+      await Promise.all([watchPromise, sending])
+      await flush()
+      expect(topics.get('A').lines).toEqual([])
+      expect(topics.get('A').main.asOfSeq).toBeUndefined()
+    } finally {
+      await sync.close()
+    }
+  })
+
+  it('denial: versionEpoch change between A9 revoke and C9 preserves the already-displayed frozen open Topic until C9', async () => {
+    const c = topicClient()
+    let extraVersionEpoch = 0
+    const listeners = new Set<Parameters<typeof c.sync.subscribe>[0]>()
+    const syncProxy = {
+      ...c.sync,
+      get() {
+        const state = c.sync.get()
+        if (extraVersionEpoch === 0 || !state.channels['A']) return state
+        return {
+          ...state,
+          channels: {
+            ...state.channels,
+            A: { ...state.channels['A'], versionEpoch: state.channels['A'].versionEpoch + extraVersionEpoch },
+          },
+        }
+      },
+      subscribe(listener: Parameters<typeof c.sync.subscribe>[0]) {
+        listeners.add(listener)
+        const off = c.sync.subscribe(listener)
+        return () => { listeners.delete(listener); off() }
+      },
+    }
+    const topics = createTopics(syncProxy, { api: c.topicsApi, channelAccess: c.sync.channelAccess })
+    try {
+      const openTopicMsg: Message = { ...channelMsg('A', 2, 'T1'), body: 'frozen across versionEpoch' }
+      c.topicsApi.listTimeline.mockResolvedValueOnce(ok({
+        history_generation: GEN,
+        as_of_seq: 2,
+        has_more: false,
+        items: [{ kind: 'topic', topic: { ...summary('T1', 2, 1), latest_message: openTopicMsg } }],
+      }))
+      c.topicsApi.listTopicMessages.mockResolvedValueOnce(ok({
+        history_generation: GEN,
+        as_of_seq: 2,
+        has_more: false,
+        messages: [openTopicMsg],
+      }))
+      await c.sync.start()
+      c.handlers[0].onReady()
+      await c.sync.watch('A')
+      c.handlers[0].onEvent({ history_generation: GEN, type: 'subscribed', channel_id: 'A', caught_up_seq: 2 })
+      await flush()
+      await topics.loadTopic('A', 'T1')
+      await flush()
+      expect(topics.get('A').topic('T1').messages.map(m => m.id)).toEqual([openTopicMsg.id])
+
+      // A9 revoke freezes the already-displayed open Topic.
+      c.sync.channelAccess.revoke('A')
+      expect(topics.get('A').topic('T1').messages.map(m => m.id)).toEqual([openTopicMsg.id])
+
+      // versionEpoch advances between A9 and C9: the frozen open Topic must stay displayed until C9.
+      extraVersionEpoch = 1
+      for (const listener of listeners) listener(new Set(['A']))
+      await flush()
+      expect(topics.get('A').topic('T1').messages.map(m => m.id)).toEqual([openTopicMsg.id])
+      expect(topics.get('A').lines).toEqual([])
+
+      // C9 arrives and still keeps the frozen open Topic visible until unwatch.
+      c.handlers[0].onEvent({ type: 'channel_access_lost', channel_id: 'A' })
+      await flush()
+      expect(topics.get('A').unavailable).toBe(true)
+      expect(topics.get('A').topic('T1').messages.map(m => m.id)).toEqual([openTopicMsg.id])
+    } finally {
+      topics.close()
+      await c.sync.close()
+    }
+  })
+
+  it('denial: queued loadTopic before A9 revoke does not call listTopicMessages after A9', async () => {
+    const c = topicClient()
+    try {
+      c.topicsApi.listTimeline.mockResolvedValueOnce(ok({
+        history_generation: GEN,
+        as_of_seq: 2,
+        has_more: false,
+        items: [{ kind: 'topic', topic: { ...summary('T1', 2, 1), latest_message: channelMsg('A', 2, 'T1') } }],
+      }))
+      await c.sync.start()
+      c.handlers[0].onReady()
+      await c.sync.watch('A')
+      c.handlers[0].onEvent({ history_generation: GEN, type: 'subscribed', channel_id: 'A', caught_up_seq: 2 })
+      await flush()
+
+      const callsBefore = c.topicsApi.listTopicMessages.mock.calls.length
+      const pending = c.topics.loadTopic('A', 'T1')
+      c.sync.channelAccess.revoke('A')
+      await pending
+      await flush()
+      expect(c.topicsApi.listTopicMessages).toHaveBeenCalledTimes(callsBefore)
+    } finally {
       await c.sync.close()
     }
   })

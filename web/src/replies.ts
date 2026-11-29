@@ -1,4 +1,5 @@
 import * as api from './api'
+import { createChannelAccess, type ChannelAccess } from './channel-access'
 import { createRequestDeadlines } from './request-deadlines'
 import { knownMessageState } from './identity-order'
 import { observeGeneration } from './observe-generation'
@@ -35,7 +36,8 @@ const chain = (anchor: Message, channel: ChannelState | undefined) => ({ anchor,
 type Chain = ReturnType<typeof chain>
 
 /** One open chain per Channel; projection records settle sends but never enter sync's confirmed window. */
-export function createReplies(sync: Sync, options: { api: RepliesApi; requestTimeoutMs?: number }) {
+export function createReplies(sync: Sync, options: { api: RepliesApi; requestTimeoutMs?: number; channelAccess?: ChannelAccess }) {
+  const channelAccess = options.channelAccess ?? sync.channelAccess ?? createChannelAccess()
   const canonical = (channel: string, held: Message | undefined, incoming: Message) =>
     knownMessageState(sync.get().channels[channel], held, incoming)
   const chains = new Map<string, Chain>()
@@ -141,8 +143,15 @@ export function createReplies(sync: Sync, options: { api: RepliesApi; requestTim
     previous = next
     if (changed.size) notify(changed)
   })
+  const stopAccess = channelAccess.subscribe(change => {
+    if (change.kind !== 'revoke') return
+    const w = chains.get(change.channelId)
+    if (w) { release(w); chains.delete(change.channelId) }
+    deadlines.cancel(change.channelId)
+    notify(new Set([change.channelId]))
+  })
   const current = (channel: string, w: Chain) => !closed && sync.get().running &&
-    sync.get().organization === 'available' && chains.get(channel) === w &&
+    sync.get().organization === 'available' && !channelAccess.isRevoked(channel) && chains.get(channel) === w &&
     sync.get().channels[channel]?.watched === true && sync.get().channels[channel]?.state !== 'unavailable'
   const release = (w: Chain) => { w.messages.clear(); w.anchor = { ...w.anchor, body: '' } }
   function invalidate(w: Chain, after: number) {
@@ -163,12 +172,18 @@ export function createReplies(sync: Sync, options: { api: RepliesApi; requestTim
     const requestedW = w.restart ? undefined : w.asOfSeq
     const startedMutationSeq = sync.get().channels[channel]?.mutationSeq ?? 0
     const versionEpoch = sync.get().channels[channel]?.versionEpoch
+    const accessGen = channelAccess.generation(channel)
     const token = Symbol(), session = sessionToken
     w.read = token; w.loading = true; w.error = false; notify(new Set([channel]))
-    const isCurrent = () => current(channel, w) && w.read === token && sync.get().channels[channel]?.versionEpoch === versionEpoch
+    const isCurrent = () => current(channel, w) && channelAccess.isCurrent(channel, accessGen) && w.read === token && sync.get().channels[channel]?.versionEpoch === versionEpoch
     const anchor = w.anchor.id, generation = sync.get().historyGeneration
-    const operation = Promise.resolve().then(() => options.api.listReplyChain(channel, anchor, { history_generation: generation, as_of_seq: requestedW, after_seq: requestedAfter }))
-      .catch((): Result<ReplyChainPage> => ({ ok: false, kind: 'network' }))
+    const operation = channelAccess.defer(
+      channel,
+      accessGen,
+      () => options.api.listReplyChain(channel, anchor, { history_generation: generation, as_of_seq: requestedW, after_seq: requestedAfter }),
+      { ok: false, kind: 'network' } as Result<ReplyChainPage>,
+      isCurrent,
+    )
     observeReadAccess(sync, operation, session, () => sessionToken)
     const apply = operation.then(result => {
       if (!isCurrent()) return
@@ -242,6 +257,7 @@ export function createReplies(sync: Sync, options: { api: RepliesApi; requestTim
       notify(new Set([channel]))
     })
     const deadline = deadlines.start<void>(undefined, {
+      channel,
       timeoutMs: options.requestTimeoutMs ?? 30_000,
       onTimeout() {
         if (isCurrent()) { w.read = Symbol(); w.loading = false; w.error = true; notify(new Set([channel])) }
@@ -262,8 +278,9 @@ export function createReplies(sync: Sync, options: { api: RepliesApi; requestTim
     return promise
   }
   function snapshot(channel: string) {
-    const w = closed ? undefined : chains.get(channel)
-    const c = closed ? undefined : sync.get().channels[channel]
+    const revoked = channelAccess.isRevoked(channel)
+    const w = closed || revoked ? undefined : chains.get(channel)
+    const c = closed || revoked ? undefined : sync.get().channels[channel]
     const topicMessage = w?.messages.values().next().value ?? (w?.anchorCurrent ? w.anchor : undefined)
     const topicId = topicMessage?.topic_id ?? null
     return { anchor: w?.anchorCurrent ? w.anchor : null, anchorId: w?.anchor.id ?? null, rootId: w?.rootId ?? null, topicId,
@@ -285,7 +302,7 @@ export function createReplies(sync: Sync, options: { api: RepliesApi; requestTim
     },
     async open(channel: string, anchor: Message) {
       if (anchor.channel_id !== channel || closed || !sync.get().running || sync.get().organization !== 'available' ||
-        !sync.get().channels[channel]?.watched || sync.get().channels[channel]?.state === 'unavailable') return
+        channelAccess.isRevoked(channel) || !sync.get().channels[channel]?.watched || sync.get().channels[channel]?.state === 'unavailable') return
       const old = chains.get(channel)
       if (old?.rootId === (anchor.reply_root_id ?? anchor.id) &&
         (old.messages.has(anchor.id) || old.anchor.id === anchor.id || old.rootId === anchor.id)) {
@@ -347,7 +364,7 @@ export function createReplies(sync: Sync, options: { api: RepliesApi; requestTim
       if (p?.reply_to && (p.replyRootId === w.rootId || p.reply_to === w.rootId || w.messages.has(p.reply_to))) return sync.getTimeline(channel).retry(clientMessageId)
     },
     replaceSession() { sessionToken++; chains.forEach(release); chains.clear(); cancelReads(); notify() },
-    close() { closed = true; unsubscribe(); chains.forEach(release); chains.clear(); cancelReads(); notify(); listeners.clear() },
+    close() { closed = true; stopAccess(); unsubscribe(); chains.forEach(release); chains.clear(); cancelReads(); notify(); listeners.clear() },
   }
 }
 export type Replies = ReturnType<typeof createReplies>

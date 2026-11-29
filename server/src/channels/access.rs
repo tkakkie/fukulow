@@ -283,7 +283,7 @@ async fn access_rows(
                 pool,
                 &sql,
                 async |connection: &mut sqlx::PgConnection, sql: &str| {
-                    let sql = format!("{sql} ORDER BY n");
+                    let sql = order_access_rows_sql(sql);
                     access_rows_in(connection, &selected, &sql).await
                 },
             )
@@ -312,15 +312,18 @@ async fn access_rows(
 // OFFSET 0 retains the correlated candidate bounds even when the statement
 // context makes RLS estimates tiny under a cached Generic plan.
 fn access_rows_sql() -> String {
-    let public_roles = auth::authorization::channel_roles_sql(false);
-    let explicit_roles = auth::authorization::channel_roles_sql(true);
-    format!("SELECT COALESCE((c.kind='channel' AND c.visibility='public' AND u.role IN ({public_roles})) OR (u.role IN ({explicit_roles}) AND cm.grant_id IS NOT NULL AND (c.kind='channel' OR u.id IN(c.lower_member_id,c.higher_member_id))), false),
-        CASE WHEN c.visibility='public' AND u.role IN ({public_roles}) THEN NULL ELSE cm.grant_id END, u.id IS NOT NULL, r.n
+    let (visible, grant) = super::activity::joined_access_sql();
+    format!("SELECT COALESCE({visible}, false),
+        {grant}, u.id IS NOT NULL, r.n
         FROM unnest($2::uuid[], $3::bigint[], $4::uuid[]) WITH ORDINALITY r(member_id,revision,channel_id,n)
         LEFT JOIN LATERAL ({} OFFSET 0) u ON true
         LEFT JOIN channels c ON c.organization_id=$1 AND c.id=r.channel_id AND u.id IS NOT NULL
         LEFT JOIN LATERAL (SELECT grant_id FROM channel_members WHERE organization_id=$1 AND channel_id=r.channel_id AND member_id=r.member_id AND membership_revision=r.revision AND u.id IS NOT NULL AND c.id IS NOT NULL OFFSET 0) cm ON true
         ORDER BY r.n", auth::candidate_member_sql("r.member_id", "r.revision"))
+}
+
+fn order_access_rows_sql(sql: &str) -> String {
+    format!("{sql} ORDER BY n")
 }
 
 async fn access_rows_in(
@@ -372,6 +375,26 @@ mod regression;
 mod tests {
     use super::*;
 
+    #[test]
+    fn access_rows_sql_is_pinned_in_both_batch_paths() {
+        let batch = "SELECT COALESCE((c.kind='channel' AND c.visibility='public' AND u.role IN ('owner','admin','member')) OR (u.role IN ('owner','admin','member','guest') AND cm.grant_id IS NOT NULL AND (c.kind='channel' OR u.id IN(c.lower_member_id,c.higher_member_id))), false),
+        CASE WHEN c.visibility='public' AND u.role IN ('owner','admin','member') THEN NULL ELSE cm.grant_id END, u.id IS NOT NULL, r.n
+        FROM unnest($2::uuid[], $3::bigint[], $4::uuid[]) WITH ORDINALITY r(member_id,revision,channel_id,n)
+        LEFT JOIN LATERAL (SELECT id, membership_revision, role FROM users WHERE organization_id = $1 AND deactivated_at IS NULL AND id = r.member_id AND membership_revision = r.revision OFFSET 0) u ON true
+        LEFT JOIN channels c ON c.organization_id=$1 AND c.id=r.channel_id AND u.id IS NOT NULL
+        LEFT JOIN LATERAL (SELECT grant_id FROM channel_members WHERE organization_id=$1 AND channel_id=r.channel_id AND member_id=r.member_id AND membership_revision=r.revision AND u.id IS NOT NULL AND c.id IS NOT NULL OFFSET 0) cm ON true
+        ORDER BY r.n";
+        let sql = access_rows_sql();
+        assert_eq!(sql, batch);
+        assert_eq!(
+            order_access_rows_sql(&crate::database::organization_statement_sql(&sql)),
+            format!(
+                "WITH fukulow_context AS MATERIALIZED (SELECT set_config('fukulow.organization_id', $1::uuid::text, true) AS id) \
+                 SELECT data.* FROM fukulow_context CROSS JOIN LATERAL (SELECT * FROM ({batch}) scoped WHERE fukulow_context.id IS NOT NULL OFFSET 0) data ORDER BY n"
+            ),
+        );
+    }
+
     // Export builders, rather than maintain another SQL copy in the plan harness.
     #[test]
     #[ignore = "used by load/hot-plans/fanout.ts on a throwaway dataset"]
@@ -382,10 +405,9 @@ mod tests {
             ("access_rows_batch", access_rows_sql()),
             (
                 "access_rows_single",
-                format!(
-                    "{} ORDER BY n",
-                    crate::database::organization_statement_sql(&access_rows_sql())
-                ),
+                order_access_rows_sql(&crate::database::organization_statement_sql(
+                    &access_rows_sql(),
+                )),
             ),
             (
                 "member_access",

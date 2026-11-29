@@ -64,7 +64,7 @@ function updateError(r: Extract<Result<unknown>, { ok: false }>): string {
 
 type ChannelDetails = {
   initialHint?(): string | null
-  canOpen(id: string): boolean
+  canOpen(id: string, existingOpen?: boolean): boolean
   verifyOrdinary(id: string, signal: AbortSignal): Promise<Result<unknown>>
   unavailable(id: string): void
   onOpen(channel: Channel): void
@@ -116,7 +116,7 @@ export function createChannels(api: ChannelsApi, onReselect?: (id: string) => vo
     const id = state.selectedId
     const listed = state.channels.some(c => c.id === id)
     if (listed || state.archivedList?.channels.some(c => c.id === id)) selectedKind = 'channel'
-    if (!id || !hasList || listed || selectedKind === 'dm' || !details.canOpen(id)) {
+    if (!id || !hasList || listed || selectedKind === 'dm' || !details.canOpen(id, open?.id === id)) {
       if (open) {
         open.release(); open = undefined
         if (state.openChannel) state = { ...state, openChannel: undefined, openChannelPending: false }
@@ -136,6 +136,7 @@ export function createChannels(api: ChannelsApi, onReselect?: (id: string) => vo
         return getChannel(id, signal)
       },
       accept(channel) {
+        if (!details.canOpen(id, false)) return
         set({ openChannel: channel, openChannelPending: false })
         details.onOpen(channel)
       },

@@ -525,3 +525,77 @@ it('invalidates a chain opened from a pre-Move anchor until a covering page arri
   })
   await c.sync.close()
 })
+
+it('A9 revoke clears Reply snapshots, blocks opening or paging chains and fences pending chain reads', async () => {
+  const c = replyClient(); await c.boot()
+  c.listReplyChain.mockResolvedValueOnce(ok(replyPage({
+    history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 2, root_id: 'id1', messages: [root(), reply(2)], has_more: true,
+  })))
+  await c.replies.open('A', root())
+  expect(c.replies.get('A').messages.map(m => m.id)).toEqual(['id1', 'id2'])
+
+  const pendingPage = deferred<Result<ReplyChainPage>>()
+  c.listReplyChain.mockReturnValueOnce(pendingPage.promise)
+  const paging = c.replies.loadMore('A')
+  await flush()
+
+  c.sync.channelAccess.revoke('A')
+  expect(c.replies.get('A')).toMatchObject({ anchor: null, rootId: null, messages: [], hasMore: false })
+
+  // Pending pre-revoke page and new open/paging attempts must not publish or fetch.
+  pendingPage.resolve(ok(replyPage({
+    history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 3, root_id: 'id1', messages: [reply(3)], has_more: false,
+  })))
+  await paging
+  expect(c.replies.get('A').messages).toEqual([])
+
+  const callsBefore = c.listReplyChain.mock.calls.length
+  await c.replies.open('A', root())
+  await c.replies.loadMore('A')
+  expect(c.listReplyChain).toHaveBeenCalledTimes(callsBefore)
+  expect(c.replies.get('A').messages).toEqual([])
+  await c.sync.close()
+})
+
+it('re-grant after A9 revoke discards a late pre-revoke Reply chain response', async () => {
+  const c = replyClient(); await c.boot()
+  const preRevoke = deferred<Result<ReplyChainPage>>()
+  c.listReplyChain.mockReturnValueOnce(preRevoke.promise)
+  const oldOpen = c.replies.open('A', root())
+  await flush()
+
+  c.sync.channelAccess.revoke('A')
+  c.listMessages.mockResolvedValueOnce(ok({
+    history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 10, messages: [root()], has_more: false,
+  }))
+  c.sync.channelAccess.grant('A')
+  await flush()
+
+  const freshReply = { ...reply(10), body: 'post-regrant' }
+  c.listReplyChain.mockResolvedValueOnce(ok(replyPage({
+    history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 10, root_id: 'id1', messages: [root(), freshReply], has_more: false,
+  })))
+  await c.replies.open('A', root())
+  expect(c.replies.get('A').messages.map(m => m.id)).toEqual(['id1', 'id10'])
+
+  preRevoke.resolve(ok(replyPage({
+    history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 2, root_id: 'id1', messages: [root(), reply(2)], has_more: false,
+  })))
+  await oldOpen
+  expect(c.replies.get('A').messages.map(m => m.id)).toEqual(['id1', 'id10'])
+  await c.sync.close()
+})
+
+it('A9 revoke before the next microtask cancels a queued Reply chain transport call', async () => {
+  const c = replyClient(); await c.boot()
+  const callsBefore = c.listReplyChain.mock.calls.length
+
+  const opening = c.replies.open('A', root())
+  c.sync.channelAccess.revoke('A')
+  await opening
+  await flush()
+
+  expect(c.listReplyChain).toHaveBeenCalledTimes(callsBefore)
+  expect(c.replies.get('A').messages).toEqual([])
+  await c.sync.close()
+})

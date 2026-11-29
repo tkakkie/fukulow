@@ -55,6 +55,10 @@ impl WasmCore {
     pub fn request(&self, id: f64) -> Result<String, JsValue> {
         serde_json::to_string(&self.0.core.request(id as i64)).map_err(error)
     }
+    #[wasm_bindgen(js_name = requestCount)]
+    pub fn request_count(&self) -> f64 {
+        self.0.core.request_count() as f64
+    }
     pub fn timer(&self, id: f64) -> Result<String, JsValue> {
         serde_json::to_string(&self.0.core.timer(id as i64)).map_err(error)
     }

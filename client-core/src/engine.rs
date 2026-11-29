@@ -171,7 +171,7 @@ impl<'a> Step<'a> {
             }
         }
     }
-    fn clear_channel_history(&mut self, id: Uuid) {
+    pub(super) fn clear_channel_history(&mut self, id: Uuid) {
         let old = self.channel(id).clone();
         if old.subscription.is_some() && self.core.session.connected {
             self.out.effects.push(Effect::Unsubscribe { channel: id });

@@ -323,6 +323,9 @@ pub enum Input {
     ChannelUnavailable {
         channel: Uuid,
     },
+    ChannelReset {
+        channel: Uuid,
+    },
     Refresh {
         channel: Uuid,
     },
@@ -376,6 +379,9 @@ pub enum Input {
     Ack {
         request: Token,
         message: Message,
+    },
+    DropRequest {
+        request: Token,
     },
     TimerElapsed {
         id: Token,

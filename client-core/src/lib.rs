@@ -75,6 +75,9 @@ impl Core {
     pub fn request(&self, id: Token) -> Option<&Request> {
         self.requests.get(&id)
     }
+    pub fn request_count(&self) -> usize {
+        self.requests.len()
+    }
     pub fn timer(&self, id: Token) -> Option<&Timer> {
         self.timers.get(&id)
     }
