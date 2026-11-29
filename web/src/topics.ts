@@ -40,13 +40,13 @@ const window = (channel: string, generation: number, accessGen: number) => ({ ch
   mainTopics: new Set<string>(), listTopics: new Set<string>(), mainPositions: new Map<string, number>(), baselines: new Map<string, TopicBaseline>(), topics: new Map<string, TopicWindow>(),
   evidence: topicEvidence(), evidenceRefresh: new Set<string>(),
   summaryThrough: new Map<string, number>(),
-  summaries: new Set<string>(), summaryDemands: new Map<string, number>(), summaryRetries: new Map<string, SummaryRetry>(), reads: new Map<ReadSlot, symbol>(), unavailable: false, awaitingConfirmation: false })
+  summaries: new Set<string>(), summaryDemands: new Map<string, number>(), summaryRetries: new Map<string, SummaryRetry>(), reads: new Map<ReadSlot, symbol>(), unavailable: false, awaitingConfirmation: false, staleSummaries: new Set<string>() })
 type Window = ReturnType<typeof window>
 type ReadSlot = 'main' | 'list' | `summary:${string}` | `topic:${string}`
 
 /** Session-owned projection windows around the existing unfiltered sync controller. No protocol state is copied. */
 // Compose only via createTopicSync, or call replaceSession/close on topics before sync with a test.
-export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeoutMs?: number; activity?: Activity; initialTimeline?: InitialTimeline; isDm?(channel: string): boolean; channelAccess?: ChannelAccess }) {
+export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeoutMs?: number; activity?: Activity; initialTimeline?: InitialTimeline; isDm?(channel: string): boolean; isKnownOrdinary?(channel: string): boolean; channelAccess?: ChannelAccess }) {
   const channelAccess = options.channelAccess ?? sync.channelAccess ?? createChannelAccess()
   const canonical = (channel: string, held: Message | undefined, incoming: Message) =>
     knownMessageState(sync.get().channels[channel], held, incoming)
@@ -135,7 +135,7 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
   }
   const dropWindow = (id: string, w: Window, purge = false) => {
     clearSummaryTimers(w)
-    w.messages.clear(); w.baselines.clear(); w.mainTopics.clear(); w.listTopics.clear(); w.mainPositions.clear(); w.reads.clear()
+    w.messages.clear(); w.baselines.clear(); w.mainTopics.clear(); w.listTopics.clear(); w.mainPositions.clear(); w.reads.clear(); w.staleSummaries.clear()
     for (const t of w.topics.values()) t.messages.clear()
     w.topics.clear(); w.activeTopic = undefined; w.moveRefresh = undefined
     clearActivity(id); windows.delete(id)
@@ -164,6 +164,9 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
     if (!w.main.following && w.messages.size + w.baselines.size >= mainLimit) w.main.hasNewer = true
     for (const m of incoming) {
       const baseline = m.topic_id && w.baselines.get(m.topic_id)
+      if (w.awaitingConfirmation && m.topic_id && baseline && (m.created_seq > baseline.asOfSeq || m.version > baseline.asOfSeq)) {
+        w.staleSummaries.add(m.topic_id)
+      }
       if (baseline && baseline.summary.latest_message.id === m.id) {
         baseline.summary = { ...baseline.summary, latest_message: latestMessageCopy(baseline.summary.latest_message, m) }
       }
@@ -222,6 +225,7 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
         } else if (before?.watched && !after.watched) {
           if (canRetainInactive(next, after, w)) {
             w.awaitingConfirmation = true
+            w.staleSummaries.clear()
             freezeWindow(w)
             clearActivity(id)
             for (const t of w.topics.values()) t.messages.clear()
@@ -271,15 +275,30 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
             if (w.main.asOfSeq !== undefined) {
               holdMain(w)
               const heldTopics = [...w.baselines.keys()]
-              for (const topicId of heldTopics) holdSummary(w, topicId)
-              if (heldTopics.length > 0) {
+              const staleTopics: string[] = []
+              for (const topicId of heldTopics) {
+                holdSummary(w, topicId)
+                const baseline = w.baselines.get(topicId)
+                const known = w.evidence.sequences.get(topicId)?.at(-1)?.end ?? 0
+                if (
+                  w.staleSummaries.has(topicId) ||
+                  needsSummary(w, topicId) ||
+                  (baseline !== undefined && known > baseline.asOfSeq)
+                ) {
+                  staleTopics.push(topicId)
+                }
+              }
+              w.staleSummaries.clear()
+              if (staleTopics.length > 0) {
                 queueMicrotask(() => {
                   if (!current(id, w)) return
-                  for (const topicId of heldTopics) {
+                  for (const topicId of staleTopics) {
                     if (w.baselines.has(topicId)) void loadSummary(id, topicId)
                   }
                 })
               }
+            } else {
+              w.staleSummaries.clear()
             }
           }
         }
@@ -721,7 +740,7 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
           return value
         } }
     }
-    if (w.awaitingConfirmation) {
+    if (w.awaitingConfirmation && !(c?.watched && options.isKnownOrdinary?.(channel))) {
       const loading = Boolean(c?.watched && !unavailable && syncState?.running && syncState.connected)
       return {
         generation: w.generation,

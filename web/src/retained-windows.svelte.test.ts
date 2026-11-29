@@ -170,7 +170,7 @@ function mountWorkspace() {
 }
 
 describe('retained windows UI (#1183)', () => {
-  it('withholds retained rows until subscription confirmation on warm switch-back without listTimeline refetch, then reconciles replay', async () => {
+  it('shows retained rows immediately before subscription confirmation on warm switch-back for a known-ordinary Channel without listTimeline refetch, then reconciles replay', async () => {
     const w = mountWorkspace()
     try {
       await w.init()
@@ -184,13 +184,13 @@ describe('retained windows UI (#1183)', () => {
       await step()
       expect(w.host.querySelector('#main-content [data-message-id="c2-m1"]')).not.toBeNull()
 
-      // Switch back to c1: before subscribed confirms authorization, retained rows are withheld and no listTimeline fires.
+      // Switch back to c1 (known-ordinary public): retained rows render immediately before subscribed with no Skeleton and no listTimeline refetch.
       w.navigation.navigate({ type: 'channel', organizationId: 'org-1', channelId: 'c1' })
       await step()
       expect(w.timelineCalls.filter(c => c === 'c1')).toHaveLength(1)
-      expect(w.host.querySelector('#main-content [data-message-id="c1-m1"]')).toBeNull()
-      expect(w.host.querySelector('#main-content [data-message-id="c1-m2"]')).toBeNull()
-      expect(w.host.querySelector('#main-content [aria-label="メッセージを読み込み中"]')).not.toBeNull()
+      expect(w.host.querySelector('#main-content [data-message-id="c1-m1"]')).not.toBeNull()
+      expect(w.host.querySelector('#main-content [data-message-id="c1-m2"]')).not.toBeNull()
+      expect(w.host.querySelector('#main-content [aria-label="メッセージを読み込み中"]')).toBeNull()
 
       // Server replays seq 3 and confirms subscription; retained + replayed rows render with no Skeleton and no second listTimeline.
       const m3 = { ...record(3, 'c1'), id: 'c1-m3', body: 'replayed in c1', sender: 'other' }
@@ -207,7 +207,7 @@ describe('retained windows UI (#1183)', () => {
     }
   })
 
-  it('shows no retained rows when revoke notice is absent and warm-return subscription is refused (C9)', async () => {
+  it('drops retained rows at once when revoke notice is absent and warm-return subscription is refused (C9)', async () => {
     const w = mountWorkspace()
     try {
       await w.init()
@@ -217,14 +217,14 @@ describe('retained windows UI (#1183)', () => {
       await step()
 
       // No channel_access_revoked notice arrives (delayed, coalesced, or missed per A6-A8).
-      // Switch back to c1: retained rows must stay withheld while awaiting subscription confirmation.
+      // Switch back to c1 (still known-ordinary public): retained rows show while confirmation is pending.
       w.net.timelines.c1 = { ok: false, kind: 'http', status: 404, error: 'channel_not_found' }
       w.navigation.navigate({ type: 'channel', organizationId: 'org-1', channelId: 'c1' })
       await step()
-      expect(w.host.querySelector('#main-content [data-message-id="c1-m1"]')).toBeNull()
-      expect(w.host.querySelector('#main-content [data-message-id="c1-m2"]')).toBeNull()
+      expect(w.host.querySelector('#main-content [data-message-id="c1-m1"]')).not.toBeNull()
+      expect(w.host.querySelector('#main-content [data-message-id="c1-m2"]')).not.toBeNull()
 
-      // Server refuses the new subscription (C9): retained window is purged and rows are never shown.
+      // Server refuses the new subscription (C9): retained window is purged and rows are dropped at once.
       w.net.event({ type: 'error', channel_id: 'c1', code: 'channel_not_found' })
       await step()
       expect(w.host.querySelector('#main-content [data-message-id="c1-m1"]')).toBeNull()
@@ -249,8 +249,8 @@ describe('retained windows UI (#1183)', () => {
       // Warm return to c1, then C10 (4003) arrives before subscription confirmation.
       w.navigation.navigate({ type: 'channel', organizationId: 'org-1', channelId: 'c1' })
       await step()
-      expect(w.host.querySelector('#main-content [data-message-id="c1-m1"]')).toBeNull()
-      expect(w.host.querySelector('#main-content [data-message-id="c1-m2"]')).toBeNull()
+      expect(w.host.querySelector('#main-content [data-message-id="c1-m1"]')).not.toBeNull()
+      expect(w.host.querySelector('#main-content [data-message-id="c1-m2"]')).not.toBeNull()
 
       w.net.socket.onClose(4003)
       await step()

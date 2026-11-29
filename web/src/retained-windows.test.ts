@@ -778,7 +778,7 @@ describe('retained inactive projection windows (#1183)', () => {
     }
   })
 
-  it('refreshes held Topic summaries and read positions on subscription confirmation when Message cursor stays fixed', async () => {
+  it('issues zero getTopicSummary reads on switch-back when no Topic changed in the gap', async () => {
     const activity = createActivity({ watched: () => true })
     const c = topicClient(activity)
     try {
@@ -787,8 +787,10 @@ describe('retained inactive projection windows (#1183)', () => {
         as_of_seq: 10,
         has_more: false,
         items: [
-          { kind: 'message' as const, message: channelMsg(ch, 8) },
-          { kind: 'topic' as const, topic: { ...summary('T', 10, 3), read_seq: 0, unread_count: 3, latest_message: channelMsg(ch, 10, 'T') } },
+          { kind: 'message' as const, message: channelMsg(ch, 6) },
+          { kind: 'topic' as const, topic: { ...summary('T1', 8, 2), latest_message: channelMsg(ch, 8, 'T1') } },
+          { kind: 'topic' as const, topic: { ...summary('T2', 9, 3), latest_message: channelMsg(ch, 9, 'T2') } },
+          { kind: 'topic' as const, topic: { ...summary('T3', 10, 4), latest_message: channelMsg(ch, 10, 'T3') } },
         ],
       })) as typeof c.topicsApi.listTimeline)
       await c.sync.start()
@@ -796,9 +798,50 @@ describe('retained inactive projection windows (#1183)', () => {
       await c.sync.watch('A')
       c.handlers[0].onEvent({ history_generation: GEN, type: 'subscribed', channel_id: 'A', caught_up_seq: 10 })
       await flush()
-      expect(c.topics.get('A').topics.find(t => t.topicId === 'T')?.baseline?.summary).toMatchObject({ read_seq: 0, unread_count: 3 })
 
-      // Switch away to B; while A is inactive, another device reads Topic T while Message cursor stays at 10.
+      await c.sync.unwatch('A')
+      await c.sync.watch('B')
+      c.handlers[0].onEvent({ history_generation: GEN, type: 'subscribed', channel_id: 'B', caught_up_seq: 10 })
+      await flush()
+
+      // Switch back to A with no Topic changes in the gap (caught_up_seq stays 10).
+      await c.sync.unwatch('B')
+      await c.sync.watch('A')
+      c.handlers[0].onEvent({ history_generation: GEN, type: 'subscribed', channel_id: 'A', caught_up_seq: 10 })
+      await flush()
+
+      expect(c.topicsApi.listTimeline).toHaveBeenCalledTimes(2)
+      expect(c.topicsApi.getTopicSummary).toHaveBeenCalledTimes(0)
+      expect(c.topics.hasActivitySummary('A', 'T1')).toBe(true)
+      expect(c.topics.hasActivitySummary('A', 'T2')).toBe(true)
+      expect(c.topics.hasActivitySummary('A', 'T3')).toBe(true)
+    } finally {
+      activity.close()
+      await c.sync.close()
+    }
+  })
+
+  it('issues exactly one getTopicSummary read on switch-back when one Topic changed in the gap', async () => {
+    const activity = createActivity({ watched: () => true })
+    const c = topicClient(activity)
+    try {
+      c.topicsApi.listTimeline.mockImplementation((async (ch = 'A') => ok({
+        history_generation: GEN,
+        as_of_seq: 10,
+        has_more: false,
+        items: [
+          { kind: 'message' as const, message: channelMsg(ch, 6) },
+          { kind: 'topic' as const, topic: { ...summary('T1', 8, 2), latest_message: channelMsg(ch, 8, 'T1') } },
+          { kind: 'topic' as const, topic: { ...summary('T2', 9, 3), latest_message: channelMsg(ch, 9, 'T2') } },
+          { kind: 'topic' as const, topic: { ...summary('T3', 10, 4), latest_message: channelMsg(ch, 10, 'T3') } },
+        ],
+      })) as typeof c.topicsApi.listTimeline)
+      await c.sync.start()
+      c.handlers[0].onReady()
+      await c.sync.watch('A')
+      c.handlers[0].onEvent({ history_generation: GEN, type: 'subscribed', channel_id: 'A', caught_up_seq: 10 })
+      await flush()
+
       await c.sync.unwatch('A')
       await c.sync.watch('B')
       c.handlers[0].onEvent({ history_generation: GEN, type: 'subscribed', channel_id: 'B', caught_up_seq: 10 })
@@ -806,22 +849,209 @@ describe('retained inactive projection windows (#1183)', () => {
 
       c.topicsApi.getTopicSummary.mockResolvedValueOnce(ok({
         history_generation: GEN,
-        as_of_seq: 10,
-        topic: { ...summary('T', 10, 3), read_seq: 10, unread_count: 0, latest_message: channelMsg('A', 10, 'T') },
+        as_of_seq: 11,
+        topic: { ...summary('T2', 11, 4), latest_message: channelMsg('A', 11, 'T2') },
       }))
 
-      // Return to A with a no-op replay (caught_up_seq === 10, Message cursor fixed).
+      // Return to A: only T2 advanced in the gap (seq 11); T1 and T3 are untouched.
       await c.sync.unwatch('B')
       await c.sync.watch('A')
-      c.handlers[0].onEvent({ history_generation: GEN, type: 'subscribed', channel_id: 'A', caught_up_seq: 10 })
+      c.handlers[0].onEvent({ type: 'message', kind: 'create', seq: 11, message: channelMsg('A', 11, 'T2') })
+      c.handlers[0].onEvent({ history_generation: GEN, type: 'subscribed', channel_id: 'A', caught_up_seq: 11 })
       await flush()
 
       expect(c.topicsApi.listTimeline).toHaveBeenCalledTimes(2)
-      expect(c.topicsApi.getTopicSummary).toHaveBeenCalledWith('A', 'T', expect.anything())
-      expect(c.topics.get('A').topics.find(t => t.topicId === 'T')?.baseline?.summary).toMatchObject({ read_seq: 10, unread_count: 0 })
+      expect(c.topicsApi.getTopicSummary).toHaveBeenCalledTimes(1)
+      expect(c.topicsApi.getTopicSummary).toHaveBeenCalledWith('A', 'T2', expect.anything())
+      expect(c.topics.get('A').topics.find(t => t.topicId === 'T2')?.baseline?.summary.message_count).toBe(4)
     } finally {
       activity.close()
       await c.sync.close()
+    }
+  })
+
+  it('shows retained rows immediately before subscribed for a known-ordinary public Channel while withholding private Channels', async () => {
+    const net = fakeNetwork()
+    const session = createSession({ selfId: 'me', onEnded: vi.fn(), ...net.options('me') })
+    try {
+      net.timelines.pub1 = ok(pageFor('pub1', 1, 3))
+      net.timelines.priv1 = ok(pageFor('priv1', 1, 2))
+      net.timelines.pub2 = ok(pageFor('pub2', 1, 1))
+      net.lists[0].resolve(ok({
+        history_generation: GEN,
+        channels: [
+          channel('pub1', 'general'),
+          { ...channel('priv1', 'secret'), visibility: 'private' },
+          channel('pub2', 'random'),
+        ],
+      }))
+      net.socket.onReady()
+      await settle()
+      net.subscribed('pub1', 3)
+      await settle()
+      expect(session.topics.get('pub1').lines).toHaveLength(3)
+
+      // Visit priv1 then pub2 so both pub1 and priv1 are retained inactive.
+      session.channels.select('priv1')
+      await settle()
+      net.subscribed('priv1', 2)
+      await settle()
+      expect(session.topics.get('priv1').lines).toHaveLength(2)
+
+      session.channels.select('pub2')
+      await settle()
+      net.subscribed('pub2', 1)
+      await settle()
+
+      // Switch back to known-ordinary public pub1: retained rows show immediately before subscribed with no loading state.
+      session.channels.select('pub1')
+      await settle()
+      expect(session.topics.get('pub1').main.asOfSeq).toBe(3)
+      expect(session.topics.get('pub1').main.loading).toBe(false)
+      expect(session.topics.get('pub1').lines.map(l => l.kind === 'message' ? l.message.created_seq : l.position)).toEqual([1, 2, 3])
+      net.subscribed('pub1', 3)
+      await settle()
+
+      // Switch back to private priv1: retained rows stay withheld (loading) until subscribed confirms.
+      session.channels.select('priv1')
+      await settle()
+      expect(session.topics.get('priv1').main.asOfSeq).toBeUndefined()
+      expect(session.topics.get('priv1').main.loading).toBe(true)
+      expect(session.topics.get('priv1').lines).toEqual([])
+      net.subscribed('priv1', 2)
+      await settle()
+      expect(session.topics.get('priv1').main.asOfSeq).toBe(2)
+      expect(session.topics.get('priv1').main.loading).toBe(false)
+      expect(session.topics.get('priv1').lines.map(l => l.kind === 'message' ? l.message.created_seq : l.position)).toEqual([1, 2])
+    } finally {
+      session.close()
+    }
+  })
+
+  it('denial: private Channel non-member withholds retained rows before subscribed and stays denied on refusal', async () => {
+    const net = fakeNetwork()
+    const session = createSession({ selfId: 'me', onEnded: vi.fn(), ...net.options('me') })
+    try {
+      net.timelines.pub1 = ok(pageFor('pub1', 1, 2))
+      net.timelines.priv1 = ok(pageFor('priv1', 1, 2))
+      net.lists[0].resolve(ok({
+        history_generation: GEN,
+        channels: [
+          channel('pub1', 'general'),
+          { ...channel('priv1', 'secret'), visibility: 'private' },
+        ],
+      }))
+      net.socket.onReady()
+      await settle()
+      net.subscribed('pub1', 2)
+      await settle()
+
+      // Visit priv1 while a member so its window is retained, then switch back to pub1.
+      session.channels.select('priv1')
+      await settle()
+      net.subscribed('priv1', 2)
+      await settle()
+      expect(session.topics.get('priv1').lines).toHaveLength(2)
+
+      session.channels.select('pub1')
+      await settle()
+      net.subscribed('pub1', 2)
+      await settle()
+
+      // User loses private membership and list refresh drops priv1 (no revoke notice).
+      void session.channels.load()
+      await settle()
+      net.lists.at(-1)!.resolve(ok({ history_generation: GEN, channels: [channel('pub1', 'general')] }))
+      await settle()
+
+      // Returning via URL hint withholds retained rows before subscribed, then denies on C9 refusal.
+      session.channels.selectHint('priv1')
+      await settle()
+      expect(session.topics.get('priv1').lines).toEqual([])
+      expect(session.topics.get('priv1').main.loading).toBe(true)
+      expect(session.topics.get('priv1').main.asOfSeq).toBeUndefined()
+
+      net.event({ type: 'error', channel_id: 'priv1', code: 'channel_not_found' })
+      await settle()
+      await vi.advanceTimersByTimeAsync(1_000)
+      net.socket.onReady()
+      await settle()
+      net.event({ type: 'error', channel_id: 'priv1', code: 'channel_not_found' })
+      await settle()
+      expect(session.topics.get('priv1').lines).toEqual([])
+      expect(session.topics.get('priv1').main.asOfSeq).toBeUndefined()
+      expect(session.topics.get('priv1').unavailable).toBe(true)
+    } finally {
+      session.close()
+    }
+  })
+
+  it('denial: revoked access while confirmation is pending drops retained rows at once for a known-ordinary Channel', async () => {
+    const net = fakeNetwork()
+    const session = createSession({ selfId: 'me', onEnded: vi.fn(), ...net.options('me') })
+    try {
+      net.timelines.c1 = ok(pageFor('c1', 1, 3))
+      net.timelines.c2 = ok(pageFor('c2', 1, 2))
+      net.lists[0].resolve(ok({ history_generation: GEN, channels: [channel('c1', 'one'), channel('c2', 'two')] }))
+      net.socket.onReady()
+      await settle()
+      net.subscribed('c1', 3)
+      await settle()
+
+      session.channels.select('c2')
+      await settle()
+      net.subscribed('c2', 2)
+      await settle()
+
+      // Switch back to known-ordinary c1: retained rows appear immediately while subscribed is pending.
+      session.channels.select('c1')
+      await settle()
+      expect(session.topics.get('c1').lines).toHaveLength(3)
+      expect(session.topics.get('c1').main.loading).toBe(false)
+
+      // Access is revoked while confirmation is still pending: retained rows drop at once.
+      net.event({ type: 'channel_access_revoked', channel_id: 'c1' })
+      await settle()
+      expect(session.topics.get('c1').lines).toEqual([])
+      expect(session.topics.get('c1').main.asOfSeq).toBeUndefined()
+    } finally {
+      session.close()
+    }
+  })
+
+  it('denial: Organization switch while confirmation is pending purges retained rows', async () => {
+    const net1 = fakeNetwork()
+    const session1 = createSession({ selfId: 'me', onEnded: vi.fn(), ...net1.options('me') })
+    const net2 = fakeNetwork()
+    const session2 = createSession({ selfId: 'me', onEnded: vi.fn(), ...net2.options('me') })
+    try {
+      net1.timelines.c1 = ok(pageFor('c1', 1, 3))
+      net1.timelines.c2 = ok(pageFor('c2', 1, 2))
+      net1.lists[0].resolve(ok({ history_generation: GEN, channels: [channel('c1', 'one'), channel('c2', 'two')] }))
+      net1.socket.onReady()
+      await settle()
+      net1.subscribed('c1', 3)
+      await settle()
+
+      session1.channels.select('c2')
+      await settle()
+      net1.subscribed('c2', 2)
+      await settle()
+
+      // Switch back to c1 in org-1: retained rows show while confirmation is pending.
+      session1.channels.select('c1')
+      await settle()
+      expect(session1.topics.get('c1').lines).toHaveLength(3)
+
+      // Switch to org-2 before org-1 subscribed confirms: org-1 purges its retained rows and org-2 has none.
+      await session1.close()
+      expect(session1.topics.get('c1').lines).toEqual([])
+      expect(session1.topics.get('c1').main.asOfSeq).toBeUndefined()
+      expect(session2.topics.get('c1').lines).toEqual([])
+      expect(session2.topics.get('c1').main.asOfSeq).toBeUndefined()
+    } finally {
+      await session1.close()
+      await session2.close()
     }
   })
 

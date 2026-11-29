@@ -135,6 +135,7 @@ export function createSession(options: SessionOptions) {
     random: options.sync?.random,
   })
   const isDm = (id: string) => dms?.get().rows.some(row => row.identity.id === id) ?? false
+  let isKnownOrdinary = (_id: string) => false
   const source: ChannelsApi = options.channelsApi ?? {
     listChannels: (signal, readId) => api.listChannels(organizationId, undefined, signal, { history_generation: history?.get().historyGeneration }, readId),
     createChannel: body => api.createChannel(organizationId, body),
@@ -147,7 +148,7 @@ export function createSession(options: SessionOptions) {
   const replySource = options.repliesApi ?? repliesApi(organizationId)
   const unreadSource = options.unreadApi ?? unreadApi(organizationId, () => history?.get().historyGeneration)
   const topicComposition = createTopicSync({ ...options.sync, activity, channelAccess, selfId: options.selfId, organizationId,
-    isDm, initialTimeline: options.initialTimeline,
+    isDm, isKnownOrdinary: id => isKnownOrdinary(id), initialTimeline: options.initialTimeline,
     api: { listChannelEvents: (channel, query) => observe(() => timeline.listChannelEvents(channel, query)),
       listMessages: (channel, query) => observe(() => timeline.listMessages(channel, query)),
       sendMessage: async (channel, body) => {
@@ -303,6 +304,13 @@ export function createSession(options: SessionOptions) {
       hasInitialChannels: () => initialChannels !== undefined,
     },
   )
+  const knownChannel = (id: string) => {
+    const state = channels.get()
+    return state.channels.find(c => c.id === id) ??
+      state.archivedList?.channels.find(c => c.id === id) ??
+      (state.openChannel?.id === id && !state.openChannelPending ? state.openChannel : undefined)
+  }
+  isKnownOrdinary = id => channels.isOrdinary(id) && !isDm(id) && knownChannel(id)?.visibility === 'public'
   const channelCreation = createChannelCreation(options.initialCanCreateChannels ?? false, channels.create)
   const sections = createSections({
     api: options.sectionsApi ?? sectionsApi(organizationId), activity, list: channels.authorizedList, observeAccess: reportAccess,
