@@ -293,7 +293,14 @@ async fn purge_skips_locked_receipt_until_next_sweep(pool: PgPool) {
     .unwrap();
 
     let mut purge = Purge::default();
-    tick(&mut purge, &app).await;
+    let output = crate::observability::tests::Capture::default();
+    assert_eq!(
+        tick(&mut purge, &app)
+            .with_subscriber(output.receipt_purge_subscriber())
+            .await,
+        ReclaimOutcome::Complete
+    );
+    assert!(output.events().is_empty(), "{}", output.text());
     let survivors: Vec<Uuid> =
         sqlx::query_scalar("SELECT operation_id FROM operation_receipts WHERE organization_id=$1")
             .bind(org)
@@ -303,6 +310,21 @@ async fn purge_skips_locked_receipt_until_next_sweep(pool: PgPool) {
     assert_eq!(survivors, [locked]);
 
     lock.rollback().await.unwrap();
-    tick(&mut purge, &app).await;
+    assert_eq!(
+        tick(&mut purge, &app)
+            .with_subscriber(output.receipt_purge_subscriber())
+            .await,
+        ReclaimOutcome::Complete
+    );
+    let events = output.events();
+    assert_eq!(events.len(), 1, "{}", output.text());
+    assert_eq!(
+        events[0]["target"],
+        crate::observability::RECEIPT_PURGE_MEASUREMENT_TARGET
+    );
+    assert_eq!(
+        events[0]["fields"],
+        serde_json::json!({"event": "receipt_discovery_sweep"})
+    );
     assert_eq!(remaining(&pool, org).await, 0);
 }

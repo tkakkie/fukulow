@@ -51,11 +51,15 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Capture {
 
 impl Capture {
     pub(crate) fn subscriber(&self) -> impl Subscriber + Send + Sync + use<> {
-        subscriber(self.clone(), false)
+        subscriber(self.clone(), false, false)
     }
 
     pub(crate) fn measurement_subscriber(&self) -> impl Subscriber + Send + Sync + use<> {
-        subscriber(self.clone(), true)
+        subscriber(self.clone(), true, false)
+    }
+
+    pub(crate) fn receipt_purge_subscriber(&self) -> impl Subscriber + Send + Sync + use<> {
+        subscriber(self.clone(), false, true)
     }
 
     // Only for a fresh subprocess testing process-wide measurement.
