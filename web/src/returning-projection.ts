@@ -49,6 +49,7 @@ type ReturningProjectionDeps = {
   publishPage: (channel: string, windowGen: number, page: TimelinePage, startedAt: number, fromSync: boolean) => void
   markUnavailable: (channel: string, windowGen: number) => void
   fallbackRead: (channel: string, windowGen: number) => void
+  deferMainUntilConfirmed: (channel: string, windowGen: number) => void
 }
 
 /** Owns the overlapped first main projection read for a returning ordinary Channel until its matching subscription confirms access. */
@@ -113,14 +114,8 @@ export function createReturningProjection(deps: ReturningProjectionDeps) {
     return true
   }
 
-  function createGate(
-    channel: string,
-    state: SyncView,
-    channelState: ChannelState,
-    speculative: boolean,
-    status: 'loading' | 'missed',
-  ): HeldRead | undefined {
-    if (state.connection === null || !channelState.subscription || channelState.subscription.confirmed) return undefined
+  function start(channel: string, state: SyncView, channelState: ChannelState) {
+    if (state.connection === null || !channelState.subscription || channelState.subscription.confirmed) return
     const windowGeneration = deps.ensureWindowGeneration(channel)
     const accessGen = deps.channelAccess.generation(channel)
     const session = deps.getSessionToken()
@@ -137,40 +132,14 @@ export function createReturningProjection(deps: ReturningProjectionDeps) {
       startedMutationSeq: channelState.mutationSeq,
       startedAt: 0,
       session,
-      speculative,
-      status,
+      speculative: true,
+      status: 'loading',
       done,
       resolveDone,
       abort: new AbortController(),
     }
     overlaps.set(channel, held)
     deps.setMainLoading(channel, windowGeneration, true, false)
-    return held
-  }
-
-  function deferUntilConfirmed(channel: string, state: SyncView, channelState: ChannelState) {
-    if (
-      deps.isClosed() ||
-      !state.running ||
-      state.organization !== 'available' ||
-      deps.channelAccess.isRevoked(channel) ||
-      deps.channelAccess.isUnavailable(channel) ||
-      !channelState.watched ||
-      channelState.state === 'unavailable' ||
-      !deps.canStartWindow(channel)
-    ) {
-      return
-    }
-    const existing = overlaps.get(channel)
-    if (existing) finish(existing, false)
-    createGate(channel, state, channelState, false, 'missed')
-  }
-
-  function start(channel: string, state: SyncView, channelState: ChannelState) {
-    const held = createGate(channel, state, channelState, true, 'loading')
-    if (!held) return
-    const { accessGen, session } = held
-
     const networkFailure: Result<TimelinePage> = { ok: false, kind: 'network' }
     const operation = deps.channelAccess.defer(
       channel,
@@ -237,7 +206,6 @@ export function createReturningProjection(deps: ReturningProjectionDeps) {
     awaitActive(channel: string): Promise<boolean> | undefined {
       return overlaps.get(channel)?.done
     },
-    deferUntilConfirmed,
     drop,
     onSyncTransition(
       channel: string,
@@ -251,14 +219,13 @@ export function createReturningProjection(deps: ReturningProjectionDeps) {
         if (!isStillValid(existing)) {
           finish(existing, false)
         } else if (hasTombstone) {
+          const windowGen = existing.windowGeneration
           if (after?.subscription?.id === existing.subscriptionId && after.subscription.confirmed) {
-            const windowGen = existing.windowGeneration
             finish(existing, false)
             queueMicrotask(() => deps.fallbackRead(channel, windowGen))
           } else {
-            existing.page = undefined
-            existing.status = 'missed'
-            existing.abort.abort()
+            finish(existing, false, false)
+            deps.deferMainUntilConfirmed(channel, windowGen)
           }
           return
         } else if (
@@ -268,12 +235,13 @@ export function createReturningProjection(deps: ReturningProjectionDeps) {
           existing.page &&
           isBelowMutationFloor(existing.page.as_of_seq, existing.startedMutationSeq, after)
         ) {
-          existing.page = undefined
-          existing.status = 'missed'
-          if (after?.subscription?.id === existing.subscriptionId && after.subscription.confirmed) {
-            const windowGen = existing.windowGeneration
+          const windowGen = existing.windowGeneration
+          if (after.subscription?.id === existing.subscriptionId && after.subscription.confirmed) {
             finish(existing, false)
             queueMicrotask(() => deps.fallbackRead(channel, windowGen))
+          } else {
+            finish(existing, false, false)
+            deps.deferMainUntilConfirmed(channel, windowGen)
           }
           return
         } else if (after?.subscription?.id === existing.subscriptionId && after.subscription.confirmed) {

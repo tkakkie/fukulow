@@ -14,7 +14,7 @@ import { completeCountFields } from './unread-counts'
 import type { createSync } from './sync'
 import { selectMainTimeline, selectTopicMessages, type TopicBaseline } from './topic-selectors'
 import { countSequencesAfter, rememberTopicMessages, trimMessages, topicEvidence, boundTopicEvidence } from './message-window'
-import { MAIN_MESSAGE_LIMIT, TOPIC_MESSAGE_LIMIT, type ChannelState, type SyncView } from './protocol-types'
+import { MAIN_MESSAGE_LIMIT, TOPIC_MESSAGE_LIMIT } from './protocol-types'
 import { latestMessageCopy, knownMessageState } from './identity-order'
 
 type Sync = ReturnType<typeof createSync>
@@ -34,7 +34,9 @@ type Paging = { asOfSeq?: number; before?: number; through?: number; hasMore: bo
 type TopicWindow = { asOfSeq?: number; messages: Map<number, Message>; before?: number; through?: number; initialized: boolean; hasMore: boolean; hasNewer: boolean; following: boolean; newerCount: number; loading: boolean; error: boolean; notFound: boolean }
 const paging = (): Paging => ({ hasMore: true, hasNewer: false, following: true, newerCount: 0, loading: false, error: false })
 const topicWindow = (): TopicWindow => ({ messages: new Map(), initialized: false, hasMore: true, hasNewer: false, following: true, newerCount: 0, loading: false, error: false, notFound: false })
+type MainConfirmGate = { done: Promise<boolean>; resolve: (ok: boolean) => void; releasing: boolean }
 const window = (channel: string, generation: number, accessGen: number) => ({ channel, generation, accessGen, revoked: false, main: paging(), list: paging(), messages: new Map<number, Message>(),
+  mainConfirmGate: undefined as MainConfirmGate | undefined,
   listRead: Promise.resolve(), listVersion: 0, listPage: undefined as symbol | undefined,
   moveRefresh: undefined as { main: boolean; list: boolean; summaries: Set<string> } | undefined,
   activeTopic: undefined as string | undefined,
@@ -66,8 +68,34 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
   let reconciling = false
   let sessionToken = 0
   let nextGeneration = 1
+  const requiresConfirmedSubscription = (channel: string) => {
+    const c = sync.get().channels[channel]
+    return c !== undefined && c.cursor !== null && c.subscription?.confirmed !== true
+  }
+  const clearMainConfirmGate = (w: Window, published = false) => {
+    const gate = w.mainConfirmGate
+    if (!gate) return
+    w.mainConfirmGate = undefined
+    if (!published && !w.reads.has('main')) w.main.loading = false
+    gate.resolve(published)
+  }
+  function deferMainUntilConfirmed(channel: string, w: Window): Promise<boolean> {
+    if (w.mainConfirmGate) return w.mainConfirmGate.done
+    let resolve!: (ok: boolean) => void
+    const done = new Promise<boolean>(r => { resolve = r })
+    w.mainConfirmGate = { done, resolve, releasing: false }
+    if (w.main.asOfSeq === undefined) {
+      w.main.loading = true
+      w.main.error = false
+      snapshots.delete(channel)
+      pendingChannels.add(channel)
+      if (!reconciling) notify(channel)
+    }
+    return done
+  }
   const freezeWindow = (w: Window) => {
     returning.drop(w.channel)
+    clearMainConfirmGate(w, false)
     clearSummaryTimers(w)
     w.reads.clear()
     w.listVersion++
@@ -102,7 +130,7 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
     for (const id of changed) channelListeners.get(id)?.forEach(l => l())
     listeners.forEach(l => l(changed))
   }
-  function refetchMovedWindow(channel: string, stale: Window, state: SyncView, after: ChannelState) {
+  function refetchMovedWindow(channel: string, stale: Window) {
     const prefix = `topic:${channel}:`
     const refresh = {
       main: stale.main.asOfSeq !== undefined || stale.main.loading || !!stale.moveRefresh?.main,
@@ -120,13 +148,16 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
     fresh.activeTopic = topic
     if (topic !== undefined) fresh.topics.set(topic, topicWindow())
     windows.set(channel, fresh)
-    if (refresh.main && after.subscription && !after.subscription.confirmed) {
-      returning.deferUntilConfirmed(channel, state, after)
-    }
+    const deferredMain = refresh.main && requiresConfirmedSubscription(channel)
+      ? deferMainUntilConfirmed(channel, fresh)
+      : undefined
     queueMicrotask(() => {
       if (!current(channel, fresh)) return
       const pages = []
-      if (refresh.main && fresh.main.asOfSeq === undefined && !returning.awaitActive(channel)) pages.push(loadMainPage(channel))
+      if (deferredMain) pages.push(deferredMain)
+      else if (refresh.main && fresh.main.asOfSeq === undefined && !returning.awaitActive(channel)) {
+        pages.push(requiresConfirmedSubscription(channel) ? deferMainUntilConfirmed(channel, fresh) : loadMainPage(channel))
+      }
       if (refresh.list && fresh.list.asOfSeq === undefined) pages.push(controller.loadList(channel))
       if (topic !== undefined && fresh.activeTopic === topic && !fresh.topics.get(topic)?.initialized) void controller.loadTopic(channel, topic)
       if (topic !== undefined && refresh.summaries.has(topic)) void ensureSummary(channel, topic)
@@ -172,6 +203,7 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
             (!revoked && ((before?.cursor != null && after.cursor === null) || previous.historyEpoch !== next.historyEpoch))
           ) {
             returning.drop(id)
+            clearMainConfirmGate(w, false)
             clearSummaryTimers(w)
             w.messages.clear(); w.baselines.clear(); w.listTopics.clear(); w.reads.clear()
             for (const t of w.topics.values()) t.messages.clear()
@@ -179,13 +211,14 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
             clearActivity(id); windows.delete(id)
           } else if ((before?.state === 'unavailable' || w.unavailable) && after.state !== 'unavailable') {
             returning.drop(id)
+            clearMainConfirmGate(w, false)
             clearSummaryTimers(w)
             w.unavailable = false
             w.generation = nextGeneration++
           } else if (!next.running || next.organization === 'unavailable' || after.state === 'unavailable' || channelAccess.isRevoked(id)) {
             clearActivity(id); freezeWindow(w)
           } else if (after.moveEpoch !== undefined && before?.moveEpoch !== after.moveEpoch) {
-            refetchMovedWindow(id, w, next, after)
+            refetchMovedWindow(id, w)
           } else if (before?.messages !== after.messages || records?.has(id)) {
             const incoming = records?.get(id) ?? after.messages
             rememberTopicMessages(w.evidence, incoming)
@@ -215,6 +248,39 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
         }
         const hasTombstone = Boolean(records?.get(id)?.some(m => m.deleted))
         returning.onSyncTransition(id, before, after, next, hasTombstone)
+        const activeWindow = windows.get(id)
+        if (
+          activeWindow?.mainConfirmGate &&
+          !activeWindow.mainConfirmGate.releasing &&
+          next.running &&
+          next.organization === 'available' &&
+          !channelAccess.isRevoked(id) &&
+          after?.watched &&
+          after.state !== 'unavailable' &&
+          after.subscription?.confirmed === true
+        ) {
+          const gate = activeWindow.mainConfirmGate
+          gate.releasing = true
+          queueMicrotask(() => {
+            if (activeWindow.mainConfirmGate !== gate) return
+            if (!current(id, activeWindow)) {
+              clearMainConfirmGate(activeWindow, false)
+              return
+            }
+            if (requiresConfirmedSubscription(id)) {
+              gate.releasing = false
+              return
+            }
+            activeWindow.mainConfirmGate = undefined
+            if (activeWindow.main.asOfSeq !== undefined) {
+              if (!activeWindow.reads.has('main')) activeWindow.main.loading = false
+              gate.resolve(true)
+              return
+            }
+            if (!activeWindow.reads.has('main')) activeWindow.main.loading = false
+            void loadMainPage(id).then(res => gate.resolve(res.ok))
+          })
+        }
         snapshots.delete(id)
         pendingChannels.add(id)
       }
@@ -233,6 +299,7 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
   }
   const clearWindow = (channel: string, w: Window) => {
     returning.drop(channel)
+    clearMainConfirmGate(w, false)
     clearSummaryTimers(w)
     w.messages.clear(); w.baselines.clear(); w.listTopics.clear(); w.reads.clear()
     for (const t of w.topics.values()) t.messages.clear()
@@ -317,6 +384,11 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
       const w = windows.get(channel)
       if (!w || w.generation !== windowGen || w.main.asOfSeq !== undefined || w.main.loading || !current(channel, w)) return
       void loadMainPage(channel)
+    },
+    deferMainUntilConfirmed(channel, windowGen) {
+      const w = windows.get(channel)
+      if (!w || w.generation !== windowGen || w.unavailable || w.revoked || w.main.asOfSeq !== undefined) return
+      void deferMainUntilConfirmed(channel, w)
     },
   })
   const stopAccess = channelAccess.subscribe(change => {
@@ -607,7 +679,7 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
       trimMain(w, 'newer')
     }
     const w = getWindow(channel), p = w.main, generation = w.generation, accessGen = channelAccess.generation(channel)
-    if (!current(channel, w) || p.loading || !p.hasMore) return { ok: false, kind: 'network' }
+    if (!current(channel, w) || (!bootstrap && requiresConfirmedSubscription(channel)) || p.loading || !p.hasMore) return { ok: false, kind: 'network' }
     p.loading = true; p.error = false; notify(channel)
     const query: ListTimelineQuery = p.asOfSeq === undefined ? { history_generation: sync.get().historyGeneration } : { history_generation: sync.get().historyGeneration, as_of_seq: p.asOfSeq, before_position: p.before }
     const early = bootstrap ? options.initialTimeline?.take(channel) : undefined
@@ -622,7 +694,7 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
     }
     // An empty log has no Message identities or Unread baselines to invalidate.
     // Its zero bootstrap cursor replays every Message, including post-snapshot arrivals.
-    const accepted = () => isCurrent() || (bootstrap && channelAccess.isCurrent(channel, accessGen) && w.generation !== generation &&
+    const accepted = () => (isCurrent() && (bootstrap || !requiresConfirmedSubscription(channel))) || (bootstrap && channelAccess.isCurrent(channel, accessGen) && w.generation !== generation &&
       current(channel, w) && w.main === p && !w.reads.has('main') &&
       result.ok && result.data.as_of_seq === 0 && result.data.items.length === 0 && !result.data.has_more)
     if (accepted() && w.main === p) {
@@ -646,6 +718,9 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
         }
         withSync(channel, () => { void sync.settleHistory(channel, result.data.items.map(i => i.kind === 'message' ? i.message : i.topic.latest_message)) })
       }
+      notify(channel)
+    } else if (isCurrent() && w.main === p) {
+      p.loading = false
       notify(channel)
     }
     return accepted() ? result : { ok: false, kind: 'network' }
@@ -806,6 +881,12 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
         if (!w || !current(channel, w) || w.main.asOfSeq !== undefined) return Boolean(w && w.main.asOfSeq !== undefined)
       }
       const w = getWindow(channel), p = w.main
+      if (!current(channel, w)) return false
+      if (requiresConfirmedSubscription(channel)) {
+        if (p.asOfSeq === undefined) void deferMainUntilConfirmed(channel, w)
+        return false
+      }
+      if (w.mainConfirmGate) return w.mainConfirmGate.done
       const first = snapshot(channel).lines[0]
       if (p.asOfSeq !== undefined && first && !p.loading &&
         (first.kind === 'message' ? first.message.created_seq : first.position) > p.asOfSeq &&
@@ -944,9 +1025,9 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
       }
       notify(channel)
     },
-    replaceSession() { returning.drop(); clearActivity(); sessionToken++; cancelReads(); windows.clear(); notify() },
+    replaceSession() { returning.drop(); for (const w of windows.values()) clearMainConfirmGate(w, false); clearActivity(); sessionToken++; cancelReads(); windows.clear(); notify() },
     close() {
-      closed = true; returning.drop(); clearActivity(); stopAccess(); unsubscribe(); cancelReads(); windows.clear()
+      closed = true; returning.drop(); for (const w of windows.values()) clearMainConfirmGate(w, false); clearActivity(); stopAccess(); unsubscribe(); cancelReads(); windows.clear()
       notify(); listeners.clear(); channelListeners.clear(); clearSummaryListeners()
     },
   }

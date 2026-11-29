@@ -1035,12 +1035,22 @@ it('denial: private Channel non-member with a retained cursor starts no speculat
 
     // Returning to private-c via URL hint exercises the returning path (retained cursor) without known-ordinary status.
     const callsBeforeReturn = listTimeline.mock.calls.length
+    let loadingObserved = false
+    const stopObserving = session.topics.subscribe(() => {
+      if (session.topics.get('private-c').main.loading) loadingObserved = true
+    }, 'private-c')
     session.channels.selectHint('private-c')
-    await flush()
 
-    // Known-ordinary gate blocks speculative overlap despite the retained cursor.
+    // At the moment the watch starts (before any deferred validity check runs), no loading gate / held overlap is installed.
     expect(session.sync.get().channels['private-c'].watched).toBe(true)
     expect(session.sync.get().channels['private-c'].cursor).toBe(10)
+    expect(session.topics.get('private-c').main.loading).toBe(false)
+    expect(loadingObserved).toBe(false)
+    await flush()
+    stopObserving()
+
+    // Known-ordinary gate blocks speculative overlap despite the retained cursor.
+    expect(loadingObserved).toBe(false)
     expect(listTimeline).toHaveBeenCalledTimes(callsBeforeReturn)
 
     // Server denies subscription; private-c becomes unavailable with zero speculative projection reads.
@@ -1162,5 +1172,202 @@ it('denial: Organization switch fences a late successful page from the old Organ
     await org2?.close()
     await c1.sync.close()
     await c2.sync.close()
+  }
+})
+
+it('gates Move replay with a Topic open so nothing publishes to main before subscribed', async () => {
+  const c = ordinaryClient()
+  try {
+    await c.boot()
+    await c.topics.loadTopic('A', 'T')
+    expect(c.topics.get('A').topic('T').initialized).toBe(true)
+    expect(c.topics.get('A').main.asOfSeq).toBe(10)
+
+    // Disconnect and reconnect so the replacement subscription is unconfirmed while Topic T is open.
+    c.handlers[0].onClose(1006)
+    await flush()
+    await vi.advanceTimersByTimeAsync(1_000)
+    c.handlers[1].onReady()
+    await flush()
+    expect(c.sync.get().channels.A.subscription?.confirmed).toBe(false)
+
+    const postMove = deferred<Result<TimelinePage>>()
+    c.topicsApi.listTimeline.mockReturnValueOnce(postMove.promise)
+    const callsBeforeMove = c.topicsApi.listTimeline.mock.calls.length
+
+    // Move replay arrives before subscribed while Topic T is active.
+    c.handlers[1].onEvent(moveEvent(11, 'id10'))
+    await flush()
+
+    // Nothing is fetched or published to main before subscribed.
+    expect(c.topicsApi.listTimeline).toHaveBeenCalledTimes(callsBeforeMove)
+    expect(c.topics.get('A').main.loading).toBe(true)
+    expect(c.topics.get('A').main.asOfSeq).toBeUndefined()
+    expect(await c.topics.loadMain('A')).toBe(false)
+    expect(c.topicsApi.listTimeline).toHaveBeenCalledTimes(callsBeforeMove)
+    expect(c.topics.get('A').main.asOfSeq).toBeUndefined()
+
+    // Confirmation releases the gate and publishes the post-move main page.
+    c.handlers[1].onEvent({
+      history_generation: generation,
+      type: 'subscribed',
+      channel_id: 'A',
+      caught_up_seq: 11,
+    })
+    await flush()
+    expect(c.topicsApi.listTimeline).toHaveBeenCalledTimes(callsBeforeMove + 1)
+
+    postMove.resolve(ok({
+      history_generation: generation,
+      as_of_seq: 11,
+      has_more: false,
+      items: [{ kind: 'message', message: { ...msg(9), body: 'post-move-topic-open' } }],
+    }))
+    await flush()
+
+    expect(c.topics.get('A').main.asOfSeq).toBe(11)
+    expect(c.topics.get('A').main.loading).toBe(false)
+    expect(c.topics.get('A').lines.some(l => l.kind === 'message' && l.message.body === 'post-move-topic-open')).toBe(true)
+  } finally {
+    await c.sync.close()
+  }
+})
+
+it('keeps the Move confirmation gate across disconnect and reconnect until the new subscription confirms', async () => {
+  const c = ordinaryClient()
+  try {
+    await c.boot()
+    await c.sync.unwatch('A')
+
+    const preMove = deferred<Result<TimelinePage>>()
+    const postReconnect = deferred<Result<TimelinePage>>()
+    c.topicsApi.listTimeline
+      .mockReturnValueOnce(preMove.promise)
+      .mockReturnValueOnce(postReconnect.promise)
+    const callsBeforeReturn = c.topicsApi.listTimeline.mock.calls.length
+
+    await c.sync.watch('A')
+    await flush()
+    expect(c.topicsApi.listTimeline).toHaveBeenCalledTimes(callsBeforeReturn + 1)
+
+    // Move replay arrives before subscribed.
+    c.handlers[0].onEvent(moveEvent(11, 'id10'))
+    await flush()
+    expect(await c.topics.loadMain('A')).toBe(false)
+    expect(c.topicsApi.listTimeline).toHaveBeenCalledTimes(callsBeforeReturn + 1)
+    expect(c.topics.get('A').main.asOfSeq).toBeUndefined()
+
+    // Disconnect does not release the gate or let loadMain publish.
+    c.handlers[0].onClose(1006)
+    await flush()
+    expect(await c.topics.loadMain('A')).toBe(false)
+    expect(c.topicsApi.listTimeline).toHaveBeenCalledTimes(callsBeforeReturn + 1)
+    expect(c.topics.get('A').main.loading).toBe(true)
+    expect(c.topics.get('A').main.asOfSeq).toBeUndefined()
+
+    // Reconnect sends a new subscription; before subscribed nothing is published to main.
+    await vi.advanceTimersByTimeAsync(1_000)
+    c.handlers[1].onReady()
+    await flush()
+    expect(c.sync.get().channels.A.subscription?.confirmed).toBe(false)
+    expect(await c.topics.loadMain('A')).toBe(false)
+    expect(c.topicsApi.listTimeline).toHaveBeenCalledTimes(callsBeforeReturn + 1)
+    expect(c.topics.get('A').main.asOfSeq).toBeUndefined()
+
+    // Confirmation on the replacement subscription releases the gate and publishes.
+    c.handlers[1].onEvent({
+      history_generation: generation,
+      type: 'subscribed',
+      channel_id: 'A',
+      caught_up_seq: 11,
+    })
+    await flush()
+    expect(c.topicsApi.listTimeline).toHaveBeenCalledTimes(callsBeforeReturn + 2)
+
+    postReconnect.resolve(ok({
+      history_generation: generation,
+      as_of_seq: 11,
+      has_more: false,
+      items: [{ kind: 'message', message: { ...msg(9), body: 'post-move-reconnected' } }],
+    }))
+    await flush()
+
+    expect(c.topics.get('A').main.asOfSeq).toBe(11)
+    expect(c.topics.get('A').main.loading).toBe(false)
+    expect(c.topics.get('A').lines.some(l => l.kind === 'message' && l.message.body === 'post-move-reconnected')).toBe(true)
+  } finally {
+    await c.sync.close()
+  }
+})
+
+it('keeps the tombstone confirmation gate across disconnect and reconnect until the new subscription confirms', async () => {
+  const c = ordinaryClient()
+  try {
+    await c.boot()
+    await c.sync.unwatch('A')
+
+    const preTombstone = deferred<Result<TimelinePage>>()
+    const postReconnect = deferred<Result<TimelinePage>>()
+    c.topicsApi.listTimeline
+      .mockReturnValueOnce(preTombstone.promise)
+      .mockReturnValueOnce(postReconnect.promise)
+    const callsBeforeReturn = c.topicsApi.listTimeline.mock.calls.length
+
+    await c.sync.watch('A')
+    await flush()
+    expect(c.topicsApi.listTimeline).toHaveBeenCalledTimes(callsBeforeReturn + 1)
+
+    // Tombstone arrives before subscribed.
+    c.handlers[0].onEvent({
+      type: 'message',
+      kind: 'create',
+      seq: 11,
+      message: { ...msg(11), body: '', deleted: true, version: 12 },
+    })
+    await flush()
+    expect(await c.topics.loadMain('A')).toBe(false)
+    expect(c.topicsApi.listTimeline).toHaveBeenCalledTimes(callsBeforeReturn + 1)
+    expect(c.topics.get('A').main.asOfSeq).toBeUndefined()
+
+    // Disconnect does not release the gate or let loadMain publish.
+    c.handlers[0].onClose(1006)
+    await flush()
+    expect(await c.topics.loadMain('A')).toBe(false)
+    expect(c.topicsApi.listTimeline).toHaveBeenCalledTimes(callsBeforeReturn + 1)
+    expect(c.topics.get('A').main.loading).toBe(true)
+    expect(c.topics.get('A').main.asOfSeq).toBeUndefined()
+
+    // Reconnect sends a new subscription; before subscribed nothing is published to main.
+    await vi.advanceTimersByTimeAsync(1_000)
+    c.handlers[1].onReady()
+    await flush()
+    expect(c.sync.get().channels.A.subscription?.confirmed).toBe(false)
+    expect(await c.topics.loadMain('A')).toBe(false)
+    expect(c.topicsApi.listTimeline).toHaveBeenCalledTimes(callsBeforeReturn + 1)
+    expect(c.topics.get('A').main.asOfSeq).toBeUndefined()
+
+    // Confirmation on the replacement subscription releases the gate and publishes.
+    c.handlers[1].onEvent({
+      history_generation: generation,
+      type: 'subscribed',
+      channel_id: 'A',
+      caught_up_seq: 11,
+    })
+    await flush()
+    expect(c.topicsApi.listTimeline).toHaveBeenCalledTimes(callsBeforeReturn + 2)
+
+    postReconnect.resolve(ok({
+      history_generation: generation,
+      as_of_seq: 12,
+      has_more: false,
+      items: [{ kind: 'message', message: { ...msg(10), body: 'post-tombstone-reconnected' } }],
+    }))
+    await flush()
+
+    expect(c.topics.get('A').main.asOfSeq).toBe(12)
+    expect(c.topics.get('A').main.loading).toBe(false)
+    expect(c.topics.get('A').lines.some(l => l.kind === 'message' && l.message.body === 'post-tombstone-reconnected')).toBe(true)
+  } finally {
+    await c.sync.close()
   }
 })
