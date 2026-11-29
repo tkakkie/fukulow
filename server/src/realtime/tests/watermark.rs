@@ -689,10 +689,10 @@ async fn sixteen_concurrent_sends_leave_reserved_capacity_for_new_subscription(p
     .execute(&pool)
     .await
     .unwrap();
-    // Open the restricted app pool's connections before the burst so the COMMIT
-    // wait measures send progress without concurrent connection authentication.
+    // Keep connection authentication out of the timed phases. The subscription
+    // can overlap eight sleeping COMMITs and eight sends still in preflight.
     let mut connections = Vec::new();
-    for _ in 0..f.state.pool.options().get_max_connections() {
+    for _ in 0..channels.len() + 1 {
         connections.push(f.state.pool.acquire().await.unwrap());
     }
     drop(connections);
