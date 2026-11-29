@@ -71,13 +71,24 @@ export function redactPostgresLog(raw: string) {
   const time = '\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z';
   const entry = new RegExp(`^(${time} \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}\\.\\d+ (?:UTC|GMT) \\[\\d+\\] (?:LOG|NOTICE|WARNING|ERROR|FATAL|PANIC):) +(.+)$`);
   const continuation = new RegExp(`^${time} \\t(.+)$`);
+  // PostgreSQL 18.6 prints "reads" for both operations. Per-index lines carry names.
   const stats = [
-    /^system usage: CPU: user: \d+\.\d+ s, system: \d+\.\d+ s, elapsed: \d+\.\d+ s$/,
-    /^avg read rate: \d+\.\d+ MB\/s, avg write rate: \d+\.\d+ MB\/s$/,
-    /^buffer usage: \d+ hits, \d+ reads, \d+ dirtied$/,
-    /^WAL usage: \d+ records, \d+ full page images, \d+ bytes(?:, \d+ buffers full)?$/,
-    /^pages: \d+ removed, \d+ remain(?:, \d+ scanned \(\d+\.\d+% of total\))?$/,
+    /^pages: \d+ removed, \d+ remain, \d+ scanned \(\d+\.\d{2}% of total\), \d+ eagerly scanned$/,
     /^tuples: \d+ removed, \d+ remain, \d+ are dead but not yet removable$/,
+    /^tuples missed: \d+ dead from \d+ pages not removed due to cleanup lock contention$/,
+    /^removable cutoff: \d+, which was -?\d+ XIDs old when operation ended$/,
+    /^new relfrozenxid: \d+, which is -?\d+ XIDs ahead of previous value$/,
+    /^new relminmxid: \d+, which is -?\d+ MXIDs ahead of previous value$/,
+    /^frozen: \d+ pages from table \(\d+\.\d{2}% of total\) had \d+ tuples frozen$/,
+    /^visibility map: \d+ pages set all-visible, \d+ pages set all-frozen \(\d+ were all-visible\)$/,
+    /^index scan (?:not )?needed: \d+ pages from table \(\d+\.\d{2}% of total\) had \d+ dead item identifiers removed$/,
+    /^index scan bypassed(?: by failsafe)?: \d+ pages from table \(\d+\.\d{2}% of total\) have \d+ dead item identifiers$/,
+    /^delay time: \d+\.\d{3} ms$/,
+    /^I\/O timings: read: \d+\.\d{3} ms, write: \d+\.\d{3} ms$/,
+    /^avg read rate: \d+\.\d{3} MB\/s, avg write rate: \d+\.\d{3} MB\/s$/,
+    /^buffer usage: \d+ hits, \d+ reads, \d+ dirtied$/,
+    /^WAL usage: \d+ records, \d+ full page images, \d+ bytes, \d+ buffers full$/,
+    /^system usage: CPU: user: \d+\.\d{2} s, system: \d+\.\d{2} s, elapsed: \d+\.\d{2} s$/,
   ];
   const lines: string[] = [];
   let vacuumEvents = 0, redactedLines = 0, inVacuum = false;
@@ -85,7 +96,7 @@ export function redactPostgresLog(raw: string) {
     if (!line) continue;
     const header = entry.exec(line);
     if (header) {
-      const maintenance = /^(automatic (?:aggressive )?(?:vacuum|analyze) of table "[a-zA-Z_0-9]{1,63}\.[a-zA-Z_0-9]{1,63}\.[a-zA-Z_0-9]{1,63}")(?:: (index scans: \d+)\b)?/.exec(header[2]);
+      const maintenance = /^(automatic (?:(?:aggressive )?vacuum(?: to prevent wraparound)?|analyze) of table "[a-zA-Z_0-9]{1,63}\.[a-zA-Z_0-9]{1,63}\.[a-zA-Z_0-9]{1,63}")(?:: (index scans: \d+)\b)?/.exec(header[2]);
       inVacuum = maintenance !== null;
       if (maintenance) {
         vacuumEvents++;
@@ -94,10 +105,14 @@ export function redactPostgresLog(raw: string) {
         lines.push(`${header[1]} [detail redacted]`);
         redactedLines++;
       }
-    } else if (inVacuum && stats.some(pattern => pattern.test(continuation.exec(line)?.[1] ?? ''))) {
-      lines.push(line);
     } else {
-      redactedLines++;
+      const detail = continuation.exec(line)?.[1];
+      if (!detail) inVacuum = false;
+      if (inVacuum && detail && stats.some(pattern => pattern.test(detail))) {
+        lines.push(line);
+      } else {
+        redactedLines++;
+      }
     }
   }
   return { lines, vacuumEvents, redactedLines };

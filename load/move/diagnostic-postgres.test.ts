@@ -73,7 +73,7 @@ test('database logs keep only allowlisted maintenance headings and numeric detai
   const vacuum = header + '  automatic aggressive vacuum of table "fukulow.public.messages": index scans: 1';
   const analyze = header + '  automatic analyze of table "fukulow.public.channels"';
   const cpu = ts + '\tsystem usage: CPU: user: 0.02 s, system: 0.01 s, elapsed: 0.03 s';
-  const pages = ts + '\tpages: 0 removed, 10 remain, 5 scanned (50.00% of total)';
+  const pages = ts + '\tpages: 0 removed, 10 remain, 5 scanned (50.00% of total), 0 eagerly scanned';
   const raw = [vacuum + ', credential', cpu, pages, ts + '\tcredential secret from bind',
     error + '  duplicate value contains private Message', ts + 'DETAIL: parameters: credential',
     ts + 'STATEMENT: SELECT secret', cpu, analyze, header + '  automatic vacuum of table "bad secret":', ''].join('\n');
@@ -81,6 +81,75 @@ test('database logs keep only allowlisted maintenance headings and numeric detai
     lines: [vacuum.replace('LOG:  ', 'LOG: '), cpu, pages, error + ' [detail redacted]',
       analyze.replace('LOG:  ', 'LOG: '), header + ' [detail redacted]'],
     vacuumEvents: 2, redactedLines: 6,
+  });
+});
+
+test('PostgreSQL 18.6 autovacuum and autoanalyze logs retain all numeric continuations', () => {
+  // Captured with docker logs --timestamps from the pinned image, with synthetic names.
+  const time = '2026-11-29T11:50:33.728413501Z ';
+  const vacuum = '2026-11-29 11:50:33.727 UTC [98] LOG:';
+  const analyze = '2026-11-29 11:50:33.789 UTC [98] LOG:';
+  const relation = '"fixture.public.sample_table"';
+  const detail = (line: string) => time + '\t' + line;
+  const vacuumDetails = [
+    'pages: 0 removed, 259 remain, 259 scanned (100.00% of total), 0 eagerly scanned',
+    'tuples: 3333 removed, 6667 remain, 0 are dead but not yet removable',
+    'removable cutoff: 768, which was 0 XIDs old when operation ended',
+    'new relfrozenxid: 768, which is 15 XIDs ahead of previous value',
+    'frozen: 259 pages from table (100.00% of total) had 6667 tuples frozen',
+    'visibility map: 259 pages set all-visible, 259 pages set all-frozen (0 were all-visible)',
+    'index scan needed: 259 pages from table (100.00% of total) had 8333 dead item identifiers removed',
+  ].map(detail);
+  const vacuumUsage = [
+    'avg read rate: 0.000 MB/s, avg write rate: 0.156 MB/s',
+    'buffer usage: 891 hits, 0 reads, 3 dirtied',
+    'WAL usage: 836 records, 3 full page images, 130802 bytes, 0 buffers full',
+    'system usage: CPU: user: 0.00 s, system: 0.00 s, elapsed: 0.15 s',
+  ].map(detail);
+  const analyzeUsage = [
+    'avg read rate: 1.386 MB/s, avg write rate: 0.378 MB/s',
+    'buffer usage: 434 hits, 11 reads, 3 dirtied',
+    'WAL usage: 4 records, 3 full page images, 13179 bytes, 0 buffers full',
+    'system usage: CPU: user: 0.00 s, system: 0.00 s, elapsed: 0.06 s',
+  ].map(detail);
+  const vacuumEvent = 'automatic vacuum of table ' + relation + ': index scans: 1';
+  const analyzeEvent = 'automatic analyze of table ' + relation;
+  const raw = [
+    time + vacuum + '  ' + vacuumEvent,
+    ...vacuumDetails,
+    detail('index "sample_index": pages: 57 in total, 0 newly deleted, 0 currently deleted, 0 reusable'),
+    ...vacuumUsage,
+    time + analyze + '  ' + analyzeEvent,
+    ...analyzeUsage,
+    detail('buffer usage: 434 hits, 11 reads, 3 dirtied with private data'),
+    time + '2026-11-29 11:50:33.789 UTC [98] STATEMENT:  SELECT private_data',
+    analyzeUsage[1],
+  ].join('\n');
+  assert.deepEqual(redactPostgresLog(raw), {
+    lines: [
+      time + vacuum + ' ' + vacuumEvent, ...vacuumDetails, ...vacuumUsage,
+      time + analyze + ' ' + analyzeEvent, ...analyzeUsage,
+    ],
+    vacuumEvents: 2, redactedLines: 4,
+  });
+});
+
+test('PostgreSQL 18.6 conditional autovacuum counters use numeric fields', () => {
+  const time = '2026-11-29T11:50:33.728413501Z ';
+  const header = time + '2026-11-29 11:50:33.727 UTC [98] LOG:';
+  const event = 'automatic aggressive vacuum to prevent wraparound of table "fixture.public.sample_table": index scans: 0';
+  const details = [
+    'tuples missed: 12 dead from 2 pages not removed due to cleanup lock contention',
+    'new relminmxid: 20, which is 3 MXIDs ahead of previous value',
+    'index scan not needed: 0 pages from table (0.00% of total) had 0 dead item identifiers removed',
+    'index scan bypassed: 2 pages from table (1.00% of total) have 12 dead item identifiers',
+    'index scan bypassed by failsafe: 2 pages from table (1.00% of total) have 12 dead item identifiers',
+    'delay time: 15.250 ms',
+    'I/O timings: read: 1.002 ms, write: 0.000 ms',
+  ].map(line => time + '\t' + line);
+  assert.deepEqual(redactPostgresLog([header + '  ' + event, ...details].join('\n')), {
+    lines: [header + ' ' + event, ...details],
+    vacuumEvents: 1, redactedLines: 0,
   });
 });
 
