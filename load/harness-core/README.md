@@ -38,6 +38,7 @@ Medians are named here, not unified, because their even-count and empty results 
 ## Launching runs (#867)
 
 `node load/launch.ts --queue FILE` replaces the hand-written waiter scripts on macOS and Linux. The queue lists the approved jobs in order, each with its Issue, pinned commit, worktree, command, output and the maintainer's go quoted from chat.
+The Move `rehearsal` queue gate can cover single-size `--diagnostic` jobs only. Multi-size DIAGNOSTIC and non-DIAGNOSTIC formal jobs require stages beyond what one rehearsal runs.
 
 The launcher:
 - waits for an idle host, then claims `HOST-BUSY` and releases it on every exit;

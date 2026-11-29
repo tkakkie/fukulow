@@ -12,7 +12,8 @@ import { storage } from './measure.ts';
 import type { Lane } from './metrics.ts';
 import { moveInterval, plan, rehearsalCell, rehearsalPlan, rehearsalSeconds, rehearsalSteps, stepId, steps, type Plan, type Step } from './plan.ts';
 import { render } from './report.ts';
-import { canRerun, firstArmInvalid, generator, k6Started, rehearsalChecks, scheduledWork, selectRun, statusFlags } from './run.ts';
+import { selectRun } from './run-selection.ts';
+import { canRerun, diagnosticStatusChecks, firstArmInvalid, generator, k6Started, rehearsalChecks, scheduledWork, statusFlags } from './run.ts';
 import type { Stack } from '../slice5/stack.ts';
 import { workloadOptions } from './workload-options.ts';
 
@@ -96,6 +97,34 @@ test('a DIAGNOSTIC rehearsal runs the job\'s first selected cell, round and read
   assert.deepEqual({ ...rehearsal.selection, plan: undefined }, { ...job.selection, plan: undefined });
   const both = selectRun({ diagnostic: true, rehearsal: true, commit: pair, sizes: '100,1000', round: '2' });
   assert.deepEqual(both.orderedSteps.map(stepId), ['D-100-r2-move', 'D-100-r2-baseline']);
+});
+
+test('DIAGNOSTIC rehearsal status.json records the existing capture and per-arm check verdicts', t => {
+  const selection = selectRun({ diagnostic: true, rehearsal: true, commit: pair });
+  const out = mkdtempSync(join(tmpdir(), 'move-rehearsal-status-'));
+  t.after(() => rmSync(out, { recursive: true, force: true }));
+  for (const captured of [true, false]) {
+    const checks = diagnosticStatusChecks(captured, [{
+      step: selection.orderedSteps[0],
+      checks: [
+        { metric: 'Workload integrity', status: 'EVALUATED', reasons: [] },
+        { metric: 'Collector integrity', status: captured ? 'EVALUATED' : 'NOT EVALUATED',
+          reasons: captured ? [] : ['missing k6 stream'] },
+      ],
+    }]);
+    const run = stages(out, selection.mode);
+    run.startSampling();
+    run.finish(() => {}, { failed: !captured, interrupted: false, checks });
+    const written = JSON.parse(readFileSync(join(out, 'status.json'), 'utf8'));
+    assert.equal(written.outcome, captured ? 'success' : 'result-failure');
+    assert.equal(written.evidence, false);
+    assert.deepEqual(written.checks, [
+      { name: 'Diagnostic capture complete', passed: captured,
+        detail: captured ? 'All scheduled arms completed' : 'Incomplete diagnostic capture' },
+      { name: 'D-100-r1-baseline: Workload integrity', passed: true, detail: '' },
+      { name: 'D-100-r1-baseline: Collector integrity', passed: captured, detail: captured ? '' : 'missing k6 stream' },
+    ]);
+  }
 });
 
 test('a rehearsal is never evidence: every gate is NOT EVALUATED and status.json says evidence false', () => {
