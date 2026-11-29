@@ -6,9 +6,9 @@ use sqlx::{PgConnection, PgPool, Row};
 use uuid::Uuid;
 
 mod purge;
-#[cfg(test)]
-pub(super) use purge::Purge;
 pub use purge::purge_periodically;
+#[cfg(test)]
+pub(super) use purge::{Purge, ReclaimOutcome};
 
 pub type Digest = sha2::digest::Output<sha2::Sha256>;
 

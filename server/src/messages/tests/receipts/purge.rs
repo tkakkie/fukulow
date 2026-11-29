@@ -1,7 +1,8 @@
 use super::super::{channel, member};
-use crate::messages::receipts::{self, Purge};
+use crate::messages::receipts::{self, Purge, ReclaimOutcome};
 use sqlx::PgPool;
-use std::time::Duration;
+use std::{collections::VecDeque, time::Duration};
+use tracing::instrument::WithSubscriber;
 use uuid::Uuid;
 
 async fn organizations(pool: &PgPool, count: u128) -> Vec<Uuid> {
@@ -47,11 +48,66 @@ async fn remaining(pool: &PgPool, org: Uuid) -> i64 {
         .unwrap()
 }
 
-async fn tick(purge: &mut Purge, pool: &PgPool) {
-    // Drive the production scheduler without relying on wall-clock tick or query timing.
+async fn tick(purge: &mut Purge, pool: &PgPool) -> ReclaimOutcome {
+    // Drive the scheduler without waiting on the periodic timer.
     purge
         .tick(pool, Duration::from_secs(30), Duration::from_secs(60))
-        .await;
+        .await
+}
+
+async fn assert_reclamation(
+    pool: &PgPool,
+    app: &PgPool,
+    purge: &mut Purge,
+    expected: &mut VecDeque<(Uuid, i64)>,
+) -> bool {
+    let (slots, timed_out) = match tick(purge, app).await {
+        ReclaimOutcome::Complete => (10, None),
+        ReclaimOutcome::BatchTimedOut {
+            organization,
+            committed_batches,
+        } => {
+            assert!(committed_batches < 10);
+            (committed_batches, Some(organization))
+        }
+        ReclaimOutcome::Failed => panic!("receipt reclamation failed"),
+    };
+    for _ in 0..slots {
+        let Some((org, rows)) = expected.pop_front() else {
+            assert!(timed_out.is_none(), "committed batch without queued rows");
+            break;
+        };
+        if rows >= 1_000 {
+            expected.push_back((org, rows - 1_000));
+        } else {
+            assert_eq!(remaining(pool, org).await, 0, "{org}");
+        }
+    }
+    if let Some(org) = timed_out {
+        let attempted = expected.pop_front().unwrap();
+        assert_eq!(attempted.0, org);
+        assert!(purge.is_queued(org), "{org} must stay queued after abort");
+        expected.push_back(attempted);
+    }
+    for &(org, rows) in expected.iter() {
+        assert_eq!(remaining(pool, org).await, rows, "{org}");
+    }
+    timed_out.is_some()
+}
+
+async fn finish_reclamation(
+    pool: &PgPool,
+    app: &PgPool,
+    purge: &mut Purge,
+    expected: &mut VecDeque<(Uuid, i64)>,
+) {
+    for _ in 0..10 {
+        if expected.is_empty() {
+            break;
+        }
+        assert_reclamation(pool, app, purge, expected).await;
+    }
+    assert!(expected.is_empty(), "later ticks must drain the queue");
 }
 
 #[fukulow_test::test]
@@ -61,10 +117,20 @@ async fn purge_drains_busy_organization_among_idle_ones(pool: PgPool) {
     let app = crate::test_app_pool(pool.clone()).await;
     let mut purge = Purge::default();
     // UUID order places the busy Organization behind 96 idle Organizations.
-    for expected in [20_123, 20_123, 20_123, 10_123, 123, 0] {
-        tick(&mut purge, &app).await;
-        assert_eq!(remaining(&pool, org).await, expected);
+    for _ in 0..3 {
+        assert_eq!(tick(&mut purge, &app).await, ReclaimOutcome::Complete);
+        assert_eq!(remaining(&pool, org).await, 20_123);
     }
+    let mut expected = VecDeque::from([(org, 20_123)]);
+    let mut timed_out = false;
+    // Three completed ticks leave 10,123, then 123, then zero rows.
+    for _ in 0..3 {
+        timed_out |= assert_reclamation(&pool, &app, &mut purge, &mut expected).await;
+    }
+    if timed_out {
+        finish_reclamation(&pool, &app, &mut purge, &mut expected).await;
+    }
+    assert!(expected.is_empty());
 }
 
 #[fukulow_test::test]
@@ -76,16 +142,15 @@ async fn purge_rotates_backlogged_organizations_across_ticks(pool: PgPool) {
     }
     let app = crate::test_app_pool(pool.clone()).await;
     let mut purge = Purge::default();
-    tick(&mut purge, &app).await;
-    assert_eq!(remaining(&pool, orgs[0]).await, 19_000);
-    for &org in &orgs[1..10] {
-        assert_eq!(remaining(&pool, org).await, 1);
+    let mut expected = std::iter::once((orgs[0], 20_000))
+        .chain(orgs[1..].iter().map(|&org| (org, 1_001)))
+        .collect();
+    // The last Organization misses the first ten turns and leads the next tick.
+    let first_timed_out = assert_reclamation(&pool, &app, &mut purge, &mut expected).await;
+    let second_timed_out = assert_reclamation(&pool, &app, &mut purge, &mut expected).await;
+    if first_timed_out || second_timed_out {
+        finish_reclamation(&pool, &app, &mut purge, &mut expected).await;
     }
-    assert_eq!(remaining(&pool, orgs[10]).await, 1_001);
-
-    tick(&mut purge, &app).await;
-    assert_eq!(remaining(&pool, orgs[0]).await, 18_000);
-    assert_eq!(remaining(&pool, orgs[10]).await, 1);
 }
 
 #[fukulow_test::test]
@@ -122,21 +187,7 @@ async fn purge_keeps_timed_out_batch_queued(pool: PgPool) {
         seed(&pool, org, 1, 0).await;
     }
     let app = crate::test_app_pool(pool.clone()).await;
-    sqlx::raw_sql(&format!(
-        "CREATE FUNCTION block_receipt_delete() RETURNS trigger LANGUAGE plpgsql AS $$
-         BEGIN PERFORM pg_advisory_xact_lock(883); RETURN OLD; END $$;
-         CREATE TRIGGER block_receipt_delete BEFORE DELETE ON operation_receipts
-         FOR EACH ROW WHEN (OLD.organization_id = '{blocked}')
-         EXECUTE FUNCTION block_receipt_delete();"
-    ))
-    .execute(&pool)
-    .await
-    .unwrap();
-    let mut lock = pool.begin().await.unwrap();
-    sqlx::query("SELECT pg_advisory_xact_lock(883)")
-        .execute(&mut *lock)
-        .await
-        .unwrap();
+    let lock = block_receipt_delete(&pool, blocked).await;
 
     let mut purge = Purge::default();
     tick(&mut purge, &app).await;
@@ -149,6 +200,64 @@ async fn purge_keeps_timed_out_batch_queued(pool: PgPool) {
     tick(&mut purge, &app).await;
     assert_eq!(remaining(&pool, later).await, 0);
     assert_eq!(remaining(&pool, blocked).await, 0);
+}
+
+async fn block_receipt_delete(
+    pool: &PgPool,
+    blocked: Uuid,
+) -> sqlx::Transaction<'static, sqlx::Postgres> {
+    sqlx::raw_sql(&format!(
+        "CREATE FUNCTION block_receipt_delete() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN PERFORM pg_advisory_xact_lock(883); RETURN OLD; END $$;
+         CREATE TRIGGER block_receipt_delete BEFORE DELETE ON operation_receipts
+         FOR EACH ROW WHEN (OLD.organization_id = '{blocked}')
+         EXECUTE FUNCTION block_receipt_delete();"
+    ))
+    .execute(pool)
+    .await
+    .unwrap();
+    let mut lock = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(883)")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+
+    lock
+}
+
+#[fukulow_test::test]
+async fn purge_reports_batch_timeout(pool: PgPool) {
+    let orgs = organizations(&pool, 64).await;
+    let (first, blocked, next) = (orgs[0], orgs[1], orgs[2]);
+    for org in [first, blocked, next] {
+        seed(&pool, org, 1, 0).await;
+    }
+    let app = crate::test_app_pool(pool.clone()).await;
+    let lock = block_receipt_delete(&pool, blocked).await;
+    let output = crate::observability::tests::Capture::default();
+    let mut purge = Purge::default();
+    assert_eq!(
+        tick(&mut purge, &app)
+            .with_subscriber(output.subscriber())
+            .await,
+        ReclaimOutcome::BatchTimedOut {
+            organization: blocked,
+            committed_batches: 1,
+        }
+    );
+    let events = output.events();
+    assert_eq!(events.len(), 1, "{}", output.text());
+    assert_eq!(events[0]["fields"]["event"], "receipt_purge_batch_timeout");
+    assert_eq!(events[0]["fields"]["committed_batches"], 1);
+    assert!(purge.is_queued(blocked));
+    assert_eq!(remaining(&pool, first).await, 0);
+    assert_eq!(remaining(&pool, blocked).await, 1);
+    assert_eq!(remaining(&pool, next).await, 1);
+
+    lock.rollback().await.unwrap();
+    assert_eq!(tick(&mut purge, &app).await, ReclaimOutcome::Complete);
+    assert_eq!(remaining(&pool, blocked).await, 0);
+    assert_eq!(remaining(&pool, next).await, 0);
 }
 
 #[fukulow_test::test]
