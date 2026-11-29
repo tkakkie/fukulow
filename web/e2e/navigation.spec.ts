@@ -406,6 +406,10 @@ test('beforeunload warns for a draft in an Organization that is not selected, in
   const other = '00000000-0000-0000-0000-000000000003'
   const otherOrganization = { ...identity.organizations[0]!, organization_id: other, name: 'Other Organization' }
   await page.route('**/api/v1/me', route => route.fulfill({ json: { ...identity, organizations: [...identity.organizations, otherOrganization] } }))
+  const otherChannels = {
+    history_generation: '00000000-0000-4000-8000-000000000515',
+    channels: [],
+  } satisfies import('../src/api-schema.d.ts').components['schemas']['ChannelList']
   let unavailable = false
   await page.route(`**/api/v1/orgs/${other}/**`, route => {
     const path = new URL(route.request().url()).pathname
@@ -415,7 +419,10 @@ test('beforeunload warns for a draft in an Organization that is not selected, in
     if (path.endsWith('/me/sections')) return route.fulfill(unavailable
       ? { status: 404, json: { error: 'organization_unavailable' } }
       : { json: { generation: '0', sections: [], other_channel_ids: [] } satisfies import('../src/api-schema.d.ts').components['schemas']['SectionLayout'] })
-    if (path.endsWith('/channels')) return route.fulfill({ json: { history_generation: '00000000-0000-4000-8000-000000000515', channels: [] } })
+    if (path.endsWith('/startup')) return route.fulfill(unavailable
+      ? { status: 404, json: { error: 'organization_unavailable' } }
+      : { json: { channel_list: otherChannels, timeline: null } satisfies import('../src/api-schema.d.ts').components['schemas']['StartupResponse'] })
+    if (path.endsWith('/channels')) return route.fulfill({ json: otherChannels })
     if (path.endsWith('/members')) return route.fulfill({ json: { members: [] } })
     return route.continue()
   })
