@@ -43,3 +43,14 @@ it('summarizes fixed runs in input order with optional diagnostics and per-label
 it('rejects a cell with no captured runs', () => {
   expect(() => summarizeCell('/', '/', 'unthrottled', 'cold', [])).toThrow(TypeError)
 })
+
+it('summarizes rtt-0ms/80ms/250ms cells with 6-decimal nameUpdateLayoutShift percentiles', () => {
+  const summary = summarizeCell('/o/:org/c/:channel', '/o/a/c/b', 'rtt-80ms', 'warm', [
+    { ...base, run: 1, timelineVisibleMs: 180, firstNamedRowMs: 260, nameUpdateLayoutShift: 0.0012 },
+    { ...base, run: 2, timelineVisibleMs: 190, firstNamedRowMs: 280, nameUpdateLayoutShift: 0.0042 },
+  ])
+  expect(summary.network).toBe('rtt-80ms')
+  expect(summary.timelineVisibleMs).toEqual({ p50: 180, p90: 190, p95: 190, max: 190 })
+  expect(summary.firstNamedRowMs).toEqual({ p50: 260, p90: 280, p95: 280, max: 280 })
+  expect(summary.nameUpdateLayoutShift).toEqual({ p50: 0.0012, p90: 0.0042, p95: 0.0042, max: 0.0042 })
+})

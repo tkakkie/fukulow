@@ -8,9 +8,11 @@ import {
   AUTHOR_LOOKUP_API_PATH,
   DIRECTORY_API_PATH,
   collectRunMetrics,
+  computeNameUpdateLayoutShift,
   extractRunMetricsInPage,
   findDiagnosticStarts,
   installFirstPaintProbe,
+  parseNetworkProfiles,
   resolveArmSourceSha,
   summarizeCell,
   waitForPageMilestones,
@@ -659,5 +661,118 @@ describe('first-paint measurement diagnostics (#954 R1)', () => {
     } finally {
       performance.clearMarks('fukulow:read:channels')
     }
+  })
+
+  it('parses default network profiles unchanged and supports 0/80/250 ms RTT profiles via FIRST_PAINT_RTT_MS', () => {
+    const defaults = parseNetworkProfiles(undefined)
+    expect(defaults.map((p) => p.label)).toEqual(['unthrottled', 'throttled'])
+    expect(defaults[0].cdp).toBeNull()
+    expect(defaults[1].cdp?.latency).toBe(150)
+
+    const rtts = parseNetworkProfiles('0, 80, 250, 80')
+    expect(rtts).toEqual([
+      { label: 'rtt-0ms', rttMs: 0, cdp: null },
+      { label: 'rtt-80ms', rttMs: 80, cdp: { offline: false, latency: 80, downloadThroughput: -1, uploadThroughput: -1 } },
+      { label: 'rtt-250ms', rttMs: 250, cdp: { offline: false, latency: 250, downloadThroughput: -1, uploadThroughput: -1 } },
+    ])
+
+    expect(() => parseNetworkProfiles('-10')).toThrow(/FIRST_PAINT_RTT_MS/)
+    expect(() => parseNetworkProfiles('abc')).toThrow(/FIRST_PAINT_RTT_MS/)
+  })
+
+  it('records name-update layout shift without capturing Message bodies or sender names', async () => {
+    expect(
+      computeNameUpdateLayoutShift({
+        timelineVisibleMs: 200,
+        timelinePaintedMs: 210,
+        firstPlaceholderRowMs: null,
+        lastNameUpdateMs: null,
+        lastNameUpdatePaintedMs: null,
+        layoutShiftEntries: [{ startTime: 220, value: 0.05, hadRecentInput: false }],
+      }),
+    ).toBe(0)
+
+    expect(
+      computeNameUpdateLayoutShift({
+        timelineVisibleMs: 200,
+        timelinePaintedMs: 210,
+        firstPlaceholderRowMs: 200,
+        lastNameUpdateMs: 260,
+        lastNameUpdatePaintedMs: 276,
+        layoutShiftEntries: [
+          { startTime: 195, value: 0.09, hadRecentInput: false }, // before timeline paint
+          { startTime: 265, value: 0.0025, hadRecentInput: false }, // during name update
+          { startTime: 270, value: 0.0017, hadRecentInput: false }, // during name update
+          { startTime: 272, value: 0.08, hadRecentInput: true }, // user input excluded
+          { startTime: 500, value: 0.07, hadRecentInput: false }, // after name update window
+        ],
+      }),
+    ).toBe(0.0042)
+
+    // End-to-end probe test: rows render as メンバー, then update to real names, and extracted metrics never leak bodies or names.
+    await withProbeGlobals(({ doc, win, triggerMutation }) => (async () => {
+      const observers: Array<{ type: string; cb: (list: { getEntries: () => unknown[] }) => void }> = []
+      const g = globalThis as Record<string, unknown>
+      g.PerformanceObserver = class {
+        private cb: (list: { getEntries: () => unknown[] }) => void
+        constructor(cb: (list: { getEntries: () => unknown[] }) => void) { this.cb = cb }
+        observe(opts: { type?: string }) { observers.push({ type: opts.type ?? '', cb: this.cb }) }
+        disconnect() {}
+      }
+
+      installFirstPaintProbe({ expectedOrg: 'org-1', expectedChannel: 'ch-1' })
+      const app = doc.createElement('div')
+      app.setAttribute('id', 'app')
+      const list = doc.createElement('div')
+      list.setAttribute('class', 'timeline-list')
+      const item = doc.createElement('div')
+      item.setAttribute('class', 'timeline-list__item')
+      const sender = doc.createElement('span')
+      sender.setAttribute('class', 'ui-message-row__sender')
+      sender.textContent = 'メンバー'
+      const body = doc.createElement('div')
+      body.textContent = 'SECRET_MESSAGE_BODY_TEXT'
+      item.appendChild(sender)
+      item.appendChild(body)
+      list.appendChild(item)
+      app.appendChild(list)
+      doc.body.appendChild(app)
+
+      triggerMutation()
+      const probe = win.__fp345 as Record<string, unknown>
+      expect(probe.timelineVisibleMs).not.toBeNull()
+      expect(probe.firstNamedRowMs).toBeNull()
+
+      // Simulate author name arrival and layout-shift entry during name update.
+      sender.textContent = 'SECRET_SENDER_NAME'
+      triggerMutation()
+      expect(probe.firstNamedRowMs).not.toBeNull()
+      const shiftObserver = observers.find((o) => o.type === 'layout-shift')
+      expect(shiftObserver).toBeDefined()
+      shiftObserver!.cb({
+        getEntries: () => [
+          { startTime: (probe.lastNameUpdateMs as number) + 5, value: 0.0031, hadRecentInput: false },
+          { startTime: (probe.lastNameUpdateMs as number) + 6, value: 0.05, hadRecentInput: true },
+        ],
+      })
+
+      Object.assign(probe, {
+        fcpMs: 90,
+        wsConnectStartMs: 110,
+        wsOpenMs: 120,
+        wsSubscribeSentMs: 125,
+        wsSubscribedMs: 140,
+      })
+      const metrics = await extractRunMetricsInPage({
+        run: 1,
+        expectedOrg: 'org-1',
+        expectedChannel: 'ch-1',
+        settleTimeoutMs: 0,
+      })
+      expect(metrics.nameUpdateLayoutShift).toBe(0.0031)
+      const serialized = JSON.stringify(metrics)
+      expect(serialized).not.toContain('SECRET_MESSAGE_BODY_TEXT')
+      expect(serialized).not.toContain('SECRET_SENDER_NAME')
+    })())
   })
 })

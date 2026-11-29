@@ -2,7 +2,9 @@ import { identityOrder, rememberIdentityResponse } from './identity-order'
 import type { Message } from './api'
 import { lookupAuthors, isOrganizationUnavailable, isSessionEnded, type DisplayIdentity, type Member } from './api'
 
-export const FIRST_DISPLAY_AUTHORS_TIMEOUT_MS = 1_500
+// Provisional (#1181): short bounded wait for first-page author names before rendering the メンバー fallback;
+// the final value comes from the before measurement.
+export const FIRST_DISPLAY_AUTHORS_TIMEOUT_MS = 100
 
 export function senderName(identity: DisplayIdentity | undefined): string {
   return identity ? `${identity.name}${identity.deactivated ? '（無効）' : ''}` : 'メンバー'
@@ -87,6 +89,9 @@ export function createAuthors(
   function stop() { unavailable = true; fence(); clearGateTimer(); notify() }
   /** Channel selection and resubscription retry unresolved ids, keeping known identities. */
   function retry() { if (!closed && !unavailable) { fence(); attempted.clear(); notify(); schedule() } }
+  const isPending = (id: string) => !closed && !unavailable && !identities.has(id) && (!attempted.has(id) || pending.has(id))
+  const isInitialDisplayTimedOut = (key: string) =>
+    closed || unavailable || firstDisplayTimeoutMs <= 0 || (gateKey === key && gateTimedOut)
   return {
     get: () => identities,
     mentionName(id: string, fallback: string, mentions: Message['mentions']) {
@@ -94,10 +99,12 @@ export function createAuthors(
       return identity && identityOrder(identity) >= identityOrder(mentions ?? {}) ? identity.name : fallback
     },
     // An unattempted id is pending even before watch() queues its first request.
-    isPending: (id: string) => !closed && !unavailable && !identities.has(id) && (!attempted.has(id) || pending.has(id)),
-    isInitialDisplayTimedOut: (key: string) => closed || unavailable || (gateKey === key && gateTimedOut),
+    isPending,
+    isInitialDisplayTimedOut,
+    isInitialDisplayReady: (key: string, senderIds: readonly string[]) =>
+      isInitialDisplayTimedOut(key) || !senderIds.some(isPending),
     syncInitialDisplay(key: string, waiting: boolean) {
-      if (closed || unavailable) { clearGateTimer(); return }
+      if (closed || unavailable || firstDisplayTimeoutMs <= 0) { clearGateTimer(); return }
       if (key !== gateKey) {
         clearGateTimer()
         gateKey = key
@@ -163,7 +170,7 @@ export function createAuthors(
       notify()
       schedule()
     },
-    invalidate() { if (!closed && !unavailable) { fence(); notify() } },
+    invalidate() { if (!closed && !unavailable) { fence(); clearGateTimer(); notify() } },
     retry,
     unavailable: stop,
     close() { closed = true; fence(); clearGateTimer(); identities = new Map(); observed.clear(); stale.clear(); listeners.clear() },

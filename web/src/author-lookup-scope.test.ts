@@ -145,4 +145,40 @@ describe('sender lookup scope', () => {
     expect(w.authors.get().get('alice')?.name).toBe('directory')
     expect(w.lookup).toHaveBeenCalledTimes(1)
   })
+
+  it('fences a pending lookup when Channel access is revoked while away on another Channel', async () => {
+    await w.start()
+    w.session.channels.selectHint('c2')
+    await settle()
+    w.net.event({ type: 'channel_access_revoked', channel_id: 'c1' })
+    await settle()
+    w.resolve(0, identity('alice', 'revoked-while-away'))
+    await settle()
+    expect(w.authors.get().has('alice')).toBe(false)
+  })
+
+  it('rejects a pre-revoke author lookup response after revoke then re-grant while accepting the post-regrant lookup', async () => {
+    await w.start()
+    w.net.subscribed('c1', 1)
+    w.net.event({ type: 'channel_access_lost', channel_id: 'c1' })
+    expect(w.session.sync.get().channels.c1.state).toBe('unavailable')
+
+    // Re-grant and explicit re-selection starts a fresh lookup.
+    w.session.channels.select('c1')
+    await settle()
+    w.net.subscribed('c1', 1)
+    w.authors.watch(['alice'], 'c1')
+    await settle()
+    expect(w.lookup).toHaveBeenCalledTimes(2)
+
+    // Pre-revoke response arrives late and must be rejected.
+    w.resolve(0, identity('alice', 'pre-revoke'))
+    await settle()
+    expect(w.authors.get().has('alice')).toBe(false)
+
+    // Post-regrant response is accepted.
+    w.resolve(1, identity('alice', 'post-regrant'))
+    await settle()
+    expect(w.authors.get().get('alice')?.name).toBe('post-regrant')
+  })
 })

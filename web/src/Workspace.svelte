@@ -335,8 +335,10 @@
         members &&
         !resolveSenderName &&
         initialDisplayCompletedKey !== initialDisplayViewKey &&
-        !members.authors.isInitialDisplayTimedOut(initialDisplayViewKey) &&
-        initialViewSenderIds.some(id => !memberNames.has(id) && members.authors.isPending(id)),
+        !members.authors.isInitialDisplayReady(
+          initialDisplayViewKey,
+          initialViewSenderIds.filter(id => !memberNames.has(id)),
+        ),
     ),
   )
   const firstDisplayReached = $derived.by(() => {

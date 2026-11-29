@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { createAuthors, senderName } from './authors'
+import { createAuthors, FIRST_DISPLAY_AUTHORS_TIMEOUT_MS, senderName } from './authors'
 import { createMembers } from './members'
 import type { DisplayIdentity, Member, Result } from './api'
 
@@ -315,5 +315,53 @@ describe('author identities', () => {
     c.replaceMembers([])
     expect(c.get().size).toBe(0)
     c.close()
+  })
+
+  it('bounds the provisional first-display wait well below 1.5 s and exposes immediate readiness when wait is 0 ms', async () => {
+    expect(FIRST_DISPLAY_AUTHORS_TIMEOUT_MS).toBeLessThan(1_500)
+    vi.useFakeTimers()
+    try {
+      const lookup = vi.fn(() => new Promise<ReturnType<typeof ok>>(() => {}))
+      const immediate = createAuthors('org', vi.fn(), vi.fn(), lookup, 0)
+      const notify = vi.fn()
+      immediate.subscribe(notify)
+      expect(immediate.isInitialDisplayTimedOut('org:c1:')).toBe(true)
+      expect(immediate.isInitialDisplayReady('org:c1:', ['alice'])).toBe(true)
+      immediate.syncInitialDisplay('org:c1:', true)
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(notify).not.toHaveBeenCalled()
+      immediate.close()
+
+      const bounded = createAuthors('org', vi.fn(), vi.fn(), lookup, 100)
+      expect(bounded.isInitialDisplayReady('org:c1:', ['alice'])).toBe(false)
+      expect(bounded.isInitialDisplayReady('org:c1:', [])).toBe(true)
+      bounded.syncInitialDisplay('org:c1:', true)
+      await vi.advanceTimersByTimeAsync(100)
+      expect(bounded.isInitialDisplayReady('org:c1:', ['alice'])).toBe(true)
+      bounded.close()
+    } finally { vi.useRealTimers() }
+  })
+
+  it('drops a late author lookup from a previous Organization after switching Organizations', async () => {
+    const finishes: ((result: ReturnType<typeof ok>) => void)[] = []
+    const lookup = vi.fn(() => new Promise<ReturnType<typeof ok>>(resolve => { finishes.push(resolve) }))
+    const orgA = createAuthors('org-a', vi.fn(), vi.fn(), lookup, 50)
+    orgA.watch(['alice'])
+    await settle()
+    // Simulate Organization switch: Org A closes and Org B opens.
+    orgA.close()
+    const orgB = createAuthors('org-b', vi.fn(), vi.fn(), lookup, 50)
+    orgB.watch(['alice'])
+    await settle()
+    // Late Org A response resolves after switch and must populate neither Org A nor Org B.
+    finishes[0](ok([{ id: 'alice', name: 'OrgAアリス', deactivated: false }]))
+    await settle()
+    expect(orgA.get().size).toBe(0)
+    expect(orgB.get().has('alice')).toBe(false)
+    // Only Org B's own authorized lookup populates Org B.
+    finishes[1](ok([{ id: 'alice', name: 'OrgBアリス', deactivated: false }]))
+    await settle()
+    expect(orgB.get().get('alice')?.name).toBe('OrgBアリス')
+    orgB.close()
   })
 })

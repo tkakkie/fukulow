@@ -15,9 +15,22 @@ import {
   summarizeReportChannelReads,
   type CapturedReadMark,
 } from './read-reasons.ts'
-import { summarizeCell, type ApiTiming, type CellSummary, type RunMetrics } from './first-paint-summary.ts'
+import {
+  summarizeCell,
+  type ApiTiming,
+  type CellSummary,
+  type NetworkProfileLabel,
+  type RunMetrics,
+} from './first-paint-summary.ts'
 
-export { summarizeCell, type ApiTiming, type CellSummary, type PercentileSummary, type RunMetrics } from './first-paint-summary.ts'
+export {
+  summarizeCell,
+  type ApiTiming,
+  type CellSummary,
+  type NetworkProfileLabel,
+  type PercentileSummary,
+  type RunMetrics,
+} from './first-paint-summary.ts'
 
 const external = process.env.FIRST_PAINT_EXTERNAL === '1'
 const targetDomain = process.env.FIRST_PAINT_DOMAIN ?? 'localhost'
@@ -42,6 +55,79 @@ const cdpThrottleProfile = {
   uploadThroughput: 93_750,
 } as const
 const viewport = { width: 1280, height: 800 } as const
+
+export type NetworkProfile = {
+  label: NetworkProfileLabel
+  rttMs: number | null
+  cdp: {
+    offline: false
+    latency: number
+    downloadThroughput: number
+    uploadThroughput: number
+  } | null
+}
+
+export function parseNetworkProfiles(rawRttList: string | undefined): NetworkProfile[] {
+  const trimmed = rawRttList?.trim()
+  if (!trimmed) {
+    return [
+      { label: 'unthrottled', rttMs: null, cdp: null },
+      {
+        label: 'throttled',
+        rttMs: cdpThrottleProfile.latency,
+        cdp: {
+          offline: cdpThrottleProfile.offline,
+          latency: cdpThrottleProfile.latency,
+          downloadThroughput: cdpThrottleProfile.downloadThroughput,
+          uploadThroughput: cdpThrottleProfile.uploadThroughput,
+        },
+      },
+    ]
+  }
+  const seen = new Set<number>()
+  const profiles: NetworkProfile[] = []
+  for (const token of trimmed.split(',')) {
+    const part = token.trim()
+    if (!/^\d+$/.test(part)) {
+      throw new Error(`Invalid FIRST_PAINT_RTT_MS value "${part}"; expected comma-separated non-negative integers (e.g. 0,80,250).`)
+    }
+    const rttMs = Number(part)
+    if (seen.has(rttMs)) continue
+    seen.add(rttMs)
+    profiles.push({
+      label: `rtt-${rttMs}ms`,
+      rttMs,
+      cdp: rttMs === 0 ? null : { offline: false, latency: rttMs, downloadThroughput: -1, uploadThroughput: -1 },
+    })
+  }
+  return profiles
+}
+
+export type LayoutShiftSample = {
+  startTime: number
+  value: number
+  hadRecentInput: boolean
+}
+
+export function computeNameUpdateLayoutShift(input: {
+  timelineVisibleMs: number | null
+  timelinePaintedMs: number | null
+  firstPlaceholderRowMs: number | null
+  lastNameUpdateMs: number | null
+  lastNameUpdatePaintedMs: number | null
+  layoutShiftEntries: ReadonlyArray<LayoutShiftSample>
+}): number {
+  if (input.firstPlaceholderRowMs === null || input.lastNameUpdateMs === null) return 0
+  const windowStart = input.timelinePaintedMs ?? input.timelineVisibleMs ?? input.firstPlaceholderRowMs
+  const windowEnd = Math.max(input.lastNameUpdatePaintedMs ?? input.lastNameUpdateMs + 50, input.lastNameUpdateMs + 50)
+  let total = 0
+  for (const entry of input.layoutShiftEntries) {
+    if (!entry.hadRecentInput && entry.startTime >= windowStart && entry.startTime <= windowEnd) {
+      total += entry.value
+    }
+  }
+  return Number(total.toFixed(6))
+}
 
 export const DIRECTORY_API_PATH = '/api/v1/orgs/{org}/members'
 export const AUTHOR_LOOKUP_API_PATH = '/api/v1/orgs/{org}/message-authors'
@@ -169,7 +255,12 @@ export function installFirstPaintProbe({
     fcpMs: null as number | null,
     timelineVisibleMs: null as number | null,
     timelinePaintedMs: null as number | null,
+    firstPlaceholderRowMs: null as number | null,
     firstNamedRowMs: null as number | null,
+    lastNameUpdateMs: null as number | null,
+    lastNameUpdatePaintedMs: null as number | null,
+    visibleNamedCount: 0,
+    layoutShiftEntries: [] as Array<{ startTime: number; value: number; hadRecentInput: boolean }>,
     wsConnectStartMs: null as number | null,
     wsOpenMs: null as number | null,
     wsSubscribeSentMs: null as number | null,
@@ -185,6 +276,23 @@ export function installFirstPaintProbe({
       }
     }
   }).observe({ type: 'paint', buffered: true })
+
+  try {
+    // Record numeric timings and CLS values only; never inspect or retain DOM sources, Message bodies or names.
+    new PerformanceObserver((list) => {
+      for (const entry of list.getEntries() as Array<PerformanceEntry & { value?: number; hadRecentInput?: boolean }>) {
+        if (typeof entry.value === 'number' && Number.isFinite(entry.value)) {
+          state.layoutShiftEntries.push({
+            startTime: entry.startTime,
+            value: entry.value,
+            hadRecentInput: Boolean(entry.hadRecentInput),
+          })
+        }
+      }
+    }).observe({ type: 'layout-shift', buffered: true })
+  } catch {
+    // layout-shift observer is optional outside Chromium
+  }
 
   const isVisibleRow = (el: Element): boolean => {
     if (
@@ -217,18 +325,32 @@ export function installFirstPaintProbe({
         })
       }
     }
-    if (state.firstNamedRowMs === null) {
-      const senders = document.querySelectorAll('.timeline-list .timeline-list__item .ui-message-row__sender')
-      if (
-        Array.from(senders).some((el) => {
-          if (!isVisibleRow(el)) return false
-          const text = (el.textContent ?? '').trim()
-          return text.length > 0 && text !== 'メンバー'
-        })
-      ) {
-        state.firstNamedRowMs = performance.now()
+    const senders = document.querySelectorAll('.timeline-list .timeline-list__item .ui-message-row__sender')
+    let namedCount = 0
+    let hasPlaceholder = false
+    for (const el of Array.from(senders)) {
+      if (!isVisibleRow(el)) continue
+      const text = (el.textContent ?? '').trim()
+      if (text === 'メンバー') {
+        hasPlaceholder = true
+      } else if (text.length > 0) {
+        namedCount++
       }
     }
+    if (hasPlaceholder && state.firstPlaceholderRowMs === null) {
+      state.firstPlaceholderRowMs = performance.now()
+    }
+    if (namedCount > 0 && state.firstNamedRowMs === null) {
+      state.firstNamedRowMs = performance.now()
+    }
+    if (state.firstPlaceholderRowMs !== null && namedCount > state.visibleNamedCount) {
+      state.lastNameUpdateMs = performance.now()
+      state.lastNameUpdatePaintedMs = null
+      requestAnimationFrame(() => {
+        state.lastNameUpdatePaintedMs = performance.now()
+      })
+    }
+    state.visibleNamedCount = namedCount
   }
   new MutationObserver(checkDom).observe(document, {
     childList: true,
@@ -391,7 +513,11 @@ export async function extractRunMetricsInPage(args: {
         fcpMs: number
         timelineVisibleMs: number
         timelinePaintedMs: number
+        firstPlaceholderRowMs?: number | null
         firstNamedRowMs: number | null
+        lastNameUpdateMs?: number | null
+        lastNameUpdatePaintedMs?: number | null
+        layoutShiftEntries?: Array<{ startTime: number; value: number; hadRecentInput: boolean }>
         wsConnectStartMs: number
         wsOpenMs: number
         wsSubscribeSentMs: number
@@ -492,6 +618,28 @@ export async function extractRunMetricsInPage(args: {
     cursor = cursor.latestEndedBefore ? byLabel.get(cursor.latestEndedBefore) : undefined
   }
 
+  if (
+    s.lastNameUpdateMs != null &&
+    s.lastNameUpdatePaintedMs == null &&
+    typeof requestAnimationFrame === 'function'
+  ) {
+    await new Promise<void>((resolve) => {
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+    })
+  }
+
+  let nameUpdateLayoutShift = 0
+  if (s.firstPlaceholderRowMs != null && s.lastNameUpdateMs != null && Array.isArray(s.layoutShiftEntries)) {
+    const windowStart = s.timelinePaintedMs ?? s.timelineVisibleMs ?? s.firstPlaceholderRowMs
+    const windowEnd = Math.max(s.lastNameUpdatePaintedMs ?? s.lastNameUpdateMs + 50, s.lastNameUpdateMs + 50)
+    for (const entry of s.layoutShiftEntries) {
+      if (!entry.hadRecentInput && entry.startTime >= windowStart && entry.startTime <= windowEnd) {
+        nameUpdateLayoutShift += entry.value
+      }
+    }
+    nameUpdateLayoutShift = Number(nameUpdateLayoutShift.toFixed(6))
+  }
+
   return {
     run: args.run,
     ttfbMs: Number((nav?.responseStart ?? 0).toFixed(2)),
@@ -512,6 +660,7 @@ export async function extractRunMetricsInPage(args: {
     timelineVisibleMs: Number(s.timelineVisibleMs.toFixed(2)),
     timelinePaintedMs: Number(s.timelinePaintedMs.toFixed(2)),
     firstNamedRowMs: s.firstNamedRowMs !== null ? Number(s.firstNamedRowMs.toFixed(2)) : null,
+    nameUpdateLayoutShift,
     apiCalls,
     channelReadMarks,
     timingChain: chain,
@@ -597,7 +746,7 @@ async function measurePageLoad(
   baseUrl: string,
   targetPath: string,
   cache: 'cold' | 'warm',
-  network: 'unthrottled' | 'throttled',
+  network: NetworkProfile,
   runNumber: number,
 ): Promise<RunMetrics> {
   const page = await context.newPage()
@@ -610,12 +759,12 @@ async function measurePageLoad(
     if (cache === 'cold') {
       await cdp.send('Network.clearBrowserCache')
     }
-    if (network === 'throttled') {
+    if (network.cdp !== null) {
       await cdp.send('Network.emulateNetworkConditions', {
-        offline: cdpThrottleProfile.offline,
-        latency: cdpThrottleProfile.latency,
-        downloadThroughput: cdpThrottleProfile.downloadThroughput,
-        uploadThroughput: cdpThrottleProfile.uploadThroughput,
+        offline: network.cdp.offline,
+        latency: network.cdp.latency,
+        downloadThroughput: network.cdp.downloadThroughput,
+        uploadThroughput: network.cdp.uploadThroughput,
       })
     }
 
@@ -774,7 +923,8 @@ async function main(): Promise<void> {
           { label: '/', path: '/' },
           { label: '/o/:org/c/:channel', path: directChannelPath },
         ]
-        const networks: Array<'unthrottled' | 'throttled'> = ['unthrottled', 'throttled']
+        const networkProfiles = parseNetworkProfiles(process.env.FIRST_PAINT_RTT_MS)
+        const unthrottledProfile: NetworkProfile = { label: 'unthrottled', rttMs: null, cdp: null }
 
         console.log(`Running ${warmupRuns} warm-up navigations to stabilize PostgreSQL buffer/plan cache...`)
         const warmupMetrics: RunMetrics[] = []
@@ -784,7 +934,7 @@ async function main(): Promise<void> {
         })
         try {
           for (let w = 1; w <= warmupRuns; w++) {
-            warmupMetrics.push(await measurePageLoad(warmupCtx, baseUrl, '/', 'warm', 'unthrottled', w))
+            warmupMetrics.push(await measurePageLoad(warmupCtx, baseUrl, '/', 'warm', unthrottledProfile, w))
           }
         } finally {
           await warmupCtx.close()
@@ -793,11 +943,11 @@ async function main(): Promise<void> {
         const rawCells: Record<string, RunMetrics[]> = {}
         const summaries: CellSummary[] = []
 
-        for (const net of networks) {
+        for (const net of networkProfiles) {
           for (const p of paths) {
             const coldRuns: RunMetrics[] = []
             const warmRuns: RunMetrics[] = []
-            console.log(`Measuring path=${p.label} network=${net} (${runsPerCell} cold + ${runsPerCell} warm runs)...`)
+            console.log(`Measuring path=${p.label} network=${net.label} (${runsPerCell} cold + ${runsPerCell} warm runs)...`)
 
             for (let i = 1; i <= runsPerCell; i++) {
               const context = await browser.newContext({
@@ -814,12 +964,12 @@ async function main(): Promise<void> {
               }
             }
 
-            const coldKey = `${p.label}|${net}|cold`
-            const warmKey = `${p.label}|${net}|warm`
+            const coldKey = `${p.label}|${net.label}|cold`
+            const warmKey = `${p.label}|${net.label}|warm`
             rawCells[coldKey] = coldRuns
             rawCells[warmKey] = warmRuns
-            summaries.push(summarizeCell(p.label, p.path, net, 'cold', coldRuns))
-            summaries.push(summarizeCell(p.label, p.path, net, 'warm', warmRuns))
+            summaries.push(summarizeCell(p.label, p.path, net.label, 'cold', coldRuns))
+            summaries.push(summarizeCell(p.label, p.path, net.label, 'warm', warmRuns))
           }
         }
 
@@ -859,6 +1009,9 @@ async function main(): Promise<void> {
             membersInOrgA: 10_000,
           },
           cdpThrottleProfile,
+          ...(process.env.FIRST_PAINT_RTT_MS?.trim()
+            ? { rttProfilesMs: networkProfiles.map((n) => n.rttMs) }
+            : {}),
           viewport,
           runsPerCell,
           warmupRuns,
