@@ -19,7 +19,7 @@ export function modeOf(flags: { smoke?: boolean; rehearsal?: boolean; recorded?:
 }
 
 // runId (optional) is written into status.json so a reader can bind it to the run's other artifacts.
-export function stages(out: string, mode: Mode, runId?: string) {
+export function stages(out: string, mode: Mode, runId?: string, { includeStage = false } = {}) {
   let stage = 'initialization';
   let sampling = false;
   const complete: string[] = [];
@@ -34,7 +34,7 @@ export function stages(out: string, mode: Mode, runId?: string) {
       const result = outcome({ ...o, sampling });
       // After sampling, recorded failures can be evidence unless the caller flags invalid data.
       const evidence = !o.invalidEvidence && mode === 'recorded' && (result === 'success' || result === 'result-failure');
-      const status = { ...(runId === undefined ? {} : { runId }), mode, evidence, outcome: result, sampling, lastStage: stage, complete,
+      const status = { ...(runId === undefined ? {} : { runId }), mode, ...(includeStage ? { stage: mode } : {}), evidence, outcome: result, sampling, lastStage: stage, complete,
         summaryFailed: o.summaryFailed ?? false, finished: new Date().toISOString() };
       writeFileSync(join(out, 'status.json'), JSON.stringify(status, null, 2) + '\n');
       return status;

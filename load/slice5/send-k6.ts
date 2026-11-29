@@ -37,10 +37,20 @@ function initialize(lane: string) {
   // Explicit zeros distinguish an empty warmup/drain window from missing metrics.
   for (const window of windows) for (const n of names) counters[n].add(0, { scenario: lane, window });
 }
+let sampling = false;
+function markSampling(window: string) {
+  if (__ENV.SLICE5_STAGE_MARKERS && (window === 'all' ? execution.scenario.iterationInTest === 0 :
+    window === 'measured' && execution.vu.idInTest === 1 && !sampling)) {
+    sampling = true;
+    console.log('SLICE5_SAMPLING');
+  }
+}
+
 function post(member: number, channel: string, body: { client_message_id: string; body: string }, lane: string) {
   initialize(lane);
   const at = Date.now() - execution.scenario.startTime;
   const window = mode === 'open' ? 'all' : at < warmup * 1000 ? 'warmup' : at < (warmup + seconds) * 1000 ? 'measured' : 'after';
+  markSampling(window);
   const r = publish(__ENV.BASE_URL, data.organization, channel, tokens[member], member, body, lane);
   const outcome = httpOutcome(r);
   const tags = { scenario: lane, window };
@@ -57,6 +67,7 @@ export function reader() {
   initialize('reader');
   const at = Date.now() - execution.scenario.startTime;
   const window = mode === 'open' ? 'all' : at < warmup * 1000 ? 'warmup' : at < (warmup + seconds) * 1000 ? 'measured' : 'after';
+  markSampling(window);
   const r = http.get(`${__ENV.BASE_URL}/api/v1/orgs/${data.otherOrganization}/channels`, { headers: { Authorization: `Bearer ${data.reader}` }, timeout: '10s', redirects: 0 });
   const tags = { scenario: 'reader', window };
   counters.attempted.add(1, tags);

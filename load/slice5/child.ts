@@ -29,14 +29,14 @@ export function createChildRunner<Timer>({ spawn, docker, setTimeout, clearTimeo
     if (childName) try { docker('rm', '-f', childName); } catch { /* retried */ }
   }
   const check = () => { if (interrupted) throw new Error(interrupted); };
-  function run(file: string, argv: string[], o: { env?: NodeJS.ProcessEnv; cwd?: string; name?: string; timeoutMs: number }) {
+  function run(file: string, argv: string[], o: { env?: NodeJS.ProcessEnv; cwd?: string; name?: string; timeoutMs: number; onOutput?: (text: string) => void }) {
     return new Promise<ChildResult>((done, reject) => {
       check();
       const proc = spawn(file, argv, { env: o.env ?? process.env, cwd: o.cwd, stdio: ['ignore', 'pipe', 'pipe'] });
       child = proc; childName = o.name;
       let stdout = '', stderr = '', timedOut = false;
-      proc.stdout.on('data', (c: Buffer) => { stdout += c; });
-      proc.stderr.on('data', (c: Buffer) => { stderr += c; });
+      proc.stdout.on('data', (c: Buffer) => { stdout += c; o.onOutput?.(stdout); });
+      proc.stderr.on('data', (c: Buffer) => { stderr += c; o.onOutput?.(stderr); });
       const timer = setTimeout(() => { timedOut = true; proc.kill('SIGTERM'); }, o.timeoutMs);
       proc.on('error', error => { if (proc.pid === undefined) reject(error); });
       proc.on('exit', () => clearTimeout(timer));
