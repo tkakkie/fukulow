@@ -170,6 +170,21 @@ test('CLI exits with code 1 when gh exits non-zero', (t) => {
   assert.equal(result.stderr, 'gh pr comment failed (7)\n')
 })
 
+test('CLI reports the gh exit status after gh reads the body', (t) => {
+  const result = runReport(t, 'review.md', 'Verdict: pass', ['--pr', '1035'], { fakeGh: '/bin/cat >/dev/null\nexit 7' })
+  assert.equal(result.status, 1)
+  assert.equal(result.stdout, '')
+  assert.equal(result.stderr, 'gh pr comment failed (7)\n')
+})
+
+test('CLI reports the gh exit status when gh exits without reading the body', (t) => {
+  // A body far larger than a pipe buffer makes the write fail with EPIPE.
+  const result = runReport(t, 'review.md', `${'x'.repeat(4 * 1024 * 1024)}\nVerdict: pass`, ['--issue', '1035'], { fakeGh: 'exit 7' })
+  assert.equal(result.status, 1)
+  assert.equal(result.stdout, '')
+  assert.equal(result.stderr, 'gh issue comment failed (7)\n')
+})
+
 test('CLI exits with code 1 when gh is missing', (t) => {
   const result = runReport(t, 'review.md', 'Verdict: pass', ['--issue', '1035'])
   assert.equal(result.status, 1)
