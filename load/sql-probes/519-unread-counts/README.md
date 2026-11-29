@@ -144,3 +144,26 @@ node load/sql-probes/519-unread-counts/final.ts --diagnostic --sends-only --attr
 Attribution requires diagnostic sends-only. Formal v3 supplies the Ubuntu placement and host gates for the same six blocks. Control changes the arm order and caps a block. Rehearsal 2 is reserved for floor qualification. The stability report rejects attribution runs.
 
 The probe checks for 40 GiB free on PostgreSQL's WAL filesystem and retains at least 8 GiB of recent WAL. It writes `block*/attribution.json` plus `attribution-summary.json` and `attribution-summary.md`. Unavailable WAL marks attribution incomplete and preserves the block's statement and function data.
+
+### F2 migration rehearsal
+
+REHEARSAL / NOT EVIDENCE. The isolated database has no running app or concurrent
+sends. The harness seeds the pre-A3 schema, times each pre-F2 migration, then
+times F2 forward, rollback, and F2 re-application as owner. Each migration time
+includes lock acquisition and any internal recount. The reports include wall
+time, WAL, database size, row counts, and consistency results. There is no
+performance gate. Any `message_counts_check` discrepancy or SQL error stops
+the run.
+
+```sh
+node load/sql-probes/519-unread-counts/migration-rehearsal.ts --smoke --out /absolute/new/f2-smoke
+# Set FUKULOW_HOST_BUSY to the path of the held host-busy marker for a scaled run.
+node load/sql-probes/519-unread-counts/migration-rehearsal.ts --size 1m \
+  --cpu-sets 'server=2,4,6,10,12,14;client=1,3,5,9,11,13;housekeeping=0,7,8,15' \
+  --out /absolute/new/f2-1m
+```
+
+Use `--size 10m` or `--size 50m` with a fresh output directory for the larger
+fixtures. Smoke seeds 20,000 Messages. The 50M fixture gives the recount up to
+one billion implicit Topic positions to check, so allow for substantial
+temporary disk I/O.

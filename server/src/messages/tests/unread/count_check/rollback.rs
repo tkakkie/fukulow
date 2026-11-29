@@ -1,5 +1,7 @@
 use super::*;
 
+const F2_VERSION: i64 = 202611271100;
+
 async fn nil_rows(pool: &PgPool, org: Uuid, channel: Uuid) -> Vec<(Uuid, i64)> {
     sqlx::query_as(
         "SELECT scope_id,appended FROM message_append_counts
@@ -18,8 +20,48 @@ async fn migrate_before_f2(pool: &PgPool) {
     previous
         .migrations
         .to_mut()
-        .retain(|migration| migration.version < 202611271100);
+        .retain(|migration| migration.version < F2_VERSION);
     previous.run(pool).await.unwrap();
+}
+
+async fn schema_snapshot(pool: &PgPool) -> Vec<(String, String)> {
+    sqlx::query_as(
+        "SELECT 'function' AS kind, pg_get_functiondef(p.oid) AS definition
+         FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.prokind = 'f'
+         UNION ALL
+         SELECT 'trigger', pg_get_triggerdef(t.oid) || ' enabled=' || t.tgenabled::text
+         FROM pg_trigger t JOIN pg_class r ON r.oid = t.tgrelid
+         WHERE r.relnamespace = 'public'::regnamespace AND NOT t.tgisinternal
+         UNION ALL
+         SELECT 'column', to_jsonb(c)::text
+         FROM information_schema.columns c WHERE c.table_schema = 'public'
+         ORDER BY kind, definition",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+async fn assert_message_triggers(pool: &PgPool) {
+    let names: Vec<String> = sqlx::query_scalar(
+        "SELECT tgname::text FROM pg_trigger
+         WHERE tgrelid = 'public.messages'::regclass AND NOT tgisinternal ORDER BY tgname",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        names,
+        [
+            "messages_counts_inserted",
+            "messages_counts_updated",
+            "messages_created",
+            "messages_creation_fixed",
+            "messages_forbid_delete",
+            "messages_forbid_truncate",
+            "messages_receipt_fixed",
+        ]
+    );
 }
 
 async fn rollback_f2(pool: &PgPool) {
@@ -44,7 +86,14 @@ async fn assert_recount_clean(pool: &PgPool, org: Uuid) {
 
 #[fukulow_test::test(migrations = false)]
 async fn scope_total_migration_backfills_and_rollback_restores_nil_rows(pool: PgPool) {
-    migrate_before_f2(&pool).await;
+    // Start from main, including its owner removal guards.
+    let migrations = sqlx::migrate!();
+    let mut main = sqlx::migrate!();
+    main.migrations
+        .to_mut()
+        .retain(|migration| migration.version != F2_VERSION);
+    main.run(&pool).await.unwrap();
+    let before = schema_snapshot(&pool).await;
 
     let (app, org, sender, channel, token) = fixture(&pool).await;
     historical_post(&pool, org, sender, channel, None).await;
@@ -54,7 +103,8 @@ async fn scope_total_migration_backfills_and_rollback_restores_nil_rows(pool: Pg
     assert_eq!(old[0], (Uuid::nil(), 1));
     assert_eq!(old[1].1, 1);
     let viewer = member(&pool, org, Uuid::new_v4()).await;
-    sqlx::migrate!().run(&pool).await.unwrap();
+    migrations.run(&pool).await.unwrap();
+    assert_message_triggers(&pool).await;
     assert!(nil_rows(&pool, org, channel).await.is_empty());
     assert_eq!(
         sqlx::query_as::<_, (i64, i64)>(
@@ -90,6 +140,7 @@ async fn scope_total_migration_backfills_and_rollback_restores_nil_rows(pool: Pg
     assert_recount_clean(&pool, org).await;
 
     rollback_f2(&pool).await;
+    assert_eq!(schema_snapshot(&pool).await, before);
     assert_eq!(
         nil_rows(&pool, org, channel).await,
         vec![(old[0].0, 3), (old[1].0, 3)]
@@ -99,6 +150,19 @@ async fn scope_total_migration_backfills_and_rollback_restores_nil_rows(pool: Pg
         nil_rows(&pool, org, channel).await,
         vec![(old[0].0, 4), (old[1].0, 3)]
     );
+    assert_recount_clean(&pool, org).await;
+
+    // The rollback candidate changes only the schema and counts. Reapply the SQL
+    // directly so the existing SQLx migration record cannot skip it.
+    let f2 = migrations
+        .iter()
+        .find(|migration| migration.version == F2_VERSION)
+        .unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::raw_sql(&f2.sql).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_message_triggers(&pool).await;
+    assert!(nil_rows(&pool, org, channel).await.is_empty());
     assert_recount_clean(&pool, org).await;
 }
 
@@ -130,8 +194,8 @@ async fn scope_total_migration_retains_orphans_and_rollback_restores_totals(pool
     assert_eq!(live_totals, [(nil, 1), (live_topic, 1)]);
     assert_eq!(orphan_totals, [(nil, 2), (orphan_topic, 3)]);
 
-    // Pre-F2 keeps the correction when an already-counted tombstone is removed.
-    // A live Message without a sequence row would fail the above-counter check.
+    // Model historical orphan totals before the owner removal guard. The
+    // tombstones record the corrections before the fixture removes them.
     for sql in [
         "UPDATE messages SET deleted=true WHERE organization_id=$1 AND channel_id=$2",
         "DELETE FROM messages WHERE organization_id=$1 AND channel_id=$2",

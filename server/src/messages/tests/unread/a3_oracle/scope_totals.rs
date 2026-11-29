@@ -149,6 +149,8 @@ async fn scope_totals_preserve_a3_appends_across_every_write_path(pool: PgPool) 
             false,
         ),
         ("last live Message leaves A", 7, Some(b_id), false),
+        // Preserve the original main append while cancelling the live correction in B.
+        ("Delete after Move", 1, Some(b_id), true),
     ] {
         sqlx::query("UPDATE messages SET topic_id=$4,deleted=$5 WHERE organization_id=$1 AND channel_id=$2 AND seq=$3")
             .bind(org).bind(channel).bind(seq).bind(topic).bind(deleted).execute(&pool).await.unwrap();
@@ -160,11 +162,6 @@ async fn scope_totals_preserve_a3_appends_across_every_write_path(pool: PgPool) 
                                       FROM topics WHERE organization_id=$1 AND channel_id=$2 AND id=$3")
             .bind(org).bind(channel).bind(a_id).fetch_one(&pool).await.unwrap()
     );
-    // A missing moved and mentioned Message must preserve its original main
-    // append while cancelling the live correction in B.
-    crate::messages::log::inject_missing_message(&pool, org, channel, 1).await;
-    resync_topics(&pool, org, channel).await;
-    assert_appends(&world, &pool, &appends, "hard delete after Move").await;
     world.reader.close().await;
 }
 

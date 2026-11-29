@@ -106,30 +106,6 @@ BEGIN
     END IF;
 END $$;
 
--- Keep count corrections for owner-only hard deletes; runtime retention grants stay unchanged.
-CREATE FUNCTION message_counts_deleted() RETURNS trigger LANGUAGE plpgsql AS $$
-BEGIN
-    WITH d AS (
-        SELECT organization_id, channel_id, COALESCE(topic_id, '00000000-0000-0000-0000-000000000000') AS scope_id, seq,
-            id AS message_id, sender, -1 AS delta
-        FROM old_messages o WHERE NOT deleted
-            AND EXISTS (SELECT 1 FROM channels ch WHERE ch.organization_id = o.organization_id AND ch.id = o.channel_id)
-    ), cancelled AS (
-        DELETE FROM message_count_corrections c USING d
-        WHERE c.organization_id = d.organization_id AND c.channel_id = d.channel_id AND c.scope_id = d.scope_id
-            AND c.seq = d.seq AND c.message_id = d.message_id AND c.delta = 1
-        RETURNING c.organization_id, c.channel_id, c.scope_id, c.seq, c.message_id
-    )
-    INSERT INTO message_count_corrections AS c
-    SELECT d.organization_id, d.channel_id, d.scope_id, d.seq, d.message_id, d.sender, d.delta FROM d
-    WHERE NOT EXISTS (SELECT 1 FROM cancelled x WHERE (x.organization_id, x.channel_id, x.scope_id, x.seq, x.message_id)
-        = (d.organization_id, d.channel_id, d.scope_id, d.seq, d.message_id))
-    ORDER BY 1, 2, 3, 4, 5;
-    RETURN NULL;
-END $$;
-CREATE TRIGGER messages_counts_deleted AFTER DELETE ON messages
-REFERENCING OLD TABLE AS old_messages FOR EACH STATEMENT EXECUTE FUNCTION message_counts_deleted();
-
 CREATE OR REPLACE FUNCTION message_counts_check(o uuid)
 RETURNS TABLE (kind text, channel_id uuid, scope_id uuid, member_id uuid, expected bigint, actual bigint)
 LANGUAGE sql STABLE AS $$

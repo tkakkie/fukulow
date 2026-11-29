@@ -1,5 +1,5 @@
 {
-  "sha256": "aa98a2bddd55a43ddce11245ad95288effe848e3447f6af988be55508131c31b",
+  "sha256": "4ca26fe328ff0fbe36d8bb1663acca0a62553bc177399de15fde30992a37c014",
   "frozen": {
     "version": 27,
     "date": "2026-11-28",
@@ -396,7 +396,7 @@
       },
       {
         "path": "server/migrations/202611271100_unread_counts_scope_total.sql",
-        "sha256": "04c4eee27312a4455cae19fe61063a6d81e1edb6d46510684d4945b4d19568cf"
+        "sha256": "083c4fb8f1f55b4ca5ce0fb6efd8fc6a7a6c9a7cbd7c88b336a427e75992bc28"
       },
       {
         "path": "server/migrations/202611280001_messages_no_delete.sql",
