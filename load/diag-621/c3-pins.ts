@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { arms, planVersion, scheduleReason, warmSeconds, type Arm, type Window } from './c3-plan.ts';
+import { retrySchedule, tripleKey } from './c3-retry.ts';
 
 export type Pin = { ref: string; imageId: string; revision: string };
 export type Pins = Record<Arm, Pin> & { harness: string };
@@ -57,15 +58,29 @@ export function verifyPins(pins: Pins, git: Git, inspect: Inspect, record: (arm:
 }
 
 type Smoke = { valid?: boolean; smoke?: boolean; planVersion?: string; warmSeconds?: number; pins?: Pins; harness?: string;
-  windows?: { window: Window; valid: boolean; late: boolean }[] };
+  windows?: { window: Window; valid: boolean; late?: boolean; replaced?: boolean }[] };
+
+// Windows a plan v4.3 retry replaced stay as evidence. They must form whole triples (a smoke has two, so the retry cap never binds), and
+// the retry windows must be exactly the retry schedule for those triples; every window used must be valid.
+function smokeWindowsOk(windows: unknown) {
+  if (!Array.isArray(windows)) return false;
+  const rows = windows as NonNullable<Smoke['windows']>;
+  const scheduled = rows.filter(row => row?.window?.retry !== true), retries = rows.filter(row => row?.window?.retry === true);
+  if (scheduleReason(true, scheduled.map(row => row.window))) return false;
+  const replaced = [...new Set(scheduled.filter(row => row.replaced === true).map(row => tripleKey(row.window)))];
+  if (scheduled.some(row => replaced.includes(tripleKey(row.window)) !== (row.replaced === true))) return false;
+  const expected = retrySchedule(scheduled.map(row => row.window), replaced);
+  if (expected.length !== retries.length || expected.some((window, index) => JSON.stringify(window) !== JSON.stringify(retries[index].window))) return false;
+  const used = [...scheduled.filter(row => row.replaced !== true), ...retries];
+  return retries.every(row => row.replaced === undefined) && used.every(row => row.valid === true && row.late === false);
+}
 
 export function verifySmoke(smoke: Smoke, pins: Pins) {
   if (smoke?.valid !== true || smoke.smoke !== true || smoke.planVersion !== planVersion || smoke.warmSeconds !== warmSeconds
     || typeof pins?.harness !== 'string' || !revisionPattern.test(pins.harness)
     || smoke.harness !== pins.harness || smoke.pins?.harness !== pins.harness
-    || !Array.isArray(smoke.windows) || smoke.windows.some(row => row?.valid !== true || row.late !== false)
-    || scheduleReason(true, smoke.windows.map(row => row.window))
+    || !smokeWindowsOk(smoke.windows)
     || arms.some(arm => smoke.pins?.[arm]?.imageId !== pins?.[arm]?.imageId || smoke.pins?.[arm]?.revision !== pins?.[arm]?.revision)) {
-    throw new Error('full run requires matching valid smoke evidence from v4.1 on the same harness revision');
+    throw new Error(`full run requires matching valid smoke evidence from v${planVersion} on the same harness revision`);
   }
 }

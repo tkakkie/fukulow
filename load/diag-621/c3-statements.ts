@@ -28,7 +28,9 @@ export function statementEvidence(rows: Statement[], accepted: number) {
   const entries = rows.filter(row => row.query.trim() !== 'SELECT 1').map(row => {
     const query = normalize(row.query);
     const family = row.toplevel ? signatures.find(([, pattern]) => pattern.test(query))?.[0] ?? 'other' : 'other';
-    return [JSON.stringify([row.toplevel, String(row.queryid), query]), { family, callsPerSend: row.calls / accepted }] as const;
+    // pg_stat_statements keeps the text of whichever execution it saw first after the reset (with literals or
+    // with $n placeholders), so the text is a label only; the query ID already identifies the statement.
+    return [JSON.stringify([row.toplevel, String(row.queryid)]), { family, query, callsPerSend: row.calls / accepted }] as const;
   });
   const signaturesByQuery = Object.fromEntries(entries);
   if (Object.keys(signaturesByQuery).length !== entries.length) throw new Error('duplicate statement signature');

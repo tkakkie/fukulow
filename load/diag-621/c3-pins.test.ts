@@ -77,11 +77,13 @@ test('arm parented on harness instead of appBase is rejected', () => {
 });
 
 const windows = schedule(true).map(window => ({ window, valid: true, late: false }));
-const report = { valid: true, smoke: true, planVersion: '4.1', warmSeconds: 10, pins, harness: pins.harness, windows };
+const report = { valid: true, smoke: true, planVersion: '4.3', warmSeconds: 10, pins, harness: pins.harness, windows };
 
-test('full runs require valid v4.1 smoke evidence for the same pins with a 10 s warm-up', () => {
+test('full runs require valid v4.3 smoke evidence for the same pins with a 10 s warm-up', () => {
   assert.doesNotThrow(() => verifySmoke(report, pins));
   assert.throws(() => verifySmoke({ ...report, planVersion: undefined }, pins), /matching valid smoke/);
+  assert.throws(() => verifySmoke({ ...report, planVersion: '4.1' }, pins), /matching valid smoke/);
+  assert.throws(() => verifySmoke({ ...report, planVersion: '4.2' }, pins), /matching valid smoke/);
   assert.throws(() => verifySmoke({ ...report, warmSeconds: 3 }, pins), /matching valid smoke/);
   assert.throws(() => verifySmoke({ ...report, valid: false }, pins), /matching valid smoke/);
   assert.throws(() => verifySmoke({ ...report, windows: windows.slice(1) }, pins), /matching valid smoke/);
