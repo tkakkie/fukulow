@@ -1,19 +1,20 @@
+#[cfg(test)]
+use axum::extract::Path;
 use axum::{
     Json,
-    extract::{
-        Path, Query, State,
-        rejection::{PathRejection, QueryRejection},
-    },
+    extract::{Query, State, rejection::QueryRejection},
     http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
 use serde::{Deserialize, Serialize};
-use utoipa::{IntoParams, ToSchema};
+use utoipa::ToSchema;
 use uuid::Uuid;
 
+#[cfg(test)]
+use crate::auth::{ApiJson, DeferredOrganizationAuth};
 use crate::{
     AppState,
-    auth::{ApiError, ApiJson, Auth, DeferredOrganizationAuth, ErrorBody},
+    auth::{ApiError, Auth, ErrorBody},
     channels,
 };
 

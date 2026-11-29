@@ -194,4 +194,78 @@ describe('Timeline and TopicView controller regressions (#842)', () => {
       session.close()
     }
   })
+
+  it('warm switch-back loads the full main timeline when Timeline effect runs before sync.watch sets watched (#1228)', async () => {
+    const net = fakeNetwork()
+    const messagesA = [1, 2, 3, 4, 5].map((seq) => ({ ...record(seq, 'A'), topic_id: null }))
+    const messagesB = [{ ...record(1, 'B'), topic_id: null }]
+    const historyGeneration = messagesA[0].history_generation
+    net.pages.A = ok({
+      history_generation: historyGeneration,
+      as_of_seq: 5,
+      messages: messagesA,
+      has_more: false,
+    })
+    net.pages.B = ok({
+      history_generation: historyGeneration,
+      as_of_seq: 1,
+      messages: messagesB,
+      has_more: false,
+    })
+    const session = createSession({ selfId: 'me', onEnded: vi.fn(), ...net.options() })
+    net.lists[0].resolve(ok({ history_generation: historyGeneration, channels: [channel('A'), channel('B')] }))
+    const host = dom.doc.createElement('div')
+    dom.doc.body.appendChild(host)
+    try {
+      net.socket.onReady()
+      await settle()
+      net.subscribed('A', 5)
+      await settle()
+      expect(session.topics.get('A').main.asOfSeq).toBe(5)
+      expect(session.topics.get('A').lines).toHaveLength(5)
+
+      // Leave A for B (within INACTIVE_CHANNEL_LIMIT): sync keeps A's cursor and 1 retained row,
+      // while topics deletes A's window.
+      await session.sync.unwatch('A')
+      await session.sync.watch('B')
+      net.subscribed('B', 1)
+      await settle()
+      expect(session.sync.get().channels.A?.watched).toBe(false)
+      expect(session.sync.get().channels.A?.cursor).toBe(5)
+      expect(session.sync.get().channels.A?.messages).toHaveLength(1)
+
+      const historyCallsBeforeReturn = net.history.filter((h) => h.channel === 'A').length
+      const chA = syncAdapter(session.sync).channel('A')
+      const topicsA = topicsAdapter(session.topics, 'A')
+
+      // Mount Timeline for A before sync.watch('A') runs: its $effect calls topics.loadMain()
+      // while watched is still false, which returns early without fetching.
+      const instance = mount(Timeline, {
+        target: host as unknown as Element,
+        props: { channel: chA, topics: topicsA, channelId: 'A', selfId: 'me' },
+      })
+      try {
+        flushSync()
+        await settle()
+        expect(net.history.filter((h) => h.channel === 'A')).toHaveLength(historyCallsBeforeReturn)
+        expect(session.topics.get('A').main.asOfSeq).toBeUndefined()
+
+        // Now sync.watch('A') sets watched = true. A is a retained inactive window (#1183), so confirmation shows its full
+        // main timeline from the retained rows without another history read; a non-retained window still reloads (#1228).
+        await session.sync.watch('A')
+        net.subscribed('A', 5)
+        flushSync()
+        await settle()
+
+        expect(net.history.filter((h) => h.channel === 'A')).toHaveLength(historyCallsBeforeReturn)
+        expect(session.topics.get('A').main.asOfSeq).toBe(5)
+        expect(session.topics.get('A').lines.map((l) => (l.kind === 'message' ? l.message.created_seq : -1))).toEqual([1, 2, 3, 4, 5])
+        expect(host.querySelectorAll('article')).toHaveLength(5)
+      } finally {
+        await unmount(instance)
+      }
+    } finally {
+      session.close()
+    }
+  })
 })

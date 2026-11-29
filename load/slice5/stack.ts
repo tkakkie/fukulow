@@ -24,9 +24,10 @@ export type Seeded = { organization: string; otherOrganization: string; reader: 
 export type Stack = Awaited<ReturnType<typeof startStack>>;
 
 // The db command keeps load/compose.yml's arguments and adds the Q2 control settings.
-export function dbCommand() {
+export function dbCommand(logAutovacuum = false) {
   return ['postgres', '-c', 'shared_preload_libraries=pg_stat_statements', '-c', 'pg_stat_statements.track=all',
-    ...Object.entries(dbSettings).flatMap(([k, v]) => ['-c', `${k}=${v}`])];
+    ...Object.entries(dbSettings).flatMap(([k, v]) => ['-c', `${k}=${v}`]),
+    ...(logAutovacuum ? ['-c', 'log_autovacuum_min_duration=0'] : [])];
 }
 
 export async function startStack(o: { arm?: Arm; id: string; project: string; source: string; image: string; privateDir: string;
@@ -42,7 +43,7 @@ export async function startStack(o: { arm?: Arm; id: string; project: string; so
   writeFileSync(override, JSON.stringify({ services: {
     app: { labels, ...placement, ...(o.diagnostic && { logging: { options: { 'max-size': '40m' } } }), environment: { FUKULOW_CLIENT_IP_HEADER: 'x-load-client-ip', FUKULOW_TRUSTED_PROXIES: '0.0.0.0/0,::/0', ...o.appEnvironment } },
     migrate: { labels, ...placement },
-    db: { labels, ...placement, command: dbCommand(), ...(o.labels && { volumes: ['db-data:/var/lib/postgresql'] }) },
+    db: { labels, ...placement, command: dbCommand(o.diagnostic), ...(o.labels && { volumes: ['db-data:/var/lib/postgresql'] }) },
   }, ...(o.labels && { networks: { default: { labels: o.labels } }, volumes: { 'db-data': { labels: o.labels } } }) }), { mode: 0o600 });
   // The arm's own load/compose.yml, so ../deploy is that arm's deploy/.
   const compose = ['compose', '--env-file', '/dev/null', '-p', env.LOAD_PROJECT!, '-f', `${o.source}/load/compose.yml`, '-f', override];

@@ -3,6 +3,7 @@ import { diagnosticIntegrity, expectedDiagnosticLanes, laneScenarios, laneSecond
   type DiagnosticLane, type DiagnosticSelection, type DiagnosticSummary } from './diagnostic-integrity.ts';
 import type { captureDiagnostic } from './diagnostic.ts';
 import type { Plan, Step } from './plan.ts';
+import { channelUtilisation, sendTimeoutState } from './diagnostic-timeouts.ts';
 
 type Capture = Awaited<ReturnType<Awaited<ReturnType<typeof captureDiagnostic>>['finish']>>;
 export type DiagnosticCheck = { metric: string; status: 'EVALUATED' | 'NOT EVALUATED'; reasons: string[] };
@@ -137,6 +138,8 @@ export function reconcileDiagnostic(p: Plan, step: Step, selection: DiagnosticSe
   const unexpectedScenarios = Object.keys(k6?.stream.series ?? {}).filter(name => !Object.hasOwn(windows, name) &&
     !(name === 'topics' && lanes.includes('topics')));
   if (unexpectedScenarios.length) streamProblems.push(`unexpected or unbounded k6 scenarios (${unexpectedScenarios.join(', ')})`);
+  let sendCompletionProblem: string | undefined;
+  let sendNonTimeoutCompletionMismatch = false;
   for (const lane of ['send', 'move', 'topics', 'channelLists'] as const) {
     const group = lane === 'channelLists' ? lanes.filter(name => name === 'channels' || name === 'reader') : lanes.filter(name => name === lane);
     const combined: Record<string, number> = {};
@@ -151,6 +154,14 @@ export function reconcileDiagnostic(p: Plan, step: Step, selection: DiagnosticSe
       const problem = `app completion trace disagrees with k6 for ${lane === 'channelLists' ? 'the shared Channel-list route' : diagnosticLaneLabels[lane]}`;
       if (group.length) for (const name of group) failures[name]?.push(problem);
       else appProblems.push(problem);
+      if (lane === 'send') {
+        sendCompletionProblem = problem;
+        const onlyTimeoutsMissing = k6?.sendTimeouts.length && (completed['0'] ?? 0) === 0 &&
+          combined['0'] === k6.sendTimeouts.length && combined['0'] === summary?.lanes.send?.clientTimeouts &&
+          [...statuses].every(status => status === '0' || (combined[status] ?? 0) === (completed[status] ?? 0)) &&
+          (!span || (inside(span.start, traceWindow) && inside(span.end, traceWindow)));
+        sendNonTimeoutCompletionMismatch = !onlyTimeoutsMissing;
+      }
     }
   }
 
@@ -209,7 +220,20 @@ export function reconcileDiagnostic(p: Plan, step: Step, selection: DiagnosticSe
   check('Container CPU and memory', [...clockProblems, ...(!containers ? ['missing cgroup samples'] :
     Object.entries(containers.summary).filter(([, sample]) => sample.samples < minimumCgroupSamples)
       .map(([name, sample]) => `insufficient ${name} cgroup samples (${sample.samples} of ${minimumCgroupSamples} required)`))]);
-  return { windows, clock, checks, problems: [...new Set(checks.flatMap(row => row.reasons))] };
+  // Report-only. The original completion mismatch still participates in every completeness check above.
+  const reportedTimeouts = summary?.lanes.send?.clientTimeouts;
+  const sendTimeout = sendTimeoutState({
+    clientTimeouts: reportedTimeouts !== undefined && Number.isSafeInteger(reportedTimeouts) && reportedTimeouts >= 0 ? reportedTimeouts : null,
+    timeoutTimes: k6?.sendTimeouts ?? [],
+    waits: app?.timing.filter(point => point.lane === 'send' && point.phase === 'channel_admission_wait') ?? [],
+    window: laneWindows.send,
+    collectorFault: Boolean(capture && (sendNonTimeoutCompletionMismatch || appProblems.length > 0 || streamProblems.length > 0 ||
+      failures.send?.some(problem => problem !== sendCompletionProblem))),
+    comparableClocks: clockProblems.length === 0 && appProblems.length === 0 && streamProblems.length === 0,
+    clockAllowanceMs,
+  });
+  const utilisation = channelUtilisation(p.sendRate, app?.byLane.send.phasesUs.admitted_work?.p50 ?? null);
+  return { windows, clock, checks, problems: [...new Set(checks.flatMap(row => row.reasons))], sendTimeout, utilisation };
 }
 
 export function diagnosticRunComplete(finished: boolean, expectedArms: number, arms: { problem?: string; checks: DiagnosticCheck[] }[]) {

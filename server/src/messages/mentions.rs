@@ -1,5 +1,9 @@
-use super::*;
 use std::collections::BTreeSet;
+
+use uuid::Uuid;
+
+use super::{Mention, Message};
+use crate::channels;
 
 pub(super) fn extract(body: &str) -> Vec<Uuid> {
     let mut ids = BTreeSet::new();

@@ -12,6 +12,7 @@ use tower::ServiceExt;
 use tracing::instrument::WithSubscriber;
 
 mod capture;
+mod receipt_purge;
 pub(crate) use capture::Capture;
 
 #[test]

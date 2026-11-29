@@ -1969,3 +1969,78 @@ Closed on the maintainer's decision (chat, 2026-11-27) after plan v4. **Not an o
 ## Release Wasm size (#1128)
 
 #1128 release Wasm (`a878e090`): 558,619 B raw, 161,082 B gzip (level 6). macOS 27.0.1 arm64 (M5), Rust 1.100.0, wasm-bindgen 0.2.130, Node 26.13.1. From root run `(cd web && node ../scripts/build-wasm.ts)` then `node scripts/check-wasm-budget.ts web/wasm`. CI reuses `npm --prefix web run build` on `ubuntu-latest` and skips the PR delta to avoid a second build.
+
+## Startup REST reads (#980, 2026-11-26, Mac)
+
+Closed on the maintainer's decision (chat, 2026-11-29) with no further measurement. **INCONCLUSIVE, and the improvement target is NOT MET.** The #1006 implementation (`cb8bb08a`, no repeated DM discovery or member list read on a cold startup) stays on `main`. [Pre-registration](https://github.com/tkakkie/fukulow/issues/980#issuecomment-7163748477) · [Decisions before the run](https://github.com/tkakkie/fukulow/issues/980#issuecomment-7164174515) · [Result](https://github.com/tkakkie/fukulow/issues/980#issuecomment-7181305508)
+
+**Conditions.** Harness `web/scripts/first-paint.ts` at `201ab427` with the `ab980.ts` evaluator (exact BigInt LCG bootstrap, seed 954, 10,000 resamples). Arms B `ddd6255d`, A `cb8bb08a`. 8 cells: `/` and `/o/:org/c/:channel` × unthrottled and throttled (1.6 Mbps, 150 ms RTT) × cold and warm. Mac M5, MAC-RELATIVE. `FIRST_PAINT_RUNS=5`, interleaved rounds, 5 extended to 9 under the pre-registered rule, 0 void rounds, one attempt, no rerun. Target 1: throttled cold Timeline p50 paired-delta CI upper < 0 on both routes. Target 2: Timeline and FCP p50 within +5.0 % in all 8 cells. Target 3: Timeline p95 within +10.0 % in all 8 cells. Target 4 (startup read counts) was dropped before the run, because the harness records calls only up to the first-display milestones.
+
+**Verdict.** 20 of 26 gated cells MET.
+
+- Target 1 NOT MET in both cells: `/` throttled cold Δ −2.8 ms (CI −13.8 … 6.0), Channel throttled cold Δ −1.5 ms (CI −8.5 … 21.8). No measurable improvement.
+- Target 2: 4 cells INCONCLUSIVE after 9 rounds, 0 MISSED (B median round p50, +5.0 % bound in brackets): `/` unthrottled warm Timeline Δ +14.3 ms (CI 4.5 … 248.4; B 123.9, bound 6.2), Channel unthrottled cold Timeline Δ +3.4 ms (CI −5.4 … 9.0; B 125.0, bound 6.25), Channel unthrottled warm Timeline Δ +2.2 ms (CI −6.7 … 240.6; B 366.8, bound 18.3), `/` throttled warm FCP Δ +4.0 ms (CI −4.0 … 12.0; B 232, bound 11.6).
+- Target 3 MET in all 8 cells.
+
+**Limits.**
+
+- **A regression is not ruled out.** The 4 INCONCLUSIVE Target 2 cells mean these runs cannot show that #1006 has no first-display cost within the +5.0 % bound. They do not show a regression either: no cell is MISSED.
+- **#1033 step.** Both arms predate the #1033 fix (`7696be3c`, Ready replacement of a fenced pre-connect read without the A10 debounce). Unthrottled Timeline rounds sit at about 123 ms or about 360–370 ms in both arms, the ~250 ms step that #1033 diagnosed, which widens the unthrottled CIs (upper ends near 240–250 ms). #983 v4 removed the step from both arms and still left unthrottled cells INCONCLUSIVE, so the step is not the only source of width. A possible few-ms cost after the fix is tracked in #1043.
+- **FCP resolution.** `fcpMs` is reported in 4 ms steps, so FCP round deltas and CI ends are multiples of 4 ms. In `/` throttled warm the CI upper end can only be 8.0 or 12.0 ms, either side of the 11.6 ms bound, so the cell is INCONCLUSIVE at 12.0 ms.
+- **Read counts (reported only).** Largest count per read in arm A within the harness window: `channels` 3, `me` 3, `me/sections` 3, `dms/changes` 4, `members` 1; typically 2. The 3s come from single runs. The count proof stays with the merged startup-read test and the E2E bound.
+
+**Raw data:** the bundle (`fp980/` with `fp-evaluation.json`, `arms.json`, per-round directories and build logs; `fp980.log`, host records, queues, chain log and `ab980.ts`) is kept outside Git on the maintainer's Mac, retained at least until 2027-11-29. sha256 values:
+
+- Bundle `chain-1126-mac-fp980.tar.gz`: `a29336667d6e96fd1b1e1f49bb7a585f5709201fd59c7e05f0623d3e58b20b06`
+- `fp-evaluation.json`: `c53cab868cf85bec84b94285c611aa5e110386b0de70502c8eb2e8aae2ce4b29`
+- `fp980.log`: `366fe889914fc2b7be6156db8b47d3bcb29d7e15b283c6b1981c7b8f3e82a8c6`
+- `chain.log`: `f1d47a7da21c67698b10af6aa5bacf3244f5c454c16c640115e1253d16617494`
+- `ab980.ts`: `1c583f7720f3eca0e02a59a6ff1bdd4a201daa99466e11b97ac308f4a36da3bf`
+
+## JS ↔ wasm receive path (#727, 2026-11-28, Mac)
+
+Formal run on the maintainer's go (chat, 2026-11-28) under the criteria approved on 2026-11-22 ([#727](https://github.com/tkakkie/fukulow/issues/727)), unchanged after the run started. `node --expose-gc web/scripts/measure-wasm-core.ts --core wasm --out <dir> --round N` for N = 1..5, then `node web/scripts/aggregate-receive-path.ts <dir>`; launcher queue `1128-formal`, commit `3938ebd5` (clean worktree), Node v26.13.1, #487 idle gate. 30 warm-up and 100 measured trials per round, nearest-rank p95 per round, median of 5 rounds [min–max]. Every scenario also ran uninstrumented; overhead stayed within the 10% rule and no metric exceeded the 10% spread rule.
+
+Split per step: I = input conversion (`JSON.stringify(coreInput)`, plus the frame `JSON.parse` in A2), V = `isServerEvent`, W = wasm `core.step`, O = output parse and reconstruction, C = controller work. Only I counts. S1 (A1): I share ≥ 30% and per-trial I p95 ≥ 3 ms in one scenario. S2 (A2, 1,000 frames): total p95 ≥ 100 ms and I share ≥ 30%.
+
+| Scenario | Uninstrumented p95 ms | Instrumented p95 ms (overhead) | Boundary p95 ms | Boundary share % | Status |
+|---|---:|---:|---:|---:|---|
+| A1 history_8x50 | 2.62 [2.56–2.63] | 2.58 (1.3%) | 0.31 | 11.5 | S1 NOT MET |
+| A1 history_2x200 | 2.45 [2.42–2.46] | 2.46 (0.3%) | 0.30 | 11.8 | S1 NOT MET |
+| A1 catchup_250 | 1.94 [1.92–1.95] | 1.93 (0.5%) | 0.22 | 11.0 | S1 NOT MET |
+| A1 catchup_1000 | 8.82 [8.75–8.88] | 8.82 (0.1%) | 0.83 | 9.4 | S1 NOT MET |
+| A2 250 frames | 4.67 [4.64–4.72] | 4.78 (2.3%) | 0.40 | 8.3 | report-only |
+| A2 1,000 frames | 21.16 [21.08–21.40] | 21.83 (3.1%) | 1.66 | 7.4 | S2 NOT MET |
+
+In A1 the boundary is 9–12% of `step()` time; in A2 it is 7–8% of end-to-end replay time. Most time is inside wasm `core.step` (6.06 of 8.82 ms in catchup_1000); in A2 it is wasm step plus output. A1 feeds already-parsed objects, so the API-layer HTTP parse is outside A1; S1 can only understate step 1's saving.
+
+Maintainer decision (chat, 2026-11-29): S1 and S2 are final NOT MET. Steps 1–3 are not implemented and WebSocket stays JSON. The improvement order stays as recorded by PR #728. The per-milestone re-check ends; the path is revisited only when a new performance problem is observed.
+
+## Revocation hold backoff at high hold counts (#668, 2026-11-29, Ubuntu)
+
+Closed as not planned on the maintainer's decision (chat, 2026-11-29; [comment](https://github.com/tkakkie/fukulow/issues/668#issuecomment-7255605162)). **This is NOT a confirmation of safety.** Investigation ended with unmet items; re-investigation is a separate decision.
+
+**Question and setup.** Do hold retry and backoff (PR #588) stay safe with hundreds to thousands of concurrent holds, and does the 8 MiB per 4,096 holds bound hold? Matrix H512, H2048, H4096, Hcap, Hfence, short and long faults, 3 repeats; inducement: stall proxy plus Role-change revoke (`recheck` kind; `outage` out of scope). Pre-registration [v3](https://github.com/tkakkie/fukulow/issues/668#issuecomment-7064905997), approved 2026-11-22, with the v4 evidence design (S1-S4, E1-E8) approved later ([option A](https://github.com/tkakkie/fukulow/issues/668#issuecomment-7152859798)). Criteria: validity floors 1-5, fault-window gates, notice correctness, holds-end, RSS differential, E6 (all 120 stall Messages reach every target). Ubuntu host, formal-1 commit `76585168`, 9 notice permits.
+
+**Formal runs** ([session 1](https://github.com/tkakkie/fukulow/issues/668#issuecomment-7197728947), `668-u-formal-1`, 70 runs, no rerun):
+- H512 short and long: PASS (3 of 3 each). Memory: upper bound only, never PASS.
+- H2048, H4096, Hcap, Hfence, short and long: NOT EVALUATED. 46 runs INVALID on floors 4/5 only. Floor 4 (retry attempts in the fault, required 4,096 for H2048 or 8,192 for H4096, Hcap, Hfence): short faults 1,211-1,262 per run; long faults 5,815-5,856 as D1 cell means (the session 1 comment gave 1,211-1,262 for all runs; D1 separates the two). Floor 5 (retired by retries, required 1,536 or 3,072): 681-828. Hfence-long's floor 5 is 1,536 (0.75 × (4,096 − 2,048), D1); the session 1 comment grouped it with 3,072, but the archived results already used 1,536 (wording only, no outcome change). Also 6 PASS, 15 control, 3 server-start failures.
+- E6 evidence in all 18 long runs of H4096, Hcap, Hfence; not judged (INVALID).
+- Diagnosis D1-D5 ([result](https://github.com/tkakkie/fukulow/issues/668#issuecomment-7217971338)): fault-load ceiling **INCONCLUSIVE**; E6 **INCONCLUSIVE** in all 42 long runs (shortfall equals send `admission_rejected`, no per-ID reconciliation). Accepted by the maintainer ([comment](https://github.com/tkakkie/fukulow/issues/668#issuecomment-7218926592)). No verdict or criterion changed.
+- Rehearsals and preflights (not evidence): [rehearsal 2](https://github.com/tkakkie/fukulow/issues/668#issuecomment-7192028946) E6 received 93-97 of 120 (short 23-27) in 12 long cells.
+
+**Diagnostic results (never evidence).**
+- [diag-1](https://github.com/tkakkie/fukulow/issues/668#issuecomment-7235121635) (H4096 long, `c18dd32d`): E6 per ID classified, 119 of 120 delivered, 1 send never persisted. Permits: 58 of 62 samples saturated at 9, no pre-attempt deadlines.
+- M1 (permit override, unmerged `e9440ca0`, PR #1180): Go 2 preflight PASSED. Go 3 rehearsal STOPPED by S2 ([comment](https://github.com/tkakkie/fukulow/issues/668#issuecomment-7254221558)); Go 4 never ran.
+- [Log investigation](https://github.com/tkakkie/fukulow/issues/668#issuecomment-7254301193): Hcap-long at 12 permits had 12 `send_channel` admission rejections against 2-3 at 9 (formal-1, 6 runs); pool in_use max 19 against 12-14; 14 client send failures. H2048-short: +5.9% notice attempts, pool in_use max 11 to 14. Reading (an estimate; causation not established): more permits slowed per-Channel send service by roughly 8% or more. The p9 service time is inferred from the rejection count, not measured, and there was no same-block control.
+- **Limits:** one p12 run, baseline from another day and commit, no same-block p9 control, host variance not separable; p9 service time inferred, not measured.
+
+**Not verified at high load.**
+- Backoff and retry safety in H2048, H4096, Hcap, Hfence (all NOT EVALUATED).
+- The 8 MiB per 4,096 holds bound (H512 gave an upper bound only).
+- E6: whether any persisted Message is lost under long faults at high hold counts.
+- Whether 9 permits cap the fault load (ceiling INCONCLUSIVE).
+- Effect of more permits on sends and the pool without same-block controls; no per-send server timing.
+- Behaviour at 12 or 15 permits beyond the one stopped rehearsal.
+
+**Decision** (translated from Japanese, [comment](https://github.com/tkakkie/fukulow/issues/668#issuecomment-7255605162)): "The permit count stays at 9; M1 is not pursued. No Go 4, no extra measurement, no rerun, no implementation fix. The formal-run verdicts, E6 INCONCLUSIVE and the existing criteria do not change. Diagnostic PR #1180 is closed without merging." Not a confirmation of safety. Reopening M1 needs per-send server timing and a same-block Hcap p9 control, as a new decision.

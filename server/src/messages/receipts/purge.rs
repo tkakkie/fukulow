@@ -1,5 +1,8 @@
 use super::{BATCH_ROWS, has_expired, purge};
-use crate::{auth::members::next_maintenance_organization, shutdown::Shutdown};
+use crate::{
+    auth::members::next_maintenance_organization, observability::RECEIPT_PURGE_MEASUREMENT_TARGET,
+    shutdown::Shutdown,
+};
 use sqlx::PgPool;
 use std::{
     collections::{HashSet, VecDeque},
@@ -117,7 +120,11 @@ impl Purge {
             }
         }
         if wrapped {
-            tracing::debug!(target: "fukulow::receipt_purge", event = "receipt_discovery_sweep");
+            tracing::trace!(
+                target: RECEIPT_PURGE_MEASUREMENT_TARGET,
+                parent: None,
+                event = "receipt_discovery_sweep",
+            );
         }
         outcome
     }

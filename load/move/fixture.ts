@@ -152,6 +152,13 @@ export function committedMoves(stack: Stack, data: Fixture, after: number) {
     AND channel_id = '${data.chain.channel}' AND event_seq > ${after} AND kind = 'move' AND message_id = '${data.chain.root}';`));
 }
 
+export function committedMessagesSql(data: Fixture, after: number) {
+  if (!Number.isSafeInteger(after) || after < 0) throw new Error('Invalid fixture start position');
+  return `SELECT json_build_object('at', extract(epoch FROM statement_timestamp()) * 1000, 'count', count(*))
+    FROM messages WHERE organization_id = '${checked(data.organization)}' AND channel_id = '${checked(data.chain.channel)}'
+    AND seq > ${after};`;
+}
+
 async function buildReplay(stack: Stack, seeded: Seeded, count: number, move: boolean) {
   const { data, tokens } = seeded;
   const after = head(stack, data);

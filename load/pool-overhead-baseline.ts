@@ -16,7 +16,7 @@ export function baselineSource(path:string, source:string):string {
   } else if(path===baselinePaths[1]) replace('pub use stats::report_pool_periodically;\n','');
   else if(path===baselinePaths[2]) {
     replace('    let pool_metrics = tokio::spawn(fukulow_server::database::report_pool_periodically(\n        pool.clone(),\n    ));\n','');
-    replace('    pool_metrics.abort();\n','');
+    replace('        (Some(pool_metrics), false),\n','');
   } else throw new Error('Path outside instrumentation allowlist');
   return source;
 }
