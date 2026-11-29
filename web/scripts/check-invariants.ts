@@ -136,7 +136,7 @@ export function collectKnownTests(root: string): Known {
   for (const [file, { tests }] of rust)
     for (const t of tests) {
       const status: TestStatus = t.ignored
-        ? { runs: false, reason: '#[ignore] tests are not run by cargo test' }
+        ? { runs: false, reason: '#[ignore] excludes this test from the default nextest selection' }
         : t.conditional
           ? { runs: false, reason: 'conditional #[cfg(...)] / cfg_attr cannot be verified statically' }
           : rustPlacement(file, t, rust, tree)

@@ -48,9 +48,9 @@ API `/api/v1`; OpenAPI from Rust (utoipa) -> `openapi.json` -> TS types; shared 
 - REST/WebSocket types only from generated `api-schema.d.ts` (review); web-only types not duplicating the contract are fine. Behaviour: `docs/spec/realtime.md` "Real-time sync contract".
 
 ## Commands
-- Server: `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test`
+- Server: `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo nextest run --locked --features fukulow-client-core/wasm --no-fail-fast && cargo test --locked --doc`
 - Web: `npm --prefix web run check && npm --prefix web test && npm --prefix web run build` (invariants checked statically; cargo matching runs in CI server-tests shard 1)
-- Migrations: `bash scripts/check-migrations.sh <base-sha>`, `node --test scripts/check-migrations.test.ts`; the schema guard runs in `cargo test` with Postgres. API types: `make api`. Module direction: `docs/workflow.md` §8.
+- Migrations: `bash scripts/check-migrations.sh <base-sha>`, `node --test scripts/check-migrations.test.ts`; the schema guard runs in nextest with Postgres. API types: `make api`. Module direction: `docs/workflow.md` §8.
 
 ## Workflow essentials
 - Own worktree, branch `claude/|codex/|antigravity/<topic>` (workflow §9). Never push to `main`. The human maintainer holds merge authority. An AI may merge only on the maintainer's explicit instruction (§10).
