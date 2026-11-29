@@ -237,3 +237,142 @@ test('narrow-width sender relabel from メンバー to a long deactivated name c
   await sender.tap()
   await expect(reveal).toHaveCount(0)
 })
+
+test('focused sender reveal tracks viewport width changes without moving focus', async ({
+  page,
+  browser,
+}) => {
+  const org = await signInOwner(page.request)
+  const channel = await createChannel(page.request, org, `relabel-resize-${crypto.randomUUID().slice(0, 8)}`)
+  const longName = 'とても長い表示名のメンバー太郎さんテスト用'
+  const author = await createMemberWithName(page.request, browser, org, longName)
+  let msg: components['schemas']['Message']
+  try {
+    msg = await postMessage(author.context.request, org, channel.id, 'リサイズで表示名展開が追従することを確認する')
+  } finally {
+    await author.context.close()
+  }
+  const deactivated = await secretSafe(() =>
+    page.request.post(`/api/v1/orgs/${org}/members/${author.memberId}/deactivate`),
+  )
+  expect(deactivated.ok()).toBe(true)
+
+  await page.setViewportSize({ width: 1280, height: 720 })
+  await page.goto(`/o/${org}/c/${channel.id}`)
+
+  const row = page.locator(`[data-message-id="${msg.id}"]`)
+  const article = row.locator('article.ui-message-row')
+  const sender = row.locator('.ui-message-row__sender')
+  const senderName = row.locator('.ui-message-row__sender-name')
+  const reveal = row.locator('.ui-message-row__sender-full')
+
+  await expect(sender).toHaveText(`${longName}（無効）`)
+
+  // At 1280 px the full name fits on one line, so focusing the row must not open a reveal.
+  await expect.poll(async () => senderName.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+  await article.focus()
+  await expect(article).toBeFocused()
+  await expect(reveal).toHaveCount(0)
+
+  // Shrinking to 320 px without moving focus truncates the name and must reveal it.
+  await page.setViewportSize({ width: 320, height: 640 })
+  await expect(article).toBeFocused()
+  await expect.poll(async () => senderName.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true)
+  await expect(reveal).toBeVisible()
+  await expect(reveal).toHaveText(`${longName}（無効）`)
+
+  // Widening again without moving focus makes the name fit and must close the reveal.
+  await page.setViewportSize({ width: 1280, height: 720 })
+  await expect(article).toBeFocused()
+  await expect.poll(async () => senderName.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+  await expect(reveal).toHaveCount(0)
+})
+
+test('long sender name reveal at bottom edge of 320px timeline stays inside scrollport and viewport', async ({
+  page,
+  browser,
+}) => {
+  const org = await signInOwner(page.request)
+  const channel = await createChannel(page.request, org, `relabel-edge-${crypto.randomUUID().slice(0, 8)}`)
+  const longName =
+    'とても長い表示名のメンバー太郎さんテスト用さらに長い表示名でスクロール領域の下端からはみ出さないことを確認するためのとても長い名前テストデータ一番下のメッセージ行でも見切れないようにする確認用表示名'
+  const author = await createMemberWithName(page.request, browser, org, longName)
+  let targetMsg: components['schemas']['Message']
+  try {
+    const fillerBody = Array.from({ length: 6 }, (_, line) => `下端確認用の先行行 ${line + 1}`).join('\n')
+    for (let i = 0; i < 4; i += 1) {
+      await postMessage(page.request, org, channel.id, `${fillerBody} (${i + 1})`)
+    }
+    targetMsg = await postMessage(author.context.request, org, channel.id, '短い本文')
+  } finally {
+    await author.context.close()
+  }
+  const deactivated = await secretSafe(() =>
+    page.request.post(`/api/v1/orgs/${org}/members/${author.memberId}/deactivate`),
+  )
+  expect(deactivated.ok()).toBe(true)
+
+  await page.setViewportSize({ width: 320, height: 640 })
+  await page.goto(`/o/${org}/c/${channel.id}`)
+
+  const row = page.locator(`[data-message-id="${targetMsg.id}"]`)
+  const article = row.locator('article.ui-message-row')
+  const sender = row.locator('.ui-message-row__sender')
+  const reveal = row.locator('.ui-message-row__sender-full')
+
+  await expect(row).toBeVisible()
+  await expect(sender).toHaveText(`${longName}（無効）`)
+
+  // Ensure the timeline is scrolled to the bottom so this short row sits at the bottom edge of the scrollport.
+  await expect
+    .poll(async () =>
+      page.locator('.timeline-scroll').evaluate((el) => el.scrollHeight > el.clientHeight),
+    )
+    .toBe(true)
+  await page.locator('.timeline-scroll').evaluate((el) => {
+    el.scrollTop = el.scrollHeight
+  })
+  await flushAnimationFrames(page)
+
+  await article.focus()
+  await expect(article).toBeFocused()
+  await expect(reveal).toBeVisible()
+  await expect(reveal).toHaveText(`${longName}（無効）`)
+
+  const geometry = await row.evaluate((el) => {
+    const scrollEl = el.closest('.timeline-scroll')!
+    const revealEl = el.querySelector('.ui-message-row__sender-full')!
+    const scrollRect = scrollEl.getBoundingClientRect()
+    const revealRect = revealEl.getBoundingClientRect()
+    return {
+      revealTop: revealRect.top,
+      revealBottom: revealRect.bottom,
+      revealLeft: revealRect.left,
+      revealRight: revealRect.right,
+      scrollTop: scrollRect.top,
+      scrollBottom: scrollRect.bottom,
+      scrollLeft: scrollRect.left,
+      scrollRight: scrollRect.right,
+      innerWidth: window.innerWidth,
+      innerHeight: window.innerHeight,
+    }
+  })
+
+  // Whole reveal bounding box must stay inside the timeline scrollport's visible rect (all four edges).
+  expect(geometry.revealTop).toBeGreaterThanOrEqual(geometry.scrollTop - 0.5)
+  expect(geometry.revealBottom).toBeLessThanOrEqual(geometry.scrollBottom + 0.5)
+  expect(geometry.revealLeft).toBeGreaterThanOrEqual(geometry.scrollLeft - 0.5)
+  expect(geometry.revealRight).toBeLessThanOrEqual(geometry.scrollRight + 0.5)
+
+  // Whole reveal bounding box must also stay inside the viewport (all four edges).
+  expect(geometry.revealTop).toBeGreaterThanOrEqual(0)
+  expect(geometry.revealBottom).toBeLessThanOrEqual(geometry.innerHeight + 0.5)
+  expect(geometry.revealLeft).toBeGreaterThanOrEqual(0)
+  expect(geometry.revealRight).toBeLessThanOrEqual(geometry.innerWidth + 0.5)
+
+  // Reveal must remain aria-hidden and must not intercept row keyboard shortcuts (Esc returns focus to Composer).
+  await expect(reveal).toHaveAttribute('aria-hidden', 'true')
+  await page.keyboard.press('Escape')
+  await expect(article).not.toBeFocused()
+  await expect(reveal).toHaveCount(0)
+})

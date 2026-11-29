@@ -23,6 +23,7 @@
 </script>
 
 <script lang="ts">
+  import { on } from 'svelte/events'
   import { shouldOpenRepliesFromRowKey } from '../composer-keys'
   import Button from './Button.svelte'
   import MessageBody from './MessageBody.svelte'
@@ -87,7 +88,9 @@
   }
 
   let replyBtnRef = $state<HTMLButtonElement | null>(null)
+  let metaRef = $state<HTMLElement | null>(null)
   let senderNameRef = $state<HTMLSpanElement | null>(null)
+  let senderRevealRef = $state<HTMLSpanElement | null>(null)
   let senderTruncated = $state(false)
   let senderHovered = $state(false)
   let rowFocused = $state(false)
@@ -108,23 +111,119 @@
     Boolean(senderName) && senderTruncated && !revealDismissed && (senderHovered || rowFocused || senderTapped),
   )
 
-  function checkSenderTruncated(): boolean {
-    const truncated = Boolean(senderNameRef && senderNameRef.scrollWidth > senderNameRef.clientWidth)
+  function syncSenderTruncated(el: HTMLSpanElement | null = senderNameRef): boolean {
+    const truncated = Boolean(el && el.scrollWidth > el.clientWidth)
     senderTruncated = truncated
+    if (!truncated) {
+      senderTapped = false
+      revealDismissed = false
+    }
     return truncated
+  }
+
+  function findScrollContainer(el: HTMLElement): HTMLElement | null {
+    let cur = el.parentElement
+    while (cur && cur !== document.documentElement) {
+      const overflowY = getComputedStyle(cur).overflowY
+      if (overflowY === 'auto' || overflowY === 'scroll' || overflowY === 'hidden' || overflowY === 'clip') {
+        return cur
+      }
+      cur = cur.parentElement
+    }
+    return null
+  }
+
+  function positionSenderReveal(metaEl: HTMLElement, revealEl: HTMLElement) {
+    const vw = window.innerWidth
+    const vh = window.innerHeight
+    const scrollEl = findScrollContainer(metaEl)
+    const metaRect = metaEl.getBoundingClientRect()
+    const scrollRect = scrollEl?.getBoundingClientRect() ?? null
+    const boundTop = scrollRect ? Math.max(0, scrollRect.top) : 0
+    const boundBottom = scrollRect ? Math.min(vh, scrollRect.bottom) : vh
+    const boundLeft = scrollRect ? Math.max(0, scrollRect.left) : 0
+    const boundRight = scrollRect ? Math.min(vw, scrollRect.right) : vw
+    const gap = 4
+
+    const maxWidth = Math.max(0, Math.min(metaRect.width, boundRight - boundLeft))
+    if (maxWidth > 0) {
+      revealEl.style.maxWidth = `${maxWidth}px`
+    }
+
+    const revealRect = revealEl.getBoundingClientRect()
+    const belowTop = metaRect.bottom + gap
+    const aboveTop = metaRect.top - gap - revealRect.height
+
+    let top: number
+    if (belowTop + revealRect.height <= boundBottom) {
+      top = belowTop
+    } else if (aboveTop >= boundTop) {
+      top = aboveTop
+    } else if (boundBottom - boundTop >= revealRect.height) {
+      const spaceAbove = metaRect.top - boundTop
+      const spaceBelow = boundBottom - metaRect.bottom
+      const preferred = spaceAbove > spaceBelow ? aboveTop : belowTop
+      top = Math.min(Math.max(preferred, boundTop), boundBottom - revealRect.height)
+    } else {
+      top = Math.min(Math.max(aboveTop, 0), Math.max(0, vh - revealRect.height))
+    }
+
+    const left = Math.max(boundLeft, Math.min(metaRect.left, boundRight - revealRect.width))
+    revealEl.style.top = `${top}px`
+    revealEl.style.left = `${left}px`
   }
 
   $effect(() => {
     void senderName
+    syncSenderTruncated(senderNameRef)
+  })
+
+  $effect(() => {
     const el = senderNameRef
-    if (!el) {
-      senderTruncated = false
-      return
+    if (!el || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => {
+      syncSenderTruncated(el)
+      if (senderRevealVisible && metaRef && senderRevealRef) {
+        positionSenderReveal(metaRef, senderRevealRef)
+      }
+    })
+    observer.observe(el)
+    return () => {
+      observer.disconnect()
     }
-    senderTruncated = el.scrollWidth > el.clientWidth
-    if (!senderTruncated) {
-      senderTapped = false
-      revealDismissed = false
+  })
+
+  $effect(() => {
+    void senderName
+    if (!senderRevealVisible) return
+    const metaEl = metaRef
+    const revealEl = senderRevealRef
+    if (!metaEl || !revealEl) return
+
+    if (typeof revealEl.showPopover === 'function') {
+      try {
+        revealEl.showPopover()
+      } catch {
+        // Already open or non-popover environment.
+      }
+    }
+    positionSenderReveal(metaEl, revealEl)
+
+    const reposition = () => {
+      positionSenderReveal(metaEl, revealEl)
+    }
+    const offResize = on(window, 'resize', reposition)
+    const offScroll = on(window, 'scroll', reposition, { passive: true, capture: true })
+    return () => {
+      offResize()
+      offScroll()
+      if (typeof revealEl.hidePopover === 'function') {
+        try {
+          revealEl.hidePopover()
+        } catch {
+          // Already closed or detached.
+        }
+      }
     }
   })
 
@@ -134,7 +233,7 @@
 
   function handleFocus(e: FocusEvent) {
     if (!isRowFocusable || e.target !== e.currentTarget) return
-    checkSenderTruncated()
+    syncSenderTruncated()
     rowFocused = true
     revealDismissed = false
     onrowfocus?.()
@@ -149,7 +248,7 @@
 
   function handleSenderPointerEnter(e: PointerEvent) {
     if (e.pointerType === 'touch') return
-    checkSenderTruncated()
+    syncSenderTruncated()
     senderHovered = true
     revealDismissed = false
   }
@@ -160,7 +259,7 @@
   }
 
   function handleSenderPointerDown() {
-    checkSenderTruncated()
+    syncSenderTruncated()
     pointerDownSeen = true
     wasRevealedOnDown = senderRevealVisible
   }
@@ -169,9 +268,7 @@
     const wasRevealed = pointerDownSeen ? wasRevealedOnDown : senderRevealVisible
     pointerDownSeen = false
     wasRevealedOnDown = false
-    if (!checkSenderTruncated()) {
-      senderTapped = false
-      revealDismissed = false
+    if (!syncSenderTruncated()) {
       return
     }
     e.stopPropagation()
@@ -211,7 +308,7 @@
   onkeydown={isRowFocusable ? handleKeydown : undefined}
 >
   {#if senderName || createdAt}
-    <header class="ui-message-row__meta">
+    <header bind:this={metaRef} class="ui-message-row__meta">
       {#if senderName}
         <!-- Keyboard users reveal a truncated sender name via row focus (no extra tab stop per row; docs/ui.md §9, §10). -->
         <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
@@ -223,7 +320,12 @@
           onclick={handleSenderClick}
         >{#if isDeactivatedSender}<span bind:this={senderNameRef} class="ui-message-row__sender-name">{senderBaseName}</span><span class="ui-message-row__sender-status">（無効）</span>{:else}<span bind:this={senderNameRef} class="ui-message-row__sender-name">{senderName}</span>{/if}</span>
         {#if senderRevealVisible}
-          <span class="ui-message-row__sender-full" aria-hidden="true">{senderName}</span>
+          <span
+            bind:this={senderRevealRef}
+            class="ui-message-row__sender-full"
+            popover="manual"
+            aria-hidden="true"
+          >{senderName}</span>
         {/if}
       {/if}
       {#if createdAt}
@@ -333,7 +435,6 @@
   }
 
   .ui-message-row__meta {
-    position: relative;
     display: flex;
     flex-wrap: nowrap;
     align-items: baseline;
@@ -363,11 +464,11 @@
   }
 
   .ui-message-row__sender-full {
-    position: absolute;
-    top: calc(100% + var(--space-4));
-    left: 0;
-    z-index: 10;
-    max-width: 100%;
+    position: fixed;
+    inset: auto;
+    margin: 0;
+    box-sizing: border-box;
+    max-width: calc(100vw - var(--space-16));
     padding: var(--space-4) var(--space-8);
     border: 1px solid var(--border-input);
     border-radius: var(--radius-8);
