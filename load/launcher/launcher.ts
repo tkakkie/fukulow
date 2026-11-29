@@ -52,7 +52,7 @@ export function launchExitCode(outcome: Result['outcome']): number {
 }
 
 // Processes that make a host busy (same list as the hand-written waiters).
-export const workerPattern = /codex exec|agy -p|cargo (test|build|nextest|check|clippy)|playwright|vitest|k6 run|node load\//;
+export const workerPattern = /codex exec|agy -p|claude (?:-p|--print)\b|cargo (test|build|nextest|check|clippy)|playwright|vitest|k6 run|node load\//;
 export const maxLoad15 = 3;
 export const pollMs = 60_000;
 export const coolPollMs = 15_000;
