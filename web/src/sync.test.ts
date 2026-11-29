@@ -952,11 +952,11 @@ it('a late send ACK during the A9-C9 interval does not settle or remove the visi
     const sendEffect = client.allEffects.filter(e => e.type === 'send' && e.channel === 'A').at(-1)!
     expect(sendEffect).toBeDefined()
 
-    // Deliver A9 revoke, then resolve the pre-revoke send with a 201 ACK before C9.
+    // Deliver A9 revoke, then resolve the pre-revoke send with a 201 ACK from the signed-in Member before C9.
     client.sync.channelAccess.revoke('A')
     ;(sendEffect.resolve as (r: unknown) => void)({
       ok: true,
-      data: { ...record(101), client_message_id: pendingBefore[0].clientMessageId, body: 'pending before revoke', topic_id: 'T1' },
+      data: { ...record(101), sender: 'me', client_message_id: pendingBefore[0].clientMessageId, body: 'pending before revoke', topic_id: 'T1' },
     })
     await flush()
 
@@ -966,6 +966,7 @@ it('a late send ACK during the A9-C9 interval does not settle or remove the visi
       clientMessageId: pendingBefore[0].clientMessageId,
       status: 'sending',
     })
+    expect(client.sync.requestCount()).toBe(0)
 
     // C9 transitions the pending send to failed (discard-only).
     await client.feed({ type: 'channel_access_lost', channel: 'A' })
@@ -974,6 +975,112 @@ it('a late send ACK during the A9-C9 interval does not settle or remove the visi
       status: 'failed',
       retryable: false,
     })
+  } finally {
+    await client.sync.close()
+  }
+})
+
+it('a late send refusal during the A9-C9 interval keeps the pending row frozen until C9 or gain', async () => {
+  // Case 1: HTTP 403 refusal during A9-C9 keeps the pending row sending, then C9 marks it failed (discard-only).
+  const c9Client = controllerClient()
+  try {
+    await ready(c9Client)
+    void c9Client.sync.getTimeline('A').send('refused before C9', { topic_name: 'T1' })
+    await flush()
+    const pendingBefore = c9Client.sync.getTimeline('A').get().pending
+    const sendEffect = c9Client.allEffects.filter(e => e.type === 'send' && e.channel === 'A').at(-1)!
+
+    c9Client.sync.channelAccess.revoke('A')
+    ;(sendEffect.resolve as (r: unknown) => void)({ ok: false, kind: 'http', status: 403, error: 'forbidden' })
+    await flush()
+
+    expect(c9Client.sync.get().channels.A.state).toBe('ready')
+    expect(c9Client.sync.getTimeline('A').get().pending).toHaveLength(1)
+    expect(c9Client.sync.getTimeline('A').get().pending[0]).toMatchObject({
+      clientMessageId: pendingBefore[0].clientMessageId,
+      status: 'sending',
+    })
+    expect(c9Client.sync.requestCount()).toBe(0)
+
+    await c9Client.feed({ type: 'channel_access_lost', channel: 'A' })
+    expect(c9Client.sync.get().channels.A.state).toBe('unavailable')
+    expect(c9Client.sync.getTimeline('A').get().pending[0]).toMatchObject({
+      clientMessageId: pendingBefore[0].clientMessageId,
+      status: 'failed',
+      retryable: false,
+    })
+  } finally {
+    await c9Client.sync.close()
+  }
+
+  // Case 2: HTTP 403 refusal during A9-C9 followed by gain moves the pending row to retryable unknown.
+  const gainClient = controllerClient()
+  try {
+    await ready(gainClient)
+    void gainClient.sync.getTimeline('A').send('refused before gain', { topic_name: 'T1' })
+    await flush()
+    const pendingBefore = gainClient.sync.getTimeline('A').get().pending
+    const sendEffect = gainClient.allEffects.filter(e => e.type === 'send' && e.channel === 'A').at(-1)!
+
+    gainClient.sync.channelAccess.revoke('A')
+    ;(sendEffect.resolve as (r: unknown) => void)({ ok: false, kind: 'http', status: 403, error: 'forbidden' })
+    await flush()
+
+    expect(gainClient.sync.getTimeline('A').get().pending[0]).toMatchObject({
+      clientMessageId: pendingBefore[0].clientMessageId,
+      status: 'sending',
+    })
+
+    gainClient.sync.channelAccess.grant('A')
+    await flush()
+    const freshLatest = gainClient.allEffects.filter(e => e.type === 'fetch_history' && e.channel === 'A' && e.page === 'latest').at(-1)!
+    ;(freshLatest.resolve as (r: unknown) => void)({
+      ok: true,
+      data: { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 110, messages: [record(110)], has_more: false },
+    })
+    await flush()
+
+    expect(gainClient.sync.getTimeline('A').get().pending[0]).toMatchObject({
+      clientMessageId: pendingBefore[0].clientMessageId,
+      status: 'failed',
+      retryable: true,
+    })
+    expect(gainClient.sync.requestCount()).toBe(0)
+  } finally {
+    await gainClient.sync.close()
+  }
+})
+
+it('repeated revoke and gain cycles remove completed and dropped requests from Rust', async () => {
+  const client = controllerClient()
+  try {
+    await ready(client)
+    const resolveEffect = (effect: (typeof client.allEffects)[number], result: unknown) =>
+      (effect.resolve as (r: unknown) => void)(result)
+
+    for (let cycle = 1; cycle <= 4; cycle++) {
+      void client.sync.getTimeline('A').loadOlder()
+      await flush()
+      const staleOlder = client.allEffects.filter(e => e.type === 'fetch_history' && e.channel === 'A' && e.page === 'before').at(-1)!
+
+      client.sync.channelAccess.revoke('A')
+      resolveEffect(staleOlder, {
+        ok: true,
+        data: { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 100 + cycle, messages: [record(90 + cycle)], has_more: true },
+      })
+      await flush()
+      expect(client.sync.requestCount()).toBe(0)
+
+      client.sync.channelAccess.grant('A')
+      await flush()
+      const freshLatest = client.allEffects.filter(e => e.type === 'fetch_history' && e.channel === 'A' && e.page === 'latest').at(-1)!
+      resolveEffect(freshLatest, {
+        ok: true,
+        data: { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 100 + cycle, messages: [record(100 + cycle)], has_more: true },
+      })
+      await flush()
+      expect(client.sync.requestCount()).toBe(0)
+    }
   } finally {
     await client.sync.close()
   }

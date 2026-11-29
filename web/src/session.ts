@@ -125,8 +125,12 @@ export function createSession(options: SessionOptions) {
       options.initialTimeline?.discard(id)
       sections.hideChannel(id); dms?.access(id, true); channels.revoke(id); unread.activityRevoke(id)
       for (const listener of [...channelRevokeListeners]) listener(id)
+      const channel = sync.get().channels[id]
+      if (channel?.watched && !channel.subscription && channel.cursor === null && channel.state !== 'unavailable') {
+        void sync.channelUnavailable(id)
+      }
     },
-    access: id => { channelAccess.grant(id); options.initialTimeline?.discard(id); dms?.access(id); unread.activityAccess(id); topics.activityAccess(id) },
+    access: id => { channelAccess.grant(id); options.initialTimeline?.discard(id); dms?.access(id); unread.activityAccess(id); topics.activityAccess(id); channels.refreshOpen() },
     reconcile: () => unread.activityReconcile(),
     random: options.sync?.random,
   })
@@ -281,7 +285,7 @@ export function createSession(options: SessionOptions) {
     },
     {
       initialHint: options.initialChannelHint,
-      canOpen: id => !isDm(id) && sync.get().channels[id]?.state !== 'unavailable',
+      canOpen: (id, existingOpen) => !isDm(id) && sync.get().channels[id]?.state !== 'unavailable' && (existingOpen || !channelAccess.isBlocked(id)),
       verifyOrdinary: (id, signal) => observe(() => topicSource.listTopics(id, { limit: 1 }, signal)),
       unavailable: id => { void sync.channelUnavailable(id) },
       onOpen: channel => unread.activityArchive(channel.id, channel.archived),

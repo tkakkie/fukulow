@@ -53,8 +53,9 @@ export function createSearchAnchor(sync: ReturnType<typeof createSync>, reads: R
   }
 
   function canRead(w: View | undefined, mode?: PageRead): w is View {
+    const channel = w && channelFor(w.target)
     return Boolean(w && sync.get().organization !== 'unavailable' &&
-      !channelAccess.isRevoked(w.target.channelId) && channelFor(w.target)?.watched &&
+      !channelAccess.isBlocked(w.target.channelId) && channel?.watched && channel.state !== 'unavailable' &&
       (mode !== 'older' || w.hasOlder || main.canPage('older') || topicRecovery?.hasOlder) &&
       (mode !== 'newer' || w.hasNewer || main.canPage('newer') || topicRecovery?.hasNewer))
   }
@@ -358,6 +359,8 @@ export function createSearchAnchor(sync: ReturnType<typeof createSync>, reads: R
         missing(view)
       }
     } else if (change.kind === 'grant' && change.wasRevoked) {
+      const channel = channelFor(view.target)
+      if (channelAccess.isBlocked(view.target.channelId) || !channel?.watched || channel.state === 'unavailable') return
       requests.cancel()
       clearWindow()
       publish(initial(view.target))

@@ -445,13 +445,18 @@ it.each(['selection', 'reconnect', 'history reset', 'channel_access_revoked', 'c
       net.event({ type: reason, channel_id: 'A' })
       await settle()
       expect(net.history.filter(request => request.channel === 'A')).toHaveLength(0)
-      expect(session.sync.get().channels.A.cursor).toBeNull()
+      expect(session.sync.get().channels.A).toMatchObject({ cursor: null, state: 'unavailable' })
       late.resolve(initialPage(7, { kind: 'message', message: record(7, 'A') }))
       await settle()
       expect(session.topics.get('A').lines).toEqual([])
       expect(readInitialTimeline).toHaveBeenCalledOnce()
-      // Only a gain notice (or C9) ends the A9 revoke fence and loads fresh history.
+      // Cold-start revoke reaches C9 without a subscription; gain restores the list and reselection loads fresh history.
       net.event({ type: 'channel_access_gained', channel_id: 'A' })
+      await vi.advanceTimersByTimeAsync(250)
+      await settle()
+      net.lists.at(-1)?.resolve(list('A'))
+      await settle()
+      session.channels.select('A')
     } else if (reason === 'channel_access_gained') {
       net.event({ type: reason, channel_id: 'A' })
     } else {
@@ -459,8 +464,8 @@ it.each(['selection', 'reconnect', 'history reset', 'channel_access_revoked', 'c
     }
     await settle()
     expect(net.history.filter(request => request.channel === 'A')).toHaveLength(1)
-    if (reason !== 'channel_access_revoked') expect(session.sync.request(earlyRequest)).toBeUndefined()
-    else expect(session.sync.request(earlyRequest)?.stale).toBe(true)
+    expect(session.sync.request(earlyRequest)).toBeUndefined()
+    expect(session.sync.requestCount()).toBe(0)
     expect(session.sync.get().channels.A.cursor).toBe(1)
     if (reason !== 'channel_access_revoked') {
       late.resolve(initialPage(7, { kind: 'message', message: record(7, 'A') }))
@@ -477,12 +482,17 @@ it('cold-start A9 revoke fences the early Timeline without starting a fallback o
   const core = deferred<void>()
   const late = deferred<Result<TimelinePage>>()
   const readInitialTimeline = vi.fn(() => late.promise)
-  const s = stack({ restore: restored(), coreReady: () => core.promise, readInitialTimeline, readInitialChannels: async () => list('A') })
+  const getChannel = vi.fn(async () => ({ ok: false as const, kind: 'network' as const }))
+  const s = stack(
+    { restore: restored(), coreReady: () => core.promise, readInitialTimeline, readInitialChannels: async () => list('A') },
+    { channelsApi: { listChannels: async () => list('A'), createChannel: async () => ({ ok: false, kind: 'network' }), getChannel } },
+  )
   const loading = s.auth.load()
   await settle()
   core.resolve(); await loading; await settle()
   const [net] = s.nets
   const [session] = s.sessions
+  const earlyRequest = session.sync.get().channels.A.latest!
   net.timelines.A = initialPage(1, { kind: 'message', message: record(1, 'A') })
 
   net.event({ type: 'channel_access_revoked', channel_id: 'A' })
@@ -490,14 +500,13 @@ it('cold-start A9 revoke fences the early Timeline without starting a fallback o
   late.resolve(initialPage(7, { kind: 'message', message: record(7, 'A') }))
   await settle()
 
+  expect(getChannel).not.toHaveBeenCalled()
   expect(net.history.filter(request => request.channel === 'A')).toHaveLength(0)
-  expect(session.sync.get().channels.A.cursor).toBeNull()
+  expect(session.sync.get().channels.A).toMatchObject({ cursor: null, state: 'unavailable' })
+  expect(session.sync.getTimeline('A').get().status).toBe('unavailable')
   expect(session.topics.get('A').lines).toEqual([])
   expect(session.sync.channelAccess.isRevoked('A')).toBe(true)
-
-  await session.sync.channelUnavailable('A')
-  await settle()
-  expect(session.sync.get().channels.A.state).toBe('unavailable')
-  expect(session.topics.get('A').lines).toEqual([])
+  expect(session.sync.request(earlyRequest)).toBeUndefined()
+  expect(session.sync.requestCount()).toBe(0)
   await s.auth.signOut()
 })

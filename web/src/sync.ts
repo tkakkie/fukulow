@@ -146,6 +146,12 @@ export function createSync(options: SyncOptions) {
     const previousRequest = input.type === 'history_failed' ? core.request(input.request) : undefined
     const result = core.step(input)
     state = core.get()
+    if (input.type === 'session_start' || input.type === 'session_replaced' || input.type === 'stop') {
+      for (const channel of Object.keys(previous.channels)) channelAccess.setUnavailable(channel, false)
+    }
+    for (const channel of result.changedChannels) {
+      channelAccess.setUnavailable(channel, state.channels[channel]?.state === 'unavailable')
+    }
     if (observe) observe(result.historyObservation)
     if (input.type === 'observe_history_generation' &&
       (input.result.kind === 'prefetched' || result.historyObservation === 'ignored' || result.historyObservation === 'stale')) {
@@ -283,12 +289,16 @@ export function createSync(options: SyncOptions) {
         }
         break
       case 'fetch_history': {
-        if (channelAccess.isRevoked(effect.channel)) break
+        if (channelAccess.isRevoked(effect.channel)) {
+          await dispatch({ type: 'drop_request', request: effect.id })
+          break
+        }
         const accessGen = channelAccess.generation(effect.channel)
         if (effect.page === 'after') {
           const result = await request(() => transport.listChannelEvents(effect.channel, { after_seq: effect.seq!, history_generation: effect.history_generation }))
           if (!channelAccess.isCurrent(effect.channel, accessGen)) {
             if (!result.ok) reportAccess(result)
+            await dispatch({ type: 'drop_request', request: effect.id })
             break
           }
           await dispatch(result.ok ? { type: 'events_result', request: effect.id, page: result.data }
@@ -302,6 +312,7 @@ export function createSync(options: SyncOptions) {
           state.channels[effect.channel]?.cursor === null && state.channels[effect.channel]?.latest === effect.id
         if (!channelAccess.isCurrent(effect.channel, accessGen) && !earlyReplaced) {
           if (!result.ok) reportAccess(result)
+          await dispatch({ type: 'drop_request', request: effect.id })
           break
         }
         await dispatch(result.ok ? { type: 'history_result', request: effect.id, page: result.data }
@@ -309,7 +320,10 @@ export function createSync(options: SyncOptions) {
         break
       }
       case 'send': {
-        if (channelAccess.isRevoked(effect.channel)) break
+        if (channelAccess.isRevoked(effect.channel)) {
+          await dispatch({ type: 'drop_request', request: effect.id })
+          break
+        }
         const accessGen = channelAccess.generation(effect.channel)
         const result = await request(() => transport.sendMessage(effect.channel,
           { history_generation: effect.history_generation, client_message_id: effect.client_message_id, body: effect.body,
@@ -320,10 +334,10 @@ export function createSync(options: SyncOptions) {
         }))
         // Close cancels the wait while detached sends still observe definite refusals.
         if (result.timedOut) composerDrafts.dropSubmitted(effect.client_message_id)
-        if (result.ok && !channelAccess.isCurrent(effect.channel, accessGen)) break
-        if (!result.ok && channelAccess.isRevoked(effect.channel)) {
-          reportAccess(result)
-          if (!api.isChannelDenial(result, { statuses: [403, 404] })) break
+        if (!channelAccess.isCurrent(effect.channel, accessGen)) {
+          if (!result.ok) reportAccess(result)
+          await dispatch({ type: 'drop_request', request: effect.id })
+          break
         }
         await dispatch(result.ok ? { type: 'ack', request: effect.id, message: result.data }
           : { type: 'send_failed', request: effect.id, retryAfterMs: result.retryAfterMs, ...api.normalizedFailure(result) })
@@ -522,6 +536,7 @@ export function createSync(options: SyncOptions) {
     get: () => state,
     reportAccess,
     request: (id: number) => core.request(id),
+    requestCount: () => core.requestCount(),
     timer: (id: number) => core.timer(id),
     subscribe(listener: SyncListener) { listeners.add(listener); return () => { listeners.delete(listener) } },
     start: () => dispatch({ type: 'session_start', selfId: options.selfId }),

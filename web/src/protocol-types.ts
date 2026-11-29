@@ -106,6 +106,7 @@ export type Input = (
   | { type: 'settle_history'; channel: string; messages: Message[] }
   | { type: 'send_failed'; request: number; status: Failure; retryAfterMs?: number; error?: string }
   | { type: 'ack'; request: number; message: Message }
+  | { type: 'drop_request'; request: number }
   | { type: 'timer_elapsed'; id: number }
 ) & { refreshMentionNames?: true }
 
@@ -121,6 +122,7 @@ export type CoreResult = {
 export interface SyncCore {
   get(): SyncView
   request(id: number): Request | undefined
+  requestCount(): number
   canDetachSend(request: number): boolean
   timer(id: number): Timer | undefined
   hasPending(): boolean

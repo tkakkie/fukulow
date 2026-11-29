@@ -12,6 +12,8 @@ export type ChannelAccessSnapshot = {
 
 export type ChannelAccess = {
   isRevoked(channelId: string): boolean
+  isUnavailable(channelId: string): boolean
+  isBlocked(channelId: string): boolean
   generation(channelId: string): number
   isCurrent(channelId: string, expected: number): boolean
   defer<T>(channelId: string, expected: number, run: () => Promise<T>, fallback: T, extraCheck?: () => boolean): Promise<T>
@@ -19,18 +21,21 @@ export type ChannelAccess = {
   revoke(channelId: string): number
   grant(channelId: string): number
   clearRevoked(channelId: string): void
+  setUnavailable(channelId: string, unavailable: boolean): void
   subscribe(listener: (change: ChannelAccessChange) => void): () => void
   reset(): void
 }
 
-type Entry = { revoked: boolean; generation: number }
+type Entry = { revoked: boolean; unavailable: boolean; generation: number }
 
-/** Per-Channel access state owner: tracks A9 revoke fences and monotonic access generations. */
+/** Per-Channel access state owner: tracks A9 revoke fences, C9 unavailability and monotonic access generations. */
 export function createChannelAccess(): ChannelAccess {
   const entries = new Map<string, Entry>()
   const listeners = new Set<(change: ChannelAccessChange) => void>()
 
   const isRevoked = (channelId: string) => entries.get(channelId)?.revoked === true
+  const isUnavailable = (channelId: string) => entries.get(channelId)?.unavailable === true
+  const isBlocked = (channelId: string) => isRevoked(channelId) || isUnavailable(channelId)
   const generation = (channelId: string) => entries.get(channelId)?.generation ?? 0
   const isCurrent = (channelId: string, expected: number) => !isRevoked(channelId) && generation(channelId) === expected
 
@@ -42,13 +47,15 @@ export function createChannelAccess(): ChannelAccess {
     const existing = entries.get(channelId)
     const wasRevoked = existing?.revoked === true
     const nextGeneration = (existing?.generation ?? 0) + 1
-    entries.set(channelId, { revoked, generation: nextGeneration })
+    entries.set(channelId, { revoked, unavailable: existing?.unavailable === true, generation: nextGeneration })
     notify({ channelId, revoked, wasRevoked, generation: nextGeneration, kind })
     return nextGeneration
   }
 
   return {
     isRevoked,
+    isUnavailable,
+    isBlocked,
     generation,
     isCurrent,
     defer<T>(channelId: string, expected: number, run: () => Promise<T>, fallback: T, extraCheck?: () => boolean): Promise<T> {
@@ -68,6 +75,11 @@ export function createChannelAccess(): ChannelAccess {
     clearRevoked(channelId: string) {
       if (!isRevoked(channelId)) return
       transition(channelId, false, 'clear')
+    },
+    setUnavailable(channelId: string, unavailable: boolean) {
+      const existing = entries.get(channelId)
+      if ((existing?.unavailable === true) === unavailable) return
+      entries.set(channelId, { revoked: existing?.revoked === true, unavailable, generation: existing?.generation ?? 0 })
     },
     subscribe(listener: (change: ChannelAccessChange) => void) {
       listeners.add(listener)

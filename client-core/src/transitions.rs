@@ -264,6 +264,33 @@ impl Step<'_> {
                 retry_after_ms,
                 error,
             } => self.send_response(request, Err((status, retry_after_ms, error))),
+            Input::DropRequest { request } => {
+                if let Some(removed) = self.core.requests.remove(&request) {
+                    self.metadata_changed = true;
+                    if let Request::History {
+                        channel,
+                        page,
+                        stale: false,
+                        ..
+                    } = removed
+                        && let Some(c) = self.core.channels.get(&channel)
+                    {
+                        let matches = match page {
+                            Page::Latest => c.latest == Some(request),
+                            Page::Before => c.older == Some(request),
+                            Page::After => c.fill == Some(request),
+                        };
+                        if matches {
+                            let c = self.channel(channel);
+                            match page {
+                                Page::Latest => c.latest = None,
+                                Page::Before => c.older = None,
+                                Page::After => c.fill = None,
+                            }
+                        }
+                    }
+                }
+            }
             Input::TimerElapsed { id } => self.timer_elapsed(id),
             _ => {}
         }
@@ -489,5 +516,68 @@ mod tests {
             assert_eq!(view.latest, None, "{case}");
             assert_eq!(view.history_error, !stale, "{case}");
         }
+    }
+
+    #[test]
+    fn drop_request_removes_active_and_stale_requests_without_changing_channel_state() {
+        let channel = Uuid::from_u128(1);
+        let self_id = Uuid::from_u128(2);
+        let client_message_id = Uuid::from_u128(3);
+        let step = |core: &mut Core, input| {
+            core.step(StepInput {
+                input,
+                refresh_mention_names: false,
+            })
+        };
+
+        let mut core = Core::new(self_id);
+        step(&mut core, Input::SessionStart { self_id });
+        step(&mut core, Input::Watch { channel });
+        let latest = core.channel(channel).unwrap().latest.unwrap();
+        assert_eq!(core.request_count(), 1);
+
+        // Dropping an active history request removes it without setting history_error.
+        step(&mut core, Input::DropRequest { request: latest });
+        assert!(core.request(latest).is_none());
+        assert_eq!(core.request_count(), 0);
+        let view = core.channel(channel).unwrap();
+        assert_eq!(view.latest, None);
+        assert!(!view.history_error);
+
+        // Dropping a stale history request leaves a newer active request intact.
+        step(&mut core, Input::Refresh { channel });
+        let old_req = core.channel(channel).unwrap().latest.unwrap();
+        step(&mut core, Input::ChannelReset { channel });
+        let new_req = core.channel(channel).unwrap().latest.unwrap();
+        assert_ne!(old_req, new_req);
+        assert_eq!(core.request_count(), 2);
+        step(&mut core, Input::DropRequest { request: old_req });
+        assert!(core.request(old_req).is_none());
+        assert_eq!(core.channel(channel).unwrap().latest, Some(new_req));
+        assert_eq!(core.request_count(), 1);
+        step(&mut core, Input::DropRequest { request: new_req });
+        assert_eq!(core.request_count(), 0);
+
+        // Dropping an active send request removes it while preserving the pending row as Sending.
+        step(
+            &mut core,
+            Input::UserSend {
+                channel,
+                client_message_id,
+                body: "hello".to_owned(),
+                reply_to: None,
+                topic_name: None,
+                reply_root_id: None,
+            },
+        );
+        let send_req = core.channel(channel).unwrap().pending[0].request;
+        assert_eq!(core.request_count(), 1);
+        step(&mut core, Input::DropRequest { request: send_req });
+        assert!(core.request(send_req).is_none());
+        assert_eq!(core.request_count(), 0);
+        assert_eq!(
+            core.channel(channel).unwrap().pending[0].state,
+            PendingState::Sending
+        );
     }
 }

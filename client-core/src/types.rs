@@ -380,6 +380,9 @@ pub enum Input {
         request: Token,
         message: Message,
     },
+    DropRequest {
+        request: Token,
+    },
     TimerElapsed {
         id: Token,
     },

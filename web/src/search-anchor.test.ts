@@ -717,3 +717,39 @@ it('a Topic opened from Search keeps its displayed rows across A9 revoke and his
     session.close()
   }
 })
+
+it('gain after C9 without reselection does not reopen or restart reads for a Search-opened Topic', async () => {
+  const topicMsg = { ...record(40), topic_id: 'T1', body: 'search-opened topic message' }
+  const read = vi.fn(async (query?: ListMessagesQuery) =>
+    page(query?.before_seq !== undefined ? [] : [topicMsg], 100, false))
+  const { anchor, session, net, ready } = client(read, 100, () => ({ watermark: 100, generation }))
+  try {
+    await ready()
+    anchor.open({ ...target, topicId: 'T1' })
+    await flush()
+    expect(anchor.get()).toMatchObject({ status: 'ready', messages: [topicMsg] })
+
+    // A9 freezes the Search-opened Topic, then C9 marks the Channel unavailable and the anchor missing.
+    net.event({ type: 'channel_access_revoked', channel_id: 'A' })
+    await flush()
+    expect(anchor.get()).toMatchObject({ status: 'ready', messages: [topicMsg] })
+
+    net.event({ type: 'channel_access_lost', channel_id: 'A' })
+    await flush()
+    expect(session.sync.get().channels.A.state).toBe('unavailable')
+    expect(anchor.get()).toMatchObject({ status: 'missing', messages: [] })
+
+    const callsBefore = read.mock.calls.length
+    // Gain without reselection must not reopen the anchor or start a REST read while C9 is still in effect.
+    net.event({ type: 'channel_access_gained', channel_id: 'A' })
+    await flushSearch()
+    await anchor.retry()
+    await anchor.loadOlder()
+    await anchor.loadNewer()
+    expect(read).toHaveBeenCalledTimes(callsBefore)
+    expect(session.sync.get().channels.A.state).toBe('unavailable')
+    expect(anchor.get()).toMatchObject({ status: 'missing', messages: [] })
+  } finally {
+    session.close()
+  }
+})
