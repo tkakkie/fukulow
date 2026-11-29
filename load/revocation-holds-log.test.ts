@@ -38,6 +38,22 @@ test('notice permit logs preserve fixed caller counters and ignore malformed or 
     readLogLine(log, malformed, 502);
   }
   assert.equal(log.permits.length, 2);
+  assert.deepEqual(log.malformedPermitTimes, [null, 500.5, 500.5]);
   readLogLine(log, line({ event: 'revocation_holds_sample', server_ms: 501, active_holds: 3, high_water_mark: 4, retry_attempts: 12 }), 503);
   assert.deepEqual(log.holds, [{ serverMs: 501, activeHolds: 3, highWaterMark: 4, retryAttempts: 12 }]);
+});
+
+test('admission log keeps the last cumulative value per kind and ignores malformed events', () => {
+  const log = emptyLog();
+  const record = (kind: unknown, count: unknown, target = 'fukulow') =>
+    readLogLine(log, JSON.stringify({ target, fields: { event: 'admission_rejected', kind, count } }), 1);
+  record('send_channel', 2);
+  record('send_channel', 3);
+  record('send_reply', 1);
+  record('watermark', 4);
+  for (const fields of [[undefined, 0], ['', 0], ['send_channel', -1], ['send_channel', 1.5], ['send_channel', '4'], ['send_channel', 2 ** 53]]) {
+    record(fields[0], fields[1]);
+  }
+  record('send_channel', 10, 'other');
+  assert.deepEqual([...log.admissionRejected], [['send_channel', 3], ['send_reply', 1], ['watermark', 4]]);
 });

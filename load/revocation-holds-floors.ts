@@ -105,13 +105,19 @@ export function holdsValues(run: HoldsRun) {
 const below = (value: number | undefined, floor: number) => value === undefined || !Number.isFinite(value) || !(value >= floor);
 const show = (value: number | undefined) => value ?? 'missing';
 
-/** Floors 3 to 5: holds and retries exercised. Missing inputs fail. */
-export function holdsReasons(run: HoldsRun, v: ReturnType<typeof holdsValues>) {
+/** Floor 3: the hold fixture was induced. */
+export function holdInducementReasons(v: ReturnType<typeof holdsValues>) {
   const reasons: string[] = [];
   // Floor 3 is a minimum, so the lowest candidate; the retry floors and L use the highest.
   if (below(v.hwmLowest, v.hwmFloor)) reasons.push(`high-water mark ${show(v.hwmLowest)} < ${v.hwmFloor}`);
   if (v.globalCapFloor !== undefined && below(v.globalCap, v.globalCapFloor)) reasons.push(`global-cap refusals ${show(v.globalCap)} < ${v.globalCapFloor}`);
   if (v.fencedFloor !== undefined && below(v.fenced, v.fencedFloor)) reasons.push(`fenced holds ${show(v.fenced)} < ${v.fencedFloor}`);
+  return reasons;
+}
+
+/** Floors 3 to 5: holds and retries exercised. Missing inputs fail. */
+export function holdsReasons(run: HoldsRun, v: ReturnType<typeof holdsValues>) {
+  const reasons = holdInducementReasons(v);
   const retryFloor = v.hwm === undefined ? undefined : 2 * v.hwm;
   if (run.duration === 'short' && (retryFloor === undefined || below(v.retriesInFault, retryFloor))) reasons.push(`retry attempts in the fault ${v.retriesInFault} < ${show(retryFloor)}`);
   const retiredFloor = v.longHolds === undefined ? undefined : 0.75 * v.longHolds;

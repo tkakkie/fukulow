@@ -51,3 +51,10 @@ export function rehearsalCounts(run: HoldsRun) {
     evidence: proof,
   };
 }
+
+export type RehearsalRun = { id: string; counts?: ReturnType<typeof rehearsalCounts>; error?: string };
+export function rehearsalSummary<T>(
+  environment: T, q2Runs: string[], rehearsal: RehearsalRun[], setupAborts: { id: string; message: string }[], stopped?: string,
+) {
+  return { environment, q2Trigger: q2Runs.length ? Q2_TRIGGER : undefined, q2Runs, rehearsal, setupAborts, stopped };
+}

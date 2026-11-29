@@ -1,5 +1,7 @@
 // #668 fixture, timeline and run order, as pre-registered (v3 plus the 2026-11-22 approval).
 // Change these values only with the maintainer, never after seeing results.
+import { m1Options, M1_OBSERVE_MS } from './revocation-holds-m1-plan.ts';
+
 export const SOCKETS_PER_ACCOUNT = 32; // SocketLimits::per_account
 export const BYSTANDERS = 1024;
 export const GLOBAL_CAP = 4096; // holds GLOBAL_CAP
@@ -123,7 +125,7 @@ export function replacementQueue(initial: PlannedRun[]) {
 }
 
 // A rehearsal reports counts only. A formal run is the registered 3 repeats with controls.
-export type Options = { out: string; cells: Cell[]; durations: Duration[]; repeats: number; controls: boolean; rehearsal: boolean; e6ObserveMs: number; stall: Stall; overheadSummary?: string };
+export type Options = { out: string; cells: Cell[]; durations: Duration[]; repeats: number; controls: boolean; rehearsal: boolean; e6ObserveMs: number; stall: Stall; overheadSummary?: string; m1?: { rehearsalBlock: boolean } };
 export function parseOptions(args: readonly string[]): Options {
   const option = (name: string) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
   const out = option('--out');
@@ -145,6 +147,7 @@ export function parseOptions(args: readonly string[]): Options {
     throw new Error('--e6-observe-ms requires a non-negative integer');
   }
   if (e6ObserveMs > 0 && !rehearsal) throw new Error('--e6-observe-ms > 0 requires --rehearsal');
+  const m1 = m1Options(args, rehearsal, e6ObserveMs, repeats);
   const overheadSummary = option('--overhead-summary');
   if (args.includes('--overhead-summary') && (rehearsal || !overheadSummary || overheadSummary.startsWith('--'))) {
     throw new Error('--overhead-summary requires a saved overhead summary file and a formal run');
@@ -156,6 +159,6 @@ export function parseOptions(args: readonly string[]): Options {
     chars: number('--stall-chars', STALL_DEFAULT.chars),
   });
   if (!rehearsal && (repeats !== REPEATS || controls !== 'on')) throw new Error(`a formal run needs --repeats ${REPEATS} and --controls on; use --rehearsal for anything else`);
-  return { out, cells: list('--cells', CELL_NAMES), durations: list('--durations', ['short', 'long'] as const), repeats, controls: controls === 'on', rehearsal, e6ObserveMs, stall,
-    ...(overheadSummary ? { overheadSummary } : {}) };
+  return { out, cells: list('--cells', CELL_NAMES), durations: list('--durations', ['short', 'long'] as const), repeats, controls: controls === 'on', rehearsal, e6ObserveMs: m1 ? M1_OBSERVE_MS : e6ObserveMs, stall,
+    ...(m1 ? { m1 } : {}), ...(overheadSummary ? { overheadSummary } : {}) };
 }

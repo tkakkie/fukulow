@@ -61,3 +61,19 @@ setInterval(() => {}, 1000);
   assert.equal(server.signalCode, 'SIGKILL');
   assert.equal(await stopMeasuredServer(server, 50), false);
 });
+
+test('only B arms pass the bound notice permit override to the measured process', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'revocation-permits-'));
+  t.after(() => rmSync(dir, { force: true, recursive: true }));
+  const script = join(dir, 'server');
+  writeFileSync(script, `#!${process.execPath}
+console.log(process.env.FUKULOW_MEASUREMENT_NOTICE_PERMITS ?? 'absent');
+`, { mode: 0o700 });
+  for (const permits of [undefined, 12, 15] as const) {
+    const child = spawnMeasuredServer(script, dir, 20000, 'stub', 'stub', true, [], undefined, permits);
+    let output = '';
+    child.stdout!.on('data', data => { output += data; });
+    assert.deepEqual(await once(child, 'close'), [0, null]);
+    assert.equal(output.trim(), permits === undefined ? 'absent' : String(permits));
+  }
+});

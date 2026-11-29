@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { hash } from 'node:crypto';
 import { test } from 'node:test';
 import { permitFaultEvidence } from './revocation-holds-m2-report.ts';
 import type { NoticePermitSample } from './revocation-holds-permits.ts';
@@ -30,6 +31,7 @@ test('M2 B1 uses 80% permit occupancy and reports relay observations separately'
     permits, statements: [{ at: 210, ms: 20, fallback: false, recheck: true, error: false }],
   } satisfies Parameters<typeof permitFaultEvidence>[0];
   const report = permitFaultEvidence(run, 1000)!;
+  assert.equal(hash('sha256', JSON.stringify(report)), '9aa61888bc335078d73f075372ccb93d137599f9caeefb211273cc993fc54dee');
   assert.deepEqual(report.b1, {
     samples: 5, permitsTotal: [9], saturatedSamples: 4, met: true, occupancyTimeFraction: 0.5,
     relayInFlight: { samplesAtNine: 0, max: 1 },
@@ -47,4 +49,20 @@ test('M2 B1 uses 80% permit occupancy and reports relay observations separately'
   assert.equal(unsaturated.b2.met, true);
   assert.equal(unsaturated.b2.nonDeadlineDrops, 1);
   assert.equal(unsaturated.shortFaultRetryBandFlag, false);
+});
+
+test('M2 reads twelve permits without changing the relay-at-nine indicator', () => {
+  const report = permitFaultEvidence({
+    kind: 'fault', duration: 'short', times: { gateOn: [0, 0], gateOff: [1000, 1000] },
+    sendTiming: { offsetBoundsMs: [0, 0], uncertaintyMs: 0, records: [] },
+    permits: [sample(0, 12, 1, 12), {
+      ...sample(1000, 12, 1, 12),
+      retry: { ...counters, ...deadlines, holding: 12, waiting: 1, hold_us_total: 6_000_000 },
+    }],
+    statements: [],
+  }, 100)!;
+  assert.deepEqual(report.b1, {
+    samples: 2, permitsTotal: [12], saturatedSamples: 2, met: true, occupancyTimeFraction: 0.5,
+    relayInFlight: { samplesAtNine: 0, max: 0 },
+  });
 });
