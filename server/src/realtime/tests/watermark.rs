@@ -1,5 +1,6 @@
 use super::*;
 use crate::test_support::{Advisory, Blocked, Count, poll_until, wait_blocked};
+use futures_util::{StreamExt, stream};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::Semaphore;
 
@@ -56,19 +57,37 @@ const STORM_SEQS: i64 = 82;
 async fn unresolved_commit_reconnect_storm_leaves_pool_headroom_for_other_organizations_and_channels(
     pool: PgPool,
 ) {
-    // Match the production pool; the SQLx fixture pool observes locks independently.
-    let app_pool = sqlx::postgres::PgPoolOptions::new()
+    // The fixture copies this capacity to its restricted app pool.
+    let admin_pool = sqlx::postgres::PgPoolOptions::new()
         .max_connections(20)
         .connect_with((*pool.connect_options()).clone())
         .await
         .unwrap();
-    let f = fixture(&app_pool).await;
+    let f = fixture(&admin_pool).await;
+    admin_pool.close().await;
     let other_channel = channel(&pool, f.organization, f.member, false).await;
     let other_org = organization(&pool).await;
     let (other_member, other_token) = member(&pool, other_org).await;
     let foreign_channel = channel(&pool, other_org, other_member, false).await;
+    let address = f.server.address;
+    const STORM_CLIENTS: usize = 64;
+    const WATERMARK_WAITERS: usize = 4;
+    // Bound the setup burst and finish handshakes before the database timeout.
+    // The later attempts still reconnect under saturation.
+    let mut initial_sockets = tokio::time::timeout(
+        Duration::from_secs(5),
+        stream::iter(0..STORM_CLIENTS + WATERMARK_WAITERS)
+            .map(|_| connect_at(address, &f.token))
+            .buffer_unordered(16)
+            .collect::<Vec<_>>(),
+    )
+    .await
+    .expect("all storm clients must finish their authenticated handshakes");
+    let mut waiting = initial_sockets.split_off(STORM_CLIENTS);
+
     let key = Uuid::new_v4();
     let pending = messages::ambiguous_commit(key);
+    let fault_started = tokio::time::Instant::now();
     let response = request(
         &f.app,
         "POST",
@@ -84,24 +103,19 @@ async fn unresolved_commit_reconnect_storm_leaves_pool_headroom_for_other_organi
         .await
         .unwrap();
 
-    let mut waiting = Vec::new();
-    let first_admission = tokio::time::Instant::now();
-    for count in 1..=4 {
-        let mut socket = f.server.connect(&f.token).await;
-        subscribe(&mut socket, f.channel, 0).await;
+    for (index, socket) in waiting.iter_mut().enumerate() {
+        subscribe(socket, f.channel, 0).await;
         wait_blocked(
             &pool,
             Blocked::Advisory(Advisory::SharedBehind(pid)),
-            Count::Exactly(count),
+            Count::Exactly(index as i64 + 1),
             Duration::from_secs(2),
         )
         .await;
-        waiting.push(socket);
     }
 
     // The unresolved send owns admission; every same-Channel send/retry waits outside
     // the pool. Preserve the admitted retry to check canonical recovery after COMMIT.
-    let address = f.server.address;
     let token = f.token.clone();
     let stuck_channel = f.channel;
     let admitted_retry = tokio::spawn(async move {
@@ -116,15 +130,13 @@ async fn unresolved_commit_reconnect_storm_leaves_pool_headroom_for_other_organi
     tokio::task::yield_now().await;
     assert!(!admitted_retry.is_finished());
 
-    let barrier = Arc::new(tokio::sync::Barrier::new(161));
+    let barrier = Arc::new(tokio::sync::Barrier::new(initial_sockets.len() + 96 + 1));
     let mut reconnecting = tokio::task::JoinSet::new();
-    for _ in 0..64 {
-        let address = f.server.address;
+    for mut socket in initial_sockets {
         let token = f.token.clone();
         let channel = f.channel;
         let barrier = barrier.clone();
         reconnecting.spawn(async move {
-            let mut socket = connect_at(address, &token).await;
             barrier.wait().await;
             for attempt in 0..3 {
                 // An uncapped database lock wait cannot meet this bound.
@@ -135,6 +147,7 @@ async fn unresolved_commit_reconnect_storm_leaves_pool_headroom_for_other_organi
                 .await
                 .expect("watermark saturation must close after bounded admission");
                 if attempt < 2 {
+                    drop(socket);
                     socket = connect_at(address, &token).await;
                 }
             }
@@ -161,36 +174,32 @@ async fn unresolved_commit_reconnect_storm_leaves_pool_headroom_for_other_organi
     }
     tokio::time::timeout(Duration::from_secs(5), barrier.wait())
         .await
-        .expect("all storm clients must finish their authenticated handshakes");
-    let probes = async {
-        // Both another Channel and another Organization can still subscribe.
-        for (token, channel) in [(&f.token, other_channel), (&other_token, foreign_channel)] {
+        .expect("all storm clients must reach the start barrier");
+    // Each unrelated Channel checks its own ordered writes and reads.
+    let probe = |token, channel| async move {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            let mut socket = connect_at(address, token).await;
+            subscribe(&mut socket, channel, 0).await;
+            ready(&mut socket, channel, 0).await;
+        })
+        .await
+        .expect("a stuck Channel must not consume unrelated subscription slots");
+        for seq in 1..=10 {
             tokio::time::timeout(Duration::from_secs(2), async {
-                let mut socket = connect_at(address, token).await;
-                subscribe(&mut socket, channel, 0).await;
-                ready(&mut socket, channel, 0).await;
+                let sent = http_json(
+                    address,
+                    token,
+                    channel,
+                    Some(json!({"client_message_id": Uuid::new_v4(), "body": "headroom"})),
+                )
+                .await;
+                assert_eq!(sent["created_seq"], seq);
+                let page = http_json(address, token, channel, None).await;
+                assert_eq!(page["messages"].as_array().unwrap().len(), seq as usize);
+                assert_eq!(page["messages"][seq as usize - 1], sent);
             })
             .await
-            .expect("a stuck Channel must not consume unrelated subscription slots");
-        }
-        for seq in 1..=10 {
-            for (token, channel) in [(&f.token, other_channel), (&other_token, foreign_channel)] {
-                tokio::time::timeout(Duration::from_secs(2), async {
-                    let sent = http_json(
-                        f.server.address,
-                        token,
-                        channel,
-                        Some(json!({"client_message_id": Uuid::new_v4(), "body": "headroom"})),
-                    )
-                    .await;
-                    assert_eq!(sent["created_seq"], seq);
-                    let page = http_json(f.server.address, token, channel, None).await;
-                    assert_eq!(page["messages"].as_array().unwrap().len(), seq as usize);
-                    assert_eq!(page["messages"][seq as usize - 1], sent);
-                })
-                .await
-                .expect("unrelated HTTP read/write must obtain a pool connection within 2s");
-            }
+            .expect("unrelated HTTP read/write must obtain a pool connection within 2s");
         }
     };
     let storm = async {
@@ -199,14 +208,18 @@ async fn unresolved_commit_reconnect_storm_leaves_pool_headroom_for_other_organi
         }
     };
     tokio::time::timeout(Duration::from_secs(5), async {
-        tokio::join!(probes, storm)
+        tokio::join!(
+            probe(f.token.as_str(), other_channel),
+            probe(other_token.as_str(), foreign_channel),
+            storm,
+        )
     })
     .await
     .expect("load/fault phase must finish before the 10s watermark deadline");
     assert!(
-        first_admission.elapsed() < Duration::from_secs(8),
-        "fault phase must finish within 8s since FIRST admission, before any 10s waiter deadline: {:?}",
-        first_admission.elapsed()
+        fault_started.elapsed() < Duration::from_secs(8),
+        "fault phase must finish within 8s of starting the unresolved send: {:?}",
+        fault_started.elapsed()
     );
     assert_eq!(
         Blocked::Advisory(Advisory::SharedBehind(pid))
@@ -218,8 +231,8 @@ async fn unresolved_commit_reconnect_storm_leaves_pool_headroom_for_other_organi
         sending.try_join_next().is_none(),
         "send waiters must remain queued until COMMIT resolves"
     );
-    // One unresolved COMMIT + four watermark waiters; no storm work
-    // may have acquired the remaining fourteen connections.
+    // Only the unresolved COMMIT and four watermark waiters may still hold connections.
+    let app_pool = &f.state.pool;
     assert!(
         app_pool.size() - app_pool.num_idle() as u32 <= 5,
         "storm occupied extra pool connections"
@@ -275,14 +288,14 @@ async fn unresolved_commit_reconnect_storm_leaves_pool_headroom_for_other_organi
 
 #[fukulow_test::test]
 async fn simultaneous_admitted_subscriptions_receive_canonical_live_messages(pool: PgPool) {
-    tokio::time::pause();
     let test = async {
-        let app_pool = sqlx::postgres::PgPoolOptions::new()
+        let admin_pool = sqlx::postgres::PgPoolOptions::new()
             .max_connections(20)
             .connect_with((*pool.connect_options()).clone())
             .await
             .unwrap();
-        let f = fixture(&app_pool).await;
+        let f = fixture(&admin_pool).await;
+        admin_pool.close().await;
         f.state
             .message_delivery
             .hold_watermark_admission_timeouts(&f.state.pool);
@@ -290,6 +303,16 @@ async fn simultaneous_admitted_subscriptions_receive_canonical_live_messages(poo
         for _ in 0..31 {
             channels.push(channel(&pool, f.organization, f.member, false).await);
         }
+        // SQLx retries connection-limit errors on a Tokio timer. Establish the
+        // whole pool with time running so a transient refusal cannot strand a
+        // handshake after timers are frozen.
+        let mut connections = Vec::new();
+        for _ in 0..f.state.pool.options().get_max_connections() {
+            connections.push(f.state.pool.acquire().await.unwrap());
+        }
+        drop(connections);
+        tokio::time::pause();
+
         const SOCKETS: usize = 512;
         let barrier = Arc::new(tokio::sync::Barrier::new(SOCKETS + 1));
         // Bound TCP handshakes to avoid testing the OS listen backlog; all
