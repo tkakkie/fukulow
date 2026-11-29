@@ -19,6 +19,23 @@ type Dependencies<Timer> = {
   docker: (...args: string[]) => string;
 };
 export type ChildResult = { code: number | null; signal: NodeJS.Signals | null; timedOut: boolean; nightDeadline: boolean; stdout: string; stderr: string };
+export type OnOutput = (chunk: string, stream: 'stdout' | 'stderr') => void;
+
+export function onOutputMarker(marker: string, found: () => void): OnOutput {
+  // Keep each stream's overlap so split markers are matched without re-scanning the logs.
+  const tail = { stdout: '\n', stderr: '\n' };
+  let matched = false;
+  return (chunk, stream) => {
+    if (matched) return;
+    const text = tail[stream] + chunk;
+    if (text.includes(marker)) {
+      matched = true;
+      found();
+    } else {
+      tail[stream] = text.slice(-(marker.length - 1));
+    }
+  };
+}
 
 export function createChildRunner<Timer>({ spawn, docker, setTimeout, clearTimeout }: Dependencies<Timer>) {
   let child: Child | undefined, childName: string | undefined, interrupted = '';
@@ -29,14 +46,14 @@ export function createChildRunner<Timer>({ spawn, docker, setTimeout, clearTimeo
     if (childName) try { docker('rm', '-f', childName); } catch { /* retried */ }
   }
   const check = () => { if (interrupted) throw new Error(interrupted); };
-  function run(file: string, argv: string[], o: { env?: NodeJS.ProcessEnv; cwd?: string; name?: string; timeoutMs: number; onOutput?: (text: string) => void }) {
+  function run(file: string, argv: string[], o: { env?: NodeJS.ProcessEnv; cwd?: string; name?: string; timeoutMs: number; onOutput?: OnOutput }) {
     return new Promise<ChildResult>((done, reject) => {
       check();
       const proc = spawn(file, argv, { env: o.env ?? process.env, cwd: o.cwd, stdio: ['ignore', 'pipe', 'pipe'] });
       child = proc; childName = o.name;
       let stdout = '', stderr = '', timedOut = false;
-      proc.stdout.on('data', (c: Buffer) => { stdout += c; o.onOutput?.(stdout); });
-      proc.stderr.on('data', (c: Buffer) => { stderr += c; o.onOutput?.(stderr); });
+      proc.stdout.on('data', (c: Buffer) => { const chunk = c.toString(); stdout += chunk; o.onOutput?.(chunk, 'stdout'); });
+      proc.stderr.on('data', (c: Buffer) => { const chunk = c.toString(); stderr += chunk; o.onOutput?.(chunk, 'stderr'); });
       const timer = setTimeout(() => { timedOut = true; proc.kill('SIGTERM'); }, o.timeoutMs);
       proc.on('error', error => { if (proc.pid === undefined) reject(error); });
       proc.on('exit', () => clearTimeout(timer));

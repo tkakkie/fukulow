@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { allowedCpus, cpuList, parseCpuList } from '../harness-core/cpusets.ts';
 import { containerCpuArgs } from '../harness-core/frequency-container-args.ts';
 import { measurementSlice, sets796 } from '../harness-core/frequency-layout.ts';
-import type { RunChild } from './child.ts';
+import type { OnOutput, RunChild } from './child.ts';
 import { docker, sleep } from './stack.ts';
 import { workloadLabelArgs } from './ubuntu-options.ts';
 
@@ -45,7 +45,7 @@ export function verifyContainer(name: string, role: Role, save: (entry: Placemen
 // Keep the container's initial process in place until the host reads back its effective masks.
 // The verified shell replaces itself with the workload, preserving its process affinity.
 export async function runPlacedClient(o: { name: string; dir: string; options: string[]; image: string; argv: string[];
-  run: RunChild; verify: VerifyPlacement; timeoutMs: number; onOutput?: (text: string) => void }) {
+  run: RunChild; verify: VerifyPlacement; timeoutMs: number; onOutput?: OnOutput }) {
   const gate = join(o.dir, 'start-client');
   let started: ReturnType<RunChild> | undefined;
   let stopped = false;

@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { scope } from './config.ts';
+import { nights, scope } from './config.ts';
 import { parseTimeline, type RunD, type RunC, type RunB, type Counts } from './judge.ts';
 import { channelLogSQL, prefillSQL, watchedRelationsSQL } from './fixture.ts';
-import { load, mergeProblems, render, verdicts } from './report.ts';
+import { load, mergeProblems, render, scorePartDFiles, verdicts } from './report.ts';
 
 const org = '11111111-1111-4111-8111-111111111111', ch = ['22222222-2222-4222-8222-222222222222', '33333333-3333-4333-8333-333333333333'];
 test('prefill SQL rejects non-UUID input and mismatched plans', () => {
@@ -202,4 +202,62 @@ test('run-level problems preserve INVESTIGATE for candidate-only saturation', ()
     acceptedPerSecond: 1000, measured: c, nonSuccess: 0, hostCpuMeanPercent: arm === 'A' ? 91 : 50,
     evidence: { samples: 60, maxSampleGapMs: 1000, samplingErrors: 0 } })));
   assert.equal(verdicts(night('1'),n2).verdicts.find(v => v.part === 'B' && v.cell === 'many-17')!.status,'INVESTIGATE');
+});
+
+function ubuntuNight(id: 'u1' | 'u2'): ReturnType<typeof load> {
+  const config = nights[id];
+  return { ...night(id, { parts: [...config.parts], commits: { ...config.commits }, scope: config.scope }), launchProblems: [] };
+}
+
+test('Ubuntu merge rejects arm pin, runner validity and finalized launcher problems', () => {
+  const u1 = ubuntuNight('u1'), u2 = ubuntuNight('u2');
+  assert.deepEqual(mergeProblems(u1, u2), []);
+  for (const session of [u1, u2]) session.metadata.commits = { ...session.metadata.commits, A: '0'.repeat(40) };
+  u1.launchProblems = ['launcher clock record is unavailable'];
+  u2.summary.invalidReasons = ['host boot id changed or is unreadable'];
+  delete u2.launchProblems;
+  assert.deepEqual(mergeProblems(u1, u2), [
+    'night u1: Ubuntu arm pins differ', 'launcher clock record is unavailable',
+    'night u2: Ubuntu arm pins differ', 'host boot id changed or is unreadable', 'missing launcher validation',
+  ]);
+});
+
+test('Ubuntu report keeps Arm A assertion FAIL and saturation INVESTIGATE and invalidates every PASS', t => {
+  const u1 = ubuntuNight('u1'), u2 = ubuntuNight('u2');
+  const { dir, writeRound } = nightFiles(t);
+  const runs = timelineRuns().map(run => ({ ...run, commit: nights.u2.commits[run.arm] }));
+  const measured: Counts = { attempted: 60_000, accepted: 60_000, rejected429: 0, rejected503: 0, otherErrors: 0,
+    clientTimeouts: 0, transportErrors: 0, droppedIterations: 0, p95: 5 };
+  u2.results = ['hot-17', 'many-17'].flatMap(cell => runs.map(({ arm, round, commit }): RunB => ({
+    part: 'B', cell, arm, round, commit, image: arm, settingsHash: 's', fixtureChecksum: 'f', complete: true, smoke: false,
+    acceptedPerSecond: 1000, measured, nonSuccess: 0, hostCpuMeanPercent: cell === 'many-17' && arm === 'A' ? 91 : 50,
+    evidence: { samples: 60, maxSampleGapMs: 1000, samplingErrors: 0 },
+  })));
+  for (const run of runs) writeRound(run);
+  u2.partD = scorePartDFiles(dir, runs, undefined, nights.u2.commits);
+  const clean = verdicts(u1, u2);
+  assert.equal(clean.verdicts.find(v => v.cell === 'hot-17' && v.part === 'B')?.status, 'PASS');
+  assert.ok(clean.verdicts.some(v => v.part === 'D' && v.status === 'PASS'));
+
+  u1.launchProblems = ['launcher clock record is unavailable'];
+  const invalid = verdicts(u1, u2);
+  assert.ok(invalid.verdicts.every(v => v.status !== 'PASS'));
+  for (const pass of clean.verdicts.filter(v => v.status === 'PASS')) {
+    const invalidated = invalid.verdicts.find(v => v.part === pass.part && v.cell === pass.cell);
+    assert.equal(invalidated?.status, 'INVALID');
+    assert.deepEqual(invalidated?.metrics, []);
+  }
+
+  const failure = failedRound(runs.at(-1)!, 'assertion');
+  writeRound(failure);
+  const stored = JSON.parse(JSON.stringify([...runs.slice(0, -1), failure]));
+  u2.partD = scorePartDFiles(dir, stored, undefined, nights.u2.commits);
+  u2.summary.failed = true;
+  const result = verdicts(u1, u2);
+  assert.equal(result.overall, 'FAIL');
+  assert.ok(result.verdicts.every(v => v.status !== 'PASS'));
+  assert.deepEqual(result.problems, ['launcher clock record is unavailable', 'night u2: runner failed']);
+  assert.equal(result.verdicts.find(v => v.cell === 'many-17' && v.part === 'B')?.status, 'INVESTIGATE');
+  assert.match(render(u1, u2), /\| D \| timeline \| FAIL \| A3: assertion/);
+  assert.doesNotMatch(render(u1, u2), /results\.json disagrees/);
 });

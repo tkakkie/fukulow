@@ -12,7 +12,7 @@ import { outsideCheckout } from '../proxy-target.ts';
 import { dbSettings, fixture, isNight, isUbuntu, longBody, nights, partA, partB, partC, partD, rounds, scope as originalScope, thresholds, timelineEnv, requireMergedHarness, type Arm, type ArmCommits } from './config.ts';
 import { appliedSettingsSQL, autovacuumSQL, channelLogSQL, checksumSQL, prefillSQL, relationBytesSQL, relationSizesSQL, settleSQL, watchedRelationsSQL } from './fixture.ts';
 import { judgePartA, judgePartB, judgePartC, evidenceComplete, stepIncomplete, closedLoopNonSuccess, confirmedPartDInfrastructure, vacuumCost, type Counts, type RunA, type RunB, type RunC, type RunD, type StepA } from './judge.ts';
-import { createChildRunner } from './child.ts';
+import { createChildRunner, onOutputMarker } from './child.ts';
 import { createPartDArtifactWriter, postgresImage, runPartD } from './part-d.ts';
 import { readResults, scorePartDFiles } from './report.ts';
 import { command, dbCommand, docker, seed, send, sampler, sleep, snapshot, startStack, timed, walDump, walWindow, type Seeded, type Stack } from './stack.ts';
@@ -23,6 +23,7 @@ import { bootProblems, bootSnapshot, checkBootConditions, checkLauncherPreflight
 import { composePlacement, runPlacedClient, verifyContainer, type Placement, type VerifyPlacement } from './ubuntu-placement.ts';
 import { buildUbuntuPartD, checkUbuntuPartDBinary, saveUbuntuPartDBinary } from './ubuntu-part-d.ts';
 import { judgeIdentity } from './ubuntu-judgment.ts';
+import { projectedSessionMinutes, type RehearsalStackTimes } from './rehearsal-time.ts';
 
 export const artifacts = {
   runs: 'runs',
@@ -47,6 +48,7 @@ export const artifacts = {
   replayResult: (cell: string) => `result-${cell}.json`,
 } as const;
 
+const rehearsalTimingSource = 'load/slice5/rehearsal-time.ts';
 export const harness = ['config.ts', 'judge.ts', 'fixture.ts', 'stack.ts', 'send-k6.ts', 'replay-k6.ts', 'replay-ws-k6.ts', 'run.ts', 'report.ts',
   'child.ts', 'part-d.ts', 'ubuntu-options.ts', 'ubuntu-host.ts', 'ubuntu-placement.ts', 'ubuntu-part-d.ts', 'ubuntu-judgment.ts', 'ubuntu-launch-record.ts', 'server-cpu.ts'].map(f => `load/slice5/${f}`).concat([
   'load/harness-core/stages.ts', 'load/harness-core/cpusets.ts', 'load/harness-core/frequency-layout.ts', 'load/harness-core/frequency-container-args.ts',
@@ -56,7 +58,7 @@ export const harness = ['config.ts', 'judge.ts', 'fixture.ts', 'stack.ts', 'send
     'housekeeping-scope.conf', 'housekeeping-slice.conf', 'housekeeping-service.conf'].map(f => `load/harness-core/boot-796/${f}`),
   'load/channel-log.ts', 'load/channel-log.sql', 'load/compat.ts', 'load/compose.yml', 'load/delivery.ts', 'load/events.ts',
   'load/log-compare/database.ts', 'load/log-compare/diagnostics.ts', 'load/proxy-judgment.ts', 'load/proxy-target.ts',
-  'load/scheduler.ts', 'load/seed.ts', 'load/session-layout.ts', 'load/sessions.ts', 'web/src/api-schema.d.ts',
+  'load/scheduler.ts', 'load/seed.ts', 'load/session-layout.ts', 'load/sessions.ts', 'web/src/api-schema.d.ts', rehearsalTimingSource,
 ]);
 
 // The Mac nights keep their per-part retry budget. Ubuntu faults stop the session.
@@ -114,14 +116,24 @@ export async function runParts({ output, parts, plan, results, save, writePartDA
       if (part === 'A') for (const cell of plan.cellsA) { const r = await attempt('A', artifacts.runA(cell.name, round, arm), () => partARun(arm, round, cell)); if (r) results.push(r); }
       if (part === 'B') for (const cell of plan.cellsB) { const r = await attempt('B', artifacts.runB(cell, round, arm), () => partBRun(arm, round, cell)); if (r) results.push(r); }
       if (part === 'C') { const r = await attempt('C', `C-${round}-${arm}`, () => partCRun(arm, round)); if (r) results.push(...r); }
-      if (part === 'D') {
-        const r = await attempt('D', `D-${round}-${arm}`, rerun => partDRun(arm, round, rerun),
-          result => result.failure && (strict || confirmedPartDInfrastructure(result)) ? `infrastructure (${result.failure.evidence.join(', ')})` : undefined);
-        if (r) results.push(r);
-      }
       const saveResults = () => save(`${output}/${artifacts.results}`, results);
-      if (part === 'D') writePartDArtifact(artifacts.results, saveResults);
-      else saveResults();
+      if (part === 'D') {
+        const r = await attempt('D', `D-${round}-${arm}`, async rerun => {
+          const result = await partDRun(arm, round, rerun);
+          // A strict attempt can stop after Part D has written its round file.
+          if (strict) {
+            results.push(result);
+            writePartDArtifact(artifacts.results, saveResults);
+          }
+          return result;
+        },
+          result => result.failure && (strict ? result.failure.cause !== 'assertion' : confirmedPartDInfrastructure(result))
+            ? `${strict ? result.failure.cause : 'infrastructure'} (${result.failure.evidence.join(', ')})` : undefined);
+        if (!strict) {
+          if (r) results.push(r);
+          writePartDArtifact(artifacts.results, saveResults);
+        }
+      } else saveResults();
     }
   }
 }
@@ -139,7 +151,7 @@ export function finishNight({ output, parts, plan, results, save, writePartDArti
   armCommits: Record<Arm, string>;
   pins?: ArmCommits;
   invalidReasons?: string[];
-  rehearsalTime?: { wallMinutes: number; hardTimeoutMinutes: number; withinTimeout: boolean };
+  rehearsalTime?: { wallMinutes: number; projectedFullSessionMinutes: number | null; hardTimeoutMinutes: number; withinTimeout: boolean };
 }) {
   const runs = <T>(p: string) => results.filter(r => r.part === p) as T[];
   const scoredD = parts.includes('D') ? scorePartDFiles(output, readResults(output), plan.rounds, pins) : undefined;
@@ -281,10 +293,14 @@ if (import.meta.main) {
   const hash16 = (n: number) => createHash('sha256').update(`160/${n}`).digest().readUInt16BE(0);
   const bodies = { short: fixture.shortBody, long: longBody(hash16) };
 
-  async function withStack<T>(arm: Arm, id: string, limiter: { burst: number; refill: number }, body: (stack: Stack, seeded: Seeded, dir: string, privateDir: string) => Promise<T>) {
+  const stackOverheadMs: RehearsalStackTimes = {};
+  const primaryLoadMs = new WeakMap<Stack, number>();
+  async function withStack<T>(part: 'A' | 'B' | 'C', arm: Arm, id: string, limiter: { burst: number; refill: number }, body: (stack: Stack, seeded: Seeded, dir: string, privateDir: string) => Promise<T>) {
+    const started = rehearsal ? performance.now() : 0;
     const dir = `${output}/${artifacts.runs}/${id}`, privateDir = `${scratch}/${id}`;
     mkdirSync(dir, { recursive: true }); mkdirSync(privateDir, { mode: 0o700 });
     const stack = await startStack({ arm, id, project, source: source(arm), image: images[arm]!, privateDir, ...limiter, ...(ubuntu && { ubuntu: { placement: composePlacement, verify } }) });
+    let complete = false;
     try {
       const seeded = await seed(stack);
       stack.sql('CREATE EXTENSION IF NOT EXISTS pg_stat_statements;');
@@ -292,11 +308,14 @@ if (import.meta.main) {
         composeSha256: sha(`${source(arm)}/load/compose.yml`), deploySha256: Object.fromEntries(['init-db-roles.sh', 'db-roles.sql', 'db-role-settings.sql', 'db-grants.sql'].map(f => [f, sha(`${source(arm)}/deploy/${f}`)])),
         dbSettings: stack.sql("SELECT json_object_agg(name, setting) FROM pg_settings WHERE name IN ('max_wal_size','checkpoint_timeout','autovacuum','shared_buffers','max_connections','synchronous_commit')"),
         started: new Date().toISOString() });
-      return await body(stack, seeded, dir, privateDir);
+      const result = await body(stack, seeded, dir, privateDir);
+      complete = true;
+      return result;
     } finally {
       try { const logs = stack.dc('logs', '--no-color', '--timestamps', 'app'); writeFileSync(`${dir}/${artifacts.appLog}`, logs); } catch { cleanupErrors.push(`${id}: logs`); }
       try { stack.down(); } catch { cleanupErrors.push(`${id}: compose cleanup failed`); }
       rmSync(privateDir, { recursive: true, force: true });
+      if (rehearsal && complete) (stackOverheadMs[part] ??= []).push(performance.now() - started - (primaryLoadMs.get(stack) ?? 0));
     }
   }
   // Deterministic settled fixture; the checksum is taken before any API send.
@@ -315,10 +334,13 @@ if (import.meta.main) {
   async function generator(stack: Stack, privateDir: string, script: string, env: Record<string, string>, timeoutMs: number, name: string) {
     const options = ['--network', stack.network, '-v', `${resolve('.')}:/work:ro`, '-v', `${privateDir}:/fixture:ro`, '-w', '/work',
       '-e', 'BASE_URL=http://app:8080', ...Object.entries(env).flatMap(([k, v]) => ['-e', `${k}=${v}`])];
+    const timePrimaryLoad = rehearsal && script !== 'load/slice5/replay-ws-k6.ts';
+    const started = timePrimaryLoad ? performance.now() : 0;
     const r = ubuntu ? await runPlacedClient({ name, dir: privateDir, options: [...options, '-e', 'SLICE5_STAGE_MARKERS=1', '--user', `${process.getuid!()}:${process.getgid!()}`],
       image: k6, argv: ['k6', 'run', '--quiet', script], run, verify, timeoutMs,
-      onOutput: text => { if (text.includes('SLICE5_SAMPLING')) startSampling(); } })
+      onOutput: onOutputMarker('SLICE5_SAMPLING', startSampling) })
       : await run('docker', ['run', '--rm', '--name', name, ...options, k6, 'run', '--quiet', script], { env: stack.env, name, timeoutMs });
+    if (timePrimaryLoad) primaryLoadMs.set(stack, (primaryLoadMs.get(stack) ?? 0) + performance.now() - started);
     const line = r.stdout.split('\n').find(l => l.startsWith('SLICE5_RESULT '));
     const start = Number(/SLICE5_START (\d+)/.exec(r.stdout + r.stderr)?.[1]);
     return { code: r.code ?? 1, log: r.stderr, result: line ? JSON.parse(line.slice(14)) : undefined, start };
@@ -329,7 +351,7 @@ if (import.meta.main) {
 
   async function partARun(arm: Arm, round: number, cell: typeof partA.cells[number]): Promise<RunA> {
     const id = artifacts.runA(cell.name, round, arm);
-    return withStack(arm, id, { burst: partA.sendBurst, refill: partA.sendRefillPerSecond }, async (stack, seeded, dir, privateDir) => {
+    return withStack('A', arm, id, { burst: partA.sendBurst, refill: partA.sendRefillPerSecond }, async (stack, seeded, dir, privateDir) => {
       const { checksum, prefillMs, settings, applied } = prefill(stack, arm, seeded, seeded.channels.map(() => plan.perChannel));
       const body = bodies[cell.body];
       const retry = [];
@@ -386,7 +408,7 @@ if (import.meta.main) {
 
   async function partBRun(arm: Arm, round: number, cellName: string): Promise<RunB> {
     const cell = partA.cells.find(c => c.name === cellName)!, id = artifacts.runB(cellName, round, arm);
-    return withStack(arm, id, { burst: partB.sendBurst, refill: partB.sendRefillPerSecond }, async (stack, seeded, dir, privateDir) => {
+    return withStack('B', arm, id, { burst: partB.sendBurst, refill: partB.sendRefillPerSecond }, async (stack, seeded, dir, privateDir) => {
       const { checksum, settings } = prefill(stack, arm, seeded, seeded.channels.map(() => plan.perChannel));
       save(`${privateDir}/data.json`, { organization: seeded.organization, otherOrganization: seeded.otherOrganization, reader: seeded.reader,
         channels: cell.channels === 1 ? [seeded.channels[0]] : seeded.channels, body: bodies[cell.body], retry: [] });
@@ -417,7 +439,7 @@ if (import.meta.main) {
     for (const cellName of partC.cells) {
       if (plan.cellsC && !plan.cellsC.some(name => name === cellName)) continue;
       const id = artifacts.runC(cellName, round, arm);
-      const cell = await withStack(arm, id, { burst: partA.sendBurst, refill: partA.sendRefillPerSecond }, async (stack, seeded, dir, privateDir) => {
+      const cell = await withStack('C', arm, id, { burst: partA.sendBurst, refill: partA.sendRefillPerSecond }, async (stack, seeded, dir, privateDir) => {
         const sizes = seeded.channels.map((_, i) => plan.replaySizes[i] ?? 0);
         const { checksum, settings } = prefill(stack, arm, seeded, sizes);
         settle(stack);
@@ -509,13 +531,19 @@ if (import.meta.main) {
       thresholds, dbCommand: dbCommand(), node: process.version, machine: { platform: platform(), arch: arch(), release: release(), hostname: hostname(), cpus: cpus().length, memory: totalmem() },
       docker: ubuntu ? metadata.docker : JSON.parse(docker('info', '--format', '{"version":{{json .ServerVersion}},"cpus":{{json .NCPU}},"memory":{{json .MemTotal}}}')),
       harnessCommit: command('git', ['rev-parse', 'HEAD']), dirty: command('git', ['status', '--porcelain', '--untracked-files=no']) + command('git', ['status', '--porcelain', '--', 'load']),
-      harnessHashes: Object.fromEntries(harness.filter(existsSync).map(p => [p, sha(p)])), started: new Date().toISOString() });
+      harnessHashes: Object.fromEntries(harness.filter(p => (ubuntu || p !== rehearsalTimingSource) && existsSync(p)).map(p => [p, sha(p)])), started: new Date().toISOString() });
     saveMetadata();
     if (ubuntu && mode !== 'smoke' && metadata.dirty) throw new Error('Ubuntu rehearsal and recorded runs require a clean harness');
     status?.done('preflight');
     status?.enter('workload');
+    const runTimeline = (arm: Arm, round: number, rerun: boolean) => runPartD(arm, round, rerun, partDContext);
     await runParts(nightOutput, { attempt, strict: Boolean(ubuntu), partARun, partBRun, partCRun,
-      partDRun: (arm, round, rerun) => runPartD(arm, round, rerun, partDContext) });
+      partDRun: rehearsal ? async (arm, round, rerun) => {
+        const started = performance.now();
+        const result = await runTimeline(arm, round, rerun);
+        if (result.complete && !result.failure) (stackOverheadMs.D ??= []).push(performance.now() - started);
+        return result;
+      } : runTimeline });
     if (rehearsal && (!status?.sampling || results.some(r => r.part === 'A' ? r.steps.some(step => stepIncomplete(step).length)
       : r.part === 'B' || r.part === 'C' ? !evidenceComplete(r.evidence) : !r.complete)))
       throw new Error('Rehearsal sample evidence incomplete');
@@ -549,7 +577,8 @@ if (import.meta.main) {
       cleanupErrors.push('scratch cleanup failed');
     }
     const wallMinutes = (performance.now() - wallStarted) / 60_000;
-    const rehearsalTime = rehearsal ? { wallMinutes, hardTimeoutMinutes: config.hardTimeoutMinutes,
+    const rehearsalTime = rehearsal && ubuntu ? { wallMinutes, hardTimeoutMinutes: config.hardTimeoutMinutes,
+      projectedFullSessionMinutes: projectedSessionMinutes(ubuntu.parts, stackOverheadMs),
       withinTimeout: wallMinutes < config.hardTimeoutMinutes && interruption() !== 'hard timeout' } : undefined;
     if (ubuntu && wallMinutes >= config.hardTimeoutMinutes) invalidReasons.push('session exceeded the hard timeout');
     let exitCode = 1;
@@ -558,7 +587,7 @@ if (import.meta.main) {
         pins: ubuntu?.commits, invalidReasons, rehearsalTime });
     };
     if (status) {
-      if (rehearsalTime) console.log(`slice5: rehearsal ${wallMinutes.toFixed(2)} min / ${config.hardTimeoutMinutes} min hard timeout`);
+      if (rehearsalTime) console.log(`slice5: rehearsal observed ${wallMinutes.toFixed(2)} min, full session projected ${rehearsalTime.projectedFullSessionMinutes?.toFixed(2) ?? 'n/a'} min (report only), hard timeout ${config.hardTimeoutMinutes} min`);
       status.enter('aggregation');
       const finalStatus = status.finish(summarize, { get failed() { return exitCode !== 0; }, interrupted: Boolean(interruption()),
         get invalidEvidence() { return invalidReasons.length > 0 || cleanupErrors.length > 0; }, summaryInvalidates: true });

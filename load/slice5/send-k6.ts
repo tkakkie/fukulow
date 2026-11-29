@@ -40,7 +40,7 @@ function initialize(lane: string) {
 let sampling = false;
 function markSampling(window: string) {
   if (__ENV.SLICE5_STAGE_MARKERS && (window === 'all' ? execution.scenario.iterationInTest === 0 :
-    window === 'measured' && execution.vu.idInTest === 1 && !sampling)) {
+    window === 'measured' && !sampling)) {
     sampling = true;
     console.log('SLICE5_SAMPLING');
   }

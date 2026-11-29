@@ -141,7 +141,7 @@ test('PostgreSQL log collection records the allowlisted markers only, and report
 
 type Summary = { failed: boolean; cleanupErrors: string[]; verdicts: Verdict[] };
 type Options = { dbUnavailable?: boolean; inspect?: string | Error; postgresLog?: string | Error; halfCreated?: boolean;
-  failWrites?: string[]; failLastAggregate?: boolean };
+  failWrites?: string[]; failLastAggregate?: boolean; strict?: boolean; stopsWith?: RegExp };
 
 async function exercise(runs: [Arm, number][], outputs: Cargo[], options: Options = {}) {
   const dir = mkdtempSync(`${tmpdir()}/slice5-run-test-`);
@@ -198,10 +198,10 @@ async function exercise(runs: [Arm, number][], outputs: Cargo[], options: Option
     randomUUID: () => password,
   };
   const run = async () => { assert.ok(outputs[invocations], 'unexpected Cargo invocation'); return outputs[invocations++]; };
-  const full = { B: 'b975ffa', A: 'f7fe08a' };
+  const full = options.strict ? nights.u2.commits : { B: 'b975ffa', A: 'f7fe08a' };
   const results: RunD[] = [], faults: string[] = [], cleanupErrors: string[] = [];
   const check = () => {}, interruption = () => '', logError = () => {};
-  const attempt = createAttempt(check, interruption, faults, logError);
+  const attempt = createAttempt(check, interruption, faults, logError, options.strict ? () => true : undefined);
   const writePartDArtifact = createPartDArtifactWriter(cleanupErrors, logError);
   const context = { output: dir, project: 'unit-test', full, smoke: false, source: () => '/unused', timelineEnvironment: () => timelineEnv({}),
     save, run, check, interruption, cleanupErrors, writePartDArtifact };
@@ -209,15 +209,17 @@ async function exercise(runs: [Arm, number][], outputs: Cargo[], options: Option
   for (const [arm, round] of runs) (plan.rounds[round - 1] ??= []).push(arm);
   const output = { output: dir, parts: ['D'], plan, results, save, writePartDArtifact };
   try {
-    await runParts(output, {
-      attempt,
+    const runNight = runParts(output, {
+      attempt, strict: options.strict,
       partARun: async () => assert.fail('unexpected Part A'),
       partBRun: async () => assert.fail('unexpected Part B'),
       partCRun: async () => assert.fail('unexpected Part C'),
       partDRun: (arm, round, rerun) => runPartD(arm, round, rerun, context, io),
     });
-    const exitCode = finishNight(output, { scope: 'test', night: '2', smoke: false, failed: false,
-      interrupted: interruption(), faults, cleanupErrors, armCommits: full });
+    if (options.stopsWith) await assert.rejects(runNight, options.stopsWith);
+    else await runNight;
+    const exitCode = finishNight(output, { scope: 'test', night: options.strict ? 'u2' : '2', smoke: false, failed: false,
+      interrupted: interruption(), faults, cleanupErrors, armCommits: full, pins: options.strict ? full : undefined });
     let mergedReport = '';
     if (options.failLastAggregate) {
       writeFileSync(`${dir}/metadata.json`, JSON.stringify({ night: '2', parts: ['B', 'C', 'D'], smoke: false }));
@@ -229,11 +231,36 @@ async function exercise(runs: [Arm, number][], outputs: Cargo[], options: Option
     assert.equal(invocations, outputs.length);
     assert.equal(containerPresent, false);
     assert.ok(nightSummary);
-    return { results, faults, exitCode, saved, logs, starts, writes, containerCalls, nightSummary, mergedReport };
+    const aggregate = report.readResults(dir);
+    return { results, aggregate, faults, exitCode, saved, logs, starts, writes, containerCalls, nightSummary, mergedReport };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 }
+
+test('strict Ubuntu Part D saves an Arm A assertion as FAIL without an infrastructure fault or rerun', async () => {
+  const { aggregate, saved, faults, starts, nightSummary, exitCode } = await exercise([['B', 1], ['A', 1], ['A', 2]], [success, assertion, success], { strict: true });
+  assert.equal(starts, 3);
+  assert.deepEqual(faults, []);
+  assert.deepEqual(aggregate, JSON.parse(JSON.stringify([...saved.values()])));
+  assert.equal(aggregate?.[1].part, 'D');
+  assert.equal(nightSummary.verdicts[0].status, 'FAIL');
+  assert.match(nightSummary.verdicts[0].reasons.join(' '), /A1: assertion/);
+  assert.doesNotMatch(nightSummary.verdicts[0].reasons.join(' '), /disagrees/);
+  assert.equal(nightSummary.failed, true);
+  assert.equal(exitCode, 1);
+});
+
+test('strict Ubuntu Part D saves a timeout as a result-failure and stops without rerun', async () => {
+  const { aggregate, saved, faults, starts, nightSummary } = await exercise([['B', 1], ['A', 1]], [timeout], {
+    strict: true, stopsWith: /D-1-B: result-failure/,
+  });
+  assert.equal(starts, 1);
+  assert.deepEqual(aggregate, JSON.parse(JSON.stringify([...saved.values()])));
+  assert.match(faults[0], /^D-1-B: result-failure: timeout \(/);
+  assert.equal(nightSummary.verdicts[0].status, 'INVALID');
+  assert.doesNotMatch(nightSummary.verdicts[0].reasons.join(' '), /disagrees/);
+});
 
 test('A assertion with live PostgreSQL stays FAIL and sets summary.failed without a rerun', async () => {
   const { results, saved, logs, faults, starts, nightSummary, exitCode, containerCalls } = await exercise([['A', 1]], [assertion]);

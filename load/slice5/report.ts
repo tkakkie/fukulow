@@ -162,7 +162,7 @@ export function verdicts(n1: Night, n2: Night): { problems: string[]; verdicts: 
     ...partB.cells.map(c => judgePartB(runs<RunB>('B').map(r => judgeIdentity(r, pins)), c)),
     ...partC.cells.map(c => judgePartC(runs<RunC>('C').map(r => judgeIdentity(r, pins, pins)), c, pins)), ...(n2.partD?.verdicts ?? judgePartD([]))];
   // A run-level problem turns every PASS into INVALID; FAIL and INVESTIGATE stay visible.
-  if (problems.length) list = list.map(v => pins || v.status === 'PASS' ? { ...v, status: 'INVALID' as Status, reasons: [...v.reasons, ...problems], ...(pins && { metrics: [] }) } : v);
+  if (problems.length) list = list.map(v => v.status === 'PASS' ? { ...v, status: 'INVALID' as Status, reasons: [...v.reasons, ...problems], ...(pins && { metrics: [] }) } : v);
   return { problems, verdicts: list, overall: worst(list.map(v => v.status).filter(s => s !== 'REPORT ONLY')) };
 }
 

@@ -1,7 +1,7 @@
 import { accessSync, constants, readFileSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, relative } from 'node:path';
 import { partD } from './config.ts';
-import type { RunChild } from './child.ts';
+import type { OnOutput, RunChild } from './child.ts';
 import { runPlacedClient, type VerifyPlacement } from './ubuntu-placement.ts';
 import { docker } from './stack.ts';
 
@@ -38,7 +38,7 @@ export function checkUbuntuPartDBinary(source: string) {
   return { path, image };
 }
 
-export function runUbuntuPartDBinary(o: { source: string; dir: string; name: string; env: NodeJS.ProcessEnv; run: RunChild; verify: VerifyPlacement; onOutput?: (s: string) => void }) {
+export function runUbuntuPartDBinary(o: { source: string; dir: string; name: string; env: NodeJS.ProcessEnv; run: RunChild; verify: VerifyPlacement; onOutput?: OnOutput }) {
   const { path, image } = checkUbuntuPartDBinary(o.source);
   const env = ['DATABASE_URL', 'MEASURE_TOPICS'].flatMap(k => o.env[k] === undefined ? [] : ['-e', `${k}=${o.env[k]}`]);
   return runPlacedClient({ ...o, image, timeoutMs: 30 * 60_000,

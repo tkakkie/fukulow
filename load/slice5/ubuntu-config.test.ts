@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { dbSettings, fixture, nights, partA, partB, partC, partD, rounds, thresholds, validity } from './config.ts';
+import { dbSettings, fixture, insertAutovacuumOff, nights, partA, partB, partC, partD, rounds, thresholds, validity } from './config.ts';
 
 test('Ubuntu inherits the frozen night 3 criteria and workload', () => {
   assert.deepEqual(thresholds, {
@@ -22,6 +22,7 @@ test('Ubuntu inherits the frozen night 3 criteria and workload', () => {
     partAMessages: 1_000_000, perChannel: 5000, shortBody: 'Load test message', longScalars: 4000,
     replayChannels: [{ name: '1M', messages: 1_000_000 }, { name: '100k', messages: 100_000 }] });
   assert.deepEqual(dbSettings, { max_wal_size: '8GB', checkpoint_timeout: '30min' });
+  assert.deepEqual(insertAutovacuumOff, ['messages', 'channel_log']);
   assert.deepEqual(rounds, [['B', 'A'], ['A', 'B'], ['B', 'A']]);
 });
 

@@ -8,7 +8,7 @@ import { containerCpuArgs } from '../harness-core/frequency-container-args.ts';
 import { workloadLabelArgs } from './ubuntu-options.ts';
 import { runUbuntuPartDBinary } from './ubuntu-part-d.ts';
 import type { VerifyPlacement } from './ubuntu-placement.ts';
-import type { RunChild } from './child.ts';
+import { onOutputMarker, type RunChild } from './child.ts';
 
 type Context = {
   output: string;
@@ -99,7 +99,7 @@ export async function runPartD(arm: Arm, round: number, rerun: boolean, context:
     stage = 'Cargo launch';
     const env = { ...timelineEnvironment(), DATABASE_URL: `postgres://postgres:${password}@127.0.0.1:${port}/postgres` };
     cargo = ubuntu ? await runUbuntuPartDBinary({ source: source(arm), dir: ubuntu.staging, name: `${name}-client`, env, run, verify: ubuntu.verify,
-      onOutput: text => { if (/^TOPIC_DATA topics=/m.test(text)) ubuntu.startSampling(); } })
+      onOutput: onOutputMarker('\nTOPIC_DATA topics=', ubuntu.startSampling) })
       : await run('cargo', ['test', '--locked', '--release', '-p', 'fukulow-server', '--lib', partD.target, '--', '--ignored', '--nocapture'], { cwd: source(arm),
       env, timeoutMs: 30 * 60_000 });
   } catch {
