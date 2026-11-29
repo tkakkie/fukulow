@@ -1,5 +1,11 @@
 use axum::serve::ListenerExt;
-use fukulow_server::{AppState, ServeOptions, database::MigrationFailure};
+use fukulow_server::{
+    AllowedHost, AppState, ServeOptions,
+    auth::SignInThrottle,
+    database::{MigrationFailure, PoolConfig},
+    messages::{SendLimit, search::SearchEngine},
+    realtime::AllowedOrigins,
+};
 use sqlx::postgres::PgPoolOptions;
 
 mod init;
@@ -80,72 +86,37 @@ async fn server_main(command: Vec<String>) -> Result<(), Box<dyn std::error::Err
         }
         _ => return Err(USAGE.into()),
     }
-    let send_buffer = measurement_listener::send_buffer(
-        optional_env(measurement_listener::SEND_BUFFER_ENV)?.as_deref(),
-    )?;
-    fukulow_server::messages::reactions::ReactionEmojiSet::load_embedded()?;
-    let setup_token = std::env::var("FUKULOW_SETUP_TOKEN")
-        .ok()
-        .filter(|value| !matches!(value.trim(), "" | "setup-token-local-test-only"))
-        .ok_or("FUKULOW_SETUP_TOKEN must be set to a private, random, nonblank UTF-8 token")?;
-    let database_url = database_url()?;
-    let origins = optional_env("FUKULOW_WS_ALLOWED_ORIGINS")?;
-    let ws_allowed_origins =
-        fukulow_server::realtime::AllowedOrigins::configured(origins.as_deref())?;
-    let proxy_peers = optional_env("FUKULOW_TRUSTED_PROXIES")?;
-    let proxy_header = optional_env("FUKULOW_CLIENT_IP_HEADER")?;
-    let sign_in_throttle = fukulow_server::auth::SignInThrottle::with_proxy_config(
-        proxy_peers.as_deref(),
-        proxy_header.as_deref(),
-    )?;
-    let cookie_secure = match std::env::var("FUKULOW_COOKIE_SECURE").as_deref() {
-        Ok("false") => false,
-        Ok("true") | Err(std::env::VarError::NotPresent) => true,
-        _ => return Err("FUKULOW_COOKIE_SECURE must be true or false".into()),
-    };
-    let allowed_host = match std::env::var("FUKULOW_ALLOWED_HOST") {
-        Ok(value) => fukulow_server::AllowedHost::configured(&value)?,
-        Err(std::env::VarError::NotPresent) => Default::default(),
-        Err(_) => return Err("FUKULOW_ALLOWED_HOST must be valid text".into()),
-    };
-    let search_engine = match std::env::var("FUKULOW_SEARCH_ENGINE") {
-        Ok(value) => fukulow_server::messages::search::SearchEngine::configured(Some(&value))?,
-        Err(std::env::VarError::NotPresent) => Default::default(),
-        Err(_) => return Err("FUKULOW_SEARCH_ENGINE must be disabled or d3r".into()),
-    };
-    let send_limit = fukulow_server::messages::SendLimit::configured(
-        optional_env("FUKULOW_SEND_BURST")?.as_deref(),
-        optional_env("FUKULOW_SEND_REFILL_PER_SECOND")?.as_deref(),
-    )?;
-    let addr = listen_address()?;
-    let pool = fukulow_server::database::PoolConfig::from_env()?
-        .connect(&database_url)
+    let config = ServerConfig::from_env()?;
+    let pool = config
+        .pool_config
+        .connect(&config.database_url)
         .await
         .map_err(database_connection_error)?;
     fukulow_server::database::validate_server_version(&pool).await?;
-    fukulow_server::database::PoolConfig::validate_app_role(&pool).await?;
+    PoolConfig::validate_app_role(&pool).await?;
     let pool_metrics = tokio::spawn(fukulow_server::database::report_pool_periodically(
         pool.clone(),
     ));
     fukulow_server::database::validate_migrations(&pool).await?;
-    let listener = tokio::net::TcpListener::bind(&addr)
+    let listener = tokio::net::TcpListener::bind(&config.addr)
         .await
         .map_err(|_| "Listener bind failed; set FUKULOW_ADDR to a local host and available port")?;
     // Before serving; kept after the bind so the #151 baseline patch context is unchanged.
-    fukulow_server::database::PoolConfig::validate_session(&pool).await?;
+    PoolConfig::validate_session(&pool).await?;
     tracing::info!(target: "fukulow", event = "server_listening");
     let signal = fukulow_server::signal()?;
     let shutdown = fukulow_server::shutdown::Shutdown::default();
-    let invite_cleanup = tokio::spawn(fukulow_server::auth::invites::cleanup::run(pool.clone(), {
+    let cancelled = || {
         let shutdown = shutdown.clone();
         async move { shutdown.cancelled().await }
-    }));
+    };
+    let invite_cleanup = tokio::spawn(fukulow_server::auth::invites::cleanup::run(
+        pool.clone(),
+        cancelled(),
+    ));
     let reclamation = tokio::spawn(fukulow_server::channels::dms::reclamation::run(
         pool.clone(),
-        {
-            let shutdown = shutdown.clone();
-            async move { shutdown.cancelled().await }
-        },
+        cancelled(),
     ));
     let receipt_expiry = tokio::spawn(fukulow_server::messages::receipts::purge_periodically(
         pool.clone(),
@@ -153,46 +124,119 @@ async fn server_main(command: Vec<String>) -> Result<(), Box<dyn std::error::Err
     ));
     let metrics = tokio::spawn(fukulow_server::observability::report_periodically());
     let revocation_holds_sampler = fukulow_server::spawn_revocation_holds_sampler();
+    let background_tasks = [
+        (revocation_holds_sampler, false),
+        (Some(invite_cleanup), true),
+        (Some(receipt_expiry), true),
+        (Some(reclamation), true),
+        (Some(metrics), false),
+        (Some(pool_metrics), false),
+    ];
     let completed = fukulow_server::serve(
-        listener.tap_io(move |stream| measurement_listener::apply(stream, send_buffer)),
+        listener.tap_io(move |stream| measurement_listener::apply(stream, config.send_buffer)),
         AppState {
             pool,
             shutdown,
-            cookie_secure,
-            setup_token,
-            sign_in_throttle,
+            cookie_secure: config.cookie_secure,
+            setup_token: config.setup_token,
+            sign_in_throttle: config.sign_in_throttle,
             account_security_throttle: Default::default(),
-            message_delivery: fukulow_server::messages::Delivery::with_send_limit(send_limit),
+            message_delivery: fukulow_server::messages::Delivery::with_send_limit(
+                config.send_limit,
+            ),
             session_changes: Default::default(),
             session_cleanup: Default::default(),
-            ws_allowed_origins,
+            ws_allowed_origins: config.ws_allowed_origins,
             socket_gate: Default::default(),
         },
-        ServeOptions {
-            search_engine,
-            allowed_host,
-        },
+        config.serve_options,
         signal,
         fukulow_server::DRAIN_TIMEOUT,
     )
     .await?;
-    if let Some(sampler) = revocation_holds_sampler {
-        sampler.abort();
+    for (task, await_on_abort) in background_tasks {
+        if let Some(task) = task {
+            task.abort();
+            if await_on_abort {
+                let _ = task.await;
+            }
+        }
     }
-    invite_cleanup.abort();
-    let _ = invite_cleanup.await;
-    receipt_expiry.abort();
-    let _ = receipt_expiry.await;
-    reclamation.abort();
-    let _ = reclamation.await;
-    metrics.abort();
-    pool_metrics.abort();
     if !completed {
         tracing::warn!(target: "fukulow", event = "shutdown_drain_deadline", send_outcomes = "unknown");
         // Runtime destruction can outlast the drain deadline while blocking tasks finish.
         std::process::exit(0);
     }
     Ok(())
+}
+
+struct ServerConfig {
+    send_buffer: Option<usize>,
+    setup_token: String,
+    database_url: String,
+    ws_allowed_origins: AllowedOrigins,
+    sign_in_throttle: SignInThrottle,
+    cookie_secure: bool,
+    serve_options: ServeOptions,
+    send_limit: SendLimit,
+    addr: String,
+    pool_config: PoolConfig,
+}
+
+impl ServerConfig {
+    fn from_env() -> Result<Self, Box<dyn std::error::Error>> {
+        let send_buffer = measurement_listener::send_buffer(
+            optional_env(measurement_listener::SEND_BUFFER_ENV)?.as_deref(),
+        )?;
+        fukulow_server::messages::reactions::ReactionEmojiSet::load_embedded()?;
+        let setup_token = std::env::var("FUKULOW_SETUP_TOKEN")
+            .ok()
+            .filter(|value| !matches!(value.trim(), "" | "setup-token-local-test-only"))
+            .ok_or("FUKULOW_SETUP_TOKEN must be set to a private, random, nonblank UTF-8 token")?;
+        let database_url = database_url()?;
+        let origins = optional_env("FUKULOW_WS_ALLOWED_ORIGINS")?;
+        let ws_allowed_origins = AllowedOrigins::configured(origins.as_deref())?;
+        let proxy_peers = optional_env("FUKULOW_TRUSTED_PROXIES")?;
+        let proxy_header = optional_env("FUKULOW_CLIENT_IP_HEADER")?;
+        let sign_in_throttle =
+            SignInThrottle::with_proxy_config(proxy_peers.as_deref(), proxy_header.as_deref())?;
+        let cookie_secure = match std::env::var("FUKULOW_COOKIE_SECURE").as_deref() {
+            Ok("false") => false,
+            Ok("true") | Err(std::env::VarError::NotPresent) => true,
+            _ => return Err("FUKULOW_COOKIE_SECURE must be true or false".into()),
+        };
+        let allowed_host = match std::env::var("FUKULOW_ALLOWED_HOST") {
+            Ok(value) => AllowedHost::configured(&value)?,
+            Err(std::env::VarError::NotPresent) => Default::default(),
+            Err(_) => return Err("FUKULOW_ALLOWED_HOST must be valid text".into()),
+        };
+        let search_engine = match std::env::var("FUKULOW_SEARCH_ENGINE") {
+            Ok(value) => SearchEngine::configured(Some(&value))?,
+            Err(std::env::VarError::NotPresent) => Default::default(),
+            Err(_) => return Err("FUKULOW_SEARCH_ENGINE must be disabled or d3r".into()),
+        };
+        let send_limit = SendLimit::configured(
+            optional_env("FUKULOW_SEND_BURST")?.as_deref(),
+            optional_env("FUKULOW_SEND_REFILL_PER_SECOND")?.as_deref(),
+        )?;
+        let addr = listen_address()?;
+        let pool_config = PoolConfig::from_env()?;
+        Ok(Self {
+            send_buffer,
+            setup_token,
+            database_url,
+            ws_allowed_origins,
+            sign_in_throttle,
+            cookie_secure,
+            serve_options: ServeOptions {
+                search_engine,
+                allowed_host,
+            },
+            send_limit,
+            addr,
+            pool_config,
+        })
+    }
 }
 
 async fn migration_pool() -> Result<sqlx::PgPool, Box<dyn std::error::Error>> {
