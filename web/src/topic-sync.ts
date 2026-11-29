@@ -25,7 +25,7 @@ export function createTopicSync(options: SyncOptions & { topicsApi?: TopicsApi; 
   } })
   const topics = createTopics(sync, { api: options.topicsApi ?? topicsApi(options.organizationId ?? ''),
     requestTimeoutMs: options.requestTimeoutMs, activity: options.activity,
-    initialTimeline: options.initialTimeline, isDm: options.isDm })
+    initialTimeline: options.initialTimeline, isDm: options.isDm, channelAccess: options.channelAccess })
   function resolveDm(channel: string) {
     if (options.isDm?.(channel)) options.initialTimeline?.discard(channel)
     const c = sync.get().channels[channel]
