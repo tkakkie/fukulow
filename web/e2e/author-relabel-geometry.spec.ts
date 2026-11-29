@@ -1,6 +1,70 @@
-import { expect, test, type APIRequestContext, type Browser, type Page } from '@playwright/test'
+import { expect, test, type APIRequestContext, type Browser, type Locator, type Page } from '@playwright/test'
 import type { components } from '../src/api-schema.d.ts'
 import { createChannel, secretSafe, signInOwner } from './helpers.ts'
+
+const mainComposer = (page: Page) => page.locator('#main-content').getByRole('textbox', { name: 'メッセージ', exact: true })
+
+async function measureRevealBounds(row: Locator) {
+  return row.evaluate((el) => {
+    const scrollEl = el.closest('.timeline-scroll')!
+    const revealEl = el.querySelector('.ui-message-row__sender-full')!
+    const scrollRect = scrollEl.getBoundingClientRect()
+    const revealRect = revealEl.getBoundingClientRect()
+    const clientLeft = scrollRect.left + scrollEl.clientLeft
+    const clientTop = scrollRect.top + scrollEl.clientTop
+    const clientRight = clientLeft + scrollEl.clientWidth
+    const clientBottom = clientTop + scrollEl.clientHeight
+    return {
+      revealTop: revealRect.top,
+      revealBottom: revealRect.bottom,
+      revealLeft: revealRect.left,
+      revealRight: revealRect.right,
+      revealWidth: revealRect.width,
+      revealHeight: revealRect.height,
+      scrollClientTop: clientTop,
+      scrollClientBottom: clientBottom,
+      scrollClientLeft: clientLeft,
+      scrollClientRight: clientRight,
+      innerWidth: window.innerWidth,
+      innerHeight: window.innerHeight,
+    }
+  })
+}
+
+async function expectRevealInsideBounds(row: Locator, reveal: Locator) {
+  await expect(reveal).toBeVisible()
+  await expect
+    .poll(async () => {
+      const g = await measureRevealBounds(row)
+      return (
+        g.revealWidth > 0 &&
+        g.revealHeight > 0 &&
+        g.revealTop >= g.scrollClientTop - 0.5 &&
+        g.revealBottom <= g.scrollClientBottom + 0.5 &&
+        g.revealLeft >= g.scrollClientLeft - 0.5 &&
+        g.revealRight <= g.scrollClientRight + 0.5 &&
+        g.revealTop >= 0 &&
+        g.revealBottom <= g.innerHeight + 0.5 &&
+        g.revealLeft >= 0 &&
+        g.revealRight <= g.innerWidth + 0.5
+      )
+    })
+    .toBe(true)
+
+  const g = await measureRevealBounds(row)
+  expect(g.revealWidth).toBeGreaterThan(0)
+  expect(g.revealHeight).toBeGreaterThan(0)
+  // Whole reveal bounding box must stay inside the timeline scrollport's client rect (all four edges).
+  expect(g.revealTop).toBeGreaterThanOrEqual(g.scrollClientTop - 0.5)
+  expect(g.revealBottom).toBeLessThanOrEqual(g.scrollClientBottom + 0.5)
+  expect(g.revealLeft).toBeGreaterThanOrEqual(g.scrollClientLeft - 0.5)
+  expect(g.revealRight).toBeLessThanOrEqual(g.scrollClientRight + 0.5)
+  // Whole reveal bounding box must also stay inside the viewport (all four edges).
+  expect(g.revealTop).toBeGreaterThanOrEqual(0)
+  expect(g.revealBottom).toBeLessThanOrEqual(g.innerHeight + 0.5)
+  expect(g.revealLeft).toBeGreaterThanOrEqual(0)
+  expect(g.revealRight).toBeLessThanOrEqual(g.innerWidth + 0.5)
+}
 
 async function createMemberWithName(
   ownerRequest: APIRequestContext,
@@ -185,26 +249,17 @@ test('narrow-width sender relabel from メンバー to a long deactivated name c
   expect(ariaSnapshot).toContain('（無効）')
 
   const assertRevealUnclippedInViewport = async () => {
-    await expect(reveal).toBeVisible()
+    await expectRevealInsideBounds(row, reveal)
     await expect(reveal).toHaveText(`${longName}（無効）`)
     const box = await reveal.evaluate((el) => {
-      const rect = el.getBoundingClientRect()
       return {
-        left: rect.left,
-        right: rect.right,
-        width: rect.width,
-        height: rect.height,
         scrollWidth: el.scrollWidth,
         clientWidth: el.clientWidth,
         innerWidth: window.innerWidth,
         docScrollWidth: document.documentElement.scrollWidth,
       }
     })
-    expect(box.width).toBeGreaterThan(0)
-    expect(box.height).toBeGreaterThan(0)
     expect(box.scrollWidth).toBeLessThanOrEqual(box.clientWidth + 1)
-    expect(box.left).toBeGreaterThanOrEqual(0)
-    expect(box.right).toBeLessThanOrEqual(box.innerWidth + 0.5)
     expect(box.docScrollWidth).toBeLessThanOrEqual(box.innerWidth)
   }
 
@@ -336,43 +391,156 @@ test('long sender name reveal at bottom edge of 320px timeline stays inside scro
 
   await article.focus()
   await expect(article).toBeFocused()
-  await expect(reveal).toBeVisible()
+  await expectRevealInsideBounds(row, reveal)
   await expect(reveal).toHaveText(`${longName}（無効）`)
-
-  const geometry = await row.evaluate((el) => {
-    const scrollEl = el.closest('.timeline-scroll')!
-    const revealEl = el.querySelector('.ui-message-row__sender-full')!
-    const scrollRect = scrollEl.getBoundingClientRect()
-    const revealRect = revealEl.getBoundingClientRect()
-    return {
-      revealTop: revealRect.top,
-      revealBottom: revealRect.bottom,
-      revealLeft: revealRect.left,
-      revealRight: revealRect.right,
-      scrollTop: scrollRect.top,
-      scrollBottom: scrollRect.bottom,
-      scrollLeft: scrollRect.left,
-      scrollRight: scrollRect.right,
-      innerWidth: window.innerWidth,
-      innerHeight: window.innerHeight,
-    }
-  })
-
-  // Whole reveal bounding box must stay inside the timeline scrollport's visible rect (all four edges).
-  expect(geometry.revealTop).toBeGreaterThanOrEqual(geometry.scrollTop - 0.5)
-  expect(geometry.revealBottom).toBeLessThanOrEqual(geometry.scrollBottom + 0.5)
-  expect(geometry.revealLeft).toBeGreaterThanOrEqual(geometry.scrollLeft - 0.5)
-  expect(geometry.revealRight).toBeLessThanOrEqual(geometry.scrollRight + 0.5)
-
-  // Whole reveal bounding box must also stay inside the viewport (all four edges).
-  expect(geometry.revealTop).toBeGreaterThanOrEqual(0)
-  expect(geometry.revealBottom).toBeLessThanOrEqual(geometry.innerHeight + 0.5)
-  expect(geometry.revealLeft).toBeGreaterThanOrEqual(0)
-  expect(geometry.revealRight).toBeLessThanOrEqual(geometry.innerWidth + 0.5)
 
   // Reveal must remain aria-hidden and must not intercept row keyboard shortcuts (Esc returns focus to Composer).
   await expect(reveal).toHaveAttribute('aria-hidden', 'true')
   await page.keyboard.press('Escape')
   await expect(article).not.toBeFocused()
+  await expect(mainComposer(page)).toBeFocused()
   await expect(reveal).toHaveCount(0)
+})
+
+test('focused sender reveal hides when scrolled out of view and returns in bounds without moving focus', async ({
+  page,
+  browser,
+}) => {
+  const org = await signInOwner(page.request)
+  const channel = await createChannel(page.request, org, `relabel-scroll-${crypto.randomUUID().slice(0, 8)}`)
+  const longName = 'とても長い表示名のメンバー太郎さんテスト用スクロール範囲外非表示確認'
+  const author = await createMemberWithName(page.request, browser, org, longName)
+  let targetMsg: components['schemas']['Message']
+  try {
+    targetMsg = await postMessage(author.context.request, org, channel.id, '対象メッセージ本文')
+    const fillerBody = Array.from({ length: 6 }, (_, line) => `スクロール確認用の後続行 ${line + 1}`).join('\n')
+    for (let i = 0; i < 6; i += 1) {
+      await postMessage(page.request, org, channel.id, `${fillerBody} (${i + 1})`)
+    }
+  } finally {
+    await author.context.close()
+  }
+  const deactivated = await secretSafe(() =>
+    page.request.post(`/api/v1/orgs/${org}/members/${author.memberId}/deactivate`),
+  )
+  expect(deactivated.ok()).toBe(true)
+
+  await page.setViewportSize({ width: 320, height: 640 })
+  await page.goto(`/o/${org}/c/${channel.id}`)
+
+  const scrollContainer = page.locator('.timeline-scroll')
+  await expect
+    .poll(async () => scrollContainer.evaluate((el) => el.scrollHeight > el.clientHeight + 250))
+    .toBe(true)
+
+  // Scroll to the top so targetMsg is visible at the top of the scrollport.
+  await scrollContainer.evaluate((el) => {
+    el.scrollTop = 0
+  })
+
+  const row = page.locator(`[data-message-id="${targetMsg.id}"]`)
+  const article = row.locator('article.ui-message-row')
+  const sender = row.locator('.ui-message-row__sender')
+  const reveal = row.locator('.ui-message-row__sender-full')
+
+  await expect(row).toBeVisible()
+  await expect(sender).toHaveText(`${longName}（無効）`)
+
+  await article.focus()
+  await expect(article).toBeFocused()
+  await expectRevealInsideBounds(row, reveal)
+
+  // Scroll the focused row's header completely above the visible scrollport (within 560px overscan so it stays mounted).
+  await row.evaluate((el) => {
+    const scrollEl = el.closest('.timeline-scroll')!
+    const metaEl = el.querySelector('.ui-message-row__meta')!
+    const scrollRect = scrollEl.getBoundingClientRect()
+    const clientTop = scrollRect.top + scrollEl.clientTop
+    const metaRect = metaEl.getBoundingClientRect()
+    const delta = metaRect.bottom - clientTop + 80
+    scrollEl.scrollTop += Math.max(120, Math.ceil(delta))
+  })
+
+  await expect(article).toBeFocused()
+  await expect(reveal).toBeHidden()
+
+  // Scroll back into view: focus never moved, and the reveal returns inside bounds.
+  await scrollContainer.evaluate((el) => {
+    el.scrollTop = 0
+  })
+  await expect(article).toBeFocused()
+  await expectRevealInsideBounds(row, reveal)
+  await expect(reveal).toHaveText(`${longName}（無効）`)
+
+  await page.keyboard.press('Escape')
+  await expect(mainComposer(page)).toBeFocused()
+  await expect(reveal).toHaveCount(0)
+})
+
+test('open sender reveal stays inside scrollport client rect when timeline height shrinks', async ({
+  page,
+  browser,
+}) => {
+  const org = await signInOwner(page.request)
+  const channel = await createChannel(page.request, org, `relabel-shrink-${crypto.randomUUID().slice(0, 8)}`)
+  const longName =
+    'とても長い表示名のメンバー太郎さんテスト用さらに長い表示名でタイムラインの高さ縮小時にもスクロール領域からはみ出さないことを確認するためのとても長い名前テストデータ'
+  const author = await createMemberWithName(page.request, browser, org, longName)
+  let targetMsg: components['schemas']['Message']
+  try {
+    targetMsg = await postMessage(author.context.request, org, channel.id, '高さ縮小確認用の対象メッセージ')
+    const fillerBody = Array.from({ length: 5 }, (_, line) => `高さ縮小確認用の後続行 ${line + 1}`).join('\n')
+    for (let i = 0; i < 4; i += 1) {
+      await postMessage(page.request, org, channel.id, `${fillerBody} (${i + 1})`)
+    }
+  } finally {
+    await author.context.close()
+  }
+  const deactivated = await secretSafe(() =>
+    page.request.post(`/api/v1/orgs/${org}/members/${author.memberId}/deactivate`),
+  )
+  expect(deactivated.ok()).toBe(true)
+
+  await page.setViewportSize({ width: 320, height: 640 })
+  await page.goto(`/o/${org}/c/${channel.id}`)
+
+  const scrollContainer = page.locator('.timeline-scroll')
+  await expect
+    .poll(async () => scrollContainer.evaluate((el) => el.scrollHeight > el.clientHeight))
+    .toBe(true)
+  await scrollContainer.evaluate((el) => {
+    el.scrollTop = 0
+  })
+
+  const row = page.locator(`[data-message-id="${targetMsg.id}"]`)
+  const article = row.locator('article.ui-message-row')
+  const sender = row.locator('.ui-message-row__sender')
+  const reveal = row.locator('.ui-message-row__sender-full')
+
+  await expect(row).toBeVisible()
+  await expect(sender).toHaveText(`${longName}（無効）`)
+
+  await article.focus()
+  await expect(article).toBeFocused()
+  await expectRevealInsideBounds(row, reveal)
+
+  const heightBeforeShrink = await reveal.evaluate((el) => el.getBoundingClientRect().height)
+  expect(heightBeforeShrink).toBeGreaterThan(60)
+
+  // Shrink the timeline scrollport height only (no viewport resize, no name width change) to smaller than the reveal.
+  const shrunkHeight = Math.max(48, Math.floor(heightBeforeShrink * 0.6))
+  await scrollContainer.evaluate((el, h) => {
+    const htmlEl = el as HTMLElement
+    htmlEl.style.flex = '0 0 auto'
+    htmlEl.style.height = `${h}px`
+    htmlEl.style.maxHeight = `${h}px`
+  }, shrunkHeight)
+
+  await expect
+    .poll(async () => scrollContainer.evaluate((el) => el.clientHeight))
+    .toBeLessThanOrEqual(shrunkHeight)
+
+  // Reveal must re-measure via scrollport ResizeObserver and stay capped inside the shrunk scrollport client rect.
+  await expect(article).toBeFocused()
+  await expectRevealInsideBounds(row, reveal)
 })

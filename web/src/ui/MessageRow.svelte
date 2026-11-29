@@ -96,6 +96,7 @@
   let rowFocused = $state(false)
   let senderTapped = $state(false)
   let revealDismissed = $state(false)
+  let senderHeaderInView = $state(true)
   let pointerDownSeen = false
   let wasRevealedOnDown = false
 
@@ -107,9 +108,10 @@
   const senderBaseName = $derived(
     senderName && isDeactivatedSender ? senderName.slice(0, -'（無効）'.length) : (senderName ?? ''),
   )
-  const senderRevealVisible = $derived(
+  const senderRevealWanted = $derived(
     Boolean(senderName) && senderTruncated && !revealDismissed && (senderHovered || rowFocused || senderTapped),
   )
+  const senderRevealVisible = $derived(senderRevealWanted && senderHeaderInView)
 
   function syncSenderTruncated(el: HTMLSpanElement | null = senderNameRef): boolean {
     const truncated = Boolean(el && el.scrollWidth > el.clientWidth)
@@ -133,44 +135,87 @@
     return null
   }
 
-  function positionSenderReveal(metaEl: HTMLElement, revealEl: HTMLElement) {
+  type ScrollportBounds = {
+    top: number
+    bottom: number
+    left: number
+    right: number
+  }
+
+  function getScrollportBounds(metaEl: HTMLElement): ScrollportBounds {
     const vw = window.innerWidth
     const vh = window.innerHeight
     const scrollEl = findScrollContainer(metaEl)
+    if (!scrollEl) {
+      return { top: 0, bottom: vh, left: 0, right: vw }
+    }
+    const rect = scrollEl.getBoundingClientRect()
+    const clientLeft = rect.left + scrollEl.clientLeft
+    const clientTop = rect.top + scrollEl.clientTop
+    const clientRight = clientLeft + scrollEl.clientWidth
+    const clientBottom = clientTop + scrollEl.clientHeight
+    return {
+      top: Math.max(0, clientTop),
+      bottom: Math.min(vh, clientBottom),
+      left: Math.max(0, clientLeft),
+      right: Math.min(vw, clientRight),
+    }
+  }
+
+  function isHeaderInBounds(metaRect: DOMRect, bounds: ScrollportBounds): boolean {
+    return (
+      bounds.right > bounds.left &&
+      bounds.bottom > bounds.top &&
+      metaRect.bottom > bounds.top &&
+      metaRect.top < bounds.bottom &&
+      metaRect.right > bounds.left &&
+      metaRect.left < bounds.right
+    )
+  }
+
+  function positionSenderReveal(metaEl: HTMLElement, revealEl: HTMLElement, bounds: ScrollportBounds) {
     const metaRect = metaEl.getBoundingClientRect()
-    const scrollRect = scrollEl?.getBoundingClientRect() ?? null
-    const boundTop = scrollRect ? Math.max(0, scrollRect.top) : 0
-    const boundBottom = scrollRect ? Math.min(vh, scrollRect.bottom) : vh
-    const boundLeft = scrollRect ? Math.max(0, scrollRect.left) : 0
-    const boundRight = scrollRect ? Math.min(vw, scrollRect.right) : vw
+    const availWidth = Math.max(0, bounds.right - bounds.left)
+    const availHeight = Math.max(0, bounds.bottom - bounds.top)
     const gap = 4
 
-    const maxWidth = Math.max(0, Math.min(metaRect.width, boundRight - boundLeft))
-    if (maxWidth > 0) {
-      revealEl.style.maxWidth = `${maxWidth}px`
-    }
+    const maxWidth = Math.max(0, Math.min(metaRect.width, availWidth))
+    revealEl.style.maxWidth = `${maxWidth}px`
+    revealEl.style.maxHeight = `${availHeight}px`
 
     const revealRect = revealEl.getBoundingClientRect()
     const belowTop = metaRect.bottom + gap
     const aboveTop = metaRect.top - gap - revealRect.height
 
     let top: number
-    if (belowTop + revealRect.height <= boundBottom) {
+    if (belowTop >= bounds.top && belowTop + revealRect.height <= bounds.bottom) {
       top = belowTop
-    } else if (aboveTop >= boundTop) {
+    } else if (aboveTop >= bounds.top && aboveTop + revealRect.height <= bounds.bottom) {
       top = aboveTop
-    } else if (boundBottom - boundTop >= revealRect.height) {
-      const spaceAbove = metaRect.top - boundTop
-      const spaceBelow = boundBottom - metaRect.bottom
-      const preferred = spaceAbove > spaceBelow ? aboveTop : belowTop
-      top = Math.min(Math.max(preferred, boundTop), boundBottom - revealRect.height)
     } else {
-      top = Math.min(Math.max(aboveTop, 0), Math.max(0, vh - revealRect.height))
+      const spaceAbove = Math.max(0, metaRect.top - bounds.top)
+      const spaceBelow = Math.max(0, bounds.bottom - metaRect.bottom)
+      const preferred = spaceAbove > spaceBelow ? aboveTop : belowTop
+      const maxTop = Math.max(bounds.top, bounds.bottom - revealRect.height)
+      top = Math.min(Math.max(preferred, bounds.top), maxTop)
     }
 
-    const left = Math.max(boundLeft, Math.min(metaRect.left, boundRight - revealRect.width))
+    const maxLeft = Math.max(bounds.left, bounds.right - revealRect.width)
+    const left = Math.min(Math.max(metaRect.left, bounds.left), maxLeft)
     revealEl.style.top = `${top}px`
     revealEl.style.left = `${left}px`
+  }
+
+  function syncRevealPosition() {
+    if (!senderRevealWanted) return
+    const metaEl = metaRef
+    if (!metaEl) return
+    const bounds = getScrollportBounds(metaEl)
+    const inView = isHeaderInBounds(metaEl.getBoundingClientRect(), bounds)
+    senderHeaderInView = inView
+    if (inView && senderRevealRef) {
+      positionSenderReveal(metaEl, senderRevealRef, bounds)
+    }
   }
 
   $effect(() => {
@@ -180,16 +225,39 @@
 
   $effect(() => {
     const el = senderNameRef
+    const metaEl = metaRef
     if (!el || typeof ResizeObserver === 'undefined') return
+    const scrollEl = metaEl ? findScrollContainer(metaEl) : null
     const observer = new ResizeObserver(() => {
       syncSenderTruncated(el)
-      if (senderRevealVisible && metaRef && senderRevealRef) {
-        positionSenderReveal(metaRef, senderRevealRef)
-      }
+      syncRevealPosition()
     })
     observer.observe(el)
+    if (scrollEl && scrollEl !== el) {
+      observer.observe(scrollEl)
+    }
     return () => {
       observer.disconnect()
+    }
+  })
+
+  $effect(() => {
+    void senderName
+    if (!senderRevealWanted) {
+      senderHeaderInView = true
+      return
+    }
+    const metaEl = metaRef
+    if (!metaEl) return
+
+    const initialBounds = getScrollportBounds(metaEl)
+    senderHeaderInView = isHeaderInBounds(metaEl.getBoundingClientRect(), initialBounds)
+
+    const offResize = on(window, 'resize', syncRevealPosition)
+    const offScroll = on(window, 'scroll', syncRevealPosition, { passive: true, capture: true })
+    return () => {
+      offResize()
+      offScroll()
     }
   })
 
@@ -207,16 +275,9 @@
         // Already open or non-popover environment.
       }
     }
-    positionSenderReveal(metaEl, revealEl)
+    positionSenderReveal(metaEl, revealEl, getScrollportBounds(metaEl))
 
-    const reposition = () => {
-      positionSenderReveal(metaEl, revealEl)
-    }
-    const offResize = on(window, 'resize', reposition)
-    const offScroll = on(window, 'scroll', reposition, { passive: true, capture: true })
     return () => {
-      offResize()
-      offScroll()
       if (typeof revealEl.hidePopover === 'function') {
         try {
           revealEl.hidePopover()
@@ -479,6 +540,7 @@
     line-height: var(--line-height-base);
     white-space: normal;
     overflow-wrap: anywhere;
+    overflow: hidden;
     pointer-events: none;
   }
 
