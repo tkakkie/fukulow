@@ -4,10 +4,15 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { partD, type Arm } from './config.ts';
 import { classifyPartDFailure, parseTimeline, scanPartDPostgresLog, timelineTopics, type PostgresState, type RunD } from './judge.ts';
 import { dbCommand, docker as systemDocker, sleep } from './stack.ts';
-import type { RunChild } from './child.ts';
+import { containerCpuArgs } from '../harness-core/frequency-container-args.ts';
+import { workloadLabelArgs } from './ubuntu-options.ts';
+import { runUbuntuPartDBinary } from './ubuntu-part-d.ts';
+import type { VerifyPlacement } from './ubuntu-placement.ts';
+import { onOutputMarker, type RunChild } from './child.ts';
 
 type Context = {
   output: string;
+  ubuntu?: { verify: VerifyPlacement; staging: string; startSampling: () => void };
   project: string;
   full: Record<Arm, string>;
   smoke: boolean;
@@ -55,8 +60,14 @@ export function createPartDArtifactWriter(cleanupErrors: string[], error = conso
   };
 }
 
+export function postgresImage(source: string, read: typeof systemIO.readFileSync = readFileSync) {
+  const pg = /image: (postgres:[^\s]+)/.exec(read(`${source}/load/compose.yml`, 'utf8'))?.[1];
+  if (!pg) throw new Error('missing pinned PostgreSQL');
+  return pg;
+}
+
 export async function runPartD(arm: Arm, round: number, rerun: boolean, context: Context, io: IO = systemIO): Promise<RunD> {
-  const { output, project, full, smoke, timelineEnvironment, source, save, run, check, interruption, cleanupErrors, writePartDArtifact } = context;
+  const { ubuntu, output, project, full, smoke, timelineEnvironment, source, save, run, check, interruption, cleanupErrors, writePartDArtifact } = context;
   const { mkdirSync, readFileSync, writeFileSync, randomUUID, docker, spawnSync, sleep } = io;
   const id = `D-${round}-${arm}${rerun ? '-rerun' : ''}`, dir = `${output}/runs/${id}`;
   writePartDArtifact(`${id}/`, () => mkdirSync(dir, { recursive: true }));
@@ -65,12 +76,11 @@ export async function runPartD(arm: Arm, round: number, rerun: boolean, context:
   let cargo: Awaited<ReturnType<typeof run>> | undefined;
   let stage = 'PostgreSQL image lookup';
   try {
-    const pg = /image: (postgres:[^\s]+)/.exec(readFileSync(`${source(arm)}/load/compose.yml`, 'utf8'))?.[1];
-    if (!pg) throw new Error('missing pinned PostgreSQL');
+    const pg = postgresImage(source(arm), readFileSync);
     stage = 'PostgreSQL docker run';
     try { docker('rm', '-f', name); } catch { /* The name is normally absent. */ }
     // Keep an exited container available for inspect, then remove it explicitly.
-    docker('run', '-d', '--name', name, '-p', '127.0.0.1::5432', '-e', `POSTGRES_PASSWORD=${password}`, '--tmpfs', '/var/lib/postgresql', pg, ...dbCommand().slice(1));
+    docker('run', '-d', '--name', name, ...(ubuntu ? [...workloadLabelArgs, ...containerCpuArgs('server'), '--pull', 'never'] : []), '-p', '127.0.0.1::5432', '-e', `POSTGRES_PASSWORD=${password}`, '--tmpfs', '/var/lib/postgresql', pg, ...dbCommand().slice(1));
     // TCP readiness twice in a row: the image's init-phase server answers on the socket only.
     stage = 'PostgreSQL readiness';
     let ready = 0;
@@ -80,11 +90,18 @@ export async function runPartD(arm: Arm, round: number, rerun: boolean, context:
       await sleep(1000);
     }
     if (ready < 2) throw new Error('PostgreSQL not ready');
+    if (ubuntu) {
+      stage = 'PostgreSQL cpuset verification';
+      ubuntu.verify(name, 'server');
+    }
     stage = 'PostgreSQL port lookup';
     const port = docker('port', name, '5432/tcp').split(':').at(-1);
     stage = 'Cargo launch';
-    cargo = await run('cargo', ['test', '--locked', '--release', '-p', 'fukulow-server', '--lib', partD.target, '--', '--ignored', '--nocapture'], { cwd: source(arm),
-      env: { ...timelineEnvironment(), DATABASE_URL: `postgres://postgres:${password}@127.0.0.1:${port}/postgres` }, timeoutMs: 30 * 60_000 });
+    const env = { ...timelineEnvironment(), DATABASE_URL: `postgres://postgres:${password}@127.0.0.1:${port}/postgres` };
+    cargo = ubuntu ? await runUbuntuPartDBinary({ source: source(arm), dir: ubuntu.staging, name: `${name}-client`, env, run, verify: ubuntu.verify,
+      onOutput: onOutputMarker('\nTOPIC_DATA topics=', ubuntu.startSampling) })
+      : await run('cargo', ['test', '--locked', '--release', '-p', 'fukulow-server', '--lib', partD.target, '--', '--ignored', '--nocapture'], { cwd: source(arm),
+      env, timeoutMs: 30 * 60_000 });
   } catch {
     const interrupted = interruption();
     result.failure = { cause: interrupted === 'hard timeout' ? 'timeout' : interrupted ? 'unknown' : 'infrastructure',

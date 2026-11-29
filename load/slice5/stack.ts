@@ -3,6 +3,11 @@
 import { execFile, execFileSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { parseProcStat, validCounters, type ProcStat } from '../harness-core/thermal.ts';
+import { serverBusyPercent } from './server-cpu.ts';
+import { workloadLabel } from './ubuntu-options.ts';
+import type { VerifyPlacement } from './ubuntu-placement.ts';
 import { promisify } from 'node:util';
 import type { Channel, CreateChannelRequest, NativeSessionResponse, SetupRequest } from '../../web/src/api-schema.d.ts';
 import { dbSettings, fixture, type Arm } from './config.ts';
@@ -26,28 +31,38 @@ export function dbCommand() {
 
 export async function startStack(o: { arm?: Arm; id: string; project: string; source: string; image: string; privateDir: string;
   burst: number; refill: number; labels?: Record<string, string>; port?: string; diagnostic?: boolean;
-  appEnvironment?: Record<string, string>; }) {
+  appEnvironment?: Record<string, string>; ubuntu?: { placement: { cgroup_parent: string; cpuset: string }; verify: VerifyPlacement }; }) {
   const env: NodeJS.ProcessEnv = { PATH: process.env.PATH, HOME: process.env.HOME, DOCKER_HOST: process.env.DOCKER_HOST, DOCKER_CONTEXT: process.env.DOCKER_CONTEXT,
     LOAD_PROJECT: `${o.project}-${o.id}`.toLowerCase(), LOAD_PORT: o.port ?? port, LOAD_DB_PASSWORD: randomUUID(), LOAD_APP_PASSWORD: randomUUID(),
     LOAD_SETUP_TOKEN: randomUUID(), LOAD_APP_IMAGE: o.image, LOAD_SERVER_SOURCE: o.source,
     LOAD_SEND_BURST: String(o.burst), LOAD_SEND_REFILL_PER_SECOND: String(o.refill) };
   const override = `${o.privateDir}/compose.json`;
+  const placement = o.ubuntu?.placement;
+  const labels = o.ubuntu ? workloadLabel : o.labels;
   writeFileSync(override, JSON.stringify({ services: {
-    app: { labels: o.labels, ...(o.diagnostic && { logging: { options: { 'max-size': '40m' } } }), environment: { FUKULOW_CLIENT_IP_HEADER: 'x-load-client-ip', FUKULOW_TRUSTED_PROXIES: '0.0.0.0/0,::/0', ...o.appEnvironment } },
-    migrate: { labels: o.labels },
-    db: { labels: o.labels, command: dbCommand(), ...(o.labels && { volumes: ['db-data:/var/lib/postgresql'] }) },
+    app: { labels, ...placement, ...(o.diagnostic && { logging: { options: { 'max-size': '40m' } } }), environment: { FUKULOW_CLIENT_IP_HEADER: 'x-load-client-ip', FUKULOW_TRUSTED_PROXIES: '0.0.0.0/0,::/0', ...o.appEnvironment } },
+    migrate: { labels, ...placement },
+    db: { labels, ...placement, command: dbCommand(), ...(o.labels && { volumes: ['db-data:/var/lib/postgresql'] }) },
   }, ...(o.labels && { networks: { default: { labels: o.labels } }, volumes: { 'db-data': { labels: o.labels } } }) }), { mode: 0o600 });
   // The arm's own load/compose.yml, so ../deploy is that arm's deploy/.
   const compose = ['compose', '--env-file', '/dev/null', '-p', env.LOAD_PROJECT!, '-f', `${o.source}/load/compose.yml`, '-f', override];
   const dc = (...args: string[]) => command('docker', [...compose, ...args], undefined, env);
   const down = () => dc('down', '--volumes', '--remove-orphans');
   try {
-    dc('up', '-d', '--no-build', '--wait', ...(o.labels ? ['--pull', 'never', '--wait-timeout', '90'] : []));
+    dc('up', '-d', '--no-build', '--wait', ...(o.labels || o.ubuntu ? ['--pull', 'never', '--wait-timeout', '90'] : []));
   } catch (error) {
     if (!o.labels) try { down(); } catch { /* reported by the caller's cleanup */ }
     throw error;
   }
-  const app = dc('ps', '-q', 'app'), db = dc('ps', '-q', 'db');
+  let app: string, db: string;
+  try {
+    app = dc('ps', '-q', 'app'); db = dc('ps', '-q', 'db');
+    o.ubuntu?.verify(app, 'server');
+    o.ubuntu?.verify(db, 'server');
+  } catch (error) {
+    if (o.ubuntu) down();
+    throw error;
+  }
   const sql = (query: string) => command('docker', [...compose, 'exec', '-T', 'db', 'psql', '-X', '-v', 'ON_ERROR_STOP=1', '-U', 'fukulow', '-d', 'fukulow', '-At'], query, env);
   const address = o.port === '0' ? dc('port', 'app', '8080') : `127.0.0.1:${env.LOAD_PORT}`;
   const base = `http://${address}`;
@@ -133,8 +148,8 @@ export function walDump(stack: Stack, start: string, end: string, file: string):
 }
 
 // 1 s CPU evidence: app and db cgroups, the VM (/proc/stat is not namespaced) and the generator's cgroup.
-export type Sample = { at: number; appUsec: number; dbUsec: number; vmBusy: number; vmTotal: number; generatorUsec: number | null };
-export function sampler(stack: Stack, generator: () => string | undefined, requireGenerator = true) {
+export type Sample = { at: number; appUsec: number; dbUsec: number; vmBusy: number; vmTotal: number; generatorUsec: number | null; hostStat?: ProcStat };
+export function sampler(stack: Stack, generator: () => string | undefined, requireGenerator = true, serverCpus?: number[]) {
   const samples: Sample[] = [], errors: number[] = [];
   let pending: Promise<void> | undefined;
   const usec = (s: string) => Number(/^usage_usec (\d+)$/m.exec(s)?.[1]);
@@ -142,13 +157,17 @@ export function sampler(stack: Stack, generator: () => string | undefined, requi
     if (pending) return;
     const at = Date.now(), gen = generator();
     pending = Promise.all([exec('docker', ['exec', stack.app, 'cat', '/sys/fs/cgroup/cpu.stat']),
-      exec('docker', ['exec', stack.db, 'cat', '/sys/fs/cgroup/cpu.stat', '/proc/stat']),
-      gen ? exec('docker', ['exec', gen, 'cat', '/sys/fs/cgroup/cpu.stat']) : Promise.resolve(undefined)])
-      .then(([app, db, g]) => {
+      exec('docker', ['exec', stack.db, 'cat', '/sys/fs/cgroup/cpu.stat', ...(serverCpus ? [] : ['/proc/stat'])]),
+      gen ? exec('docker', ['exec', gen, 'cat', '/sys/fs/cgroup/cpu.stat']) : Promise.resolve(undefined), serverCpus ? readFile('/proc/stat', 'utf8') : Promise.resolve(undefined)])
+      .then(([app, db, g, stat]) => {
         const cpu = /^cpu\s+(.+)$/m.exec(db.stdout)?.[1].trim().split(/\s+/).map(Number) ?? [];
         const s: Sample = { at, appUsec: usec(app.stdout), dbUsec: usec(db.stdout), vmBusy: cpu.reduce((a, b) => a + b, 0) - (cpu[3] ?? NaN) - (cpu[4] ?? NaN),
           vmTotal: cpu.reduce((a, b) => a + b, 0), generatorUsec: g ? usec(g.stdout) : null };
-        if (![s.appUsec, s.dbUsec, s.vmBusy, s.vmTotal].every(Number.isFinite) || cpu.length < 8 || (g && !Number.isFinite(s.generatorUsec))) throw new Error('sample');
+        if (serverCpus) {
+          s.hostStat = parseProcStat(stat!);
+          if (serverCpus.some(cpu => !validCounters(s.hostStat![cpu]))) throw new Error('server CPU sample');
+        } else if (cpu.length < 8 || !Number.isFinite(s.vmBusy) || !Number.isFinite(s.vmTotal)) throw new Error('VM CPU sample');
+        if (![s.appUsec, s.dbUsec].every(Number.isFinite) || (g && !Number.isFinite(s.generatorUsec))) throw new Error('sample');
         samples.push(s);
       }).catch(() => { errors.push(at); }).finally(() => { pending = undefined; });
   };
@@ -161,12 +180,13 @@ export function sampler(stack: Stack, generator: () => string | undefined, requi
       const times = [from, ...inside.map(s => s.at), to];
       const pct = (k: 'appUsec' | 'dbUsec' | 'generatorUsec') => inside.slice(1).flatMap((s, i) => s[k] === null || inside[i][k] === null ? []
         : [(s[k]! - inside[i][k]!) / ((s.at - inside[i].at) * 10)]);
-      const vm = inside.slice(1).map((s, i) => 100 * (s.vmBusy - inside[i].vmBusy) / (s.vmTotal - inside[i].vmTotal));
+      const host = serverCpus ? inside.slice(1).map((s, i) => serverBusyPercent(inside[i].hostStat!, s.hostStat!, serverCpus)) : undefined;
+      const vm = serverCpus ? [] : inside.slice(1).map((s, i) => 100 * (s.vmBusy - inside[i].vmBusy) / (s.vmTotal - inside[i].vmTotal));
       const mean = (v: number[]) => v.length ? v.reduce((a, b) => a + b, 0) / v.length : NaN;
       const generator = pct('generatorUsec');
       return { evidence: { samples: inside.length, maxSampleGapMs: Math.max(...times.slice(1).map((t, i) => t - times[i])),
         samplingErrors: errors.filter(t => t >= from && t < to).length + (requireGenerator && inside.some(s => s.generatorUsec === null) ? 1 : 0) },
-        cpu: { appMean: mean(pct('appUsec')), dbMean: mean(pct('dbUsec')), generatorMean: mean(generator), vmMean: mean(vm), vmPeak: vm.length ? Math.max(...vm) : NaN } };
+        cpu: { appMean: mean(pct('appUsec')), dbMean: mean(pct('dbUsec')), generatorMean: mean(generator), vmMean: mean(vm), vmPeak: vm.length ? Math.max(...vm) : NaN, ...(host && { serverMean: mean(host), serverPeak: host.length ? Math.max(...host) : NaN }) } };
     },
   };
 }

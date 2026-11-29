@@ -53,6 +53,7 @@ export function other() {
 export function reader() {
   const k = execution.vu.iterationInScenario, after = replayPosition(data.size, recentWindow, limit, depth, Number(execution.scenario.name.slice(7)), k);
   const path = arm === 'A' ? `events?after_seq=${after}&limit=${limit}&history_generation=${data.generation}` : `messages?after_seq=${after}&limit=${limit}`;
+  if (__ENV.SLICE5_STAGE_MARKERS && k === warmups) console.log('SLICE5_SAMPLING');
   const r = http.get(`${__ENV.BASE_URL}/api/v1/orgs/${data.organization}/channels/${data.channel}/${path}`,
     { headers: { Authorization: `Bearer ${tokens[execution.vu.idInTest % tokens.length]}` }, timeout: '10s', redirects: 0 });
   if (k < warmups) return;

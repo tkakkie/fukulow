@@ -59,6 +59,25 @@ The launcher:
 
 A STOP or a failed job ends the queue. Nothing reruns: a `setup-failure` rerun under the rules below is a new queue entry with its own quoted go. Sleep prevention is `caffeinate` on macOS. On Linux it is the masked sleep targets, which are a preflight condition.
 
+### #515 Ubuntu series 1
+
+On the prepared #796 Ubuntu host, set `work` to an absolute scratch path outside the checkout. Repeat these steps with `night=u1` (Part A) and then `night=u2` (Parts B, C, D), using a fresh output directory for each stage.
+
+```sh
+sets='server=2,4,6,10,12,14;client=1,3,5,9,11,13;housekeeping=0,7,8,15'
+node load/slice5/run.ts --work "$work" --night "$night" --build
+node load/slice5/run.ts --work "$work" --night "$night" --smoke --cpu-sets "$sets" --out "$smoke_out"
+node load/slice5/run.ts --work "$work" --night "$night" --rehearsal --cpu-sets "$sets" --out "$rehearsal_out"
+```
+
+Smoke and rehearsal are never evidence. Rehearsal preserves fixture sizes, exercises a representative cell of each scheduled part in both arms, and reports wall time against 210 minutes. The pinned Part D target runs its full cell during rehearsal.
+
+The rehearsal summary and console show the observed wall time beside a report-only projection. For each part, multiply the mean observed per-stack setup and other overhead by the full stack count (three rounds × two arms × cells), then add the registered load duration for each stack and sum across parts. For A, B and C, overhead is observed stack wall time minus the primary generator's wall time. It includes fixture setup, observed maintenance, cleanup and C's R2 replay. The load durations are three 60 s steps plus 11 s drain per step for A, 30 s warm-up plus 60 s measured and 11 s reader drain for B, and 60 s of concurrent load for C. D has one stack per arm per round and uses the observed full-cell wall time because its load has no fixed duration. The projection is unavailable if any scheduled part lacks a completed sample from both arms. It excludes session-wide preflight and final checks and does not scale maintenance separately for A's additional steps. It never changes an outcome or gates a run.
+
+Run each recorded session with `node load/launch.ts --queue FILE`. Use a separate quoted go per session. The job argv is the same as rehearsal with `--recorded`, a fresh `--out`, and `--chain-dir` equal to the queue's absolute `chainDir`. Set `workloadLabel` to `io.fukulow.load=slice5-ubuntu`, `thermalSampleSeconds` to 5, `cooldown` to `{"maxTctlC":50,"maxWaitSeconds":1200}`, `requireHost` to `{"boost":"0","policyBoost":"0","platformProfile":"performance"}`, and `confirmations.airflow` to the quoted L3 airflow confirmation with its date. Ubuntu has no `i567-probe` hold. Only a setup failure can be requeued, once, after the fix is rehearsed and a new go is quoted.
+
+Keep the output and launcher chain directories together. After both launcher sessions finish, run `node load/slice5/report.ts --night1 "$u1_out" --night2 "$u2_out"`. It checks the finalized launcher session, host and clock records before accepting any verdict. The thermal file is linked in metadata for reporting only.
+
 ## #796 frequency validity v3
 
 Build on x86-64 Linux with `cargo build --release --locked --manifest-path load/harness-core/perf-helper/Cargo.toml`. For an authorized installation, install the resulting `fukulow-perf-helper` as root-owned and executable only by root and the measurement user's group, under a root-owned directory. Apply only `sudo setcap cap_perfmon=ep <installed-binary>` and verify with `getcap`. Keep `perf_event_paranoid=4`. The launcher and pgbench run without that capability. After the separate permission-check go, run the installed binary with `--check` as the launcher user. It applies F1 to a one-second sample on each CPU. Retain its output and exit status. STOP on a nonzero exit.
