@@ -890,7 +890,7 @@ test('phone 375px: keeps following the bottom when a live Message arrives while 
     await scrollToBottom(mainScroll)
     await expect.poll(() => readMarks.at(-1)?.read_seq).toBe(mainMsgs[mainMsgs.length - 1].created_seq)
 
-    await page.getByRole('button', { name: 'パネルを開く(⌘.)', exact: true }).click()
+    await page.getByRole('button', { name: /^パネルを開く\((?:⌘\.|Ctrl\+\.\))$/ }).click()
     await expect(page.locator('.workspace')).toHaveAttribute('data-mobile-level', 'panel')
     await expect(page.locator('#main-content')).toBeHidden()
     const mainMarksBeforeLive = readMarks.length
@@ -940,7 +940,7 @@ test('phone 375px: keeps following the bottom when a live Message arrives while 
       read_seq: topicMsgs[topicMsgs.length - 1].created_seq,
     })
 
-    await page.getByRole('button', { name: 'パネルを開く(⌘.)', exact: true }).click()
+    await page.getByRole('button', { name: /^パネルを開く\((?:⌘\.|Ctrl\+\.\))$/ }).click()
     await expect(page.locator('.workspace')).toHaveAttribute('data-mobile-level', 'panel')
     await expect(page.locator('#main-content')).toBeHidden()
     const topicMarksBeforeLive = readMarks.length

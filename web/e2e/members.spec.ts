@@ -78,7 +78,7 @@ test('Owner creates an Invite link; new Guest accepts, signs in and sees no impl
     await expect(directory.locator('li')).toHaveCount(1)
     await expect(directory).not.toContainText('Alice')
     await expect(message.locator('.ui-message-row__sender')).toHaveText('Alice')
-    await guest.getByRole('button', { name: 'パネルを開く(⌘.)' }).click()
+    await guest.getByRole('button', { name: /^パネルを開く\((?:⌘\.|Ctrl\+\.\))$/ }).click()
     await guest.getByRole('tab', { name: 'メンバー', exact: true }).click()
     await expect(guest.getByRole('region', { name: 'チャンネルのメンバー' })).not.toContainText('を追加')
   } finally { await guestContext.close() }

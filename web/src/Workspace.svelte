@@ -12,7 +12,15 @@
   import Logo from './Logo.svelte'
   import type { Organization } from './api-schema.d.ts'
   import type { SessionModel } from './auth.svelte'
-  import { shouldCloseOnEscape, shouldTogglePanelShortcut } from './composer-keys'
+  import { buildColumnNavItems, stepColumnNav } from './column-navigation'
+  import { buildPaletteItems, type PaletteCommand } from './command-palette'
+  import CommandPalette from './CommandPalette.svelte'
+  import {
+    detectPlatform,
+    formatAriaLabelWithShortcut,
+    matchGlobalShortcut,
+  } from './keymap'
+  import ShortcutListDialog from './ShortcutListDialog.svelte'
   import {
     createTopicSummaryFocusController,
     focusAfterPanelClose,
@@ -175,6 +183,9 @@
   const announcementView = $derived(announcements.state)
 
   let drawerOpen = $state(false)
+  let paletteOpen = $state(false)
+  let shortcutListOpen = $state(false)
+  const keymapPlatform = detectPlatform()
   const panelOpen = $derived(!!route?.panel)
   const activePanelTab = $derived(parsePanelTab(route?.panel))
   $effect(() => {
@@ -753,35 +764,154 @@
     })
   }
 
+  const paletteItems = $derived.by(() => {
+    if (!paletteOpen) return []
+    const loadedChannels = organizationUnavailable
+      ? []
+      : [
+          ...s.channels.map((c) => ({
+            id: c.id,
+            name: c.name,
+            unread: (channelUnreadCount(c.id) ?? 0) > 0,
+          })),
+          ...(dmState?.rows ?? []).map((row) => ({
+            id: row.identity.id,
+            name: `${row.identity.peer.name}${row.identity.peer.active ? '' : '（無効）'}`,
+            isDm: true,
+            unread: (channelUnreadCount(row.identity.id) ?? row.baseline?.unread_count ?? 0) > 0,
+          })),
+        ]
+    const loadedTopics =
+      organizationUnavailable || !selected || selected.kind !== 'channel' || !currentTopicsState
+        ? []
+        : currentTopicsState.topics.map((t) => ({
+            topicId: t.topicId,
+            name: t.baseline?.summary.name ?? '',
+            channelName: selected.name,
+            unread: (selectedChannelUnreadState?.topics[t.topicId]?.unreadCount ?? 0) > 0,
+          }))
+    return buildPaletteItems({
+      channels: loadedChannels,
+      topics: loadedTopics,
+      canTogglePanel: Boolean(!searchOpen && selected && currentChannel && (selected.kind !== 'dm' || panelOpen)),
+      panelOpen,
+      platform: keymapPlatform,
+    })
+  })
+
+  function stepColumn(direction: 'prev' | 'next', unreadOnly: boolean) {
+    if (organizationUnavailable) return
+    const items = buildColumnNavItems({
+      channels: s.channels,
+      sectionGroups: sectionsState?.groups,
+      selectedChannelId: routeChannelId ?? s.selectedId,
+      selectedChannelTopics: currentTopicsState && selected?.id === (routeChannelId ?? s.selectedId)
+        ? currentTopicsState.topics
+        : [],
+      dmChannelIds: (dmState?.rows ?? []).map((row) => row.identity.id),
+      channelUnreadCount,
+      topicUnreadCounts: selectedChannelUnreadState?.topics ?? {},
+    })
+    const target = stepColumnNav(
+      items,
+      { channelId: routeChannelId ?? s.selectedId, topicId: route?.topicId ?? null },
+      direction,
+      unreadOnly,
+    )
+    if (!target) return
+    if (target.kind === 'topic') {
+      handleSelectTopic(target.topicId)
+    } else {
+      handleSelectChannel(target.channelId)
+    }
+  }
+
+  function runPaletteCommand(command: PaletteCommand) {
+    paletteOpen = false
+    switch (command.kind) {
+      case 'select-channel':
+        handleSelectChannel(command.channelId)
+        break
+      case 'select-topic':
+        handleSelectTopic(command.topicId)
+        break
+      case 'toggle-panel':
+        togglePanel()
+        break
+      case 'open-shortcuts':
+        shortcutListOpen = true
+        break
+      case 'nav-prev':
+        stepColumn('prev', false)
+        break
+      case 'nav-next':
+        stepColumn('next', false)
+        break
+      case 'nav-prev-unread':
+        stepColumn('prev', true)
+        break
+      case 'nav-next-unread':
+        stepColumn('next', true)
+        break
+    }
+  }
+
   function handleWindowKeydown(e: KeyboardEvent) {
     // A modal dialog is the topmost layer and handles its own Escape / Tab (docs/ui.md §9).
     if (typeof document !== 'undefined' && document.querySelector('dialog:modal')) {
       return
     }
-    if (shouldTogglePanelShortcut(e)) {
-      e.preventDefault()
-      togglePanel()
-      return
-    }
-    if (!shouldCloseOnEscape(e)) return
-    if (drawerOpen) {
-      e.preventDefault()
-      drawerOpen = false
-      return
-    }
-    if (panelOpen) {
-      e.preventDefault()
-      closePanel()
-      return
-    }
-    if (searchOpen) {
-      e.preventDefault()
-      handleCloseSearch()
-      return
-    }
-    if (typeof document !== 'undefined' && document.activeElement?.closest('.ui-message-row') && mainComposerRef) {
-      e.preventDefault()
-      focusTarget(mainComposerRef)
+    const shortcut = matchGlobalShortcut(e, keymapPlatform)
+    if (!shortcut) return
+    switch (shortcut) {
+      case 'open-palette':
+        e.preventDefault()
+        paletteOpen = true
+        return
+      case 'open-shortcuts':
+        e.preventDefault()
+        shortcutListOpen = true
+        return
+      case 'toggle-panel':
+        e.preventDefault()
+        togglePanel()
+        return
+      case 'nav-prev':
+        e.preventDefault()
+        stepColumn('prev', false)
+        return
+      case 'nav-next':
+        e.preventDefault()
+        stepColumn('next', false)
+        return
+      case 'nav-prev-unread':
+        e.preventDefault()
+        stepColumn('prev', true)
+        return
+      case 'nav-next-unread':
+        e.preventDefault()
+        stepColumn('next', true)
+        return
+      case 'close-layer':
+        if (drawerOpen) {
+          e.preventDefault()
+          drawerOpen = false
+          return
+        }
+        if (panelOpen) {
+          e.preventDefault()
+          closePanel()
+          return
+        }
+        if (searchOpen) {
+          e.preventDefault()
+          handleCloseSearch()
+          return
+        }
+        if (typeof document !== 'undefined' && document.activeElement?.closest('.ui-message-row') && mainComposerRef) {
+          e.preventDefault()
+          focusTarget(mainComposerRef)
+        }
     }
   }
 
@@ -823,6 +953,13 @@
         }}
       >
         #
+      </Button>
+      <Button
+        variant="icon"
+        ariaLabel={formatAriaLabelWithShortcut('コマンドパレットを開く', 'open-palette', keymapPlatform)}
+        onclick={() => { paletteOpen = true }}
+      >
+        ⌕
       </Button>
     </div>
 
@@ -1032,6 +1169,21 @@
       </Panel>
     </div>
   {/if}
+
+  <CommandPalette
+    open={paletteOpen}
+    items={paletteItems}
+    platform={keymapPlatform}
+    returnFocusFallback={mainComposerRef}
+    onselect={runPaletteCommand}
+    onclose={() => { paletteOpen = false }}
+  />
+  <ShortcutListDialog
+    open={shortcutListOpen}
+    platform={keymapPlatform}
+    returnFocusFallback={mainComposerRef}
+    onclose={() => { shortcutListOpen = false }}
+  />
 </div>
 
 <style>

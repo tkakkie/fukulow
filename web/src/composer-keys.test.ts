@@ -141,7 +141,7 @@ describe('composer-keys: IME-safe Enter, Escape, shortcuts and ARIA tabs (docs/u
     expect(panelSrc).toContain('stepTabListKey')
 
     const workspaceSrc = readFileSync(join(webDir, 'src/Workspace.svelte'), 'utf8')
-    expect(workspaceSrc).toContain('shouldTogglePanelShortcut')
+    expect(workspaceSrc).toContain('matchGlobalShortcut')
     expect(workspaceSrc).toContain('resolveSenderName: resolveSender')
     expect(workspaceSrc).toContain('resolveSkipLinkTargetId')
     expect(workspaceSrc).toContain('id="channel-content"')

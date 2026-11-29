@@ -1,0 +1,106 @@
+import { describe, expect, it } from 'vitest'
+import { buildColumnNavItems, stepColumnNav } from './column-navigation'
+
+describe('column-navigation: Alt+↑/↓ and Alt+Shift+↑/↓ column order (docs/ui.md §9)', () => {
+  it('orders custom sections, other channels, up to 5 newest topics under the selected channel, and DMs', () => {
+    const items = buildColumnNavItems({
+      channels: [
+        { id: 'c1' },
+        { id: 'c2' },
+        { id: 'c3' },
+      ],
+      sectionGroups: [
+        { id: 'sec-1', channels: [{ id: 'c2' }] },
+        { id: null, channels: [{ id: 'c1' }, { id: 'c3' }] },
+      ],
+      selectedChannelId: 'c1',
+      selectedChannelTopics: [
+        { topicId: 't1' },
+        { topicId: 't2' },
+        { topicId: 't3' },
+        { topicId: 't4' },
+        { topicId: 't5' },
+        { topicId: 't6' },
+      ],
+      dmChannelIds: ['dm-1'],
+      channelUnreadCount: (id) => (id === 'c3' || id === 'dm-1' ? 2 : 0),
+      topicUnreadCounts: { t5: { unreadCount: 1 } },
+    })
+
+    expect(items).toEqual([
+      { kind: 'channel', channelId: 'c2', unread: false },
+      { kind: 'channel', channelId: 'c1', unread: false },
+      { kind: 'topic', channelId: 'c1', topicId: 't6', unread: false },
+      { kind: 'topic', channelId: 'c1', topicId: 't5', unread: true },
+      { kind: 'topic', channelId: 'c1', topicId: 't4', unread: false },
+      { kind: 'topic', channelId: 'c1', topicId: 't3', unread: false },
+      { kind: 'topic', channelId: 'c1', topicId: 't2', unread: false },
+      { kind: 'channel', channelId: 'c3', unread: true },
+      { kind: 'channel', channelId: 'dm-1', unread: true },
+    ])
+  })
+
+  it('steps forward and backward with wrap-around for Alt+↓ and Alt+↑', () => {
+    const items = buildColumnNavItems({
+      channels: [{ id: 'c1' }, { id: 'c2' }],
+      selectedChannelId: 'c1',
+      selectedChannelTopics: [{ topicId: 't1' }],
+    })
+
+    expect(stepColumnNav(items, { channelId: 'c1', topicId: null }, 'next', false)).toEqual({
+      kind: 'topic',
+      channelId: 'c1',
+      topicId: 't1',
+      unread: false,
+    })
+    expect(stepColumnNav(items, { channelId: 'c1', topicId: 't1' }, 'next', false)).toEqual({
+      kind: 'channel',
+      channelId: 'c2',
+      unread: false,
+    })
+    expect(stepColumnNav(items, { channelId: 'c2', topicId: null }, 'next', false)).toEqual({
+      kind: 'channel',
+      channelId: 'c1',
+      unread: false,
+    })
+    expect(stepColumnNav(items, { channelId: 'c1', topicId: null }, 'prev', false)).toEqual({
+      kind: 'channel',
+      channelId: 'c2',
+      unread: false,
+    })
+  })
+
+  it('steps only between Unread targets for Alt+Shift+↑/↓ and returns null when none exists', () => {
+    const items = buildColumnNavItems({
+      channels: [{ id: 'c1' }, { id: 'c2' }, { id: 'c3' }],
+      selectedChannelId: 'c1',
+      selectedChannelTopics: [{ topicId: 't1' }, { topicId: 't2' }],
+      channelUnreadCount: (id) => (id === 'c3' ? 3 : 0),
+      topicUnreadCounts: { t1: { unreadCount: 1 } },
+    })
+
+    expect(stepColumnNav(items, { channelId: 'c1', topicId: null }, 'next', true)).toEqual({
+      kind: 'topic',
+      channelId: 'c1',
+      topicId: 't1',
+      unread: true,
+    })
+    expect(stepColumnNav(items, { channelId: 'c1', topicId: 't1' }, 'next', true)).toEqual({
+      kind: 'channel',
+      channelId: 'c3',
+      unread: true,
+    })
+    expect(stepColumnNav(items, { channelId: 'c3', topicId: null }, 'prev', true)).toEqual({
+      kind: 'topic',
+      channelId: 'c1',
+      topicId: 't1',
+      unread: true,
+    })
+
+    const allRead = buildColumnNavItems({
+      channels: [{ id: 'c1' }, { id: 'c2' }],
+      selectedChannelId: 'c1',
+    })
+    expect(stepColumnNav(allRead, { channelId: 'c1', topicId: null }, 'next', true)).toBeNull()
+  })
+})
