@@ -1,5 +1,12 @@
 import { expect, it } from 'vitest'
-import { summarizeCell, type ApiTiming, type RunMetrics } from './first-paint-summary.ts'
+import {
+  SWITCH_RTT_PROFILES,
+  summarizeCell,
+  summarizeSwitchCell,
+  type ApiTiming,
+  type RunMetrics,
+  type SwitchRunMetrics,
+} from './first-paint-summary.ts'
 import { classifyChannelReads } from './read-reasons.ts'
 
 const call: ApiTiming = {
@@ -42,4 +49,20 @@ it('summarizes fixed runs in input order with optional diagnostics and per-label
 
 it('rejects a cell with no captured runs', () => {
   expect(() => summarizeCell('/', '/', 'unthrottled', 'cold', [])).toThrow(TypeError)
+})
+
+it('summarizes returning-Channel switch latency cells for 0, 80 and 250 ms RTT with timings and outcomes only', () => {
+  expect(SWITCH_RTT_PROFILES).toEqual([0, 80, 250])
+  const runs: SwitchRunMetrics[] = [
+    { run: 1, rttMs: 80, subscribeSentMs: 1, subscribedMs: 84, timelineStartMs: 2, timelineEndMs: 86, visibleMs: 88, paintedMs: 92, outcome: 'overlapped' },
+    { run: 2, rttMs: 80, subscribeSentMs: 1, subscribedMs: 90, timelineStartMs: 2, timelineEndMs: 82, visibleMs: 91, paintedMs: 96, outcome: 'overlapped' },
+    { run: 3, rttMs: 80, subscribeSentMs: 1, subscribedMs: 85, timelineStartMs: 86, timelineEndMs: 170, visibleMs: 172, paintedMs: 176, outcome: 'missed' },
+  ]
+  const summary = summarizeSwitchCell(80, runs)
+  expect(summary.rttMs).toBe(80)
+  expect(summary.runs).toBe(3)
+  expect(summary.visibleMs).toEqual({ p50: 91, p90: 172, p95: 172, max: 172 })
+  expect(summary.overlapLeadMs).toEqual({ p50: 82, p90: 88, p95: 88, max: 88 })
+  expect(summary.outcomes).toEqual({ overlapped: 2, serial: 0, missed: 1, denied: 0 })
+  expect(() => summarizeSwitchCell(0, [])).toThrow(TypeError)
 })

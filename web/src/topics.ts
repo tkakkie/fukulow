@@ -5,6 +5,7 @@ import { createRequestDeadlines } from './request-deadlines'
 import type { InitialRead, InitialTimeline } from './initial-timeline'
 import { observeGeneration } from './observe-generation'
 import { isBelowMutationFloor, observeReadAccess } from './projection-read-fences'
+import { createReturningProjection } from './returning-projection'
 import type { ListTimelineQuery, ListTopicsQuery, Message, MessagePage, Result, TimelinePage,
   TopicHistoryQuery, TopicPage, TopicSummaryResponse } from './api'
 import { coversTopicCounts, stampTopicEvidence, topicBaselineStarts } from './topic-summary-requests'
@@ -46,7 +47,7 @@ type ReadSlot = 'main' | 'list' | `summary:${string}` | `topic:${string}`
 
 /** Session-owned projection windows around the existing unfiltered sync controller. No protocol state is copied. */
 // Compose only via createTopicSync, or call replaceSession/close on topics before sync with a test.
-export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeoutMs?: number; activity?: Activity; initialTimeline?: InitialTimeline; isDm?(channel: string): boolean; channelAccess?: ChannelAccess }) {
+export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeoutMs?: number; activity?: Activity; initialTimeline?: InitialTimeline; isDm?(channel: string): boolean; isKnownOrdinary?(channel: string): boolean; channelAccess?: ChannelAccess }) {
   const channelAccess = options.channelAccess ?? sync.channelAccess ?? createChannelAccess()
   const canonical = (channel: string, held: Message | undefined, incoming: Message) =>
     knownMessageState(sync.get().channels[channel], held, incoming)
@@ -62,9 +63,11 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
   const snapshots = new Map<string, ReturnType<typeof snapshot>>()
   let closed = false
   let batching = false
+  let reconciling = false
   let sessionToken = 0
   let nextGeneration = 1
   const freezeWindow = (w: Window) => {
+    returning.drop(w.channel)
     clearSummaryTimers(w)
     w.reads.clear()
     w.listVersion++
@@ -135,72 +138,89 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
   const reconcileSync = (syncChanged?: ReadonlySet<string>, records?: ReadonlyMap<string, Message[]>) => {
     const next = sync.get()
     if (next === previous) return false
-    const globalChange = previous.running !== next.running || previous.organization !== next.organization
-    const candidates = globalChange
-      ? new Set([...windows.keys(), ...snapshots.keys(), ...channelListeners.keys()])
-      : syncChanged ?? new Set(
-          [...windows.keys(), ...snapshots.keys(), ...channelListeners.keys(), ...Object.keys(previous.channels), ...Object.keys(next.channels)].filter(
-            id => previous.channels[id] !== next.channels[id],
-          ),
-        )
-    for (const id of candidates) {
-      const w = windows.get(id)
-      if (w) {
-        const before = previous.channels[id], after = next.channels[id]
-        const revoked = channelAccess.isRevoked(id)
-        if (before && after && before.versionEpoch !== after.versionEpoch) freezeWindow(w)
-        if (
-          !after ||
-          (before?.watched && !after.watched) ||
-          (!before?.watched && after.watched && w.unavailable) ||
-          (!revoked && ((before?.cursor != null && after.cursor === null) || previous.historyEpoch !== next.historyEpoch))
-        ) {
-          clearSummaryTimers(w)
-          w.messages.clear(); w.baselines.clear(); w.listTopics.clear(); w.reads.clear()
-          for (const t of w.topics.values()) t.messages.clear()
-          w.topics.clear()
-          clearActivity(id); windows.delete(id)
-        } else if ((before?.state === 'unavailable' || w.unavailable) && after.state !== 'unavailable') {
-          clearSummaryTimers(w)
-          w.unavailable = false
-          w.generation = nextGeneration++
-        } else if (!next.running || next.organization === 'unavailable' || after.state === 'unavailable' || channelAccess.isRevoked(id)) {
-          clearActivity(id); freezeWindow(w)
-        } else if (after.moveEpoch !== undefined && before?.moveEpoch !== after.moveEpoch) {
-          refetchMovedWindow(id, w)
-        } else if (before?.messages !== after.messages || records?.has(id)) {
-          const incoming = records?.get(id) ?? after.messages
-          rememberTopicMessages(w.evidence, incoming)
-          if (!w.main.following && w.messages.size + w.baselines.size >= mainLimit) w.main.hasNewer = true
-          for (const m of incoming) {
-            const baseline = m.topic_id && w.baselines.get(m.topic_id)
-            if (baseline && baseline.summary.latest_message.id === m.id) {
-              baseline.summary = { ...baseline.summary, latest_message: latestMessageCopy(baseline.summary.latest_message, m) }
-            }
-            const arrived = m.created_seq > (before?.cursor ?? Infinity) && !before?.messages.some(old => old.created_seq === m.created_seq)
-            if (arrived && w.main.hasNewer) w.main.newerCount++
-            if (w.messages.get(m.created_seq)?.id === m.id || (!m.deleted && m.version === m.created_seq && m.created_seq > (w.main.asOfSeq ?? 0) && (!w.main.hasNewer || (m.topic_id && w.baselines.has(m.topic_id))))) { const state = canonical(id, w.messages.get(m.created_seq), m); if (state) w.messages.set(m.created_seq, state) }
-            for (const [topicId, t] of w.topics) {
-              if (m.topic_id !== topicId) {
-                const held = t.messages.get(m.created_seq)
-                if (held?.id === m.id && held.version < m.version) t.messages.delete(m.created_seq)
-                continue
-              }
-              if (!t.following && t.messages.size >= topicLimit) t.hasNewer = true
-              if (arrived && t.hasNewer) t.newerCount++
-              if (!t.hasNewer || t.messages.has(m.created_seq)) { const state = canonical(id, t.messages.get(m.created_seq), m); if (state) t.messages.set(m.created_seq, state) }
-            }
-          }
-          trimMain(w, w.main.hasNewer ? 'older' : 'newer')
-          for (const t of w.topics.values()) trimTopic(t, 'newer')
-        }
+    reconciling = true
+    try {
+      if (
+        !next.running ||
+        next.organization === 'unavailable' ||
+        previous.historyEpoch !== next.historyEpoch ||
+        (previous.connection !== null && previous.connection !== next.connection)
+      ) {
+        returning.drop()
       }
-      snapshots.delete(id)
-      pendingChannels.add(id)
+      const globalChange = previous.running !== next.running || previous.organization !== next.organization
+      const candidates = globalChange
+        ? new Set([...windows.keys(), ...snapshots.keys(), ...channelListeners.keys()])
+        : syncChanged ?? new Set(
+            [...windows.keys(), ...snapshots.keys(), ...channelListeners.keys(), ...Object.keys(previous.channels), ...Object.keys(next.channels)].filter(
+              id => previous.channels[id] !== next.channels[id],
+            ),
+          )
+      for (const id of candidates) {
+        const before = previous.channels[id], after = next.channels[id]
+        const w = windows.get(id)
+        if (w) {
+          const revoked = channelAccess.isRevoked(id)
+          if (before && after && before.versionEpoch !== after.versionEpoch) freezeWindow(w)
+          if (
+            !after ||
+            (before?.watched && !after.watched) ||
+            (!before?.watched && after.watched && w.unavailable) ||
+            (!revoked && ((before?.cursor != null && after.cursor === null) || previous.historyEpoch !== next.historyEpoch))
+          ) {
+            returning.drop(id)
+            clearSummaryTimers(w)
+            w.messages.clear(); w.baselines.clear(); w.listTopics.clear(); w.reads.clear()
+            for (const t of w.topics.values()) t.messages.clear()
+            w.topics.clear()
+            clearActivity(id); windows.delete(id)
+          } else if ((before?.state === 'unavailable' || w.unavailable) && after.state !== 'unavailable') {
+            returning.drop(id)
+            clearSummaryTimers(w)
+            w.unavailable = false
+            w.generation = nextGeneration++
+          } else if (!next.running || next.organization === 'unavailable' || after.state === 'unavailable' || channelAccess.isRevoked(id)) {
+            clearActivity(id); freezeWindow(w)
+          } else if (after.moveEpoch !== undefined && before?.moveEpoch !== after.moveEpoch) {
+            refetchMovedWindow(id, w)
+          } else if (before?.messages !== after.messages || records?.has(id)) {
+            const incoming = records?.get(id) ?? after.messages
+            rememberTopicMessages(w.evidence, incoming)
+            if (!w.main.following && w.messages.size + w.baselines.size >= mainLimit) w.main.hasNewer = true
+            for (const m of incoming) {
+              const baseline = m.topic_id && w.baselines.get(m.topic_id)
+              if (baseline && baseline.summary.latest_message.id === m.id) {
+                baseline.summary = { ...baseline.summary, latest_message: latestMessageCopy(baseline.summary.latest_message, m) }
+              }
+              const arrived = m.created_seq > (before?.cursor ?? Infinity) && !before?.messages.some(old => old.created_seq === m.created_seq)
+              if (arrived && w.main.hasNewer) w.main.newerCount++
+              if (w.messages.get(m.created_seq)?.id === m.id || (!m.deleted && m.version === m.created_seq && m.created_seq > (w.main.asOfSeq ?? 0) && (!w.main.hasNewer || (m.topic_id && w.baselines.has(m.topic_id))))) { const state = canonical(id, w.messages.get(m.created_seq), m); if (state) w.messages.set(m.created_seq, state) }
+              for (const [topicId, t] of w.topics) {
+                if (m.topic_id !== topicId) {
+                  const held = t.messages.get(m.created_seq)
+                  if (held?.id === m.id && held.version < m.version) t.messages.delete(m.created_seq)
+                  continue
+                }
+                if (!t.following && t.messages.size >= topicLimit) t.hasNewer = true
+                if (arrived && t.hasNewer) t.newerCount++
+                if (!t.hasNewer || t.messages.has(m.created_seq)) { const state = canonical(id, t.messages.get(m.created_seq), m); if (state) t.messages.set(m.created_seq, state) }
+              }
+            }
+            trimMain(w, w.main.hasNewer ? 'older' : 'newer')
+            for (const t of w.topics.values()) trimTopic(t, 'newer')
+          }
+        }
+        const hasTombstone = Boolean(records?.get(id)?.some(m => m.deleted))
+        returning.onSyncTransition(id, before, after, next, hasTombstone)
+        snapshots.delete(id)
+        pendingChannels.add(id)
+      }
+      if (!next.running) cancelReads()
+      previous = next
+      return true
+    } finally {
+      reconciling = false
     }
-    if (!next.running) cancelReads()
-    previous = next
-    return true
   }
   const withSync = (channel: string, fn: () => void) => {
     snapshots.delete(channel)
@@ -209,6 +229,7 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
     try { fn() } finally { batching = false }
   }
   const clearWindow = (channel: string, w: Window) => {
+    returning.drop(channel)
     clearSummaryTimers(w)
     w.messages.clear(); w.baselines.clear(); w.listTopics.clear(); w.reads.clear()
     for (const t of w.topics.values()) t.messages.clear()
@@ -227,7 +248,76 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
     }
     return w
   }
+  const returning = createReturningProjection({
+    sync,
+    channelAccess,
+    api: options.api,
+    deadlines,
+    requestTimeoutMs: options.requestTimeoutMs,
+    isDm: options.isDm,
+    isKnownOrdinary: options.isKnownOrdinary,
+    getSessionToken: () => sessionToken,
+    isClosed: () => closed,
+    canStartWindow(channel) {
+      const w = windows.get(channel)
+      return !w || (!w.unavailable && !w.revoked && w.main.asOfSeq === undefined && !w.main.loading && w.activeTopic === undefined)
+    },
+    ensureWindowGeneration: channel => getWindow(channel).generation,
+    isWindowCurrent(channel, windowGen) {
+      const w = windows.get(channel)
+      return Boolean(w && w.generation === windowGen && !w.unavailable && !w.revoked && w.activeTopic === undefined && w.main.asOfSeq === undefined)
+    },
+    setMainLoading(channel, windowGen, loading, error) {
+      const w = windows.get(channel)
+      if (!w || w.generation !== windowGen || w.main.asOfSeq !== undefined) return
+      w.main.loading = loading
+      if (error !== undefined) w.main.error = error
+      snapshots.delete(channel)
+      pendingChannels.add(channel)
+      if (!reconciling) notify(channel)
+    },
+    publishPage(channel, windowGen, page, startedAt, fromSync) {
+      const w = windows.get(channel)
+      if (!w || w.generation !== windowGen || w.unavailable || w.revoked || w.activeTopic !== undefined || w.main.asOfSeq !== undefined) return
+      w.main.loading = false
+      w.main.error = false
+      applyMain(w, page, startedAt)
+      const c = sync.get().channels[channel]
+      const messages = c?.messages ?? []
+      rememberTopicMessages(w.evidence, messages)
+      const cursor = c?.cursor ?? 0
+      const suffix = messages.filter(m => m.created_seq > page.as_of_seq)
+      const missing = cursor > page.as_of_seq && (c?.streamBase ?? Infinity) > page.as_of_seq
+      if (missing) w.main.hasNewer = true
+      else for (const m of suffix) { const state = canonical(channel, w.messages.get(m.created_seq), m); if (state) w.messages.set(m.created_seq, state) }
+      trimMain(w, 'newer')
+      const settled = page.items.map(i => i.kind === 'message' ? i.message : i.topic.latest_message)
+      if (fromSync) {
+        queueMicrotask(() => {
+          if (current(channel, w)) withSync(channel, () => { void sync.settleHistory(channel, settled) })
+        })
+      } else {
+        withSync(channel, () => { void sync.settleHistory(channel, settled) })
+        notify(channel)
+      }
+    },
+    markUnavailable(channel, windowGen) {
+      const w = windows.get(channel)
+      if (!w || w.generation !== windowGen || !current(channel, w)) return
+      w.unavailable = true
+      freezeWindow(w)
+      withSync(channel, () => { void sync.channelUnavailable(channel) })
+      windows.set(channel, w)
+      notify(channel)
+    },
+    fallbackRead(channel, windowGen) {
+      const w = windows.get(channel)
+      if (!w || w.generation !== windowGen || w.main.asOfSeq !== undefined || w.main.loading || !current(channel, w)) return
+      void loadMainPage(channel)
+    },
+  })
   const stopAccess = channelAccess.subscribe(change => {
+    returning.drop(change.channelId)
     const w = windows.get(change.channelId)
     if (!w) return
     if (change.kind === 'revoke') {
@@ -675,6 +765,7 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
     subscribe,
     subscribeSummary,
     activityAccess(channel: string) {
+      returning.drop(channel)
       const w = windows.get(channel)
       if (!w) return
       freezeWindow(w)
@@ -682,6 +773,7 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
       for (const [key, entry] of activityTargets) if (key.startsWith(`topic:${channel}:`) || key === `main:${channel}`) entry.target.invalidate('access')
       notify(channel)
     },
+    discardReturning(channel?: string) { returning.drop(channel) },
     hasActivitySummary,
     readTopicSummary,
     async activitySummary(channel: string, topic: string, minimumPosition = 0, minimumAsOfSeq?: number): Promise<Result<TopicSummaryResponse>> {
@@ -703,6 +795,13 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
         await sync.getTimeline(channel).loadLatest()
         return sync.get().channels[channel]?.cursor !== null
       }
+      const activeOverlap = returning.awaitActive(channel)
+      if (activeOverlap) {
+        const published = await activeOverlap
+        if (published) return true
+        const w = windows.get(channel)
+        if (!w || !current(channel, w) || w.main.asOfSeq !== undefined) return Boolean(w && w.main.asOfSeq !== undefined)
+      }
       const w = getWindow(channel), p = w.main
       const first = snapshot(channel).lines[0]
       if (p.asOfSeq !== undefined && first && !p.loading &&
@@ -713,6 +812,7 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
     async loadMainLatest(channel: string) {
       const w = getWindow(channel)
       if (!current(channel, w)) return
+      returning.drop(channel)
       options.initialTimeline?.discard(channel)
       const previous = w.main, next = paging()
       w.reads.delete('main'); w.main = next
@@ -788,6 +888,7 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
     async loadTopic(channel: string, topicId: string, latest = false, restarted = false): Promise<void> {
       const w = getWindow(channel)
       if (!current(channel, w)) return
+      returning.drop(channel)
       for (const [id, other] of windows) if (other !== w && other.topics.size) {
         for (const [topic, value] of other.topics) { value.messages.clear(); other.reads.delete(`topic:${topic}`) }
         other.topics.clear(); other.activeTopic = undefined; pruneActivity(other); notify(id)
@@ -840,9 +941,9 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
       }
       notify(channel)
     },
-    replaceSession() { clearActivity(); sessionToken++; cancelReads(); windows.clear(); notify() },
+    replaceSession() { returning.drop(); clearActivity(); sessionToken++; cancelReads(); windows.clear(); notify() },
     close() {
-      closed = true; clearActivity(); stopAccess(); unsubscribe(); cancelReads(); windows.clear()
+      closed = true; returning.drop(); clearActivity(); stopAccess(); unsubscribe(); cancelReads(); windows.clear()
       notify(); listeners.clear(); channelListeners.clear(); clearSummaryListeners()
     },
   }

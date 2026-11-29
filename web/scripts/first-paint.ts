@@ -17,7 +17,19 @@ import {
 } from './read-reasons.ts'
 import { summarizeCell, type ApiTiming, type CellSummary, type RunMetrics } from './first-paint-summary.ts'
 
-export { summarizeCell, type ApiTiming, type CellSummary, type PercentileSummary, type RunMetrics } from './first-paint-summary.ts'
+export {
+  SWITCH_RTT_PROFILES,
+  summarizeCell,
+  summarizeSwitchCell,
+  type ApiTiming,
+  type CellSummary,
+  type PercentileSummary,
+  type RunMetrics,
+  type SwitchCellSummary,
+  type SwitchOutcome,
+  type SwitchRttMs,
+  type SwitchRunMetrics,
+} from './first-paint-summary.ts'
 
 const external = process.env.FIRST_PAINT_EXTERNAL === '1'
 const targetDomain = process.env.FIRST_PAINT_DOMAIN ?? 'localhost'

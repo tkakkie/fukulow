@@ -151,3 +151,48 @@ export function summarizeCell(
     timingChain: runs[0]?.timingChain ?? [],
   }
 }
+
+export const SWITCH_RTT_PROFILES = [0, 80, 250] as const
+export type SwitchRttMs = (typeof SWITCH_RTT_PROFILES)[number]
+export type SwitchOutcome = 'overlapped' | 'serial' | 'missed' | 'denied'
+
+export type SwitchRunMetrics = {
+  run: number
+  rttMs: SwitchRttMs
+  subscribeSentMs: number
+  subscribedMs: number
+  timelineStartMs: number
+  timelineEndMs: number
+  visibleMs: number
+  paintedMs: number
+  outcome: SwitchOutcome
+}
+
+export type SwitchCellSummary = {
+  rttMs: SwitchRttMs
+  runs: number
+  subscribedMs: PercentileSummary
+  timelineStartMs: PercentileSummary
+  timelineEndMs: PercentileSummary
+  visibleMs: PercentileSummary
+  paintedMs: PercentileSummary
+  overlapLeadMs: PercentileSummary
+  outcomes: Record<SwitchOutcome, number>
+}
+
+/** Summarize returning-Channel switch latency for one RTT cell. Records timings and outcomes only. */
+export function summarizeSwitchCell(rttMs: SwitchRttMs, runs: SwitchRunMetrics[]): SwitchCellSummary {
+  const outcomes: Record<SwitchOutcome, number> = { overlapped: 0, serial: 0, missed: 0, denied: 0 }
+  for (const r of runs) outcomes[r.outcome]++
+  return {
+    rttMs,
+    runs: runs.length,
+    subscribedMs: summarizeNumbers(runs.map((r) => r.subscribedMs)),
+    timelineStartMs: summarizeNumbers(runs.map((r) => r.timelineStartMs)),
+    timelineEndMs: summarizeNumbers(runs.map((r) => r.timelineEndMs)),
+    visibleMs: summarizeNumbers(runs.map((r) => r.visibleMs)),
+    paintedMs: summarizeNumbers(runs.map((r) => r.paintedMs)),
+    overlapLeadMs: summarizeNumbers(runs.map((r) => r.subscribedMs - r.timelineStartMs)),
+    outcomes,
+  }
+}
