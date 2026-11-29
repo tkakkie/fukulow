@@ -1999,7 +1999,7 @@ Closed on the maintainer's decision (chat, 2026-11-29) with no further measureme
 
 ## JS ↔ wasm receive path (#727, 2026-11-28, Mac)
 
-Formal run on the maintainer's go (chat, 2026-11-28) under the criteria approved on 2026-11-22 ([#727](https://github.com/tkakkie/fukulow/issues/727)), unchanged after the run started. `node --expose-gc web/scripts/measure-wasm-core.ts --core wasm --round N` for N = 1..5, then `aggregate-receive-path.ts`; launcher queue `1128-formal`, commit `3938ebd5` (clean worktree), Node v26.13.1, #487 idle gate. 30 warm-up and 100 measured trials per round, nearest-rank p95 per round, median of 5 rounds [min–max]. Every scenario also ran uninstrumented; overhead stayed within the 10% rule and no metric exceeded the 10% spread rule.
+Formal run on the maintainer's go (chat, 2026-11-28) under the criteria approved on 2026-11-22 ([#727](https://github.com/tkakkie/fukulow/issues/727)), unchanged after the run started. `node --expose-gc web/scripts/measure-wasm-core.ts --core wasm --out <dir> --round N` for N = 1..5, then `node web/scripts/aggregate-receive-path.ts <dir>`; launcher queue `1128-formal`, commit `3938ebd5` (clean worktree), Node v26.13.1, #487 idle gate. 30 warm-up and 100 measured trials per round, nearest-rank p95 per round, median of 5 rounds [min–max]. Every scenario also ran uninstrumented; overhead stayed within the 10% rule and no metric exceeded the 10% spread rule.
 
 Split per step: I = input conversion (`JSON.stringify(coreInput)`, plus the frame `JSON.parse` in A2), V = `isServerEvent`, W = wasm `core.step`, O = output parse and reconstruction, C = controller work. Only I counts. S1 (A1): I share ≥ 30% and per-trial I p95 ≥ 3 ms in one scenario. S2 (A2, 1,000 frames): total p95 ≥ 100 ms and I share ≥ 30%.
 
@@ -2012,6 +2012,6 @@ Split per step: I = input conversion (`JSON.stringify(coreInput)`, plus the fram
 | A2 250 frames | 4.67 [4.64–4.72] | 4.78 (2.3%) | 0.40 | 8.3 | report-only |
 | A2 1,000 frames | 21.16 [21.08–21.40] | 21.83 (3.1%) | 1.66 | 7.4 | S2 NOT MET |
 
-The boundary is 7–12% of `step()` time. Most time is inside wasm `core.step` (6.06 of 8.82 ms in catchup_1000); in A2 it is wasm step plus output. A1 feeds already-parsed objects, so the API-layer HTTP parse is outside A1; S1 can only understate step 1's saving.
+In A1 the boundary is 9–12% of `step()` time; in A2 it is 7–8% of end-to-end replay time. Most time is inside wasm `core.step` (6.06 of 8.82 ms in catchup_1000); in A2 it is wasm step plus output. A1 feeds already-parsed objects, so the API-layer HTTP parse is outside A1; S1 can only understate step 1's saving.
 
 Maintainer decision (chat, 2026-11-29): S1 and S2 are final NOT MET. Steps 1–3 are not implemented and WebSocket stays JSON. The improvement order stays as recorded by PR #728. The per-milestone re-check ends; the path is revisited only when a new performance problem is observed.
