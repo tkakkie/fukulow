@@ -24,16 +24,15 @@ mod receipts;
 mod replay_plans;
 mod retention;
 mod search;
+mod support;
 mod text_input;
 pub(super) mod unread;
 
-async fn router(pool: &PgPool) -> Router {
-    crate::app(AppState::for_test(pool.clone()).await, Default::default())
-}
-
-async fn body(response: Response) -> Value {
-    serde_json::from_slice(&to_bytes(response.into_body(), 256 * 1024).await.unwrap()).unwrap()
-}
+pub(super) use support::{
+    apply_migrations_after, assert_error, body, channel, concurrent_sends, fixture, input, list,
+    member, migrate_after, organization, request, router, scoped_path, seed_legacy_creates, send,
+    sent,
+};
 
 #[tokio::test]
 async fn dm_error_mapping_ignores_api_error_text() {
@@ -70,166 +69,6 @@ async fn dm_error_mapping_ignores_api_error_text() {
         dm_error(untyped),
         MessageError::Internal(crate::database::InternalError::Invariant)
     ));
-}
-
-async fn request(app: &Router, method: &str, path: &str, token: &str, input: Value) -> Response {
-    let path = scoped_path(path, token);
-    app.clone()
-        .oneshot(
-            Request::builder()
-                .method(method)
-                .uri(&path)
-                .header(header::CONTENT_TYPE, "application/json")
-                .header(header::AUTHORIZATION, format!("Bearer {token}"))
-                .body(Body::from(input.to_string()))
-                .unwrap(),
-        )
-        .await
-        .unwrap()
-}
-
-// Fixture SQL deliberately allows the same ids in separate Organizations.
-async fn organization(pool: &PgPool) -> Uuid {
-    let id = Uuid::new_v4();
-    sqlx::query("INSERT INTO organizations (organization_id, name) VALUES ($1, 'Organization')")
-        .bind(id)
-        .execute(pool)
-        .await
-        .unwrap();
-    id
-}
-
-async fn member(pool: &PgPool, organization_id: Uuid, id: Uuid) -> String {
-    let account_id = Uuid::new_v4();
-    sqlx::query("INSERT INTO accounts (id, email, password_hash) VALUES ($1, $2, 'unused')")
-        .bind(account_id)
-        .bind(format!("{account_id}@example.com"))
-        .execute(pool)
-        .await
-        .unwrap();
-    sqlx::query("INSERT INTO users (organization_id, id, account_id, name, role) VALUES ($1, $2, $3, 'Member', $4)")
-        .bind(organization_id).bind(id).bind(account_id).bind("member").execute(pool).await.unwrap();
-    // The prefix is fixture metadata for explicit Organization route construction.
-    let token = format!(
-        "{organization_id}.{}{}",
-        Uuid::new_v4().simple(),
-        Uuid::new_v4().simple()
-    );
-    sqlx::query("INSERT INTO account_sessions (token_hash, account_id) VALUES ($1, $2)")
-        .bind(Sha256::digest(token.as_bytes()).to_vec())
-        .bind(account_id)
-        .execute(pool)
-        .await
-        .unwrap();
-    token
-}
-
-async fn channel(pool: &PgPool, organization_id: Uuid, id: Uuid, creator: Uuid, private: bool) {
-    sqlx::query(
-        "INSERT INTO channels (organization_id, id, name, visibility) VALUES ($1, $2, $3, $4)",
-    )
-    .bind(organization_id)
-    .bind(id)
-    .bind(format!("Channel {id}"))
-    .bind(if private { "private" } else { "public" })
-    .execute(pool)
-    .await
-    .unwrap();
-    if private {
-        sqlx::query("INSERT INTO channel_members (organization_id, channel_id, member_id) VALUES ($1, $2, $3)")
-            .bind(organization_id).bind(id).bind(creator).execute(pool).await.unwrap();
-    }
-}
-
-async fn fixture(pool: &PgPool) -> (Router, Uuid, Uuid, Uuid, String) {
-    let organization_id = organization(pool).await;
-    let sender = Uuid::new_v4();
-    let token = member(pool, organization_id, sender).await;
-    let channel_id = Uuid::new_v4();
-    channel(pool, organization_id, channel_id, sender, false).await;
-    (
-        router(pool).await,
-        organization_id,
-        sender,
-        channel_id,
-        token,
-    )
-}
-
-fn input(client_message_id: Uuid, text: &str) -> Value {
-    json!({"client_message_id": client_message_id, "body": text})
-}
-
-// A fixture crossing #620 must first satisfy the schema it upgrades from.
-async fn seed_legacy_creates(pool: &PgPool, org: Uuid, channels: &[Uuid]) {
-    sqlx::query(include_str!("../../../load/channel-log.sql"))
-        .bind(org)
-        .bind(channels)
-        .execute(pool)
-        .await
-        .unwrap();
-}
-
-async fn apply_migrations_after(pool: &PgPool, boundary: &str) {
-    let mut paths =
-        std::fs::read_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations"))
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .filter(|p| p.file_name().unwrap().to_str().unwrap() > boundary)
-            .collect::<Vec<_>>();
-    paths.sort();
-    for path in paths {
-        sqlx::raw_sql(&std::fs::read_to_string(path).unwrap())
-            .execute(pool)
-            .await
-            .unwrap();
-    }
-}
-
-async fn send(app: &Router, token: &str, channel_id: Uuid, value: Value) -> Response {
-    request(
-        app,
-        "POST",
-        &format!("/api/v1/channels/{channel_id}/messages"),
-        token,
-        value,
-    )
-    .await
-}
-
-async fn sent(app: &Router, token: &str, channel_id: Uuid, value: Value) -> Value {
-    let response = send(app, token, channel_id, value).await;
-    assert_eq!(response.status(), StatusCode::CREATED);
-    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
-    body(response).await
-}
-
-async fn list(app: &Router, token: &str, channel_id: Uuid, query: &str) -> Value {
-    let response = request(
-        app,
-        "GET",
-        &format!("/api/v1/channels/{channel_id}/messages{query}"),
-        token,
-        Value::Null,
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
-    let mut page = body(response).await;
-    assert!(Uuid::parse_str(page["history_generation"].as_str().unwrap()).is_ok());
-    page.as_object_mut().unwrap().remove("history_generation");
-    assert!(page["as_of_seq"].is_i64());
-    page.as_object_mut().unwrap().remove("as_of_seq");
-    page
-}
-
-async fn assert_error(response: Response, status: StatusCode) {
-    assert_eq!(response.status(), status);
-    assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
-    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
-    let value = body(response).await;
-    assert_eq!(value.as_object().unwrap().len(), 1);
-    assert!(value["error"].is_string());
 }
 
 #[tokio::test]
@@ -676,37 +515,6 @@ async fn reused_client_id_conflicts_on_different_body_or_channel(pool: PgPool) {
     );
 }
 
-async fn concurrent_sends(
-    app: &Router,
-    token: &str,
-    channels: &[Uuid],
-    same_key: bool,
-) -> Vec<Response> {
-    let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(channels.len()));
-    let key = Uuid::new_v4();
-    let mut tasks = tokio::task::JoinSet::new();
-    for &channel_id in channels {
-        let app = app.clone();
-        let token = token.to_owned();
-        let barrier = barrier.clone();
-        tasks.spawn(async move {
-            barrier.wait().await;
-            send(
-                &app,
-                &token,
-                channel_id,
-                input(if same_key { key } else { Uuid::new_v4() }, "concurrent"),
-            )
-            .await
-        });
-    }
-    let mut responses = Vec::new();
-    while let Some(response) = tasks.join_next().await {
-        responses.push(response.unwrap());
-    }
-    responses
-}
-
 #[fukulow_test::test]
 async fn concurrent_duplicate_sends_create_one_message_and_consume_one_sequence(pool: PgPool) {
     let (app, _, _, channel_id, token) = fixture(&pool).await;
@@ -1002,22 +810,6 @@ async fn send_route_accepts_the_largest_valid_body_and_still_caps_the_request(po
     assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
 }
 
-fn scoped_path(path: &str, token: &str) -> String {
-    if path.starts_with("/api/v1/channels")
-        || path.starts_with("/api/v1/dms")
-        || path.starts_with("/api/v1/ws")
-        || path == "/api/v1/message-authors"
-    {
-        let organization = token
-            .split_once('.')
-            .map(|(id, _)| id)
-            .expect("test token must carry its Organization scope");
-        path.replacen("/api/v1/", &format!("/api/v1/orgs/{organization}/"), 1)
-    } else {
-        path.to_owned()
-    }
-}
-
 pub(super) mod membership;
 
 mod fanout;
@@ -1032,9 +824,3 @@ mod context;
 
 mod limit;
 mod rls_statements;
-
-// Historical migrations are tested before schema upgrades; current handlers
-// must only run after all later migrations have been applied.
-async fn migrate_after(pool: &PgPool, version: &str) {
-    apply_migrations_after(pool, version).await;
-}
