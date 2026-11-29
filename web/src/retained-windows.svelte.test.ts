@@ -170,7 +170,7 @@ function mountWorkspace() {
 }
 
 describe('retained windows UI (#1183)', () => {
-  it('renders retained rows immediately on warm switch-back without a Skeleton or listTimeline round trip, then reconciles replay', async () => {
+  it('withholds retained rows until subscription confirmation on warm switch-back without listTimeline refetch, then reconciles replay', async () => {
     const w = mountWorkspace()
     try {
       await w.init()
@@ -184,21 +184,81 @@ describe('retained windows UI (#1183)', () => {
       await step()
       expect(w.host.querySelector('#main-content [data-message-id="c2-m1"]')).not.toBeNull()
 
-      // Switch back to c1: retained rows render immediately with zero Skeleton and no second listTimeline.
+      // Switch back to c1: before subscribed confirms authorization, retained rows are withheld and no listTimeline fires.
       w.navigation.navigate({ type: 'channel', organizationId: 'org-1', channelId: 'c1' })
       await step()
       expect(w.timelineCalls.filter(c => c === 'c1')).toHaveLength(1)
-      expect(w.host.querySelector('#main-content [data-message-id="c1-m1"]')).not.toBeNull()
-      expect(w.host.querySelector('#main-content [data-message-id="c1-m2"]')).not.toBeNull()
-      expect(w.host.querySelector('#main-content [aria-label="メッセージを読み込み中"]')).toBeNull()
+      expect(w.host.querySelector('#main-content [data-message-id="c1-m1"]')).toBeNull()
+      expect(w.host.querySelector('#main-content [data-message-id="c1-m2"]')).toBeNull()
+      expect(w.host.querySelector('#main-content [aria-label="メッセージを読み込み中"]')).not.toBeNull()
 
-      // Server replays seq 3 and confirms subscription; row 3 reconciles into the rendered timeline.
+      // Server replays seq 3 and confirms subscription; retained + replayed rows render with no Skeleton and no second listTimeline.
       const m3 = { ...record(3, 'c1'), id: 'c1-m3', body: 'replayed in c1', sender: 'other' }
       w.net.event({ type: 'message', kind: 'create', seq: 3, message: m3 })
       w.net.subscribed('c1', 3)
       await step()
       expect(w.timelineCalls.filter(c => c === 'c1')).toHaveLength(1)
+      expect(w.host.querySelector('#main-content [data-message-id="c1-m1"]')).not.toBeNull()
+      expect(w.host.querySelector('#main-content [data-message-id="c1-m2"]')).not.toBeNull()
       expect(w.host.querySelector('#main-content [data-message-id="c1-m3"]')).not.toBeNull()
+      expect(w.host.querySelector('#main-content [aria-label="メッセージを読み込み中"]')).toBeNull()
+    } finally {
+      w.cleanup()
+    }
+  })
+
+  it('shows no retained rows when revoke notice is absent and warm-return subscription is refused (C9)', async () => {
+    const w = mountWorkspace()
+    try {
+      await w.init()
+      w.navigation.navigate({ type: 'channel', organizationId: 'org-1', channelId: 'c2' })
+      await step()
+      w.net.subscribed('c2', 1)
+      await step()
+
+      // No channel_access_revoked notice arrives (delayed, coalesced, or missed per A6-A8).
+      // Switch back to c1: retained rows must stay withheld while awaiting subscription confirmation.
+      w.net.timelines.c1 = { ok: false, kind: 'http', status: 404, error: 'channel_not_found' }
+      w.navigation.navigate({ type: 'channel', organizationId: 'org-1', channelId: 'c1' })
+      await step()
+      expect(w.host.querySelector('#main-content [data-message-id="c1-m1"]')).toBeNull()
+      expect(w.host.querySelector('#main-content [data-message-id="c1-m2"]')).toBeNull()
+
+      // Server refuses the new subscription (C9): retained window is purged and rows are never shown.
+      w.net.event({ type: 'error', channel_id: 'c1', code: 'channel_not_found' })
+      await step()
+      expect(w.host.querySelector('#main-content [data-message-id="c1-m1"]')).toBeNull()
+      expect(w.host.querySelector('#main-content [data-message-id="c1-m2"]')).toBeNull()
+      expect(w.rawSession.topics.get('c1').lines).toEqual([])
+      expect(w.rawSession.topics.get('c1').main.asOfSeq).toBeUndefined()
+      expect(w.host.textContent).toContain('このチャンネルは利用できません')
+    } finally {
+      w.cleanup()
+    }
+  })
+
+  it('removes retained rows from display when C10 arrives immediately after warm return', async () => {
+    const w = mountWorkspace()
+    try {
+      await w.init()
+      w.navigation.navigate({ type: 'channel', organizationId: 'org-1', channelId: 'c2' })
+      await step()
+      w.net.subscribed('c2', 1)
+      await step()
+
+      // Warm return to c1, then C10 (4003) arrives before subscription confirmation.
+      w.navigation.navigate({ type: 'channel', organizationId: 'org-1', channelId: 'c1' })
+      await step()
+      expect(w.host.querySelector('#main-content [data-message-id="c1-m1"]')).toBeNull()
+      expect(w.host.querySelector('#main-content [data-message-id="c1-m2"]')).toBeNull()
+
+      w.net.socket.onClose(4003)
+      await step()
+      expect(w.host.querySelector('#main-content [data-message-id="c1-m1"]')).toBeNull()
+      expect(w.host.querySelector('#main-content [data-message-id="c1-m2"]')).toBeNull()
+      expect(w.rawSession.topics.get('c1').lines).toEqual([])
+      expect(w.rawSession.topics.get('c1').main.asOfSeq).toBeUndefined()
+      expect(w.host.textContent).toContain('この組織は利用できません')
     } finally {
       w.cleanup()
     }

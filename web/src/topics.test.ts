@@ -363,7 +363,7 @@ it.each(['unwatch', 'subscription refusal', 'Organization loss', 'session replac
     older.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 10, items: [{ kind: 'topic', topic: summary('stale', 3, 1) }], has_more: false }))
     await loading
     expect(c.topics.get('A').topics.some(t => t.topicId === 'stale')).toBe(false)
-    if (reason === 'unwatch' || reason === 'subscription refusal' || reason === 'Organization loss') {
+    if (reason === 'subscription refusal' || reason === 'Organization loss') {
       expect(c.topics.get('A').main).toMatchObject({ asOfSeq: 10, hasMore: true, loading: false })
     } else {
       expect(c.topics.get('A').main.asOfSeq).toBeUndefined()
@@ -1359,6 +1359,7 @@ it('selectMainTimeline emits one line per topic_id at its newest position', () =
 })
 
 it('ignores a late held-summary response after Channel unwatch and rewatch', async () => {
+  // Cold return (evicted inactive window): late T summary stays ignored, T stays absent, U stays held.
   const activity = createActivity({ watched: () => true })
   const c = topicClient(activity)
   const late = deferred<Result<TopicSummaryResponse>>()
@@ -1369,14 +1370,44 @@ it('ignores a late held-summary response after Channel unwatch and rewatch', asy
     const pending = c.topics.loadSummary('A', 'T')
     await flush()
     await c.sync.unwatch('A')
+    c.topics.activityAccess('A')
+    c.topicsApi.listTimeline.mockResolvedValueOnce(ok({
+      history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 20, has_more: false,
+      items: [{ kind: 'topic', topic: summary('U', 20, 1) }],
+    }))
     await c.sync.watch('A')
     c.handlers[0].onEvent({ history_generation: '00000000-0000-4000-8000-000000000515', type: 'subscribed', channel_id: 'A', caught_up_seq: 20 })
+    await c.topics.loadMain('A')
     await flush()
     late.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 25, topic: summary('T', 25, 5) }))
     await pending; await flush()
-    expect(c.topics.get('A').topics.find(t => t.topicId === 'T')?.baseline).toMatchObject({ asOfSeq: 10, summary: { message_count: 3 } })
-    expect(c.topics.hasActivitySummary('A', 'T')).toBe(true)
+    expect(c.topics.get('A').topics.find(t => t.topicId === 'T')?.baseline).toBeNull()
+    expect(c.topics.get('A').topics.some(t => t.topicId === 'U')).toBe(true)
+    expect(c.topics.hasActivitySummary('A', 'T')).toBe(false)
+    expect(c.topics.hasActivitySummary('A', 'U')).toBe(true)
   } finally { activity.close(); await c.sync.close() }
+
+  // Warm return (retained inactive window): late pre-unwatch T summary cannot overwrite confirmed T.
+  const warmActivity = createActivity({ watched: () => true })
+  const warm = topicClient(warmActivity)
+  const warmLate = deferred<Result<TopicSummaryResponse>>()
+  try {
+    await warm.boot()
+    warm.topicsApi.getTopicSummary.mockReturnValueOnce(warmLate.promise)
+    const pending = warm.topics.loadSummary('A', 'T')
+    await flush()
+    await warm.sync.unwatch('A')
+    warm.topicsApi.getTopicSummary.mockResolvedValueOnce(ok({
+      history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 10, topic: summary('T', 10, 3),
+    }))
+    await warm.sync.watch('A')
+    warm.handlers[0].onEvent({ history_generation: '00000000-0000-4000-8000-000000000515', type: 'subscribed', channel_id: 'A', caught_up_seq: 10 })
+    await flush()
+    warmLate.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 25, topic: summary('T', 25, 5) }))
+    await pending; await flush()
+    expect(warm.topics.get('A').topics.find(t => t.topicId === 'T')?.baseline).toMatchObject({ asOfSeq: 10, summary: { message_count: 3 } })
+    expect(warm.topics.hasActivitySummary('A', 'T')).toBe(true)
+  } finally { warmActivity.close(); await warm.sync.close() }
 })
 
 it('ignores a late held-main list response after Channel unwatch and rewatch', async () => {
