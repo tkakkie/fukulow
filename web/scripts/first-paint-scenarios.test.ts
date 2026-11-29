@@ -1036,6 +1036,58 @@ describe('first-paint perceived-speed scenarios (#1184, #1183, #1181)', () => {
     })())
   })
 
+  it('switch-back readiness accepts a virtualized window: fewer mounted rows are ready only when aria-setsize reaches the expected count and the rows fill the scrollport', async () => {
+    const scrollRect = { top: 100, left: 0, bottom: 500, right: 800, width: 800, height: 400 }
+    const row = (doc: MiniDocument, id: string, top: number, setSize: number) => {
+      const item = doc.createElement('li')
+      item.setAttribute('class', 'timeline-list__item')
+      item.setAttribute('data-message-id', id)
+      item.setAttribute('aria-setsize', String(setSize))
+      const rect = { top, left: 20, bottom: top + 60, right: 420, width: 400, height: 60 }
+      ;(item as unknown as { getBoundingClientRect: () => DOMRect }).getBoundingClientRect = () => rect as DOMRect
+      return item
+    }
+    const run = async (rows: Array<{ top: number; setSize: number }>) => {
+      let ready = false
+      await withScenarioProbeGlobals(`/o/${ORG_A_ID}/c/${SWITCH_BACK_CHANNEL_2_ID}`, ({ doc, win, triggerMutation }) => (async () => {
+        installFirstPaintProbe({ expectedOrg: ORG_A_ID, expectedChannel: HOT_CHANNEL_ID })
+        const main = doc.createElement('main')
+        main.setAttribute('id', 'main-content')
+        const scroll = doc.createElement('div')
+        scroll.setAttribute('class', 'timeline-scroll')
+        ;(scroll as unknown as { getBoundingClientRect: () => DOMRect }).getBoundingClientRect = () => scrollRect as DOMRect
+        const list = doc.createElement('ul')
+        list.setAttribute('class', 'timeline-list')
+        scroll.appendChild(list)
+        main.appendChild(scroll)
+        doc.body.appendChild(main)
+        const probe = win.__fp345 as { beginPhase: (opts: Record<string, unknown>) => number; firstRowMs: number | null }
+        probe.beginPhase({
+          expectedOrg: ORG_A_ID,
+          expectedChannel: HOT_CHANNEL_ID,
+          expectedUrlPrefix: `/o/${ORG_A_ID}/c/${HOT_CHANNEL_ID}`,
+          trackSkeleton: true,
+          snapshotPreviousRows: true,
+          switchBackExpectedRowCount: 50,
+        })
+        ;(win.history as History).pushState(null, '', `/o/${ORG_A_ID}/c/${HOT_CHANNEL_ID}`)
+        rows.forEach((r, k) => list.appendChild(row(doc, `v-${k}`, r.top, r.setSize)))
+        triggerMutation()
+        ready = probe.firstRowMs !== null
+      })())
+      return ready
+    }
+    // 12 mounted rows (VirtualRows' initial window) spanning past both scrollport edges, list of 50: ready.
+    const window12 = Array.from({ length: 12 }, (_, k) => ({ top: 40 + k * 44, setSize: 50 }))
+    expect(await run(window12)).toBe(true)
+    // Same window but the list holds only 49 of the expected 50: not ready.
+    expect(await run(window12.map((r) => ({ ...r, setSize: 49 })))).toBe(false)
+    // List of 50 but the mounted rows fill only the top of the scrollport: not ready.
+    expect(await run(Array.from({ length: 4 }, (_, k) => ({ top: 100 + k * 64, setSize: 50 })))).toBe(false)
+    // List of 50 but the mounted rows leave the top of the scrollport empty: not ready.
+    expect(await run(Array.from({ length: 4 }, (_, k) => ({ top: 300 + k * 64, setSize: 50 })))).toBe(false)
+  })
+
   it('blocks readiness on pre-beginPhase target timeline GETs and rechecks rows, Skeleton, and loading on the paint frame', async () => {
     const makeScrollport = (doc: MiniDocument) => {
       const scroll = doc.createElement('div')

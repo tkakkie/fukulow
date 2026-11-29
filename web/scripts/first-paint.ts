@@ -425,16 +425,31 @@ export function installFirstPaintProbe({
     rect.right > bounds.left &&
     rect.left < bounds.right
 
-  const countMainTimelineRows = (): { renderedCount: number; intersectingCount: number } => {
+  const cssPx = (value: string | undefined): number => {
+    const n = Number.parseFloat(value ?? '')
+    return Number.isFinite(n) ? n : 0
+  }
+
+  // The Timeline is virtualized (VirtualRows), so only the rows near the scrollport are mounted.
+  // setSize is the largest aria-setsize on a counted row; coversScrollport is true when the counted
+  // rows span the scrollport's padding box, allowing one row gap of slack at each edge.
+  const countMainTimelineRows = (): {
+    renderedCount: number
+    intersectingCount: number
+    setSize: number
+    coversScrollport: boolean
+  } => {
+    const none = { renderedCount: 0, intersectingCount: 0, setSize: 0, coversScrollport: false }
     const scrollEl = document.querySelector('#main-content .timeline-scroll')
-    if (!scrollEl || ('isConnected' in scrollEl && !scrollEl.isConnected)) {
-      return { renderedCount: 0, intersectingCount: 0 }
-    }
+    if (!scrollEl || ('isConnected' in scrollEl && !scrollEl.isConnected)) return none
     const scrollRect = getNonZeroRect(scrollEl)
-    if (!scrollRect) return { renderedCount: 0, intersectingCount: 0 }
+    if (!scrollRect) return none
     const msgRows = Array.from(scrollEl.querySelectorAll('.timeline-list [data-message-id]'))
     let renderedCount = 0
     let intersectingCount = 0
+    let setSize = 0
+    let minTop = Number.POSITIVE_INFINITY
+    let maxBottom = Number.NEGATIVE_INFINITY
     for (const el of msgRows) {
       if (isIgnoredRow(el) || !isVisibleRow(el)) continue
       const rect = getNonZeroRect(el)
@@ -443,8 +458,27 @@ export function installFirstPaintProbe({
       if (rectIntersects(rect, scrollRect)) {
         intersectingCount += 1
       }
+      const size = Number.parseInt(el.getAttribute('aria-setsize') ?? '', 10)
+      if (Number.isFinite(size) && size > setSize) setSize = size
+      if (rect.top < minTop) minTop = rect.top
+      if (rect.bottom > maxBottom) maxBottom = rect.bottom
     }
-    return { renderedCount, intersectingCount }
+    let padTop = 0
+    let padBottom = 0
+    let slack = 0
+    if (typeof window.getComputedStyle === 'function') {
+      const scrollStyle = window.getComputedStyle(scrollEl)
+      padTop = cssPx(scrollStyle?.paddingTop)
+      padBottom = cssPx(scrollStyle?.paddingBottom)
+      const list = scrollEl.querySelector('.timeline-list')
+      if (list) slack = cssPx(window.getComputedStyle(list)?.rowGap)
+    }
+    slack += 4
+    const coversScrollport =
+      renderedCount > 0 &&
+      minTop <= scrollRect.top + padTop + slack &&
+      maxBottom >= scrollRect.bottom - padBottom - slack
+    return { renderedCount, intersectingCount, setSize, coversScrollport }
   }
 
   const isSkeletonRendered = (): boolean => {
@@ -485,11 +519,14 @@ export function installFirstPaintProbe({
       const currentPath = window.location?.pathname ?? ''
       if (!currentPath.startsWith(expectedUrlPrefix)) return false
     }
-    const { renderedCount, intersectingCount } = countMainTimelineRows()
+    const { renderedCount, intersectingCount, setSize, coversScrollport } = countMainTimelineRows()
+    // All expected rows mounted, or the list holds them all and its mounted window fills the scrollport.
     const hasExpectedRows =
       switchBackExpectedRowCount === 0
         ? true
-        : renderedCount >= switchBackExpectedRowCount && intersectingCount > 0
+        : intersectingCount > 0 &&
+          (renderedCount >= switchBackExpectedRowCount ||
+            (setSize >= switchBackExpectedRowCount && coversScrollport))
     return hasExpectedRows && !isSkeletonRendered() && !isMainTimelineLoading()
   }
 
