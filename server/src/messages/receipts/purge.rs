@@ -13,6 +13,16 @@ const BATCH_LIMIT: usize = 10;
 const DISCOVERY_BUDGET: Duration = Duration::from_millis(100);
 const TICK_BUDGET: Duration = Duration::from_millis(250);
 
+#[derive(Debug, PartialEq, Eq)]
+pub(in crate::messages) enum ReclaimOutcome {
+    Complete,
+    BatchTimedOut {
+        organization: Uuid,
+        committed_batches: usize,
+    },
+    Failed,
+}
+
 #[derive(Default)]
 pub(in crate::messages) struct Purge {
     after: Option<Uuid>,
@@ -21,6 +31,11 @@ pub(in crate::messages) struct Purge {
 }
 
 impl Purge {
+    #[cfg(test)]
+    pub(in crate::messages) fn is_queued(&self, organization: Uuid) -> bool {
+        self.queue.contains(&organization) && self.queued.contains(&organization)
+    }
+
     async fn discover(&mut self, pool: &PgPool) -> Result<bool, sqlx::Error> {
         let mut first = None;
         let mut wrapped = false;
@@ -43,19 +58,33 @@ impl Purge {
         Ok(wrapped)
     }
 
-    async fn reclaim(&mut self, pool: &PgPool) -> Result<(), sqlx::Error> {
-        for _ in 0..BATCH_LIMIT {
+    async fn reclaim(&mut self, pool: &PgPool) -> Result<ReclaimOutcome, sqlx::Error> {
+        for committed_batches in 0..BATCH_LIMIT {
             let Some(&org) = self.queue.front() else {
                 break;
             };
             // Move to the tail before I/O so a timed-out batch still yields its turn.
             self.queue.rotate_left(1);
-            if purge(pool, org).await? < BATCH_ROWS {
+            let deleted = match purge(pool, org).await {
+                Ok(deleted) => deleted,
+                Err(error)
+                    if error
+                        .as_database_error()
+                        .is_some_and(|error| error.code().as_deref() == Some("25P04")) =>
+                {
+                    return Ok(ReclaimOutcome::BatchTimedOut {
+                        organization: org,
+                        committed_batches,
+                    });
+                }
+                Err(error) => return Err(error),
+            };
+            if deleted < BATCH_ROWS {
                 self.queue.pop_back();
                 self.queued.remove(&org);
             }
         }
-        Ok(())
+        Ok(ReclaimOutcome::Complete)
     }
 
     pub(in crate::messages) async fn tick(
@@ -63,7 +92,7 @@ impl Purge {
         pool: &PgPool,
         discovery_budget: Duration,
         tick_budget: Duration,
-    ) {
+    ) -> ReclaimOutcome {
         let start = Instant::now();
         let wrapped = match timeout_at(start + discovery_budget, self.discover(pool)).await {
             Ok(Ok(wrapped)) => wrapped,
@@ -72,15 +101,25 @@ impl Purge {
                 false
             }
         };
-        if !matches!(
-            timeout_at(start + tick_budget, self.reclaim(pool)).await,
-            Ok(Ok(()))
-        ) {
-            tracing::warn!(target: "fukulow", event = "database_failure", operation = "operation_receipts_expiry");
+        let outcome = match timeout_at(start + tick_budget, self.reclaim(pool)).await {
+            Ok(Ok(outcome)) => outcome,
+            _ => ReclaimOutcome::Failed,
+        };
+        match outcome {
+            ReclaimOutcome::Complete => {}
+            ReclaimOutcome::BatchTimedOut {
+                committed_batches, ..
+            } => {
+                tracing::warn!(target: "fukulow", event = "receipt_purge_batch_timeout", committed_batches);
+            }
+            ReclaimOutcome::Failed => {
+                tracing::warn!(target: "fukulow", event = "database_failure", operation = "operation_receipts_expiry");
+            }
         }
         if wrapped {
             tracing::debug!(target: "fukulow::receipt_purge", event = "receipt_discovery_sweep");
         }
+        outcome
     }
 }
 
