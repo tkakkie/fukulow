@@ -166,10 +166,11 @@ Merges; Issue approvals ("OK"); token/secret changes; adding a language, depende
 Only the maintainer pushes, moves or deletes `v*` tags or changes GHCR package settings; `release.yml` publishes them from green `main` commits ([process](spec/deployment.md#releases-808)). Rollback: migrations are append-only and forward-only, and startup refuses unknown ones, so an older image cannot run on a newer schema; past a migration, restore the pre-upgrade backup.
 
 ## 16. Tests
-- Web: Svelte DOM tests extend `web/src/svelte-dom-test-helpers.ts`, never copy it. Tests may import `web/scripts`; product code never does. Request deadlines use the shared helper (target until #834 merges).
-- Rust (#844). Await concurrency conditions via observable barriers (lock waiter, gate `entered()`, counter), never fixed sleeps. Fixed sleeps need a comment that duration is the subject. Time out every test-barrier await so regressions fail without hanging.
-- Add a shared helper before the third copy: domain-free ones (gates, lock waits, plan walkers, SQLSTATE checks) in `crate::test_support`, table-writing ones in the owning module as `#[cfg(test)] pub(crate)`. No module edge for a test helper.
-- Tests may move with code (#852 R1), never renamed. Keep named wrappers for bodies moved to helpers and separate denial case names. Use plain `mod x;` files only, no `#[path]`/`include!`. Moving inline `mod tests` to a file keeps its runner name. New child modules add a segment. PRs list changed runner names and update invariants rows and `contract/realtime/` citations (CI), plus references in docs, `--exact` strings and subprocess tests (review).
+- Use the nextest version pinned in `.github/workflows/ci.yml`. Use CI's nextest command for timing probes. Its exclusive slots in `.config/nextest.toml` avoid PostgreSQL test overlap possible with `cargo test`.
+- Extend `web/src/svelte-dom-test-helpers.ts` for Svelte DOM tests. Only tests may import `web/scripts`. Use the shared request deadline helper (target until #834 merges).
+- Rust (#844) tests await observable barriers (lock waiter, gate `entered()`, counter) with timeouts. Use fixed sleeps only to test duration and say so in a comment.
+- Before the third copy, share domain-free helpers in `crate::test_support` and table-writing helpers in the owning module as `#[cfg(test)] pub(crate)`. No module edge for a test helper.
+- Tests may move (#852 R1), never be renamed. Keep named wrappers for shared bodies and separate denial case names. Use plain `mod x;` without `#[path]` or `include!`. Moving inline `mod tests` to a file preserves runner names. Child modules add a segment. PRs list changed runner names and update invariants rows and `contract/realtime/` citations (CI), plus docs, `--exact` strings and subprocess tests (review).
 
 ## 17. Retiring load harnesses (#1136)
 
