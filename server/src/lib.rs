@@ -36,6 +36,18 @@ use std::{
     time::Duration,
 };
 
+// In the crate root because it joins `database` and `observability`, which are leaves and may not depend on each other.
+pub(crate) fn report_internal_failure(error: &database::InternalError) {
+    use database::InternalError;
+    match error {
+        InternalError::Db(error) => observability::database_failure(error),
+        InternalError::Saturated => {} // The admission site already counted the refusal.
+        InternalError::Deadline => observability::internal_failure("deadline", "deadline"),
+        InternalError::Invariant => observability::internal_failure("other", "invariant"),
+        InternalError::Unavailable => observability::internal_failure("other", "unavailable"),
+    }
+}
+
 pub const DRAIN_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[inline]
@@ -120,18 +132,18 @@ pub(crate) async fn test_app_pool(pool: sqlx::PgPool) -> sqlx::PgPool {
     }
 }
 
-pub fn app(state: AppState) -> Router {
-    app_with_search(state, messages::search::SearchEngine::Disabled)
+#[derive(Default)]
+pub struct ServeOptions {
+    pub search_engine: messages::search::SearchEngine,
+    pub allowed_host: AllowedHost,
 }
 
-fn app_with_search(state: AppState, search_engine: messages::search::SearchEngine) -> Router {
-    configured_app(state, search_engine, AllowedHost::default())
-}
-
-fn configured_app(
+pub fn app(
     state: AppState,
-    search_engine: messages::search::SearchEngine,
-    allowed_host: AllowedHost,
+    ServeOptions {
+        search_engine,
+        allowed_host,
+    }: ServeOptions,
 ) -> Router {
     state.session_changes.set_activity(std::sync::Arc::new(
         state.message_delivery.channel_access.activity.clone(),
@@ -169,6 +181,10 @@ fn configured_app(
             axum::routing::post(auth::security::revoke_others),
         )
         .route("/api/v1/orgs/{org}/me", get(auth::organization_me))
+        .route(
+            "/api/v1/orgs/{org}/startup",
+            get(messages::startup::get_startup),
+        )
         .merge(channels::sections::router(
             state.message_delivery.channel_access.activity.clone(),
         ))
@@ -320,39 +336,25 @@ pub(crate) async fn reject_new_requests(
 }
 
 /// The caller must terminate the process on expiry, without waiting for pool/runtime teardown.
-pub async fn serve(
-    listener: tokio::net::TcpListener,
+pub async fn serve<L>(
+    listener: L,
     state: AppState,
+    options: ServeOptions,
     signal: impl Future<Output = ()>,
     deadline: Duration,
-) -> std::io::Result<bool> {
-    serve_with_search(
-        listener,
-        state,
-        messages::search::SearchEngine::Disabled,
-        AllowedHost::default(),
-        signal,
-        deadline,
-    )
-    .await
-}
-
-pub async fn serve_with_search(
-    listener: tokio::net::TcpListener,
-    state: AppState,
-    search_engine: messages::search::SearchEngine,
-    allowed_host: AllowedHost,
-    signal: impl Future<Output = ()>,
-    deadline: Duration,
-) -> std::io::Result<bool> {
+) -> std::io::Result<bool>
+where
+    L: axum::serve::Listener<Addr = std::net::SocketAddr>,
+    std::net::SocketAddr:
+        for<'a> axum::extract::connect_info::Connected<axum::serve::IncomingStream<'a, L>>,
+{
     let shutdown = state.shutdown.clone();
     let pool = state.pool.clone();
     let delivery = state.message_delivery.clone();
     let stop_accepting = shutdown.clone();
     let server = axum::serve(
         listener,
-        configured_app(state, search_engine, allowed_host)
-            .into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        app(state, options).into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
     .with_graceful_shutdown(async move { stop_accepting.cancelled().await })
     .into_future();
@@ -413,19 +415,22 @@ mod tests {
         if let Some(encoding) = encoding {
             request = request.header(header::ACCEPT_ENCODING, encoding);
         }
-        app(AppState {
-            pool,
-            cookie_secure: true,
-            setup_token: "setup-token-test-only".into(),
-            sign_in_throttle: Default::default(),
-            account_security_throttle: Default::default(),
-            message_delivery: Default::default(),
-            session_changes: Default::default(),
-            session_cleanup: Default::default(),
-            shutdown: Default::default(),
-            ws_allowed_origins: Default::default(),
-            socket_gate: Default::default(),
-        })
+        app(
+            AppState {
+                pool,
+                cookie_secure: true,
+                setup_token: "setup-token-test-only".into(),
+                sign_in_throttle: Default::default(),
+                account_security_throttle: Default::default(),
+                message_delivery: Default::default(),
+                session_changes: Default::default(),
+                session_cleanup: Default::default(),
+                shutdown: Default::default(),
+                ws_allowed_origins: Default::default(),
+                socket_gate: Default::default(),
+            },
+            Default::default(),
+        )
         .oneshot(request.body(Body::empty()).unwrap())
         .await
         .unwrap()

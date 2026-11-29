@@ -18,6 +18,7 @@ use tracing_subscriber::{
     util::SubscriberInitExt,
 };
 
+pub(crate) mod notice_permits;
 pub mod revocation_trace;
 mod revocation_trace_writer;
 
@@ -83,7 +84,7 @@ pub(crate) struct RevocationHoldCounts {
 pub(crate) fn spawn_revocation_holds_sampler(
     sample: impl Fn() -> RevocationHoldCounts + Send + 'static,
 ) -> Option<tokio::task::JoinHandle<()>> {
-    revocation_measurement_enabled().then(|| {
+    notice_permits::notice_permit_gauges().map(|gauges| {
         tokio::spawn(async move {
             let period = REVOCATION_SAMPLE_INTERVAL;
             let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
@@ -100,6 +101,7 @@ pub(crate) fn spawn_revocation_holds_sampler(
                     high_water_mark = counts.high_water_mark,
                     retry_attempts = counts.retry_attempts,
                 );
+                gauges.emit();
             }
         })
     })
@@ -353,6 +355,10 @@ pub fn database_failure(error: &sqlx::Error) {
     if kind != "admission" {
         tracing::warn!(target: TARGET, event = "database_failure", kind);
     }
+}
+
+pub(crate) fn internal_failure(kind: &'static str, failure_kind: &'static str) {
+    tracing::warn!(target: TARGET, event = "database_failure", kind, failure_kind);
 }
 
 #[cfg(test)]

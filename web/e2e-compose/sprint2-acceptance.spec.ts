@@ -12,6 +12,7 @@ import {
   releasePageSockets,
   secretSafe,
   sendFixtureMessage,
+  type StartupResponse,
   type TimelinePage,
   type TopicPage,
   type TopicSummaryResponse,
@@ -285,18 +286,20 @@ test('Main-timeline paging (P2, P5)', async ({ browser, baseURL }) => {
       seededMessages.push(lastSeededMsg)
     }
 
-    const initialTimelineRespPromise = ownerPage.waitForResponse(
-      (res) =>
+    const initialTimelineRespPromise = ownerPage.waitForResponse((res) => {
+      const url = new URL(res.url())
+      return (
         res.request().method() === 'GET' &&
-        new URL(res.url()).pathname.endsWith(`/channels/${channel.id}/timeline`) &&
-        !new URL(res.url()).searchParams.has('as_of_seq') &&
-        !new URL(res.url()).searchParams.has('before_position'),
-    )
+        url.pathname === `/api/v1/orgs/${orgId}/startup` &&
+        url.searchParams.get('channel_id') === channel.id
+      )
+    })
     await ownerPage.goto(`/o/${orgId}/c/${channel.id}`)
     await peerPage.goto(`/o/${orgId}/c/${channel.id}`)
     const initialTimelineResp = await initialTimelineRespPromise
     expect(initialTimelineResp.ok()).toBe(true)
-    const initialTimelinePage = (await secretSafe(() => initialTimelineResp.json())) as TimelinePage
+    const initialStartup = (await secretSafe(() => initialTimelineResp.json())) as StartupResponse
+    const initialTimelinePage = initialStartup.timeline!.page
     const initialWatermark = initialTimelinePage.as_of_seq
     expect(initialWatermark).toBe(lastSeededMsg!.created_seq)
 
@@ -719,6 +722,7 @@ test('Unread (P8)', async ({ browser, baseURL }) => {
       `li[data-channel-id="${targetChannel.id}"] .ui-list-row-group:not(.ui-list-row-group--topic) > button.ui-list-row`,
     )
     await expect(targetChannelRow).toBeVisible()
+    await expect(targetChannelRow).toContainText(targetChannel.name)
     await expect(targetChannelRow.locator('.ui-badge--unread')).toHaveCount(0)
 
     // After access is granted, Owner posts:

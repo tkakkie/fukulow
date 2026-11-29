@@ -116,7 +116,7 @@ async fn secure_account(
         .map_err(ApiError::throttled)?;
     let permit = workers.acquire().await?;
     // Own COMMIT and every notification independently of the HTTP caller.
-    tokio::spawn(async move {
+    let work = async move {
         let hashes = update_and_revoke(
             &state.pool,
             auth,
@@ -130,9 +130,10 @@ async fn secure_account(
             state.session_changes.revoked(hash);
         }
         Ok::<_, ApiError>(())
-    })
-    .await
-    .map_err(|_| ApiError::from(sqlx::Error::WorkerCrashed))??;
+    };
+    #[cfg(test)]
+    let work = crate::database::test_inherit_acquisitions(work);
+    tokio::spawn(work).await??;
     Ok((
         StatusCode::NO_CONTENT,
         [(header::CACHE_CONTROL, "no-store")],

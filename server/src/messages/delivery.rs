@@ -3,7 +3,7 @@ mod notification;
 mod publication;
 mod registry;
 
-use super::admission::{Admission, WORK_TIMEOUT};
+use super::admission::Admission;
 use super::failure::Failures;
 use crate::channels;
 use notification::{MAX_PENDING_NOTIFICATIONS, OrganizationReservations};
@@ -12,6 +12,7 @@ use std::sync::{Arc, OnceLock};
 #[cfg(test)]
 use std::{collections::HashSet, sync::Mutex};
 use tokio::sync::Semaphore;
+#[cfg(test)]
 use uuid::Uuid;
 
 pub(crate) use frame::LiveMessage;
@@ -134,26 +135,6 @@ impl Delivery {
             .acquire(organization, channel, false)
             .await
             .unwrap()
-    }
-
-    pub(crate) async fn latest_seq(
-        &self,
-        pool: &sqlx::PgPool,
-        organization: Uuid,
-        channel: Uuid,
-    ) -> Result<i64, sqlx::Error> {
-        tokio::time::timeout(WORK_TIMEOUT, async {
-            let _permit = self
-                .admission(pool)
-                .acquire(organization, channel, false)
-                .await?;
-            super::latest_seq(pool, organization, channel, _permit).await
-        })
-        .await
-        .map_err(|_| {
-            tracing::warn!(target: "fukulow", event = "work_deadline_expired", operation = "watermark");
-            sqlx::Error::Io(std::io::ErrorKind::TimedOut.into())
-        })?
     }
 }
 
@@ -606,7 +587,7 @@ mod tests {
                     .clone()
                     .latest_seq(&pool, organization, Uuid::new_v4())
                     .await,
-                Err(sqlx::Error::Io(error)) if error.kind() == std::io::ErrorKind::WouldBlock
+                Err(crate::database::InternalError::Saturated)
             ));
             if cancel {
                 waiting.abort();
@@ -615,7 +596,10 @@ mod tests {
                 tokio::time::pause();
                 tokio::time::advance(NOTIFICATION_TIMEOUT).await;
                 tokio::time::resume();
-                assert!(matches!(waiting.await.unwrap(), Err(sqlx::Error::Io(_))));
+                assert!(matches!(
+                    waiting.await.unwrap(),
+                    Err(crate::database::InternalError::Deadline)
+                ));
             }
             assert_eq!(delivery.admission(&pool).available_permits(), 2);
             drop((first, second, third));
@@ -631,7 +615,7 @@ mod tests {
         pool.close().await;
         assert!(matches!(
             delivery.latest_seq(&pool, organization, channel).await,
-            Err(sqlx::Error::PoolClosed)
+            Err(crate::database::InternalError::Db(sqlx::Error::PoolClosed))
         ));
         assert_eq!(delivery.admission(&pool).available_permits(), 2);
     }

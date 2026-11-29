@@ -1,23 +1,38 @@
+use std::sync::LazyLock;
+
 use axum::{
-    Json,
     extract::{
         Path, Query, State,
         rejection::{PathRejection, QueryRejection},
     },
-    http::header,
-    response::{IntoResponse, Response},
+    response::Response,
 };
 use uuid::Uuid;
 
 use super::{
     ListMessagesQuery, MessageError, MessagePage, ValidateListMessages, history, mentions,
-    message_from_row, require_visible_scoped, topics,
+    message_from_row, no_store_json, page::DirectionalPage, row::MESSAGE_COLUMNS,
 };
 use crate::{
     AppState,
     auth::{Auth, ErrorBody},
-    channels,
 };
+
+static ASCENDING_SQL: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT {} FROM messages WHERE organization_id = $1 AND channel_id = $2 AND seq > $3 AND seq <= $5 \
+         ORDER BY seq ASC LIMIT $4",
+        MESSAGE_COLUMNS.as_str(),
+    )
+});
+
+static DESCENDING_SQL: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT {} FROM messages WHERE organization_id = $1 AND channel_id = $2 \
+         AND seq <= $3 AND seq <= $5 ORDER BY seq DESC LIMIT $4",
+        MESSAGE_COLUMNS.as_str(),
+    )
+});
 
 /// List visible channel messages using exclusive per-channel sequence cursors.
 /// after_seq and before_seq are mutually exclusive; neither selects the latest page.
@@ -45,68 +60,50 @@ pub async fn list_messages(
     let Query(query) = query.map_err(|_| MessageError::InvalidInput)?;
     let limit = query.validate()?;
     let organization_id = auth.identity.organization.organization_id;
-    require_visible_scoped(
-        &state.pool,
-        organization_id,
-        (auth.identity.member.id, auth.membership_revision),
+    let snapshot = history::prepare_snapshot(
+        &state,
+        &auth,
         channel_id,
+        query.history_generation,
+        query.as_of_seq,
+        async |_| {
+            #[cfg(test)]
+            super::tests::membership::pause_history(channel_id).await;
+            Ok(())
+        },
+        async |tx: &mut sqlx::PgConnection, history_generation, w| {
+            let page = DirectionalPage::new(&query, limit);
+            let sql = if page.ascending {
+                ASCENDING_SQL.as_str()
+            } else {
+                DESCENDING_SQL.as_str()
+            };
+            let sql = mentions::page_sql(
+                sql,
+                if page.ascending {
+                    "p.seq ASC"
+                } else {
+                    "p.seq DESC"
+                },
+            );
+            let messages = sqlx::query(&sql)
+                .bind(organization_id)
+                .bind(channel_id)
+                .bind(page.cursor)
+                .bind(page.fetch_limit())
+                .bind(w)
+                .try_map(|row| message_from_row(&row))
+                .fetch_all(&mut *tx)
+                .await?;
+            let (messages, has_more) = page.finish(messages);
+            Ok(no_store_json(MessagePage {
+                history_generation,
+                as_of_seq: w,
+                messages,
+                has_more,
+            }))
+        },
     )
     .await?;
-    topics::watermark(&state, organization_id, channel_id).await?;
-    crate::database::organization_read_only(&state.pool, organization_id, async |tx: &mut sqlx::PgConnection| {
-        match channels::is_visible(
-            &mut *tx,
-            organization_id,
-            (auth.identity.member.id, auth.membership_revision),
-            channel_id,
-        )
-        .await?
-        {
-            Some(true) => {}
-            Some(false) => return Err(MessageError::NotFound),
-            None => return Err(MessageError::OrganizationUnavailable),
-        }
-        #[cfg(test)]
-        super::tests::membership::pause_history(channel_id).await;
-        let (history_generation, w) = history::page(tx, organization_id, channel_id, query.history_generation, query.as_of_seq).await?;
-        let ascending = query.after_seq.is_some();
-        let sql = if ascending {
-            "SELECT id, channel_id, seq, version, deleted, client_message_id, sender, body, topic_id, reply_to_id AS reply_to, reply_root_id, \
-             to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS created_at \
-             FROM messages WHERE organization_id = $1 AND channel_id = $2 AND seq > $3 AND seq <= $5 \
-             ORDER BY seq ASC LIMIT $4"
-        } else {
-            "SELECT id, channel_id, seq, version, deleted, client_message_id, sender, body, topic_id, reply_to_id AS reply_to, reply_root_id, \
-             to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS created_at \
-             FROM messages WHERE organization_id = $1 AND channel_id = $2 \
-               AND seq <= $3 AND seq <= $5 ORDER BY seq DESC LIMIT $4"
-        };
-        let cursor = if ascending {
-            query.after_seq.unwrap_or(0)
-        } else {
-            // Convert exclusive before to an inclusive upper bound; validation guarantees >= 1.
-            query.before_seq.map(|seq| seq - 1).unwrap_or(i64::MAX)
-        };
-        let sql = mentions::page_sql(sql, if ascending { "p.seq ASC" } else { "p.seq DESC" });
-        let mut messages = sqlx::query(&sql)
-            .bind(organization_id)
-            .bind(channel_id)
-            .bind(cursor)
-            .bind(i64::from(limit) + 1)
-            .bind(w)
-            .try_map(|row| message_from_row(&row))
-            .fetch_all(&mut *tx)
-            .await?;
-        let has_more = messages.len() > usize::from(limit);
-        messages.truncate(usize::from(limit));
-        if !ascending {
-            messages.reverse();
-        }
-        Ok((
-            [(header::CACHE_CONTROL, "no-store")],
-            Json(MessagePage { history_generation, as_of_seq: w, messages, has_more }),
-        )
-            .into_response())
-    })
-    .await
+    snapshot.await
 }

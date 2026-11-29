@@ -189,6 +189,7 @@ async fn search_migration_backfills_live_messages_in_each_organization_and_force
                     ($1, gen_random_uuid(), $2, $3, gen_random_uuid(), 'removed', 2, true)
              RETURNING id",
         ).bind(org).bind(public).bind(author).bind(text).fetch_one(&pool).await.unwrap();
+        seed_legacy_creates(&pool, org, &[public]).await;
         // Sends commit the counter with the Message; #519's backfill check requires it.
         sqlx::query("INSERT INTO channel_message_sequences (organization_id, channel_id, seq) VALUES ($1,$2,2) \
             ON CONFLICT (organization_id, channel_id) DO UPDATE SET seq = 2")
@@ -201,9 +202,12 @@ async fn search_migration_backfills_live_messages_in_each_organization_and_force
     ).fetch_one(&pool).await.unwrap();
     assert_eq!(rls, (true, true));
     let pools = TestPools::new(pool).await;
-    let app = crate::app_with_search(
+    let app = crate::app(
         AppState::with_test_pool(pools.app.clone()),
-        SearchEngine::configured(Some("d3r")).unwrap(),
+        crate::ServeOptions {
+            search_engine: SearchEngine::configured(Some("d3r")).unwrap(),
+            ..Default::default()
+        },
     );
     for (org, token, text, live) in orgs {
         let response = get(&app, org, &token, Some(text), None, None).await;

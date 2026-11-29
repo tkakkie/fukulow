@@ -1691,6 +1691,8 @@ The deep saving beyond the measured planning difference is not identified.
 - `server/src/messages/tests/page_mentions.rs`: Mention index keys under a skewed multi-Organization fixture, and the REST 201-row lookahead.
 - `server/src/database/tests/generic_plan.rs`: helper errors, failed SET LOCAL or ROLLBACK, and cancellation.
 
+- Results (moved from `docs/measurements.md`): [SQL result](https://github.com/tkakkie/fukulow/issues/515#issuecomment-7071300064) · [App result](https://github.com/tkakkie/fukulow/issues/515#issuecomment-7089274168)
+
 ## Sign-in burst owner impact (#756, #359, 2026-11-23 JST, Mac)
 
 The 3 formal runs of the #756 burst method, pre-registered in [comment 7075307714](https://github.com/tkakkie/fukulow/issues/756#issuecomment-7075307714) and approved by the maintainer on 2026-11-22 ([comment 7079651809](https://github.com/tkakkie/fukulow/issues/756#issuecomment-7079651809)). B1–B5 are the #359 criteria ([comment 6979633120](https://github.com/tkakkie/fukulow/issues/359#issuecomment-6979633120)); A0, C1 and C2 are new in #756. The four #785 evidence tolerances (owner late 5 ms, clock 1,000 ms, sampler gap 100 ms, log stamp 1 ms) were approved before the runs ([comment 7080161589](https://github.com/tkakkie/fukulow/issues/756#issuecomment-7080161589)). No criterion, threshold, tolerance or load condition changed after any run. Result comment: [7089274460](https://github.com/tkakkie/fukulow/issues/756#issuecomment-7089274460). It follows the [2026-11-22 Part B alternative runs](#sign-in-flood-owner-impact-part-b-alternative-method-359-2026-11-22-jst-mac), whose limits (lock barely exercised, 233 ms poll) #756 followed up.
@@ -1859,3 +1861,138 @@ Result: **Target 1 MET on both routes. Target 2 MET in every other cell.** MAC-R
 - `fp-evaluation.json` `84136e83…`
 
 Reproduce each arm with `FIRST_PAINT_IMAGE=fukulow-978:<arm> FIRST_PAINT_RUNS=5 node web/scripts/first-paint.ts`, interleaved as above.
+
+## Ubuntu host qualification (#796, 2026-11-25)
+
+Superseded summary from `docs/measurements.md`, kept verbatim:
+
+> **#796:** first FAIL stands. Control INVALID (F1 CPU 0). Option A `e54d8d0a` STOPped at idle reference 1 (CPU 6 755 ms, CPU 0 586 ms per 120 s). Each stage needs a go. Go B needs reviewed floors.
+
+Formal qualification: three runs, each once with no rerun, at harness `2b441bd9`. Each run had its own go (Go B). `stability.ts --stage formal` against the frozen floors gave PASS, with no reasons. The limits are pre-registered in `load/sql-probes/519-unread-counts/stability-chain.ts` and were unchanged.
+
+| Run | current TPS | current WAL B/send | final TPS | final WAL B/send | max Tctl |
+|---|---|---|---|---|---|
+| formal-1 | 7,420.4 | 1,787.2 | 6,209.9 | 2,025.8 | 52.3 °C |
+| formal-2 | 7,369.8 | 1,787.5 | 6,194.9 | 2,021.9 | 53.6 °C |
+| formal-3 | 7,413.1 | 1,787.2 | 6,200.1 | 2,027.8 | 53.6 °C |
+
+- **Spread.** TPS spread was 0.68 % for current and 0.24 % for final, against a 5 % limit. WAL/send spread was 0.017 % for current and 0.29 % for final, against a 2 % limit.
+- **Starting temperatures.** formal-1 started from a cold idle host: the cool-down gate read 18.4 °C and the host record read 18.8 °C. formal-2 and formal-3 started at 45–46 °C.
+- **Clean-up.** Every run left 0 containers.
+- **Evidence.** Result: [comment 7164817955](https://github.com/tkakkie/fukulow/issues/796#issuecomment-7164817955). Report SHA-256 `cb639ff1…`, kept on the host.
+
+## d3r Message search rehearsal (#689, 2026-11-23 JST, Mac)
+
+Superseded summary from `docs/measurements.md` (the formal PASS stays there), kept verbatim:
+
+> The 2026-11-23 JST **rehearsal** recorded 299,830,174 term rows, 28.5 GB `message_search_terms` table, 34.8 GB lookup index, 2.3 GB maintenance index, 1.69 TB backfill WAL and 67.5 GB `pg_basebackup` archive. [Rehearsal record](https://github.com/tkakkie/fukulow/issues/689#issuecomment-7089274722)
+
+## Raw-data notes (#515 slice 5, #519 A3)
+
+Removed from both sections of `docs/measurements.md` (covered by its header's raw-data line), kept verbatim:
+
+> Raw data not stored (R2 not set up). SHA-256 and retention end n/a.
+
+## Readiness connection setup (#1066, 2026-11-26, Ubuntu)
+
+Maintainer go 2026-11-26 (#1066). Decision rule fixed before any results: p99.9 under 50 ms both idle and under load -> option 3 (document the constraint); otherwise the maintainer chooses option 1 (`min_connections(1)`) or option 2.
+
+- **Harness.** PR #1079 at `b730f181`, detached worktree on the Ubuntu host in the #796 boot state (boost 0, performance profile, `fukulow796.slice`). Full-size rehearsal first (launcher exit 0, verdict option 3), then one recorded run (launcher exit 0).
+- **Path.** `measure_conn_setup` runs in the app container against `db:5432` on the Compose backend network with SCRAM-SHA-256 and the app startup parameters. It times `pool.acquire()` from a lazy pool verified empty before each sample, the path `database::ready` takes with no idle connection.
+- **Load.** The #351 light profile; 960/960 sends offered and accepted, every loaded sample inside the offered window.
+
+| State | Samples | p50 ms | p99 ms | p99.9 ms | Max ms | >= 200 ms |
+|---|---:|---:|---:|---:|---:|---:|
+| idle | 1000 | 3.04 | 4.00 | 4.69 | 5.34 | 0 |
+| loaded | 1000 | 3.16 | 4.12 | 4.75 | 4.82 | 0 |
+
+- **Verdict.** Option 3: p99.9 about 4.7 ms in both states, about 40x under the 200 ms readiness bound.
+- **Limits.** One host, one recorded run, local Compose network; no production database exists yet. The VPS idle repeat waits for #431.
+- **Evidence.** [Result comment](https://github.com/tkakkie/fukulow/issues/1066#issuecomment-7203718181). Raw samples on the host: `idle.jsonl` SHA-256 `7a53dc641fa7c46d…`, `loaded.jsonl` `0005f8e0dbb4b52c…`.
+
+## wasm merge Map (#488, 2026-11-27, Mac)
+
+[Pre-registration](https://github.com/tkakkie/fukulow/issues/488#issuecomment-7196115679) · [Result](https://github.com/tkakkie/fukulow/issues/488#issuecomment-7198767241) · [Cause](https://github.com/tkakkie/fukulow/issues/488#issuecomment-7205140175). Harness `web/scripts/measure-wasm-core.ts` (#466/#487), Node 26.13.1. Arms: B = main `aca632bc`, W = PR #1073 `ff681721` (lazy per-Channel Map of prior Messages on every splice), R = #466 TS `117e75a1`. INCONCLUSIVE after 5 rounds, so the pre-committed extension to 9 rounds ran. 27 runs exited 0, G3 passed.
+
+| Metric | W vs B (median paired delta, 9 rounds) | Status |
+|---|---|---|
+| `step()` p50 / p95 / p99 | +20.7% (CI +18.6% to +25.9%) / -0.1% / +0.5% | MISSED (p50) |
+| Sustained 100 msg/s p95 | -3.5%, queue 0 | MET |
+| Max sustainable rate | 8000 msg/s (B and W) | MET |
+| Bulk receipt | -9% to -20% on every sub-metric | INCONCLUSIVE (`baselineNoisy` on 4) |
+| Steady / peak memory | -0.2% / -24.9% | MET |
+| Growth slope | 252.7 B/msg, +0 pages (B 257.2) | HOLD |
+
+- W was slower than B in `step()` p50 in every round (+17.5% to +26.2%, about +5.2 µs on 25.2 µs).
+- Deviation: rounds 4–6 ran on battery power. AC-only rounds alone are all above +10%, so the verdict does not depend on them.
+- Likely cause: the Map was built even for single-Message splices. The fix keeps `find` below 8 inserted Messages per Channel (`3482ee02`).
+
+**Re-measurement of the fix** ([updated pre-registration](https://github.com/tkakkie/fukulow/issues/488#issuecomment-7205700871) · [Result](https://github.com/tkakkie/fukulow/issues/488#issuecomment-7207832835)). Same harness, B, R and rules; only W changed, to `3482ee02`. No W metric was INCONCLUSIVE after 5 rounds, so there was no extension. 15 runs exited 0, G3 passed, and every run was on AC power.
+
+| Metric | W vs B (median paired delta, 5 rounds) | Status |
+|---|---|---|
+| `step()` p50 / p95 / p99 | +1.0% / +0.9% / +0.5% | MET |
+| Sustained 100 msg/s p95 | -1.0%, queue 0 | MET |
+| Max sustainable rate | 8000 msg/s (B and W) | MET |
+| Bulk receipt | -5.6% to -17.2% (p50) | MET |
+| Steady / peak memory | +0.0% / +0.3% | MET |
+| Growth slope | 257.1 B/msg, +0 pages (B 256.9) | HOLD |
+
+- The slope HOLD is the absolute rule, which B does not meet either. W equals B within 0.3 B/msg. The `ff681721` MISSED above stands.
+
+## Startup Channel list reads (#983, 2026-11-26 to 2026-11-27, Mac)
+
+Closed on the maintainer's decision (chat, 2026-11-27) after plan v4. **Not an overall PASS.** Harness `web/scripts/first-paint.ts` at `7696be3c` with the per-plan evaluator `ab983v<N>.ts`, Mac M5, MAC-RELATIVE, `FIRST_PAINT_RUNS=5`, 5 → 9 rounds rule. Target 1: at most 2 counted startup Channel list reads in every valid arm-A run. Target 2: unthrottled and throttled `fcpMs` / `timelineVisibleMs` p50 within +5.0 %, by paired round-delta bootstrap 95 % CI.
+
+| Plan | Verdict | Record |
+|---|---|---|
+| v2 | **FAIL** (Target 1 MISSED) | [Result](https://github.com/tkakkie/fukulow/issues/983#issuecomment-7201134857) |
+| v3 | **INCONCLUSIVE** (Target 1 MET; 3 unthrottled Timeline cells INCONCLUSIVE after 9 rounds) | [Result](https://github.com/tkakkie/fukulow/issues/983#issuecomment-7209263866) |
+| v4 (rev 4.1) | **INCONCLUSIVE** (Target 1 MET; 5 Target 2 cells INCONCLUSIVE, 0 MISSED) | [Plan](https://github.com/tkakkie/fukulow/issues/983#issuecomment-7209528574) · [Result](https://github.com/tkakkie/fukulow/issues/983#issuecomment-7216088299) |
+
+**v4 scored run.** Arms are measurement-only commits, never merged: B′ `fe626ee6`, A′ `75652db1`, which remove the #1033 ~250 ms step from both arms. One attempt, 9 rounds, 0 void, 360 valid arm-A runs, 0 invalid, no rerun.
+
+- **Step check HOLDS.** The highest unthrottled round p95 was 146.0 ms (A′) and 143.3 ms (B′), within the 200 ms HOLDS bound (above 300 ms would be FAILS). The ~250 ms step is gone in both arms.
+- **Target 1 MET.** At most 2 counted reads per valid run.
+- **Target 2: 11 MET, 5 INCONCLUSIVE, 0 MISSED.** All 8 throttled cells MET. INCONCLUSIVE: unthrottled cold `fcpMs` (`/` and Channel) and unthrottled `timelineVisibleMs` (`/` cold, Channel cold, Channel warm). CI upper ends were 4 ms (FCP, bound 2.8 ms) and 7.2–9.9 ms (Timeline, bounds 6.3–6.6 ms).
+
+**Limits.** These runs do not show that #983 has no first-display cost. Target 2 stays uncertain in the 5 cells above. `fcpMs` is reported in 4 ms steps, below which the unthrottled bounds (2.6–2.8 ms) sit. One non-zero round delta therefore leaves those cells INCONCLUSIVE, even with equal medians (56 ms in both cold cells). No v5 plan or further #983 measurement is planned.
+
+**Raw data:** the v4 bundle (`fp983v4/` with per-round results and `attempt-1/`, chain log, host records, queue, plan and the `ab983v4.ts` evaluator with its tests) is kept outside Git on the maintainer's Mac, retained at least until 2027-11-27. sha256 values:
+
+- Bundle `chain-983v4r3-mac-fp983v4.tar.gz`: `7d971d11cca7e95b684e251277271fdfdc9b7f21f80c20690250791c02d32da5`
+- `fp-evaluation.json`: `fb5ab69bba97e464b0619211811717f892b81892058d7522aa229ed96919012a`
+- `ab.log`: `9668d388432684f7d6b9f2618669c9ebca4e68b3e21c28dff3b7b094c306f433`
+- `chain.log`: `3b3bdec96ef20bc1d6137a3baf81b6177d5fbf1fade43a75026a958a01a90b3b`
+- `ab983v4.ts`: `fb7e7571bc839fa3ca56b9e8d837399076541023ddb4dfe929e75435dc515d13`
+
+## Release Wasm size (#1128)
+
+#1128 release Wasm (`a878e090`): 558,619 B raw, 161,082 B gzip (level 6). macOS 27.0.1 arm64 (M5), Rust 1.100.0, wasm-bindgen 0.2.130, Node 26.13.1. From root run `(cd web && node ../scripts/build-wasm.ts)` then `node scripts/check-wasm-budget.ts web/wasm`. CI reuses `npm --prefix web run build` on `ubuntu-latest` and skips the PR delta to avoid a second build.
+
+## Startup REST reads (#980, 2026-11-26, Mac)
+
+Closed on the maintainer's decision (chat, 2026-11-29) with no further measurement. **INCONCLUSIVE, and the improvement target is NOT MET.** The #1006 implementation (`cb8bb08a`, no repeated DM discovery or member list read on a cold startup) stays on `main`. [Pre-registration](https://github.com/tkakkie/fukulow/issues/980#issuecomment-7163748477) · [Decisions before the run](https://github.com/tkakkie/fukulow/issues/980#issuecomment-7164174515) · [Result](https://github.com/tkakkie/fukulow/issues/980#issuecomment-7181305508)
+
+**Conditions.** Harness `web/scripts/first-paint.ts` at `201ab427` with the `ab980.ts` evaluator (exact BigInt LCG bootstrap, seed 954, 10,000 resamples). Arms B `ddd6255d`, A `cb8bb08a`. 8 cells: `/` and `/o/:org/c/:channel` × unthrottled and throttled (1.6 Mbps, 150 ms RTT) × cold and warm. Mac M5, MAC-RELATIVE. `FIRST_PAINT_RUNS=5`, interleaved rounds, 5 extended to 9 under the pre-registered rule, 0 void rounds, one attempt, no rerun. Target 1: throttled cold Timeline p50 paired-delta CI upper < 0 on both routes. Target 2: Timeline and FCP p50 within +5.0 % in all 8 cells. Target 3: Timeline p95 within +10.0 % in all 8 cells. Target 4 (startup read counts) was dropped before the run, because the harness records calls only up to the first-display milestones.
+
+**Verdict.** 20 of 26 gated cells MET.
+
+- Target 1 NOT MET in both cells: `/` throttled cold Δ −2.8 ms (CI −13.8 … 6.0), Channel throttled cold Δ −1.5 ms (CI −8.5 … 21.8). No measurable improvement.
+- Target 2: 4 cells INCONCLUSIVE after 9 rounds, 0 MISSED (B median round p50, +5.0 % bound in brackets): `/` unthrottled warm Timeline Δ +14.3 ms (CI 4.5 … 248.4; B 123.9, bound 6.2), Channel unthrottled cold Timeline Δ +3.4 ms (CI −5.4 … 9.0; B 125.0, bound 6.25), Channel unthrottled warm Timeline Δ +2.2 ms (CI −6.7 … 240.6; B 366.8, bound 18.3), `/` throttled warm FCP Δ +4.0 ms (CI −4.0 … 12.0; B 232, bound 11.6).
+- Target 3 MET in all 8 cells.
+
+**Limits.**
+
+- **A regression is not ruled out.** The 4 INCONCLUSIVE Target 2 cells mean these runs cannot show that #1006 has no first-display cost within the +5.0 % bound. They do not show a regression either: no cell is MISSED.
+- **#1033 step.** Both arms predate the #1033 fix (`7696be3c`, Ready replacement of a fenced pre-connect read without the A10 debounce). Unthrottled Timeline rounds sit at about 123 ms or about 360–370 ms in both arms, the ~250 ms step that #1033 diagnosed, which widens the unthrottled CIs (upper ends near 240–250 ms). #983 v4 removed the step from both arms and still left unthrottled cells INCONCLUSIVE, so the step is not the only source of width. A possible few-ms cost after the fix is tracked in #1043.
+- **FCP resolution.** `fcpMs` is reported in 4 ms steps, so FCP round deltas and CI ends are multiples of 4 ms. In `/` throttled warm the CI upper end can only be 8.0 or 12.0 ms, either side of the 11.6 ms bound, so the cell is INCONCLUSIVE at 12.0 ms.
+- **Read counts (reported only).** Largest count per read in arm A within the harness window: `channels` 3, `me` 3, `me/sections` 3, `dms/changes` 4, `members` 1; typically 2. The 3s come from single runs. The count proof stays with the merged startup-read test and the E2E bound.
+
+**Raw data:** the bundle (`fp980/` with `fp-evaluation.json`, `arms.json`, per-round directories and build logs; `fp980.log`, host records, queues, chain log and `ab980.ts`) is kept outside Git on the maintainer's Mac, retained at least until 2027-11-29. sha256 values:
+
+- Bundle `chain-1126-mac-fp980.tar.gz`: `a29336667d6e96fd1b1e1f49bb7a585f5709201fd59c7e05f0623d3e58b20b06`
+- `fp-evaluation.json`: `c53cab868cf85bec84b94285c611aa5e110386b0de70502c8eb2e8aae2ce4b29`
+- `fp980.log`: `366fe889914fc2b7be6156db8b47d3bcb29d7e15b283c6b1981c7b8f3e82a8c6`
+- `chain.log`: `f1d47a7da21c67698b10af6aa5bacf3244f5c454c16c640115e1253d16617494`
+- `ab980.ts`: `1c583f7720f3eca0e02a59a6ff1bdd4a201daa99466e11b97ac308f4a36da3bf`

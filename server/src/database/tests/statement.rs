@@ -1,4 +1,4 @@
-use super::context::{clean, pools};
+use crate::database::test_support::{clean, pools};
 use crate::database::{organization_statement, organization_statement_sql};
 use crate::test_support::{Blocked, Count, wait_blocked};
 use sqlx::{PgConnection, PgPool};
@@ -97,7 +97,7 @@ async fn statement_context_errors_and_unconfirmed_completion_discard(pool: PgPoo
                 },
             )
             .await?;
-            Ok(())
+            Ok::<_, sqlx::Error>(())
         })
         .await;
     }

@@ -3,6 +3,7 @@ use super::{
     *,
 };
 use crate::auth::admission_tests::without_time_advance;
+use crate::database::{test_acquisitions, test_inherit_acquisitions};
 use sqlx::{
     Connection, PgConnection,
     postgres::{PgConnectOptions, PgPoolOptions},
@@ -59,11 +60,15 @@ impl WrongPasswords {
         let (release, running) = gate_password_check(workers);
         let mut requests = JoinSet::new();
         let first = app.clone();
-        requests.spawn(async move { wrong_sign_in(&first, 2).await });
+        requests.spawn(test_inherit_acquisitions(async move {
+            wrong_sign_in(&first, 2).await
+        }));
         running.await.unwrap();
         for client in 3..=count + 1 {
             let app = app.clone();
-            requests.spawn(async move { wrong_sign_in(&app, client).await });
+            requests.spawn(test_inherit_acquisitions(async move {
+                wrong_sign_in(&app, client).await
+            }));
         }
         Self { release, requests }
     }
@@ -140,7 +145,7 @@ async fn full_email_budget_rejects_sign_ins_before_db_but_admits_password_change
         assert_eq!(f.state.sign_in_throttle.pending_counts(), (5, 5));
         assert_eq!(connections_in_use(&f.state.pool), 4);
 
-        let ((), sign_in_acquires) = crate::database::test_acquisitions(async {
+        let ((), sign_in_acquires) = test_acquisitions(async {
             let excess = (EMAIL_BUDGET + 2)..=(EMAIL_BUDGET + 5);
             for response in
                 futures_util::future::join_all(excess.map(|ip| wrong_sign_in(&app, ip))).await
@@ -187,7 +192,7 @@ async fn owner_waits_for_wrong_passwords(
     change_password: bool,
 ) {
     const IN_FLIGHT_ATTEMPTS: u8 = 3;
-    let bound = usize::from(IN_FLIGHT_ATTEMPTS) + 1 + 1; // Owner operation and slack.
+    let bound = u64::from(IN_FLIGHT_ATTEMPTS) + 1 + 1; // Owner operation and slack.
     // Leave room for the pool to exceed B3 so its cap cannot mask a regression.
     let pool = pool_options
         .max_connections(6)
@@ -204,20 +209,19 @@ async fn owner_waits_for_wrong_passwords(
     tokio::time::pause();
     let expected = if change_password { (2, 1) } else { (3, 0) };
     without_time_advance(async {
-        // The watchdog keeps polling the sampler during the detached password change.
-        let (response, peak) = sample_pool_peak(&f.state.pool, async {
+        let race = async {
             let wrong = WrongPasswords::start(&app, workers, IN_FLIGHT_ATTEMPTS).await;
             wait_for_backends(&mut observer, (2, 0)).await;
             let owner = tokio::spawn({
                 let app = app.clone();
                 let token = f.current.clone();
-                async move {
+                test_inherit_acquisitions(async move {
                     if change_password {
                         owner_changes_password(&app, &token).await
                     } else {
                         owner_sign_in(&app, PASSWORD).await
                     }
-                }
+                })
             });
             wait_for_backends(&mut observer, expected).await;
             assert_eq!(connections_in_use(&f.state.pool), 4);
@@ -225,13 +229,22 @@ async fn owner_waits_for_wrong_passwords(
 
             wrong.finish().await;
             owner.await.unwrap()
-        })
-        .await;
-        let pool_max = f.state.pool.options().get_max_connections() as usize;
-        assert!(peak <= bound, "sampled pool peak {peak} exceeds B3 bound {bound}");
-        assert!(peak < pool_max, "sampled pool peak {peak} reached pool maximum {pool_max}");
-        let expected_peak = if change_password { 5 } else { 4 };
-        assert_eq!(peak, expected_peak, "sampled pool peak");
+        };
+        let (response, upper_bound) = if change_password {
+            // Each wrong attempt acquires once. Password change acquires once for
+            // Session lookup and once for the Account transaction. The total
+            // bounds simultaneous checkouts even if SQLx reuses the lookup slot.
+            let (response, acquisitions) = test_acquisitions(race).await;
+            assert_eq!(acquisitions, 5, "pool acquisitions during password change race");
+            (response, acquisitions)
+        } else {
+            let (response, peak) = sample_pool_peak(&f.state.pool, race).await;
+            assert_eq!(peak, 4, "sampled pool peak");
+            (response, peak as u64)
+        };
+        let pool_max = u64::from(f.state.pool.options().get_max_connections());
+        assert!(upper_bound <= bound, "{upper_bound} exceeds B3 bound {bound}");
+        assert!(upper_bound < pool_max, "{upper_bound} reached pool maximum {pool_max}");
 
         let (status, password) = if change_password {
             (StatusCode::NO_CONTENT, NEW_PASSWORD)
@@ -239,7 +252,7 @@ async fn owner_waits_for_wrong_passwords(
             (StatusCode::OK, PASSWORD)
         };
         assert_eq!(response.status(), status);
-        eprintln!("Owner admitted: Account waiters {expected:?} (sign-in, password change), 4 held connections, sampled pool peak {peak} (B3 bound {bound}, pool maximum {pool_max})");
+        eprintln!("Owner admitted with Account waiters {expected:?} (sign-in, password change) and 4 held connections. Pool use bound {upper_bound} (B3 bound {bound}, pool maximum {pool_max}).");
         assert_eq!(f.state.sign_in_throttle.pending_counts(), (0, 0));
         assert_eq!(account_waiters(&mut observer).await, (0, 0));
         assert_eq!(owner_sign_in(&app, password).await.status(), StatusCode::OK);

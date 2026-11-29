@@ -1,7 +1,9 @@
-use fukulow_server::{AppState, database::MigrationFailure};
+use axum::serve::ListenerExt;
+use fukulow_server::{AppState, ServeOptions, database::MigrationFailure};
 use sqlx::postgres::PgPoolOptions;
 
 mod init;
+mod measurement_listener;
 mod probe;
 
 const USAGE: &str = "Usage: fukulow-server [init --version TAG@sha256:DIGEST [--domain HOST] [--proxy caddy|nginx|none] | probe | migrate [roles] | rotate-history-generation <organization UUID | --all>]";
@@ -47,11 +49,7 @@ async fn server_main(command: Vec<String>) -> Result<(), Box<dyn std::error::Err
                 .await
                 .map_err(|failure| match failure {
                     MigrationFailure::Precondition(error) => error,
-                    MigrationFailure::Database(operation, error) => {
-                        tracing::info_span!(target: "fukulow", "database", operation)
-                            .in_scope(|| fukulow_server::observability::database_failure(&error));
-                        "Database migration failed (diagnostics suppressed)".into()
-                    }
+                    MigrationFailure::Database(operation, error) => suppressed(operation, &error),
                 });
         }
         [command, action] if command == "migrate" && action == "roles" => {
@@ -82,6 +80,9 @@ async fn server_main(command: Vec<String>) -> Result<(), Box<dyn std::error::Err
         }
         _ => return Err(USAGE.into()),
     }
+    let send_buffer = measurement_listener::send_buffer(
+        optional_env(measurement_listener::SEND_BUFFER_ENV)?.as_deref(),
+    )?;
     fukulow_server::messages::reactions::ReactionEmojiSet::load_embedded()?;
     let setup_token = std::env::var("FUKULOW_SETUP_TOKEN")
         .ok()
@@ -152,8 +153,8 @@ async fn server_main(command: Vec<String>) -> Result<(), Box<dyn std::error::Err
     ));
     let metrics = tokio::spawn(fukulow_server::observability::report_periodically());
     let revocation_holds_sampler = fukulow_server::spawn_revocation_holds_sampler();
-    let completed = fukulow_server::serve_with_search(
-        listener,
+    let completed = fukulow_server::serve(
+        listener.tap_io(move |stream| measurement_listener::apply(stream, send_buffer)),
         AppState {
             pool,
             shutdown,
@@ -167,8 +168,10 @@ async fn server_main(command: Vec<String>) -> Result<(), Box<dyn std::error::Err
             ws_allowed_origins,
             socket_gate: Default::default(),
         },
-        search_engine,
-        allowed_host,
+        ServeOptions {
+            search_engine,
+            allowed_host,
+        },
         signal,
         fukulow_server::DRAIN_TIMEOUT,
     )
@@ -198,6 +201,12 @@ async fn migration_pool() -> Result<sqlx::PgPool, Box<dyn std::error::Error>> {
         .connect(&database_url()?)
         .await
         .map_err(database_connection_error)?)
+}
+
+fn suppressed(operation: &'static str, error: &sqlx::Error) -> Box<dyn std::error::Error> {
+    tracing::info_span!(target: "fukulow", "database", operation)
+        .in_scope(|| fukulow_server::observability::database_failure(error));
+    "Database migration failed (diagnostics suppressed)".into()
 }
 
 fn database_url() -> Result<String, &'static str> {

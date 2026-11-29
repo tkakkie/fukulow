@@ -35,7 +35,7 @@ struct Runner {
 impl Drop for Runner {
     fn drop(&mut self) {
         for (channel, gate) in &self.gates {
-            REPLAY_GATES.take(channel);
+            hooks::discard_replay(channel);
             gate.release();
         }
     }
@@ -50,7 +50,7 @@ impl Runner {
         }
         let state = state(&pool).await;
         let delivery = state.message_delivery.clone();
-        let server = Server::start(crate::app(state)).await;
+        let server = Server::start(crate::app(state, Default::default())).await;
         let mut runner = Self {
             pool,
             server,
@@ -234,7 +234,7 @@ impl Runner {
             Step::HoldReplay { channel } => {
                 for label in channel.labels() {
                     let id = self.channels[&label];
-                    assert!(self.gates.insert(id, pause(id)).is_none());
+                    assert!(self.gates.insert(id, hooks::register_replay(id)).is_none());
                 }
             }
             Step::AwaitReplayHeld { channel } => {

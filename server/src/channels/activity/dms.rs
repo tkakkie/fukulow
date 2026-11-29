@@ -1,4 +1,5 @@
 use super::*;
+use crate::database::InternalError;
 
 // Armed inside the mutation transaction, consumed only after confirmed COMMIT.
 // Dropping uncertain/failed work leaves recovery to the shared O5 schedule.
@@ -15,9 +16,13 @@ impl DmPublication {
         tokio::spawn(async move {
             let _slot = slot;
             let _ = tokio::time::timeout(
-                Duration::from_secs(10),
-                self.activity
-                    .publish_dm(&pool, self.organization, &self.changes),
+                PUBLISH_DEADLINE,
+                self.activity.publish_dm(
+                    &pool,
+                    self.organization,
+                    &self.changes,
+                    PublicationFence::default(),
+                ),
             )
             .await;
         });
@@ -41,13 +46,14 @@ impl Activity {
         pool: &sqlx::PgPool,
         organization: Uuid,
         changes: &[(Uuid, Uuid, bool)],
-    ) -> Result<(), sqlx::Error> {
+        fence: PublicationFence,
+    ) -> Result<(), InternalError> {
         let mut by_member = HashMap::<Uuid, Vec<(Uuid, bool)>>::new();
         for &(channel, member, gained) in changes {
             by_member.entry(member).or_default().push((channel, gained));
         }
         let selected: Vec<_> = self
-            .snapshot(organization)
+            .snapshot(organization, fence.epochs.as_deref())
             .into_iter()
             .flat_map(|(entry, epoch)| {
                 by_member
@@ -75,7 +81,7 @@ impl Activity {
         if let Some(&(channel, _, _)) = changes.first() {
             test_fault(organization, channel)?;
         }
-        let proofs = authorize_batch(pool, &batch).await?;
+        let proofs = self.authorize(pool, &batch, NoticeCaller::Publish).await?;
         for (authorization, proof) in authorizations.iter().zip(&proofs) {
             authorization.proved(proof);
         }
@@ -106,7 +112,7 @@ impl Activity {
                         epoch: Epoch::Notice(epoch),
                         directory_epoch: None,
                         proof: Some(proof.clone()),
-                        valid: authorization.valid.clone(),
+                        valid: authorization.valid().clone(),
                         recovery: None,
                     },
                 );

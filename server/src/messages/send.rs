@@ -1,13 +1,12 @@
 use axum::{
-    Json,
     extract::{Path, State, rejection::PathRejection},
-    http::{StatusCode, header},
+    http::StatusCode,
     response::{IntoResponse, Response},
 };
 use uuid::Uuid;
 
 use super::{
-    Message, MessageError, SendMessageRequest, commit, limiter, reject_dm_topics_scoped,
+    Message, MessageError, SendMessageRequest, limiter, no_store_json, reject_dm_topics_scoped,
     require_visible_scoped, topics,
 };
 use crate::{
@@ -135,14 +134,12 @@ pub async fn send_message(
             waiter,
         )
         .await;
-        // Only a database failure other than a definite rollback may have committed.
         let failure = result.as_ref().err();
-        let unknown = matches!(failure, Some(MessageError::Database(error)) if !commit::definitely_rolled_back(error));
+        let unknown = failure.is_some_and(MessageError::send_outcome_unknown);
         lead.settle(unknown, failure.map(MessageError::replay));
         result
     })
-    .await
-    .map_err(|_| MessageError::Database(sqlx::Error::WorkerCrashed))??;
+    .await??;
     Ok(created(message))
 }
 
@@ -156,12 +153,7 @@ fn send_intent(channel_id: Uuid, input: &SendMessageRequest) -> limiter::Intent 
 }
 
 fn created(message: Message) -> Response {
-    (
-        StatusCode::CREATED,
-        [(header::CACHE_CONTROL, "no-store")],
-        Json(message),
-    )
-        .into_response()
+    (StatusCode::CREATED, no_store_json(message)).into_response()
 }
 
 pub(super) trait ValidateSendMessage {

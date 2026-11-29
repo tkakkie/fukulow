@@ -1,4 +1,5 @@
 use super::*;
+use crate::auth::activity::hook_decorator::{Decorator, RecheckHooks};
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -8,9 +9,14 @@ use axum::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 use tower::ServiceExt;
 
 pub(super) mod archive;
+mod create;
 mod guest_members;
 mod managers;
 mod member_access;
@@ -20,15 +26,46 @@ mod name_nonempty;
 mod name_whitespace;
 mod names;
 mod role_changes;
-mod sections_storage;
 mod visibility;
 
+struct RecheckObservation {
+    access: AccessChanges,
+    calls: Arc<AtomicUsize>,
+}
+
+impl RecheckObservation {
+    fn install(changes: &auth::SessionChanges) -> Self {
+        let access = AccessChanges::default();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = calls.clone();
+        changes.set_subscription_recheck(Arc::new(Decorator {
+            inner: access.clone(),
+            hooks: RecheckHooks {
+                on_check: Some(Box::new(move || {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                })),
+                on_failed: Some(Box::new(|| panic!("unexpected subscription failure"))),
+                ..RecheckHooks::default()
+            },
+        }));
+        Self { access, calls }
+    }
+}
+
 async fn router(pool: &PgPool) -> Router {
-    crate::app(AppState::for_test(pool.clone()).await)
+    crate::app(AppState::for_test(pool.clone()).await, Default::default())
 }
 
 pub(crate) async fn body(response: Response) -> Value {
     serde_json::from_slice(&to_bytes(response.into_body(), 64 * 1024).await.unwrap()).unwrap()
+}
+
+async fn expect_error(response: Response, status: StatusCode, code: &str) {
+    let actual = response.status();
+    assert_eq!(
+        (actual, body(response).await),
+        (status, json!({"error":code}))
+    );
 }
 
 pub(crate) async fn request(
@@ -139,7 +176,7 @@ async fn channels_require_authentication_without_database_access() {
     let pool = sqlx::postgres::PgPoolOptions::new()
         .connect_lazy("postgres://unused:unused@127.0.0.1:1/unused")
         .unwrap();
-    let app = crate::app(AppState::with_test_pool(pool));
+    let app = crate::app(AppState::with_test_pool(pool), Default::default());
     for method in ["GET", "POST"] {
         for authorization in [None, Some("Bearer invalid"), Some("Basic invalid")] {
             let mut request = Request::builder()

@@ -17,7 +17,7 @@ async fn send_queue_cap_returns_503_and_same_key_retry_is_idempotent(pool: PgPoo
     let (_, organization, _, channel, token) = fixture(&pool).await;
     let state = AppState::for_test(pool.clone()).await;
     let delivery = state.message_delivery.clone();
-    let app = crate::app(state);
+    let app = crate::app(state, Default::default());
     let mut queued = Vec::new();
     for _ in 0..super::super::admission::CHANNEL_QUEUE_CAP {
         queued.push(
@@ -76,7 +76,7 @@ async fn saturated_send_queue_preserves_organization_and_private_channel_denials
     channel(&pool, organization_a, channel_id, creator, true).await;
     let state = AppState::for_test(pool.clone()).await;
     let delivery = state.message_delivery.clone();
-    let app = crate::app(state);
+    let app = crate::app(state, Default::default());
     let admission = delivery.admission(&pool);
     let mut queued = Vec::new();
     for _ in 0..super::super::admission::CHANNEL_QUEUE_CAP {
@@ -269,9 +269,12 @@ async fn send_deadline_includes_pool_acquisition_and_releases_admission(pool: Pg
     tokio::time::pause();
     tokio::time::advance(super::super::admission::WORK_TIMEOUT).await;
     tokio::time::resume();
-    assert!(
-        matches!(task.await.unwrap(), Err(MessageError::Database(sqlx::Error::Io(error))) if error.kind() == std::io::ErrorKind::TimedOut)
-    );
+    assert!(matches!(
+        task.await.unwrap(),
+        Err(MessageError::Internal(
+            crate::database::InternalError::Deadline
+        ))
+    ));
     assert_eq!(delivery.admission(&app_pool).available_permits(), 1);
     assert_eq!(delivery.admission(&app_pool).queued_sends(), 0);
     drop((first, second));

@@ -1,5 +1,11 @@
+mod handlers;
+
+pub(crate) use handlers::__path_move_chain;
+pub use handlers::move_chain;
+
 use super::*;
 use crate::auth::{Action, Actor, Resource, authorize};
+use crate::database::InternalError;
 use fukulow_api::{MessageEventType, MessageMoveEvent, MoveEventKind};
 use sha2::{Digest, Sha256};
 use sqlx::PgConnection;
@@ -84,65 +90,6 @@ impl Move {
     }
 }
 
-/// Move the entire Reply chain identified by a root or descendant Message.
-#[utoipa::path(post, path = "/api/v1/orgs/{org}/channels/{id}/messages/{message_id}/move",
-    params(("org" = Uuid, Path), ("id" = Uuid, Path), ("message_id" = Uuid, Path, description = "Root or descendant Message in this Reply chain")),
-    request_body = MoveChainRequest, security(("cookie" = []), ("bearer" = [])),
-    responses((status = 200, description = "Committed Move, canonical retry, or same-Topic no-op", body = MoveChainResponse),
-        (status = 400, description = "Invalid input, including a nonpositive expected_version or failure to supply exactly one valid Topic destination", body = ErrorBody),
-        (status = 401, description = "Account Session unavailable", body = ErrorBody),
-        (status = 403, description = "move_not_allowed for a visible chain the caller may not Move", body = ErrorBody),
-        (status = 404, description = "Organization, Channel, Message or destination Topic unavailable", body = ErrorBody),
-        (status = 409, description = "version_conflict, operation_conflict, chain_too_large, history_generation_changed or channel_archived", body = ErrorBody),
-        (status = 413, description = "Move request body exceeds the size limit", body = ErrorBody),
-        (status = 415, description = "Move requires an application/json content type", body = ErrorBody),
-        (status = 500, description = "Database or worker failure, including unknown COMMIT outcome; retry with the same operation_id", body = ErrorBody),
-        (status = 503, description = "Channel writer admission unavailable", body = ErrorBody,
-            headers(("Retry-After" = inline(crate::auth::RetryAfterSeconds), description = "Jittered retry delay in seconds (1 through 5)")))))]
-pub async fn move_chain(
-    State(state): State<AppState>,
-    DeferredOrganizationAuth(auth): DeferredOrganizationAuth,
-    path: Result<Path<(Uuid, Uuid, Uuid)>, PathRejection>,
-    ApiJson(input): ApiJson<MoveChainRequest>,
-) -> Result<Response, MessageError> {
-    let Path((_, channel, anchor)) = path.map_err(|_| MessageError::InvalidInput)?;
-    if input.expected_version < 1
-        || (input.topic_id.is_some() == input.topic_name.is_some())
-        || input
-            .topic_name
-            .as_deref()
-            .is_some_and(|name| !topics::valid_name(name))
-    {
-        return Err(MessageError::InvalidInput);
-    }
-    let auth = auth.ok_or(MessageError::OrganizationUnavailable)?;
-    let request = Move {
-        organization: auth.identity.organization.organization_id,
-        channel,
-        member: (auth.identity.member.id, auth.membership_revision),
-        anchor,
-        input,
-    };
-    require_visible_scoped(&state.pool, request.organization, request.member, channel).await?;
-    let waiter = state
-        .message_delivery
-        .admission(&state.pool)
-        .reserve_send(request.organization, channel)?;
-    let work = state.message_delivery.work.enter();
-    let outcome = tokio::spawn(async move {
-        let _work = work;
-        let permit = waiter.acquire().await?;
-        tokio::time::timeout(admission::WORK_TIMEOUT, persist(&state, &request, permit))
-            .await
-            .map_err(|_| {
-                MessageError::Database(sqlx::Error::Io(std::io::ErrorKind::TimedOut.into()))
-            })?
-    })
-    .await
-    .map_err(|_| MessageError::Database(sqlx::Error::WorkerCrashed))??;
-    Ok(([(header::CACHE_CONTROL, "no-store")], Json(outcome)).into_response())
-}
-
 #[derive(sqlx::FromRow)]
 struct ChainMember {
     id: Uuid,
@@ -177,7 +124,7 @@ async fn chain(
         MessageError::ReplyParentNotFound => MessageError::ReplyChainNotFound,
         error => error,
     })?
-    .ok_or(sqlx::Error::RowNotFound)?;
+    .ok_or(InternalError::Invariant)?;
     // Check chain-independent denials before reading the descendants.
     if !authorize(actor, Action::MoveChain { owns_chain: true }, resource).allowed {
         return Err(MessageError::MoveNotAllowed);
@@ -222,7 +169,7 @@ async fn chain(
     let root_message = members
         .iter()
         .find(|m| m.id == root)
-        .ok_or(sqlx::Error::RowNotFound)?;
+        .ok_or(InternalError::Invariant)?;
     let source = root_message.topic_id;
     let version = if members.len() <= MAX_CHAIN {
         validate_members(&members, root, request.anchor, source)?;
@@ -230,7 +177,7 @@ async fn chain(
             .iter()
             .map(|m| m.version)
             .max()
-            .ok_or(sqlx::Error::RowNotFound)?
+            .ok_or(InternalError::Invariant)?
     } else {
         replies::chain_version(tx, request.organization, request.channel, root, i64::MAX).await?
     };
@@ -247,7 +194,7 @@ async fn chain(
         .fetch_one(tx)
         .await?;
         if mismatched_child {
-            return Err(sqlx::Error::Protocol("inconsistent Reply chain root".into()).into());
+            return Err(InternalError::Invariant.into());
         }
     }
     Ok(Chain {
@@ -263,7 +210,7 @@ fn validate_members(
     root: Uuid,
     anchor: Uuid,
     source: Option<Uuid>,
-) -> Result<(), sqlx::Error> {
+) -> Result<(), InternalError> {
     let by_id: std::collections::HashMap<_, _> = members.iter().map(|m| (m.id, m.seq)).collect();
     if !by_id.contains_key(&anchor)
         || members.iter().any(|m| {
@@ -277,7 +224,7 @@ fn validate_members(
                 }
         })
     {
-        return Err(sqlx::Error::Protocol("inconsistent Reply chain".into()));
+        return Err(InternalError::Invariant);
     }
     Ok(())
 }
@@ -295,7 +242,7 @@ async fn persist(
     let org = request.organization;
     let channel = request.channel;
     let mut tx = commit::Transaction::begin(&state.pool, permit, "BEGIN", Some(org)).await?;
-    let (outcome, event) = match prepare(tx.connection()?, request).await {
+    let (outcome, event) = match prepare(tx.connection_mut()?, request).await {
         Err(error) => {
             tx.rollback().await?;
             return Err(error);
@@ -312,13 +259,9 @@ async fn persist(
     };
     super::search::SearchEngine::index_move(&mut tx, &event);
     let delivery = &state.message_delivery;
-    let mut notification = delivery.notification(org, channel, event.seq);
-    if let Err(error) = commit::finish(tx, outcome.operation_id).await {
-        if commit::definitely_rolled_back(&error) {
-            notification.complete();
-        }
-        return Err(error.into());
-    }
+    let notification = delivery
+        .commit_for_publication(tx, outcome.operation_id, org, channel, event.seq)
+        .await?;
     delivery
         .channel_access
         .activity
@@ -359,8 +302,8 @@ async fn prepare(tx: &mut PgConnection, request: &Move) -> Result<Prepared, Mess
             let destination = request
                 .destination(tx)
                 .await?
-                .ok_or(sqlx::Error::RowNotFound)?;
-            let topic = chain.source.ok_or(sqlx::Error::RowNotFound)?;
+                .ok_or(InternalError::Invariant)?;
+            let topic = chain.source.ok_or(InternalError::Invariant)?;
             Ok(Prepared::Canonical(MoveChainResponse {
                 history_generation: generation,
                 operation_id: operation.operation_id,
@@ -421,7 +364,7 @@ async fn prepare_new(
         Some(id) => id,
         None => topics::join(tx, org, channel, None, request.input.topic_name.as_deref())
             .await?
-            .ok_or(sqlx::Error::RowNotFound)?,
+            .ok_or(InternalError::Invariant)?,
     };
     let event = move_seq.map(|seq| MessageMoveEvent {
         event_type: MessageEventType::Message,
@@ -459,7 +402,7 @@ async fn apply_move(
     actor: Uuid,
     chain: &Chain,
     event: &MessageMoveEvent,
-) -> Result<(), sqlx::Error> {
+) -> Result<(), InternalError> {
     let (updated, live, consistent): (i64, i64, Option<bool>) = sqlx::query_as(
         "WITH moved AS (UPDATE messages SET topic_id=$4, version=$5 \
          WHERE organization_id=$1 AND channel_id=$2 AND id=ANY($3) \
@@ -475,7 +418,7 @@ async fn apply_move(
     .fetch_one(&mut *tx)
     .await?;
     if updated != chain.ids.len() as i64 || consistent != Some(true) {
-        return Err(sqlx::Error::Protocol("incomplete Reply chain Move".into()));
+        return Err(InternalError::Invariant);
     }
     topics::repair_after_move(
         tx,

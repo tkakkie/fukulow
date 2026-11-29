@@ -1,7 +1,12 @@
 import * as api from './api'
+import { createChannelAccess, type ChannelAccess } from './channel-access'
+import { markChannelsRead } from './channels'
 import { createRequestDeadlines } from './request-deadlines'
 import type { ChannelList, Dm, MarkReadRequest, Message, ReadPosition, Result, TopicSummaryResponse, UnreadChannel } from './api'
 import type { createSync } from './sync'
+import { observeGeneration } from './observe-generation'
+import { observeReadAccess } from './projection-read-fences'
+import { coversTopicCounts, ordinarySummaryFailure, stampTopicEvidence, topicBaselineStarts, type TopicCountRequirement } from './topic-summary-requests'
 import type { Topics } from './topics'
 import type { TopicBaseline } from './topic-selectors'
 import { MAIN_MESSAGE_LIMIT, TOPIC_MESSAGE_LIMIT } from './protocol-types'
@@ -12,22 +17,25 @@ export type { UnreadScope } from './unread-counts'
 
 type Sync = ReturnType<typeof createSync>
 export type UnreadApi = {
-  listChannels(signal?: AbortSignal): Promise<Result<ChannelList>>
+  listChannels(signal?: AbortSignal, readId?: string): Promise<Result<ChannelList>>
   markRead(scope: UnreadScope, body: MarkReadRequest): Promise<Result<ReadPosition>>
   getTopicSummary(channel: string, topic: string): Promise<Result<TopicSummaryResponse>>
 }
 export const unreadApi = (org: string, generation: () => string | undefined = () => undefined): UnreadApi => ({
-  listChannels: signal => api.listChannels(org, undefined, signal, { history_generation: generation() }),
+  listChannels: (signal, readId) => api.listChannels(org, undefined, signal, { history_generation: generation() }, readId),
   markRead: (s, body) => s.topicId === null ? api.markChannelRead(org, s.channel, body) : api.markTopicRead(org, s.channel, s.topicId, body),
   getTopicSummary: (c, t) => api.getTopicSummary(org, c, t, undefined, undefined, { history_generation: generation() }),
 })
 // At most the union of sync, main and the active Topic bodies, plus one visit marker.
 export const UNREAD_RECORD_LIMIT = MAIN_MESSAGE_LIMIT * 2 + TOPIC_MESSAGE_LIMIT
+type TopicRecovery = { invalidatedAt: number; after: number; stopped?: true }
 type Scope = { baseline?: ScopeBaseline; position: number; requiredPosition: number; stopped: boolean; error: boolean;
-  topicMissing?: true;
+  topicMissing?: true; recovery?: TopicRecovery;
   operation?: symbol; intent?: MarkReadRequest; queued?: MarkReadRequest; timer?: ReturnType<typeof setTimeout>; attempt: number }
 const scopeState = (): Scope => ({ position: 0, requiredPosition: 0, stopped: false, error: false, attempt: 0 })
+type MainReadAck = { readSeq: number; token: symbol; historyEpoch: number; session: number; connection: number }
 const channelState = () => ({ token: Symbol(), main: scopeState(), topics: new Map<string, Scope>(),
+  mainReadAck: undefined as MainReadAck | undefined,
   archived: undefined as boolean | undefined,
   records: new Map<number, UnreadRecord>(), lostThrough: 0, unwatchedThrough: 0, aggregate: undefined as AggregateBaseline | undefined, accepted: 0, requiredAfter: 0, requiredAggregateAfter: 0, requiredBase: 0,
   heldPositions: new Map<string, number>(), stopped: false, error: false,
@@ -37,7 +45,8 @@ type Channel = ReturnType<typeof channelState>
 type Visit = { id: symbol; scope: UnreadScope; boundary: number | null; unreadAtEntry: number | null; presented: Set<number>; covered: Coverage[]; needsPresentation: boolean; firstUnread?: UnreadRecord }
 
 /** Session/Organization-owned CRUD controller. The sync protocol supplies records and lifecycle only. */
-export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Topics; onSessionEnded?: () => void; requestTimeoutMs?: number; refreshList?: () => Promise<void>; ensureList?: () => Promise<void>; refreshArchived?(): void; refreshDms?(): void; isDm?(id: string): boolean }) {
+export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Topics; readTopicSummary?: Topics['readTopicSummary']; requestTimeoutMs?: number; refreshList?: () => Promise<void>; ensureList?: () => Promise<void>; refreshArchived?(): void; refreshDms?(): void; isDm?(id: string): boolean; channelAccess?: ChannelAccess }) {
+  const channelAccess = options.channelAccess ?? sync.channelAccess ?? createChannelAccess()
   const channels = new Map<string, Channel>()
   const listeners = new Set<() => void>()
   const channelListeners = new Map<string, Set<() => void>>()
@@ -132,12 +141,13 @@ export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Top
     return true
   }
   const active = () => !closed && sync.get().running && sync.get().organization === 'available'
-  const watched = (id: string) => active() && sync.get().channels[id]?.watched === true && sync.get().channels[id]?.state !== 'unavailable' && !getChannel(id).stopped
+  const watched = (id: string) => active() && !channelAccess.isRevoked(id) && sync.get().channels[id]?.watched === true && sync.get().channels[id]?.state !== 'unavailable' && !channels.get(id)?.stopped
   const stopScope = (s: Scope) => {
     if (s.timer !== undefined) clearTimeout(s.timer)
     s.timer = undefined; s.operation = undefined; s.intent = undefined; s.queued = undefined
   }
   const fence = (id: string, c: Channel) => {
+    c.mainReadAck = undefined
     c.token = Symbol(); stopScope(c.main); c.topics.forEach(stopScope); c.summaryReads.clear(); c.queuedSummaries.clear(); deadlines.cancel(id)
     c.summaryTimers.forEach(clearTimeout); c.summaryTimers.clear()
     if (visit?.scope.channel === id) visit = undefined
@@ -152,21 +162,17 @@ export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Top
   }
   async function request<T>(run: () => Promise<Result<T>>, channel?: string): Promise<Result<T>> {
     const account = session
-    const operation = Promise.resolve().then(run).catch((): Result<T> => ({ ok: false, kind: 'network' }))
-    // Authentication failures outlive data authority; the old Organization's sync alone receives C10.
-    void operation.then(r => {
-      if (account !== session) return
-      if (!r.ok && r.kind === 'http' && r.status === 401) { void sync.close(); options.onSessionEnded?.() }
-      else if (api.isOrganizationUnavailable(r)) void sync.unavailable()
-    })
+    const fallback: Result<T> = { ok: false, kind: 'network' }
+    const operation = channel !== undefined
+      ? channelAccess.defer(channel, channelAccess.generation(channel), run, fallback)
+      : Promise.resolve().then(run).catch(() => fallback)
+    observeReadAccess(sync, operation, account, () => session)
     const historyEpoch = sync.get().historyEpoch
     const deadline = deadlines.start<Result<T>>({ ok: false, kind: 'network' }, { channel, timeoutMs: options.requestTimeoutMs ?? 30_000 })
     try {
       const result = await Promise.race([operation, deadline.until])
       if (historyEpoch !== sync.get().historyEpoch) return { ok: false, kind: 'network' }
-      const generation = result.ok && result.data && typeof result.data === 'object' && 'history_generation' in result.data ? result.data.history_generation : undefined
-      if (typeof generation === 'string' && !sync.observeHistoryGeneration(generation)) return { ok: false, kind: 'network' }
-      if (!result.ok && result.kind === 'http' && result.status === 409 && result.error === 'history_generation_changed') { sync.observeHistoryGeneration(); return { ok: false, kind: 'network' } }
+      if (observeGeneration(sync, result) === 'stale') return { ok: false, kind: 'network' }
       return result.ok && !completeCountFields(result.data) ? { ok: false, kind: 'network' } : result
     } finally { deadline.clear() }
   }
@@ -202,15 +208,17 @@ export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Top
     if (list) { queuedList = true; return }
     if (listTimer !== undefined) { clearTimeout(listTimer); listTimer = undefined }
     const token = Symbol(), generation = epoch, number = ++issue
+    const accessSnapshot = channelAccess.capture()
     list = token
     const tokens = new Map([...channels].filter(([id, c]) => eligible(id, c)).map(([id, c]) => [id, c.token]))
-    const r = await request(() => options.api.listChannels())
+    const r = await request(() => options.api.listChannels(undefined, markChannelsRead([discovering ? 'initial' : 'reconcile'])))
     if (!active() || generation !== epoch || list !== token) return
     list = undefined
     if (r.ok) {
       const blocked = visitBlocked()
       const changed = new Set<string>()
       for (const row of r.data.channels) {
+        if (!accessSnapshot.isCurrent(row.id)) continue
         if (retryTokens && !discovering && !tokens.has(row.id)) continue
         const existing = channels.get(row.id)
         if (existing && tokens.get(row.id) !== existing.token) continue
@@ -264,7 +272,7 @@ export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Top
     }
     if (queuedList) { queuedList = false; void refresh() }
   }
-  const needsRecovery = (c: Channel, s: Scope) => s.error || (s.baseline !== undefined &&
+  const needsRecovery = (c: Channel, s: Scope) => s.error || s.recovery !== undefined || (s.baseline !== undefined &&
     (s.baseline.asOfSeq < c.requiredBase || s.baseline.readSeq < s.requiredPosition))
   const listNeedsRecovery = (c: Channel) => needsRecovery(c, c.main) || (c.aggregate !== undefined && c.aggregate.as_of_seq < c.requiredBase)
   function count(id: string, c: Channel, topic: string | null, records: Iterable<UnreadRecord> = c.records.values(), mention = false): number | null {
@@ -346,13 +354,19 @@ export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Top
   }
   async function submit(v: Visit, c: Channel, s: Scope) {
     if (!isVisit(v) || s.stopped) return
+    if (v.scope.topicId !== null && count(v.scope.channel, c, v.scope.topicId) === null) {
+      stopScope(s)
+      return
+    }
     if (!s.intent) { s.intent = s.queued; s.queued = undefined }
     const intent = s.intent
     if (!intent) return
     const token = Symbol(), generation = c.token
+    const accessGen = channelAccess.generation(v.scope.channel)
+    const { historyEpoch, connection } = sync.get(), account = session
     s.operation = token
     const r = await request(() => options.api.markRead(v.scope, intent), v.scope.channel)
-    if (!isVisit(v) || c.token !== generation || s.operation !== token) return
+    if (!isVisit(v) || !channelAccess.isCurrent(v.scope.channel, accessGen) || c.token !== generation || s.operation !== token) return
     s.operation = undefined
     if (r.ok) {
       if (v.scope.topicId !== null) {
@@ -373,7 +387,12 @@ export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Top
         if (v.scope.topicId === null) void refresh()
         else void refreshTopic(v.scope.channel, v.scope.topicId)
       }
-      if (v.scope.topicId === null && s.queued && count(v.scope.channel, c, null) === null) s.queued = undefined
+      const current = sync.get()
+      if (v.scope.topicId === null && !listNeedsRecovery(c) && connection !== null && current.connected &&
+        connection === current.connection && historyEpoch === current.historyEpoch && account === session) {
+        c.mainReadAck = { readSeq: r.data.read_seq, token: generation, historyEpoch, session: account, connection }
+      }
+      if (s.queued && count(v.scope.channel, c, v.scope.topicId) === null) s.queued = undefined
       if (v.scope.topicId !== null) void refresh()
       notify(v.scope.channel)
       if (s.queued) void submit(v, c, s)
@@ -381,51 +400,85 @@ export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Top
       s.timer = setTimeout(() => { s.timer = undefined; void submit(v, c, s) }, retryDelay(s.attempt++, r))
     } else {
       stopScope(s); s.error = true; s.stopped = true
-      if (!api.isOrganizationUnavailable(r) && r.kind === 'http' && r.status === 404 && r.error !== 'topic_not_found') {
+      if (!api.isOrganizationUnavailable(r) && api.isChannelDenial(r, { statuses: [404], localNotFound: 'topic_not_found' })) {
         fence(v.scope.channel, c); c.stopped = true
       }
       notify(v.scope.channel)
     }
   }
+  function clearSummaryWork(c: Channel, topic: string) {
+    clearTimeout(c.summaryTimers.get(topic))
+    c.summaryTimers.delete(topic); c.summaryAttempts.delete(topic)
+    c.summaryReads.delete(topic); c.queuedSummaries.delete(topic)
+  }
+  function topicRequirement(c: Channel, s: Scope): TopicCountRequirement {
+    return { asOfSeq: c.requiredBase, readSeq: Math.max(s.position, s.requiredPosition), after: s.recovery?.after ?? -1 }
+  }
+  function acceptTopic(c: Channel, s: Scope, baseline: ScopeBaseline, startedAt: number): boolean {
+    const previous = s.baseline, prevPos = s.position, prevErr = s.error, prevStop = s.stopped, recovery = s.recovery
+    acceptScope(s, baseline)
+    if (!s.error && coversTopicCounts(topicRequirement(c, s), baseline.asOfSeq, baseline.readSeq, startedAt)) {
+      s.recovery = undefined
+      if (s.topicMissing) { s.topicMissing = undefined; s.stopped = false }
+    }
+    return s.baseline !== previous || s.position !== prevPos || s.error !== prevErr || s.stopped !== prevStop || s.recovery !== recovery
+  }
   async function refreshTopic(id: string, topic: string) {
     const c = getChannel(id), s = getScope(c, topic), token = c.token
-    if (!watched(id) || s.stopped) return
+    if (!watched(id) || s.stopped || s.recovery?.stopped) return
     if (c.summaryReads.has(topic)) { c.queuedSummaries.add(topic); return }
-    const retry = c.summaryTimers.get(topic)
-    if (retry !== undefined) { clearTimeout(retry); c.summaryTimers.delete(topic) }
+    if (c.summaryTimers.has(topic)) return
     const operation = Symbol()
-    const recoveryPosition = s.error ? s.requiredPosition : undefined
+    const accessGen = channelAccess.generation(id)
     c.summaryReads.set(topic, operation)
-    const r = await request(() => options.api.getTopicSummary(id, topic), id)
-    if (!watched(id) || c.token !== token || c.summaryReads.get(topic) !== operation) return
+    let startedAt = 0
+    const r = await request(async () => {
+      if (!options.readTopicSummary) {
+        startedAt = stampTopicEvidence()
+        return options.api.getTopicSummary(id, topic)
+      }
+      const allowCached = !s.baseline && !s.recovery && !s.error
+      const read = await options.readTopicSummary(id, topic, topicRequirement(c, s), allowCached)
+      if (!read) return { ok: false, kind: 'network' }
+      startedAt = read.startedAt
+      return read.result
+    }, id)
+    if (!watched(id) || !channelAccess.isCurrent(id, accessGen) || c.token !== token || c.summaryReads.get(topic) !== operation) return
     c.summaryReads.delete(topic)
+    const queued = c.queuedSummaries.delete(topic)
+    const superseded = ordinarySummaryFailure(r) && startedAt < (s.recovery?.invalidatedAt ?? 0)
     if (r.ok && r.data.topic.id === topic) {
-      acceptScope(s, topicBaseline(r.data.as_of_seq, r.data.topic))
+      acceptTopic(c, s, topicBaseline(r.data.as_of_seq, r.data.topic), startedAt)
       if (s.baseline && s.baseline.asOfSeq < c.requiredBase) s.error = true
-      if (!s.error) { s.topicMissing = undefined; c.summaryAttempts.delete(topic) }
-    } else {
-      s.error = true
-      if (!retryable(r)) {
+    } else if (!superseded) {
+      const failedAt = stampTopicEvidence()
+      const recovery = s.recovery ??= { invalidatedAt: failedAt, after: failedAt }
+      if (ordinarySummaryFailure(r)) recovery.stopped = true
+      else if (!retryable(r)) {
         s.stopped = true
         if (!r.ok && r.kind === 'http' && r.status === 404 && r.error === 'topic_not_found') s.topicMissing = true
-        if (!r.ok && !api.isOrganizationUnavailable(r) && r.kind === 'http' && r.status === 404 && r.error !== 'topic_not_found') {
+        if (!r.ok && !api.isOrganizationUnavailable(r) && api.isChannelDenial(r, { statuses: [404], localNotFound: 'topic_not_found' })) {
           fence(id, c); c.stopped = true
         }
       }
     }
-    // Pending recovery absorbs notifications; only a successful read made stale by
-    // new requirements needs an immediate follow-up. Failures always use backoff.
-    const queued = c.queuedSummaries.delete(topic)
-    const rerun = queued && r.ok && (recoveryPosition === undefined || s.requiredPosition > recoveryPosition)
-    if (s.error && !s.stopped && !rerun) {
-      const attempt = c.summaryAttempts.get(topic) ?? 0
-      c.summaryAttempts.set(topic, attempt + 1)
-      c.summaryTimers.set(topic, setTimeout(() => { c.summaryTimers.delete(topic); void refreshTopic(id, topic) }, retryDelay(attempt, r)))
+    const unresolved = !s.baseline || needsRecovery(c, s)
+    if (!unresolved) clearSummaryWork(c, topic)
+    else if (!s.stopped && !s.recovery?.stopped) {
+      if (superseded || (queued && r.ok)) void refreshTopic(id, topic)
+      else {
+        const attempt = c.summaryAttempts.get(topic) ?? 0
+        c.summaryAttempts.set(topic, attempt + 1)
+        c.summaryTimers.set(topic, setTimeout(() => { c.summaryTimers.delete(topic); void refreshTopic(id, topic) }, retryDelay(attempt, r)))
+      }
     }
     const changed = new Set([id])
     if (resolveBoundary() && visit) changed.add(visit.scope.channel)
     prune(c); notify(changed)
-    if (rerun) void refreshTopic(id, topic)
+  }
+  function reconcileTopicSummary(id: string, c: Channel, topic: string, s: Scope, queueIfPending = false) {
+    if (!needsRecovery(c, s) && !s.stopped && s.baseline) clearSummaryWork(c, topic)
+    else if (queueIfPending || !c.summaryReads.has(topic)) void refreshTopic(id, topic)
   }
   function collect(id: string, c: Channel): boolean {
     if (!watched(id)) return false
@@ -439,10 +492,10 @@ export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Top
         c.observedBaselines.add(line.baseline)
         const hadTopic = c.topics.has(line.topicId)
         const s = getScope(c, line.topicId)
-        const previous = s.baseline, prevPos = s.position, prevErr = s.error, prevStop = s.stopped
-        acceptScope(s, topicBaseline(line.baseline.asOfSeq, line.baseline.summary))
-        if (s.topicMissing && line.baseline.asOfSeq >= c.requiredBase) { s.topicMissing = undefined; s.stopped = false }
-        baselineChanged ||= !hadTopic || s.baseline !== previous || s.position !== prevPos || s.error !== prevErr || s.stopped !== prevStop
+        const first = s.baseline === undefined
+        const accepted = acceptTopic(c, s, topicBaseline(line.baseline.asOfSeq, line.baseline.summary), topicBaselineStarts.get(line.baseline) ?? 0)
+        if (first && needsRecovery(c, s) && c.summaryReads.has(line.topicId)) c.queuedSummaries.add(line.topicId)
+        baselineChanged ||= !hadTopic || accepted
         observed.push(line.topicId)
       }
     }
@@ -451,18 +504,7 @@ export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Top
       for (const line of p.lines) if (line.kind === 'message' && collectRecord(c, line.message)) recordAdded = true
       for (const topic of c.topics.keys()) for (const m of p.topic(topic).messages) if (collectRecord(c, m)) recordAdded = true
     }
-    for (const topic of observed) {
-      const s = getScope(c, topic)
-      if (s.baseline && (s.baseline.asOfSeq < c.requiredBase || s.error)) {
-        if (!c.summaryTimers.has(topic)) void refreshTopic(id, topic)
-      } else if (!s.error && !s.stopped) {
-        // A current projection supersedes summary work, including a completion still in flight.
-        const retry = c.summaryTimers.get(topic)
-        if (retry !== undefined) clearTimeout(retry)
-        c.summaryTimers.delete(topic); c.summaryAttempts.delete(topic)
-        c.summaryReads.delete(topic); c.queuedSummaries.delete(topic)
-      }
-    }
+    for (const topic of observed) reconcileTopicSummary(id, c, topic, getScope(c, topic))
     if (baselineChanged) prune(c)
     boundRecords(id, c)
     if (c.topics.size > MAIN_MESSAGE_LIMIT) {
@@ -486,6 +528,8 @@ export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Top
     previous = next
     if (!next.running || next.organization !== 'available') { if (before.running) reset(); return }
     if (before.historyEpoch !== next.historyEpoch) reset()
+    // Watched Channels can keep their lifetime across reconnect, but their ACKs cannot.
+    if (before.connection !== next.connection) for (const c of channels.values()) c.mainReadAck = undefined
     let rebootstrap = false, needBaseline = false, topicRebootstrap = false, moveRefresh = false
     const changed = new Set<string>()
     const selfChanged = before.selfId !== next.selfId
@@ -496,6 +540,11 @@ export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Top
       ? syncChanged
       : new Set([...channels.keys(), ...Object.keys(next.channels)])
     for (const id of candidates) {
+      if (channelAccess.isRevoked(id)) {
+        const existing = channels.get(id)
+        if (existing) { fence(id, existing); channels.delete(id); changed.add(id) }
+        continue
+      }
       const existed = channels.has(id)
       const old = before.channels[id], now = next.channels[id]
       if (!selfChanged && old === now && existed) continue
@@ -567,6 +616,7 @@ export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Top
             // Absence is specific to the old projection. A Move can revive the same Topic identity.
             const scope = getScope(c, topic)
             if (scope.topicMissing) scope.stopped = false
+            if (scope.recovery?.stopped) scope.recovery.stopped = undefined
             c.summaryReads.delete(topic); c.queuedSummaries.delete(topic)
             void refreshTopic(id, topic)
           }
@@ -575,6 +625,9 @@ export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Top
       }
       for (const m of records?.get(id) ?? []) if (collectRecord(c, m)) channelChanged = true
       if (collect(id, c)) channelChanged = true
+      if (now?.subscription?.confirmed && !old?.subscription?.confirmed) {
+        for (const [topic, scope] of c.topics) if (scope.recovery && !c.summaryReads.has(topic)) void refreshTopic(id, topic)
+      }
       if (visit?.scope.channel === id && old?.messages !== now?.messages) channelChanged = true
       if (channelChanged) changed.add(id)
     }
@@ -593,15 +646,31 @@ export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Top
       if (channels.size === 0 || [...channels.keys()].some(watched)) void ensure()
     }
     if (started || connected || rebootstrap || topicRebootstrap) {
-      for (const [id, c] of channels) if (watched(id)) for (const topic of c.topics.keys()) void refreshTopic(id, topic)
+      for (const [id, c] of channels) if (watched(id)) for (const [topic, scope] of c.topics) {
+        if (!options.readTopicSummary || !scope.baseline || needsRecovery(c, scope)) void refreshTopic(id, topic)
+      }
     }
   }
+  const stopAccess = channelAccess.subscribe(change => {
+    if (change.kind === 'revoke') {
+      const c = channels.get(change.channelId)
+      if (c) fence(change.channelId, c)
+      channels.delete(change.channelId)
+      notify(change.channelId)
+    } else if (change.kind === 'grant' && change.wasRevoked) {
+      const c = channels.get(change.channelId)
+      if (c) fence(change.channelId, c)
+      channels.set(change.channelId, channelState())
+      notify(change.channelId)
+    }
+  })
   const unsubscribe = sync.subscribe(reconcile)
   const unsubscribeTopics = options.topics?.subscribe(topicChannels => {
     if (!active()) return
     const changed = new Set<string>()
     const targets = topicChannels && topicChannels.size > 0 ? topicChannels : channels.keys()
     for (const id of targets) {
+      if (channelAccess.isRevoked(id)) continue
       const c = channels.get(id)
       if (!c) continue
       if (collect(id, c) || visit?.scope.channel === id) changed.add(id)
@@ -609,32 +678,26 @@ export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Top
     if (resolveBoundary() && visit) changed.add(visit.scope.channel)
     notify(changed)
   })
-  const unsubscribeSummaries = options.topics?.subscribeSummary?.((id, response) => {
+  const unsubscribeSummaries = options.topics?.subscribeSummary?.((id, response, startedAt) => {
     if (!active() || !watched(id)) return
-    const c = channels.get(id)
-    if (!c || c.stopped) return
-    const s = c.topics.get(response.topic.id)
-    if (!s || !completeCountFields(response.topic) || response.topic.read_seq < s.position) return
-    const previous = s.baseline, prevPos = s.position, prevErr = s.error, prevStop = s.stopped
-    acceptScope(s, topicBaseline(response.as_of_seq, response.topic))
-    if (s.topicMissing && response.as_of_seq >= c.requiredBase) { s.topicMissing = undefined; s.stopped = false }
-    const topic = response.topic.id
-    if (s.baseline && (s.baseline.asOfSeq < c.requiredBase || s.error)) {
-      if (!s.stopped && !c.summaryTimers.has(topic)) void refreshTopic(id, topic)
-    } else if (!s.error && !s.stopped) {
-      const retry = c.summaryTimers.get(topic)
-      if (retry !== undefined) clearTimeout(retry)
-      c.summaryTimers.delete(topic); c.summaryAttempts.delete(topic)
-      c.summaryReads.delete(topic); c.queuedSummaries.delete(topic)
-    }
-    if (s.baseline !== previous || s.position !== prevPos || s.error !== prevErr || s.stopped !== prevStop) {
+    const c = channels.get(id), s = c?.topics.get(response.topic.id)
+    if (!c || !s || !completeCountFields(response.topic)) return
+    const changed = response.topic.read_seq >= s.position &&
+      acceptTopic(c, s, topicBaseline(response.as_of_seq, response.topic), startedAt)
+    reconcileTopicSummary(id, c, response.topic.id, s)
+    if (changed) {
       prune(c)
-      const changed = new Set([id])
-      if (resolveBoundary() && visit) changed.add(visit.scope.channel)
-      notify(changed)
+      const ids = new Set([id])
+      if (resolveBoundary() && visit) ids.add(visit.scope.channel)
+      notify(ids)
     }
   })
   function snapshot(id: string) {
+    if (channelAccess.isRevoked(id)) {
+      return { generation: null, asOfSeq: null, unreadCount: null, mentionUnreadCount: null,
+        main: { position: null, unreadCount: null, mentionUnreadCount: null, stopped: true, error: false },
+        topics: {}, entry: null, stopped: true, error: false }
+    }
     const c = channels.get(id)
     const topicRecords = new Map<string, UnreadRecord[]>()
     for (const m of c?.records.values() ?? []) if (m.topic_id !== null && c?.topics.has(m.topic_id)) {
@@ -658,11 +721,13 @@ export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Top
   }
   function scopeSnapshot(id: string, c: Channel, topic: string | null, records?: Iterable<UnreadRecord>) {
     const s = getScope(c, topic)
-    return { position: s.baseline ? s.position : null, unreadCount: c.archived ? null : count(id, c, topic, records), mentionUnreadCount: c.archived ? null : count(id, c, topic, records, true), stopped: s.stopped, error: s.error }
+    return { position: s.baseline ? s.position : null, unreadCount: c.archived ? null : count(id, c, topic, records), mentionUnreadCount: c.archived ? null : count(id, c, topic, records, true), stopped: s.stopped || s.recovery?.stopped === true, error: s.error || s.recovery !== undefined }
   }
   function leave(id?: symbol) {
     if (!visit || (id !== undefined && visit.id !== id)) return
-    const channel = visit.scope.channel, c = getChannel(channel)
+    const channel = visit.scope.channel
+    if (channelAccess.isRevoked(channel)) { visit = undefined; notify(channel); return }
+    const c = getChannel(channel)
     fence(channel, c); prune(c); notify(channel)
     if (!c.stopped) {
       // fence() drops in-flight and scheduled list retries for this Channel; restart any recovery they owned.
@@ -685,7 +750,7 @@ export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Top
     return () => { listeners.delete(listener) }
   }
   function acceptListBaseline(row: UnreadChannel) {
-    if (!completeCountFields(row)) return
+    if (!completeCountFields(row) || channelAccess.isRevoked(row.id)) return
     const c = getChannel(row.id)
     if (c.stopped) return
     c.archived = row.archived
@@ -695,7 +760,18 @@ export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Top
   if (active()) { reconcile(); void refresh() }
   return {
     subscribe,
-    activityMainCoverage(id: string) { const row = channels.get(id)?.aggregate; return row && completeCountFields(row) ? row.read_seq : -1 },
+    activityWatermark: (id: string) => channels.get(id)?.aggregate?.as_of_seq,
+    activityMainCoverage(id: string) {
+      const c = channels.get(id), row = c?.aggregate
+      if (!c || !row || !completeCountFields(row)) return -1
+      if (c.archived) return row.read_seq
+      const ack = c.mainReadAck, state = sync.get()
+      if (!ack || !active() || !state.connected || !state.channels[id]?.subscription?.confirmed ||
+        ack.token !== c.token || ack.historyEpoch !== state.historyEpoch || ack.session !== session ||
+        ack.connection !== state.connection || listNeedsRecovery(c) ||
+        aggregateCount(id, c) === null || aggregateCount(id, c, true) === null) return row.read_seq
+      return Math.max(row.read_seq, ack.readSeq)
+    },
     activityCoversListBaseline(row: UnreadChannel) {
       const c = channels.get(row.id)
       if (!c || !watched(row.id)) return true
@@ -703,7 +779,6 @@ export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Top
       return main.asOfSeq >= c.requiredBase && Math.max(c.aggregate?.as_of_seq ?? 0, row.as_of_seq) >= c.requiredBase &&
         main.readSeq >= Math.max(c.main.position, c.main.requiredPosition)
     },
-    activityRequiredBase(id: string) { return channels.get(id)?.requiredBase ?? 0 },
     activitySnapshot(rows: UnreadChannel[]) {
       if (!active()) return
       const blocked = visitBlocked()
@@ -726,13 +801,13 @@ export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Top
       notify(rows.map(row => row.id))
     },
     activityArchive(id: string, archived: boolean) {
-      if (!active()) return
+      if (!active() || channelAccess.isRevoked(id)) return
       const c = getChannel(id)
       if (c.stopped || c.archived === archived) return
       c.archived = archived; notify(id)
     },
     activityDmSnapshot(row: Dm, replace: boolean) {
-      if (!active() || !completeCountFields(row) || sync.get().channels[row.id]?.state === 'unavailable') return
+      if (!active() || channelAccess.isRevoked(row.id) || !completeCountFields(row) || sync.get().channels[row.id]?.state === 'unavailable') return
       const blocked = visitBlocked()
       let c = getChannel(row.id)
       if (c.stopped) return
@@ -758,19 +833,34 @@ export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Top
       if (c) fence(id, c)
       channels.delete(id); notify(id)
     },
-    activityRead(id: string, topic: string | null) {
-      if (!watched(id)) return
-      if (topic !== null && (channels.get(id)?.topics.has(topic))) void refreshTopic(id, topic)
+    activityTopicCoverage(id: string, topic: string) {
+      const c = channels.get(id), s = c?.topics.get(topic)
+      return c && s && !needsRecovery(c, s) && !s.stopped ? s.baseline?.readSeq ?? -1 : -1
+    },
+    activityRead(id: string, topic: string | null, readSeq?: number, viaActivity = false) {
+      if (topic === null || !watched(id)) return
+      const c = getChannel(id)
+      const activityHeld = options.topics?.hasActivitySummary(id, topic)
+      if (!c.topics.has(topic) && !activityHeld) return
+      const s = getScope(c, topic)
+      if (s.stopped || (readSeq !== undefined && readSeq <= (s.baseline?.readSeq ?? -1) && !needsRecovery(c, s))) return
+      if (readSeq !== undefined && readSeq <= s.requiredPosition && s.recovery && !s.recovery.stopped) return
+      const invalidatedAt = stampTopicEvidence()
+      s.recovery = { invalidatedAt, after: readSeq === undefined ? invalidatedAt : s.recovery?.after ?? 0 }
+      if (readSeq !== undefined) s.requiredPosition = Math.max(s.requiredPosition, readSeq)
+      if (!viaActivity || !activityHeld) reconcileTopicSummary(id, c, topic, s, true)
+      notify(id)
     },
     get(id: string) { let s = snapshots.get(id); if (!s) snapshots.set(id, s = snapshot(id)); return s },
     refresh: () => refresh(),
     async enter(scope: UnreadScope) {
       leave()
-      if (!active() || !sync.get().channels[scope.channel]?.watched || sync.get().channels[scope.channel]?.state === 'unavailable') return
+      if (!active() || channelAccess.isRevoked(scope.channel) || !sync.get().channels[scope.channel]?.watched || sync.get().channels[scope.channel]?.state === 'unavailable') return
       let c = getChannel(scope.channel)
       if (c.stopped) { fence(scope.channel, c); channels.set(scope.channel, c = channelState()); void refresh() }
-      const s = getScope(c, scope.topicId), wasStopped = s.stopped || s.error
+      const s = getScope(c, scope.topicId), wasStopped = s.stopped || s.error || s.recovery !== undefined
       s.stopped = false; s.error = wasStopped
+      if (s.recovery?.stopped) s.recovery.stopped = undefined
       visit = { id: Symbol(), scope: { ...scope }, boundary: null, unreadAtEntry: null, presented: new Set(), covered: [], needsPresentation: false }
       const id = visit.id
       collect(scope.channel, c); resolveBoundary(); notify(scope.channel)
@@ -778,14 +868,18 @@ export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Top
         if (scope.topicId === null) {
           if (!wasStopped && options.ensureList) void ensure()
           else void refresh()
-        } else void refreshTopic(scope.channel, scope.topicId)
+        } else {
+          clearTimeout(c.summaryTimers.get(scope.topicId))
+          c.summaryTimers.delete(scope.topicId)
+          void refreshTopic(scope.channel, scope.topicId)
+        }
       }
       return id
     },
     leave,
     visibility(value: boolean) {
       visible = value
-      if (visit) {
+      if (visit && !channelAccess.isRevoked(visit.scope.channel)) {
         const c = getChannel(visit.scope.channel), s = getScope(c, visit.scope.topicId)
         if (!value) {
           stopScope(s); deadlines.cancel(visit.scope.channel)
@@ -809,7 +903,7 @@ export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Top
       enqueue(visit)
     },
     replaceSession() { session++; reset() },
-    close() { closed = true; unsubscribe(); unsubscribeTopics?.(); unsubscribeSummaries?.(); reset(); listeners.clear(); channelListeners.clear() },
+    close() { closed = true; stopAccess(); unsubscribe(); unsubscribeTopics?.(); unsubscribeSummaries?.(); reset(); listeners.clear(); channelListeners.clear() },
   }
 }
 export type Unread = ReturnType<typeof createUnread>

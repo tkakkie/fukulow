@@ -1,6 +1,7 @@
 import type { ActivityTarget } from './activity'
 import { createSubscriber } from 'svelte/reactivity'
 import { createAuthOperations } from './auth-operations'
+import { watchAuthorScope } from './author-lookup-scope'
 import { createAccountSecurity } from './account-security'
 import { accountSecurityAdapter } from './account-security.svelte'
 import { navigationTargetsAdapter } from './navigation-targets.svelte'
@@ -8,12 +9,12 @@ import { searchAnchorAdapter, type SearchAnchorAdapter } from './search-anchor.s
 import { createDraftStore, type DraftStore } from './drafts'
 import { parseNavigation } from './navigation-url'
 import { restore, sessionEndedMessage, setupAndSignIn, signIn, signOut, type AuthState } from './auth'
-import { getOrganizationMe, isOrganizationUnavailable, listTimeline, type Identity, type Role } from './api'
+import { getStartup, getOrganizationMe, isOrganizationUnavailable, isSessionEnded, listTimeline, type Identity, type Role } from './api'
 import { startInitialSelection } from './initial-timeline'
 import type { Navigation } from './navigation'
 import type { createChannelMembers } from './channel-members'
 import { channelsAdapter, type ChannelsAdapter } from './channels.svelte'
-import { createSession, startInitialChannels, type SessionOptions } from './session'
+import { createSession, createSessionEndReporter, startInitialChannels, type SessionOptions } from './session'
 import { initCore } from '#sync-core'
 import { dmsAdapter, type DmsAdapter } from './dms.svelte'
 import { createMembers, watchMemberAccess, type MemberListAccess } from './members'
@@ -30,6 +31,7 @@ import type { SearchSource } from './search-source'
 export type { AuthState } from './auth'
 type InitialSelection = Pick<SessionOptions, 'initialTimeline' | 'initialChannelHint'>
 export type SessionModel = {
+  watchAuthors?(authors: Parameters<typeof watchAuthorScope>[2]): () => void
   holdActivity?(key: string, target: ActivityTarget): unknown
   dms?: DmsAdapter
   navigationTargets?: ReturnType<typeof navigationTargetsAdapter>
@@ -44,7 +46,7 @@ export type SessionModel = {
   unread?(id: string): UnreadAdapter
   channelMembers?(id: string): ReturnType<typeof createChannelMembers>
   memberListAccess?(): MemberListAccess
-  onMemberListRefresh?(listener: (reason: 'access' | 'refresh') => void): () => void
+  onMemberListRefresh?(listener: (reason: 'access' | 'refresh') => void, onDirectoryLoad?: (listener: () => void) => () => void): () => void
   onChannelRevoked?(listener: (channelId: string) => void): () => void
   close(): void
 }
@@ -54,6 +56,7 @@ export type AuthDeps = {
   setupAndSignIn: typeof setupAndSignIn
   signOut: typeof signOut
   getOrganization: typeof getOrganizationMe
+  readStartup?: typeof getStartup
   readInitialChannels?: typeof startInitialChannels
   readInitialTimeline?: typeof listTimeline
   /** Resolves once the sync core is ready; rejects if it never will (main.ts shows the startup error). */
@@ -64,6 +67,7 @@ export type AuthDeps = {
 }
 const defaults: AuthDeps = {
   restore, signIn, setupAndSignIn, signOut, getOrganization: getOrganizationMe, coreReady: initCore,
+  readStartup: getStartup,
   readInitialChannels: startInitialChannels,
   readInitialTimeline: listTimeline,
   openMembers: (id, ended, unavailable, memberListAccess) => membersAdapter(createMembers(id, ended, unavailable, undefined, memberListAccess)),
@@ -73,13 +77,14 @@ const defaults: AuthDeps = {
     const replyAdapters = new Map<string, RepliesAdapter>()
     const unreadAdapters = new Map<string, UnreadAdapter>()
     return {
+      watchAuthors: authors => watchAuthorScope(session.channels, session.sync, authors),
       holdActivity: session.holdActivity,
       memberListAccess: session.memberListAccess,
       navigationTargets: navigationTargetsAdapter(session.navigationTargets),
       searchAnchor: searchAnchorAdapter(session.searchAnchor),
       searchSource: session.searchSource,
       onChannelRevoked: session.onChannelRevoked,
-      onMemberListRefresh: listener => watchMemberAccess(session.channels, session.sync, listener),
+      onMemberListRefresh: (listener, onDirectoryLoad) => watchMemberAccess(session.channels, session.sync, listener, { skipConnectRefresh: true, memberListAccess: session.memberListAccess, onDirectoryLoad }),
       channels: channelsAdapter(session.channels, session.channelCreation),
       sections: sectionsAdapter(session.sections),
       dms: dmsAdapter(session.dms),
@@ -114,19 +119,22 @@ export function createAuth(deps: AuthDeps = defaults, navigation?: Navigation) {
   let session: SessionModel | null = null
   let stopMemberAvailability: (() => void) | undefined
   let stopMemberRefresh: (() => void) | undefined
+  let stopAuthorScope: (() => void) | undefined
   let members = $state<ReturnType<typeof membersAdapter> | null>(null)
   let security = $state<ReturnType<typeof accountSecurityAdapter> | null>(null)
   let changes = $state(0)
   const drafts = createDraftStore()
   let accountGeneration = 0
   let accountRequests = new AbortController()
+  let reportAccountRejection = accountRejection(accountGeneration)
   let selectionGeneration = 0
-  let startup: ReturnType<typeof startInitialSelection> | undefined
+  let closeStartup: (() => void) | undefined
 
   function closeOrganization() {
-    startup?.close(); startup = undefined
+    closeStartup?.(); closeStartup = undefined
     stopMemberAvailability?.(); stopMemberAvailability = undefined
     stopMemberRefresh?.(); stopMemberRefresh = undefined
+    stopAuthorScope?.(); stopAuthorScope = undefined
     session?.close(); session = null
     members?.close(); members = null
     clearMessageFormatCache()
@@ -134,48 +142,48 @@ export function createAuth(deps: AuthDeps = defaults, navigation?: Navigation) {
     selectionGeneration++
     changes++
   }
-  function ended(generation: number) {
-    if (generation === accountGeneration) void show({ screen: 'signin', notice: sessionEndedMessage })
+  function accountRejection(generation: number) {
+    return createSessionEndReporter(() => {
+      if (generation === accountGeneration) void show({ screen: 'signin', notice: sessionEndedMessage })
+    }, accountRequests.signal)
   }
   const route = () => navigation ? navigation.get().target
     : typeof window !== 'undefined' ? parseNavigation(window.location.href) : null
 
-  async function selectOrganization(id: string) {
+  async function selectOrganization(id: string, restoring = false) {
     if (view.screen !== 'app') return
     operations.clearError()
     closeOrganization()
     selectedOrganizationId = id
     organizationStatus = 'loading'
     const account = accountGeneration, selection = selectionGeneration
+    const reportEnded = reportAccountRejection
     const result = await deps.getOrganization(id)
     // Account Session rejection remains authoritative even when this selection was replaced.
-    if (!result.ok && result.kind === 'http' && result.status === 401) { ended(account); return }
+    if (isSessionEnded(result)) { reportEnded(); return }
     if (account !== accountGeneration || selection !== selectionGeneration) return
     if (!result.ok) {
       if (isOrganizationUnavailable(result)) organizationStatus = 'unavailable'
       else organizationStatus = 'error'
       return
     }
-    // A superseded selection's 401 can still end this Account Session.
-    const initialChannels = deps.readInitialChannels?.(id, accountRequests.signal)
-      .then(list => {
-        if (!list.ok && list.kind === 'http' && list.status === 401) ended(account)
-        return list
-      })
     const initial = startInitialSelection({
-      organizationId: id, route, navigation, channels: initialChannels, accountSignal: accountRequests.signal,
-      load: deps.readInitialTimeline, onEnded: () => ended(account),
+      organizationId: id, route, navigation, accountSignal: accountRequests.signal,
+      loadStartup: restoring ? deps.readStartup : undefined, loadChannels: deps.readInitialChannels, load: deps.readInitialTimeline,
+      onEnded: reportEnded,
       onUnavailableBeforeSession: () => { organizationStatus = 'unavailable' },
+      onAuthors: identities => members?.authors.seed(identities),
     })
-    startup = initial
-    if (deps.coreReady) {
-      try { await deps.coreReady() } catch { initial.close(); return }
+    closeStartup = initial.close
+    if (deps.coreReady || initial.startupReady) {
+      // Have the combined list ready before the socket can fence pre-Ready reads (A11).
+      try { await Promise.all([deps.coreReady?.(), initial.startupReady]) } catch { initial.close(); return }
       if (account !== accountGeneration || selection !== selectionGeneration) return
     }
     if (initial.unavailable) return
-    const { initialChannelHint, initialTimeline } = initial
+    const { initialChannelHint, initialChannels, initialTimeline } = initial
     organization = result.data
-    const opened = deps.openSession(result.data.member.id, () => ended(account), id, drafts.scope(), identity => {
+    const opened = deps.openSession(result.data.member.id, reportEnded, id, drafts.scope(), identity => {
       if (account !== accountGeneration || selection !== selectionGeneration) return
       if (identity) organization = identity
       else if (organization) organization = { ...organization, organization: { ...organization.organization,
@@ -185,21 +193,24 @@ export function createAuth(deps: AuthDeps = defaults, navigation?: Navigation) {
     session = opened
     initial.attachSession(() => { void opened.sync.markUnavailable() })
     organizationStatus = 'ready'
-    members = deps.openMembers?.(id, () => ended(account), () => {
+    members = deps.openMembers?.(id, reportEnded, () => {
       if (account !== accountGeneration || selection !== selectionGeneration) return
       void session?.sync.markUnavailable()
     }, session.memberListAccess ?? (() => organization?.member.role ?? null)) ?? null
-    if (members) session.holdActivity?.('members', members.activityTarget)
+    if (members) {
+      stopAuthorScope = session.watchAuthors?.(members.authors)
+      session.holdActivity?.('members', members.activityTarget)
+    }
     stopMemberAvailability = session.sync.onUnavailable(() => members?.unavailable())
     if (session.sync.unavailable) members?.unavailable()
     const currentMembers = members
     stopMemberRefresh = session.onMemberListRefresh?.(reason => {
       if (reason === 'access') currentMembers?.activityTarget.invalidate('access')
       else void currentMembers?.refreshIfActive()
-    })
+    }, currentMembers?.onLoad)
     changes++
   }
-  async function show(next: AuthState) {
+  async function show(next: AuthState, restoring = false) {
     closeOrganization()
     security?.close(); security = null
     drafts.clear()
@@ -207,16 +218,16 @@ export function createAuth(deps: AuthDeps = defaults, navigation?: Navigation) {
     // Reply reads survive Organization switches for C6. End their transport once the Account is fenced.
     accountRequests.abort()
     accountRequests = new AbortController()
+    reportAccountRejection = accountRejection(accountGeneration)
     selectedOrganizationId = ''
     organizationStatus = 'loading'
     operations.clearError()
     view = next
     if (next.screen === 'app') {
-      const account = accountGeneration
-      security = accountSecurityAdapter((deps.openSecurity ?? createAccountSecurity)(() => ended(account)))
+      security = accountSecurityAdapter((deps.openSecurity ?? createAccountSecurity)(reportAccountRejection))
       const requested = route()?.organizationId
       const id = requested ?? next.identity.organizations[0]?.organization_id
-      if (id) await selectOrganization(id)
+      if (id) await selectOrganization(id, restoring)
     }
   }
 
@@ -225,7 +236,7 @@ export function createAuth(deps: AuthDeps = defaults, navigation?: Navigation) {
     selection: () => selectionGeneration,
     loading: () => { view = { screen: 'loading' } },
     show,
-    ended,
+    ended: generation => { if (generation === accountGeneration) reportAccountRejection() },
     async accepted(identity) {
       if (view.screen !== 'app') return
       const organizations = view.identity.organizations.filter(o => o.organization_id !== identity.organization.organization_id)
@@ -244,7 +255,7 @@ export function createAuth(deps: AuthDeps = defaults, navigation?: Navigation) {
     get selectedOrganizationId() { return selectedOrganizationId },
     get organizationStatus() { return session?.sync.unavailable ? 'unavailable' : organizationStatus },
     get session() { void changes; return session },
-    selectOrganization,
+    selectOrganization: (id: string) => selectOrganization(id),
     hasUnsavedChanges: () => drafts.hasDrafts() || (session?.sync.hasUnsavedChanges() ?? false),
     acceptInvitation: operations.acceptInvitation,
     signOutAndContinue: operations.signOutAndContinue,

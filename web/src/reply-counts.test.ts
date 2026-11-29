@@ -37,7 +37,7 @@ async function client(baseline = page(1, 51)) {
   let messages: Message[] = [], listener = () => {}
   const counts = createReplyCounts(c.sync, { replies: c.replies, topics: {
     countMessages: () => [messages], subscribe(fn) { listener = () => fn(new Set(['A'])); return () => { listener = () => {} } },
-  } }, { api: read, requestTimeoutMs: 5000, random: () => 0.5, onSessionEnded: c.onSessionEnded })
+  } }, { api: read, requestTimeoutMs: 5000, random: () => 0.5 })
   await flush()
   return { ...c, read, counts,
     project(next: Message[]) { messages = next; listener() },
@@ -663,5 +663,50 @@ it('covered root replay cannot seed zero over history-only Replies while a count
   pending.resolve(ok(page(3, 53))); await flush()
   expect(c.counts.get('A').id1).toBe(53)
   expect(c.read).toHaveBeenCalledTimes(2)
+  await c.close()
+})
+
+it('A9 revoke clears Reply counts, blocks new batches and discards a pending pre-revoke count response', async () => {
+  const c = await client()
+  expect(c.counts.get('A').id1).toBe(51)
+
+  const pending = deferred<Result<ReplyCountPage>>()
+  c.read.mockReturnValueOnce(pending.promise)
+  c.project([root(), { ...root(), id: 'id2', created_seq: 2, version: 2 }])
+  await flush()
+  const callsBefore = c.read.mock.calls.length
+
+  c.sync.channelAccess.revoke('A')
+  expect(c.counts.get('A')).toEqual({})
+
+  pending.resolve(ok({ history_generation: generation, as_of_seq: 2, counts: [{ message_id: 'id2', root_id: 'id2', reply_count: 9 }] }))
+  await flush()
+  expect(c.counts.get('A')).toEqual({})
+  expect(c.read).toHaveBeenCalledTimes(callsBefore)
+  await c.close()
+})
+
+it('re-grant after A9 revoke discards a late pre-revoke Reply count response and installs only the fresh batch', async () => {
+  const c = await client()
+  const preRevoke = deferred<Result<ReplyCountPage>>()
+  c.read.mockReturnValueOnce(preRevoke.promise)
+  c.project([root(), { ...root(), id: 'id2', created_seq: 2, version: 2 }])
+  await flush()
+
+  c.sync.channelAccess.revoke('A')
+  expect(c.counts.get('A')).toEqual({})
+
+  c.listMessages.mockResolvedValueOnce(ok({ history_generation: generation, as_of_seq: 5, messages: [root()], has_more: false }))
+  c.read.mockResolvedValueOnce(ok(page(5, 7)))
+  c.sync.channelAccess.grant('A')
+  await flush()
+  c.handlers[0].onEvent({ type: 'subscribed', channel_id: 'A', caught_up_seq: 5, history_generation: generation })
+  await flush()
+  expect(c.counts.get('A').id1).toBe(7)
+
+  preRevoke.resolve(ok({ history_generation: generation, as_of_seq: 2, counts: [{ message_id: 'id1', root_id: 'id1', reply_count: 99 }, { message_id: 'id2', root_id: 'id2', reply_count: 88 }] }))
+  await flush()
+  expect(c.counts.get('A').id1).toBe(7)
+  expect(c.counts.get('A').id2).not.toBe(88)
   await c.close()
 })

@@ -1,6 +1,6 @@
 import { errorMessage, type AuthState, type restore, type setupAndSignIn, type signIn, type signOut } from './auth'
 import type { AcceptInviteRequest, Identity } from './api'
-import type { createInviteAcceptance } from './members'
+import type { createInviteAcceptance } from './invite-acceptance'
 
 type Invitation = Pick<ReturnType<typeof createInviteAcceptance>, 'accept' | 'signOutAndContinue'>
 type Dependencies = {
@@ -13,7 +13,7 @@ type AccountLifecycle = {
   generation(): number
   selection(): number
   loading(): void
-  show(state: AuthState): Promise<void>
+  show(state: AuthState, restoring?: boolean): Promise<void>
   ended(generation: number): void
   accepted(identity: Identity): Promise<void>
 }
@@ -46,7 +46,7 @@ export function createAuthOperations(deps: Dependencies, account: AccountLifecyc
       set({ error: '' })
       account.loading()
       const next = await deps.restore()
-      if (read === readGeneration && generation === account.generation()) await account.show(next)
+      if (read === readGeneration && generation === account.generation()) await account.show(next, true)
     },
     submitSetup: (req: Parameters<typeof setupAndSignIn>[0]) => run(false, async current => {
       const result = await deps.setupAndSignIn(req)

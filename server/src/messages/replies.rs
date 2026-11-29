@@ -1,3 +1,6 @@
+use std::sync::LazyLock;
+
+use super::row::MESSAGE_COLUMNS;
 use super::*;
 
 pub(crate) mod counts;
@@ -71,18 +74,15 @@ pub(super) async fn chain_version(
 
 // Separate index branches avoid scanning unrelated Channel Messages or traversing
 // ancestors. Each branch yields at most limit+1 rows, including the null-root row.
-pub(super) const PAGE_SQL: &str = "SELECT * FROM (\
-    (SELECT id, channel_id, seq, version, deleted, client_message_id, sender, body, topic_id, \
-      reply_to_id AS reply_to, reply_root_id, \
-      to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS created_at \
-     FROM messages WHERE organization_id=$1 AND channel_id=$2 AND id=$3 AND seq>$4 AND seq<=$6) \
-    UNION ALL \
-    (SELECT id, channel_id, seq, version, deleted, client_message_id, sender, body, topic_id, \
-      reply_to_id AS reply_to, reply_root_id, \
-      to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS created_at \
-     FROM messages WHERE organization_id=$1 AND channel_id=$2 AND reply_root_id=$3 \
-      AND seq>$4 AND seq<=$6 ORDER BY seq LIMIT $5)\
-    ) chain ORDER BY seq LIMIT $5";
+pub(super) static PAGE_SQL: LazyLock<String> = LazyLock::new(|| {
+    let columns = MESSAGE_COLUMNS.as_str();
+    format!(
+        "SELECT * FROM ((SELECT {columns} FROM messages WHERE organization_id=$1 AND channel_id=$2 \
+         AND id=$3 AND seq>$4 AND seq<=$6) \
+         UNION ALL (SELECT {columns} FROM messages WHERE organization_id=$1 AND channel_id=$2 \
+         AND reply_root_id=$3 AND seq>$4 AND seq<=$6 ORDER BY seq LIMIT $5)) chain ORDER BY seq LIMIT $5"
+    )
+});
 
 /// Fetch the root and all descendants from any anchor in the chain. No depth cap.
 /// after_seq defaults to 0 and is exclusive; limit defaults to 50, maximum 200.
@@ -108,68 +108,53 @@ pub async fn reply_chain(
     let Query(query) = query.map_err(|_| MessageError::InvalidInput)?;
     let limit = query.limit.unwrap_or(50);
     let after = query.after_seq.unwrap_or(0);
-    if query.as_of_seq.is_some_and(|w| w < 0) || after < 0 || !(1..=200).contains(&limit) {
+    if query.as_of_seq.is_some_and(|w| w < 0) || after < 0 || !valid_page_limit(limit) {
         return Err(MessageError::InvalidInput);
     }
     let auth = auth.ok_or(MessageError::OrganizationUnavailable)?;
     let organization = auth.identity.organization.organization_id;
-    let member = (auth.identity.member.id, auth.membership_revision);
-    require_visible_scoped(&state.pool, organization, member, channel).await?;
-    tokio::time::timeout(admission::WORK_TIMEOUT, async {
-        topics::watermark(&state, organization, channel).await?;
-        crate::database::organization_read_only(
-            &state.pool,
-            organization,
-            async |tx: &mut sqlx::PgConnection| {
-                require_visible(&mut *tx, organization, member, channel).await?;
-                let (history_generation, w) = history::page(
-                    tx,
-                    organization,
-                    channel,
-                    query.history_generation,
-                    query.as_of_seq,
-                )
-                .await?;
-                let root_id: Uuid = sqlx::query_scalar(
-                    "SELECT COALESCE(reply_root_id,id) FROM messages \
+    let snapshot = history::prepare_snapshot(
+        &state,
+        &auth,
+        channel,
+        query.history_generation,
+        query.as_of_seq,
+        async |_| Ok(()),
+        async |tx: &mut sqlx::PgConnection, history_generation, w| {
+            let root_id: Uuid = sqlx::query_scalar(
+                "SELECT COALESCE(reply_root_id,id) FROM messages \
          WHERE organization_id=$1 AND channel_id=$2 AND id=$3 AND seq<=$4",
-                )
+            )
+            .bind(organization)
+            .bind(channel)
+            .bind(anchor)
+            .bind(w)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(MessageError::ReplyChainNotFound)?;
+            let chain_version = chain_version(tx, organization, channel, root_id, w).await?;
+            let mut messages = sqlx::query(&mentions::page_sql(PAGE_SQL.as_str(), "p.seq"))
                 .bind(organization)
                 .bind(channel)
-                .bind(anchor)
+                .bind(root_id)
+                .bind(after)
+                .bind(i64::from(limit) + 1)
                 .bind(w)
-                .fetch_optional(&mut *tx)
-                .await?
-                .ok_or(MessageError::ReplyChainNotFound)?;
-                let chain_version = chain_version(tx, organization, channel, root_id, w).await?;
-                let mut messages = sqlx::query(&mentions::page_sql(PAGE_SQL, "p.seq"))
-                    .bind(organization)
-                    .bind(channel)
-                    .bind(root_id)
-                    .bind(after)
-                    .bind(i64::from(limit) + 1)
-                    .bind(w)
-                    .try_map(|row| message_from_row(&row))
-                    .fetch_all(&mut *tx)
-                    .await?;
-                let has_more = messages.len() > usize::from(limit);
-                messages.truncate(usize::from(limit));
-                Ok((
-                    [(header::CACHE_CONTROL, "no-store")],
-                    Json(ReplyChainPage {
-                        history_generation,
-                        as_of_seq: w,
-                        root_id,
-                        chain_version,
-                        messages,
-                        has_more,
-                    }),
-                )
-                    .into_response())
-            },
-        )
-        .await
-    })
-    .await
-    .map_err(|_| MessageError::Database(sqlx::Error::Io(std::io::ErrorKind::TimedOut.into())))?
+                .try_map(|row| message_from_row(&row))
+                .fetch_all(&mut *tx)
+                .await?;
+            let has_more = messages.len() > usize::from(limit);
+            messages.truncate(usize::from(limit));
+            Ok(no_store_json(ReplyChainPage {
+                history_generation,
+                as_of_seq: w,
+                root_id,
+                chain_version,
+                messages,
+                has_more,
+            }))
+        },
+    )
+    .await?;
+    admission::within_work_deadline(snapshot).await
 }

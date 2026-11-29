@@ -35,6 +35,8 @@ fn candidate_member_sql_is_pinned() {
     );
 }
 
+// Bindless: it projects organization_id and every caller must constrain it to $1.
+// (Kept here: server/src/auth.rs is hashed by the frozen d3r manifests.)
 #[test]
 fn notice_members_sql_is_pinned() {
     assert_eq!(

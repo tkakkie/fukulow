@@ -1,4 +1,5 @@
 use super::*;
+use crate::channels::access::AccessStatus::{Active, ChannelLost, RecheckFailed};
 use crate::test_support::{Blocked, Count, wait_blocked};
 
 pub(super) async fn mutation(
@@ -43,7 +44,7 @@ async fn grant_target_lock_contention_leaves_rows_and_notices_unchanged(pool: Pg
     use std::{sync::Arc, time::Duration};
 
     let state = AppState::for_test(pool.clone()).await;
-    let app = crate::app(state.clone());
+    let app = crate::app(state.clone(), Default::default());
     let org = organization(&pool).await;
     let owner = member(&pool, org, Uuid::new_v4(), "owner").await;
     let target = Uuid::new_v4();
@@ -122,7 +123,7 @@ async fn foreign_organization_channel_member_endpoints_deny_without_changes_with
 ) {
     let pools = crate::test_support::TestPools::new(pool).await;
     let pool = pools.admin;
-    crate::database::tests::context::context_policies(&pool).await;
+    crate::database::test_support::context_policies(&pool).await;
     let app = router(&pools.app).await;
     let org = organization(&pool).await;
     let foreign = organization(&pool).await;
@@ -176,7 +177,7 @@ async fn foreign_organization_channel_member_endpoints_deny_without_changes_with
 #[fukulow_test::test]
 async fn management_denial_matrix_and_idempotent_current_revision_grants(pool: PgPool) {
     let state = AppState::for_test(pool.clone()).await;
-    let app = crate::app(state.clone());
+    let app = crate::app(state.clone(), Default::default());
     let org = organization(&pool).await;
     let owner = Uuid::new_v4();
     let owner_token = member(&pool, org, owner, "owner").await;
@@ -208,6 +209,7 @@ async fn management_denial_matrix_and_idempotent_current_revision_grants(pool: P
         )
         .await;
         assert_eq!(list.status(), StatusCode::NOT_FOUND);
+        assert_eq!(body(list).await, json!({"error":"channel not found"}));
         grant(&pool, org, channel, id).await;
         if role == "member" || role == "guest" {
             for add in [true, false] {
@@ -353,7 +355,7 @@ async fn management_rechecks_demoted_deactivated_stale_and_removed_actors(pool: 
     for loss in ["demoted", "deactivated", "stale", "removed"] {
         for add in [true, false] {
             let state = AppState::for_test(pool.clone()).await;
-            let app = crate::app(state.clone());
+            let app = crate::app(state.clone(), Default::default());
             let org = organization(&pool).await;
             let owner = Uuid::new_v4();
             let token = member(&pool, org, owner, "owner").await;
@@ -696,7 +698,7 @@ async fn noop_grant_mutations_skip_subscription_rechecks(pool: PgPool) {
     }
     let state = AppState::for_test(pool.clone()).await;
     let count = Arc::new(Counter::default());
-    let app = crate::app(state.clone());
+    let app = crate::app(state.clone(), Default::default());
     state
         .session_changes
         .set_subscription_recheck(count.clone());
@@ -718,7 +720,7 @@ async fn noop_grant_mutations_skip_subscription_rechecks(pool: PgPool) {
 async fn fast_subscription_rechecks_and_failures_are_scoped(pool: PgPool) {
     let access = super::super::access::AccessChanges::default();
     let state = AppState::for_test(pool.clone()).await;
-    let app = crate::app(state.clone());
+    let app = crate::app(state.clone(), Default::default());
     let org = organization(&pool).await;
     let owner = Uuid::new_v4();
     let other = Uuid::new_v4();
@@ -774,7 +776,7 @@ async fn fast_subscription_rechecks_and_failures_are_scoped(pool: PgPool) {
         .unwrap();
     assert_eq!(
         watches.iter().map(|w| w.status()).collect::<Vec<_>>(),
-        vec![1, 1, 0, 0]
+        vec![ChannelLost, ChannelLost, Active, Active]
     );
     access
         .check(&pool, SubscriptionScope::Member(org, owner))
@@ -782,7 +784,7 @@ async fn fast_subscription_rechecks_and_failures_are_scoped(pool: PgPool) {
         .unwrap();
     assert_eq!(
         watches.iter().map(|w| w.status()).collect::<Vec<_>>(),
-        vec![1, 1, 1, 0]
+        vec![ChannelLost, ChannelLost, ChannelLost, Active]
     );
     pool.close().await;
     state
@@ -791,7 +793,7 @@ async fn fast_subscription_rechecks_and_failures_are_scoped(pool: PgPool) {
         .await;
     assert_eq!(
         failures.iter().map(|w| w.status()).collect::<Vec<_>>(),
-        vec![2, 0, 2, 0]
+        vec![RecheckFailed, Active, RecheckFailed, Active]
     );
     state
         .session_changes
@@ -799,6 +801,6 @@ async fn fast_subscription_rechecks_and_failures_are_scoped(pool: PgPool) {
         .await;
     assert_eq!(
         failures.iter().map(|w| w.status()).collect::<Vec<_>>(),
-        vec![2, 2, 2, 0]
+        vec![RecheckFailed, RecheckFailed, RecheckFailed, Active]
     );
 }

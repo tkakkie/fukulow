@@ -441,14 +441,14 @@ describe('Timeline, MessageRow and Workspace component states (docs/ui.md §3, �
 
     const textarea = host.querySelector('textarea')!
     expect(textarea.value).toBe('入力途中の大事な下書き')
-    expect(host.querySelector('[role="dialog"]')).toBeNull()
+    expect(host.querySelector('dialog:modal')).toBeNull()
 
     // 1. Clicking 編集して送り直す with a non-empty draft opens the confirmation dialog without mutating state
     buttonsByText(host, '編集して送り直す')[0].click()
     flushSync()
     await tick()
 
-    const dialog = host.querySelector('[role="dialog"]')
+    const dialog = host.querySelector('dialog:modal')
     expect(dialog).not.toBeNull()
     expect(dialog!.getAttribute('aria-label')).toBe('入力中の下書きを置き換えますか？')
     expect(buttonsByText(dialog!, '置き換える')).toHaveLength(1)
@@ -462,7 +462,7 @@ describe('Timeline, MessageRow and Workspace component states (docs/ui.md §3, �
     await settle()
     flushSync()
 
-    expect(host.querySelector('[role="dialog"]')).toBeNull()
+    expect(host.querySelector('dialog:modal')).toBeNull()
     expect(ch.composer.draft).toBe('入力途中の大事な下書き')
     expect(textarea.value).toBe('入力途中の大事な下書き')
     expect(ch.timeline.pending).toHaveLength(1)
@@ -471,13 +471,13 @@ describe('Timeline, MessageRow and Workspace component states (docs/ui.md §3, �
     // 3. Reopen and click 置き換える: replaces the draft, removes the failed Message, and focuses Composer
     buttonsByText(host, '編集して送り直す')[0].click()
     flushSync()
-    const reopened = host.querySelector('[role="dialog"]')!
+    const reopened = host.querySelector('dialog:modal')!
     buttonsByText(reopened, '置き換える')[0].click()
     flushSync()
     await settle()
     flushSync()
 
-    expect(host.querySelector('[role="dialog"]')).toBeNull()
+    expect(host.querySelector('dialog:modal')).toBeNull()
     expect(ch.composer.draft).toBe('拒否されたメッセージ本文')
     expect(textarea.value).toBe('拒否されたメッセージ本文')
     expect(ch.timeline.pending).toHaveLength(0)
@@ -498,7 +498,7 @@ describe('Timeline, MessageRow and Workspace component states (docs/ui.md §3, �
     flushSync()
     await settle()
     flushSync()
-    expect(host.querySelector('[role="dialog"]')).toBeNull()
+    expect(host.querySelector('dialog:modal')).toBeNull()
     expect(textarea.value).toBe('二度目の拒否メッセージ')
     expect(dom.doc.activeElement).toBe(textarea)
 
@@ -838,4 +838,78 @@ describe('Search result navigation', () => {
     } finally { await app.close() }
   })
 
+})
+
+describe('Topic summary lines, TopicList and TopicView states', () => {
+  it('confirms before replacing a Topic-name-only draft and restores body with its original Topic intent', async () => {
+    const net = fakeNetwork()
+    const rawSession = createSession({
+      selfId: 'me',
+      organizationId: 'org-1',
+      onEnded: () => {},
+      ...net.options('me'),
+    })
+    net.socket.onReady()
+    net.lists[0].resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', channels: [channel('c1', 'general')] }))
+    await settle()
+    net.subscribed('c1', 0)
+    await settle()
+
+    const ch = syncAdapter(rawSession.sync).channel('c1')
+    const tp = topicsAdapter(rawSession.topics, 'c1')
+    const host = dom.doc.createElement('div')
+    dom.doc.body.appendChild(host)
+    const instance = mount(Timeline, {
+      target: host as unknown as Element,
+      props: { channel: ch, topics: tp, channelId: 'c1', selfId: 'me' },
+    })
+    flushSync()
+
+    // Submit a send to "Original topic" and have the server refuse it (400)
+    const topicInput = queryAll(host, 'input').find((el) => el.getAttribute('aria-label') === 'トピック名')!
+    const textarea = queryAll(host, 'textarea').find((el) => el.getAttribute('aria-label') === 'メッセージ')!
+    topicInput.value = 'Original topic'
+    topicInput.dispatchEvent(new MiniDomEvent('input', { bubbles: true }))
+    textarea.value = '拒否されたトピック本文'
+    textarea.dispatchEvent(new MiniDomEvent('input', { bubbles: true }))
+    flushSync()
+    host.querySelector('form')!.dispatchEvent(new MiniDomEvent('submit', { bubbles: true, cancelable: true }))
+    await settle()
+    net.sends[0].resolve({ ok: false, kind: 'http', status: 400 })
+    await settle()
+    flushSync()
+
+    // Type ONLY "Different topic" into the Topic-name field (body draft stays empty)
+    topicInput.value = 'Different topic'
+    topicInput.dispatchEvent(new MiniDomEvent('input', { bubbles: true }))
+    flushSync()
+    expect(textarea.value).toBe('')
+
+    buttonsByText(host, '編集して送り直す')[0].click()
+    flushSync()
+    const dialog = host.querySelector('dialog:modal')
+    expect(dialog).not.toBeNull()
+    expect(dialog?.textContent).toContain('入力中の下書きを置き換えますか？')
+
+    // Cancel keeps both "Different topic" and the failed "Original topic" send
+    buttonsByText(host, 'キャンセル')[0].click()
+    flushSync()
+    expect(topicInput.value).toBe('Different topic')
+    expect(ch.timeline.pending).toHaveLength(1)
+
+    // Confirm replaces with both the refused body AND "Original topic"
+    buttonsByText(host, '編集して送り直す')[0].click()
+    flushSync()
+    buttonsByText(host, '置き換える')[0].click()
+    flushSync()
+    await settle()
+    flushSync()
+
+    expect(textarea.value).toBe('拒否されたトピック本文')
+    expect(topicInput.value).toBe('Original topic')
+    expect(ch.timeline.pending).toHaveLength(0)
+
+    await unmount(instance)
+    rawSession.close()
+  })
 })

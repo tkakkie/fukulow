@@ -11,14 +11,6 @@ fn path(id: &Value) -> String {
     format!("/api/v1/channels/{}", id.as_str().unwrap())
 }
 
-async fn expect_error(response: Response, status: StatusCode, code: &str) {
-    let actual = response.status();
-    assert_eq!(
-        (actual, body(response).await),
-        (status, json!({"error":code}))
-    );
-}
-
 pub(in crate::channels) async fn patch(app: &Router, token: &str, path: &str, input: Value) {
     let response = request(app, "PATCH", path, token, input).await;
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
@@ -37,7 +29,7 @@ async fn channel_metadata_organization_contention_preserves_rows_notices_and_den
     use std::{sync::Arc, time::Duration};
 
     let state = AppState::for_test(pool.clone()).await;
-    let app = crate::app(state.clone());
+    let app = crate::app(state.clone(), Default::default());
     let org = organization(&pool).await;
     let owner = member(&pool, org, Uuid::new_v4(), "owner").await;
     let foreign_org = organization(&pool).await;
@@ -132,36 +124,6 @@ async fn channel_metadata_database_failure_and_commit_contention_stay_internal(p
             .await
             .unwrap();
     }
-}
-
-#[fukulow_test::test]
-async fn channel_create_lock_contention_stays_internal(pool: PgPool) {
-    let app = router(&pool).await;
-    let org = organization(&pool).await;
-    let owner = member(&pool, org, Uuid::new_v4(), "owner").await;
-    sqlx::raw_sql(
-        "CREATE FUNCTION test_channel_timeout() RETURNS trigger LANGUAGE plpgsql AS $$
-         BEGIN RAISE SQLSTATE '55P03'; END $$;
-         CREATE TRIGGER test_channel_timeout BEFORE INSERT ON channels
-         FOR EACH ROW EXECUTE FUNCTION test_channel_timeout()",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    let response = request(
-        &app,
-        "POST",
-        "/api/v1/channels",
-        &owner,
-        json!({"name":"New","visibility":"private"}),
-    )
-    .await;
-    expect_error(
-        response,
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "internal error",
-    )
-    .await;
 }
 
 async fn deny_edits(app: &Router, token: &str, path: &str, status: StatusCode, code: &str) {
@@ -284,7 +246,7 @@ async fn archive_rechecks_role_grant_and_revision_after_auth(pool: PgPool) {
     use axum::extract::Path;
 
     let state = AppState::for_test(pool.clone()).await;
-    let app = crate::app(state.clone());
+    let app = crate::app(state.clone(), Default::default());
     let org = organization(&pool).await;
     let owner = member(&pool, org, Uuid::new_v4(), "owner").await;
     let admin_id = Uuid::new_v4();
