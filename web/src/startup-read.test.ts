@@ -118,3 +118,41 @@ it('preserves a startup Channel denial while falling back to the Channel list', 
     expect(s.load).not.toHaveBeenCalled()
   } finally { s.close() }
 })
+
+it('holds fallback Channel and Timeline reads until Membership is confirmed and skips them on denial', async () => {
+  for (const confirmed of [false, true]) {
+    const membership = deferred<boolean>()
+    const loadChannels = vi.fn(async (): Promise<Result<ChannelList>> => ({ ok: true, data: list }))
+    const load = vi.fn(async (): Promise<Result<TimelinePage>> => ({ ok: true, data: page }))
+    const s = startInitialSelection({
+      organizationId: 'o',
+      route: () => ({ organizationId: 'o', channelId: channel, topicId: null, panel: null }),
+      accountSignal: new AbortController().signal,
+      membershipConfirmed: membership.promise,
+      load,
+      loadStartup: async () => ({ ok: false, kind: 'network' }),
+      loadChannels,
+      onEnded: vi.fn(),
+      onUnavailableBeforeSession: vi.fn(),
+      onAuthors: vi.fn(),
+    })
+    try {
+      await s.startupReady
+      expect(loadChannels).not.toHaveBeenCalled()
+      expect(load).not.toHaveBeenCalled()
+      const candidate = s.initialTimeline?.take(channel)
+      membership.resolve(confirmed)
+      if (confirmed) {
+        expect(await s.initialChannels).toEqual({ ok: true, data: list })
+        expect(await candidate?.result).toEqual({ ok: true, data: page })
+        expect(loadChannels).toHaveBeenCalledOnce()
+        expect(load).toHaveBeenCalledOnce()
+      } else {
+        expect(await s.initialChannels).toEqual({ ok: false, kind: 'network' })
+        expect(await candidate?.result).toBeUndefined()
+        expect(loadChannels).not.toHaveBeenCalled()
+        expect(load).not.toHaveBeenCalled()
+      }
+    } finally { s.close() }
+  }
+})

@@ -8,11 +8,12 @@ import { startStartupRead } from './startup-read'
 export type InitialRead<T> = { result: Promise<Result<T> | undefined>; signal: AbortSignal; accept?(data: T): void }
 
 /** Owns one first-page request until the selected Channel's bootstrap claims it. */
-export function startInitialTimeline({ startup, channels, ...options }: {
+export function startInitialTimeline({ startup, channels, membershipConfirmed, ...options }: {
   organizationId: string
   channelHint: string | null
   channels?: Promise<Result<ChannelList>>
   startup?: Promise<Result<StartupResponse> | undefined>
+  membershipConfirmed?: Promise<boolean>
   onAuthors?(identities: DisplayIdentity[]): void
   accountSignal: AbortSignal
   load: typeof listTimeline
@@ -65,6 +66,8 @@ export function startInitialTimeline({ startup, channels, ...options }: {
       // The Channel list still falls back. Keep a scoped Channel denial on the same selection.
       if (result.kind === 'http' && result.status === 404 && result.error === 'channel not found') return result
     }
+    if (membershipConfirmed && !await membershipConfirmed) return
+    if (signal.aborted) return
     const transport = new AbortController()
     const deadline = deadlines.start(undefined, {
       signal: options.accountSignal,
@@ -134,19 +137,22 @@ export function startInitialSelection(options: Omit<Parameters<typeof startIniti
   const startup = options.loadStartup && startStartupRead(
     options.loadStartup, options.organizationId, hint, options.accountSignal, options.onEnded, markUnavailable,
   )
+  const membership = options.membershipConfirmed ?? Promise.resolve(true)
   const loadChannels = options.loadChannels
   const fallback = loadChannels && (() => loadChannels(options.organizationId, options.accountSignal).then(list => {
     if (isSessionEnded(list)) options.onEnded()
     return list
   }))
-  const initialChannels = startup ? startup.then(result => {
+  const initialChannels = startup ? startup.then(async result => {
     if (result?.ok) return { ok: true, data: result.data.channel_list } as const
     if (result && (isSessionEnded(result) || isOrganizationUnavailable(result))) return result
-    if (!closed && !options.accountSignal.aborted && fallback) return fallback()
-    return { ok: false, kind: 'network' } as const
-  }) : fallback?.()
+    if (!await membership || closed || options.accountSignal.aborted || !fallback) return { ok: false, kind: 'network' } as const
+    return fallback()
+  }) : fallback ? membership.then(ok => ok && !closed && !options.accountSignal.aborted
+    ? fallback()
+    : { ok: false, kind: 'network' } as const) : undefined
   const initialTimeline = options.load && startInitialTimeline({
-    ...options, channelHint: hint, load: options.load, channels: initialChannels, startup, onUnavailable: markUnavailable,
+    ...options, channelHint: hint, load: options.load, channels: initialChannels, startup, membershipConfirmed: membership, onUnavailable: markUnavailable,
   })
   if (initialTimeline && !initialTimeline.signal.aborted) {
     const unsubscribe = options.navigation?.subscribe(() => {
