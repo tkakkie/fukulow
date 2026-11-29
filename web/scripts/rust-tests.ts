@@ -135,17 +135,21 @@ export function rustTests(src: string): RustTest[] {
 }
 
 type Place = { binary: string; modPath: string[] }
-type ModuleTree = { places: Map<string, Place[]>; unsure: Map<string, string>; opaque: string | null }
+type ModuleTree = {
+  places: Map<string, Place[]>
+  unsure: Map<string, string>
+  opaque: Map<string, string>
+}
 
 const dirOf = (p: string) => p.slice(0, p.lastIndexOf('/'))
 
 /**
- * Resolves `mod x;` declarations from server/src/lib.rs and server/src/main.rs (x.rs or x/mod.rs, relative to the
- * declaring file's module directory and any enclosing inline mods). `unsure` files are reached conditionally or twice;
- * `opaque` means the tree cannot be trusted at all (#[path], include!, macro_rules!, unbalanced braces).
+ * Resolves `mod x;` declarations from server crate roots (x.rs or x/mod.rs, relative to the declaring file's
+ * module directory and any enclosing inline mods). `unsure` files are reached conditionally or twice;
+ * `opaque` records unresolved source trees or integration binaries.
  */
 export function buildModuleTree(files: Map<string, RustFile>): ModuleTree {
-  const tree: ModuleTree = { places: new Map(), unsure: new Map(), opaque: null }
+  const tree: ModuleTree = { places: new Map(), unsure: new Map(), opaque: new Map() }
   const visit = (file: string, binary: string, modPath: string[], conditional: boolean, chain: string[]) => {
     const f = files.get(file)
     if (!f) return
@@ -154,10 +158,11 @@ export function buildModuleTree(files: Map<string, RustFile>): ModuleTree {
     if (places.some((p) => p.binary === binary)) return void tree.unsure.set(file, 'declared by more than one `mod`')
     tree.places.set(file, [...places, { binary, modPath }])
     if (conditional) tree.unsure.set(file, 'reached through a conditional #[cfg(...)] on a `mod` declaration')
-    if (f.scan.opaque) tree.opaque ??= `${file}: ${f.scan.opaque}`
-    if (!f.scan.balanced) tree.opaque ??= `${file}: unbalanced braces (cannot scan modules)`
+    const scope = binary.startsWith('tests/') ? binary : 'src'
+    const opaque = f.scan.opaque ?? (!f.scan.balanced ? 'unbalanced braces (cannot scan modules)' : null)
+    if (opaque && !tree.opaque.has(scope)) tree.opaque.set(scope, `${file}: ${opaque}`)
     const base = file.split('/').pop() as string
-    const childDir = /^(?:mod|lib|main)\.rs$/.test(base) ? dirOf(file) : file.replace(/\.rs$/, '')
+    const childDir = chain.length === 0 || /^(?:mod|lib|main)\.rs$/.test(base) ? dirOf(file) : file.replace(/\.rs$/, '')
     for (const d of f.scan.decls) {
       const dir = [childDir, ...d.inline].join('/')
       const found = [`${dir}/${d.name}.rs`, `${dir}/${d.name}/mod.rs`].filter((c) => files.has(c))
@@ -167,6 +172,8 @@ export function buildModuleTree(files: Map<string, RustFile>): ModuleTree {
   }
   visit('server/src/lib.rs', 'src/lib.rs', [], false, [])
   visit('server/src/main.rs', 'src/main.rs', [], false, [])
+  for (const file of files.keys())
+    if (/^server\/tests\/[^/]+\.rs$/.test(file)) visit(file, file.slice('server/'.length), [], false, [])
   return tree
 }
 
@@ -180,12 +187,18 @@ export function rustPlacement(file: string, t: RustTest, files: Map<string, Rust
     if (!f?.scan.balanced) return refuse('module nesting cannot be scanned (unbalanced braces)')
     return { runs: true, expect: [names(`tests/${integration[1]}`, [])] }
   }
-  if (!/^server\/src\/(?!bin\/).+\.rs$/.test(file))
-    return refuse('path cannot be mapped to a cargo test binary (only server/tests/*.rs and server/src/**.rs under lib.rs/main.rs are supported)')
-  if (tree.opaque) return refuse(`module tree cannot be resolved (${tree.opaque})`)
+  const nestedIntegration = /^server\/tests\/.+\.rs$/.test(file)
+  if (!nestedIntegration && !/^server\/src\/(?!bin\/).+\.rs$/.test(file))
+    return refuse('path cannot be mapped to a cargo test binary')
+  const sourceOpaque = tree.opaque.get('src')
+  if (!nestedIntegration && sourceOpaque) return refuse(`module tree cannot be resolved (${sourceOpaque})`)
   const places = tree.places.get(file)
-  if (!places) return refuse('is not in the Rust module tree: no `mod` declaration reaches the file from server/src/lib.rs or server/src/main.rs')
+  if (!places) return refuse('is not in the Rust module tree: no `mod` declaration reaches the file from a supported crate root')
   const unsure = tree.unsure.get(file)
   if (unsure) return refuse(`module tree position is ambiguous (${unsure})`)
+  for (const { binary } of places) {
+    const opaque = tree.opaque.get(binary)
+    if (opaque) return refuse(`module tree cannot be resolved for ${binary} (${opaque})`)
+  }
   return { runs: true, expect: places.map((p) => names(p.binary, p.modPath)) }
 }

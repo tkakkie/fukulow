@@ -90,7 +90,7 @@ const textLimits: Record<string, Limit> = {
     web: { file: 'web/src/message-rules.ts', name: 'TOPIC_NAME_MAX' },
   },
   'Channel name': {
-    server: { file: 'server/src/channels.rs', pattern: /name\.chars\(\)\.count\(\) > (\d+)/g },
+    server: { file: 'server/src/channels/create.rs', pattern: /name\.chars\(\)\.count\(\) > (\d+)/g },
     openapi: ['CreateChannelRequest/properties/name', 'UpdateChannelRequest/oneOf/0/properties/name', 'Channel/properties/name'],
     web: { file: 'web/src/channels.ts', name: 'CHANNEL_NAME_MAX' },
   },

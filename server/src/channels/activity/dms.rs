@@ -16,7 +16,7 @@ impl DmPublication {
         tokio::spawn(async move {
             let _slot = slot;
             let _ = tokio::time::timeout(
-                Duration::from_secs(10),
+                PUBLISH_DEADLINE,
                 self.activity.publish_dm(
                     &pool,
                     self.organization,

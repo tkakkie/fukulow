@@ -50,6 +50,23 @@ test('the current d3r manifest freezes the approved settings and every productio
   for (const [path, digest] of Object.entries(productionPath().hashes)) {
     assert.equal(frozen.sourceHashes.find(source => source.path === path)?.sha256, digest);
   }
+  const {version, sourceHashes, ...conditions} = pinnedV25().frozen;
+  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV24().frozen;
+  assert.equal(version, previousVersion + 1);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path),
+    [...previousSources.map(source => source.path), sources.channelVisibility].sort());
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r/manifest.ts', 'load/search-engines/d3r/path.ts', sources.channels, sources.channelVisibility]);
+
+  const {version: currentVersion, sourceHashes: currentSources, ...currentConditions} = frozen;
+  assert.equal(currentVersion, version + 1);
+  assert.deepEqual(currentConditions, conditions);
+  assert.deepEqual(currentSources.map(source => source.path), sourceHashes.map(source => source.path));
+  const v25Hashes = new Map(sourceHashes.map(source => [source.path, source.sha256]));
+  assert.deepEqual(currentSources.filter(source => v25Hashes.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r/manifest.ts', sources.channels, sources.channelVisibility]);
 });
 
 test('v14 stays pinned and v15 differs from it only by the rehearsal, the new migration and its sources', () => {
@@ -268,8 +285,24 @@ test('v23 records the transaction connection guard refactor with v22 conditions'
     ['load/search-engines/d3r/manifest.ts', 'server/src/database/context.rs']);
 });
 
+function pinnedV24(): ReturnType<typeof loadManifest> {
+  const text = readFileSync(new URL('./manifest-v24.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '946b9854b817d41e92ca8ef8beb532b0982bb07306ac3a91caa260bbdee3e984');
+  const v24 = JSON.parse(text);
+  assert.equal(v24.sha256, hash(JSON.stringify(v24.frozen)));
+  return v24;
+}
+
+function pinnedV25(): ReturnType<typeof loadManifest> {
+  const text = readFileSync(new URL('./manifest-v25.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '4596c89459f46450f18ba9618ee708045126df81dc7ac5a93610892baf2e08e6');
+  const v25 = JSON.parse(text);
+  assert.equal(v25.sha256, hash(JSON.stringify(v25.frozen)));
+  return v25;
+}
+
 test('v24 records the typed internal failure refactor with v23 conditions', () => {
-  const {version, sourceHashes, ...conditions} = loadManifest().frozen;
+  const {version, sourceHashes, ...conditions} = pinnedV24().frozen;
   const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV23().frozen;
   assert.equal(version, previousVersion + 1);
   assert.deepEqual(conditions, previousConditions);
