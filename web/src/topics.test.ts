@@ -363,7 +363,7 @@ it.each(['unwatch', 'subscription refusal', 'Organization loss', 'session replac
     older.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 10, items: [{ kind: 'topic', topic: summary('stale', 3, 1) }], has_more: false }))
     await loading
     expect(c.topics.get('A').topics.some(t => t.topicId === 'stale')).toBe(false)
-    if (reason === 'subscription refusal' || reason === 'Organization loss') {
+    if (reason === 'unwatch' || reason === 'subscription refusal' || reason === 'Organization loss') {
       expect(c.topics.get('A').main).toMatchObject({ asOfSeq: 10, hasMore: true, loading: false })
     } else {
       expect(c.topics.get('A').main.asOfSeq).toBeUndefined()
@@ -1369,20 +1369,13 @@ it('ignores a late held-summary response after Channel unwatch and rewatch', asy
     const pending = c.topics.loadSummary('A', 'T')
     await flush()
     await c.sync.unwatch('A')
-    c.topicsApi.listTimeline.mockResolvedValueOnce(ok({
-      history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 20, has_more: false,
-      items: [{ kind: 'topic', topic: summary('U', 20, 1) }],
-    }))
     await c.sync.watch('A')
     c.handlers[0].onEvent({ history_generation: '00000000-0000-4000-8000-000000000515', type: 'subscribed', channel_id: 'A', caught_up_seq: 20 })
-    await c.topics.loadMain('A')
     await flush()
     late.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 25, topic: summary('T', 25, 5) }))
     await pending; await flush()
-    expect(c.topics.get('A').topics.find(t => t.topicId === 'T')?.baseline).toBeNull()
-    expect(c.topics.get('A').topics.some(t => t.topicId === 'U')).toBe(true)
-    expect(c.topics.hasActivitySummary('A', 'T')).toBe(false)
-    expect(c.topics.hasActivitySummary('A', 'U')).toBe(true)
+    expect(c.topics.get('A').topics.find(t => t.topicId === 'T')?.baseline).toMatchObject({ asOfSeq: 10, summary: { message_count: 3 } })
+    expect(c.topics.hasActivitySummary('A', 'T')).toBe(true)
   } finally { activity.close(); await c.sync.close() }
 })
 

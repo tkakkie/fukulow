@@ -120,7 +120,7 @@ export function createSession(options: SessionOptions) {
     read: notice => unread.activityRead(notice.channel_id, notice.topic_id, notice.read_seq, true),
     revoke: id => {
       options.initialTimeline?.discard(id)
-      sections.hideChannel(id); dms?.access(id, true); channels.revoke(id); unread.activityRevoke(id); memberControllers.get(id)?.controller.unavailable()
+      sections.hideChannel(id); dms?.access(id, true); channels.revoke(id); unread.activityRevoke(id); topics.activityRevoke(id); memberControllers.get(id)?.controller.unavailable()
       for (const listener of [...channelRevokeListeners]) listener(id)
     },
     access: id => { options.initialTimeline?.discard(id); dms?.access(id); unread.activityAccess(id); topics.activityAccess(id) },

@@ -180,6 +180,8 @@ async function openWithHeldBoundary(
     await settle()
     net.subscribed('c2', 0)
     await settle()
+    // Drop c1's retained projection window (e.g. after disconnect) while keeping its sync cursor so re-entry reloads main history.
+    rawSession.topics.activityRevoke('c1')
     net.timelines.c1 = heldMainPage
     rawSession.channels.select('c1')
     await settle()
