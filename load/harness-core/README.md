@@ -63,9 +63,9 @@ A STOP or a failed job ends the queue. Nothing reruns: a `setup-failure` rerun u
 
 Prep only: pinned checkouts in its own worktrees, builds, smokes and rehearsals (all never-evidence), triage. Codex builds and runs; Claude only triages. One agent at a time.
 - Layout: the Mac writes `runs/<job>/brief.md` on the host; the agent writes `result.md` and its logs next to it.
-- Start, from the Mac, headless, stdin closed: `ssh HOST 'cd ~/dev/fukulow/runs/<job> && nohup ~/.local/bin/codex exec -m MODEL --sandbox workspace-write -o result.md "$(cat brief.md)" </dev/null >log 2>&1 &'`.
+- Start, from the Mac, headless, stdin closed: `ssh -n HOST 'cd ~/dev/fukulow/runs/<job> && nohup ~/.local/bin/codex exec -m MODEL --sandbox workspace-write -o result.md "$(cat brief.md)" </dev/null >log 2>&1 &'`.
 - Never: start a recorded or formal run (Mac only, on a quoted go); GitHub writes, push or a Mac token (gh stays the read-only PAT); sudo, setcap or kernel settings; any gate, criterion or frozen file; run while `HOST-BUSY` exists or a recorded run is active.
-- Before a recorded run: `pgrep -fa 'codex exec|agy -p|claude (-p|--print)'` is empty. The launcher checks the same: `workerPattern` counts headless `codex exec`, `agy -p` and `claude -p`/`--print` as busy, so the job waits.
+- Before a recorded run: `pgrep -fa '[c]odex exec|[a]gy -p|[c]laude (.* )?(-p|--print)( |$)'` is empty (the brackets stop the pattern matching its own ssh shell). The launcher checks the same: `workerPattern` counts headless `codex exec`, `agy -p` and `claude` with `-p`/`--print` anywhere in its arguments as busy, so the job waits.
 
 ### #515 Ubuntu series 1
 

@@ -330,8 +330,8 @@ test('workers, containers and the launcher itself are told apart', () => {
 });
 
 test('an Ubuntu prep agent (Codex, Neon or Claude, headless) makes the host busy; an interactive shell does not', () => {
-  const ps = '11 codex exec -m gpt-6.2-sol -o r.md brief\n12 /home/u/.local/bin/agy -p brief\n13 claude -p brief --output-format json\n14 claude --print brief\n15 claude\n16 vim claude-notes.md\n';
-  assert.deepEqual(workers(ps, 0), ['11 codex exec -m gpt-6.2-sol -o r.md brief', '12 /home/u/.local/bin/agy -p brief', '13 claude -p brief --output-format json', '14 claude --print brief']);
+  const ps = '11 codex exec -m gpt-6.2-sol -o r.md brief\n12 /home/u/.local/bin/agy -p brief\n13 claude -p brief --output-format json\n14 claude --print brief\n17 claude --model claude-opus-5-5 -p brief\n18 claude --output-format json --print brief\n15 claude\n19 claude --print-foo\n16 vim claude-notes.md\n';
+  assert.deepEqual(workers(ps, 0), ['11 codex exec -m gpt-6.2-sol -o r.md brief', '12 /home/u/.local/bin/agy -p brief', '13 claude -p brief --output-format json', '14 claude --print brief', '17 claude --model claude-opus-5-5 -p brief', '18 claude --output-format json --print brief']);
 });
 
 test('each preflight STOP ends the queue before launch and releases HOST-BUSY', async () => {
