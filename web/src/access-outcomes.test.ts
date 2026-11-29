@@ -48,7 +48,8 @@ it.each([
   vi.useFakeTimers()
   const getMe = vi.spyOn(api, 'getOrganizationMe').mockResolvedValue({ ok: false, kind: 'http', status: 429, error, retryAfterMs: 1_000 })
   const net = fakeNetwork()
-  const session = createSession({ selfId: 'me', onEnded: vi.fn(), ...net.options() })
+  const options = net.options()
+  const session = createSession({ selfId: 'me', onEnded: vi.fn(), ...options, sync: { ...options.sync, random: () => 0.5 } })
   try {
     net.socket.onReady()
     net.lists[0].resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', channels: [] }))
