@@ -11,6 +11,7 @@ import type { Readback } from './revocation-holds-native-stall.ts';
 import type { ServerPoolSample, Stamped } from './revocation-holds-log.ts';
 import type { E6Observation, SocketClose, StallReceipt, StallSend, reconcileStall } from './revocation-holds-e6.ts';
 import type { NoticePermitSample } from './revocation-holds-permits.ts';
+import type { SendAdmission } from './revocation-holds-m1-stop.ts';
 import type { HoldsTrace } from './revocation-holds-trace.ts';
 
 export type HoldsSample = { serverMs: number; activeHolds: number; highWaterMark: number; retryAttempts: number };
@@ -39,6 +40,8 @@ export type HoldsRun = {
   samples: HoldsSample[];
   permits?: NoticePermitSample[];
   stallSends?: StallSend[];
+  m1Admission?: SendAdmission;
+  m1MalformedPermitTimes?: (number | null)[];
   e6Observation?: E6Observation;
   e6PerId?: ReturnType<typeof reconcileStall>;
   lateBystanderCloses?: SocketClose[];

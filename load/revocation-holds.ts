@@ -9,7 +9,9 @@ import { memoryEntry, type RssCorrectionKb } from './revocation-holds-memory.ts'
 import { formalMemoryVerdicts, memoryWithInclusions, type AttemptMemory } from './revocation-holds-memory-inclusions.ts';
 import { noticeCorrectness } from './revocation-holds-notices.ts';
 import { overheadCorrection, overheadPlan, overheadReport, overheadSample } from './revocation-holds-overhead.ts';
-import { Q2_TRIGGER, rehearsalCounts } from './revocation-holds-rehearsal.ts';
+import { requireM1Host } from './revocation-holds-m1-host.ts';
+import { runM1Session } from './revocation-holds-m1-session.ts';
+import { Q2_TRIGGER, rehearsalCounts, rehearsalSummary, type RehearsalRun } from './revocation-holds-rehearsal.ts';
 import { CELLS, DURATIONS, parseOptions, planRuns, replacementQueue, runId, setupQueue, TIMELINE } from './revocation-holds-plan.ts';
 import { cleanup, measure, type Active } from './revocation-holds-run.ts';
 import { SetupAbort, type Setup } from './revocation-holds-setup.ts';
@@ -17,6 +19,7 @@ import { clientScope, placementEnabled } from './revocation-holds-placement.ts';
 import { preflightLedgerPath, recordPreflight, requireRecordedLedger } from './revocation-holds-preflight-ledger.ts';
 import { preflightSession } from './revocation-holds-preflight-session.ts';
 import { collectSessionIdentity, type SessionIdentity } from './revocation-holds-provenance.ts';
+import { measurementSession } from './revocation-holds-session-id.ts';
 import { parseSendBuffer, SEND_BUFFER_ENV } from './revocation-measured-server.ts';
 
 const checkout = resolve(import.meta.dirname, '..');
@@ -35,6 +38,7 @@ if (args.includes('--help')) {
     'Options after preflight: --out /absolute/new/dir --preflight-result /absolute/path/preflight.json [--session ID]',
     '  [--rehearsal | --overhead | --overhead-summary <summary.json>] [--cells ...] [--durations short,long]',
     '  --e6-observe-ms N keeps the original sockets open after scoring (rehearsal only for N > 0).',
+    '  --rehearsal --m1-steps 12,15 runs non-scored M1. Add --repeats 1 for the single rehearsal block.',
     'Use a clean checkout and the same server and stall-helper binaries on the same boot.',
     `Set ${SEND_BUFFER_ENV} to the calibrated request in bytes for every stage.`,
     'Every stage uses one host ledger: by default <passwd home>/.local/state/fukulow/revocation-holds-preflights.<hostname>.ndjson (XDG_STATE_HOME and HOME are ignored), or --preflight-ledger /absolute/path. A later stage refuses a ledger other than the one its preflight.json records.',
@@ -58,8 +62,7 @@ if ((preflight || overhead) && args.some(arg => arg.startsWith('--') &&
 }
 const explicitSession = value('--session');
 const launchSession = process.env.FUKULOW_LAUNCH_SESSION;
-if (launchSession && explicitSession && launchSession !== explicitSession) throw new Error('--session must match FUKULOW_LAUNCH_SESSION');
-const session = launchSession || explicitSession || '';
+const session = measurementSession(explicitSession, launchSession, args.includes('--m1-steps'));
 if (preflight && (!session || args.includes('--preflight-result'))) throw new Error('Preflight needs a session ID and writes its own preflight.json');
 const preflightFile = value('--preflight-result');
 const options = parseOptions(overhead ? [...args, '--rehearsal'] : args);
@@ -70,6 +73,7 @@ const ledger = outsideCheckout(preflightLedgerPath(host, value('--preflight-ledg
 const hostLedger = outsideCheckout(preflightLedgerPath(host));
 // Refused before anything else, including the Linux placement check, so every later stage fails the same way.
 if (preflightFile) requireRecordedLedger(preflightFile, ledger);
+const m1Claim = options.m1 && requireM1Host({ ledger, hostLedger });
 const sendBuffer = parseSendBuffer(process.env[SEND_BUFFER_ENV]);
 const linuxPlacement = placementEnabled(platform(), mode);
 const output = outsideCheckout(options.out);
@@ -81,6 +85,11 @@ let interrupted = false;
 for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, () => {
   if (interrupted) return;
   interrupted = true;
+  if (options.m1) {
+    process.exitCode = 130;
+    active.interruptExtension?.();
+    return;
+  }
   if (active.interruptExtension) {
     process.exitCode = 130;
     active.interruptExtension();
@@ -98,6 +107,7 @@ const readIdentity = async () => {
 const environmentFor = (identity: SessionIdentity, correctionKb?: RssCorrectionKb) => ({
   ...identity, mode, linuxPlacement, preflightFile, preflightLedger: ledger,
   cells: CELLS, durations: DURATIONS, timeline: TIMELINE, stall: options.stall, thresholds: THRESHOLDS,
+  ...(options.m1 ? { launchSession, m1: { ...options.m1, e6ObserveMs: options.e6ObserveMs } } : {}),
   ...(mode === 'formal' ? { overheadCorrectionKb: correctionKb ?? null } : {}),
 });
 const save = (name: string, value: unknown) => writeFileSync(resolve(output, name), JSON.stringify(value, null, 2));
@@ -117,7 +127,20 @@ async function runLaterStage() {
   const environment = environmentFor(identity, correctionKb);
   save('environment.json', environment);
   const context = contextFor({ kind: 'measured', identity, ledger, hostLedger, preflightFile });
-  if (overhead) {
+  if (options.m1 && m1Claim) {
+    const report = await runM1Session(options.m1.rehearsalBlock, {
+      interrupted: () => interrupted,
+      requireClaim: m1Claim,
+      measure: (slot, id, markSampled) => {
+        console.log(`#668 ${id}`);
+        return runAttempt({ ...context, m1: { slot, markSampled } }, slot, id);
+      },
+      progress: progress => save('summary.json', { environment, m1: progress }),
+    });
+    save('m1.json', report);
+    save('summary.json', { environment, m1: report });
+    if (report.stopped) process.exitCode ??= 1;
+  } else if (overhead) {
     const samples: ReturnType<typeof overheadSample>[] = [];
     const errors: { id: string; message: string }[] = [];
     const setupAborts: typeof errors = [];
@@ -145,7 +168,7 @@ async function runLaterStage() {
     const memory: AttemptMemory[] = [];
     let history = memoryWithInclusions(memory);
     let stopped: string | undefined;
-    const rehearsal: { id: string; counts?: ReturnType<typeof rehearsalCounts>; error?: string }[] = [];
+    const rehearsal: RehearsalRun[] = [];
     const q2Runs: string[] = [];
     for (const { run: planned, id } of queue.attempts()) {
       const base = { id, kind: planned.kind, cell: planned.cell, duration: planned.kind === 'fault' ? planned.duration : undefined, repeat: planned.repeat };
@@ -170,7 +193,7 @@ async function runLaterStage() {
           console.log(JSON.stringify(rehearsal.at(-1)));
         }
         save('rehearsal.json', rehearsal);
-        save('summary.json', { environment, q2Trigger: q2Runs.length ? Q2_TRIGGER : undefined, q2Runs, rehearsal, setupAborts, stopped });
+        save('summary.json', rehearsalSummary(environment, q2Runs, rehearsal, setupAborts, stopped));
         if (stopped || interrupted) break;
         continue;
       }
