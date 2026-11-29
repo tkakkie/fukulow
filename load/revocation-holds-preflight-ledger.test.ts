@@ -5,8 +5,11 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSyn
 import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { formatHostBusy } from './launcher/host-busy.ts';
+import { requireM1Host } from './revocation-holds-m1-host.ts';
 import { acceptedPreflight, preflightIdentity as identity, preflightReadbackValue, preflightSendBuffer } from './revocation-holds-preflight-fixture.ts';
 import { preflightLedgerPath, recordPreflight, requireRecordedLedger } from './revocation-holds-preflight-ledger.ts';
+import { measurementSession } from './revocation-holds-session-id.ts';
 import { requirePreflight, SetupAbort } from './revocation-holds-setup.ts';
 import type { SessionIdentity } from './revocation-holds-provenance.ts';
 
@@ -29,6 +32,51 @@ function outputs(t: TestContext) {
 
 const pass = async (identity: SessionIdentity) => acceptedPreflight(identity);
 const fail = async (identity: SessionIdentity) => ({ ...acceptedPreflight(identity), passed: false, readback: null });
+
+test('M1 shares Go 2 SA2 evidence across Go 3 and Go 4 launcher claims', async t => {
+  const { ledger, stage, readback } = outputs(t);
+  const { output, artifact } = stage('go2');
+  const session = measurementSession(undefined, 'go2-queue', false);
+  const preflight = { ...identity, session };
+  await recordPreflight(ledger, output, preflight, async () => preflight, pass);
+  assert.equal(JSON.parse(readFileSync(artifact, 'utf8')).identity.session, 'go2-queue');
+
+  for (const launchSession of ['go3-queue', 'go4-queue']) {
+    const launch = { ledger, hostLedger: ledger };
+    const host = {
+      platform: 'linux', user: 'tomoya', job: 'm1', launchSession, busyPath: '/HOST-BUSY', pid: 42,
+      processes: () => '42 1 node load/revocation-holds.ts', containers: () => '',
+      read: () => formatHostBusy('queue', ['m1'], new Date(0), launchSession),
+    };
+    requireM1Host(launch, host)();
+    const later = { ...identity, session: measurementSession(session, launchSession, true) };
+    assert.deepEqual(readback(artifact, later), expectedReadbacks);
+    assert.throws(() => readback(artifact, { ...later, session: launchSession }), /SA2:/);
+    assert.throws(() => requireM1Host(launch, { ...host, read: () => formatHostBusy('queue', ['m1'], new Date(0), session) }),
+      /another job or session/);
+    assert.throws(() => measurementSession(session, launchSession, false), /--session must match FUKULOW_LAUNCH_SESSION/);
+  }
+});
+
+test('the CLI only allows a different launcher session with --m1-steps', async t => {
+  const { ledger, stage } = outputs(t);
+  const { output, artifact } = stage('go2');
+  await recordPreflight(ledger, output, identity, async () => identity, pass);
+  const cli = join(import.meta.dirname, 'revocation-holds.ts');
+  const env = { ...process.env, FUKULOW_LAUNCH_SESSION: 'later-queue' };
+  const out = join(output, 'later');
+  const args = ['--out', out, '--session', identity.session, '--preflight-ledger', `${ledger}.other`];
+  for (const [extra, error] of [
+    [['--preflight'], /--session must match FUKULOW_LAUNCH_SESSION/],
+    [['--rehearsal', '--preflight-result', artifact], /--session must match FUKULOW_LAUNCH_SESSION/],
+    [['--rehearsal', '--preflight-result', artifact, '--m1-steps', '12,15'], /Preflight ledger .* differs from .* recorded in/],
+  ] as const) {
+    const result = spawnSync(process.execPath, [cli, ...args, ...extra], { env, encoding: 'utf8', timeout: 10_000 });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, error);
+    assert.equal(existsSync(out), false);
+  }
+});
 
 test('the host ledger is one fixed state path per host and OS user unless configured', () => {
   const configured = '/shared/host-ledger.ndjson';

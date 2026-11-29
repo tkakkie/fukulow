@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { holdsFixture } from './revocation-holds-fixture.ts';
+import { measuredM1 } from './revocation-holds-m1-fixture.ts';
 import { m1Id, m1Plan } from './revocation-holds-m1-plan.ts';
 import { runM1Session } from './revocation-holds-m1-session.ts';
 import { M1PoolStopped, sendAdmission } from './revocation-holds-m1-stop.ts';
@@ -25,18 +26,20 @@ test('a stopped cell skips its remaining slots at both steps while the other cel
 test('S2 records STOPPED on a completed run and skips later slots', async () => {
   const report = await runM1Session(true, {
     ...runner, async measure(slot) {
-      const run = holdsFixture();
       if (slot.cell === 'H2048' && slot.arm === 9) {
+        const run = measuredM1(slot);
         run.m1Admission = sendAdmission(slot.cell, { metrics: [], admissionRejected: new Map() }, [{
           sender: 'sender', clientMessageId: 'id', status: 503, error: 'send admission unavailable', startedAt: 1, endedAt: 2,
         }]);
+        return run;
       }
-      return run;
+      return holdsFixture();
     },
   });
   assert.equal(report.runs.length, 3);
   assert.equal(report.runs[0].status, 'STOPPED');
   assert.equal(report.runs[0].stop.rule, 'S2');
+  assert.equal(report.runs[0].baselineContradiction, true);
   assert.equal(report.cells[0].reason, 'STOPPED');
 });
 

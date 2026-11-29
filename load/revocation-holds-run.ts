@@ -113,9 +113,8 @@ async function startServer(ctx: Context, dir: string, check: CheckPlacement, sen
   const relayPort = await relay.listen();
   const appPort = 20000 + Math.floor(Math.random() * 20000);
   const setupToken = randomBytes(16).toString('hex');
-  const arm = ctx.m1?.slot.arm;
   const server = spawnMeasuredServer(ctx.binary, dir, appPort, setupToken, url('fukulow_app', db.appPassword, relayPort),
-    ctx.overhead !== 'off', prefix, sendBuffer, arm === 9 ? undefined : arm);
+    ctx.overhead !== 'off', prefix, sendBuffer, ctx.m1?.slot.arm);
   ctx.active.server = server;
   const watcher = ctx.overhead && watchTrace(server.tracePath);
   if (watcher) ctx.active.stopWatchingTrace = watcher.stop;

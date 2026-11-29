@@ -19,6 +19,7 @@ import { clientScope, placementEnabled } from './revocation-holds-placement.ts';
 import { preflightLedgerPath, recordPreflight, requireRecordedLedger } from './revocation-holds-preflight-ledger.ts';
 import { preflightSession } from './revocation-holds-preflight-session.ts';
 import { collectSessionIdentity, type SessionIdentity } from './revocation-holds-provenance.ts';
+import { measurementSession } from './revocation-holds-session-id.ts';
 import { parseSendBuffer, SEND_BUFFER_ENV } from './revocation-measured-server.ts';
 
 const checkout = resolve(import.meta.dirname, '..');
@@ -61,8 +62,7 @@ if ((preflight || overhead) && args.some(arg => arg.startsWith('--') &&
 }
 const explicitSession = value('--session');
 const launchSession = process.env.FUKULOW_LAUNCH_SESSION;
-if (launchSession && explicitSession && launchSession !== explicitSession) throw new Error('--session must match FUKULOW_LAUNCH_SESSION');
-const session = launchSession || explicitSession || '';
+const session = measurementSession(explicitSession, launchSession, args.includes('--m1-steps'));
 if (preflight && (!session || args.includes('--preflight-result'))) throw new Error('Preflight needs a session ID and writes its own preflight.json');
 const preflightFile = value('--preflight-result');
 const options = parseOptions(overhead ? [...args, '--rehearsal'] : args);
@@ -73,7 +73,7 @@ const ledger = outsideCheckout(preflightLedgerPath(host, value('--preflight-ledg
 const hostLedger = outsideCheckout(preflightLedgerPath(host));
 // Refused before anything else, including the Linux placement check, so every later stage fails the same way.
 if (preflightFile) requireRecordedLedger(preflightFile, ledger);
-const m1Claim = options.m1 && requireM1Host({ session, ledger, hostLedger });
+const m1Claim = options.m1 && requireM1Host({ ledger, hostLedger });
 const sendBuffer = parseSendBuffer(process.env[SEND_BUFFER_ENV]);
 const linuxPlacement = placementEnabled(platform(), mode);
 const output = outsideCheckout(options.out);
@@ -107,7 +107,7 @@ const readIdentity = async () => {
 const environmentFor = (identity: SessionIdentity, correctionKb?: RssCorrectionKb) => ({
   ...identity, mode, linuxPlacement, preflightFile, preflightLedger: ledger,
   cells: CELLS, durations: DURATIONS, timeline: TIMELINE, stall: options.stall, thresholds: THRESHOLDS,
-  ...(options.m1 ? { m1: { ...options.m1, e6ObserveMs: options.e6ObserveMs } } : {}),
+  ...(options.m1 ? { launchSession, m1: { ...options.m1, e6ObserveMs: options.e6ObserveMs } } : {}),
   ...(mode === 'formal' ? { overheadCorrectionKb: correctionKb ?? null } : {}),
 });
 const save = (name: string, value: unknown) => writeFileSync(resolve(output, name), JSON.stringify(value, null, 2));

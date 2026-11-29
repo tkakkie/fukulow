@@ -1,41 +1,15 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { channelId, GATE_ON, holdsFixture, jsonl, traceLines, watermarkLine } from './revocation-holds-fixture.ts';
-import { m1Id, m1Plan, type M1Slot } from './revocation-holds-m1-plan.ts';
+import { channelId, GATE_OFF, GATE_ON } from './revocation-holds-fixture.ts';
+import { holdsReasons, holdsValues } from './revocation-holds-floors.ts';
+import { measuredM1 as measured, measuredHcap } from './revocation-holds-m1-fixture.ts';
+import { m1Id, m1Plan } from './revocation-holds-m1-plan.ts';
 import { m1Report, m1RunResult, type M1Result } from './revocation-holds-m1-report.ts';
 import { sendAdmission } from './revocation-holds-m1-stop.ts';
-import { WAIT_BUCKET_MS, type NoticePermitSample } from './revocation-holds-permits.ts';
-import { parseTrace } from './revocation-holds-trace.ts';
+import { WAIT_BUCKET_MS } from './revocation-holds-permits.ts';
 
 const slots = m1Plan(false).filter(s => s.cell === 'H2048' && s.step === 12);
-const counters = {
-  waiting: 0, holding: 0, holding_checked_out: 0, granted: 0, wait_abandoned: 0, wait_count: 0,
-  wait_granted_us_total: 0, wait_abandoned_us_total: 0, hold_us_total: 0, pool_wait_us_total: 0, statement_us_total: 0,
-  ...Object.fromEntries(WAIT_BUCKET_MS.map(ms => [`wait_le_${ms}_ms`, 0])) as Record<`wait_le_${typeof WAIT_BUCKET_MS[number]}_ms`, number>,
-};
-const deadlines = { deadline_exits_before_attempt: 0, deadline_exits_after_attempt: 0 };
-
-function measured(slot: M1Slot, attempts = 100, saturated = true, waiter = true) {
-  const run = holdsFixture();
-  Object.assign(run, { cell: slot.cell, duration: slot.duration, repeat: slot.repeat });
-  run.revokedChannels = Array.from({ length: 64 }, (_, i) => channelId(i));
-  run.notices = [];
-  run.sendTiming!.records = [];
-  run.samples = run.samples.map(s => ({ ...s, highWaterMark: s.highWaterMark ? 1536 : 0, retryAttempts: s.serverMs < 42_000 ? 0 : attempts }));
-  run.metrics!.revocation_delivered_after_hold = 0;
-  run.trace = parseTrace(jsonl([...traceLines(run), watermarkLine(4)]), true);
-  run.e6Observation = { requestedMs: 60_000, scoredCutoffAt: 80_000, completed: true };
-  run.m1Admission = sendAdmission(slot.cell, { metrics: [], admissionRejected: new Map() }, []);
-  run.permits = [40_000, 40_250, 40_500].map((serverMs, i): NoticePermitSample => ({
-    serverMs, permits_total: slot.arm, all_pass_in_flight: 0, all_pass_statements: 0, all_pass_us_total: 0,
-    retry: { ...counters, ...deadlines, holding: saturated ? slot.arm : slot.arm - 1, waiting: waiter ? 1 : 0,
-      granted: i * 10, wait_count: i * 10, wait_abandoned: i, wait_le_5_ms: i * 5, wait_le_50_ms: i * 10,
-      hold_us_total: i * 1000, pool_wait_us_total: i * (slot.arm === 9 ? 200 : 300), statement_us_total: i * 600 },
-    handoff: { ...counters, ...deadlines }, publish: counters, revoked: counters, scoped: counters,
-  }));
-  return run;
-}
-
+const hcapSlots = m1Plan(false).filter(s => s.cell === 'Hcap' && s.step === 12);
 function results(ratios: number[], baseline = 100) {
   return slots.map(slot => m1RunResult(slot, m1Id(slot),
     measured(slot, slot.arm === 9 ? baseline : Math.round(100 * ratios[slot.repeat - 1]))));
@@ -66,6 +40,19 @@ test('M1 reports per-pair differences, ranges, efficiency and the pool-wait shif
   });
   assert.equal(report.waitMovedToPool, true);
   assert.ok(report.efficiency && Math.abs(report.efficiency.median - 0.6) < 1e-10);
+});
+
+test('M1 omits the pool-wait shift note when one pair misses ten percentage points', () => {
+  const report = reading(slots.map(slot => {
+    const run = measured(slot);
+    if (slot.arm === 12 && slot.repeat === 2) {
+      run.permits!.forEach((sample, i) => { sample.retry.pool_wait_us_total = i * 299; });
+    }
+    return m1RunResult(slot, m1Id(slot), run);
+  }));
+  assert.ok('waitMovedToPool' in report);
+  assert.equal(report.waitMovedToPool, false);
+  assert.equal(report.note, undefined);
 });
 
 test('M1 reports NOT READ for missing pairs, a stopped cell, invalid runs or unavailable R1', () => {
@@ -105,6 +92,27 @@ test('M1 invalidates every wrong fault-sample permit total, including zero', () 
   assert.equal(m1RunResult(slot, m1Id(slot), run).status, 'COMPLETE');
 });
 
+test('S2 cannot stop a run with wrong permits or an incomplete observation', () => {
+  for (const slot of slots.slice(0, 2)) {
+    for (const invalid of ['permits', 'observation'] as const) {
+      const run = measured(slot);
+      run.m1Admission = sendAdmission(slot.cell, { metrics: [], admissionRejected: new Map() }, [{
+        sender: 'sender', clientMessageId: 'id', status: 503, error: 'send admission unavailable', startedAt: 1, endedAt: 2,
+      }]);
+      assert.equal(run.m1Admission.aboveBaseline, true);
+      if (invalid === 'permits') run.permits![1].permits_total = 15;
+      else run.e6Observation!.completed = false;
+      const result = m1RunResult(slot, m1Id(slot), run);
+      assert.equal(result.status, 'INVALID');
+      assert.match(result.invalidReasons.join(), invalid === 'permits' ? /V3: permits_total/ : /did not complete the observation/);
+      assert.equal('baselineContradiction' in result, false);
+      const report = m1Report([result], false);
+      assert.equal(report.cells[0].reason, 'INVALID');
+      assert.equal(report.cells[2].reason, 'fewer than three complete pairs');
+    }
+  }
+});
+
 test('a malformed fault permit event invalidates the run even when other samples match', () => {
   const slot = slots[1], run = measured(slot);
   run.m1MalformedPermitTimes = [GATE_ON - 250];
@@ -129,6 +137,107 @@ test('M1 retains registered fixture validity and excludes only retry floors and 
   for (const reason of [/not every socket/, /high-water mark/, /E8/, /did not complete/]) {
     assert.match(result.invalidReasons.join(), reason);
   }
+});
+
+test('M1 Hcap-long excludes Floor 5 when retired-by-retry holds are below the floor', () => {
+  const [slot] = hcapSlots;
+  const run = measuredHcap(slot, 1024);
+  assert.deepEqual(holdsReasons(run, holdsValues(run)), ['retired by retries 0 < 3072']);
+  assert.equal(m1RunResult(slot, m1Id(slot), run).status, 'COMPLETE');
+});
+
+test('M1 Hcap keeps the Floor 3 global-cap refusal minimum', () => {
+  const [slot] = hcapSlots;
+  const result = m1RunResult(slot, m1Id(slot), measuredHcap(slot, 1023));
+  assert.equal(result.status, 'INVALID');
+  assert.deepEqual(result.invalidReasons, ['global-cap refusals 1023 < 1024']);
+});
+
+test('M1 keeps Floor 2 when a target proxy shows no stalled backlog', () => {
+  const [slot] = slots;
+  const run = measured(slot);
+  run.targets[0].stall.reads = [];
+  const result = m1RunResult(slot, m1Id(slot), run);
+  assert.equal(result.status, 'INVALID');
+  assert.deepEqual(result.invalidReasons, ['a target socket shows no stalled backlog']);
+});
+
+test('M1 invalidates an otherwise valid run with a registered gate-edge ambiguity', () => {
+  const [slot] = slots;
+  const run = measured(slot);
+  run.sendTiming!.records.push({ channelId: channelId(0), beforeMs: GATE_OFF, afterMs: GATE_OFF });
+  run.notices.push({ socket: 0, channelId: channelId(0), at: GATE_OFF + 100 });
+  const result = m1RunResult(slot, m1Id(slot), run);
+  assert.equal(result.status, 'INVALID');
+  assert.deepEqual(result.invalidReasons, ['1 revoked-Channel sends indeterminate at a gate edge']);
+});
+
+test('M1 invalidates a run missing the S2 admission readout', () => {
+  const [slot] = slots;
+  const run = measured(slot);
+  delete run.m1Admission;
+  const result = m1RunResult(slot, m1Id(slot), run);
+  assert.equal(result.status, 'INVALID');
+  assert.deepEqual(result.invalidReasons, ['missing S2 admission readout']);
+});
+
+test('M1 invalidates null R1 attempts when the fault contains only one holds sample', () => {
+  const [slot] = slots;
+  const run = measured(slot);
+  run.samples = run.samples.filter(sample => sample.serverMs < GATE_ON || sample.serverMs >= GATE_OFF || sample.serverMs === 40_000);
+  const result = m1RunResult(slot, m1Id(slot), run);
+  assert.equal(result.readouts?.r1?.attempts, null);
+  assert.equal(result.status, 'INVALID');
+  assert.deepEqual(result.invalidReasons, ['R1: no distinct holds samples bracket the counted attempts']);
+});
+
+test('M1 invalidates a malformed permit sample with a null timestamp', () => {
+  const [slot] = slots;
+  const run = measured(slot);
+  run.m1MalformedPermitTimes = [null];
+  const result = m1RunResult(slot, m1Id(slot), run);
+  assert.equal(result.status, 'INVALID');
+  assert.deepEqual(result.invalidReasons, ['V3: malformed notice permit sample in the fault or without a usable timestamp']);
+});
+
+test('R3 distinguishes p95 overflow from zero waits and explains unavailable deltas', () => {
+  const runs = hcapSlots.map(slot => {
+    const run = measuredHcap(slot, 1024);
+    if (slot.arm === 12 && slot.repeat === 1) {
+      run.permits!.forEach((sample, i) => {
+        for (const ms of WAIT_BUCKET_MS.filter(ms => ms >= 50)) sample.retry[`wait_le_${ms}_ms`] = i * 9;
+      });
+    } else if (slot.arm === 12 && slot.repeat === 2) {
+      run.permits!.forEach(sample => {
+        sample.retry.wait_count = 0;
+        for (const ms of WAIT_BUCKET_MS) sample.retry[`wait_le_${ms}_ms`] = 0;
+      });
+    } else if (slot.arm === 12) {
+      const last = run.permits!.at(-1)!;
+      for (const ms of WAIT_BUCKET_MS.filter(ms => ms >= 50)) last.retry[`wait_le_${ms}_ms`] = 18;
+      last.retry.wait_le_5000_ms = 19;
+    }
+    return m1RunResult(slot, m1Id(slot), run);
+  });
+  const b = (block: number) => runs.find(run => run.arm === 12 && run.repeat === block)?.readouts?.r3;
+  assert.equal(b(1)?.waitP95Ms, 'overflow');
+  assert.equal(b(2)?.waitP95Ms, null);
+  assert.equal(b(3)?.waitP95Ms, 5000);
+  const report = m1Report(runs, false).cells.find(cell => cell.cell === 'Hcap' && cell.step === 12)!;
+  assert.ok('pairs' in report && 'deltas' in report);
+  const [overflow, noWaits, lastBucket] = report.pairs.map(pair => {
+    assert.ok(pair.complete);
+    assert.ok(pair.deltas.r3 && typeof pair.deltas.r3 === 'object');
+    return pair.deltas.r3.waitP95Ms;
+  });
+  const reason = 'not computable: wait percentile exceeds 5000 ms';
+  assert.equal(overflow, reason);
+  assert.equal(noWaits, null);
+  assert.equal(lastBucket, 4950);
+  assert.deepEqual(report.deltas?.r3, {
+    retryWaitingShare: { min: 0, median: 0, max: 0 }, waitP50Ms: null, waitP95Ms: reason,
+    preAttemptDeadlines: { min: 0, median: 0, max: 0 }, waitAbandoned: { min: 0, median: 0, max: 0 },
+  });
 });
 
 test('M1 reports R1 through R11 on a completed run', () => {

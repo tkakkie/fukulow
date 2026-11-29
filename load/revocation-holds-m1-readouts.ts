@@ -22,7 +22,7 @@ function permitReadouts(run: HoldsRun, attempts: number | undefined) {
     if (!first || !last || first === last) return null;
     const count = last.retry.wait_count - first.retry.wait_count;
     if (count <= 0) return null;
-    return WAIT_BUCKET_MS.find(ms => last.retry[`wait_le_${ms}_ms`] - first.retry[`wait_le_${ms}_ms`] >= p * count) ?? null;
+    return WAIT_BUCKET_MS.find(ms => last.retry[`wait_le_${ms}_ms`] - first.retry[`wait_le_${ms}_ms`] >= p * count) ?? ('overflow' as const);
   };
   return {
     r2: {

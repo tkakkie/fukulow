@@ -7,6 +7,7 @@ import { noticeCorrectness } from './revocation-holds-notices.ts';
 import { M1_CELLS, M1_STEPS, type M1Slot, type M1Step } from './revocation-holds-m1-plan.ts';
 import { m1Readouts } from './revocation-holds-m1-readouts.ts';
 import type { PoolStop, SendAdmission } from './revocation-holds-m1-stop.ts';
+import { WAIT_BUCKET_MS } from './revocation-holds-permits.ts';
 
 type Readouts = ReturnType<typeof m1Readouts>['readouts'];
 type Completed = { baselineSaturated: boolean; readouts: Readouts; admission?: SendAdmission };
@@ -26,9 +27,6 @@ function registeredAmbiguity(run: HoldsRun) {
 export function m1RunResult(slot: M1Slot, id: string, run: HoldsRun): M1Result {
   const admission = run.m1Admission;
   const measurements = { ...slot, id, ...m1Readouts(run), admission };
-  if (admission?.aboveBaseline) {
-    return { ...measurements, status: 'STOPPED', stop: { rule: 'S2', admission }, baselineContradiction: slot.arm === 9 };
-  }
   const permits = faultPermitSamples(run);
   const totals = [...new Set(permits.map(s => s.permits_total))];
   const registered = judgeHolds(run);
@@ -48,13 +46,20 @@ export function m1RunResult(slot: M1Slot, id: string, run: HoldsRun): M1Result {
     invalidReasons.push(`V3: permits_total expected ${slot.arm}, observed ${totals.join(', ')}`);
   }
   if (measurements.readouts.r1.attempts === null) invalidReasons.push('R1: no distinct holds samples bracket the counted attempts');
-  return invalidReasons.length ? { ...measurements, status: 'INVALID', invalidReasons } : { ...measurements, status: 'COMPLETE' };
+  if (invalidReasons.length) return { ...measurements, status: 'INVALID', invalidReasons };
+  if (admission?.aboveBaseline) {
+    return { ...measurements, status: 'STOPPED', stop: { rule: 'S2', admission }, baselineContradiction: slot.arm === 9 };
+  }
+  return { ...measurements, status: 'COMPLETE' };
 }
 
-type Numeric = { [key: string]: number | null | Numeric };
-function deltas(a: Numeric, b: Numeric): Numeric {
+const waitOverflowReason = `not computable: wait percentile exceeds ${WAIT_BUCKET_MS.at(-1)} ms` as const;
+type Numeric = { [key: string]: number | null | 'overflow' | Numeric };
+type Delta = { [key: string]: number | null | typeof waitOverflowReason | Delta };
+function deltas(a: Numeric, b: Numeric): Delta {
   return Object.fromEntries([...new Set([...Object.keys(a), ...Object.keys(b)])].map(key => {
     const left = a[key], right = b[key];
+    if (left === 'overflow' || right === 'overflow') return [key, waitOverflowReason];
     if ((left && typeof left === 'object') || (right && typeof right === 'object')) {
       return [key, deltas((left ?? {}) as Numeric, (right ?? {}) as Numeric)];
     }
@@ -63,11 +68,12 @@ function deltas(a: Numeric, b: Numeric): Numeric {
 }
 
 const range = (ns: number[]) => ({ min: Math.min(...ns), median: median(ns), max: Math.max(...ns) });
-function ranges(rows: Numeric[]): Record<string, unknown> {
+function ranges(rows: Delta[]): Record<string, unknown> {
   return Object.fromEntries([...new Set(rows.flatMap(Object.keys))].map(key => {
     const values = rows.map(row => row[key]);
+    if (values.includes(waitOverflowReason)) return [key, waitOverflowReason];
     if (values.some(v => v && typeof v === 'object')) {
-      return [key, ranges(values.map(v => (v ?? {}) as Numeric))];
+      return [key, ranges(values.map(v => (v ?? {}) as Delta))];
     }
     return [key, values.includes(null) ? null : range(values.map(v => (v ?? 0) as number))];
   }));
