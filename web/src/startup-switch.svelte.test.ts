@@ -584,6 +584,7 @@ it('denial: access revoked while away shows no retained data on returning switch
     await s.auth.selectOrganization('org-b')
     await settle()
     hasAccess = false
+    s.seededAuthors.length = 0
 
     // Return to org-a with route pointing to private-p.
     go('org-a', 'private-p')
@@ -594,6 +595,13 @@ it('denial: access revoked while away shows no retained data on returning switch
     expect(returned.sync.get().channels['private-p'].state).toBe('unavailable')
     expect(returned.topics.get('private-p').lines).toEqual([])
     expect(s.nets.at(-1)!.socket.sent.filter(f => f.type === 'subscribe' && f.channel_id === 'private-p')).toHaveLength(0)
+    const returnedLines = ['private-p', ...returned.channels.get().channels.map(c => c.id)]
+      .flatMap(id => returned.topics.get(id).lines)
+    expect(returnedLines.some(line => JSON.stringify(line).includes('a1') || JSON.stringify(line).includes('Member A'))).toBe(false)
+    expect(s.seededAuthors).toEqual([])
+    expect(s.auth.members).not.toBeNull()
+    expect(s.auth.members!.authors.identities.get('a1')).toBeUndefined()
+    expect(s.auth.members!.authors.mentionName('a1', 'メンバー', [])).toBe('メンバー')
   } finally {
     navigation.destroy()
     await s.auth.signOut()
