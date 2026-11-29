@@ -1,12 +1,5 @@
 use sqlx::{PgConnection, PgPool};
 
-// READ COMMITTED: the one statement takes its snapshot at execution, as the
-// autocommit path did. REPEATABLE READ would fix it at Parse, a separate round
-// trip on a statement-cache miss, so a revocation committed in between would
-// still authorize the page.
-pub(super) const BEGIN: &str = "BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY; \
-     SET LOCAL plan_cache_mode = force_generic_plan";
-
 /// `organization_statement` for a statement that PostgreSQL would re-plan on
 /// every execution although planning dominates its run time (#515). One
 /// read-only statement snapshot with a transaction-local generic plan: BEGIN and
@@ -19,13 +12,12 @@ pub(crate) async fn organization_statement_generic<T>(
     body: impl AsyncFnOnce(&mut PgConnection, &str) -> Result<T, sqlx::Error>,
 ) -> Result<T, sqlx::Error> {
     let sql = super::organization_statement_sql(sql);
-    let mut guard = super::TransactionConnection::new(super::Discard::Detach);
-    let connection = guard.connection.insert(super::acquire(pool).await?);
-    sqlx::Executor::execute(&mut **connection, BEGIN).await?;
-    let result = body(connection, &sql).await;
-    let finished = sqlx::Executor::execute(&mut **connection, "ROLLBACK").await;
-    guard.finished = finished.is_ok();
-    let value = result?;
-    finished?;
-    Ok(value)
+    super::transaction(
+        pool,
+        super::Access::StatementGeneric,
+        super::Discard::Detach,
+        |_| false,
+        async |connection: &mut PgConnection| body(connection, &sql).await,
+    )
+    .await
 }
