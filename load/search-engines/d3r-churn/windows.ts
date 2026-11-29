@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 import { save } from '../bench.ts';
-import { withSession } from '../d3r/session.ts';
 import { db, full, sampleSeconds } from './design.ts';
 import { interval, lsnBytes, sampleWindow, tick, type Tick, type Window } from './sampler.ts';
 import { send, sendEvidence } from './send.ts';
 import { lanePlacement, maintenanceSql, type Images, type Names } from './cluster.ts';
 import type { Options } from './options.ts';
+import { withSession } from './session.ts';
 
 function recorder(dir: string, label: Window) {
   const samples: Tick[] = [];
@@ -27,7 +27,7 @@ export async function monitor(container: string, args: Options, label: Window, s
     await work(0, new AbortController().signal);
     return {samples, intervals};
   }
-  await withSession(container, db, false, async sql => {
+  await withSession(container, db, false, `${label} sampling`, async sql => {
     record(await tick(sql, 0));
     const start = performance.now();
     const stop = new AbortController();
@@ -44,7 +44,7 @@ export async function monitor(container: string, args: Options, label: Window, s
 
 export async function sends(resources: Names, images: Images, args: Options, bodyHash: string) {
   const {record, samples, intervals} = recorder(args.out, 'W1');
-  const result = await withSession(resources.client, db, false, async sql => {
+  const result = await withSession(resources.client, db, false, 'W1 sampling', async sql => {
     const smoke = args.mode === 'smoke';
     const stop = new AbortController();
     const abort = (error: unknown) => stop.abort(error);
@@ -100,7 +100,7 @@ export async function idle(start: number, signal: AbortSignal) {
 
 export async function maintenance(container: string, args: Options, label: 'W3 VACUUM' | 'W3 REINDEX', text: string) {
   const {record, samples, intervals} = recorder(args.out, label);
-  return withSession(container, db, false, async sql => {
+  return withSession(container, db, false, `${label} sampling`, async sql => {
     record(await tick(sql, 0));
     const start = performance.now();
     const stop = new AbortController();

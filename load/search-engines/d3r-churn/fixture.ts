@@ -6,11 +6,11 @@ import { CommandTimeoutError, docker, save, SqlStatementTimeoutError } from '../
 import { backfill, verifiedBackfill, verifyTerms } from '../d3r/backfill.ts';
 import { readSource, sources } from '../d3r/path.ts';
 import { directRls, directRlsExpected, forceSearchRls, verifyRls } from '../d3r/rls.ts';
-import { withSession } from '../d3r/session.ts';
 import { hash, appSessionSettings } from '../manifest.ts';
 import { copySql, finishSql, fixtureSql, generate, literal, member, org } from '../seed.ts';
 import { appSql, owner, type Names } from './cluster.ts';
 import { base, db, full, sessionOverrides } from './design.ts';
+import { withSession } from './session.ts';
 
 const authFixture = readSource('server/tests/auth.rs');
 export const loadEmail = 'synthetic-1-1@example.invalid';
@@ -120,15 +120,15 @@ export async function freshFixture(resources: Names, rows: number, out: string, 
   const normalized = JSON.parse(owner(resources, normalizationSql));
   assert.equal(owner(resources, positionViolations), '0', 'Fixture Message positions do not cover each Channel watermark');
   save(`${out}/normalization.json`, normalized);
-  const record = await withSession(resources.client, db, false, own =>
-    withSession(resources.client, db, true, app => backfill(own, app, readSource(sources.engine), rows)));
+  const record = await withSession(resources.client, db, false, 'Backfill owner', own =>
+    withSession(resources.client, db, true, 'Backfill app', app => backfill(own, app, readSource(sources.engine), rows)));
   save(`${out}/backfill.json`, record);
   assert.ok(verifiedBackfill(record, rows), 'Backfill verification mismatch');
   return {record, normalized};
 }
 
-export async function consistency(resources: Names, messages: number) {
-  return withSession(resources.client, db, false, async sql => {
+export async function consistency(resources: Names, messages: number, stage: string) {
+  return withSession(resources.client, db, false, stage, async sql => {
     const [actualMessages, termRows, deletedTermRows]: [number, number, number] = JSON.parse(await sql(`
       SELECT jsonb_build_array((SELECT count(*) FROM public.messages),
         (SELECT count(*) FROM public.message_search_terms),

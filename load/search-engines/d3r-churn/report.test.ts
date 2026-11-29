@@ -67,6 +67,14 @@ test('W1 term mismatch is a defect and W2 mismatch invalidates the MODEL only', 
   assert.deepEqual(result.findings, ['W1 DEFECT: real Send term inconsistency', 'W2 MODEL INVALID']);
 });
 
+test('a completed rehearsal stays INVALID when W1 Sends are unsustained', () => {
+  const values = evidence();
+  values.send!.sustained = false;
+  const result = report('rehearsal', full.rows, values, exit);
+  assert.equal(result.status, 'INVALID');
+  assert.deepEqual(result.invalid, ['W1 Send not sustained under S1']);
+});
+
 test('formal reports every prerequisite failure explicitly', () => {
   const checks: (readonly [RegExp, (values: Evidence, state: Exit) => void])[] = [
     [/Missing run identity/, values => { delete values.final; }],

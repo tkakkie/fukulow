@@ -14,13 +14,15 @@ import { options } from './options.ts';
 
 test('the independent Phase A manifest pins sources, settings and registered workloads', () => {
   const {frozen} = loadManifest();
+  assert.equal(frozen.version, 22);
   assert.equal(frozen.postgres.required.autovacuum, 'on');
   assert.deepEqual(frozen.postgres.settings, {});
   assert.equal(frozen.queries.length, 23);
   assert.equal(full.clients * full.transactions, 100);
   for (const path of ['load/throughput.ts', 'load/search-m1.ts', 'load/search-m1-results.ts',
     'load/search-engines/manifest-v18.json', 'load/search-engines/d3r/backfill.ts', 'load/dms-storage.ts',
-    'load/search-engines/d3r-churn/run.ts', 'server/migrations/202611260620_create_from_messages.sql']) {
+    'load/search-engines/d3r-churn/run.ts', 'load/search-engines/d3r-churn/session.ts',
+    'server/migrations/202611260620_create_from_messages.sql']) {
     assert.ok(frozen.sourceHashes.some(source => source.path === path), path);
   }
   const tampered = JSON.parse(readSource(manifestFile));

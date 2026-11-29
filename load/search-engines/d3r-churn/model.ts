@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Sql } from '../d3r/engine.ts';
-import { withSession } from '../d3r/session.ts';
 import { literal } from '../seed.ts';
 import { db, full, modelLabel } from './design.ts';
+import { withSession } from './session.ts';
 
 type Target = {kind: 'Edit' | 'Delete'; organization: string; message: string};
 const id = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
@@ -65,7 +65,7 @@ export function plannedSlot(index: number, operations: number) {
 async function sessions<T>(container: string, count: number, work: (sql: Sql[]) => Promise<T>,
   open: Sql[] = []): Promise<T> {
   if (open.length === count) return work(open);
-  return withSession(container, db, true, async sql => {
+  return withSession(container, db, true, modelLabel, async sql => {
     assert.equal(await sql('SELECT 1;'), '1');
     return sessions(container, count, work, [...open, sql]);
   });

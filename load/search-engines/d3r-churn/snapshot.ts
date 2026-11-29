@@ -2,14 +2,14 @@ import assert from 'node:assert/strict';
 import { mkdirSync } from 'node:fs';
 import { save } from '../bench.ts';
 import { fullySampled } from '../d3r/acceptance.ts';
-import { explainPage, prepare } from '../d3r/engine.ts';
+import { allPages, explainPage, prepare } from '../d3r/engine.ts';
 import { productionPath } from '../d3r/path.ts';
-import { recordedWarmup } from '../d3r/run.ts';
-import { withSession } from '../d3r/session.ts';
+import type { WarmupError } from '../d3r/run.ts';
 import { timeQuery } from '../d3r/timing.ts';
 import { base, db, full, queries } from './design.ts';
 import { heap, lookup, maintenance, parseSample, sampleSql } from './sampler.ts';
 import type { SnapshotId } from './sequence.ts';
+import { withSession } from './session.ts';
 
 const physicalSql = `SELECT jsonb_build_object(
   'heap', (SELECT to_jsonb(t) FROM pgstattuple('${heap}') t),
@@ -48,20 +48,36 @@ export function heapFetches(node: PlanNode): number[] {
   return [fetches, ...children];
 }
 
-async function search(container: string, dir: string, smoke: boolean) {
+async function warmSearch(container: string, dir: string, stage: string, page: string) {
+  const errors: WarmupError[] = [];
+  try {
+    for (let sweep = 1; sweep <= base.performance.warmupSweeps; sweep++) {
+      for (const [query, raw] of queries) {
+        await withSession(container, db, true, `${stage}: warm-up ${query} sweep ${sweep}`, async app => {
+          await app(prepare(page));
+          const {paginationError} = await allPages(app, [1, 2], raw, {}, true);
+          if (paginationError) errors.push({sweep, query, paginationError});
+        });
+      }
+    }
+  } finally {
+    save(`${dir}/warmup.json`, errors);
+  }
+  assert.equal(errors.length, 0, `${stage}: Search warm-up did not return a valid page`);
+}
+
+async function search(container: string, dir: string, stage: string, smoke: boolean) {
   const {page} = productionPath();
   // The 1M round warms one first page of each accepted query before collecting latency.
-  const warmup = await recordedWarmup(`${dir}/warmup.json`, page, queries, base.performance.warmupSweeps,
-    work => withSession(container, db, true, work));
-  assert.equal(warmup.length, 0, 'Search warm-up did not return a valid page');
+  await warmSearch(container, dir, stage, page);
   if (smoke) return {untimedQueries: queries.map(([query]) => query)};
   const latencies = [];
   for (const [query, raw] of queries) {
     const result = await timeQuery(container, db, page, query, raw, false, `${dir}/${query}`, full.transactions, full.clients);
-    assert.ok(fullySampled(result), `Incomplete search samples for ${query}`);
+    assert.ok(fullySampled(result), `${stage}: Incomplete search samples for ${query}`);
     latencies.push(result);
   }
-  const plans = await withSession(container, db, true, async app => {
+  const plans = await withSession(container, db, true, `${stage}: EXPLAIN`, async app => {
     await app(prepare(page));
     const results = [];
     for (const [query, raw] of queries) {
@@ -75,13 +91,14 @@ async function search(container: string, dir: string, smoke: boolean) {
 }
 
 export async function capture(container: string, destination: string, id: SnapshotId, smoke: boolean) {
+  const stage = `${id} snapshot`;
   const dir = `${destination}/${id.replaceAll(' ', '-').toLowerCase()}`;
   mkdirSync(dir);
-  const result = await withSession(container, db, false, async owner => ({
+  const result = await withSession(container, db, false, `${stage}: storage`, async owner => ({
     id, sample: parseSample(await owner(sampleSql)), physical: physical(await owner(physicalSql)),
   }));
   save(`${dir}/storage.json`, result);
-  const evidence = {...result, search: await search(container, dir, smoke)};
+  const evidence = {...result, search: await search(container, dir, stage, smoke)};
   save(`${dir}/snapshot.json`, evidence);
   return evidence;
 }

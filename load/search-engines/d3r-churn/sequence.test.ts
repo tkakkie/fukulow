@@ -4,12 +4,12 @@ import { full, modelLabel } from './design.ts';
 import { planModel, plannedSlot } from './model.ts';
 import { sequence, snapshots } from './sequence.ts';
 
-test('snapshots bracket real Sends, MODEL, idle, plain vacuum and concurrent lookup reindex in order', async () => {
+test('rehearsal reaches MODEL, idle, VACUUM and REINDEX after unsustained W1 Sends', async () => {
   const actions: string[] = [];
-  await sequence({
+  await sequence('rehearsal', {
     sql: async text => actions.push(text),
     snapshot: async id => { actions.push(`snapshot ${id}`); },
-    sends: async () => { actions.push('real Sends'); },
+    sends: async () => { actions.push('real Sends'); return false; },
     model: async () => { actions.push('MODEL'); },
     idle: async () => { actions.push('idle'); },
   });
@@ -21,12 +21,24 @@ test('snapshots bracket real Sends, MODEL, idle, plain vacuum and concurrent loo
   assert.deepEqual(actions.filter(line => line.startsWith('snapshot ')).map(line => line.slice(9)), [...snapshots]);
 });
 
-test('a failed step cannot produce later snapshot labels', async () => {
+test('formal stops after the W1 snapshot when Sends are unsustained', async () => {
   const seen: string[] = [];
-  await assert.rejects(sequence({
+  await assert.rejects(sequence('formal', {
     sql: async () => {},
     snapshot: async id => { seen.push(id); },
-    sends: async () => {},
+    sends: async () => false,
+    model: async () => { assert.fail('MODEL after unsustained W1'); },
+    idle: async () => { assert.fail('idle after unsustained W1'); },
+  }), {message: 'W1 Send not sustained under S1'});
+  assert.deepEqual(seen, ['W0', 'W1']);
+});
+
+test('a failed step cannot produce later snapshot labels', async () => {
+  const seen: string[] = [];
+  await assert.rejects(sequence('formal', {
+    sql: async () => {},
+    snapshot: async id => { seen.push(id); },
+    sends: async () => true,
     model: async () => { throw new Error('MODEL interrupted'); },
     idle: async () => { assert.fail('idle after interruption'); },
   }), /MODEL interrupted/);

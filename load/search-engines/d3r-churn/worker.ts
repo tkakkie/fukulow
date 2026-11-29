@@ -3,7 +3,6 @@ import { mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { docker, save } from '../bench.ts';
 import { verifyRls } from '../d3r/rls.ts';
-import { withSession } from '../d3r/session.ts';
 import { appSessionSettings } from '../manifest.ts';
 import { callerLock } from '../d3r-leak/host.ts';
 import * as archives from './archive.ts';
@@ -16,6 +15,7 @@ import { planModel, runModel } from './model.ts';
 import type { Options } from './options.ts';
 import type { Evidence } from './report.ts';
 import { sequence } from './sequence.ts';
+import { withSession } from './session.ts';
 import { capture } from './snapshot.ts';
 import { idle, maintenance, monitor, sends } from './windows.ts';
 
@@ -48,7 +48,7 @@ export async function worker(args: Options, resources: Names) {
       refreshRestoredRole(resources, live.appPassword);
       assert.equal(archives.systemIdentifier(resources), receipt.snapshot.systemIdentifier, 'Restored system identifier mismatch');
       assert.equal(evidence.initial.settingsHash, receipt.provenance.settings, 'Restored PostgreSQL settings mismatch');
-      const verified = await consistency(resources, args.rows);
+      const verified = await consistency(resources, args.rows, 'Restored backfill verification');
       save(join(args.out, 'restored-backfill.json'), {receipt, verified});
       assert.ok(verified.equal && verified.termRows === receipt.record.termRows, 'Restored backfill verification mismatch');
       save(join(args.out, 'normalization.json'), receipt.normalized);
@@ -66,7 +66,7 @@ export async function worker(args: Options, resources: Names) {
       docker('exec', resources.server, 'rm', '-rf', '/tmp/backfill');
     }
     let messageCount = args.rows;
-    await sequence({
+    await sequence(args.mode, {
       sql: async (text, label) => {
         if (!label || smoke) await maintenanceSql(resources.client, text);
         else evidence.windows[label] = await maintenance(resources.client, args, label, text);
@@ -77,9 +77,8 @@ export async function worker(args: Options, resources: Names) {
         evidence.snapshots.push(await capture(resources.client, args.out, id, smoke));
         persist();
         if (id === 'W1' || id === modelLabel) {
-          evidence.checks![id] = await consistency(resources, messageCount);
+          evidence.checks![id] = await consistency(resources, messageCount, `${id} consistency`);
           persist();
-          if (!smoke && id === 'W1') assert.ok(evidence.send?.sustained, 'W1 Send not sustained under S1');
         }
       },
       sends: async () => {
@@ -95,10 +94,11 @@ export async function worker(args: Options, resources: Names) {
         messageCount += result.result.accepted;
         persist();
         await stopApp(resources);
+        return result.result.sustained;
       },
       model: async () => {
         note(`${modelLabel} workloads`);
-        const {targets, ...plan} = await withSession(resources.client, db, false, planModel);
+        const {targets, ...plan} = await withSession(resources.client, db, false, `${modelLabel} planning`, planModel);
         save(join(args.out, 'w2-model-plan.json'), {...plan, targets,
           plannedPerSecond: smoke ? null : plan.planned.total / full.modelSeconds});
         assert.equal(plan.population, messageCount, 'W2 MODEL population does not match the base plus W1');
