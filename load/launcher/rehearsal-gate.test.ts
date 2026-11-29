@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { diagnosticCommit } from '../move/diagnostic-mode.ts';
 import { launch, type Deps } from './launcher.ts';
 import { parseQueue, type Job, type Queue } from './queue.ts';
 import { rehearsalProblem } from './rehearsal-gate.ts';
@@ -53,13 +54,34 @@ test('the latest complete rehearsal qualifies with a fresh --out and --rehearsal
   const different = f.makeJob('channels-only', true);
   const recorded = f.makeJob('recorded');
   different.command[different.command.indexOf('all')] = 'channels';
-  f.selected.command.splice(2, 2, '--rehearsal', `--out=${f.selected.out}`);
-  f.selected.command.pop();
+  f.selected.command = ['node', 'load/move/run.ts', '--read-lanes', 'all', '--rehearsal', '--commit', commit,
+    '--diagnostic', '--out', f.selected.out];
   f.queue.jobs.push(earlier, different, recorded);
   f.writeQueue();
   f.writeStatus({ ...status, outcome: 'result-failure', finished: '2026-11-29T00:50:00.000Z' }, earlier);
   assert.equal(f.verify(), null);
 });
+
+test('the gate matches equals and space forms, normalized command paths and a trailing --', t => {
+  const f = fixture(t);
+  f.selected.worktree = join(f.dir, 'rehearsal-worktree');
+  f.selected.command = ['/usr/local/bin/node', './load/move/run.ts', `--out=${relative(f.selected.worktree, f.selected.out)}`,
+    '--diagnostic', `--commit=${commit}`, '--read-lanes=all', '--rehearsal', '--'];
+  f.formal.command[1] = join(f.formal.worktree, 'load/move/run.ts');
+  f.writeQueue();
+  assert.equal(f.verify(), null);
+});
+
+for (const explicit of ['selected', 'formal'] as const) {
+  test(`the gate matches diagnostic defaults when ${explicit} spells them out`, t => {
+    const f = fixture(t);
+    f.formal.command = ['node', 'load/move/run.ts', '--diagnostic', '--out', f.formal.out];
+    f.selected.command = ['node', 'load/move/run.ts', '--diagnostic', '--out', f.selected.out, '--rehearsal'];
+    f[explicit].command.push(`--commit=${diagnosticCommit}`, '--sizes=100', '--round=1', '--read-lanes=all');
+    f.writeQueue();
+    assert.equal(f.verify(), null);
+  });
+}
 
 test('an ungated job never reads rehearsal artifacts', t => {
   const ungated = fixture(t).makeJob('ungated');
@@ -201,7 +223,7 @@ test('the gate requires the selected queue entry and the same worktree commit', 
   assert.match(f.verify() ?? '', /different worktree commit/);
 });
 
-test('the gate requires matching argv with the rehearsal flag and binds status.json to --out', t => {
+test('the gate requires matching options with the rehearsal flag and binds status.json to --out', t => {
   const f = fixture(t);
   const command = [...f.selected.command];
   f.selected.command.pop();
@@ -215,6 +237,52 @@ test('the gate requires matching argv with the rehearsal flag and binds status.j
   assert.match(f.verify() ?? '', /--out does not match its queue output/);
   f.formal.command.push('--rehearsal');
   assert.match(f.verify() ?? '', /expected a recorded Move command/);
+});
+
+test('the gate refuses when the formal --out differs from the queue output', t => {
+  const f = fixture(t);
+  f.formal.command[f.formal.command.indexOf(f.formal.out)] = f.selected.out;
+  assert.match(f.verify() ?? '', /formal command: --out does not match its queue output/);
+});
+
+test('the gate distinguishes diagnostic app commits, sizes and rounds', t => {
+  const f = fixture(t);
+  const command = f.formal.command.map(arg => arg === commit ? diagnosticCommit : arg);
+  for (const different of [command, [...f.formal.command, '--sizes=1000'], [...f.formal.command, '--round=2']]) {
+    f.formal.command = different;
+    assert.match(f.verify() ?? '', /command must match/, different.join(' '));
+  }
+});
+
+for (const [name, extra, message] of [
+  ['unknown flag', ['--unknown=1'], /Unknown option '--unknown'/],
+  ['duplicate --out', ['--out=ignored'], /expected exactly one --out/],
+  ['duplicate --rehearsal', ['--rehearsal'], /duplicate --rehearsal/],
+] as const) {
+  test(`the gate refuses a selected rehearsal with ${name}`, t => {
+    const f = fixture(t);
+    f.selected.command.push(...extra);
+    f.writeQueue();
+    assert.match(f.verify() ?? '', message);
+  });
+
+  test(`the latest scan refuses a newer rehearsal with ${name}`, t => {
+    const f = fixture(t);
+    const retry = f.makeJob('retry', true);
+    retry.command.push(...extra);
+    f.queue.jobs.push(retry);
+    f.writeQueue();
+    f.writeStatus({ ...status, outcome: 'result-failure', finished: '2026-11-29T01:01:00.000Z' }, retry);
+    const problem = f.verify() ?? '';
+    assert.match(problem, /rehearsal chain job retry command/);
+    assert.match(problem, message);
+  });
+}
+
+test('the gate refuses an unknown formal flag', t => {
+  const f = fixture(t);
+  f.formal.command.push('--unknown');
+  assert.match(f.verify() ?? '', /formal command: Unknown option '--unknown'/);
 });
 
 for (const [field, value] of Object.entries({ mode: 'recorded', outcome: 'result-failure', summaryFailed: true, sampling: false })) {
@@ -245,13 +313,26 @@ test('the gate refuses absent, malformed and failing checks', t => {
   assert.match(f.verify() ?? '', /rehearsal check failed: Collector integrity \(lost samples\)/);
 });
 
-test('the gate refuses an older pass even if a newer failed rehearsal appears first in the queue', t => {
+test('a newer failed rehearsal with equivalent options blocks an older pass regardless of queue order', t => {
   const f = fixture(t);
+  f.formal.command = ['node', 'load/move/run.ts', '--out', f.formal.out, '--diagnostic'];
+  f.selected.command = ['node', 'load/move/run.ts', '--out', f.selected.out, '--diagnostic', '--rehearsal'];
   const retry = f.makeJob('retry', true);
+  retry.command = ['/usr/local/bin/node', './load/move/run.ts', '--round=1', '--read-lanes=all', '--rehearsal',
+    `--commit=${diagnosticCommit}`, '--diagnostic', '--sizes=100', `--out=${relative(retry.worktree, retry.out)}`, '--'];
   f.queue.jobs.unshift(retry);
   f.writeQueue();
   f.writeStatus({ ...status, outcome: 'result-failure', finished: '2026-11-29T10:01:00+09:00' }, retry);
   assert.match(f.verify() ?? '', /retry finished later than short/);
+});
+
+test('the gate refuses another matching rehearsal with an equal finish time', t => {
+  const f = fixture(t);
+  const retry = f.makeJob('retry', true);
+  f.queue.jobs.push(retry);
+  f.writeQueue();
+  f.writeStatus({ ...status, outcome: 'result-failure' }, retry);
+  assert.match(f.verify() ?? '', /retry finished at the same time as short/);
 });
 
 test('the gate refuses when the selected or another matching rehearsal cannot be dated', t => {
@@ -265,4 +346,6 @@ test('the gate refuses when the selected or another matching rehearsal cannot be
   assert.match(f.verify() ?? '', /retry status.json is missing or unreadable/);
   f.writeStatus({ ...status, finished: 'unparseable' }, retry);
   assert.match(f.verify() ?? '', /retry status.json has no valid finished time/);
+  writeFileSync(join(retry.out, 'status.json'), '{');
+  assert.match(f.verify() ?? '', /retry status.json is invalid JSON/);
 });
