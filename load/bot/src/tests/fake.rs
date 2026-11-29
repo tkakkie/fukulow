@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use fukulow_api::{ClientMessage, Message, ServerEvent};
+use fukulow_api::{ClientMessage, Message, SendMessageRequest, ServerEvent};
 use futures_util::{SinkExt, StreamExt};
 use http_body_util::{BodyExt, Full};
 use hyper::{
@@ -30,19 +30,33 @@ use super::ORG;
 
 pub const TOKEN: &str = "fake-test-session";
 type Reply = Response<Full<Bytes>>;
+type HttpReply = Box<dyn FnOnce(&[Value]) -> io::Result<Reply> + Send>;
+type ReplayEvents = Box<dyn FnOnce(&[Value]) -> Vec<ServerEvent> + Send>;
 
 pub struct HttpStep {
     method: Method,
     path: String,
-    reply: Option<Reply>,
+    reply: HttpReply,
 }
 
 impl HttpStep {
     pub fn get(path: String, body: impl Serialize) -> Self {
+        let reply = json(StatusCode::OK, body);
         Self {
             method: Method::GET,
             path,
-            reply: Some(json(StatusCode::OK, body)),
+            reply: Box::new(|_| Ok(reply)),
+        }
+    }
+
+    pub fn get_with_sends<T: Serialize>(
+        path: String,
+        body: impl FnOnce(&[Value]) -> T + Send + 'static,
+    ) -> Self {
+        Self {
+            method: Method::GET,
+            path,
+            reply: Box::new(move |sends| Ok(json(StatusCode::OK, body(sends)))),
         }
     }
 
@@ -50,22 +64,35 @@ impl HttpStep {
         Self {
             method: Method::POST,
             path: format!("/channels/{channel}/messages"),
-            reply: None,
+            reply: Box::new(|_| Err(io::Error::other("receipt lost after commit"))),
         }
     }
 
-    pub fn post_receipt(channel: Uuid, message: &Message) -> Self {
+    pub fn post_receipt(channel: Uuid, message: Message) -> Self {
         Self {
             method: Method::POST,
             path: format!("/channels/{channel}/messages"),
-            reply: Some(json(StatusCode::OK, message)),
+            reply: Box::new(move |sends| {
+                Ok(json(
+                    StatusCode::OK,
+                    apply_send(message, sends.last().unwrap()),
+                ))
+            }),
         }
     }
+}
+
+pub fn apply_send(mut message: Message, body: &Value) -> Message {
+    let request: SendMessageRequest = serde_json::from_value(body.clone()).unwrap();
+    message.client_message_id = request.client_message_id;
+    message.body = Some(request.body);
+    message
 }
 
 pub enum Action {
     Expect(ClientMessage),
     Event(ServerEvent),
+    Events(ReplayEvents),
     Disconnect,
 }
 
@@ -172,11 +199,7 @@ async fn handle(mut request: Request<Incoming>, script: Arc<Mutex<Script>>) -> i
             if let Some(body) = body {
                 state.sends.push(body);
             }
-            return state
-                .http
-                .remove(index)
-                .reply
-                .ok_or_else(|| io::Error::other("receipt lost after commit"));
+            return (state.http.remove(index).reply)(&state.sends);
         }
     }
     script.lock().unwrap().unexpected.push(format!(
@@ -196,6 +219,16 @@ fn upgrade(mut request: Request<Incoming>, script: &mut Script) -> Reply {
     };
     let key = derive_accept_key(request.headers()["sec-websocket-key"].as_bytes());
     let connection = hyper::upgrade::on(&mut request);
+    let actions: Vec<_> = actions
+        .into_iter()
+        .flat_map(|action| match action {
+            Action::Events(events) => events(&script.sends)
+                .into_iter()
+                .map(Action::Event)
+                .collect(),
+            action => vec![action],
+        })
+        .collect();
     script.upgrades.push(tokio::spawn(async move {
         let mut socket = WebSocketStream::from_raw_socket(
             TokioIo::new(connection.await.unwrap()),
@@ -220,6 +253,7 @@ fn upgrade(mut request: Request<Incoming>, script: &mut Script) -> Reply {
                     socket.close(None).await.unwrap();
                     return;
                 }
+                Action::Events(_) => unreachable!("events are expanded at upgrade"),
             }
         }
         while let Some(Ok(frame)) = socket.next().await {

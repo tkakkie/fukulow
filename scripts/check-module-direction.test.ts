@@ -138,14 +138,14 @@ pub mod ${from} { ${tests ? `#[cfg(test)] mod tests { ${body} }` : body} }`
     })
   }
 
-  await t.test('cross-crate edges check paths, aliases, inferred types, fields, calls and macros in production and tests', () => {
-    function library(name: string, source: string): string {
+  await t.test('cross-crate edges check paths, aliases, inferred types, fields, calls and macros in production and tests', async (t) => {
+    function library(name: string, source: string, extra: string[] = []): string {
       const file = join(directory, name + '.rs')
-      const output = join(directory, 'lib' + name + '_external.rmeta')
+      const output = join(directory, 'lib' + name + '-external.rmeta')
       writeFileSync(file, source)
       const built = spawnSync('rustc', [
         '--edition=2024', '--crate-name', name, '--crate-type', 'lib',
-        '--emit=metadata', file, '-o', output,
+        '--emit=metadata', ...extra, file, '-o', output,
       ], { encoding: 'utf8' })
       assert.equal(built.status, 0, built.stderr)
       return output
@@ -186,6 +186,25 @@ pub fn make() -> Item { Item { count: 1 } }
 #[macro_export] macro_rules! empty { () => {}; }
 `)
     const bot = library('fukulow_load_bot', 'pub struct Item;')
+    const botExtern = ['--extern', 'fukulow_load_bot=' + bot]
+    const bridge = library('replay_bridge', 'pub fn make() -> Option<fukulow_load_bot::Item> { None }', botExtern)
+    await t.test('server composition root rejects bot types inferred through another crate', () => {
+      const source = 'fn main() { let _value = replay_bridge::make(); }'
+      const extra = ['--extern', 'replay_bridge=' + bridge, '-L', 'dependency=' + directory]
+      const baseline = compile(source, false, false, extra, undefined, 'fukulow_server')
+      assert.equal(baseline.status, 0, baseline.stderr)
+      const result = compile(source, true, false, extra, undefined, 'fukulow_server')
+      assert.equal(result.status, 1, result.stderr)
+      assert.match(result.stderr, /module direction: server must not reference bot/)
+    })
+    await t.test('server composition root allows inferred domain types', () => {
+      const result = compile(`
+mod messages { pub struct Item; }
+fn make() -> Option<messages::Item> { None }
+fn main() { let _value = make(); }
+`, true, false, [], undefined, 'fukulow_server')
+      assert.equal(result.status, 0, result.stderr)
+    })
     for (const tests of [false, true]) {
       for (const [from, to, source, dep, edge] of [
         ['fukulow_load_bot', 'fukulow_server', 'fn f(_: renamed::Root) {}', server, 'bot must not reference server'],

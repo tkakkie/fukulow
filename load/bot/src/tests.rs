@@ -1,4 +1,5 @@
 mod fake;
+mod replay;
 
 use std::time::Duration;
 
@@ -168,7 +169,7 @@ async fn ambiguous_send_resends_the_same_intent_and_settles_canonical_message() 
         vec![
             history(A, 0, None),
             HttpStep::post_drop(A),
-            HttpStep::post_receipt(A, &canonical),
+            HttpStep::post_receipt(A, canonical.clone()),
         ],
         vec![vec![subscribe(A, 0), subscribed(A, 0)]],
     )
