@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { productionPath } from '../d3r/path.ts';
+import { productionPath, sources } from '../d3r/path.ts';
+import { hash } from '../manifest.ts';
 import { loadManifest, schemaCommit, verifyPinnedSchema } from './manifest.ts';
 
 test('the leak manifest freezes this harness separately from the pinned migration and d3r source commit', () => {
@@ -11,4 +13,150 @@ test('the leak manifest freezes this harness separately from the pinned migratio
   assert.deepEqual(verifyPinnedSchema(), productionPath());
   assert.deepEqual(frozen.freeze.formal, {blocksPerArm: 10, clients: 5, measuredPerClient: 20, messages: 24_000, many: 1_000});
   assert.equal(frozen.freeze.bootstrap.resamples, 10_000);
+  const {version, sourceHashes, ...conditions} = pinnedV27();
+  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV26();
+  assert.equal(version, previousVersion + 1);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path),
+    [...previousSources.map(source => source.path), sources.channelVisibility].sort());
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r-leak/manifest.ts', 'load/search-engines/d3r/manifest.ts', 'load/search-engines/d3r/path.ts',
+      sources.channels, sources.channelVisibility]);
+
+  const {version: currentVersion, sourceHashes: currentSources, ...currentConditions} = frozen;
+  assert.equal(currentVersion, version + 1);
+  assert.deepEqual(currentConditions, conditions);
+  assert.deepEqual(currentSources.map(source => source.path), sourceHashes.map(source => source.path));
+  const v27Hashes = new Map(sourceHashes.map(source => [source.path, source.sha256]));
+  assert.deepEqual(currentSources.filter(source => v27Hashes.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r-leak/manifest.ts', 'load/search-engines/d3r/manifest.ts', sources.channels, sources.channelVisibility]);
+});
+
+function pinnedV21(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('../manifest-d3r-leak-v21.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '8bffd030943db4f5cdcd3032b3e1df363452255c6e27b75458540217e60674a1');
+  const v21 = JSON.parse(text);
+  assert.equal(v21.sha256, hash(JSON.stringify(v21.frozen)));
+  return v21.frozen;
+}
+
+test('leak v21 keeps the v20 schema and conditions while the live d3r manifest advances', () => {
+  const text = readFileSync(new URL('../manifest-d3r-leak-v20.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), 'aea77d19f6783c15ba9c3d11b4e789745e8bf5a8dd3a04502fcd3a3de1432ce5');
+  const v20 = JSON.parse(text);
+  assert.equal(v20.sha256, hash(JSON.stringify(v20.frozen)));
+  const {version, sourceHashes, ...conditions} = pinnedV21();
+  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} =
+    v20.frozen as ReturnType<typeof loadManifest>['frozen'];
+  assert.equal(version, previousVersion + 1);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path), previousSources.map(source => source.path));
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r-leak/manifest.ts', 'load/search-engines/d3r/manifest.ts']);
+});
+
+function pinnedV22(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('../manifest-d3r-leak-v22.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '3570ae8df61fcb212ae6a7afb01d2256ede76cba490040c53701b0c82b8723c6');
+  const v22 = JSON.parse(text);
+  assert.equal(v22.sha256, hash(JSON.stringify(v22.frozen)));
+  return v22.frozen;
+}
+
+test('leak v22 records the database context refactor with v21 schema and conditions', () => {
+  const {version, sourceHashes, ...conditions} = pinnedV22();
+  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV21();
+  assert.equal(version, previousVersion + 1);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path), previousSources.map(source => source.path));
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r-leak/manifest.ts', 'load/search-engines/d3r/manifest.ts', 'server/src/database/context.rs']);
+});
+
+function pinnedV23(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('../manifest-d3r-leak-v23.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '13bb09c8324be32a473fcb74dd6674b3aa5700b0eb5df29bb66973a9293bdf49');
+  const v23 = JSON.parse(text);
+  assert.equal(v23.sha256, hash(JSON.stringify(v23.frozen)));
+  return v23.frozen;
+}
+
+test('leak v23 records typed API errors with v22 schema and conditions', () => {
+  const {version, sourceHashes, ...conditions} = pinnedV23();
+  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV22();
+  assert.equal(version, previousVersion + 1);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path), previousSources.map(source => source.path));
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r-leak/manifest.ts', 'load/search-engines/d3r/manifest.ts', 'server/src/auth.rs', 'server/src/channels.rs']);
+});
+
+function pinnedV24(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('../manifest-d3r-leak-v24.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '38867298bbbe99dafee1687c3fd638df576abfc1971e5142170f4c4295dd4d71');
+  const v24 = JSON.parse(text);
+  assert.equal(v24.sha256, hash(JSON.stringify(v24.frozen)));
+  return v24.frozen;
+}
+
+test('leak v24 records the ServeOptions refactor with v23 schema and conditions', () => {
+  const {version, sourceHashes, ...conditions} = pinnedV24();
+  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV23();
+  assert.equal(version, previousVersion + 1);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path), previousSources.map(source => source.path));
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r-leak/manifest.ts', 'load/search-engines/d3r/manifest.ts', 'server/src/auth.rs']);
+});
+
+function pinnedV25(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('../manifest-d3r-leak-v25.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), 'a2188dbe71099f1b4cd3c40611e3bf71b1a0474a4e0df1367bbbafc019060987');
+  const v25 = JSON.parse(text);
+  assert.equal(v25.sha256, hash(JSON.stringify(v25.frozen)));
+  return v25.frozen;
+}
+
+test('leak v25 records the transaction connection guard refactor with v24 schema and conditions', () => {
+  const {version, sourceHashes, ...conditions} = pinnedV25();
+  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV24();
+  assert.equal(version, previousVersion + 1);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path), previousSources.map(source => source.path));
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r-leak/manifest.ts', 'load/search-engines/d3r/manifest.ts', 'server/src/database/context.rs']);
+});
+
+function pinnedV26(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('../manifest-d3r-leak-v26.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), 'ada3c1173826cf5bf98b7d8bc56b901667b112ae43ba7903679159c71974021f');
+  const v26 = JSON.parse(text);
+  assert.equal(v26.sha256, hash(JSON.stringify(v26.frozen)));
+  return v26.frozen;
+}
+
+function pinnedV27(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('../manifest-d3r-leak-v27.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '5f25f9c38b2d40ffe38a6b3b6029b01ee510cc8bcbc16197dad28867eb3a8fd5');
+  const v27 = JSON.parse(text);
+  assert.equal(v27.sha256, hash(JSON.stringify(v27.frozen)));
+  return v27.frozen;
+}
+
+test('leak v26 records the typed internal failure refactor with v25 schema and conditions', () => {
+  const {version, sourceHashes, ...conditions} = pinnedV26();
+  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV25();
+  assert.equal(version, previousVersion + 1);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path), previousSources.map(source => source.path));
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r-leak/manifest.ts', 'load/search-engines/d3r/manifest.ts', 'server/src/auth.rs',
+      'server/src/channels.rs']);
 });

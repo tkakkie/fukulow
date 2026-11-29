@@ -122,20 +122,17 @@ async fn channel_log_reconciles_current_body_and_fails_closed_on_missing_state(p
         ),
         (2, 2, 3)
     );
-    sqlx::query("DELETE FROM messages WHERE organization_id=$1 AND channel_id=$2 AND seq=2")
-        .bind(org)
-        .bind(channel)
-        .execute(&pool)
-        .await
-        .unwrap();
+    log::inject_missing_message(&pool, org, channel, 2).await;
     assert_eq!(positions(&pool, org, channel).await, [1, 3]);
     assert!(matches!(
         replay_page(&app_pool, org, channel, 0, 3).await,
-        Err(sqlx::Error::RowNotFound)
+        Err(crate::database::InternalError::Invariant)
     ));
     assert!(matches!(
         authorized_replay_page(&app_pool, org, (sender, 0), channel, 0, 3).await,
-        Err(MessageError::Database(sqlx::Error::RowNotFound))
+        Err(MessageError::Internal(
+            crate::database::InternalError::Invariant
+        ))
     ));
 
     let delivery = Delivery::default();
@@ -339,12 +336,7 @@ async fn channel_event_pages_are_bounded_exclusive_and_hydrate_current_state(poo
         json!({"history_generation":page["history_generation"],"events":[],"has_more":false})
     );
     // Validate every limited position before acknowledging any part of its page.
-    sqlx::query("DELETE FROM messages WHERE organization_id=$1 AND channel_id=$2 AND seq=2")
-        .bind(org)
-        .bind(channel)
-        .execute(&pool)
-        .await
-        .unwrap();
+    log::inject_missing_message(&pool, org, channel, 2).await;
     assert_error(
         event_response(&app, &token, channel, "?after_seq=0").await,
         StatusCode::INTERNAL_SERVER_ERROR,
@@ -425,13 +417,8 @@ async fn channel_event_pages_fail_closed_on_missing_log_positions(pool: PgPool) 
     for _ in 0..3 {
         sent(&app, &token, channel, input(Uuid::new_v4(), "original")).await;
     }
-    // The owner removes the final position while leaving W at 3.
-    sqlx::query("DELETE FROM messages WHERE organization_id=$1 AND channel_id=$2 AND seq=3")
-        .bind(org)
-        .bind(channel)
-        .execute(&pool)
-        .await
-        .unwrap();
+    // Inject a missing final position while leaving W at 3.
+    log::inject_missing_message(&pool, org, channel, 3).await;
     assert_error(
         event_response(&app, &token, channel, "?after_seq=0").await,
         StatusCode::INTERNAL_SERVER_ERROR,
@@ -725,11 +712,13 @@ async fn replay_detects_duplicate_at_page_boundary(pool: PgPool) {
     let restricted = crate::test_app_pool(pool.clone()).await;
     assert!(matches!(
         replay_page(&restricted, org, channel, 0, 50).await,
-        Err(sqlx::Error::RowNotFound)
+        Err(crate::database::InternalError::Invariant)
     ));
     assert!(matches!(
         authorized_replay_page(&restricted, org, (sender, 0), channel, 0, 50).await,
-        Err(MessageError::Database(sqlx::Error::RowNotFound))
+        Err(MessageError::Internal(
+            crate::database::InternalError::Invariant
+        ))
     ));
     assert_error(
         event_response(&app, &token, channel, "?after_seq=0&limit=49").await,

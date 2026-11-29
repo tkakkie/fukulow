@@ -22,16 +22,54 @@ mod move_topic;
 mod page_mentions;
 mod receipts;
 mod replay_plans;
+mod retention;
 mod search;
 mod text_input;
 pub(super) mod unread;
 
 async fn router(pool: &PgPool) -> Router {
-    crate::app(AppState::for_test(pool.clone()).await)
+    crate::app(AppState::for_test(pool.clone()).await, Default::default())
 }
 
 async fn body(response: Response) -> Value {
     serde_json::from_slice(&to_bytes(response.into_body(), 256 * 1024).await.unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn dm_error_mapping_ignores_api_error_text() {
+    for (mut error, status, wire_text) in [
+        (
+            ApiError::channel_not_found(),
+            StatusCode::NOT_FOUND,
+            "channel not found",
+        ),
+        (
+            ApiError::organization_unavailable(),
+            StatusCode::NOT_FOUND,
+            "organization_unavailable",
+        ),
+        (
+            ApiError::dm_peer_deactivated(),
+            StatusCode::CONFLICT,
+            "dm_peer_deactivated",
+        ),
+        (
+            ApiError::dm_peer_access_lapsed(),
+            StatusCode::CONFLICT,
+            "dm_peer_access_lapsed",
+        ),
+    ] {
+        error.1 = "changed constructor text";
+        let response = dm_error(error).into_response();
+        assert_eq!(response.status(), status);
+        assert_eq!(body(response).await, json!({"error": wire_text}));
+    }
+
+    let untyped = ApiError(StatusCode::NOT_FOUND, "channel not found", None);
+    assert!(matches!(
+        dm_error(untyped),
+        MessageError::Internal(crate::database::InternalError::Invariant)
+    ));
 }
 
 async fn request(app: &Router, method: &str, path: &str, token: &str, input: Value) -> Response {
@@ -199,7 +237,7 @@ async fn messages_require_authentication_without_database_access() {
     let pool = sqlx::postgres::PgPoolOptions::new()
         .connect_lazy("postgres://unused:unused@127.0.0.1:1/unused")
         .unwrap();
-    let app = crate::app(AppState::with_test_pool(pool));
+    let app = crate::app(AppState::with_test_pool(pool), Default::default());
     for method in ["GET", "POST"] {
         for authorization in [None, Some("Bearer invalid"), Some("Basic invalid")] {
             let mut request = Request::builder().method(method).uri(

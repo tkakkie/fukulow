@@ -1,4 +1,7 @@
-use crate::{engine::Step, merge::Source, *};
+use crate::{
+    engine::Step, history_generation::is_generation_conflict, merge::Source, socket_replies::Route,
+    *,
+};
 use fukulow_api::ServerEvent;
 use std::rc::Rc;
 
@@ -19,6 +22,8 @@ impl Step<'_> {
                 self.core.requests.clear();
                 self.core.timers.clear();
                 self.connect();
+                // This token survives ordinary reconnects. Only a Session or history reset replaces it.
+                self.core.organization_history_issue = self.core.session.connection;
                 self.direct = true;
                 self.force_changed = true;
             }
@@ -28,11 +33,15 @@ impl Step<'_> {
                 self.force_changed = true;
             }
             Input::OrganizationUnavailable => self.organization_unavailable(),
-            Input::SocketClosed {
-                connection,
-                code: 4003,
-            } if self.core.session.connection == Some(connection) => {
-                self.organization_unavailable()
+            Input::ObserveHistoryGeneration {
+                issue,
+                lifetime,
+                result,
+            } => {
+                let decision = self.observe_history_generation(issue, lifetime, result);
+                // A non-reset observation only reads or updates generation metadata.
+                self.direct = decision != HistoryObservationResult::Reset;
+                self.out.history_observation = Some(decision);
             }
             Input::UserDiscard {
                 channel,
@@ -47,7 +56,7 @@ impl Step<'_> {
         }
         self.finish()
     }
-    fn organization_unavailable(&mut self) {
+    pub(super) fn organization_unavailable(&mut self) {
         if !self.core.session.running {
             return;
         }
@@ -64,11 +73,16 @@ impl Step<'_> {
     fn running(&mut self, input: Input) {
         match input {
             Input::HistoryGeneration { generation } => {
-                if let Some(generation) = generation {
-                    self.accept_generation(generation);
-                } else {
-                    self.reset_history(None);
-                }
+                self.out.history_observation = Some(match generation {
+                    Some(generation) if self.accept_generation(generation) => {
+                        HistoryObservationResult::Accepted
+                    }
+                    Some(_) => HistoryObservationResult::Reset,
+                    None => {
+                        self.reset_history(None);
+                        HistoryObservationResult::Reset
+                    }
+                });
             }
             Input::SettleHistory { channel, messages } => {
                 if self
@@ -94,30 +108,34 @@ impl Step<'_> {
                     self.subscribe(id);
                 }
             }
-            Input::SocketClosed { connection, code } => {
+            Input::SocketClosed { connection, code } => self.socket_closed(connection, code, false),
+            Input::SocketDisconnected {
+                connection,
+                code,
+                opened,
+                opaque,
+            } => {
                 if self.core.session.connection != Some(connection) {
                     return;
                 }
-                self.core.session.connection = None;
-                self.core.session.connected = false;
-                for id in self.ids() {
-                    if self
-                        .core
-                        .channel(id)
-                        .is_some_and(|c| c.subscription.is_some())
-                    {
-                        self.channel(id).subscription = None;
-                    }
+                if !opened && opaque {
+                    self.core.membership_probe_pending = true;
+                    self.out
+                        .effects
+                        .push(Effect::CheckMembership { connection });
+                } else {
+                    self.socket_closed(connection, code, true);
                 }
-                if code == 4001 {
-                    self.stop(true);
-                    return;
-                }
-                let attempt = self.core.session.reconnect_attempt;
-                self.core.session.reconnect_attempt += 1;
-                let n = self.wait(Purpose::ReconnectBackoff, None, attempt);
-                self.core.session.reconnect_wait = Some(n);
             }
+            Input::MembershipChecked {
+                connection,
+                status,
+                error,
+            } => self.membership_checked(
+                connection,
+                status.as_ref().and_then(Failure::http_status),
+                error.as_deref(),
+            ),
             Input::Watch { channel: id } => {
                 let c = self.channel(id);
                 if c.watched && c.state != Availability::Unavailable {
@@ -132,10 +150,12 @@ impl Step<'_> {
                     c.state = Availability::Loading;
                     c.subscription = None;
                 }
-                if c.cursor.is_none() {
+                let needs_history = c.cursor.is_none();
+                let empty = c.messages.is_empty();
+                if needs_history {
                     self.history(id, Page::Latest, None);
                 } else {
-                    if c.messages.is_empty() {
+                    if empty {
                         self.history(id, Page::Latest, None);
                     }
                     self.subscribe(id);
@@ -143,6 +163,16 @@ impl Step<'_> {
                 }
             }
             Input::ChannelUnavailable { channel } => self.unavailable(channel),
+            Input::ChannelReset { channel: id } => {
+                if self.core.channels.contains_key(&id) {
+                    let watched = self.channel(id).watched;
+                    let unavailable = self.channel(id).state == Availability::Unavailable;
+                    self.clear_channel_history(id);
+                    if watched && !unavailable && self.core.session.running {
+                        self.history(id, Page::Latest, None);
+                    }
+                }
+            }
             Input::Unwatch { channel: id } => {
                 let connected = self.core.session.connected;
                 let c = self.channel(id);
@@ -196,6 +226,7 @@ impl Step<'_> {
                 event,
                 subscription,
             } => self.event(connection, event, subscription),
+            Input::SocketFrame { connection, event } => self.socket_frame(connection, event),
             Input::HistoryResult { request, page } => {
                 self.history_response(request, Ok(crate::responses::HistoryPage::Messages(page)))
             }
@@ -207,27 +238,24 @@ impl Step<'_> {
                 status,
                 error,
             } => {
-                if self.core.requests.get(&request).is_some_and(|r| !r.stale())
-                    && status == Failure::Status(409)
-                {
-                    match error.as_deref() {
-                        Some("history_generation_changed") => {
-                            self.core.requests.remove(&request);
-                            self.reset_history(None);
-                            return;
+                if self.core.requests.get(&request).is_some_and(|r| !r.stale()) {
+                    if is_generation_conflict(status.http_status(), error.as_deref()) {
+                        self.core.requests.remove(&request);
+                        self.reset_history(None);
+                        return;
+                    }
+                    if status == Failure::Status(409)
+                        && error.as_deref() == Some("snapshot_expired")
+                    {
+                        if let Some(Request::History { channel, page, .. }) =
+                            self.core.requests.remove(&request)
+                        {
+                            self.expire_window(channel, page != Page::Latest);
                         }
-                        Some("snapshot_expired") => {
-                            if let Some(Request::History { channel, page, .. }) =
-                                self.core.requests.remove(&request)
-                            {
-                                self.expire_window(channel, page != Page::Latest);
-                            }
-                            return;
-                        }
-                        _ => {}
+                        return;
                     }
                 }
-                self.history_response(request, Err(status));
+                self.history_response(request, Err((status, error.as_deref())));
             }
             Input::Ack { request, message } => self.send_response(request, Ok(message)),
             Input::SendFailed {
@@ -236,10 +264,125 @@ impl Step<'_> {
                 retry_after_ms,
                 error,
             } => self.send_response(request, Err((status, retry_after_ms, error))),
+            Input::DropRequest { request } => {
+                if let Some(removed) = self.core.requests.remove(&request) {
+                    self.metadata_changed = true;
+                    if let Request::History {
+                        channel,
+                        page,
+                        stale: false,
+                        ..
+                    } = removed
+                        && let Some(c) = self.core.channels.get(&channel)
+                    {
+                        let matches = match page {
+                            Page::Latest => c.latest == Some(request),
+                            Page::Before => c.older == Some(request),
+                            Page::After => c.fill == Some(request),
+                        };
+                        if matches {
+                            let c = self.channel(channel);
+                            match page {
+                                Page::Latest => c.latest = None,
+                                Page::Before => c.older = None,
+                                Page::After => c.fill = None,
+                            }
+                        }
+                    }
+                }
+            }
             Input::TimerElapsed { id } => self.timer_elapsed(id),
             _ => {}
         }
     }
+    fn socket_closed(&mut self, connection: Token, code: u16, report_organization: bool) {
+        if self.core.session.connection != Some(connection) {
+            return;
+        }
+        if code == 4003 {
+            if report_organization {
+                self.out
+                    .effects
+                    .push(Effect::ReportOrganizationUnavailable {
+                        socket: Some(ClosedSocket { connection, code }),
+                    });
+            } else {
+                self.organization_unavailable();
+            }
+            return;
+        }
+        self.finish_socket_close(code == 4001);
+    }
+
+    fn membership_checked(&mut self, connection: Token, status: Option<u16>, error: Option<&str>) {
+        if self.core.session.connection != Some(connection) || !self.core.membership_probe_pending {
+            return;
+        }
+        self.core.membership_probe_pending = false;
+        match access_outcome(
+            AccessEndpoint::Organization,
+            AccessLifetime::Current,
+            status,
+            error,
+        ) {
+            AccessOutcome::OrganizationUnavailable => {
+                self.out
+                    .effects
+                    .push(Effect::ReportOrganizationUnavailable { socket: None });
+            }
+            AccessOutcome::AccountEnded => self.finish_socket_close(true),
+            _ => self.finish_socket_close(false),
+        }
+    }
+
+    fn finish_socket_close(&mut self, account_ended: bool) {
+        self.core.session.connection = None;
+        self.core.session.connected = false;
+        self.core.membership_probe_pending = false;
+        self.core.socket_replies.clear();
+        for id in self.ids() {
+            if self
+                .core
+                .channel(id)
+                .is_some_and(|c| c.subscription.is_some())
+            {
+                self.channel(id).subscription = None;
+            }
+        }
+        if account_ended {
+            self.stop(true);
+            return;
+        }
+        let attempt = self.core.session.reconnect_attempt;
+        self.core.session.reconnect_attempt += 1;
+        let n = self.wait(Purpose::ReconnectBackoff, None, attempt);
+        self.core.session.reconnect_wait = Some(n);
+    }
+
+    fn socket_frame(&mut self, connection: Token, event: ServerEvent) {
+        if self.core.session.connection != Some(connection) {
+            self.direct = true;
+            return;
+        }
+        match self.core.socket_replies.route(&event, &self.core.channels) {
+            Route::Sync(subscription) => {
+                self.event(connection, event, subscription);
+                self.out.socket_delivery = Some(SocketDelivery::Sync { subscription });
+            }
+            Route::Activity => {
+                self.direct = true;
+                self.out.socket_delivery = Some(SocketDelivery::Activity);
+            }
+            Route::Reconnect if self.core.session.connected => {
+                self.finish_socket_close(false);
+                self.out
+                    .effects
+                    .push(Effect::CloseConnection { connection });
+            }
+            _ => self.direct = true,
+        }
+    }
+
     fn event(&mut self, connection: Token, event: ServerEvent, subscription: Option<Token>) {
         if self.core.session.connection != Some(connection) || !self.core.session.connected {
             return;
@@ -305,16 +448,7 @@ impl Step<'_> {
                     return;
                 }
                 if caught_up_seq < sub.after {
-                    self.out.effects.push(Effect::Unsubscribe { channel: id });
-                    self.invalidate(id, true);
-                    let pending = self.channel(id).pending.clone();
-                    let pending = self.interrupt_pending_sends(&pending);
-                    *self.channel(id) = ChannelView {
-                        watched: true,
-                        pending,
-                        ..ChannelView::default()
-                    };
-                    self.history(id, Page::Latest, None);
+                    self.restart_channel_history(id);
                 } else {
                     let c = self.channel(id);
                     if !sub.confirmed || sub.watermark != caught_up_seq {
@@ -382,5 +516,68 @@ mod tests {
             assert_eq!(view.latest, None, "{case}");
             assert_eq!(view.history_error, !stale, "{case}");
         }
+    }
+
+    #[test]
+    fn drop_request_removes_active_and_stale_requests_without_changing_channel_state() {
+        let channel = Uuid::from_u128(1);
+        let self_id = Uuid::from_u128(2);
+        let client_message_id = Uuid::from_u128(3);
+        let step = |core: &mut Core, input| {
+            core.step(StepInput {
+                input,
+                refresh_mention_names: false,
+            })
+        };
+
+        let mut core = Core::new(self_id);
+        step(&mut core, Input::SessionStart { self_id });
+        step(&mut core, Input::Watch { channel });
+        let latest = core.channel(channel).unwrap().latest.unwrap();
+        assert_eq!(core.request_count(), 1);
+
+        // Dropping an active history request removes it without setting history_error.
+        step(&mut core, Input::DropRequest { request: latest });
+        assert!(core.request(latest).is_none());
+        assert_eq!(core.request_count(), 0);
+        let view = core.channel(channel).unwrap();
+        assert_eq!(view.latest, None);
+        assert!(!view.history_error);
+
+        // Dropping a stale history request leaves a newer active request intact.
+        step(&mut core, Input::Refresh { channel });
+        let old_req = core.channel(channel).unwrap().latest.unwrap();
+        step(&mut core, Input::ChannelReset { channel });
+        let new_req = core.channel(channel).unwrap().latest.unwrap();
+        assert_ne!(old_req, new_req);
+        assert_eq!(core.request_count(), 2);
+        step(&mut core, Input::DropRequest { request: old_req });
+        assert!(core.request(old_req).is_none());
+        assert_eq!(core.channel(channel).unwrap().latest, Some(new_req));
+        assert_eq!(core.request_count(), 1);
+        step(&mut core, Input::DropRequest { request: new_req });
+        assert_eq!(core.request_count(), 0);
+
+        // Dropping an active send request removes it while preserving the pending row as Sending.
+        step(
+            &mut core,
+            Input::UserSend {
+                channel,
+                client_message_id,
+                body: "hello".to_owned(),
+                reply_to: None,
+                topic_name: None,
+                reply_root_id: None,
+            },
+        );
+        let send_req = core.channel(channel).unwrap().pending[0].request;
+        assert_eq!(core.request_count(), 1);
+        step(&mut core, Input::DropRequest { request: send_req });
+        assert!(core.request(send_req).is_none());
+        assert_eq!(core.request_count(), 0);
+        assert_eq!(
+            core.channel(channel).unwrap().pending[0].state,
+            PendingState::Sending
+        );
     }
 }

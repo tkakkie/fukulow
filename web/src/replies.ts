@@ -1,7 +1,9 @@
 import * as api from './api'
+import { createChannelAccess, type ChannelAccess } from './channel-access'
 import { createRequestDeadlines } from './request-deadlines'
 import { knownMessageState } from './identity-order'
 import { observeGeneration } from './observe-generation'
+import { isBelowMutationFloor, observeReadAccess } from './projection-read-fences'
 import type { Message, ReplyChainPage, ReplyChainQuery, Result } from './api'
 import type { createSync } from './sync'
 import { REPLY_MESSAGE_LIMIT, type ChannelState } from './protocol-types'
@@ -34,7 +36,8 @@ const chain = (anchor: Message, channel: ChannelState | undefined) => ({ anchor,
 type Chain = ReturnType<typeof chain>
 
 /** One open chain per Channel; projection records settle sends but never enter sync's confirmed window. */
-export function createReplies(sync: Sync, options: { api: RepliesApi; requestTimeoutMs?: number }) {
+export function createReplies(sync: Sync, options: { api: RepliesApi; requestTimeoutMs?: number; channelAccess?: ChannelAccess }) {
+  const channelAccess = options.channelAccess ?? sync.channelAccess ?? createChannelAccess()
   const canonical = (channel: string, held: Message | undefined, incoming: Message) =>
     knownMessageState(sync.get().channels[channel], held, incoming)
   const chains = new Map<string, Chain>()
@@ -140,8 +143,15 @@ export function createReplies(sync: Sync, options: { api: RepliesApi; requestTim
     previous = next
     if (changed.size) notify(changed)
   })
+  const stopAccess = channelAccess.subscribe(change => {
+    if (change.kind !== 'revoke') return
+    const w = chains.get(change.channelId)
+    if (w) { release(w); chains.delete(change.channelId) }
+    deadlines.cancel(change.channelId)
+    notify(new Set([change.channelId]))
+  })
   const current = (channel: string, w: Chain) => !closed && sync.get().running &&
-    sync.get().organization === 'available' && chains.get(channel) === w &&
+    sync.get().organization === 'available' && !channelAccess.isRevoked(channel) && chains.get(channel) === w &&
     sync.get().channels[channel]?.watched === true && sync.get().channels[channel]?.state !== 'unavailable'
   const release = (w: Chain) => { w.messages.clear(); w.anchor = { ...w.anchor, body: '' } }
   function invalidate(w: Chain, after: number) {
@@ -160,18 +170,21 @@ export function createReplies(sync: Sync, options: { api: RepliesApi; requestTim
     if (!w || !current(channel, w) || w.loading || (!w.hasMore && !w.restart)) return
     const requestedAfter = w.restart ? w.restartAfter : w.after
     const requestedW = w.restart ? undefined : w.asOfSeq
-    const mutationFloor = sync.get().channels[channel]?.mutationSeq ?? 0
+    const startedMutationSeq = sync.get().channels[channel]?.mutationSeq ?? 0
     const versionEpoch = sync.get().channels[channel]?.versionEpoch
+    const accessGen = channelAccess.generation(channel)
     const token = Symbol(), session = sessionToken
     w.read = token; w.loading = true; w.error = false; notify(new Set([channel]))
-    const isCurrent = () => current(channel, w) && w.read === token && sync.get().channels[channel]?.versionEpoch === versionEpoch
+    const isCurrent = () => current(channel, w) && channelAccess.isCurrent(channel, accessGen) && w.read === token && sync.get().channels[channel]?.versionEpoch === versionEpoch
     const anchor = w.anchor.id, generation = sync.get().historyGeneration
-    const operation = Promise.resolve().then(() => options.api.listReplyChain(channel, anchor, { history_generation: generation, as_of_seq: requestedW, after_seq: requestedAfter }))
-      .catch((): Result<ReplyChainPage> => ({ ok: false, kind: 'network' }))
-    // C6 late 401 and C10 remain authoritative for this Account Session, even after timeout or unwatch.
-    void operation.then(r => {
-      if (session === sessionToken) sync.reportAccess(r, sync)
-    })
+    const operation = channelAccess.defer(
+      channel,
+      accessGen,
+      () => options.api.listReplyChain(channel, anchor, { history_generation: generation, as_of_seq: requestedW, after_seq: requestedAfter }),
+      { ok: false, kind: 'network' } as Result<ReplyChainPage>,
+      isCurrent,
+    )
+    observeReadAccess(sync, operation, session, () => sessionToken)
     const apply = operation.then(result => {
       if (!isCurrent()) return
       w.loading = false
@@ -181,10 +194,11 @@ export function createReplies(sync: Sync, options: { api: RepliesApi; requestTim
       })
       if (observed === 'stale') return
       const state = sync.get().channels[channel]
-      const mutationSeq = state?.mutationSeq ?? 0
-      const floor = mutationFloor < mutationSeq ? mutationSeq : state?.moveSeq ?? 0
-      if (result.ok && result.data.as_of_seq < floor) result = { ok: false, kind: 'http', status: 409, error: 'snapshot_expired' }
+      if (result.ok && isBelowMutationFloor(result.data.as_of_seq, startedMutationSeq, state)) {
+        result = { ok: false, kind: 'http', status: 409, error: 'snapshot_expired' }
+      }
       if (!result.ok && result.kind === 'http' && result.error === 'snapshot_expired' && !restarted) {
+        const mutationSeq = state?.mutationSeq ?? 0
         w.messages.clear(); w.asOfSeq = undefined; w.moveBaseline = undefined; w.after = 0; w.hasMore = true
         if (!w.restart) { w.restart = true; w.restartAfter = 0 }
         // Edit/Delete can leave complete current stream records. A Move restart keeps the chain hidden until its page arrives.
@@ -243,6 +257,7 @@ export function createReplies(sync: Sync, options: { api: RepliesApi; requestTim
       notify(new Set([channel]))
     })
     const deadline = deadlines.start<void>(undefined, {
+      channel,
       timeoutMs: options.requestTimeoutMs ?? 30_000,
       onTimeout() {
         if (isCurrent()) { w.read = Symbol(); w.loading = false; w.error = true; notify(new Set([channel])) }
@@ -263,8 +278,9 @@ export function createReplies(sync: Sync, options: { api: RepliesApi; requestTim
     return promise
   }
   function snapshot(channel: string) {
-    const w = closed ? undefined : chains.get(channel)
-    const c = closed ? undefined : sync.get().channels[channel]
+    const revoked = channelAccess.isRevoked(channel)
+    const w = closed || revoked ? undefined : chains.get(channel)
+    const c = closed || revoked ? undefined : sync.get().channels[channel]
     const topicMessage = w?.messages.values().next().value ?? (w?.anchorCurrent ? w.anchor : undefined)
     const topicId = topicMessage?.topic_id ?? null
     return { anchor: w?.anchorCurrent ? w.anchor : null, anchorId: w?.anchor.id ?? null, rootId: w?.rootId ?? null, topicId,
@@ -286,7 +302,7 @@ export function createReplies(sync: Sync, options: { api: RepliesApi; requestTim
     },
     async open(channel: string, anchor: Message) {
       if (anchor.channel_id !== channel || closed || !sync.get().running || sync.get().organization !== 'available' ||
-        !sync.get().channels[channel]?.watched || sync.get().channels[channel]?.state === 'unavailable') return
+        channelAccess.isRevoked(channel) || !sync.get().channels[channel]?.watched || sync.get().channels[channel]?.state === 'unavailable') return
       const old = chains.get(channel)
       if (old?.rootId === (anchor.reply_root_id ?? anchor.id) &&
         (old.messages.has(anchor.id) || old.anchor.id === anchor.id || old.rootId === anchor.id)) {
@@ -348,7 +364,7 @@ export function createReplies(sync: Sync, options: { api: RepliesApi; requestTim
       if (p?.reply_to && (p.replyRootId === w.rootId || p.reply_to === w.rootId || w.messages.has(p.reply_to))) return sync.getTimeline(channel).retry(clientMessageId)
     },
     replaceSession() { sessionToken++; chains.forEach(release); chains.clear(); cancelReads(); notify() },
-    close() { closed = true; unsubscribe(); chains.forEach(release); chains.clear(); cancelReads(); notify(); listeners.clear() },
+    close() { closed = true; stopAccess(); unsubscribe(); chains.forEach(release); chains.clear(); cancelReads(); notify(); listeners.clear() },
   }
 }
 export type Replies = ReturnType<typeof createReplies>

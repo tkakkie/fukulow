@@ -1,8 +1,9 @@
-import init, { WasmCore } from '../wasm/fukulow_client_core'
+import init, { WasmActivityRouting, WasmCore } from '../wasm/fukulow_client_core'
 import { createValues } from './core-values'
 import { identityOrder, rememberIdentityResponse } from './identity-order'
-import type { Message } from './api'
-import type { ChannelState, CoreResult, Input, Pending, State, SyncCore, SyncView } from './protocol-types'
+import type { Channel, Message } from './api'
+import type { ActivityNotice, Invalidation } from './activity-target'
+import type { AccessEndpoint, AccessLifetime, AccessOutcome, ChannelState, CoreResult, Failure, Input, Pending, Purpose, State, SyncCore, SyncView } from './protocol-types'
 
 // A Node micro-benchmark on a 200-Message Channel had find and Map break even at ~4 inserts and Map
 // clearly ahead at 8 (5.75 µs vs 2.38 µs); a single append pays ~1.7 µs more with the Map (#488).
@@ -12,6 +13,69 @@ let ready: Promise<void> | undefined
 /** Starts loading once; every caller shares the same outcome, so a failed load is never retried behind the error. */
 export function initCore(): Promise<void> {
   return ready ??= init().then(() => undefined)
+}
+
+export function syncDelay(purpose: Purpose, attempt: number, drawOrMs = 0): number {
+  return WasmCore.syncDelay(purpose, attempt, drawOrMs)
+}
+
+export function accessOutcome(endpoint: AccessEndpoint, lifetime: AccessLifetime, failure: { status: Failure; error?: string }): AccessOutcome {
+  const status = typeof failure.status === 'number' ? failure.status : undefined
+  return JSON.parse(WasmCore.accessOutcome(endpoint, lifetime, status, failure.error)) as AccessOutcome
+}
+
+export function isGenerationConflict(failure: { status: Failure; error?: string }): boolean {
+  const status = typeof failure.status === 'number' ? failure.status : undefined
+  return WasmCore.isGenerationConflict(status, failure.error)
+}
+
+export type ActivityFacts = {
+  kind?: Channel['kind'] | 'dm'
+  hasKindLookup?: boolean
+  watched?: boolean
+  listCovered?: boolean
+  projectionCovered?: boolean
+  afterLists?: boolean
+  asOfSeq?: number
+  mainReadSeq?: number
+  topicReadSeq?: number
+}
+type ActivityEpoch = { connection?: number; current_connection?: number | null }
+type ActivityInput =
+  | ({ type: 'notice'; event: ActivityNotice; facts?: ActivityFacts } & ActivityEpoch)
+  | ({ type: 'tick'; generation: number } & ActivityEpoch)
+  | { type: 'disconnected' | 'close' | 'invalidate_member_lists' }
+type ActivityDelay = 'first' | 'periodic' | 'reset'
+type ActivityTarget =
+  | 'channels' | 'archived-channels' | 'open-channel' | 'dms' | 'sections' | 'capabilities'
+  | 'channel-members' | 'main' | 'topic'
+type ActivityEffect =
+  | { type: 'inspect' | 'ready_targets' | 'observe_read' | 'inspect_read_projection' | 'notify_sections' | 'revoke' | 'retire_channel_members' | 'gain' }
+  | { type: 'invalidate'; target: ActivityTarget; reason: Invalidation; debounce: number; discovery: boolean | null }
+  | { type: 'invalidate_member_lists'; key: string; prefix: string; reason: Invalidation; debounce: number }
+  | { type: 'reconcile'; reason: Invalidation; first: string; ready: boolean; debounce: number; jitter: ActivityDelay | null }
+  | { type: 'arm'; generation: number; timing: ActivityDelay }
+  | { type: 'cancel' | 'disconnect_targets' | 'close_targets' }
+
+export function createActivityRoutingCore() {
+  const core = new WasmActivityRouting()
+  return {
+    step(input: ActivityInput, lifetime: AccessLifetime): ActivityEffect[] {
+      let encoded: unknown = input.type
+      if (input.type === 'notice') {
+        const { type, event, ...context } = input
+        const notice = event.type === 'channel_activity' ? { channel_activity: event.seq }
+          : event.type === 'read_position_changed' ? { read_position_changed: { read_seq: event.read_seq, topic: event.topic_id !== null } }
+            : event.type
+        encoded = { [type]: { ...context, event: notice } }
+      } else if (input.type === 'tick') {
+        const { type, ...tick } = input
+        encoded = { [type]: tick }
+      }
+      return JSON.parse(core.step(JSON.stringify(encoded), lifetime)) as ActivityEffect[]
+    },
+    delay: (timing: ActivityDelay, period: number | undefined, draw: number) => WasmActivityRouting.delay(timing, period, draw),
+  }
 }
 
 type Interned<T> = Omit<T, 'body'> & { body?: number }
@@ -47,7 +111,7 @@ const sameMessage = (a: Message, b: Message) => a.history_generation === b.histo
   (a.mentions ?? []).length === (b.mentions ?? []).length && (a.mentions ?? []).every((m, i) => m.member_id === b.mentions![i].member_id && m.name === b.mentions![i].name)
 
 export function inputMessages(input: Input): Message[] {
-  return input.type === 'event' && input.event.type === 'message' && 'message' in input.event ? [input.event.message]
+  return (input.type === 'event' || input.type === 'socket_frame') && input.event.type === 'message' && 'message' in input.event ? [input.event.message]
     : input.type === 'ack' ? [input.message]
     : input.type === 'history_result' ? input.page.messages
     : input.type === 'events_result' ? input.page.events.flatMap(e => e.type === 'message' && 'message' in e ? [e.message] : [])
@@ -62,8 +126,12 @@ export function createCore(selfId: string): SyncCore {
   return {
     get: () => view,
     request: id => read<ReturnType<SyncCore['request']>>(core.request(id)) ?? undefined,
+    requestCount: () => core.requestCount(),
+    canDetachSend: request => core.canDetachSend(request),
     timer: id => read<ReturnType<SyncCore['timer']>>(core.timer(id)) ?? undefined,
     hasPending: () => core.hasPending(),
+    historyIssue: () => core.historyIssue(),
+    subscribeIssued: (connection, channel, id) => core.subscribeIssued(connection, coreId(channel), id),
     step(input: Input): CoreResult {
       const out = read<Delta>(core.step(JSON.stringify(coreInput(input))))
       const { bodies } = out
@@ -126,7 +194,9 @@ export function createCore(selfId: string): SyncCore {
       }
       const effects = out.effects.map(e => e.type === 'send' ? expandBody<Send>(e, bodies) : e)
       return { effects, changedChannels: new Set(out.changedChannels), records,
-        ...(out.moves ? { moves: out.moves } : {}), stateChanged: out.stateChanged }
+        ...(out.moves ? { moves: out.moves } : {}),
+        ...(out.socketDelivery ? { socketDelivery: out.socketDelivery } : {}),
+        ...(out.historyObservation ? { historyObservation: out.historyObservation } : {}), stateChanged: out.stateChanged }
     },
   }
 }

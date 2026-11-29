@@ -61,3 +61,34 @@ setInterval(() => {}, 1000);
   assert.equal(server.signalCode, 'SIGKILL');
   assert.equal(await stopMeasuredServer(server, 50), false);
 });
+
+test('only B arms pass the bound notice permit override to the measured process', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'revocation-permits-'));
+  t.after(() => rmSync(dir, { force: true, recursive: true }));
+  const script = join(dir, 'server');
+  writeFileSync(script, `#!${process.execPath}
+console.log(process.env.FUKULOW_MEASUREMENT_NOTICE_PERMITS ?? 'absent');
+`, { mode: 0o700 });
+  for (const permits of [undefined, 12, 15] as const) {
+    const child = spawnMeasuredServer(script, dir, 20000, 'stub', 'stub', true, [], undefined, permits);
+    let output = '';
+    child.stdout!.on('data', data => { output += data; });
+    assert.deepEqual(await once(child, 'close'), [0, null]);
+    assert.equal(output.trim(), permits === undefined ? 'absent' : String(permits));
+  }
+});
+
+test('a parent notice permit override reaches neither arm A nor a non-M1 run', async t => {
+  const key = 'FUKULOW_MEASUREMENT_NOTICE_PERMITS';
+  const previous = process.env[key];
+  process.env[key] = '15';
+  t.after(() => {
+    if (previous === undefined) delete process.env[key];
+    else process.env[key] = previous;
+  });
+  for (const permits of [9, undefined] as const) {
+    const child = spawnMeasuredServer(process.execPath, import.meta.dirname, 20000, 'stub', 'stub', true,
+      [process.execPath, '-e', `if (process.env.${key} !== undefined) process.exit(1)`, '--'], undefined, permits);
+    assert.deepEqual(await once(child, 'close'), [0, null], permits === 9 ? 'arm A' : 'non-M1');
+  }
+});

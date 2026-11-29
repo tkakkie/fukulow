@@ -10,6 +10,7 @@ export async function checkHealth(fetchFn: typeof fetch = fetch): Promise<boolea
 
 import { rememberIdentityResponse } from './identity-order'
 import type { components } from './api-schema'
+import type { HistoryObservation } from './protocol-types'
 
 export type AccountIdentity = components['schemas']['AccountIdentity']
 export type Identity = components['schemas']['Identity']
@@ -19,6 +20,25 @@ export type SignInRequest = components['schemas']['SignInRequest']
 /** Result of an API call. `network` covers fetch failures and 5xx, including admission 503
  * (retryable with the same client_message_id, never a definite send refusal or "signed out"). */
 export type Result<T> = { ok: true; data: T } | { ok: false; kind: 'http'; status: number; error?: string; retryAfterMs?: number } | { ok: false; kind: 'network'; error?: string; retryAfterMs?: number }
+
+export function normalizedFailure(result: Extract<Result<unknown>, { ok: false }>) {
+  return result.kind === 'http'
+    ? { status: result.status, error: typeof result.error === 'string' ? result.error : undefined }
+    : { status: 'network' as const }
+}
+
+export function readHistoryGeneration(data: unknown): { generation: string } | undefined {
+  if (data && typeof data === 'object' && 'history_generation' in data) {
+    const generation = data.history_generation
+    if (typeof generation === 'string') return { generation }
+  }
+}
+
+export function historyObservation(result: Result<unknown>): HistoryObservation {
+  return result.ok
+    ? { kind: 'success', ...readHistoryGeneration(result.data) }
+    : { kind: 'failure', ...normalizedFailure(result) }
+}
 
 // Bound 5xx body reads (used only when Retry-After is absent) so stalled responses cannot hang callers.
 const SERVER_ERROR_BODY_TIMEOUT_MS = 1000
@@ -146,6 +166,11 @@ const querySuffix = (query: object) => {
 
 export const getOrganizationMe = (organizationId: string, f: typeof fetch = fetch, signal?: AbortSignal) =>
   call<Identity>(f, `${orgPath(organizationId)}/me`, { cache: 'no-store', ...(signal ? { signal } : {}) }, true)
+
+export type { StartupResponse } from './api-schema'
+export const getStartup = (organizationId: string, channelId: string | null, f: typeof fetch = fetch, signal?: AbortSignal) =>
+  call<components['schemas']['StartupResponse']>(f,
+    `${orgPath(organizationId)}/startup${querySuffix({ channel_id: channelId ?? undefined })}`, { cache: 'no-store', signal }, true)
 
 export const isSessionEnded = (r: Result<unknown>) =>
   !r.ok && r.kind === 'http' && r.status === 401

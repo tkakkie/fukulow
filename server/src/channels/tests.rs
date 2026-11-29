@@ -16,6 +16,7 @@ use std::sync::{
 use tower::ServiceExt;
 
 pub(super) mod archive;
+mod create;
 mod guest_members;
 mod managers;
 mod member_access;
@@ -25,7 +26,6 @@ mod name_nonempty;
 mod name_whitespace;
 mod names;
 mod role_changes;
-mod sections_storage;
 mod visibility;
 
 struct RecheckObservation {
@@ -53,11 +53,19 @@ impl RecheckObservation {
 }
 
 async fn router(pool: &PgPool) -> Router {
-    crate::app(AppState::for_test(pool.clone()).await)
+    crate::app(AppState::for_test(pool.clone()).await, Default::default())
 }
 
 pub(crate) async fn body(response: Response) -> Value {
     serde_json::from_slice(&to_bytes(response.into_body(), 64 * 1024).await.unwrap()).unwrap()
+}
+
+async fn expect_error(response: Response, status: StatusCode, code: &str) {
+    let actual = response.status();
+    assert_eq!(
+        (actual, body(response).await),
+        (status, json!({"error":code}))
+    );
 }
 
 pub(crate) async fn request(
@@ -168,7 +176,7 @@ async fn channels_require_authentication_without_database_access() {
     let pool = sqlx::postgres::PgPoolOptions::new()
         .connect_lazy("postgres://unused:unused@127.0.0.1:1/unused")
         .unwrap();
-    let app = crate::app(AppState::with_test_pool(pool));
+    let app = crate::app(AppState::with_test_pool(pool), Default::default());
     for method in ["GET", "POST"] {
         for authorization in [None, Some("Bearer invalid"), Some("Basic invalid")] {
             let mut request = Request::builder()

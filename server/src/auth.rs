@@ -21,6 +21,8 @@ mod admission_tests;
 mod cleanup;
 #[cfg(test)]
 mod credential_tests;
+#[cfg(test)]
+mod internal_error_tests;
 pub mod invites;
 pub mod members;
 mod password;
@@ -29,6 +31,7 @@ pub mod security;
 mod text_input_tests;
 use password::{PasswordWorkers, check_password, hash_password};
 mod session;
+pub(crate) use session::report_session_check_failure;
 mod throttle;
 pub use cleanup::SessionCleanup;
 pub use session::{SessionChanges, SubscriptionRecheck, SubscriptionScope};
@@ -54,13 +57,55 @@ pub struct ApiError(
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ApiErrorDetail {
+    OrganizationUnavailable,
+    ChannelNotFound,
+    ChannelNameAlreadyExists,
+    DmPeerDeactivated,
+    DmPeerAccessLapsed,
+    LockContention,
     RetryAfter(std::time::Duration),
     LockNotAvailable,
 }
 
 impl ApiError {
     pub(crate) fn organization_unavailable() -> Self {
-        Self(StatusCode::NOT_FOUND, "organization_unavailable", None)
+        Self(
+            StatusCode::NOT_FOUND,
+            "organization_unavailable",
+            Some(ApiErrorDetail::OrganizationUnavailable),
+        )
+    }
+
+    pub(crate) fn channel_not_found() -> Self {
+        Self(
+            StatusCode::NOT_FOUND,
+            "channel not found",
+            Some(ApiErrorDetail::ChannelNotFound),
+        )
+    }
+
+    pub(crate) fn channel_name_already_exists() -> Self {
+        Self(
+            StatusCode::CONFLICT,
+            "channel name already exists",
+            Some(ApiErrorDetail::ChannelNameAlreadyExists),
+        )
+    }
+
+    pub(crate) fn dm_peer_deactivated() -> Self {
+        Self(
+            StatusCode::CONFLICT,
+            "dm_peer_deactivated",
+            Some(ApiErrorDetail::DmPeerDeactivated),
+        )
+    }
+
+    pub(crate) fn dm_peer_access_lapsed() -> Self {
+        Self(
+            StatusCode::CONFLICT,
+            "dm_peer_access_lapsed",
+            Some(ApiErrorDetail::DmPeerAccessLapsed),
+        )
     }
 
     pub(crate) fn forbidden() -> Self {
@@ -72,7 +117,11 @@ impl ApiError {
     }
 
     pub(crate) fn lock_contention() -> Self {
-        Self(StatusCode::SERVICE_UNAVAILABLE, "lock_contention", None)
+        Self(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "lock_contention",
+            Some(ApiErrorDetail::LockContention),
+        )
     }
 
     // Opt in inside a writer's transaction body, before COMMIT is attempted.
@@ -84,7 +133,7 @@ impl ApiError {
     }
 
     pub(crate) fn is_lock_contention(&self) -> bool {
-        self.0 == StatusCode::SERVICE_UNAVAILABLE && self.1 == "lock_contention"
+        self.2 == Some(ApiErrorDetail::LockContention)
     }
 
     fn unauthorized() -> Self {
@@ -135,6 +184,22 @@ impl From<sqlx::Error> for ApiError {
             "internal error",
             lock_unavailable.then_some(ApiErrorDetail::LockNotAvailable),
         )
+    }
+}
+
+impl From<crate::database::InternalError> for ApiError {
+    fn from(error: crate::database::InternalError) -> Self {
+        if let crate::database::InternalError::Db(error) = error {
+            return Self::from(error);
+        }
+        crate::report_internal_failure(&error);
+        Self(StatusCode::INTERNAL_SERVER_ERROR, "internal error", None)
+    }
+}
+
+impl From<tokio::task::JoinError> for ApiError {
+    fn from(error: tokio::task::JoinError) -> Self {
+        crate::database::InternalError::from(error).into()
     }
 }
 
@@ -737,7 +802,7 @@ impl FromRequestParts<AppState> for Auth {
         )
         .await?
         .ok_or_else(ApiError::unauthorized)?;
-        let unavailable = || ApiError(StatusCode::NOT_FOUND, "organization_unavailable", None);
+        let unavailable = ApiError::organization_unavailable;
         let auth = Self {
             identity: Identity {
                 organization: Organization {
@@ -781,9 +846,7 @@ impl DeferredOrganizationAuth {
     fn from_auth_result(result: Result<Auth, ApiError>) -> Result<Self, ApiError> {
         match result {
             Ok(auth) => Ok(Self(Some(auth))),
-            Err(error)
-                if error.0 == StatusCode::NOT_FOUND && error.1 == "organization_unavailable" =>
-            {
+            Err(error) if error.2 == Some(ApiErrorDetail::OrganizationUnavailable) => {
                 Ok(Self(None))
             }
             Err(error) => Err(error),
@@ -816,7 +879,7 @@ pub async fn deactivate_member(
     state: &AppState,
     organization: Uuid,
     account: Uuid,
-) -> Result<(), sqlx::Error> {
+) -> Result<(), crate::database::InternalError> {
     let state = state.clone();
     tokio::spawn(async move {
         let revision = crate::database::organization(&state.pool, organization, async |tx: &mut sqlx::PgConnection| {
@@ -831,7 +894,7 @@ pub async fn deactivate_member(
             state.session_changes.recheck_subscriptions(&state.pool, SubscriptionScope::Member(organization, member)).await;
         }
         Ok(())
-    }).await.map_err(|_|sqlx::Error::WorkerCrashed)?
+    }).await.map_err(crate::database::InternalError::from)?
 }
 
 // Cross-module trigger tests mutate Membership through its owning module.
@@ -948,9 +1011,7 @@ pub async fn sign_out(
     };
     #[cfg(test)]
     let revocation = crate::database::test_inherit_acquisitions(revocation);
-    tokio::spawn(revocation)
-        .await
-        .map_err(|_| ApiError::from(sqlx::Error::WorkerCrashed))??;
+    tokio::spawn(revocation).await??;
     let mut response = (
         StatusCode::NO_CONTENT,
         [
@@ -978,12 +1039,9 @@ mod tests {
 
     #[test]
     fn deferred_organization_auth_rejects_other_errors_unchanged() {
-        let deferred = DeferredOrganizationAuth::from_auth_result(Err(ApiError(
-            StatusCode::NOT_FOUND,
-            "organization_unavailable",
-            None,
-        )))
-        .unwrap();
+        let deferred =
+            DeferredOrganizationAuth::from_auth_result(Err(ApiError::organization_unavailable()))
+                .unwrap();
         assert!(deferred.0.is_none());
         for (status, code) in [
             (StatusCode::NOT_FOUND, "scoped_session_unavailable"),
@@ -1002,6 +1060,25 @@ mod tests {
             assert_eq!(error.1, code);
             assert_eq!(error.2, retry);
         }
+    }
+
+    #[test]
+    fn typed_auth_error_matches_ignore_error_text() {
+        let mut typed = ApiError::organization_unavailable();
+        typed.1 = "renamed";
+        assert!(
+            DeferredOrganizationAuth::from_auth_result(Err(typed)).is_ok_and(|d| d.0.is_none())
+        );
+        let untyped = ApiError(StatusCode::NOT_FOUND, "organization_unavailable", None);
+        assert!(DeferredOrganizationAuth::from_auth_result(Err(untyped)).is_err());
+
+        let mut typed = ApiError::lock_contention();
+        typed.1 = "renamed";
+        assert!(typed.is_lock_contention());
+        assert!(
+            !ApiError(StatusCode::SERVICE_UNAVAILABLE, "lock_contention", None)
+                .is_lock_contention()
+        );
     }
 
     // The real app uses the process-global PASSWORD_WORKERS. These saturation tests
@@ -1267,10 +1344,13 @@ mod tests {
         let pool = sqlx::postgres::PgPoolOptions::new()
             .connect_lazy("postgres://unused:unused@127.0.0.1:1/unused")
             .unwrap();
-        let app = crate::app(AppState {
-            sign_in_throttle: throttle,
-            ..AppState::with_test_pool(pool)
-        });
+        let app = crate::app(
+            AppState {
+                sign_in_throttle: throttle,
+                ..AppState::with_test_pool(pool)
+            },
+            Default::default(),
+        );
         let request = Request::post("/api/v1/session")
             .extension(ConnectInfo(
                 "[2001:db8:abcd:1:ffff:ffff:ffff:ffff]:1234"

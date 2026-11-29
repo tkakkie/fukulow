@@ -13,8 +13,11 @@ import { encloseClockBrackets, intersectClockBrackets, runUncertaintyMs, THRESHO
 import { installGate, removeDatabase, seedMembers, Session, startDatabase, waitReady, type Database } from './revocation-burst-db.ts';
 import { Relay } from './revocation-burst-relay.ts';
 import { startRssSampler } from './revocation-burst-rss.ts';
-import { emptyLog, readLogLine } from './revocation-holds-log.ts';
+import { emptyLog, readLogLine, type ServerPoolSample } from './revocation-holds-log.ts';
 import { BYSTANDERS, CELLS, DURATIONS, restoreAccount, runId, stallBody, targetSockets, TIMELINE, type PlannedRun, type Stall } from './revocation-holds-plan.ts';
+import { M1PoolStopped, poolStopMonitor, sendAdmission } from './revocation-holds-m1-stop.ts';
+import { stallReadouts } from './revocation-holds-m1-readouts.ts';
+import type { M1Slot } from './revocation-holds-m1-plan.ts';
 import { NativeStall } from './revocation-holds-native-stall.ts';
 import { requirePreflight, requireReadbacks, requireSendBuffers, startStall, targetSendBuffers, type Setup } from './revocation-holds-setup.ts';
 import { reconcileStall, type StallSend, type StallSnapshot } from './revocation-holds-e6.ts';
@@ -91,7 +94,7 @@ async function calibrateClock(base: string, samples: number[], walls: (number | 
 
 type Context = {
   binary: string; helperBinary: string; output: string; stall: Stall; active: Active; interrupted: () => boolean;
-  setup: Setup; linuxPlacement: boolean; overhead?: 'on' | 'off'; preflightVolume?: number; e6ObserveMs?: number;
+  setup: Setup; linuxPlacement: boolean; overhead?: 'on' | 'off'; preflightVolume?: number; e6ObserveMs?: number; m1?: { slot: M1Slot; markSampled: () => void };
 };
 
 type CheckPlacement = ReturnType<typeof recordPlacement>;
@@ -110,7 +113,8 @@ async function startServer(ctx: Context, dir: string, check: CheckPlacement, sen
   const relayPort = await relay.listen();
   const appPort = 20000 + Math.floor(Math.random() * 20000);
   const setupToken = randomBytes(16).toString('hex');
-  const server = spawnMeasuredServer(ctx.binary, dir, appPort, setupToken, url('fukulow_app', db.appPassword, relayPort), ctx.overhead !== 'off', prefix, sendBuffer);
+  const server = spawnMeasuredServer(ctx.binary, dir, appPort, setupToken, url('fukulow_app', db.appPassword, relayPort),
+    ctx.overhead !== 'off', prefix, sendBuffer, ctx.m1?.slot.arm);
   ctx.active.server = server;
   const watcher = ctx.overhead && watchTrace(server.tracePath);
   if (watcher) ctx.active.stopWatchingTrace = watcher.stop;
@@ -119,7 +123,13 @@ async function startServer(ctx: Context, dir: string, check: CheckPlacement, sen
   const file = createWriteStream(resolve(dir, 'server.log'));
   const logsClosed = new Promise<void>(done => server.once('close', () => file.end(done)));
   const log = emptyLog();
-  for (const stream of [server.stdout!, server.stderr!]) createInterface({ input: stream }).on('line', line => { file.write(line + '\n'); readLogLine(log, line, now()); });
+  const poolEvents: { sample?: (sample: ServerPoolSample) => void } = {};
+  for (const stream of [server.stdout!, server.stderr!]) createInterface({ input: stream }).on('line', line => {
+    file.write(line + '\n');
+    const before = log.pool.length;
+    readLogLine(log, line, now());
+    if (log.pool.length > before) poolEvents.sample?.(log.pool[before]);
+  });
   const base = `http://127.0.0.1:${appPort}`;
   for (let i = 0; ; i++) {
     if (spawnError || server.exitCode !== null || server.signalCode !== null || i > 100) throw new Error('server did not start');
@@ -127,12 +137,13 @@ async function startServer(ctx: Context, dir: string, check: CheckPlacement, sen
     await sleep(200);
   }
   check('server', () => server.pid);
-  return { db, relay, appPort, setupToken, log, logsClosed, base, server, arrivals: watcher ? watcher.arrivals : undefined };
+  return { db, relay, appPort, setupToken, log, logsClosed, poolEvents, base, server, arrivals: watcher ? watcher.arrivals : undefined };
 }
 
 type Request = (method: string, path: string, token: string, body?: unknown) => Promise<{ status: number; json: () => unknown }>;
-const requester = (base: string): Request => async (method, path, token, body) => {
-  const response = await fetch(base + path, { method, headers: { Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(30_000) });
+const requester = (base: string, cancel?: AbortSignal): Request => async (method, path, token, body) => {
+  const timeout = AbortSignal.timeout(30_000);
+  const response = await fetch(base + path, { method, headers: { Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined, signal: cancel ? AbortSignal.any([cancel, timeout]) : timeout });
   const text = await response.text();
   return { status: response.status, json: () => JSON.parse(text) as unknown };
 };
@@ -258,6 +269,7 @@ async function prepare(ctx: Context, run: PlannedRun, dir: string, expected: Ret
   const clockStart = await calibrate();
   const helperStart = await startStall(() => helper.calibrate());
   sockets.requireTargetsOpen();
+  ctx.m1?.markSampled();
   const rss: { at: number; kb: number }[] = [];
   const sampler = startRssSampler(started.server, async signal => Number((await exec('ps', ['-o', 'rss=', '-p', String(started.server.pid)], { signal })).stdout.trim()), rss);
   ctx.active.stopSampling = sampler.stop;
@@ -284,6 +296,29 @@ export async function measure(ctx: Context, run: PlannedRun, attemptId = runId(r
   const stallErrors: string[] = [];
   const stallSends: StallSend[] = [];
   const observeMs = ctx.e6ObserveMs ?? 0;
+  const cancel = ctx.m1 ? new AbortController() : undefined;
+  if (cancel) {
+    if (ctx.interrupted()) throw new Error('Measurement interrupted');
+    ctx.active.interruptExtension = () => cancel.abort(new Error('Measurement interrupted'));
+  }
+  const monitor = cancel && poolStopMonitor(clockStart?.wall, stop => cancel.abort(new M1PoolStopped(stop)));
+  if (monitor) started.poolEvents.sample = monitor.sample;
+  let pauseAck: ClockSample | undefined, resumeAck: ClockSample | undefined;
+  const schedule: typeof at = cancel
+    ? async (time, work) => {
+      await delay(Math.max(0, time - now()), undefined, { signal: cancel.signal });
+      cancel.signal.throwIfAborted();
+      return work();
+    }
+    : at;
+  const timedFixture = cancel ? { ...fixture, request: requester(started.base, cancel.signal) } : fixture;
+  let snapshot: StallSnapshot = { error: 'server did not stop before the persistence snapshot' };
+  const snapshotBeforeRemoval = (db: Database) => { snapshot = snapshotStallRows(db, fixture.org, fixture.stallChannel); };
+  const reconcile = (e6Observation: NonNullable<HoldsRun['e6Observation']>) => reconcileStall({
+    stall: ctx.stall, preflightVolume: ctx.preflightVolume, cell: run.cell, sends: stallSends,
+    snapshot, targets: sockets.targets, observation: e6Observation,
+  });
+
   const stallStep = <T>(step: string, work: Promise<T>) => work.catch(error => {
     stallErrors.push(`${step}: ${(error as Error).message}`);
     return undefined;
@@ -292,97 +327,145 @@ export async function measure(ctx: Context, run: PlannedRun, attemptId = runId(r
   const gate = async (failing: boolean): Promise<[number, number]> => {
     const before = now();
     if (run.kind === 'fault' && !await control.run(`UPDATE public.fk592_control SET failing = ${failing};`)) gateErrors.push(`gate did not ${failing ? 'engage' : 'release'}`);
-    return [before, run.kind === 'fault' ? now() : before];
+    const after = run.kind === 'fault' ? now() : before;
+    if (!gateErrors.length && failing) monitor?.open(after);
+    if (!failing) monitor?.closeAt(after + TIMELINE.holdsEndAfterRecovery);
+    return [before, after];
   };
   const recoveryAt = pass + (run.kind === 'fault' ? DURATIONS[run.duration] : DURATIONS.long);
-  const steps = await Promise.all([
-    at(pass + TIMELINE.stall, async () => {
+  const actions = [
+    schedule(pass + TIMELINE.stall, async () => {
       const time = now();
       const targetsReady = sockets.targets.filter(t => t.subscribed).length, bystandersReady = sockets.state.bystandersReady;
       const pause = await stallStep('pause', helper.command('pause'));
-      const failures = pause ? await postStall(fixture, ctx.stall, stallSends, ctx.preflightVolume) : 0;
+      pauseAck = pause;
+      const failures = pause ? await postStall(timedFixture, ctx.stall, stallSends, ctx.preflightVolume) : 0;
       return { time, pause, targetsReady, bystandersReady, failures };
     }),
-    at(pass + TIMELINE.revoke, async () => { const time = now(); await pool([...fixture.targets.keys()], MUTATION_CONCURRENCY, async a => {
-      const r = await changeRole(fixture, fixture.targets[a], 'guest'); Object.assign(accounts[a], { revokeStartedAt: r.startedAt, revokeStatus: r.status, revokedAt: r.doneAt });
+    schedule(pass + TIMELINE.revoke, async () => { const time = now(); await pool([...fixture.targets.keys()], MUTATION_CONCURRENCY, async a => {
+      const r = await changeRole(timedFixture, fixture.targets[a], 'guest'); Object.assign(accounts[a], { revokeStartedAt: r.startedAt, revokeStatus: r.status, revokedAt: r.doneAt });
     }); return time; }),
-    (async () => { const gateOn = await at(pass + TIMELINE.fault, () => gate(true)); const gateOff = await at(recoveryAt, () => gate(false)); return { gateOn, gateOff }; })(),
-    at(pass + TIMELINE.resume, () => stallStep('resume', helper.command('resume'))),
-    restoreIndex === undefined ? undefined : at(pass + TIMELINE.restore, async () => {
-      const r = await changeRole(fixture, fixture.targets[restoreIndex], 'member'); Object.assign(accounts[restoreIndex], { restoreStartedAt: r.startedAt, restoreStatus: r.status, restoredAt: r.doneAt }); return r.startedAt;
+    (async () => { const gateOn = await schedule(pass + TIMELINE.fault, () => gate(true)); const gateOff = await schedule(recoveryAt, () => gate(false)); return { gateOn, gateOff }; })(),
+    schedule(pass + TIMELINE.resume, async () => {
+      resumeAck = await stallStep('resume', helper.command('resume'));
+      return resumeAck;
     }),
-  ]);
-  const [stalled, revokeTime, { gateOn, gateOff }, resume, restore] = steps;
-  const recovery = gateOff[1];
-  // Wait for a metrics event emitted after the drain limit (60 s cadence).
-  for (let i = 0; !log.metrics.some(m => m.at >= recovery + THRESHOLDS.drainSeconds * 1000); i++) { if (i > 800 || ctx.interrupted()) break; await sleep(100); }
-  await sleep(1_500);
-  const end = now();
-  await probes.stop();
-  sockets.endScoredCloses(observeMs);
-  const extension = observeMs > 0 ? new AbortController() : undefined;
-  if (extension) ctx.active.interruptExtension = () => extension.abort();
-  sampler.stop(); await sampler.done;
-  const clockEnd = await calibrate();
-  const helperEnd = await stallStep('end clock calibration', helper.calibrate());
-  const scoredStreams = (freeze: boolean) => {
-    const values = <T>(rows: T[]) => freeze ? rows.slice() : rows;
-    return {
-      closes: values(log.closes), sends: values(log.sends), holds: values(log.holds), permits: values(log.permits),
-      statements: values(relay.statements), refused: values(relay.refused), dbProbe: values(probes.dbProbe),
-      httpProbe: values(probes.httpProbe), pool: values(log.pool), rss: values(rss),
-      metrics: log.metrics.find(m => m.at >= recovery + THRESHOLDS.drainSeconds * 1000)?.fields,
-    };
-  };
-  let snapshot: StallSnapshot = { error: 'server did not stop before the persistence snapshot' };
-  ctx.active.beforeRemoveDatabase = db => { snapshot = snapshotStallRows(db, fixture.org, fixture.stallChannel); };
-  const scoredCutoffAt = now();
-  sockets.freezeScoredReceipts();
-  const frozen = observeMs > 0 ? scoredStreams(true) : undefined;
-  let completed = false;
-  if (extension && !ctx.interrupted()) {
-    try {
-      const maxTimerMs = 2_147_483_647;
-      for (let remaining = observeMs; remaining > 0; remaining -= maxTimerMs) {
-        await delay(Math.min(remaining, maxTimerMs), undefined, { signal: extension.signal });
-      }
-      completed = !ctx.interrupted();
-    } catch (error) {
-      if (!extension.signal.aborted) throw error;
+    restoreIndex === undefined ? undefined : schedule(pass + TIMELINE.restore, async () => {
+      const r = await changeRole(timedFixture, fixture.targets[restoreIndex], 'member'); Object.assign(accounts[restoreIndex], { restoreStartedAt: r.startedAt, restoreStatus: r.status, restoredAt: r.doneAt }); return r.startedAt;
+    }),
+  ] as const;
+  try {
+    const steps = await (cancel ? Promise.race([
+      Promise.all(actions),
+      new Promise<never>((_, reject) => cancel.signal.addEventListener('abort', () => reject(cancel.signal.reason), { once: true })),
+    ]) : Promise.all(actions));
+    cancel?.signal.throwIfAborted();
+    const [stalled, revokeTime, { gateOn, gateOff }, resume, restore] = steps;
+    const recovery = gateOff[1];
+    // Wait for a metrics event emitted after the drain limit (60 s cadence).
+    for (let i = 0; !log.metrics.some(m => m.at >= recovery + THRESHOLDS.drainSeconds * 1000); i++) {
+      if (i > 800 || ctx.interrupted()) break;
+      if (cancel) await delay(100, undefined, { signal: cancel.signal });
+      else await sleep(100);
     }
+    if (cancel) await delay(1_500, undefined, { signal: cancel.signal });
+    else await sleep(1_500);
+    cancel?.signal.throwIfAborted();
+    started.poolEvents.sample = undefined;
+    const end = now();
+    await probes.stop();
+    sockets.endScoredCloses(observeMs);
+    const extension = observeMs > 0 ? new AbortController() : undefined;
+    if (extension) ctx.active.interruptExtension = () => extension.abort();
+    sampler.stop(); await sampler.done;
+    const clockEnd = await calibrate();
+    const helperEnd = await stallStep('end clock calibration', helper.calibrate());
+    const scoredStreams = (freeze: boolean) => {
+      const values = <T>(rows: T[]) => freeze ? rows.slice() : rows;
+      return {
+        closes: values(log.closes), sends: values(log.sends), holds: values(log.holds), permits: values(log.permits),
+        statements: values(relay.statements), refused: values(relay.refused), dbProbe: values(probes.dbProbe),
+        httpProbe: values(probes.httpProbe), pool: values(log.pool), rss: values(rss),
+        metrics: log.metrics.find(m => m.at >= recovery + THRESHOLDS.drainSeconds * 1000)?.fields,
+      };
+    };
+    ctx.active.beforeRemoveDatabase = snapshotBeforeRemoval;
+    const scoredCutoffAt = now();
+    sockets.freezeScoredReceipts();
+    const frozen = observeMs > 0 ? scoredStreams(true) : undefined;
+    let completed = false;
+    if (extension && !ctx.interrupted()) {
+      try {
+        const maxTimerMs = 2_147_483_647;
+        for (let remaining = observeMs; remaining > 0; remaining -= maxTimerMs) {
+          await delay(Math.min(remaining, maxTimerMs), undefined, { signal: extension.signal });
+        }
+        completed = !ctx.interrupted();
+      } catch (error) {
+        if (!extension.signal.aborted) throw error;
+      }
+    }
+    sockets.stop();
+    const graceful = await cleanup(ctx.active);
+    const stall = helper.evidence(stalled.pause, resume, helperStart, helperEnd);
+    sockets.targets.forEach((target, i) => { target.stall = stall.records[i]; });
+    writeFileSync(resolve(dir, 'stall-clock.json'), JSON.stringify(stall.helperClock));
+    if (started.server.exitCode !== null || started.server.signalCode !== null) await started.logsClosed;
+    const streams = frozen ?? scoredStreams(false);
+    writeFileSync(resolve(dir, 'stall-rows.json'), JSON.stringify(snapshot));
+    const e6Observation = { requestedMs: observeMs, scoredCutoffAt, completed };
+    const e6PerId = reconcile(e6Observation);
+    const offsetBoundsMs = clockStart && clockEnd ? encloseClockBrackets(clockStart.server, clockEnd.server) : undefined;
+    const wallOffsetBoundsMs = clockStart && clockEnd ? encloseClockBrackets(clockStart.wall, clockEnd.wall) : undefined;
+    const nominalRecovery = run.kind === 'fault' ? { [run.duration]: gateOff[1] } : { short: pass + DURATIONS.short, long: gateOff[1] };
+    const result: HoldsRun = {
+      kind: run.kind, cell: run.cell, duration: run.kind === 'fault' ? run.duration : undefined, repeat: run.repeat,
+      times: { pass, stall: stalled.time, revoke: revokeTime, gateOn, gateOff, resume: stall.resumeBounds?.[0] ?? pass + TIMELINE.resume,
+        resumeBoundsMs: stall.resumeBounds, resumeUnobserved: !resume, restore, end, nominalRecovery },
+      setup: { bystanders: BYSTANDERS, bystandersReadyAtStall: stalled.bystandersReady, targetsReadyAtStall: stalled.targetsReady,
+        calibrationErrors, stallPostFailures: stalled.failures, gateErrors, stallErrors },
+      serverCloses: streams.closes, wallOffsetBoundsMs,
+      revokedChannels: fixture.revoked, accounts, targets: sockets.targets, stallReadbacks, effectiveSendBuffer, notices: sockets.notices,
+      bystanderNotices: sockets.state.bystanderNotices, bystanderCloses: sockets.state.bystanderCloses,
+      sendTiming: offsetBoundsMs && { offsetBoundsMs, uncertaintyMs: runUncertaintyMs(offsetBoundsMs, streams.sends), records: streams.sends },
+      samples: streams.holds, statements: streams.statements, refused: streams.refused,
+      dbProbe: streams.dbProbe, httpProbe: streams.httpProbe, pool: streams.pool, rss: streams.rss,
+      metrics: streams.metrics, permits: streams.permits, stallSends, e6Observation, e6PerId,
+      ...(ctx.m1 ? {
+        m1Admission: sendAdmission(ctx.m1.slot.cell, log, stallSends, wallOffsetBoundsMs), m1MalformedPermitTimes: log.malformedPermitTimes,
+      } : {}),
+      ...(observeMs > 0 ? { lateBystanderCloses: sockets.state.lateBystanderCloses } : {}),
+      trace: readTrace(started.server.tracePath, graceful, started.arrivals),
+    };
+    writeFileSync(resolve(dir, 'run.json'), JSON.stringify(result));
+    return result;
+  } catch (error) {
+    const stopped = cancel?.signal.reason;
+    if (!(stopped instanceof M1PoolStopped)) {
+      if (cancel) {
+        cancel.abort(error);
+        await Promise.allSettled([cleanup(ctx.active), ...actions]);
+      }
+      throw error;
+    }
+    const scoredCutoffAt = now();
+    started.poolEvents.sample = undefined;
+    sockets.stop();
+    const serverCloses = log.closes.slice();
+    const helperEvidence = helper.evidence(pauseAck, resumeAck, helperStart, undefined);
+    sockets.targets.forEach((target, i) => { target.stall = helperEvidence.records[i]; });
+    ctx.active.beforeRemoveDatabase = snapshotBeforeRemoval;
+    await Promise.allSettled([cleanup(ctx.active), ...actions]);
+    if (started.server.exitCode !== null || started.server.signalCode !== null) await started.logsClosed;
+    writeFileSync(resolve(dir, 'stall-rows.json'), JSON.stringify(snapshot));
+    const e6PerId = reconcile({ requestedMs: observeMs, scoredCutoffAt, completed: false });
+    const partial = {
+      stallSends, e6PerId, targets: sockets.targets, bystanderCloses: sockets.state.bystanderCloses, serverCloses,
+    };
+    stopped.readouts = stallReadouts(partial);
+    writeFileSync(resolve(dir, 'run.json'), JSON.stringify({
+      ...ctx.m1?.slot, status: 'STOPPED', stop: stopped.stop, ...partial,
+    }));
+    throw stopped;
   }
-  sockets.stop();
-  const graceful = await cleanup(ctx.active);
-  const stall = helper.evidence(stalled.pause, resume, helperStart, helperEnd);
-  sockets.targets.forEach((target, i) => { target.stall = stall.records[i]; });
-  writeFileSync(resolve(dir, 'stall-clock.json'), JSON.stringify(stall.helperClock));
-  if (started.server.exitCode !== null || started.server.signalCode !== null) await started.logsClosed;
-  const streams = frozen ?? scoredStreams(false);
-  writeFileSync(resolve(dir, 'stall-rows.json'), JSON.stringify(snapshot));
-  const e6Observation = { requestedMs: observeMs, scoredCutoffAt, completed };
-  const e6PerId = reconcileStall({
-    stall: ctx.stall, preflightVolume: ctx.preflightVolume, cell: run.cell, sends: stallSends,
-    snapshot, targets: sockets.targets, observation: e6Observation,
-  });
-  const offsetBoundsMs = clockStart && clockEnd ? encloseClockBrackets(clockStart.server, clockEnd.server) : undefined;
-  const wallOffsetBoundsMs = clockStart && clockEnd ? encloseClockBrackets(clockStart.wall, clockEnd.wall) : undefined;
-  const nominalRecovery = run.kind === 'fault' ? { [run.duration]: gateOff[1] } : { short: pass + DURATIONS.short, long: gateOff[1] };
-  const result: HoldsRun = {
-    kind: run.kind, cell: run.cell, duration: run.kind === 'fault' ? run.duration : undefined, repeat: run.repeat,
-    times: { pass, stall: stalled.time, revoke: revokeTime, gateOn, gateOff, resume: stall.resumeBounds?.[0] ?? pass + TIMELINE.resume,
-      resumeBoundsMs: stall.resumeBounds, resumeUnobserved: !resume, restore, end, nominalRecovery },
-    setup: { bystanders: BYSTANDERS, bystandersReadyAtStall: stalled.bystandersReady, targetsReadyAtStall: stalled.targetsReady,
-      calibrationErrors, stallPostFailures: stalled.failures, gateErrors, stallErrors },
-    serverCloses: streams.closes, wallOffsetBoundsMs,
-    revokedChannels: fixture.revoked, accounts, targets: sockets.targets, stallReadbacks, effectiveSendBuffer, notices: sockets.notices,
-    bystanderNotices: sockets.state.bystanderNotices, bystanderCloses: sockets.state.bystanderCloses,
-    sendTiming: offsetBoundsMs && { offsetBoundsMs, uncertaintyMs: runUncertaintyMs(offsetBoundsMs, streams.sends), records: streams.sends },
-    samples: streams.holds, statements: streams.statements, refused: streams.refused,
-    dbProbe: streams.dbProbe, httpProbe: streams.httpProbe, pool: streams.pool, rss: streams.rss,
-    metrics: streams.metrics, permits: streams.permits, stallSends, e6Observation, e6PerId,
-    ...(observeMs > 0 ? { lateBystanderCloses: sockets.state.lateBystanderCloses } : {}),
-    trace: readTrace(started.server.tracePath, graceful, started.arrivals),
-  };
-  writeFileSync(resolve(dir, 'run.json'), JSON.stringify(result));
-  return result;
 }

@@ -1,7 +1,8 @@
 import { expect, it, vi } from 'vitest'
+import { createChannelAccess } from './channel-access'
 import { createNavigationTargets } from './navigation-targets'
 import type { NavigationTarget } from './navigation-url'
-import type { Result, TopicSummaryResponse } from './api'
+import type { ReplyChainPage, Result, TopicSummaryResponse } from './api'
 
 const target: NavigationTarget = { organizationId: 'org', channelId: 'channel', topicId: 'topic', panel: 'reply:message' }
 const failure = (error: string, status = 404): Result<never> => ({ ok: false, kind: 'http', status, error })
@@ -111,4 +112,63 @@ it('close settles every stalled Topic and Reply load without publishing or Chann
     expect(publish).not.toHaveBeenCalled()
     expect(channelUnavailable).not.toHaveBeenCalled()
   } finally { vi.useRealTimers() }
+})
+
+it('A9 revoke fences pending Topic and Reply route lookups, clears Reply anchors and blocks new route reads', async () => {
+  const access = createChannelAccess()
+  let completeTopic!: (result: Result<TopicSummaryResponse>) => void
+  let completeReply!: (result: Result<ReplyChainPage>) => void
+  const topic = vi.fn(() => new Promise<Result<TopicSummaryResponse>>(resolve => { completeTopic = resolve }))
+  const reply = vi.fn(() => new Promise<Result<ReplyChainPage>>(resolve => { completeReply = resolve }))
+  const resolver = createNavigationTargets({ topic, reply, channelUnavailable: vi.fn() }, access)
+
+  const pending = resolver.load(target)
+  access.revoke('channel')
+
+  completeTopic({ ok: true, data: { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 1, topic: { name: 'Pre-revoke Topic' } } as TopicSummaryResponse })
+  completeReply({ ok: true, data: { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 1, root_id: 'message', messages: [{ id: 'message', channel_id: 'channel', client_message_id: 'c1', body: 'secret', created_seq: 1, version: 1, deleted: false, sender: 'u', created_at: '', history_generation: '00000000-0000-4000-8000-000000000515', topic_id: null, reply_to: null, reply_root_id: null, mentions: [] }], has_more: false, chain_version: 1 } })
+  await pending
+  expect(resolver.get().topic).toEqual({ status: 'idle', name: '' })
+  expect(resolver.get().reply).toEqual({ status: 'idle', name: '' })
+
+  await resolver.load({ ...target, topicId: 'other-topic', panel: 'reply:other-msg' })
+  expect(topic).toHaveBeenCalledTimes(1)
+  expect(reply).toHaveBeenCalledTimes(1)
+  resolver.close()
+})
+
+it('re-grant after A9 revoke discards a late pre-revoke route lookup and loads fresh metadata', async () => {
+  const access = createChannelAccess()
+  const topicResolvers: ((result: Result<TopicSummaryResponse>) => void)[] = []
+  const topic = vi.fn(() => new Promise<Result<TopicSummaryResponse>>(resolve => { topicResolvers.push(resolve) }))
+  const resolver = createNavigationTargets({ topic, reply: async () => failure('reply_chain_not_found'), channelUnavailable: vi.fn() }, access)
+
+  const preRevoke = resolver.load({ ...target, panel: null })
+  access.revoke('channel')
+  access.grant('channel')
+
+  const postRegrant = resolver.load({ ...target, panel: null })
+  expect(topicResolvers).toHaveLength(2)
+  topicResolvers[1]({ ok: true, data: { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 5, topic: { name: 'Fresh Topic' } } as TopicSummaryResponse })
+  await postRegrant
+  expect(resolver.get().topic).toEqual({ status: 'ready', name: 'Fresh Topic' })
+
+  topicResolvers[0]({ ok: true, data: { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 1, topic: { name: 'Stale Topic' } } as TopicSummaryResponse })
+  await preRevoke
+  expect(resolver.get().topic).toEqual({ status: 'ready', name: 'Fresh Topic' })
+  resolver.close()
+})
+
+it('redundant grant without prior revoke does not stall an in-flight route lookup', async () => {
+  const access = createChannelAccess()
+  let completeTopic!: (result: Result<TopicSummaryResponse>) => void
+  const topic = vi.fn(() => new Promise<Result<TopicSummaryResponse>>(resolve => { completeTopic = resolve }))
+  const resolver = createNavigationTargets({ topic, reply: async () => failure('reply_chain_not_found'), channelUnavailable: vi.fn() }, access)
+
+  const pending = resolver.load({ ...target, panel: null })
+  access.grant('channel')
+  completeTopic({ ok: true, data: { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 5, topic: { name: 'Loaded Topic' } } as TopicSummaryResponse })
+  await pending
+  expect(resolver.get().topic).toEqual({ status: 'ready', name: 'Loaded Topic' })
+  resolver.close()
 })

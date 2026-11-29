@@ -1,4 +1,5 @@
-import { isOrganizationUnavailable, type ListMessagesQuery, type ListTimelineQuery, type Message, type MessagePage, type ReplyChainPage, type ReplyChainQuery, type Result, type TimelinePage } from './api'
+import { isChannelDenial, isOrganizationUnavailable, type ListMessagesQuery, type ListTimelineQuery, type Message, type MessagePage, type ReplyChainPage, type ReplyChainQuery, type Result, type TimelinePage } from './api'
+import { createChannelAccess, type ChannelAccess } from './channel-access'
 import { knownMessageState } from './identity-order'
 import type { SearchResultTarget } from './navigation'
 import type { createSync } from './sync'
@@ -21,7 +22,8 @@ type Reads = {
 type TopicRecovery = Pick<View, 'hasOlder' | 'hasNewer' | 'detached'> & { before: number; after: number }
 
 /** An authorized display projection. Only unfiltered sync can establish the Channel cursor. */
-export function createSearchAnchor(sync: ReturnType<typeof createSync>, reads: Reads) {
+export function createSearchAnchor(sync: ReturnType<typeof createSync>, reads: Reads, access?: ChannelAccess) {
+  const channelAccess = access ?? sync.channelAccess ?? createChannelAccess()
   let view: View | undefined
   let topicRecovery: TopicRecovery | undefined
   let before = 0, after = 0
@@ -51,7 +53,9 @@ export function createSearchAnchor(sync: ReturnType<typeof createSync>, reads: R
   }
 
   function canRead(w: View | undefined, mode?: PageRead): w is View {
-    return Boolean(w && sync.get().organization !== 'unavailable' && channelFor(w.target)?.watched &&
+    const channel = w && channelFor(w.target)
+    return Boolean(w && sync.get().organization !== 'unavailable' &&
+      !channelAccess.isBlocked(w.target.channelId) && channel?.watched && channel.state !== 'unavailable' &&
       (mode !== 'older' || w.hasOlder || main.canPage('older') || topicRecovery?.hasOlder) &&
       (mode !== 'newer' || w.hasNewer || main.canPage('newer') || topicRecovery?.hasNewer))
   }
@@ -63,10 +67,18 @@ export function createSearchAnchor(sync: ReturnType<typeof createSync>, reads: R
   function read(mode?: PageRead, automatic = false) {
     if (!canRead(view, mode)) return Promise.resolve()
     const visit = view.visit
+    const channelId = view.target.channelId
+    const accessGen = channelAccess.generation(channelId)
     let installed = false
     return requests.enqueue(mode ?? 'initial', async request => {
       if (automatic && view?.pageError && !main.needsMutationRefresh(view.target)) return
-      installed = await executeRead(request, mode)
+      const guarded: SearchRequest = {
+        ...request,
+        isCurrent: () => request.isCurrent() && channelAccess.isCurrent(channelId, accessGen),
+        run: read => request.run(signal =>
+          channelAccess.isCurrent(channelId, accessGen) ? read(signal) : Promise.resolve({ ok: false, kind: 'network' } as never)),
+      }
+      installed = await executeRead(guarded, mode)
     }, () => {
       if (canRead(view, mode)) showError(isMain(view.target) ? main.afterTimeout(view, mode) : view, mode)
     }).then(() => {
@@ -77,7 +89,9 @@ export function createSearchAnchor(sync: ReturnType<typeof createSync>, reads: R
   function handleFailure(w: View, failure: Exclude<Result<unknown>, { ok: true }>, mode?: PageRead) {
     if (failure.kind === 'http' && (failure.status === 403 || failure.status === 404)) {
       missing(w)
-      if (!isOrganizationUnavailable(failure) && failure.error !== 'topic_not_found' && failure.error !== 'reply_chain_not_found') {
+      if (!isOrganizationUnavailable(failure) &&
+        isChannelDenial(failure, { statuses: [403, 404], localNotFound: 'topic_not_found' }) &&
+        failure.error !== 'reply_chain_not_found') {
         void sync.channelUnavailable(w.target.channelId)
       }
     } else showError(w, mode)
@@ -265,12 +279,18 @@ export function createSearchAnchor(sync: ReturnType<typeof createSync>, reads: R
       return
     }
     if (state.historyEpoch !== old.historyEpoch || (prior?.cursor != null && channel?.cursor === null)) {
+      if (channelAccess.isRevoked(id)) {
+        requests.cancel()
+        if (!isFrozenTopic(w) && w.status !== 'missing') missing(w)
+        return
+      }
       requests.cancel()
       clearWindow()
       publish(initial(w.target))
       void read()
       return
     }
+    if (channelAccess.isRevoked(id)) return
     if (w.status === 'missing' || !changed.has(id) || !channel?.watched) return
     if (!prior?.watched && w.status === 'loading') { void read(); return }
     const incoming = records?.get(id) ?? []
@@ -328,6 +348,25 @@ export function createSearchAnchor(sync: ReturnType<typeof createSync>, reads: R
       publish({ ...w, messages, detached })
     }
   })
+  const isFrozenTopic = (w: View) => Boolean(w.target.topicId && !w.target.replyRootId) && w.status === 'ready'
+  const stopAccess = channelAccess.subscribe(change => {
+    if (!view || view.target.channelId !== change.channelId) return
+    if (change.kind === 'revoke' && view.status !== 'missing') {
+      if (isFrozenTopic(view)) {
+        requests.cancel()
+        publish({ ...view, status: 'ready', paging: false, pageError: undefined, hasOlder: false, hasNewer: false })
+      } else {
+        missing(view)
+      }
+    } else if (change.kind === 'grant' && change.wasRevoked) {
+      const channel = channelFor(view.target)
+      if (channelAccess.isBlocked(view.target.channelId) || !channel?.watched || channel.state === 'unavailable') return
+      requests.cancel()
+      clearWindow()
+      publish(initial(view.target))
+      void read()
+    }
+  })
   return {
     get: () => view,
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener) } },
@@ -337,12 +376,12 @@ export function createSearchAnchor(sync: ReturnType<typeof createSync>, reads: R
       clearWindow()
       publish(target ? initial(target) : undefined)
       const channel = target && channelFor(target)
-      if (view && channel?.state === 'unavailable') missing(view)
+      if (view && (channel?.state === 'unavailable' || (target && channelAccess.isRevoked(target.channelId)))) missing(view)
       else if (target && channel?.watched) void read()
     },
     retry: () => read(view?.pageError),
     loadOlder: () => view?.hasOlder ? read('older') : undefined,
     loadNewer: () => view?.hasNewer ? read('newer') : undefined,
-    close() { stop(); requests.cancel(); clearWindow(); publish(undefined); listeners.clear() },
+    close() { stopAccess(); stop(); requests.cancel(); clearWindow(); publish(undefined); listeners.clear() },
   }
 }

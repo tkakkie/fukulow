@@ -1,4 +1,5 @@
 import { createReplyCountCore } from '#sync-core'
+import { createChannelAccess, type ChannelAccess } from './channel-access'
 import * as api from './api'
 import type { Message, ReplyCountPage, ReplyCountRequest, Result } from './api'
 import type { CountCore, CountInput, CountTicket, CountView } from './reply-count-core'
@@ -16,15 +17,16 @@ const empty: Readonly<Record<string, number | null>> = Object.freeze({})
 
 /** I/O only: Rust owns authority, deduplication, floors and per-root generations. */
 export function createReplyCounts(sync: Sync, sources: { replies: Replies; topics?: Pick<Topics, 'countMessages' | 'subscribe'> }, options: {
-  api: ReplyCountsApi; requestTimeoutMs?: number; random?: () => number
+  api: ReplyCountsApi; requestTimeoutMs?: number; random?: () => number; channelAccess?: ChannelAccess
 }) {
+  const channelAccess = options.channelAccess ?? sync.channelAccess ?? createChannelAccess()
   const channels = new Map<string, Channel>()
   const listeners = new Set<() => void>()
   let closed = false, session = 0, queued = false, dirty = false
   const notify = () => { if (dirty) { dirty = false; listeners.forEach(l => l()) } }
   const usable = (id: string) => {
     const s = sync.get(), c = s.channels[id]
-    return !closed && s.running && s.organization === 'available' && c?.watched && c.state !== 'unavailable'
+    return !closed && s.running && s.organization === 'available' && !channelAccess.isRevoked(id) && c?.watched && c.state !== 'unavailable'
   }
   const update = (c: Channel, input: CountInput) => {
     const view = c.core.step(input), previous = c.view.counts
@@ -95,15 +97,20 @@ export function createReplyCounts(sync: Sync, sources: { replies: Replies; topic
     const tickets = [...c.roots].flatMap(root => { const t = needed.get(root); return t && !c.blocked.has(root) ? [t] : [] }).slice(0, 100)
     if (!tickets.length) return
     update(c, { type: 'begin', tickets })
-    const abort = new AbortController(), account = session, { historyGeneration } = sync.get()
+    const abort = new AbortController(), account = session, { historyGeneration } = sync.get(), accessGen = channelAccess.generation(id)
     const batch: Batch = { tickets, abort, timeout: setTimeout(() => {
       if (c.batch !== batch) return
       cancel(c); backoff(c); notify()
     }, options.requestTimeoutMs ?? 30_000) }
     c.batch = batch
-    const current = () => !closed && channels.get(id) === c && c.batch === batch && usable(id)
-    void Promise.resolve().then(() => current() ? options.api(id, { ids: tickets.map(t => t.root), history_generation: historyGeneration }, abort.signal) : { ok: false, kind: 'network' } as const)
-      .catch((): Result<ReplyCountPage> => ({ ok: false, kind: 'network' }))
+    const current = () => !closed && channels.get(id) === c && c.batch === batch && usable(id) && channelAccess.isCurrent(id, accessGen)
+    void channelAccess.defer(
+      id,
+      accessGen,
+      () => options.api(id, { ids: tickets.map(t => t.root), history_generation: historyGeneration }, abort.signal),
+      { ok: false, kind: 'network' } as Result<ReplyCountPage>,
+      current,
+    )
       .then(result => {
         // C6: cancellation/timeout/unwatch does not hide a same-Account-Session late 401.
         if (account !== session) return
@@ -183,14 +190,22 @@ export function createReplyCounts(sync: Sync, sources: { replies: Replies; topic
     }
     notify(); defer()
   })
+  const stopAccess = channelAccess.subscribe(change => {
+    if (change.kind === 'revoke') {
+      const c = channels.get(change.channelId)
+      if (c) { drop(change.channelId, c); notify() }
+    } else if (change.kind === 'grant') {
+      reconcile(new Set([change.channelId]))
+    }
+  })
   const stopReplies = sources.replies.subscribe(reconcile)
   const stopTopics = sources.topics?.subscribe(reconcile)
   reconcile()
   return {
-    get: (id: string): Readonly<Record<string, number | null>> => channels.get(id)?.view.counts ?? empty,
+    get: (id: string): Readonly<Record<string, number | null>> => channelAccess.isRevoked(id) ? empty : channels.get(id)?.view.counts ?? empty,
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener) } },
     close() {
-      closed = true; stopSync(); stopReplies(); stopTopics?.()
+      closed = true; stopAccess(); stopSync(); stopReplies(); stopTopics?.()
       for (const [id, c] of channels) drop(id, c)
       notify(); listeners.clear()
     },

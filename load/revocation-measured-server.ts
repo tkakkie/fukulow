@@ -13,7 +13,7 @@ export function parseSendBuffer(value: string | undefined): number {
   return size;
 }
 
-export function spawnMeasuredServer(binary: string, dir: string, port: number, setupToken: string, databaseUrl: string, events = true, prefix: string[] = [], sendBuffer?: number) {
+export function spawnMeasuredServer(binary: string, dir: string, port: number, setupToken: string, databaseUrl: string, events = true, prefix: string[] = [], sendBuffer?: number, noticePermits?: 9 | 12 | 15) {
   const tracePath = resolve(dir, `revocation-trace-${randomUUID()}.jsonl`);
   const [file, ...args] = [...prefix, binary];
   const server = spawn(file, args, {
@@ -26,6 +26,7 @@ export function spawnMeasuredServer(binary: string, dir: string, port: number, s
       FUKULOW_REVOCATION_TRACE_PATH: tracePath,
       FUKULOW_REVOCATION_TRACE_EVENTS: events ? '1' : '0',
       ...(sendBuffer === undefined ? {} : { [SEND_BUFFER_ENV]: String(sendBuffer) }),
+      ...(noticePermits === undefined || noticePermits === 9 ? {} : { FUKULOW_MEASUREMENT_NOTICE_PERMITS: String(noticePermits) }),
       DATABASE_URL: databaseUrl,
     },
     stdio: ['ignore', 'pipe', 'pipe'],

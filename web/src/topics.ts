@@ -1,15 +1,17 @@
-import { createActivityTarget, type Activity, type ActivityRead } from './activity'
+import { createActivityTarget, type Activity } from './activity'
+import { createChannelAccess, type ChannelAccess } from './channel-access'
 import * as api from './api'
 import { createRequestDeadlines } from './request-deadlines'
 import type { InitialRead, InitialTimeline } from './initial-timeline'
 import { observeGeneration } from './observe-generation'
+import { isBelowMutationFloor, observeReadAccess } from './projection-read-fences'
 import type { ListTimelineQuery, ListTopicsQuery, Message, MessagePage, Result, TimelinePage,
   TopicHistoryQuery, TopicPage, TopicSummaryResponse } from './api'
-import { coversTopicCounts, readActivitySummary, stampTopicEvidence, topicBaselineStarts, type TopicCountRequirement } from './topic-summary-requests'
+import { coversTopicCounts, stampTopicEvidence, topicBaselineStarts } from './topic-summary-requests'
+import { createTopicSummaries, type ProjectionActivityEntry, type SummaryRetry } from './topic-summaries'
 import { completeCountFields } from './unread-counts'
-import { backoffCap } from './reconnect'
 import type { createSync } from './sync'
-import { selectMainTimeline, selectTopicMessages, type TopicBaseline, type TopicSummaryError } from './topic-selectors'
+import { selectMainTimeline, selectTopicMessages, type TopicBaseline } from './topic-selectors'
 import { countSequencesAfter, rememberTopicMessages, trimMessages, topicEvidence, boundTopicEvidence } from './message-window'
 import { MAIN_MESSAGE_LIMIT, TOPIC_MESSAGE_LIMIT } from './protocol-types'
 import { latestMessageCopy, knownMessageState } from './identity-order'
@@ -27,15 +29,11 @@ export const topicsApi = (organizationId: string, generation: () => string | und
   getTopicSummary: (c, t, signal) => api.getTopicSummary(organizationId, c, t, undefined, signal, { history_generation: generation() }),
   listTopicMessages: (c, t, q, signal) => api.listTopicMessages(organizationId, c, t, q, undefined, signal),
 })
-const MAX_SUMMARY_RETRIES = 4
 type Paging = { asOfSeq?: number; before?: number; through?: number; hasMore: boolean; hasNewer: boolean; following: boolean; newerCount: number; loading: boolean; error: boolean }
 type TopicWindow = { asOfSeq?: number; messages: Map<number, Message>; before?: number; through?: number; initialized: boolean; hasMore: boolean; hasNewer: boolean; following: boolean; newerCount: number; loading: boolean; error: boolean; notFound: boolean }
-type SummaryRetry = { attempt: number; timer?: ReturnType<typeof setTimeout>; terminal?: TopicSummaryError }
-const isRetryableSummaryFailure = <T>(r: Exclude<Result<T>, { ok: true }>) =>
-  r.kind === 'network' || (r.kind === 'http' && r.status >= 500)
 const paging = (): Paging => ({ hasMore: true, hasNewer: false, following: true, newerCount: 0, loading: false, error: false })
 const topicWindow = (): TopicWindow => ({ messages: new Map(), initialized: false, hasMore: true, hasNewer: false, following: true, newerCount: 0, loading: false, error: false, notFound: false })
-const window = (generation: number) => ({ generation, main: paging(), list: paging(), messages: new Map<number, Message>(),
+const window = (channel: string, generation: number, accessGen: number) => ({ channel, generation, accessGen, revoked: false, main: paging(), list: paging(), messages: new Map<number, Message>(),
   listRead: Promise.resolve(), listVersion: 0, listPage: undefined as symbol | undefined,
   moveRefresh: undefined as { main: boolean; list: boolean; summaries: Set<string> } | undefined,
   activeTopic: undefined as string | undefined,
@@ -48,16 +46,17 @@ type ReadSlot = 'main' | 'list' | `summary:${string}` | `topic:${string}`
 
 /** Session-owned projection windows around the existing unfiltered sync controller. No protocol state is copied. */
 // Compose only via createTopicSync, or call replaceSession/close on topics before sync with a test.
-export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeoutMs?: number; activity?: Activity; initialTimeline?: InitialTimeline; isDm?(channel: string): boolean }) {
+export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeoutMs?: number; activity?: Activity; initialTimeline?: InitialTimeline; isDm?(channel: string): boolean; channelAccess?: ChannelAccess }) {
+  const channelAccess = options.channelAccess ?? sync.channelAccess ?? createChannelAccess()
   const canonical = (channel: string, held: Message | undefined, incoming: Message) =>
     knownMessageState(sync.get().channels[channel], held, incoming)
   const windows = new Map<string, Window>()
   let mainLimit = MAIN_MESSAGE_LIMIT
   let topicLimit = TOPIC_MESSAGE_LIMIT
-  const activityTargets = new Map<string, { close(): void; release(): void; target: ReturnType<typeof createActivityTarget>; summaryTarget?: ReturnType<typeof createActivityTarget<TopicSummaryResponse>> }>()
+  // Access invalidation and teardown visit list and summary targets in registration order.
+  const activityTargets = new Map<string, ProjectionActivityEntry>()
   const listeners = new Set<(channels: ReadonlySet<string>) => void>()
   const channelListeners = new Map<string, Set<() => void>>()
-  const summaryListeners = new Set<(channel: string, response: TopicSummaryResponse, startedAt: number) => void>()
   const pendingChannels = new Set<string>()
   const deadlines = createRequestDeadlines()
   const snapshots = new Map<string, ReturnType<typeof snapshot>>()
@@ -65,20 +64,8 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
   let batching = false
   let sessionToken = 0
   let nextGeneration = 1
-  const clearSummaryRetry = (w: Window, topicId: string) => {
-    const retry = w.summaryRetries.get(topicId)
-    if (!retry) return
-    if (retry.timer !== undefined) clearTimeout(retry.timer)
-    w.summaryRetries.delete(topicId)
-  }
-  const clearWindowTimers = (w: Window) => {
-    for (const retry of w.summaryRetries.values()) {
-      if (retry.timer !== undefined) clearTimeout(retry.timer)
-    }
-    w.summaryRetries.clear()
-  }
   const freezeWindow = (w: Window) => {
-    clearWindowTimers(w)
+    clearSummaryTimers(w)
     w.reads.clear()
     w.listVersion++
     w.listPage = undefined
@@ -88,7 +75,7 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
     for (const t of w.topics.values()) t.loading = false
   }
   const cancelReads = () => {
-    for (const w of windows.values()) clearWindowTimers(w)
+    for (const w of windows.values()) clearSummaryTimers(w)
     deadlines.cancel()
   }
   let previous = sync.get()
@@ -125,7 +112,7 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
     if (topic !== undefined) refresh.summaries.add(topic)
     freezeWindow(stale)
     clearActivity(channel)
-    const fresh = window(nextGeneration++)
+    const fresh = window(channel, nextGeneration++, channelAccess.generation(channel))
     fresh.moveRefresh = refresh
     fresh.activeTopic = topic
     if (topic !== undefined) fresh.topics.set(topic, topicWindow())
@@ -160,23 +147,24 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
       const w = windows.get(id)
       if (w) {
         const before = previous.channels[id], after = next.channels[id]
+        const revoked = channelAccess.isRevoked(id)
         if (before && after && before.versionEpoch !== after.versionEpoch) freezeWindow(w)
         if (
           !after ||
           (before?.watched && !after.watched) ||
           (!before?.watched && after.watched && w.unavailable) ||
-          (before?.cursor != null && after.cursor === null) || previous.historyEpoch !== next.historyEpoch
+          (!revoked && ((before?.cursor != null && after.cursor === null) || previous.historyEpoch !== next.historyEpoch))
         ) {
-          clearWindowTimers(w)
+          clearSummaryTimers(w)
           w.messages.clear(); w.baselines.clear(); w.listTopics.clear(); w.reads.clear()
           for (const t of w.topics.values()) t.messages.clear()
           w.topics.clear()
           clearActivity(id); windows.delete(id)
         } else if ((before?.state === 'unavailable' || w.unavailable) && after.state !== 'unavailable') {
-          clearWindowTimers(w)
+          clearSummaryTimers(w)
           w.unavailable = false
           w.generation = nextGeneration++
-        } else if (!next.running || next.organization === 'unavailable' || after.state === 'unavailable') {
+        } else if (!next.running || next.organization === 'unavailable' || after.state === 'unavailable' || channelAccess.isRevoked(id)) {
           clearActivity(id); freezeWindow(w)
         } else if (after.moveEpoch !== undefined && before?.moveEpoch !== after.moveEpoch) {
           refetchMovedWindow(id, w)
@@ -220,14 +208,43 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
     batching = true
     try { fn() } finally { batching = false }
   }
+  const clearWindow = (channel: string, w: Window) => {
+    clearSummaryTimers(w)
+    w.messages.clear(); w.baselines.clear(); w.listTopics.clear(); w.reads.clear()
+    for (const t of w.topics.values()) t.messages.clear()
+    w.topics.clear()
+    clearActivity(channel); windows.delete(channel)
+  }
   const getWindow = (channel: string) => {
     let w = windows.get(channel)
+    if (w && w.revoked && !channelAccess.isRevoked(channel)) {
+      clearWindow(channel, w)
+      w = undefined
+    }
     if (!w) {
-      windows.set(channel, w = window(nextGeneration++))
+      windows.set(channel, w = window(channel, nextGeneration++, channelAccess.generation(channel)))
       rememberTopicMessages(w.evidence, sync.get().channels[channel]?.messages ?? [])
     }
     return w
   }
+  const stopAccess = channelAccess.subscribe(change => {
+    const w = windows.get(change.channelId)
+    if (!w) return
+    if (change.kind === 'revoke') {
+      w.revoked = true
+      clearActivity(change.channelId)
+      freezeWindow(w)
+      w.messages.clear(); w.baselines.clear(); w.mainTopics.clear(); w.listTopics.clear(); w.mainPositions.clear()
+      w.summaryThrough.clear(); w.evidence = topicEvidence()
+      for (const [topicId, t] of w.topics) {
+        if (topicId !== w.activeTopic) { t.messages.clear(); w.topics.delete(topicId) }
+      }
+      notify(change.channelId)
+    } else if (change.kind === 'grant' && change.wasRevoked && w.revoked) {
+      clearWindow(change.channelId, w)
+      notify(change.channelId)
+    }
+  })
   const unsubscribe = sync.subscribe((changedChannels, records) => {
     reconcileSync(changedChannels, records)
     if (!batching) notify([])
@@ -236,41 +253,79 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
     if (!closed) reconcileSync()
     const s = sync.get()
     return !closed && s.running &&
-      s.organization === 'available' && windows.get(channel) === w && !w.unavailable &&
+      s.organization === 'available' && !channelAccess.isRevoked(channel) && windows.get(channel) === w && !w.unavailable &&
       s.channels[channel]?.watched === true && s.channels[channel]?.state !== 'unavailable'
   }
-  const needsSummary = (w: Window, topicId: string) => {
-    const baseline = w.baselines.get(topicId)
-    if (!baseline || baseline.asOfSeq < w.evidence.floor) return true
-    const known = w.evidence.sequences.get(topicId)?.at(-1)?.end ?? 0
-    return known > baseline.summary.latest_message.created_seq && w.messages.get(known)?.topic_id !== topicId &&
-      known > (w.summaryThrough.get(topicId) ?? 0)
-  }
+
+  const {
+    clearSummaryRetry, clearSummaryTimers, needsSummary, summaryErrorFor, holdSummary, pruneActivity,
+    ensureSummaryForWindow, loadSummary, ensureSummary, retrySummary, readTopicSummary, hasActivitySummary,
+    subscribeSummary, clearSummaryListeners,
+  } = createTopicSummaries(options, {
+    activityTargets,
+    getWindow,
+    isHeldWindow: (channel, w) => windows.get(channel) === w,
+    current,
+    getChannel: channel => sync.get().channels[channel],
+    readSummary: (channel, w, topic, run, withTimeout, signal) =>
+      read(channel, w, `summary:${topic}`, run, false, withTimeout, signal),
+    forgetSummaryRead: (w, topic) => { w.reads.delete(`summary:${topic}`) },
+    markTopicNotFound(w, topic) {
+      let t = w.topics.get(topic)
+      if (!t) w.topics.set(topic, t = topicWindow())
+      t.notFound = true
+    },
+    mergeBaselines,
+    trimMain,
+    settleSummaryHistory(channel, response) {
+      withSync(channel, () => { void sync.settleHistory(channel, [response.topic.latest_message]) })
+    },
+    notify,
+    releaseActivity,
+  })
 
   async function read<T>(channel: string, w: Window, slot: ReadSlot, run: () => Promise<Result<T>>, bootstrap = false, withTimeout = true, signal?: AbortSignal, early?: InitialRead<T & Pick<TimelinePage, 'history_generation'>>) {
     const started = sync.get().channels[channel]
-    const mutationFloor = started?.mutationSeq ?? 0
+    const startedMutationSeq = started?.mutationSeq ?? 0
     const versionEpoch = started?.versionEpoch
+    let accessGen = channelAccess.generation(channel)
     const token = Symbol(slot)
     w.reads.set(slot, token)
     const isCurrent = () => {
-      if (!current(channel, w) || w.reads.get(slot) !== token) return false
+      if (!current(channel, w) || !channelAccess.isCurrent(channel, accessGen) || w.reads.get(slot) !== token) return false
       const active = sync.get().channels[channel]
       return active?.versionEpoch === versionEpoch && (!early || active?.latest === started?.latest)
     }
     let startedAt = 0
     const prefetched = early && await early.result
-    if (early && !isCurrent()) return { result: { ok: false, kind: 'network' } as Result<T>, isCurrent, startedAt }
+    let earlyFallback = false
+    if (early && !isCurrent()) {
+      const active = sync.get().channels[channel]
+      if (bootstrap && early.signal.aborted && !channelAccess.isRevoked(channel) && !closed &&
+        sync.get().running && sync.get().organization === 'available' &&
+        windows.get(channel) === w && !w.unavailable && !w.reads.has(slot) && w.main.asOfSeq === undefined &&
+        active?.watched && active.state !== 'unavailable' &&
+        active.cursor === null && !active.subscription && active.latest === started?.latest && active.versionEpoch === versionEpoch) {
+        // Non-revoked cold-start early Timeline was discarded (e.g. gain notice); issue one fresh bootstrap read.
+        earlyFallback = true
+        accessGen = channelAccess.generation(channel)
+        w.accessGen = accessGen
+        w.reads.set(slot, token)
+      } else {
+        return { result: { ok: false, kind: 'network' } as Result<T>, isCurrent, startedAt }
+      }
+    }
     const knownGeneration = sync.get().historyGeneration
     // An unversioned startup read cannot supersede a generation learned while it was in flight.
-    const reuse = !early?.signal.aborted && prefetched &&
+    const reuse = !earlyFallback && !early?.signal.aborted && prefetched &&
       (!prefetched.ok || knownGeneration === undefined || prefetched.data?.history_generation === knownGeneration)
-    // Session replacement fences late authentication failures; same-session late 401 remains authoritative.
     const session = sessionToken
-    const operation = (reuse ? Promise.resolve(prefetched) : Promise.resolve().then(() => { startedAt = stampTopicEvidence(); return run() })).catch((): Result<T> => ({ ok: false, kind: 'network' }))
-    void operation.then(r => {
-      if (session === sessionToken) sync.reportAccess(r, sync)
-    })
+    const networkFailure = { ok: false, kind: 'network' } as Result<T>
+    const operation = reuse
+      ? Promise.resolve(prefetched)
+      : channelAccess.defer(channel, accessGen, () => { startedAt = stampTopicEvidence(); return run() }, networkFailure,
+        () => slot.startsWith('summary:') ? current(channel, w) : isCurrent())
+    observeReadAccess(sync, operation, session, () => sessionToken)
     const deadline = withTimeout || signal ? deadlines.start<Result<T>>({ ok: false, kind: 'network' }, {
       timeoutMs: withTimeout ? options.requestTimeoutMs ?? 30_000 : undefined,
       signal,
@@ -282,10 +337,9 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
         return { result, isCurrent: () => false, startedAt }
       }
       const state = sync.get().channels[channel]
-      const mutationSeq = state?.mutationSeq ?? 0
-      const floor = mutationFloor < mutationSeq ? mutationSeq : state?.moveSeq ?? 0
       const belowFloor = response.ok && response.data && typeof response.data === 'object' &&
-        'as_of_seq' in response.data && typeof response.data.as_of_seq === 'number' && response.data.as_of_seq < floor
+        'as_of_seq' in response.data && typeof response.data.as_of_seq === 'number' &&
+        isBelowMutationFloor(response.data.as_of_seq, startedMutationSeq, state)
       const result: Result<T> = belowFloor ? { ok: false, kind: 'http', status: 409, error: 'snapshot_expired' } : response.ok && !completeCountFields(response.data) ? { ok: false, kind: 'network' } : response
       // Bootstrap denials belong to sync's history request; C10 must never become a C9 denial.
       if (!bootstrap && !api.isOrganizationUnavailable(result) && isCurrent() &&
@@ -301,10 +355,11 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
     } finally { deadline?.clear() }
   }
   function mergeBaselines(w: Window, response: Pick<TopicPage, 'as_of_seq' | 'topics'>, startedAt: number, fromList = false) {
+    const { channel } = w
+    if (windows.get(channel) !== w) return
     for (const summary of response.topics) {
       holdSummary(w, summary.id)
       const old = w.baselines.get(summary.id)
-      const channel = [...windows].find(([, value]) => value === w)?.[0] ?? ''
       const held = old?.summary.latest_message
       const state = canonical(channel, held?.id === summary.latest_message.id ? held : undefined, summary.latest_message)
       if (!state) continue
@@ -323,76 +378,6 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
       }
     }
   }
-  function holdSummary(w: Window, topic: string) {
-    const channel = [...windows].find(([, value]) => value === w)?.[0]
-    if (!channel || !options.activity) return
-    const key = `topic:${channel}:${topic}`
-    const existing = activityTargets.get(key)
-    if (existing) return existing.summaryTarget
-    let through = 0
-    const target = createActivityTarget<TopicSummaryResponse>({
-      stampRead: stampTopicEvidence,
-      retryQueuedTerminal: true,
-      async load(signal) {
-        w.summaries.add(topic)
-        through = w.evidence.sequences.get(topic)?.at(-1)?.end ?? 0
-        const epoch = sync.get().channels[channel]?.versionEpoch
-        const pending = options.api.getTopicSummary(channel, topic, signal)
-        try {
-          const { result } = await read(channel, w, `summary:${topic}`, () => pending, false, false, signal)
-          if (sync.get().channels[channel]?.versionEpoch !== epoch) return { ok: false, kind: 'network' }
-          // A concurrent mutation can make a server-selected summary transiently stale; never turn it into a terminal 4xx.
-          return !result.ok && result.kind === 'http' && result.status === 409 && result.error === 'snapshot_expired'
-            ? { ok: false, kind: 'network' }
-            : result
-        }
-        finally { if (signal.aborted) w.summaries.delete(topic) }
-      },
-      hide: () => { w.reads.delete(`summary:${topic}`); clearSummaryRetry(w, topic) },
-      accept: (response, startedAt) => {
-        if (!current(channel, w)) return
-        w.summaryThrough.set(topic, through)
-        const t = w.topics.get(topic)
-        if (t) t.notFound = false
-        mergeBaselines(w, { as_of_seq: response.as_of_seq, topics: [response.topic] }, startedAt)
-        trimMain(w, w.main.hasNewer ? 'older' : 'newer')
-        // A successful but insufficient checkpoint must retain main's finite retry budget.
-        const baseline = w.baselines.get(topic)
-        if (needsSummary(w, topic) && (baseline || w.topics.has(topic))) {
-          const attempt = w.summaryRetries.get(topic)?.attempt ?? 0
-          if (!baseline || baseline.asOfSeq >= w.evidence.floor) w.summaryRetries.set(topic, { attempt, terminal: 'non_retryable' })
-          else if (attempt >= MAX_SUMMARY_RETRIES) w.summaryRetries.set(topic, { attempt, terminal: 'retryable' })
-          else {
-            const timer = setTimeout(() => {
-              const entry = w.summaryRetries.get(topic)
-              if (entry) entry.timer = undefined
-              void ensureSummary(channel, topic)
-            }, backoffCap(attempt))
-            w.summaryRetries.set(topic, { attempt: attempt + 1, timer })
-          }
-        }
-        w.summaries.delete(topic)
-        withSync(channel, () => { void sync.settleHistory(channel, [response.topic.latest_message]) })
-        notify(channel)
-        summaryListeners.forEach(listener => listener(channel, response, startedAt))
-      },
-      error: r => {
-        if (!current(channel, w)) return
-        w.summaries.delete(topic)
-        clearSummaryRetry(w, topic)
-        if (r.kind === 'http' && r.status === 404 && r.error === 'topic_not_found') {
-          let t = w.topics.get(topic)
-          if (!t) w.topics.set(topic, t = topicWindow())
-          t.notFound = true
-        } else w.summaryRetries.set(topic, { attempt: 0, terminal: r.kind === 'network' || r.status === 429 || r.status >= 500 ? 'retryable' : 'non_retryable' })
-        notify(channel)
-      },
-      terminal: r => !r.ok && r.kind === 'http' && (api.isSessionEnded(r) || r.status === 403 || r.status === 404),
-      timeoutMs: options.requestTimeoutMs,
-    })
-    activityTargets.set(key, { close: target.close, release: options.activity.hold(key, target), target, summaryTarget: target })
-    return target
-  }
   async function readList(channel: string, w: Window, run: () => Promise<Result<TopicPage>>, withTimeout = true, signal?: AbortSignal) {
     const version = w.listVersion, previous = w.listRead
     let release!: () => void
@@ -404,8 +389,8 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
     } finally { release() }
   }
   function holdMain(w: Window) {
-    const channel = [...windows].find(([, value]) => value === w)?.[0]
-    if (!channel || !options.activity) return
+    const { channel } = w
+    if (windows.get(channel) !== w || !options.activity) return
     const key = `main:${channel}`
     const existing = activityTargets.get(key)
     if (existing) return existing.target
@@ -440,23 +425,6 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
   }
   function clearActivity(channel?: string) {
     for (const key of activityTargets.keys()) if (channel === undefined || key.startsWith(`topic:${channel}:`) || key === `main:${channel}`) releaseActivity(key)
-  }
-  function pruneActivity(w: Window) {
-    const channel = [...windows].find(([, value]) => value === w)?.[0]
-    if (!channel) return
-    // An awaited activitySummary() or queued non-retry follow-up owns its target until it settles.
-    const retained = new Set([...w.baselines.keys(), ...w.topics.keys(), ...w.summaryDemands.keys()])
-    for (const m of w.messages.values()) if (m.topic_id) retained.add(m.topic_id)
-    for (const [key, entry] of activityTargets) if (key.startsWith(`topic:${channel}:`) &&
-      !retained.has(key.slice(`topic:${channel}:`.length)) && !entry.target.pendingNotice()) releaseActivity(key)
-  }
-  async function ensureSummaryForWindow(w: Window, topicId: string) {
-    if (w.evidenceRefresh.has(topicId)) return
-    w.evidenceRefresh.add(topicId)
-    try {
-      await Promise.resolve()
-      for (const [channel, value] of windows) if (value === w && current(channel, w)) await ensureSummary(channel, topicId)
-    } finally { w.evidenceRefresh.delete(topicId) }
   }
   function trimTopic(t: TopicWindow, edge: 'older' | 'newer') {
     if (!trimMessages(t.messages, topicLimit, edge)) return
@@ -513,13 +481,14 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
       other.main = paging(); other.list = paging()
       other.summaryThrough.clear(); other.summaries.clear(); other.evidence = topicEvidence()
       for (const slot of other.reads.keys()) if (!slot.startsWith('topic:')) other.reads.delete(slot)
-      clearActivity(id); clearWindowTimers(other)
+      clearActivity(id); clearSummaryTimers(other)
       snapshots.delete(id); pendingChannels.add(id)
     }
     pruneActivity(w)
   }
   function applyMain(w: Window, page: TimelinePage, startedAt: number) {
-    const channel = [...windows].find(([, value]) => value === w)?.[0] ?? ''
+    const { channel } = w
+    if (windows.get(channel) !== w) return
     const older = w.main.asOfSeq !== undefined
     for (const item of page.items) {
       if (item.kind === 'message') { const state = canonical(channel, w.messages.get(item.message.created_seq), item.message); if (state) w.messages.set(item.message.created_seq, state) }
@@ -544,7 +513,7 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
       for (const m of sync.get().channels[channel]?.messages ?? []) { const state = canonical(channel, w.messages.get(m.created_seq), m); if (state) w.messages.set(m.created_seq, state) }
       trimMain(w, 'newer')
     }
-    const w = getWindow(channel), p = w.main, generation = w.generation
+    const w = getWindow(channel), p = w.main, generation = w.generation, accessGen = channelAccess.generation(channel)
     if (!current(channel, w) || p.loading || !p.hasMore) return { ok: false, kind: 'network' }
     p.loading = true; p.error = false; notify(channel)
     const query: ListTimelineQuery = p.asOfSeq === undefined ? { history_generation: sync.get().historyGeneration } : { history_generation: sync.get().historyGeneration, as_of_seq: p.asOfSeq, before_position: p.before }
@@ -560,7 +529,7 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
     }
     // An empty log has no Message identities or Unread baselines to invalidate.
     // Its zero bootstrap cursor replays every Message, including post-snapshot arrivals.
-    const accepted = () => isCurrent() || (bootstrap && w.generation !== generation &&
+    const accepted = () => isCurrent() || (bootstrap && channelAccess.isCurrent(channel, accessGen) && w.generation !== generation &&
       current(channel, w) && w.main === p && !w.reads.has('main') &&
       result.ok && result.data.as_of_seq === 0 && result.data.items.length === 0 && !result.data.has_more)
     if (accepted() && w.main === p) {
@@ -570,6 +539,7 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
           w.messages.clear(); w.mainTopics.clear(); w.baselines.clear(); w.listTopics.clear(); w.mainPositions.clear(); w.list = paging()
           w.summaryThrough.clear(); pruneActivity(w)
         }
+        early?.accept?.(result.data)
         applyMain(w, result.data, startedAt)
         if (query.as_of_seq === undefined) {
           const messages = sync.get().channels[channel]?.messages ?? []
@@ -611,17 +581,33 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
     return result.ok
   }
   function snapshot(channel: string) {
-    const w = closed ? window(0) : getWindow(channel)
+    const w = closed ? window(channel, 0, 0) : getWindow(channel)
     const syncState = closed ? undefined : sync.get()
     const c = syncState?.channels[channel]
+    const revoked = !closed && channelAccess.isRevoked(channel)
+    if (revoked) {
+      const topicSnapshots = new Map<string, ReturnType<typeof topic>>()
+      function topic(topicId: string) {
+        const t = w.activeTopic === topicId ? w.topics.get(topicId) : undefined
+        return { messages: t ? selectTopicMessages(topicId, [], t.messages.values()).slice(-TOPIC_MESSAGE_LIMIT) : [],
+          before: undefined, through: t?.through,
+          initialized: t?.initialized ?? false,
+          loading: false, hasMore: false, hasNewer: false, newerCount: 0, error: false,
+          notFound: t?.notFound ?? false, summaryError: null }
+      }
+      return { generation: w.generation, lines: [], topics: [],
+        main: { ...paging(), hasMore: false, loading: false }, list: { ...paging(), hasMore: false, loading: false },
+        unavailable: w.unavailable || c?.state === 'unavailable' || syncState?.organization === 'unavailable',
+        topic(topicId: string) {
+          let value = topicSnapshots.get(topicId)
+          if (!value) topicSnapshots.set(topicId, value = topic(topicId))
+          return value
+        } }
+    }
     const messages = w.main.asOfSeq === undefined ? (c?.messages ?? []) : []
-    const summaryErrorFor = (topicId: string): TopicSummaryError | null =>
-      (w.baselines.has(topicId) && !needsSummary(w, topicId)) || w.topics.get(topicId)?.notFound
-        ? null
-        : (w.summaryRetries.get(topicId)?.terminal ?? null)
     const merged = selectMainTimeline(messages, w.messages.values(), w.baselines.values(), w.evidence)
     for (const item of merged) {
-      if (item.kind === 'topic') item.summaryError = summaryErrorFor(item.topicId)
+      if (item.kind === 'topic') item.summaryError = summaryErrorFor(w, item.topicId)
     }
     // List/summary baselines supply counts, while main pages and sync records supply main membership.
     const visibleTopics = new Set([...w.mainTopics, ...[...w.messages.values(), ...messages].flatMap(m => m.topic_id ? [m.topic_id] : [])])
@@ -633,7 +619,7 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
         before: t?.before, through: t?.through,
         initialized: t?.initialized ?? false,
         loading: t?.loading ?? false, hasMore: t?.hasMore ?? true, hasNewer: t?.hasNewer ?? false, newerCount: t?.newerCount ?? 0, error: t?.error ?? false,
-        notFound: t?.notFound ?? false, summaryError: summaryErrorFor(topicId) }
+        notFound: t?.notFound ?? false, summaryError: summaryErrorFor(w, topicId) }
     }
     return { generation: w.generation, lines, topics: merged.filter(l => l.kind === 'topic'),
       main: { ...w.main }, list: { ...w.list },
@@ -643,136 +629,6 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
         if (!value) topicSnapshots.set(topicId, value = topic(topicId))
         return value
       } }
-  }
-  async function fetchSummary(channel: string, topicId: string, restarted = false): Promise<Result<TopicSummaryResponse> | undefined> {
-    const w = getWindow(channel)
-    if (!current(channel, w) || w.summaries.has(topicId)) return
-    const pendingRetry = w.summaryRetries.get(topicId)
-    if (pendingRetry?.timer !== undefined) {
-      clearTimeout(pendingRetry.timer)
-      pendingRetry.timer = undefined
-    }
-    w.summaries.add(topicId)
-    const through = w.evidence.sequences.get(topicId)?.at(-1)?.end ?? 0
-    const { result, isCurrent, startedAt } = await read(channel, w, `summary:${topicId}`, () => options.api.getTopicSummary(channel, topicId))
-    if (!isCurrent()) return
-    if (!result.ok && result.kind === 'http' && result.error === 'snapshot_expired' && !restarted) {
-      w.summaries.delete(topicId)
-      return fetchSummary(channel, topicId, true)
-    }
-    if (result.ok) {
-      w.summaryThrough.set(topicId, through)
-      const existing = w.topics.get(topicId)
-      if (existing) existing.notFound = false
-      mergeBaselines(w, { as_of_seq: result.data.as_of_seq, topics: [result.data.topic] }, startedAt)
-      trimMain(w, 'newer')
-      withSync(channel, () => { void sync.settleHistory(channel, [result.data.topic.latest_message]) })
-    } else if (result.kind === 'http' && result.status === 404 && result.error === 'topic_not_found') {
-      clearSummaryRetry(w, topicId)
-      let t = w.topics.get(topicId)
-      if (!t) w.topics.set(topicId, t = topicWindow())
-      t.notFound = true
-    }
-    return result
-  }
-  async function loadSummary(channel: string, topicId: string) {
-    const w = getWindow(channel)
-    if (options.activity) { if (current(channel, w)) { clearSummaryRetry(w, topicId); await holdSummary(w, topicId)?.refresh() }; return }
-    if (!current(channel, w) || w.summaries.has(topicId)) return
-    const hadTerminal = w.summaryRetries.get(topicId)?.terminal !== undefined
-    clearSummaryRetry(w, topicId)
-    const pending = fetchSummary(channel, topicId)
-    if (hadTerminal) notify(channel)
-    const result = await pending
-    if (!result) return
-    w.summaries.delete(topicId)
-    if (
-      !result.ok &&
-      current(channel, w) &&
-      needsSummary(w, topicId) &&
-      !w.topics.get(topicId)?.notFound
-    ) {
-      w.summaryRetries.set(topicId, {
-        attempt: MAX_SUMMARY_RETRIES,
-        terminal: isRetryableSummaryFailure(result) ? 'retryable' : 'non_retryable',
-      })
-    }
-    notify(channel)
-    return result
-  }
-  async function ensureSummary(channel: string, topicId: string) {
-    const w = getWindow(channel)
-    if (options.activity) {
-      const retry = w.summaryRetries.get(topicId)
-      if (current(channel, w) && needsSummary(w, topicId) && !w.topics.get(topicId)?.notFound &&
-        !w.summaries.has(topicId) && retry?.timer === undefined && retry?.terminal === undefined) await holdSummary(w, topicId)?.ensure()
-      return
-    }
-    const existingRetry = w.summaryRetries.get(topicId)
-    if (
-      !current(channel, w) ||
-      !needsSummary(w, topicId) ||
-      w.topics.get(topicId)?.notFound ||
-      w.summaries.has(topicId) ||
-      existingRetry?.timer !== undefined ||
-      existingRetry?.terminal !== undefined
-    ) {
-      return
-    }
-    const result = await fetchSummary(channel, topicId)
-    if (!result) return
-    try {
-      const latestRetry = w.summaryRetries.get(topicId)
-      if (
-        !current(channel, w) ||
-        !needsSummary(w, topicId) ||
-        w.topics.get(topicId)?.notFound ||
-        latestRetry?.timer !== undefined ||
-        latestRetry?.terminal !== undefined
-      ) {
-        return
-      }
-      const attempt = latestRetry?.attempt ?? 0
-      const baseline = w.baselines.get(topicId)
-      if (result.ok && !baseline && !w.topics.has(topicId)) return
-      // An evicted baseline cannot be restored by repeatedly fetching the same old Topic.
-      if ((result.ok && (!baseline || baseline.asOfSeq >= w.evidence.floor)) || (!result.ok && !isRetryableSummaryFailure(result))) {
-        w.summaryRetries.set(topicId, { attempt, terminal: 'non_retryable' })
-        return
-      }
-      if (attempt >= MAX_SUMMARY_RETRIES) {
-        w.summaryRetries.set(topicId, { attempt, terminal: 'retryable' })
-        return
-      }
-      const timer = setTimeout(() => {
-        const entry = w.summaryRetries.get(topicId)
-        if (entry) entry.timer = undefined
-        void ensureSummary(channel, topicId)
-      }, backoffCap(attempt))
-      w.summaryRetries.set(topicId, { attempt: attempt + 1, timer })
-    } finally {
-      // Publish only after retry/terminal state is ready for component effects to re-enter.
-      w.summaries.delete(topicId)
-      if (current(channel, w)) notify(channel)
-    }
-  }
-  async function retrySummary(channel: string, topicId: string) {
-    const w = getWindow(channel)
-    if (options.activity) { if (current(channel, w)) { clearSummaryRetry(w, topicId); await holdSummary(w, topicId)?.retryNow() }; return }
-    if (!current(channel, w)) return
-    if (w.summaries.has(topicId)) {
-      const entry = w.summaryRetries.get(topicId)
-      if (entry) {
-        entry.attempt = 0
-        entry.terminal = undefined
-      }
-      return
-    }
-    const hadTerminal = w.summaryRetries.get(topicId)?.terminal !== undefined
-    clearSummaryRetry(w, topicId)
-    const pending = ensureSummary(channel, topicId)
-    if (hadTerminal) notify(channel)
-    await pending
   }
   function subscribe(listener: (channels: ReadonlySet<string>) => void, channel?: string): () => void {
     if (channel !== undefined) {
@@ -812,14 +668,12 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
       }
     },
     countMessages(channel: string): Iterable<Message>[] {
+      if (channelAccess.isRevoked(channel)) return []
       const w = windows.get(channel)
       return w ? [w.messages.values(), ...[...w.topics.values()].map(t => t.messages.values())] : []
     },
     subscribe,
-    subscribeSummary(listener: (channel: string, response: TopicSummaryResponse, startedAt: number) => void): () => void {
-      summaryListeners.add(listener)
-      return () => { summaryListeners.delete(listener) }
-    },
+    subscribeSummary,
     activityAccess(channel: string) {
       const w = windows.get(channel)
       if (!w) return
@@ -828,33 +682,8 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
       for (const [key, entry] of activityTargets) if (key.startsWith(`topic:${channel}:`) || key === `main:${channel}`) entry.target.invalidate('access')
       notify(channel)
     },
-    hasActivitySummary(channel: string, topic: string) {
-      return activityTargets.has(`topic:${channel}:${topic}`)
-    },
-    async readTopicSummary(channel: string, topic: string, requirement: TopicCountRequirement, allowCached = false): Promise<ActivityRead<TopicSummaryResponse> | undefined> {
-      const w = getWindow(channel)
-      if (!current(channel, w)) return
-      const target = holdSummary(w, topic)
-      if (!target) return
-      const cached = w.baselines.get(topic)
-      if (allowCached && cached && target.idle()) {
-        const startedAt = topicBaselineStarts.get(cached) ?? 0
-        const asOfSeq = Math.max(requirement.asOfSeq, sync.get().channels[channel]?.cursor ?? 0)
-        if (coversTopicCounts({ ...requirement, asOfSeq }, cached.asOfSeq, cached.summary.read_seq, startedAt)) {
-          return { startedAt, result: { ok: true, data: {
-            history_generation: cached.summary.latest_message.history_generation, as_of_seq: cached.asOfSeq, topic: cached.summary,
-          } } }
-        }
-      }
-      w.summaryDemands.set(topic, (w.summaryDemands.get(topic) ?? 0) + 1)
-      try {
-        return await readActivitySummary(target, requirement, () => current(channel, w))
-      } finally {
-        const left = (w.summaryDemands.get(topic) ?? 1) - 1
-        if (left > 0) w.summaryDemands.set(topic, left)
-        else w.summaryDemands.delete(topic)
-      }
-    },
+    hasActivitySummary,
+    readTopicSummary,
     async activitySummary(channel: string, topic: string, minimumPosition = 0, minimumAsOfSeq?: number): Promise<Result<TopicSummaryResponse>> {
       const requirement = { asOfSeq: minimumAsOfSeq ?? sync.get().channels[channel]?.cursor ?? 0, readSeq: minimumPosition, after: 0 }
       const read = await controller.readTopicSummary(channel, topic, requirement)
@@ -869,6 +698,7 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
       return value
     },
     async loadMain(channel: string): Promise<boolean> {
+      if (channelAccess.isRevoked(channel)) return false
       if (sync.get().channels[channel]?.cursor === null) {
         await sync.getTimeline(channel).loadLatest()
         return sync.get().channels[channel]?.cursor !== null
@@ -1012,8 +842,8 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
     },
     replaceSession() { clearActivity(); sessionToken++; cancelReads(); windows.clear(); notify() },
     close() {
-      closed = true; clearActivity(); unsubscribe(); cancelReads(); windows.clear()
-      notify(); listeners.clear(); channelListeners.clear(); summaryListeners.clear()
+      closed = true; clearActivity(); stopAccess(); unsubscribe(); cancelReads(); windows.clear()
+      notify(); listeners.clear(); channelListeners.clear(); clearSummaryListeners()
     },
   }
   return controller

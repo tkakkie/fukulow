@@ -15,6 +15,7 @@ mod access;
 mod archive;
 mod races;
 mod rest;
+mod storage;
 
 const SECTIONS: &str = "/me/sections";
 const SECTION_ORDER: &str = "/me/sections/order";
@@ -35,7 +36,7 @@ impl Fixture {
         let id = Uuid::new_v4();
         let token = member(&pools.admin, org, id, "owner").await;
         let state = AppState::for_test(pools.app.clone()).await;
-        let app = crate::app(state.clone());
+        let app = crate::app(state.clone(), Default::default());
         Self {
             pools,
             state,

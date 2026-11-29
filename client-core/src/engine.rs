@@ -78,6 +78,8 @@ impl<'a> Step<'a> {
     }
     pub fn connect(&mut self) {
         let id = self.token();
+        self.core.socket_replies.clear();
+        self.core.membership_probe_pending = false;
         self.core.session.connection = Some(id);
         self.out.effects.push(Effect::Connect { id });
     }
@@ -104,6 +106,8 @@ impl<'a> Step<'a> {
         self.core.session.running = false;
         self.core.session.connected = false;
         self.core.session.connection = None;
+        self.core.socket_replies.clear();
+        self.core.membership_probe_pending = false;
         self.core.requests.clear();
         self.metadata_changed = true;
         self.out.effects.push(Effect::Close);
@@ -153,33 +157,41 @@ impl<'a> Step<'a> {
         self.core.session.history_generation = generation;
         self.core.session.history_epoch += 1;
         for id in self.ids() {
-            let old = self.channel(id).clone();
-            if old.subscription.is_some() && self.core.session.connected {
-                self.out.effects.push(Effect::Unsubscribe { channel: id });
-            }
-            self.invalidate(id, true);
-            let pending = self.interrupt_pending_sends(&old.pending);
-            *self.channel(id) = ChannelView {
-                watched: old.watched,
-                pending,
-                state: if old.state == Availability::Unavailable {
-                    Availability::Unavailable
-                } else {
-                    Availability::Loading
-                },
-                ..ChannelView::default()
-            };
+            self.clear_channel_history(id);
         }
         // A fresh socket fences frames from retired subscriptions without discarding HTTP
         // completions: their same-session late 401 still has authority.
         self.core.session.connected = false;
         self.connect();
+        self.core.organization_history_issue = self.core.session.connection;
         for id in self.ids() {
             let c = self.channel(id);
             if c.watched && c.state != Availability::Unavailable {
                 self.history(id, Page::Latest, None);
             }
         }
+    }
+    pub(super) fn clear_channel_history(&mut self, id: Uuid) {
+        let old = self.channel(id).clone();
+        if old.subscription.is_some() && self.core.session.connected {
+            self.out.effects.push(Effect::Unsubscribe { channel: id });
+        }
+        self.invalidate(id, true);
+        let pending = self.interrupt_pending_sends(&old.pending);
+        *self.channel(id) = ChannelView {
+            watched: old.watched,
+            pending,
+            state: if old.state == Availability::Unavailable {
+                Availability::Unavailable
+            } else {
+                Availability::Loading
+            },
+            ..ChannelView::default()
+        };
+    }
+    pub(super) fn restart_channel_history(&mut self, id: Uuid) {
+        self.clear_channel_history(id);
+        self.history(id, Page::Latest, None);
     }
     pub fn subscribe(&mut self, id: Uuid) {
         let connected = self.core.session.connected;
@@ -312,89 +324,6 @@ impl<'a> Step<'a> {
                 r.invalidate();
                 self.metadata_changed = true;
             }
-        }
-    }
-    fn trim(&mut self, id: Uuid, limit: usize) {
-        let c = self.channel(id);
-        c.messages = Rc::new(c.messages[c.messages.len().saturating_sub(limit)..].to_vec());
-        c.retained_count = Some(c.messages.len());
-        c.has_older = true;
-    }
-    fn retention(&mut self) {
-        for (id, before) in &self.touched {
-            let changed = before
-                .as_ref()
-                .zip(self.core.channel(*id))
-                .is_none_or(|(a, b)| !Rc::ptr_eq(&a.messages, &b.messages));
-            if changed && let Some(c) = self.core.channels.get_mut(id) {
-                c.retained_count = Some(c.messages.len());
-            }
-        }
-        let mut inactive: Vec<_> = self
-            .core
-            .channel_order
-            .iter()
-            .filter_map(|id| {
-                self.core
-                    .channel(*id)
-                    .filter(|c| !c.watched)
-                    .map(|c| (*id, c.last_used.unwrap_or(0)))
-            })
-            .collect();
-        inactive.sort_by_key(|a| std::cmp::Reverse(a.1));
-        for (index, (id, _)) in inactive.into_iter().enumerate() {
-            let limit = if index < INACTIVE_CHANNEL_LIMIT {
-                INACTIVE_CHANNEL_MESSAGE_LIMIT
-            } else {
-                0
-            };
-            if self
-                .core
-                .channel(id)
-                .is_some_and(|c| c.versions.len() > limit)
-            {
-                self.cap_versions(id, limit);
-            }
-            if self
-                .core
-                .channel(id)
-                .is_some_and(|c| c.moved_roots.len() > limit)
-            {
-                self.cap_moved_roots(id, limit);
-            }
-            if self
-                .core
-                .channel(id)
-                .is_some_and(|c| c.retained_count.unwrap_or(0) > limit)
-            {
-                self.trim(id, limit);
-            }
-        }
-        let mut priority: Vec<_> = self
-            .core
-            .channel_order
-            .iter()
-            .filter_map(|id| {
-                self.core
-                    .channel(*id)
-                    .map(|c| (*id, c.watched, c.last_used.unwrap_or(0)))
-            })
-            .collect();
-        priority.sort_by(|a, b| b.1.cmp(&a.1).then(b.2.cmp(&a.2)));
-        let mut remaining = SYNC_MESSAGE_LIMIT;
-        for (id, _, _) in priority {
-            if self
-                .core
-                .channel(id)
-                .is_some_and(|c| c.retained_count.unwrap_or(0) > remaining)
-            {
-                self.trim(id, remaining);
-            }
-            remaining -= self
-                .core
-                .channel(id)
-                .and_then(|c| c.retained_count)
-                .unwrap_or(0);
         }
     }
     pub fn finish(mut self) -> StepResult {

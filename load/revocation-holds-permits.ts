@@ -1,6 +1,6 @@
 // Decode the fixed M2 event fields from the revocation measurement target.
 export const PERMIT_CALLERS = ['retry', 'handoff', 'publish', 'revoked', 'scoped'] as const;
-const WAIT_BUCKET_MS = [1, 5, 10, 50, 100, 250, 500, 1000, 2500, 5000] as const;
+export const WAIT_BUCKET_MS = [1, 5, 10, 50, 100, 250, 500, 1000, 2500, 5000] as const;
 const FIELDS = [
   'waiting', 'holding', 'holding_checked_out', 'granted', 'wait_abandoned', 'wait_count',
   'wait_granted_us_total', 'wait_abandoned_us_total', 'hold_us_total', 'pool_wait_us_total',

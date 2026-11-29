@@ -1,4 +1,5 @@
 use super::*;
+use crate::channels::AccessWatch;
 
 #[fukulow_test::test]
 async fn paused_query_then_observed_revoke_regrant_rejects_late_publication(pool: PgPool) {
@@ -33,7 +34,14 @@ async fn paused_query_then_observed_revoke_regrant_rejects_late_publication(pool
             let organization = f.organization;
             tokio::spawn(async move {
                 publisher
-                    .publish(&pool, organization, notice, target, None)
+                    .publish(
+                        &pool,
+                        organization,
+                        notice,
+                        target,
+                        None,
+                        PublicationFence::default(),
+                    )
                     .await
                     .unwrap();
             })
@@ -236,6 +244,7 @@ async fn coalesced_query_fence_preserves_independent_activity_and_read_positions
                             notice(first),
                             Some(f.member),
                             None,
+                            PublicationFence::default(),
                         )
                         .await
                         .unwrap();
@@ -248,7 +257,14 @@ async fn coalesced_query_fence_preserves_independent_activity_and_read_positions
                 let winner = notice(if fence_first { first } else { second });
                 let publication = tokio::spawn(async move {
                     publisher
-                        .publish(&publish_pool, organization, winner, Some(target), None)
+                        .publish(
+                            &publish_pool,
+                            organization,
+                            winner,
+                            Some(target),
+                            None,
+                            PublicationFence::default(),
+                        )
                         .await
                         .unwrap();
                 });
@@ -285,6 +301,7 @@ async fn coalesced_query_fence_preserves_independent_activity_and_read_positions
                             notice(second),
                             Some(f.member),
                             None,
+                            PublicationFence::default(),
                         )
                         .await
                         .unwrap();
@@ -315,6 +332,7 @@ async fn coalesced_query_fence_preserves_independent_activity_and_read_positions
                         notice(3),
                         Some(f.member),
                         None,
+                        PublicationFence::default(),
                     )
                     .await
                     .unwrap();
@@ -427,7 +445,7 @@ async fn subscription_refresh_loss_retires_a_first_notice_after_activity_check_s
     .await
     .unwrap();
     watch.refresh(&f.state.pool).await.unwrap();
-    assert_eq!(watch.status(), 1);
+    assert_eq!(watch.status(), AccessWatch::CHANNEL_LOST);
     grant(&pool, &f, private, target).await;
     gate.release();
     assert!(notices(&f, &mut denied).await.is_empty());

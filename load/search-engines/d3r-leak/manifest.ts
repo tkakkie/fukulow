@@ -1,17 +1,20 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { command } from '../bench.ts';
 import { hash } from '../manifest.ts';
-import { manifestFile as d3rManifest, removedSettings } from '../d3r/manifest.ts';
-import { productionPath, readSource, sources } from '../d3r/path.ts';
+import { removedSettings } from '../d3r/manifest.ts';
+import { productionPath, queryPathSources, readSource, sources } from '../d3r/path.ts';
+import { timeouts } from '../runtime.ts';
 import { reviewedAssignments } from './arms.ts';
 import { formal, rehearsal, smoke } from './design.ts';
 import { bootstrap } from './samples.ts';
 
 export const root = fileURLToPath(new URL('../../../', import.meta.url));
 export const schemaCommit = '66e6e266477b1a860358b1d735ad271e7d4f6489';
-export const manifestFile = 'load/search-engines/manifest-d3r-leak-v20.json';
+export const manifestFile = 'load/search-engines/manifest-d3r-leak-v28.json';
+const d3rManifest = 'load/search-engines/manifest-v18.json';
 const harness = 'load/search-engines/d3r-leak';
 const smokeCandidates = [32, 128, 512];
 export const initialSeed = 689_202_610;
@@ -27,7 +30,7 @@ export const freeze = {formal, smoke, rehearsal, bootstrap, smokeCandidates, ini
 
 export function snapshot(positiveK: number | null) {
   const inputs = [...base.sourceHashes.map(s => s.path), ...Object.values(sources),
-    'load/search-engines/manifest-v18.json', 'load/search-engines/d3r/manifest.ts',
+    d3rManifest, 'load/search-engines/d3r/manifest.ts',
     'load/launcher/launcher.ts', 'load/launcher/host-busy.ts', 'load/harness-core/frequency-container-args.ts',
     'load/harness-core/frequency-layout.ts', 'load/harness-core/cpusets.ts',
     'load/sql-probes/519-unread-counts/frequency-containers.ts',
@@ -35,7 +38,7 @@ export function snapshot(positiveK: number | null) {
     ...readdirSync(new URL('.', import.meta.url)).filter(file => file.endsWith('.ts') && !file.endsWith('.test.ts'))
       .map(file => `${harness}/${file}`),
   ];
-  return {version: 20, schemaCommit, postgres: {image: base.image, settings, removedSettings}, freeze,
+  return {version: 28, schemaCommit, postgres: {image: base.image, settings, removedSettings}, freeze,
     reviewedAssignments, positiveK,
     migrations: base.migrations, node: base.node,
     sourceHashes: [...new Set(inputs)].sort().map(path => ({path, sha256: hash(readSource(path))}))};
@@ -51,9 +54,18 @@ export function verifyPinnedSchema() {
   const files = git('ls-tree', '-r', '--name-only', schemaCommit, 'server/migrations').split('\n').filter(file => file.endsWith('.sql'));
   assert.deepEqual(files, base.migrations, 'Pinned migration list differs from d3r v18');
   const expected = new Map(base.sourceHashes.map(file => [file.path, file.sha256]));
-  for (const file of [...files, ...Object.values(sources)]) {
+  const historicalSources: readonly string[] = [sources.auth, sources.channels, sources.context];
+  // The v18 pin covers the original query path. The live manifest verifies the split source.
+  for (const file of [...files, ...Object.values(queryPathSources).filter(file => !historicalSources.includes(file))]) {
     assert.equal(hash(readSource(file)), expected.get(file), `Pinned source hash mismatch: ${file}`);
   }
+  // These checkout files are frozen by the leak manifest. Use Git blobs for the historical pins.
+  for (const file of historicalSources) {
+    const pinned = execFileSync('git', ['-C', root, 'cat-file', 'blob', `${schemaCommit}:${file}`],
+      {encoding: 'utf8', timeout: timeouts.docker, killSignal: 'SIGKILL'});
+    assert.equal(hash(pinned), expected.get(file), `Pinned source hash mismatch: ${file}`);
+  }
+  loadManifest();
   return productionPath();
 }
 

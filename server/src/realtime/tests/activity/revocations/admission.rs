@@ -1,11 +1,8 @@
 use super::*;
 use crate::channels::activity::{NoticeFrame, Registration};
+use crate::test_support::poll_until;
 use futures_util::future::join_all;
 use sqlx::{Postgres, Transaction};
-
-const FAULT_QUERY: Blocked<'static> = Blocked::Advisory(Advisory::Query(
-    "%WITH ORDINALITY r(member_id,revision,hash,channel,n)%",
-));
 
 struct Target {
     member: Uuid,
@@ -71,7 +68,7 @@ async fn fixture_with_held_revocations(
     (f, revoked, targets)
 }
 
-async fn stall_notice_queries(pool: &PgPool) -> Transaction<'static, Postgres> {
+async fn stall_notice_queries(pool: &PgPool) -> (Transaction<'static, Postgres>, Blocked<'static>) {
     // Block the same statement as the rehearsal's PostgreSQL fault. An unrelated
     // send must be able to run all of its queries while this lock is still held.
     sqlx::raw_sql(
@@ -90,11 +87,12 @@ async fn stall_notice_queries(pool: &PgPool) -> Transaction<'static, Postgres> {
     .await
     .unwrap();
     let mut fault = pool.begin().await.unwrap();
-    sqlx::query("SELECT pg_advisory_xact_lock(1061::bigint)")
-        .execute(&mut *fault)
-        .await
-        .unwrap();
-    fault
+    let holder =
+        sqlx::query_scalar("SELECT pg_backend_pid() FROM pg_advisory_xact_lock(1061::bigint)")
+            .fetch_one(&mut *fault)
+            .await
+            .unwrap();
+    (fault, Blocked::Advisory(Advisory::SharedBehind(holder)))
 }
 
 async fn due_retries(targets: &[Target]) -> Vec<NoticeFrame> {
@@ -117,7 +115,7 @@ async fn due_retries(targets: &[Target]) -> Vec<NoticeFrame> {
 #[fukulow_test::test]
 async fn message_commits_while_revocation_retries_saturate_their_pool_share(pool: PgPool) {
     let (f, revoked, targets) = fixture_with_held_revocations(&pool, 3).await;
-    let fault = stall_notice_queries(&pool).await;
+    let (fault, waiters) = stall_notice_queries(&pool).await;
     let frames = due_retries(&targets).await;
     let key = Uuid::new_v4();
     let activity = &f.state.message_delivery.channel_access.activity;
@@ -129,13 +127,7 @@ async fn message_commits_while_revocation_retries_saturate_their_pool_share(pool
         ),
         activity.check(&f.state.pool, SubscriptionScope::All),
         async {
-            wait_blocked(
-                &pool,
-                FAULT_QUERY,
-                Count::AtLeast(2),
-                Duration::from_secs(2),
-            )
-            .await;
+            wait_blocked(&pool, waiters, Count::AtLeast(2), Duration::from_secs(2)).await;
             // All three retries were polled before posting. Keep the fault in
             // place and require progress before the retries' five-second deadline.
             let message = tokio::time::timeout(
@@ -154,7 +146,7 @@ async fn message_commits_while_revocation_retries_saturate_their_pool_share(pool
             .await
             .unwrap();
             assert_eq!(message["id"], committed.to_string());
-            assert_eq!(FAULT_QUERY.count(&pool).await, 2);
+            assert_eq!(waiters.count(&pool).await, 2);
             fault.rollback().await.unwrap();
         },
     );
@@ -184,24 +176,19 @@ async fn queued_activity_publication_denies_lost_private_access(pool: PgPool) {
     let notice = Notice::ChannelMembersChanged {
         channel_id: private,
     };
-    let fault = stall_notice_queries(&pool).await;
+    let (fault, waiters) = stall_notice_queries(&pool).await;
     let frames = due_retries(&targets).await;
     let (written, ()) = tokio::join!(
         frames[0].handoff(&f.state.pool, |notice| async { notice }),
         async {
-            wait_blocked(
-                &pool,
-                FAULT_QUERY,
-                Count::Exactly(1),
-                Duration::from_secs(2),
-            )
-            .await;
+            wait_blocked(&pool, waiters, Count::Exactly(1), Duration::from_secs(2)).await;
             let mut publish = std::pin::pin!(activity.publish(
                 &f.state.pool,
                 f.organization,
                 notice.clone(),
                 None,
-                None
+                None,
+                PublicationFence::default(),
             ));
             assert!(publish.as_mut().now_or_never().is_none());
             sqlx::query("DELETE FROM channel_members WHERE organization_id=$1 AND channel_id=$2 AND member_id=$3")
@@ -230,7 +217,7 @@ async fn queued_revocation_retries_deny_restored_access_inactive_members_and_end
     pool: PgPool,
 ) {
     let (f, revoked, targets) = fixture_with_held_revocations(&pool, 4).await;
-    let fault = stall_notice_queries(&pool).await;
+    let (fault, waiters) = stall_notice_queries(&pool).await;
     let frames = due_retries(&targets).await;
     let (written, ()) = tokio::join!(
         join_all(
@@ -239,14 +226,13 @@ async fn queued_revocation_retries_deny_restored_access_inactive_members_and_end
                 .map(|frame| { frame.handoff(&f.state.pool, |notice| async { notice }) })
         ),
         async {
-            wait_blocked(
-                &pool,
-                FAULT_QUERY,
-                Count::AtLeast(1),
-                Duration::from_secs(2),
-            )
-            .await;
-            assert_eq!(FAULT_QUERY.count(&pool).await, 1);
+            let blocked = poll_until(Duration::from_secs(2), async || {
+                let count = waiters.count(&pool).await;
+                (count > 0).then_some(count)
+            })
+            .await
+            .expect("a revocation retry must wait on the notice fault");
+            assert_eq!(blocked, 1);
             // Make the changes without hooks while the later retries wait for a
             // query slot. They must use database proof from after these changes.
             grant(&pool, &f, revoked, targets[1].member).await;

@@ -111,6 +111,24 @@ async fn denied_recipient(pool: PgPool, denial: &str) {
             role(&pool, &f, outsider, denial).await;
             denied_auth = extract_auth(f.state.clone(), &token).await;
         }
+        "nonparticipant_with_grant" => {
+            let (outsider, token) = member(&pool, f.organization).await;
+            denied_auth = extract_auth(f.state.clone(), &token).await;
+            // Inject a current grant, then restore the storage guard before publication.
+            let mut tx = pool.begin().await.unwrap();
+            sqlx::query("ALTER TABLE channel_members DISABLE TRIGGER channel_members_dm")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO channel_members (organization_id,channel_id,member_id,membership_revision) VALUES ($1,$2,$3,$4)")
+                .bind(f.organization).bind(channel).bind(outsider).bind(denied_auth.membership_revision)
+                .execute(&mut *tx).await.unwrap();
+            sqlx::query("ALTER TABLE channel_members ENABLE TRIGGER channel_members_dm")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+        }
         "foreign" => {
             let foreign = organization(&pool).await;
             sqlx::query("INSERT INTO users (organization_id,id,account_id,name,role) SELECT $1,id,account_id,'Other Organization','member' FROM users WHERE organization_id=$2 AND id=$3")
@@ -199,7 +217,13 @@ async fn denied_recipient(pool: PgPool, denial: &str) {
             read_seq: 1,
         },
     ] {
-        delivery.spawn(f.state.pool.clone(), f.organization, event.clone(), None);
+        delivery.spawn(
+            f.state.pool.clone(),
+            f.organization,
+            event.clone(),
+            None,
+            PublicationFence::default(),
+        );
         delivery.drained().await;
         assert_eq!(
             tokio::time::timeout(Duration::from_secs(5), allowed.next())
@@ -224,6 +248,10 @@ async fn dm_notice_denies_nonparticipant_owner_with_participant_control(pool: Pg
 #[fukulow_test::test]
 async fn dm_notice_denies_nonparticipant_admin_with_participant_control(pool: PgPool) {
     denied_recipient(pool, "admin").await;
+}
+#[fukulow_test::test]
+async fn dm_notice_denies_nonparticipant_with_current_grant_and_live_session(pool: PgPool) {
+    denied_recipient(pool, "nonparticipant_with_grant").await;
 }
 #[fukulow_test::test]
 async fn dm_notice_denies_other_organization_with_participant_control(pool: PgPool) {
@@ -487,6 +515,52 @@ async fn dm_peer_deactivation_reactivation_and_rename_invalidate_only_current_vi
     assert!(events.contains(&gained(channel)));
     assert!(events.contains(&json!({"type":"members_changed"})));
     assert!(notices(&f, &mut outsider).await.is_empty());
+}
+
+#[fukulow_test::test]
+async fn target_change_keeps_dm_peer_notices_within_the_commit_epoch_snapshot(pool: PgPool) {
+    let f = fixture(&pool).await;
+    owner(&pool, &f).await;
+    let (peer, _) = member(&pool, f.organization).await;
+    let private = channel(&pool, f.organization, f.member, true).await;
+    grant(&pool, &f, private, peer).await;
+    assert_eq!(
+        open_dm(&f, &f.token, peer, false).await.status(),
+        StatusCode::CREATED
+    );
+    let mut early = connect(&f, &f.token).await;
+    notices(&f, &mut early).await;
+    let gate = crate::channels::activity::pause_member(
+        f.organization,
+        Uuid::nil(),
+        "target_state",
+        Some(peer),
+    );
+
+    let response = request(
+        &f.app,
+        "POST",
+        &format!("/api/v1/orgs/{}/members/{peer}/deactivate", f.organization),
+        &f.token,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    gate.entered().await;
+    let mut late = connect(&f, &f.token).await;
+    gate.release();
+
+    let events = notices(&f, &mut early).await;
+    assert!(events.contains(&changed()), "{events:?}");
+    assert!(
+        events.contains(&json!({"type":"members_changed"})),
+        "{events:?}"
+    );
+    assert!(
+        events.contains(&json!({"type":"channel_members_changed","channel_id":private})),
+        "{events:?}"
+    );
+    assert!(notices(&f, &mut late).await.is_empty());
 }
 
 #[fukulow_test::test]

@@ -1,8 +1,13 @@
+use std::sync::LazyLock;
+
 use uuid::Uuid;
 
 use crate::{
     channels,
-    messages::{Message, MessageError, SendMessageRequest, history, mentions, message_from_row},
+    messages::{
+        Message, MessageError, SendMessageRequest, history, mentions, message_from_row,
+        row::MESSAGE_COLUMNS,
+    },
 };
 
 /// The canonical Message for a committed `client_message_id`, or 409 for changed intent.
@@ -20,10 +25,18 @@ pub(in crate::messages) async fn committed(
         pool,
         organization_id,
         async |tx: &mut sqlx::PgConnection| {
-            let archived = channels::visible_archive_state(tx, organization_id, sender, channel_id)
-                .await?
-                .ok_or(MessageError::OrganizationUnavailable)?
-                .ok_or(MessageError::NotFound)?;
+            let archived =
+                match channels::visible_archive_state(tx, organization_id, sender, channel_id)
+                    .await?
+                {
+                    channels::ArchiveAccess::OrganizationUnavailable => {
+                        return Err(MessageError::OrganizationUnavailable);
+                    }
+                    channels::ArchiveAccess::ChannelUnavailable => {
+                        return Err(MessageError::NotFound);
+                    }
+                    channels::ArchiveAccess::Visible { archived } => archived,
+                };
             if input.history_generation.is_some() {
                 history::validate(
                     tx,
@@ -57,21 +70,25 @@ pub(super) async fn receipt<'e, E: sqlx::PgExecutor<'e>>(
     input: &SendMessageRequest,
 ) -> Result<Option<(Message, bool)>, sqlx::Error> {
     use sqlx::Row;
-    sqlx::query(&mentions::page_sql(
-        "SELECT id, channel_id, seq, version, deleted, client_message_id, sender, body, topic_id, reply_to_id AS reply_to, reply_root_id, \
-         to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS created_at, \
-         send_digest = fukulow_send_digest($4, $5, lower($6 COLLATE \"C\"), $7) AS same_intent \
-         FROM messages WHERE organization_id = $1 AND sender = $2 AND client_message_id = $3",
-        "p.seq",
-    ))
-    .bind(organization_id)
-    .bind(sender)
-    .bind(input.client_message_id)
-    .bind(channel_id)
-    .bind(&input.body)
-    .bind(input.topic_name.as_deref())
-    .bind(input.reply_to)
-    .try_map(|row| Ok((message_from_row(&row)?, row.try_get("same_intent")?)))
-    .fetch_optional(executor)
-    .await
+    static SQL: LazyLock<String> = LazyLock::new(|| {
+        mentions::page_sql(
+            &format!(
+                "SELECT {}, send_digest = fukulow_send_digest($4, $5, lower($6 COLLATE \"C\"), $7) AS same_intent \
+                 FROM messages WHERE organization_id = $1 AND sender = $2 AND client_message_id = $3",
+                MESSAGE_COLUMNS.as_str(),
+            ),
+            "p.seq",
+        )
+    });
+    sqlx::query(SQL.as_str())
+        .bind(organization_id)
+        .bind(sender)
+        .bind(input.client_message_id)
+        .bind(channel_id)
+        .bind(&input.body)
+        .bind(input.topic_name.as_deref())
+        .bind(input.reply_to)
+        .try_map(|row| Ok((message_from_row(&row)?, row.try_get("same_intent")?)))
+        .fetch_optional(executor)
+        .await
 }

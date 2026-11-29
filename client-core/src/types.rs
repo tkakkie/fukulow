@@ -1,3 +1,4 @@
+use crate::{AccessLifetime, HistoryObservation, HistoryObservationResult};
 use fukulow_api::{Message, MessagePage, ServerEvent};
 use serde::{Deserialize, Serialize};
 use std::rc::Rc;
@@ -18,6 +19,14 @@ pub const SYNC_MESSAGE_LIMIT: usize =
 pub enum Failure {
     Status(u16),
     Other(String),
+}
+impl Failure {
+    pub(crate) fn http_status(&self) -> Option<u16> {
+        match self {
+            Self::Status(status) => Some(*status),
+            Self::Other(_) => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -271,6 +280,11 @@ pub enum Input {
     HistoryGeneration {
         generation: Option<Uuid>,
     },
+    ObserveHistoryGeneration {
+        issue: Option<Token>,
+        lifetime: AccessLifetime,
+        result: HistoryObservation,
+    },
     Stop,
     OrganizationUnavailable,
     ConnectionReady {
@@ -280,10 +294,25 @@ pub enum Input {
         connection: Token,
         code: u16,
     },
+    SocketDisconnected {
+        connection: Token,
+        code: u16,
+        opened: bool,
+        opaque: bool,
+    },
+    MembershipChecked {
+        connection: Token,
+        status: Option<Failure>,
+        error: Option<String>,
+    },
     Event {
         connection: Token,
         event: ServerEvent,
         subscription: Option<Token>,
+    },
+    SocketFrame {
+        connection: Token,
+        event: ServerEvent,
     },
     Watch {
         channel: Uuid,
@@ -292,6 +321,9 @@ pub enum Input {
         channel: Uuid,
     },
     ChannelUnavailable {
+        channel: Uuid,
+    },
+    ChannelReset {
         channel: Uuid,
     },
     Refresh {
@@ -348,6 +380,9 @@ pub enum Input {
         request: Token,
         message: Message,
     },
+    DropRequest {
+        request: Token,
+    },
     TimerElapsed {
         id: Token,
     },
@@ -361,12 +396,28 @@ pub struct StepInput {
     pub refresh_mention_names: bool,
 }
 #[derive(Debug, Serialize)]
+pub struct ClosedSocket {
+    pub connection: Token,
+    pub code: u16,
+}
+
+#[derive(Debug, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Effect {
     Connect {
         id: Token,
     },
+    CheckMembership {
+        connection: Token,
+    },
+    ReportOrganizationUnavailable {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        socket: Option<ClosedSocket>,
+    },
     Close,
+    CloseConnection {
+        connection: Token,
+    },
     Subscribe {
         #[serde(skip_serializing_if = "Option::is_none")]
         history_generation: Option<Uuid>,
@@ -415,6 +466,15 @@ pub enum Effect {
     },
     SignIn,
 }
+#[derive(Debug, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum SocketDelivery {
+    Sync {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        subscription: Option<Token>,
+    },
+    Activity,
+}
 #[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StepResult {
@@ -424,6 +484,10 @@ pub struct StepResult {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub moves: Vec<MoveVersion>,
     pub state_changed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub socket_delivery: Option<SocketDelivery>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub history_observation: Option<HistoryObservationResult>,
 }
 #[derive(Debug, Serialize)]
 pub struct MoveVersion {

@@ -4,6 +4,7 @@ pub use handlers::list_channel_events;
 
 use super::{
     Message, MessageError, REPLAY_PAGE_SIZE, check_visibility, mentions, message_from_row,
+    row::REPLAY_MESSAGE_COLUMNS,
 };
 use sqlx::{PgConnection, PgPool, Row, postgres::PgRow};
 use uuid::Uuid;
@@ -103,7 +104,7 @@ pub(super) async fn record_move(
     organization: Uuid,
     actor: Uuid,
     event: &MessageMoveEvent,
-) -> Result<(), sqlx::Error> {
+) -> Result<(), crate::database::InternalError> {
     sqlx::query(
         "INSERT INTO channel_log (organization_id, channel_id, event_seq, kind, message_id, sender, operation_id, source_topic_id, destination_topic_id) \
          VALUES ($1, $2, $3, 'move', $4, $5, $6, $7, $8)",
@@ -123,7 +124,7 @@ pub(super) async fn record_move(
     .await?
     .rows_affected();
     if advanced != 1 {
-        return Err(sqlx::Error::RowNotFound);
+        return Err(crate::database::InternalError::Invariant);
     }
     Ok(())
 }
@@ -154,15 +155,14 @@ fn page_sql(channel: usize, authorized: bool) -> String {
             FROM candidates ORDER BY event_seq LIMIT ${limit}
         )
         SELECT l.event_seq,l.duplicate,l.kind,l.message_id,l.source_topic_id,l.destination_topic_id,l.operation_id,
-            l.channel_id AS log_channel_id,m.id,m.channel_id,m.seq,m.version,m.deleted,m.client_message_id,m.sender,m.body,m.topic_id,
-            m.reply_to_id AS reply_to,m.reply_root_id,
-            to_char(m.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at
+            l.channel_id AS log_channel_id,{message_columns}
         FROM log_page l LEFT JOIN LATERAL (
             SELECT * FROM messages
             WHERE organization_id=l.organization_id AND channel_id=l.channel_id AND seq=l.event_seq AND l.kind='create'
             OFFSET 0
         ) m ON true
-        ORDER BY l.event_seq"#
+        ORDER BY l.event_seq"#,
+        message_columns = REPLAY_MESSAGE_COLUMNS.as_str()
     )
 }
 
@@ -171,7 +171,7 @@ pub(super) fn hydrate(
     mut after: i64,
     through: i64,
     limit: i64,
-) -> Result<Vec<ChannelEvent>, sqlx::Error> {
+) -> Result<Vec<ChannelEvent>, crate::database::InternalError> {
     let last_expected = after.max(through.min(after.saturating_add(limit)));
     let mut messages = Vec::with_capacity(rows.len());
     let only = rows.len() == 1;
@@ -180,12 +180,12 @@ pub(super) fn hydrate(
             if only {
                 continue; // Authorized empty page's LEFT JOIN sentinel.
             }
-            return Err(sqlx::Error::RowNotFound);
+            return Err(crate::database::InternalError::Invariant);
         };
         if after.checked_add(1) != Some(position)
             || row.try_get::<Option<bool>, _>("duplicate")? == Some(true)
         {
-            return Err(sqlx::Error::RowNotFound);
+            return Err(crate::database::InternalError::Invariant);
         }
         let event = match row.try_get::<&str, _>("kind")? {
             "create" if row.try_get::<Option<i64>, _>("seq")? == Some(position) => {
@@ -203,13 +203,13 @@ pub(super) fn hydrate(
                 destination_topic_id: row.try_get("destination_topic_id")?,
                 operation_id: row.try_get("operation_id")?,
             }),
-            _ => return Err(sqlx::Error::RowNotFound),
+            _ => return Err(crate::database::InternalError::Invariant),
         };
         messages.push(event);
         after = position;
     }
     if after != last_expected {
-        return Err(sqlx::Error::RowNotFound);
+        return Err(crate::database::InternalError::Invariant);
     }
     Ok(messages)
 }
@@ -234,7 +234,7 @@ pub(crate) async fn replay_page(
     channel: Uuid,
     after: i64,
     through: i64,
-) -> Result<Vec<ChannelEvent>, sqlx::Error> {
+) -> Result<Vec<ChannelEvent>, crate::database::InternalError> {
     let sql = replay_page_sql();
     let rows = crate::database::organization_statement(
         pool,
@@ -311,15 +311,45 @@ async fn authorized_page(
     .await?;
     check_visibility(
         rows.first()
-            .ok_or(sqlx::Error::RowNotFound)?
+            .ok_or(crate::database::InternalError::Invariant)?
             .try_get::<Option<bool>, _>("visible")?,
     )?;
     let history_generation: Uuid = rows
         .first()
-        .ok_or(sqlx::Error::RowNotFound)?
+        .ok_or(crate::database::InternalError::Invariant)?
         .try_get("history_generation")?;
     if generation.is_some_and(|old| old != history_generation) {
         return Err(MessageError::HistoryGenerationChanged);
     }
     Ok((history_generation, hydrate(rows, after, through, limit)?))
+}
+
+#[cfg(test)]
+pub(crate) async fn inject_missing_message(
+    pool: &PgPool,
+    organization: Uuid,
+    channel: Uuid,
+    seq: i64,
+) {
+    // Keep the trigger bypass inside the corruption fixture's transaction.
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("ALTER TABLE messages DISABLE TRIGGER messages_forbid_delete")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let removed = sqlx::query(
+        "DELETE FROM messages WHERE organization_id = $1 AND channel_id = $2 AND seq = $3",
+    )
+    .bind(organization)
+    .bind(channel)
+    .bind(seq)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(removed.rows_affected(), 1);
+    sqlx::query("ALTER TABLE messages ENABLE TRIGGER messages_forbid_delete")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
 }

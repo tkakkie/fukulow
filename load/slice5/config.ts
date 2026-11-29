@@ -38,14 +38,19 @@ export const thresholds = {
 export const validity = { minimumOfferedFraction: 0.95, maxSampleGapMs: 2500 } as const;
 // Night 3 is the Part C formal rerun approved on 2026-11-20 (issue #515, comment 7033367688): only A moves to
 // main with the #674 replay plan fix; B, Part C conditions, rounds, thresholds and validity rules are unchanged.
+const ubuntuCommits = { B: 'b975ffa0de92a256ffeb82f63af798e4c41f00f4', A: '110a52425a61301a1ddcd4ec10f5679c2b001b3d' } as const;
+const ubuntuScope = scope.replace('Mac-relative', 'Ubuntu-relative');
 export const nights = {
   1: { parts: ['A'], hardTimeoutMinutes: 210, commits },
   2: { parts: ['B', 'C', 'D'], hardTimeoutMinutes: 210, commits },
   3: { parts: ['C'], hardTimeoutMinutes: 210, commits: { B: commits.B, A: '4542f545' } },
+  u1: { parts: ['A'], hardTimeoutMinutes: 210, commits: ubuntuCommits, scope: ubuntuScope },
+  u2: { parts: ['B', 'C', 'D'], hardTimeoutMinutes: 210, commits: ubuntuCommits, scope: ubuntuScope },
 } as const;
 export type Night = keyof typeof nights;
 export type ArmCommits = Readonly<Record<Arm, string>>;
-export const isNight = (n: string | undefined): n is `${Night}` => n === '1' || n === '2' || n === '3';
+export const isUbuntu = (n: string | undefined): n is 'u1' | 'u2' => n === 'u1' || n === 'u2';
+export const isNight = (n: string | undefined): n is `${Night}` => n === '1' || n === '2' || n === '3' || isUbuntu(n);
 
 // Formal runs must not inherit the feasibility test's smoke scale override.
 export function timelineEnv(env: NodeJS.ProcessEnv, smokeTopics?: string): NodeJS.ProcessEnv {
