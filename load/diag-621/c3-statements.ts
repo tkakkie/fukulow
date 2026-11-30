@@ -1,10 +1,14 @@
 import { hasStatementFields, topLevel, type Statement } from './validity.ts';
 import type { Arm } from './c3-plan.ts';
 
-export const statementSQL = `SELECT coalesce(json_agg(s ORDER BY s.toplevel DESC, s.queryid), '[]') FROM (
-  SELECT toplevel, queryid::text, calls, total_exec_time, wal_records, wal_bytes, wal_fpi, query
+export const statementSQL = statementSnapshotSQL();
+
+export function statementSnapshotSQL(extra: readonly string[] = []) {
+  return `SELECT coalesce(json_agg(s ORDER BY s.toplevel DESC, s.queryid), '[]') FROM (
+  SELECT toplevel, queryid::text, calls, total_exec_time, wal_records, wal_bytes, wal_fpi, query${extra.map(column => `, ${column}`).join('')}
   FROM pg_stat_statements JOIN pg_roles ON userid=pg_roles.oid
   WHERE dbid=(SELECT oid FROM pg_database WHERE datname=current_database()) AND rolname='fukulow_app') s;`;
+}
 
 export function evictionReason(before: number, after: number) {
   if (!Number.isSafeInteger(before) || before < 0 || after !== before) return 'statement eviction counter changed or unavailable';

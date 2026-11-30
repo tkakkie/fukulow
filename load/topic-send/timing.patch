@@ -1,0 +1,642 @@
+--- a/server/src/lib.rs
++++ b/server/src/lib.rs
+@@ -10,6 +10,7 @@
+ mod security_headers;
+ pub mod shutdown;
+ mod static_assets;
++mod topic_send_timing;
+ 
+ #[cfg(test)]
+ mod pool_stats_tests;
+@@ -348,6 +349,7 @@
+     std::net::SocketAddr:
+         for<'a> axum::extract::connect_info::Connected<axum::serve::IncomingStream<'a, L>>,
+ {
++    topic_send_timing::serve().await?;
+     let shutdown = state.shutdown.clone();
+     let pool = state.pool.clone();
+     let delivery = state.message_delivery.clone();
+--- a/server/src/messages/send.rs
++++ b/server/src/messages/send.rs
+@@ -49,6 +49,23 @@
+     path: Result<Path<(Uuid, Uuid)>, PathRejection>,
+     ApiJson(input): ApiJson<SendMessageRequest>,
+ ) -> Result<Response, MessageError> {
++    let timing = crate::topic_send_timing::Send::enter();
++    let result = crate::topic_send_timing::SEND
++        .scope(timing.clone(), send_inner(state, auth, path, input))
++        .await;
++    timing.response(
++        result.is_ok(),
++        matches!(&result, Err(MessageError::AdmissionRejected)),
++    );
++    result
++}
++
++async fn send_inner(
++    state: AppState,
++    auth: Option<crate::auth::Auth>,
++    path: Result<Path<(Uuid, Uuid)>, PathRejection>,
++    input: SendMessageRequest,
++) -> Result<Response, MessageError> {
+     let Path((_, channel_id)) = path.map_err(|_| MessageError::InvalidInput)?;
+     input.validate()?;
+     let auth = auth.ok_or(MessageError::OrganizationUnavailable)?;
+@@ -105,12 +122,14 @@
+         return Ok(created(message));
+     }
+     if input.topic_name.is_some() {
++        let _phase = crate::topic_send_timing::phase("reject_dm_topics_scoped");
+         reject_dm_topics_scoped(&state, &auth, channel_id).await?;
+     }
+     lead.charge()?;
+     #[cfg(test)]
+     limiter::charged(input.client_message_id).await;
+     let admission = state.message_delivery.admission(&state.pool);
++    let _ = crate::topic_send_timing::SEND.try_with(|send| send.before_reserve());
+     let waiter = match admission.reserve_send(organization_id, channel_id) {
+         Ok(waiter) => waiter,
+         Err(refusal) => {
+@@ -121,7 +140,8 @@
+     };
+     // Finish persistence even if the HTTP caller disconnects; notification is detached.
+     let work = state.message_delivery.work.enter();
+-    let message = tokio::spawn(async move {
++    let timing = crate::topic_send_timing::SEND.with(std::sync::Arc::clone);
++    let message = tokio::spawn(crate::topic_send_timing::SEND.scope(timing, async move {
+         let _work = work;
+         lead.executing();
+         let result = persist(
+@@ -138,7 +158,7 @@
+         let unknown = failure.is_some_and(MessageError::send_outcome_unknown);
+         lead.settle(unknown, failure.map(MessageError::replay));
+         result
+-    })
++    }))
+     .await??;
+     Ok(created(message))
+ }
+--- a/server/src/messages/admission.rs
++++ b/server/src/messages/admission.rs
+@@ -60,6 +60,7 @@
+     fn drop(&mut self) {
+         let mut queued = lock_ignoring_poison(&self.admission.queued);
+         queued.total -= 1;
++        crate::topic_send_timing::queue(false);
+         if let Some(count) = queued.channels.get_mut(&self.key) {
+             *count -= 1;
+             if *count == 0 {
+@@ -80,6 +81,8 @@
+     slots: Option<Arc<Slots>>,
+     channel: Option<OwnedSemaphorePermit>,
+     global: Option<OwnedSemaphorePermit>,
++    timing_send: Option<Arc<crate::topic_send_timing::Send>>,
++    timing_has_channel: bool,
+ }
+ 
+ impl Admission {
+@@ -146,6 +149,7 @@
+         let scope = if queued.total >= GLOBAL_QUEUE_CAP {
+             Some(Rejection::SendGlobalQueue)
+         } else if queued.channels.get(&key).copied().unwrap_or(0) >= CHANNEL_QUEUE_CAP {
++            crate::topic_send_timing::queue_full();
+             Some(Rejection::SendChannelQueue)
+         } else {
+             None
+@@ -156,6 +160,7 @@
+         }
+         queued.total += 1;
+         *queued.channels.entry(key).or_default() += 1;
++        crate::topic_send_timing::queue(true);
+         Ok(SendWaiter {
+             admission: self.clone(),
+             key,
+@@ -190,6 +195,8 @@
+             slots: Some(slots),
+             channel: None,
+             global: None,
++            timing_send: None,
++            timing_has_channel: false,
+         };
+         // Contract tests retain both FIFO limits without measuring runner speed.
+         // This switch belongs to one Admission, shared only by its Delivery clones.
+@@ -222,6 +229,10 @@
+             self.record_watermark_event(organization, channel, "channel_rejection");
+         }
+         permit.channel = Some(channel_permit?);
++        if send {
++            crate::topic_send_timing::held(true);
++            permit.timing_has_channel = true;
++        }
+         let global = if send { &self.send } else { &self.watermark };
+         let global_rejection = if send {
+             Rejection::SendGlobal
+@@ -234,6 +245,11 @@
+             self.record_watermark_event(organization, channel, "global_rejection");
+         }
+         permit.global = Some(global_permit?);
++        if send {
++            permit.timing_send = crate::topic_send_timing::SEND
++                .try_with(|send| send.admitted())
++                .ok();
++        }
+         Ok(permit)
+     }
+ }
+@@ -254,8 +270,14 @@
+ 
+ impl Drop for Permit {
+     fn drop(&mut self) {
++        if let Some(timing) = &self.timing_send {
++            crate::topic_send_timing::slot_end(timing);
++        }
+         drop(self.global.take());
+         drop(self.channel.take());
++        if self.timing_has_channel {
++            crate::topic_send_timing::held(false);
++        }
+         let mut channels = lock_ignoring_poison(&self.admission.channels);
+         // Release the registry reference while locked, including concurrent last exits.
+         drop(self.slots.take());
+--- a/server/src/messages/send/admitted.rs
++++ b/server/src/messages/send/admitted.rs
+@@ -74,8 +74,13 @@
+     input: SendMessageRequest,
+     permit: admission::Permit,
+ ) -> Result<Message, MessageError> {
++    let phase = crate::topic_send_timing::phase("begin");
+     let mut tx = commit::Transaction::begin(pool, permit, "BEGIN", Some(organization_id)).await?;
++    drop(phase);
++    let phase = crate::topic_send_timing::phase("require_visible");
+     require_visible(tx.connection_mut()?, organization_id, sender, channel_id).await?;
++    drop(phase);
++    let phase = crate::topic_send_timing::phase("history_validate");
+     let history_generation = history::validate(
+         tx.connection_mut()?,
+         organization_id,
+@@ -84,27 +89,32 @@
+         None,
+     )
+     .await?;
++    drop(phase);
+     let member = sender;
+     let sender = sender.0;
+-    if existing(
++    let phase = crate::topic_send_timing::phase("idempotency_lookup");
++    let existing_result = existing(
+         tx.connection_mut()?,
+         organization_id,
+         sender,
+         input.client_message_id,
+     )
+-    .await?
+-    .is_some()
+-    {
++    .await?;
++    drop(phase);
++    if existing_result.is_some() {
+         tx.rollback().await?;
+         // Reauthorize and resolve names together in the canonical read snapshot.
+         return committed(pool, organization_id, member, channel_id, &input)
+             .await?
+             .ok_or_else(|| crate::database::InternalError::Invariant.into());
+     }
++    let phase = crate::topic_send_timing::phase("search_terms");
+     let terms = search::SearchEngine::extract_terms(tx.connection_mut()?, &input.body).await?;
++    drop(phase);
+     #[cfg(test)]
+     crate::messages::tests::search::terms_extracted(input.client_message_id);
+     let targets = mentions::extract(&input.body);
++    let phase = crate::topic_send_timing::phase("authorize");
+     let accepted = if let Some((grants, accepted)) = channels::dms::send_locks(
+         tx.connection_mut()?,
+         organization_id,
+@@ -152,10 +162,12 @@
+         }
+         access.accepted_targets
+     };
++    drop(phase);
+     #[cfg(test)]
+     crate::messages::tests::removal::pause(input.client_message_id).await;
+     // Read before waiting for the Channel barrier: an uncommitted parent is absent,
+     // never a foreign-key wait or an implicitly accepted optimistic client id.
++    let phase = crate::topic_send_timing::phase("parent_before_lock");
+     replies::parent_location(
+         tx.connection_mut()?,
+         organization_id,
+@@ -163,11 +175,15 @@
+         input.reply_to,
+     )
+     .await?;
++    drop(phase);
+     #[cfg(test)]
+     crate::messages::tests::history::pause(input.client_message_id, "reply_parent").await;
+     // Bound every subsequent lock wait, including the counter and idempotency key.
++    let phase = crate::topic_send_timing::phase("lock");
+     commit::lock(tx.connection_mut()?, organization_id, channel_id, false).await?;
+     // A committed parent may have moved while this Reply waited for the writer.
++    drop(phase);
++    let phase = crate::topic_send_timing::phase("parent_after_lock");
+     let parent = replies::parent_location(
+         tx.connection_mut()?,
+         organization_id,
+@@ -175,10 +191,14 @@
+         input.reply_to,
+     )
+     .await?;
++    drop(phase);
++    let phase = crate::topic_send_timing::phase("allocate");
+     let seq = log::allocate(tx.connection_mut()?, organization_id, channel_id).await?;
++    drop(phase);
+     let topic_id = if let Some((topic, _)) = parent {
+         topic
+     } else {
++        let _phase = crate::topic_send_timing::phase("topic_join");
+         topics::join(
+             tx.connection_mut()?,
+             organization_id,
+@@ -198,6 +218,7 @@
+             MESSAGE_COLUMNS.as_str(),
+         )
+     });
++    let phase = crate::topic_send_timing::phase("insert");
+     let message = sqlx::query(INSERT_SQL.as_str())
+         .bind(organization_id)
+         .bind(Uuid::new_v4())
+@@ -213,8 +234,12 @@
+         .try_map(|row| message_from_row(&row))
+         .fetch_optional(tx.connection_mut()?)
+         .await?;
++    drop(phase);
+     if let Some(mut message) = message {
++        let phase = crate::topic_send_timing::phase("search_index");
+         search::SearchEngine::index_send(&mut tx, organization_id, &message, &terms).await?;
++        drop(phase);
++        let phase = crate::topic_send_timing::phase("mentions");
+         mentions::store(
+             tx.connection_mut()?,
+             organization_id,
+@@ -222,7 +247,10 @@
+             &accepted,
+         )
+         .await?;
++        drop(phase);
++        let phase = crate::topic_send_timing::phase("topic_record");
+         topics::record(tx.connection_mut()?, organization_id, topic_id, seq).await?;
++        drop(phase);
+         let notification = delivery
+             .commit_for_publication(
+                 tx,
+--- a/server/src/messages/commit.rs
++++ b/server/src/messages/commit.rs
+@@ -42,13 +42,17 @@
+     }
+ 
+     pub(crate) async fn commit(mut self) -> Result<(), InternalError> {
++        let phase = crate::topic_send_timing::phase("commit");
+         self.connection_mut()?.execute("COMMIT").await?;
++        drop(phase);
+         drop(self.connection.take());
+         Ok(())
+     }
+ 
+     pub(crate) async fn rollback(mut self) -> Result<(), InternalError> {
++        let phase = crate::topic_send_timing::phase("rollback");
+         self.connection_mut()?.execute("ROLLBACK").await?;
++        drop(phase);
+         drop(self.connection.take());
+         Ok(())
+     }
+diff --git a/server/src/topic_send_timing.rs b/server/src/topic_send_timing.rs
+new file mode 100644
+--- /dev/null
++++ b/server/src/topic_send_timing.rs
+@@ -0,0 +1,328 @@
++use axum::{
++    Json, Router,
++    http::StatusCode,
++    routing::{get, post},
++};
++use std::{
++    sync::{
++        Arc, LazyLock,
++        atomic::{AtomicU64, Ordering::Relaxed},
++    },
++    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
++};
++
++const NAMES: [&str; 22] = [
++    "pre_admission",
++    "reject_dm_topics_scoped",
++    "admission_wait",
++    "slot_hold",
++    "begin",
++    "require_visible",
++    "history_validate",
++    "idempotency_lookup",
++    "search_terms",
++    "authorize",
++    "parent_before_lock",
++    "lock",
++    "parent_after_lock",
++    "allocate",
++    "topic_join",
++    "insert",
++    "search_index",
++    "mentions",
++    "topic_record",
++    "commit",
++    "residual",
++    "rollback",
++];
++const BUCKETS: usize = 1025;
++const FIRST_NS: u64 = 1_000;
++const fn limits() -> [u64; BUCKETS - 1] {
++    let mut result = [0; BUCKETS - 1];
++    let mut i = 0;
++    let mut bound = FIRST_NS;
++    while i < result.len() {
++        result[i] = bound;
++        bound += bound / 50;
++        i += 1;
++    }
++    result
++}
++const LIMITS: [u64; BUCKETS - 1] = limits();
++static BOOT: LazyLock<Instant> = LazyLock::new(Instant::now);
++static START: AtomicU64 = AtomicU64::new(u64::MAX);
++static END: AtomicU64 = AtomicU64::new(0);
++static QUEUED: AtomicU64 = AtomicU64::new(0);
++static HELD: AtomicU64 = AtomicU64::new(0);
++static PEAK: AtomicU64 = AtomicU64::new(0);
++static UNFINISHED: AtomicU64 = AtomicU64::new(0);
++static ACTIVE: AtomicU64 = AtomicU64::new(0);
++static SLOT_ENDS: AtomicU64 = AtomicU64::new(0);
++static TIMED_201: AtomicU64 = AtomicU64::new(0);
++static REJECTED: AtomicU64 = AtomicU64::new(0);
++static CHANNEL_QUEUE_FULL: AtomicU64 = AtomicU64::new(0);
++static HISTOGRAMS: [Histogram; NAMES.len()] = [const { Histogram::new() }; NAMES.len()];
++
++struct Histogram {
++    counts: [AtomicU64; BUCKETS],
++    total_ns: AtomicU64,
++}
++
++impl Histogram {
++    const fn new() -> Self {
++        Self {
++            counts: [const { AtomicU64::new(0) }; BUCKETS],
++            total_ns: AtomicU64::new(0),
++        }
++    }
++    fn observe(&self, ns: u64) {
++        self.counts[LIMITS.partition_point(|&bound| bound < ns)].fetch_add(1, Relaxed);
++        self.total_ns.fetch_add(ns, Relaxed);
++    }
++}
++
++fn mono() -> u64 {
++    (BOOT.elapsed().as_nanos() as u64).saturating_add(1)
++}
++
++fn in_window(now: u64) -> bool {
++    now >= START.load(std::sync::atomic::Ordering::Acquire) && now < END.load(Relaxed)
++}
++
++tokio::task_local! {
++    pub(crate) static SEND: Arc<Send>;
++}
++pub(crate) struct Send {
++    tagged: bool,
++    entry: u64,
++    reserve: AtomicU64,
++    hold: AtomicU64,
++    phases: AtomicU64,
++    timed_slot: AtomicU64,
++}
++
++impl Send {
++    pub(crate) fn enter() -> Arc<Self> {
++        let entry = mono();
++        let tagged = in_window(entry);
++        ACTIVE.fetch_add(1, Relaxed);
++        if tagged {
++            UNFINISHED.fetch_add(1, Relaxed);
++        }
++        Arc::new(Self {
++            tagged,
++            entry,
++            reserve: AtomicU64::new(0),
++            hold: AtomicU64::new(0),
++            phases: AtomicU64::new(0),
++            timed_slot: AtomicU64::new(0),
++        })
++    }
++
++    pub(crate) fn before_reserve(&self) {
++        let at = mono();
++        self.reserve.store(at, Relaxed);
++        if self.tagged {
++            HISTOGRAMS[0].observe(at - self.entry);
++        }
++    }
++
++    pub(crate) fn admitted(self: &Arc<Self>) -> Arc<Self> {
++        let at = mono();
++        self.hold.store(at, Relaxed);
++        if self.tagged {
++            HISTOGRAMS[2].observe(at - self.reserve.load(Relaxed));
++        }
++        Arc::clone(self)
++    }
++
++    pub(crate) fn slot_end(&self, end: u64) {
++        if in_window(end) {
++            SLOT_ENDS.fetch_add(1, Relaxed);
++        }
++        if self.tagged {
++            let hold = end - self.hold.load(Relaxed);
++            HISTOGRAMS[3].observe(hold);
++            HISTOGRAMS[20].observe(hold.saturating_sub(self.phases.load(Relaxed)));
++            self.timed_slot.store(1, Relaxed);
++        }
++    }
++
++    pub(crate) fn response(&self, accepted: bool, rejected: bool) {
++        if self.tagged {
++            if accepted {
++                TIMED_201.fetch_add(self.timed_slot.load(Relaxed), Relaxed);
++            }
++            if rejected {
++                REJECTED.fetch_add(1, Relaxed);
++            }
++        }
++    }
++}
++
++impl Drop for Send {
++    fn drop(&mut self) {
++        ACTIVE.fetch_sub(1, Relaxed);
++        if self.tagged {
++            UNFINISHED.fetch_sub(1, Relaxed);
++        }
++    }
++}
++
++pub(crate) struct Phase {
++    send: Arc<Send>,
++    index: usize,
++    start: u64,
++}
++
++pub(crate) fn phase(name: &str) -> Option<Phase> {
++    let index = NAMES.iter().position(|&n| n == name)?;
++    SEND.try_with(|send| {
++        send.tagged.then(|| Phase {
++            send: Arc::clone(send),
++            index,
++            start: mono(),
++        })
++    })
++    .ok()
++    .flatten()
++}
++
++impl Drop for Phase {
++    fn drop(&mut self) {
++        let ns = mono() - self.start;
++        HISTOGRAMS[self.index].observe(ns);
++        if self.index >= 4 {
++            self.send.phases.fetch_add(ns, Relaxed);
++        }
++    }
++}
++
++pub(crate) fn queue(delta: bool) {
++    if delta {
++        let queued = QUEUED.fetch_add(1, Relaxed) + 1;
++        if in_window(mono()) {
++            PEAK.fetch_max(queued, Relaxed);
++        }
++    } else {
++        QUEUED.fetch_sub(1, Relaxed);
++    }
++}
++
++pub(crate) fn held(acquire: bool) {
++    if acquire {
++        HELD.fetch_add(1, Relaxed);
++    } else {
++        HELD.fetch_sub(1, Relaxed);
++    }
++}
++
++pub(crate) fn slot_end(send: &Send) {
++    send.slot_end(mono());
++}
++
++pub(crate) fn queue_full() {
++    if SEND.try_with(|send| send.tagged).unwrap_or(false) {
++        CHANNEL_QUEUE_FULL.fetch_add(1, Relaxed);
++    }
++}
++
++#[derive(serde::Deserialize)]
++struct Arm {
++    start_ms: u64,
++    end_ms: u64,
++}
++
++async fn arm(Json(arm): Json<Arm>) -> Result<Json<serde_json::Value>, StatusCode> {
++    let now = mono();
++    let wall = SystemTime::now()
++        .duration_since(UNIX_EPOCH)
++        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
++    let wall_ns = wall.as_nanos() as u64;
++    let delta = arm
++        .start_ms
++        .checked_mul(1_000_000)
++        .and_then(|start| start.checked_sub(wall_ns))
++        .ok_or(StatusCode::BAD_REQUEST)?;
++    if arm.end_ms.checked_sub(arm.start_ms) != Some(60_000) || START.load(Relaxed) != u64::MAX {
++        return Err(StatusCode::BAD_REQUEST);
++    }
++    let start = now + delta;
++    END.store(start + 60_000_000_000, Relaxed);
++    START.store(start, std::sync::atomic::Ordering::Release);
++    Ok(Json(
++        serde_json::json!({ "armed": true, "start_ms": arm.start_ms, "end_ms": arm.end_ms }),
++    ))
++}
++
++fn edge() -> serde_json::Value {
++    serde_json::json!({
++        "queued": QUEUED.load(Relaxed), "held": HELD.load(Relaxed),
++        "tagged": UNFINISHED.load(Relaxed), "active": ACTIVE.load(Relaxed),
++    })
++}
++
++async fn boundary<const EDGE: u8>() -> Result<Json<serde_json::Value>, StatusCode> {
++    let start = START.load(std::sync::atomic::Ordering::Acquire);
++    if start == u64::MAX {
++        return Err(StatusCode::CONFLICT);
++    }
++    let target = match EDGE {
++        0 => start,
++        1 => END.load(Relaxed),
++        _ => END.load(Relaxed) + 15_000_000_000,
++    };
++    let delay = target.saturating_sub(mono());
++    if delay > 0 {
++        tokio::time::sleep(Duration::from_nanos(delay)).await;
++    }
++    let row = edge();
++    if EDGE == 0 {
++        PEAK.fetch_max(QUEUED.load(Relaxed), Relaxed);
++    }
++    Ok(Json(
++        serde_json::json!({ "edge": row, "stage": EDGE, "target_ns": target, "read_ns": mono() }),
++    ))
++}
++
++async fn snapshot() -> Json<serde_json::Value> {
++    let histograms: serde_json::Map<_, _> = NAMES
++        .iter()
++        .zip(&HISTOGRAMS)
++        .map(|(&name, h)| {
++            (
++                name.to_owned(),
++                serde_json::json!({
++                    "counts": h.counts.iter().map(|c| c.load(Relaxed)).collect::<Vec<_>>(),
++                    "total_ns": h.total_ns.load(Relaxed)
++                }),
++            )
++        })
++        .collect();
++    Json(serde_json::json!({
++        "histograms": histograms, "limits_ns": LIMITS.as_slice(), "edge": edge(),
++        "slot_ends": SLOT_ENDS.load(Relaxed), "timed_201": TIMED_201.load(Relaxed),
++        "admission_rejected": REJECTED.load(Relaxed), "channel_queue_full": CHANNEL_QUEUE_FULL.load(Relaxed),
++        "max_queued": PEAK.load(Relaxed),
++    }))
++}
++
++pub(crate) async fn serve() -> std::io::Result<()> {
++    if std::env::var_os("FUKULOW_TOPIC_SEND_TIMING").as_deref() != Some(std::ffi::OsStr::new("1")) {
++        return Ok(());
++    }
++    let listener = tokio::net::TcpListener::bind("0.0.0.0:8097").await?;
++    let app = Router::new()
++        .route("/arm", post(arm))
++        .route("/edge", get(|| async { Json(edge()) }))
++        .route("/start", get(boundary::<0>))
++        .route("/end", get(boundary::<1>))
++        .route("/drain", get(boundary::<2>))
++        .route("/snapshot", get(snapshot));
++    tokio::spawn(async move {
++        if let Err(error) = axum::serve(listener, app).await {
++            tracing::error!(%error, "Topic-send timing listener failed");
++        }
++    });
++    Ok(())
++}

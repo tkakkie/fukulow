@@ -1,11 +1,11 @@
 import { channelLogSQL, prefillSQL, settleSQL } from '../slice5/fixture.ts';
 
 export const prefillPerChannel = 100;
-const relations = ['messages', 'channel_log', 'channel_message_sequences', 'message_search_terms', 'message_append_counts',
-  'message_count_corrections', 'channel_read_positions', 'topic_read_positions', 'topics', 'message_mentions'];
-const relationList = relations.map(table => `'public.${table}'::regclass`).join(', ');
+export const maintenanceRelations = ['messages', 'channel_log', 'channel_message_sequences', 'message_search_terms', 'message_append_counts',
+  'message_count_corrections', 'channel_read_positions', 'topic_read_positions', 'topics', 'message_mentions'] as const;
+const relationList = maintenanceRelations.map(table => `'public.${table}'::regclass`).join(', ');
 
-export const disableMaintenance = relations.map(table => `ALTER TABLE public.${table} SET (autovacuum_enabled = false);
+export const disableMaintenance = maintenanceRelations.map(table => `ALTER TABLE public.${table} SET (autovacuum_enabled = false);
 DO $$ BEGIN IF (SELECT reltoastrelid <> 0 FROM pg_class WHERE oid = 'public.${table}'::regclass) THEN
   ALTER TABLE public.${table} SET (toast.autovacuum_enabled = false);
 END IF; END $$;`).join('\n');
@@ -95,7 +95,7 @@ export type Maintenance = { oid: number; name: string; main: boolean; disabled: 
 export type Workers = { wallMs: number; workers: number; vacuums: number };
 export function maintenanceReasons(before: Maintenance[], after: Maintenance[], workers: Workers[], from: number, to: number) {
   const valid = (rows: Maintenance[]) => Array.isArray(rows) && new Set(rows.map(row => row.oid)).size === rows.length
-    && relations.every(name => rows.some(row => row.main && (row.name === name || row.name === `public.${name}`)))
+    && maintenanceRelations.every(name => rows.some(row => row.main && (row.name === name || row.name === `public.${name}`)))
     && rows.every(row => Number.isSafeInteger(row.oid) && row.disabled === true && typeof row.main === 'boolean'
       && [row.vacuum, row.analyze].every(value => Number.isSafeInteger(value) && value >= 0)
       && [row.lastVacuum, row.lastAnalyze].every(value => value === null || typeof value === 'string' && Number.isFinite(Date.parse(value))));
