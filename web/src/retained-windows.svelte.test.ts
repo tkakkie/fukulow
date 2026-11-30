@@ -34,6 +34,8 @@ function mountWorkspace(opts?: { withUnread?: boolean; intentPrefetch?: boolean 
   const net = fakeNetwork()
   const options = net.options('me')
   const timelineCalls: string[] = []
+  const topicReads = vi.spyOn(options.topicsApi!, 'listTopicMessages')
+  const replyReads = vi.spyOn(options.repliesApi!, 'listReplyChain')
   const rawTopicsApi = options.topicsApi!
   options.topicsApi = {
     ...rawTopicsApi,
@@ -61,6 +63,20 @@ function mountWorkspace(opts?: { withUnread?: boolean; intentPrefetch?: boolean 
     has_more: false,
     items: c2Msgs.map(message => ({ kind: 'message' as const, message })),
   })
+  if (opts?.intentPrefetch) {
+    const topicMessage = { ...c1Msgs[0], topic_id: 'T' }
+    net.pages.c1 = ok({
+      history_generation: GEN, as_of_seq: 2, has_more: false,
+      messages: [topicMessage, c1Msgs[1]],
+    })
+    net.timelines.c1 = ok({
+      history_generation: GEN, as_of_seq: 2, has_more: false,
+      items: [{ kind: 'topic', topic: {
+        id: 'T', name: 'Topic', first_seq: 1, last_seq: 1, message_count: 1,
+        latest_message: topicMessage, read_seq: 1, unread_count: 0, mention_unread_count: 0,
+      } }, { kind: 'message', message: c1Msgs[1] }],
+    })
+  }
   const c1Unread: UnreadChannel = {
     ...channel('c1', 'general'),
     history_generation: GEN,
@@ -183,6 +199,8 @@ function mountWorkspace(opts?: { withUnread?: boolean; intentPrefetch?: boolean 
     navigation,
     host,
     timelineCalls,
+    topicReads,
+    replyReads,
     async init() {
       net.lists[0].resolve(ok({ history_generation: GEN, channels: [c1Unread, c2Unread] }))
       net.socket.onReady()
@@ -249,6 +267,70 @@ it('waits for pointer-down on a Channel row and shows its prefetched rows only a
     await step()
     expect(w.host.querySelector('#main-content [data-message-id="c2-m1"]')).not.toBeNull()
     expect(w.timelineCalls.filter(id => id === 'c2')).toHaveLength(1)
+  } finally { w.cleanup() }
+})
+
+it.each([
+  { control: 'Topic row', selector: '[data-channel-id="c1"] .ui-list-row-group--topic button.ui-list-row', cancel: 'pointerleave' },
+  { control: 'Reply opener', selector: '[data-message-id="c1-m2"] .ui-message-row__footer button', cancel: 'pointercancel' },
+] as const)('$control ignores hover, starts prefetch on pointer-down and aborts on $cancel', async ({ control, selector, cancel }) => {
+  vi.useFakeTimers()
+  const w = mountWorkspace({ intentPrefetch: true })
+  try {
+    await w.init()
+    const topic = control === 'Topic row'
+    const read = topic ? w.topicReads : w.replyReads
+    read.mockImplementationOnce(() => new Promise(() => {}))
+    const opener = w.host.querySelector(selector)!
+    expect(opener).not.toBeNull()
+    opener.dispatchEvent(new MiniDomEvent('pointerenter'))
+    opener.dispatchEvent(new MiniDomEvent('pointermove', { bubbles: true }))
+    await vi.advanceTimersByTimeAsync(500)
+    expect(read).not.toHaveBeenCalled()
+
+    opener.dispatchEvent(Object.assign(new MiniDomEvent('pointerdown', { bubbles: true }), { button: 0, isPrimary: true }))
+    await step()
+    expect(read).toHaveBeenCalledExactlyOnceWith('c1', topic ? 'T' : 'c1-m2',
+      { history_generation: GEN, ...(topic ? {} : { after_seq: 0 }) }, expect.any(AbortSignal))
+    const signal = read.mock.calls[0][3]!
+    expect(signal.aborted).toBe(false)
+    opener.dispatchEvent(new MiniDomEvent(cancel))
+    expect(signal.aborted).toBe(true)
+  } finally { w.cleanup() }
+})
+
+it('reads a fresh Channel page when replay overtakes the prefetched watermark before subscribed', async () => {
+  vi.useFakeTimers()
+  const w = mountWorkspace({ intentPrefetch: true })
+  try {
+    await w.init()
+    const row = w.host.querySelector('[data-channel-id="c2"] button.ui-list-row')!
+    row.dispatchEvent(Object.assign(new MiniDomEvent('pointerdown', { bubbles: true }), { button: 0, isPrimary: true }))
+    await step()
+    row.dispatchEvent(new MiniDomEvent('click', { bubbles: true }))
+    await step()
+    expect(w.net.socket.sent).toContainEqual({ type: 'subscribe', channel_id: 'c2', after_seq: 1, history_generation: GEN })
+    expect(w.rawSession.topics.get('c2')).toMatchObject({ lines: [], awaitingConfirmation: true })
+
+    const edited = { ...record(1, 'c2'), id: 'c2-m1', version: 2, body: 'edited during replay' }
+    const fresh = { ...record(3, 'c2'), id: 'fresh-history', body: 'fresh Channel page' }
+    w.net.timelines.c2 = ok({
+      history_generation: GEN, as_of_seq: 3, has_more: false,
+      items: [edited, fresh].map(message => ({ kind: 'message' as const, message })),
+    })
+    w.net.event({ type: 'message', kind: 'edit', seq: 2, message: edited })
+    await step()
+    expect(w.rawSession.sync.get().channels.c2).toMatchObject({ mutationSeq: 2, subscription: { confirmed: false } })
+    expect(w.host.querySelector('#main-content [data-message-id="c2-m1"]')).toBeNull()
+    expect(w.timelineCalls.filter(id => id === 'c2')).toHaveLength(1)
+
+    w.net.subscribed('c2', 2)
+    await step()
+    expect(w.timelineCalls.filter(id => id === 'c2')).toHaveLength(2)
+    expect(w.rawSession.topics.get('c2').lines).toMatchObject([
+      { kind: 'message', message: edited }, { kind: 'message', message: fresh },
+    ])
+    expect(w.host.querySelector('#main-content [data-message-id="fresh-history"]')).not.toBeNull()
   } finally { w.cleanup() }
 })
 

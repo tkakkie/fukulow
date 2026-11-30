@@ -19,7 +19,7 @@ export type SignInRequest = components['schemas']['SignInRequest']
 
 /** Result of an API call. `network` covers fetch failures and 5xx, including admission 503
  * (retryable with the same client_message_id, never a definite send refusal or "signed out"). */
-export type Result<T> = { ok: true; data: T } | { ok: false; kind: 'http'; status: number; error?: string; retryAfterMs?: number } | { ok: false; kind: 'network'; error?: string; retryAfterMs?: number }
+export type Result<T> = { ok: true; data: T } | { ok: false; kind: 'http'; status: number; error?: string; retryAfterMs?: number } | { ok: false; kind: 'network'; serverStatus?: number; error?: string; retryAfterMs?: number }
 
 export function normalizedFailure(result: Extract<Result<unknown>, { ok: false }>) {
   return result.kind === 'http'
@@ -103,19 +103,21 @@ async function call<T>(
   init: RequestInit,
   parse: boolean,
   successStatus?: number,
+  options?: { preserveServerErrorStatus: true },
 ): Promise<Result<T>> {
   try {
     // Cookie auth only: the HttpOnly session cookie is sent by the browser; no token is stored.
     const res = await fetchFn(path, { credentials: 'same-origin', ...init })
     if (res.status >= 500) {
+      const status = options?.preserveServerErrorStatus ? { serverStatus: res.status } : {}
       const header = res.headers.get('Retry-After')
       if (header !== null) {
         cancelResponseBody(res)
         const delay = /^\d+$/.test(header) ? Number(header) * 1000 : Date.parse(header) - Date.now()
-        return { ok: false, kind: 'network', ...(Number.isFinite(delay) ? { retryAfterMs: Math.max(0, delay) } : {}) }
+        return { ok: false, kind: 'network', ...status, ...(Number.isFinite(delay) ? { retryAfterMs: Math.max(0, delay) } : {}) }
       }
       const error = await readServerErrorCode(res, init.signal)
-      return { ok: false, kind: 'network', ...(error === undefined ? {} : { error }) }
+      return { ok: false, kind: 'network', ...status, ...(error === undefined ? {} : { error }) }
     }
     if (!res.ok) {
       let error: string | undefined
@@ -295,7 +297,7 @@ export const updateChannel = (org: string, id: string, body: components['schemas
   call<undefined>(f, channelPath(org, id), { ...json(body), method: 'PATCH' }, false, 204)
 
 export const listTimeline = (organizationId: string, channelId: string, query: ListTimelineQuery = {}, f: typeof fetch = fetch, signal?: AbortSignal) =>
-  call<TimelinePage>(f, `${channelPath(organizationId, channelId)}/timeline${querySuffix(query)}`, { cache: 'no-store', ...(signal ? { signal } : {}) }, true)
+  call<TimelinePage>(f, `${channelPath(organizationId, channelId)}/timeline${querySuffix(query)}`, { cache: 'no-store', ...(signal ? { signal } : {}) }, true, undefined, { preserveServerErrorStatus: true })
 
 export const listTopics = (organizationId: string, channelId: string, query: ListTopicsQuery = {}, f: typeof fetch = fetch, signal?: AbortSignal) =>
   call<TopicPage>(f, `${channelPath(organizationId, channelId)}/topics${querySuffix(query)}`, { cache: 'no-store', ...(signal ? { signal } : {}) }, true)
@@ -304,7 +306,7 @@ export const getTopicSummary = (organizationId: string, channelId: string, topic
   call<TopicSummaryResponse>(f, `${channelPath(organizationId, channelId)}/topics/${encodeURIComponent(topicId)}${querySuffix(query)}`, { cache: 'no-store', ...(signal ? { signal } : {}) }, true)
 
 export const listTopicMessages = (organizationId: string, channelId: string, topicId: string, query: TopicHistoryQuery = {}, f: typeof fetch = fetch, signal?: AbortSignal) =>
-  call<MessagePage>(f, `${channelPath(organizationId, channelId)}/topics/${encodeURIComponent(topicId)}/messages${querySuffix(query)}`, { cache: 'no-store', ...(signal ? { signal } : {}) }, true)
+  call<MessagePage>(f, `${channelPath(organizationId, channelId)}/topics/${encodeURIComponent(topicId)}/messages${querySuffix(query)}`, { cache: 'no-store', ...(signal ? { signal } : {}) }, true, undefined, { preserveServerErrorStatus: true })
 
 export type ReplyCountPage = components['schemas']['ReplyCountPage']
 export type ReplyCountRequest = components['schemas']['ReplyCountRequest']
@@ -315,7 +317,7 @@ export type ReplyChainPage = components['schemas']['ReplyChainPage']
 export type ReplyChainQuery = NonNullable<import('./api-schema').operations['reply_chain']['parameters']['query']>
 
 export const listReplyChain = (organizationId: string, channelId: string, anchor: string, query: ReplyChainQuery = {}, f: typeof fetch = fetch, signal?: AbortSignal) =>
-  call<ReplyChainPage>(f, `${channelPath(organizationId, channelId)}/messages/${encodeURIComponent(anchor)}/chain${querySuffix(query)}`, { cache: 'no-store', ...(signal ? { signal } : {}) }, true)
+  call<ReplyChainPage>(f, `${channelPath(organizationId, channelId)}/messages/${encodeURIComponent(anchor)}/chain${querySuffix(query)}`, { cache: 'no-store', ...(signal ? { signal } : {}) }, true, undefined, { preserveServerErrorStatus: true })
 
 export type MoveChainRequest = components['schemas']['MoveChainRequest']
 export type MoveChainResponse = components['schemas']['MoveChainResponse']

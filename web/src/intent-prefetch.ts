@@ -67,7 +67,8 @@ export function createIntentPrefetch(reportAccess: (result: Result<unknown>) => 
         if (!result) { if (!signal.aborted) release(entry); return }
         reportAccess(result)
         if (!result.ok) {
-          const retry = result.retryAfterMs ?? (result.kind === 'http' && result.status === 503 ? 1_000 : undefined)
+          const status = result.kind === 'http' ? result.status : result.serverStatus
+          const retry = result.retryAfterMs ?? (status === 503 ? 1_000 : undefined)
           if (retry !== undefined) backoffUntil = Math.max(backoffUntil, Date.now() + retry)
           if (!signal.aborted) release(entry)
           if (entry.claimed && !signal.aborted && retry !== undefined) return result

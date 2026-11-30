@@ -1,8 +1,10 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { channel, fakeNetwork, ok, record, settle } from './adapter-test-helpers.svelte'
-import type { MessagePage, ReplyChainPage, Result, TimelinePage } from './api'
+import { listReplyChain, listTopicMessages, type Message, type MessagePage, type ReplyChainPage, type Result, type TimelinePage } from './api'
+import { createAuthors } from './authors'
 import { createSession, type SessionOptions } from './session'
 import { deferred, replyPage } from './topic-test-helpers'
+import { watchWorkspaceAuthors } from './workspace-authors'
 
 const generation = '00000000-0000-4000-8000-000000000515'
 const nextGeneration = '00000000-0000-4000-8000-000000000516'
@@ -21,8 +23,8 @@ const page = (message = freshMessage) => ok<TimelinePage>({ history_generation: 
 beforeEach(() => vi.useFakeTimers())
 afterEach(() => vi.useRealTimers())
 
-async function open({ listed = true, visibility = 'public', ...overrides }: Partial<SessionOptions> & {
-  listed?: boolean; visibility?: 'public' | 'private'
+async function open({ listed = true, visibility = 'public', confirm = true, ...overrides }: Partial<SessionOptions> & {
+  listed?: boolean; visibility?: 'public' | 'private'; confirm?: boolean
 } = {}) {
   const net = fakeNetwork()
   const options = net.options()
@@ -36,13 +38,268 @@ async function open({ listed = true, visibility = 'public', ...overrides }: Part
     ? [channel('A'), { ...channel('B'), visibility }, channel('C')] : [channel('A'), channel('C')] }))
   net.socket.onReady()
   await settle()
-  net.subscribed('A', 0)
-  await settle()
+  if (confirm) {
+    net.subscribed('A', 0)
+    await settle()
+  }
   listTimeline.mockClear()
   const readsB = () => listTimeline.mock.calls.filter(([id]) => id === 'B')
   const selectB = () => session.channels.selectHint('B')
   return { session, net, listTimeline, listTopicMessages, listReplyChain, readsB, selectB, onEnded }
 }
+
+const projections = ['Topic', 'Reply chain'] as const
+
+function projection(c: Awaited<ReturnType<typeof open>>, kind: typeof projections[number], channelId = 'A') {
+  const targetAnchor = { ...anchor, channel_id: channelId }
+  const topic = kind === 'Topic'
+  const read = topic ? c.listTopicMessages : c.listReplyChain
+  const target = topic ? { ...t, channelId } : { ...reply, anchor: targetAnchor }
+  const topicView = () => c.session.topics.get(channelId).topic('T')
+  const replyView = () => c.session.replies.get(channelId)
+  const view = () => topic ? topicView() : replyView()
+  const message = (body: string, sender: string, historyGeneration = generation): Message => ({
+    ...record(51, channelId), history_generation: historyGeneration, body, sender,
+    ...(topic ? { topic_id: 'T' } : { reply_root_id: 'root', reply_to: targetAnchor.id }),
+  })
+  return {
+    read, view, message,
+    intent: () => c.session.prefetchIntent(target, 'pointer'),
+    select: (historyGeneration = generation) => topic ? c.session.topics.loadTopic(channelId, 'T')
+      : c.session.replies.open(channelId, { ...targetAnchor, history_generation: historyGeneration }),
+    page: (m: Message) => ok(replyPage({
+      history_generation: m.history_generation, as_of_seq: 51, root_id: 'root',
+      messages: [m], has_more: false,
+    })),
+    expectFresh: (m: Message) => {
+      expect(view().messages).toEqual(topic ? [m] : [{ ...targetAnchor, history_generation: m.history_generation }, m])
+    },
+    watchAuthors: (authors: ReturnType<typeof createAuthors>) => watchWorkspaceAuthors({
+      topicLines: c.session.topics.get(channelId).lines,
+      timelineMessages: () => c.session.sync.getTimeline(channelId).get().messages,
+      topicId: () => topic ? 'T' : null,
+      routedTopicMessages: () => topicView().messages,
+      replyMessages: () => replyView().messages,
+      replyAnchor: () => replyView().anchor,
+      searchMessages: () => undefined,
+      searchLines: () => undefined,
+      isSearchOpen: () => false,
+      searchHits: () => undefined,
+      authors: () => authors,
+      selectedId: () => channelId,
+    }),
+  }
+}
+
+describe.each(projections)('%s prefetch safety', kind => {
+  it.each([
+    { status: 403, error: 'forbidden' },
+    { status: 404, error: 'channel_not_found' },
+  ])('discards a $status denial and leaves no view after the authorized read is denied', async ({ status, error }) => {
+    const c = await open()
+    try {
+      const p = projection(c, kind)
+      const deniedRead = deferred<Result<ReplyChainPage>>()
+      p.read.mockReturnValueOnce(deniedRead.promise)
+      p.read.mockResolvedValueOnce({ ok: false, kind: 'http', status, error })
+      p.intent()
+      await settle()
+      expect(p.read).toHaveBeenCalledOnce()
+      expect(p.view().messages).toEqual([])
+      const opening = p.select()
+      deniedRead.resolve({ ok: false, kind: 'http', status, error })
+      await opening
+      await settle()
+      expect(p.read).toHaveBeenCalledTimes(2)
+      expect(p.view().messages).toEqual([])
+      expect(c.session.topics.get('A').unavailable).toBe(true)
+    } finally { c.session.close() }
+  })
+
+  it('bounds a Guest to the confirmed granted Channel', async () => {
+    const c = await open({ listed: false, initialRole: 'guest', confirm: false })
+    try {
+      const ungranted = projection(c, kind, 'B')
+      ungranted.intent()
+      await settle()
+      expect(ungranted.read).not.toHaveBeenCalled()
+      expect(ungranted.view().messages).toEqual([])
+
+      const granted = projection(c, kind)
+      granted.intent()
+      await settle()
+      expect(granted.read).not.toHaveBeenCalled()
+      c.net.subscribed('A', 0)
+      await settle()
+      const fresh = granted.message('granted page', 'granted-author')
+      granted.read.mockResolvedValueOnce(granted.page(fresh))
+      granted.intent()
+      await settle()
+      expect(granted.read).toHaveBeenCalledExactlyOnceWith('A', expect.any(String), expect.any(Object), expect.any(AbortSignal))
+      expect(granted.view().messages).toEqual([])
+      await granted.select()
+      granted.expectFresh(fresh)
+      expect(granted.read).toHaveBeenCalledOnce()
+    } finally { c.session.close() }
+  })
+
+  it('aborts on revocation and reads a fresh page after a re-grant', async () => {
+    const c = await open()
+    try {
+      const p = projection(c, kind)
+      const pending = deferred<Result<ReplyChainPage>>()
+      const stale = p.message('revoked page', 'revoked-author')
+      const fresh = p.message('re-granted page', 'current-author')
+      p.read.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(p.page(fresh))
+      p.intent()
+      await settle()
+      const signal = p.read.mock.calls[0][3]!
+      c.net.event({ type: 'channel_access_revoked', channel_id: 'A' })
+      expect(signal.aborted).toBe(true)
+      p.intent()
+      await settle()
+      expect(p.read).toHaveBeenCalledOnce()
+      expect(p.view().messages).toEqual([])
+
+      c.net.event({ type: 'channel_access_gained', channel_id: 'A' })
+      c.session.channels.selectHint('A')
+      await settle()
+      c.net.subscribed('A', 0)
+      await settle()
+      await p.select()
+      pending.resolve(p.page(stale))
+      await settle()
+      expect(p.read).toHaveBeenCalledTimes(2)
+      p.expectFresh(fresh)
+    } finally { c.session.close() }
+  })
+
+  it.each(['in-flight', 'completed'] as const)('discards the %s page across a history generation change', async state => {
+    const c = await open()
+    try {
+      const p = projection(c, kind)
+      const pending = deferred<Result<ReplyChainPage>>()
+      const stale = p.message('old generation page', 'old-generation-author')
+      const fresh = p.message('new generation page', 'new-generation-author', nextGeneration)
+      p.read.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(p.page(fresh))
+      p.intent()
+      await settle()
+      const signal = p.read.mock.calls[0][3]!
+      if (state === 'completed') { pending.resolve(p.page(stale)); await settle() }
+      c.net.timelines.A = ok({ history_generation: nextGeneration, as_of_seq: 0, items: [], has_more: false })
+      c.net.unreadListResult = ok({ history_generation: nextGeneration, channels: [] })
+      c.net.replyCountPages.A = {
+        history_generation: nextGeneration, as_of_seq: 51,
+        counts: [{ message_id: fresh.id, root_id: fresh.reply_root_id ?? fresh.id, reply_count: 0 }],
+      }
+      c.session.sync.observeHistoryResult({ kind: 'success', generation: nextGeneration }, c.session.sync.historyIssue(), 'current')
+      await settle()
+      expect(signal.aborted).toBe(true)
+      expect(p.view().messages).toEqual([])
+      c.net.socket.onReady()
+      await settle()
+      c.net.lists.at(-1)!.resolve(ok({ history_generation: nextGeneration, channels: [channel('A'), channel('B'), channel('C')] }))
+      await settle()
+      c.net.event({ type: 'subscribed', channel_id: 'A', history_generation: nextGeneration, caught_up_seq: 0 })
+      await settle()
+      expect(c.session.sync.get().channels.A?.subscription?.confirmed).toBe(true)
+      const epochBefore = c.session.sync.get().historyEpoch
+      if (state === 'in-flight') pending.resolve(p.page(stale))
+      await p.select(nextGeneration)
+      await settle()
+      expect(c.session.sync.get()).toMatchObject({ historyGeneration: nextGeneration, historyEpoch: epochBefore })
+      expect(p.read).toHaveBeenCalledTimes(2)
+      expect(p.read.mock.calls[1][2]).toMatchObject({ history_generation: nextGeneration })
+      p.expectFresh(fresh)
+    } finally { c.session.close() }
+  })
+
+  it.each([
+    { boundary: 'Organization switch', state: 'in-flight' },
+    { boundary: 'Organization switch', state: 'completed' },
+    { boundary: 'Session end', state: 'in-flight' },
+    { boundary: 'Session end', state: 'completed' },
+  ] as const)('discards the $state page and its author on $boundary', async ({ boundary, state }) => {
+    const account = new AbortController()
+    const first = await open({ accountSignal: account.signal })
+    const lookupAuthors = vi.fn<typeof import('./api').lookupAuthors>(async (_org, { ids }) => ok({
+      identities: ids.map(id => ({ id, name: id, deactivated: false })),
+    }))
+    const firstAuthors = createAuthors('org', vi.fn(), vi.fn(), lookupAuthors)
+    const nextOrg = boundary === 'Organization switch' ? 'other' : 'org'
+    const nextAuthors = createAuthors(nextOrg, vi.fn(), vi.fn(), lookupAuthors)
+    try {
+      const previous = projection(first, kind)
+      const pending = deferred<Result<ReplyChainPage>>()
+      const stale = previous.message('previous page', 'previous-author')
+      previous.read.mockReturnValueOnce(pending.promise)
+      previous.intent()
+      await settle()
+      const signal = previous.read.mock.calls[0][3]!
+      if (state === 'completed') { pending.resolve(previous.page(stale)); await settle() }
+      previous.watchAuthors(firstAuthors)
+      await settle()
+      expect(previous.view().messages).toEqual([])
+      expect(lookupAuthors).not.toHaveBeenCalled()
+
+      if (boundary === 'Organization switch') {
+        first.session.close()
+        expect(account.signal.aborted).toBe(false)
+      } else {
+        first.net.socket.onClose(4001)
+        expect(first.onEnded).toHaveBeenCalledOnce()
+        expect(signal.aborted).toBe(true)
+        account.abort()
+      }
+      expect(signal.aborted).toBe(true)
+      const second = await open({ organizationId: nextOrg,
+        accountSignal: boundary === 'Organization switch' ? account.signal : new AbortController().signal })
+      try {
+        const next = projection(second, kind)
+        const fresh = next.message('replacement page', 'replacement-author')
+        next.read.mockResolvedValueOnce(next.page(fresh))
+        const opening = next.select()
+        if (state === 'in-flight') pending.resolve(previous.page(stale))
+        await opening
+        await settle()
+        previous.watchAuthors(firstAuthors)
+        next.watchAuthors(nextAuthors)
+        await settle()
+        expect(previous.read).toHaveBeenCalledOnce()
+        expect(previous.view().messages).toEqual([])
+        expect(next.read).toHaveBeenCalledOnce()
+        next.expectFresh(fresh)
+        expect(lookupAuthors.mock.calls.flatMap(([, { ids }]) => ids)).not.toContain(stale.sender)
+        expect(nextAuthors.get().has(fresh.sender)).toBe(true)
+        expect(firstAuthors.get().has(stale.sender)).toBe(false)
+        expect(nextAuthors.get().has(stale.sender)).toBe(false)
+      } finally { second.session.close() }
+    } finally { firstAuthors.close(); nextAuthors.close(); first.session.close() }
+  })
+
+  it('backs off for 1 s after a 503 without Retry-After', async () => {
+    const c = await open()
+    try {
+      const p = projection(c, kind)
+      const fetcher = vi.fn<typeof fetch>(async () => new Response('Service Unavailable', { status: 503 }))
+      p.read.mockImplementationOnce((channel, id, query, signal) => kind === 'Topic'
+        ? listTopicMessages('org', channel, id, query, fetcher, signal)
+        : listReplyChain('org', channel, id, query, fetcher, signal))
+      p.intent()
+      await settle()
+      expect(p.read).toHaveBeenCalledOnce()
+      await vi.advanceTimersByTimeAsync(999)
+      p.intent()
+      await settle()
+      expect(p.read).toHaveBeenCalledOnce()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(p.read).toHaveBeenCalledOnce()
+      p.intent()
+      await settle()
+      expect(p.read).toHaveBeenCalledTimes(2)
+    } finally { c.session.close() }
+  })
+})
 
 it('shares the in-flight Channel page with selection and holds it until subscribed', async () => {
   const c = await open()
