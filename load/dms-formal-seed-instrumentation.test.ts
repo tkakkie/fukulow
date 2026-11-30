@@ -29,7 +29,7 @@ function fixture(t: TestContext, {
     target: 'local', app: 'app', db: 'db', generator: 'generator', sha: testImage.revision,
     imageId: testImage.imageId, baselineImageId: pilot || smoke ? undefined : baseline.imageId,
     output, scenario: smoke ? 'smoke' : 'pool-overhead', mode: smoke ? 'smoke' : 'formal', pilot, attempts: smoke ? 1 : 3,
-    reviewedPatchSha256: patchSha256,
+    reviewedPatchSha256: patchSha256, ...(pilot ? { pilotSeconds: 30 } : {}),
   };
   const events: string[] = [], rawPaths: string[] = [];
   const listeners = new Map<string, () => void>();
@@ -142,6 +142,10 @@ function fixture(t: TestContext, {
           return { code: stop || interrupt ? 1 : 0, stdout: '' };
         }
         if (operation === 'snapshot' && !startupFailure) for (const file of artifactNames) assert.ok(existsSync(output + '/formal/' + file), file);
+        if (pilot && operation === 'start-app') {
+          assert.deepEqual(JSON.parse(readFileSync(output + '/metadata.json', 'utf8')).seedInstrumentation.collectionFailures, []);
+          assert.ok(readFileSync(output + '/formal/host.log', 'utf8'));
+        }
         if (operation === 'reduce') writeFileSync(root + '/summary-' + /'reduce' (\d+)/.exec(text)![1] + '.tgz', 'summary');
         return ok();
       }
@@ -172,7 +176,9 @@ function fixture(t: TestContext, {
     assert.deepEqual(readdirSync(dbRoot + '/sampler-raw'), []);
     assert.equal(json('metadata.json').seedInstrumentation.collection.dbLogStream.status, 'complete');
   }
-  return { config, runtime, events, json, assertCollection, output, seedStop: () => JSON.parse(readFileSync(dbRoot + '/formal/seed-stop.json', 'utf8')) };
+  return { config, runtime, events, json, assertCollection, output,
+    workerState: () => JSON.parse(readFileSync(dbRoot + '/state.json', 'utf8')),
+    seedStop: () => JSON.parse(readFileSync(dbRoot + '/formal/seed-stop.json', 'utf8')) };
 }
 
 test('formal pool overhead collects seed evidence before the snapshot, restores and measured arms', async t => {
@@ -249,8 +255,51 @@ test('a seed collection failure leaves the formal comparison and run status iden
   assert.deepEqual(failed.json('seed-instrumentation-failure.json').collectionFailures, ['host.log: failed']);
 });
 
-for (const mode of ['pilot', 'smoke'] as const) test(mode + ' runs without seed instrumentation', async t => {
-  const { config, runtime, events, json, output } = fixture(t, { [mode]: true });
+test('a pool-overhead pilot collects seed evidence before timing on the fresh fixture', async t => {
+  const { config, runtime, events, json, assertCollection, workerState } = fixture(t, { pilot: true });
+  const result = await run(config, runtime);
+  assertCollection();
+  assert.deepEqual(json('metadata.json').seedInstrumentation.collectionFailures, []);
+  assert.equal(workerState().seedInstrumentation, true, 'the seed worker skips its inline snapshot');
+  assert.ok(!events.some(event => ['snapshot', 'restore', 'overhead-arm'].includes(event)));
+  for (const operation of ['start-app', 'observe', 'generators']) {
+    assert.ok(events.indexOf(operation) > events.indexOf('host log'), operation);
+  }
+  assert.equal(result.attempts.length, 1);
+  assert.equal(result.infrastructureFailure, false);
+  assert.equal(json('pilot.json').sustained, true);
+});
+
+for (const collectionFailure of [false, true]) test(`a pilot seed stop retains ${collectionFailure ? 'a collection failure record' : 'complete evidence'} and ends the run`, async t => {
+  const { config, runtime, events, json, assertCollection, output } = fixture(t, { pilot: true, stop: true, collectionFailure });
+  await assert.rejects(run(config, runtime), /sh failed \(exit 1\)/);
+  assertCollection();
+  const failures = collectionFailure ? ['host.log: failed'] : [];
+  assert.deepEqual(json('metadata.json').seedInstrumentation.collectionFailures, failures);
+  if (collectionFailure) assert.deepEqual(json('seed-instrumentation-failure.json').collectionFailures, failures);
+  assert.equal(events.filter(event => event === 'seed').length, 1);
+  assert.ok(!events.some(event => ['snapshot', 'restore', 'observe', 'generators'].includes(event)));
+  assert.equal(existsSync(output + '/pilot.json'), false);
+  const summary = json('summary.json');
+  assert.equal(summary.status, 'NOT EVALUATED');
+  assert.equal(summary.infrastructureFailure, true);
+  assert.deepEqual(summary.attempts, []);
+  assert.equal(json('status.json').outcome, 'infrastructure-failed');
+});
+
+test('SIGINT during a pilot seed lets the collectors finish before cleanup', async t => {
+  const { config, runtime, events, json } = fixture(t, { pilot: true, interrupt: true });
+  await assert.rejects(run(config, runtime), /sh failed \(exit 1\)/);
+  assert.ok(events.indexOf('stop samplers') > events.indexOf('seed ended'));
+  assert.ok(events.indexOf('end db log') > events.indexOf('stop samplers'));
+  assert.ok(events.indexOf('cleanup') > events.indexOf('end db log'));
+  assert.equal(json('metadata.json').seedInstrumentation.collection.dbLogStream.status, 'complete');
+  assert.equal(json('status.json').outcome, 'infrastructure-failed');
+  assert.ok(!events.some(event => ['snapshot', 'restore', 'observe', 'generators'].includes(event)));
+});
+
+test('smoke runs without seed instrumentation', async t => {
+  const { config, runtime, events, json, output } = fixture(t, { smoke: true });
   assert.equal((await run(config, runtime)).attempts.length, 1);
   assert.ok(events.includes('seed'));
   assert.ok(!events.some(event => /^(?:start |stop samplers|iostat|vm_stat|host log|snapshot)/.test(event)));
