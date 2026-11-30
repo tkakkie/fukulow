@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -22,6 +23,72 @@ import {
 import { summarizeReportChannelReads } from './read-reasons.ts'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
+
+describe('first-paint CLI option validation', () => {
+  const setupReached = 'First-paint setup reached'
+  // Stop at the first setup operation after validation, before any measurement side effects.
+  const stopAtSetup = `
+    import fs from 'node:fs'
+    import { syncBuiltinESMExports } from 'node:module'
+    const mkdirSync = fs.mkdirSync
+    fs.mkdirSync = (path, ...args) => {
+      if (path === process.env.FIRST_PAINT_OUT) {
+        console.log(${JSON.stringify(setupReached)})
+        process.exit(0)
+      }
+      return mkdirSync(path, ...args)
+    }
+    syncBuiltinESMExports()
+  `
+  const run = (options: NodeJS.ProcessEnv) => spawnSync(process.execPath, [
+    '--import', `data:text/javascript,${encodeURIComponent(stopAtSetup)}`, resolve(root, 'web/scripts/first-paint.ts'),
+  ], {
+    encoding: 'utf8',
+    timeout: 5_000,
+    env: {
+      ...process.env,
+      FIRST_PAINT_OUT: resolve(root, 'first-paint-test-output'),
+      FIRST_PAINT_SCENARIO: 'load',
+      FIRST_PAINT_REQUIRE_AUTHOR_LOOKUP: '0',
+      FIRST_PAINT_INTENT_DELAY_MS: undefined,
+      FIRST_PAINT_INTENT_CANCEL: undefined,
+      ...options,
+    },
+  })
+
+  it.each([
+    {
+      label: 'author lookup on topic-first-open',
+      options: { FIRST_PAINT_SCENARIO: 'topic-first-open', FIRST_PAINT_REQUIRE_AUTHOR_LOOKUP: '1' },
+      error: 'FIRST_PAINT_REQUIRE_AUTHOR_LOOKUP cannot be enabled for topic-first-open',
+    },
+    {
+      label: 'intent delay on load',
+      options: { FIRST_PAINT_INTENT_DELAY_MS: '125' },
+      error: 'FIRST_PAINT_INTENT_DELAY_MS requires channel-first-visit or topic-first-open',
+    },
+    {
+      label: 'intent cancellation on load',
+      options: { FIRST_PAINT_INTENT_CANCEL: 'leave' },
+      error: 'FIRST_PAINT_INTENT_CANCEL requires channel-first-visit or topic-first-open',
+    },
+  ])('rejects $label', ({ options, error }) => {
+    const result = run(options)
+    expect(result.status).toBe(1)
+    expect(result.stderr).toContain(`Error: ${error}`)
+    expect(result.stdout).not.toContain(setupReached)
+  })
+
+  it('accepts topic-first-open with author lookup disabled, intent delay and cancellation', () => {
+    const result = run({
+      FIRST_PAINT_SCENARIO: 'topic-first-open',
+      FIRST_PAINT_INTENT_DELAY_MS: '125',
+      FIRST_PAINT_INTENT_CANCEL: 'leave',
+    })
+    expect(result.status, result.stderr).toBe(0)
+    expect(result.stdout).toContain(setupReached)
+  })
+})
 
 function withProbeGlobals<T>(fn: (ctx: {
   doc: MiniDocument

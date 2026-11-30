@@ -2,8 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { channel, fakeNetwork, ok, record, settle } from './adapter-test-helpers.svelte'
 import { listReplyChain, listTopicMessages, type Message, type MessagePage, type ReplyChainPage, type Result, type TimelinePage } from './api'
 import { createAuthors } from './authors'
+import { createIntentPrefetch } from './intent-prefetch'
+import { createReplies } from './replies'
 import { createSession, type SessionOptions } from './session'
 import { deferred, replyPage } from './topic-test-helpers'
+import { createTopics } from './topics'
 import { watchWorkspaceAuthors } from './workspace-authors'
 
 const generation = '00000000-0000-4000-8000-000000000515'
@@ -49,6 +52,39 @@ async function open({ listed = true, visibility = 'public', confirm = true, ...o
 }
 
 const projections = ['Topic', 'Reply chain'] as const
+
+it.each([
+  { condition: 'disconnected', blocked: { connected: false } },
+  { condition: 'sync is not running', blocked: { running: false } },
+  { condition: 'the Organization is unavailable', blocked: { organization: 'unavailable' } },
+] as const)('does not start Topic or Reply chain prefetch when $condition', async ({ blocked }) => {
+  const c = await open()
+  const state = c.session.sync.get()
+  // Change one gate input while preserving the confirmed subscription.
+  const sync = { ...c.session.sync, get: () => ({ ...state, ...blocked }) }
+  const options = c.net.options()
+  const topicsApi = { ...options.topicsApi!, listTopicMessages: c.listTopicMessages }
+  const repliesApi = { listReplyChain: c.listReplyChain }
+  const pool = createIntentPrefetch(vi.fn())
+  const topics = createTopics(sync, { api: topicsApi, intent: { pool, api: topicsApi } })
+  const replies = createReplies(sync, { api: repliesApi, intent: { pool, api: repliesApi } })
+  try {
+    expect(state).toMatchObject({ connected: true, running: true, organization: 'available',
+      historyGeneration: generation, channels: { A: { subscription: { confirmed: true } } } })
+    topics.prefetch(t.channelId, t.topicId, 'pointer')
+    await settle()
+    expect(c.listTopicMessages).not.toHaveBeenCalled()
+
+    replies.prefetch(anchor, 'pointer')
+    await settle()
+    expect(c.listReplyChain).not.toHaveBeenCalled()
+  } finally {
+    pool.discard()
+    replies.close()
+    topics.close()
+    c.session.close()
+  }
+})
 
 function projection(c: Awaited<ReturnType<typeof open>>, kind: typeof projections[number], channelId = 'A') {
   const targetAnchor = { ...anchor, channel_id: channelId }
