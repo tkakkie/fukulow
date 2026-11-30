@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { ChildProcess } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { test } from 'node:test';
+import { PassThrough } from 'node:stream';
+import { test, type TestContext } from 'node:test';
 import { hostRecord } from '../harness-core/host-record.ts';
-import { smoke } from './cells.ts';
+import { expiringRowsPerOrganization, minimumSeedLeadMs, seedRowsPerSecond, smoke } from './cells.ts';
 import { fixture } from './fixture.ts';
 import { judge } from './judge.ts';
 
@@ -102,4 +104,136 @@ for (const { name, late, matches, reason } of [
   const summary = readFileSync(join(out, 'summary.txt'), 'utf8').trimEnd().split('\n');
   assert.deepEqual(summary.filter(line => line.startsWith('  ')), [`  ${reason}`]);
   assert.equal(summary.at(-1), `smoke setup failed: ${reason}`);
+});
+
+const logCell = { ...smoke, organizations: 1, active: 1, initialRows: 0, seconds: 0.01, live: false };
+const epoch = Date.UTC(2026, 0, 10);
+const logLeadMs = minimumSeedLeadMs + Math.ceil(expiringRowsPerOrganization(logCell) * 1000 / seedRowsPerSecond);
+const at = (ms: number) => new Date(epoch + logLeadMs + ms).toISOString();
+const listening = JSON.stringify({ timestamp: at(-1), level: 'INFO', target: 'fukulow', fields: { event: 'server_listening' } });
+const sweeps = [1, 2, 3, 4, 6, 7].map(ms => JSON.stringify({
+  timestamp: at(ms), level: 'TRACE', target: 'fukulow_receipt_purge_measurement', fields: { event: 'receipt_discovery_sweep' },
+}));
+const operation = 'operation_receipts_expiry';
+const warning = JSON.stringify({
+  timestamp: at(5), level: 'WARN', target: 'fukulow', fields: { event: 'database_failure', operation },
+});
+const serverLines = [listening, ...sweeps.slice(0, 4), warning, ...sweeps.slice(4)];
+
+async function runWithLogs(t: TestContext, live: readonly string[], final: readonly string[], startup: readonly string[] = [listening]) {
+  const directory = mkdtempSync(join(tmpdir(), 'receipt-reclaim-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const cwd = process.cwd();
+  process.chdir(resolve(import.meta.dirname, '../..'));
+  t.after(() => process.chdir(cwd));
+  const { run } = await import('./run.ts');
+  const { measure } = await import('./measure.ts');
+  t.mock.method(console, 'log', () => {});
+  t.mock.method(Date, 'now', () => epoch);
+  let elapsedMs = 0;
+  t.mock.method(performance, 'now', () => elapsedMs);
+  const f = fixture(logCell, (epoch + logLeadMs) * 1000);
+  const logText = (lines: readonly string[]) => lines.join('\n') + '\n';
+  let streaming = false;
+  const out = join(directory, 'run');
+  const verdict = await run({ mode: 'smoke', out, image: 'test', imageId: 'test' }, {
+    recordHost: path => ({ ...hostRecord(path, () => null), platform: 'test' }),
+    measureCell: (_cell, path, image, signal, sets, startSampling) =>
+      measure(logCell, path, image, signal, sets, startSampling, () => ({
+        prepare: async () => ({ app: 'app', db: 'db' }),
+        sql: purpose => ({
+          query: async sql => {
+            if (sql === f.checksumSql) {
+              elapsedMs = logLeadMs - 600;
+              return f.expectedChecksum;
+            }
+            return purpose === 'sample' && sql !== 'SELECT 1;' ? `${f.active[0]}|0|0|0|0` : '';
+          },
+          stop: () => {},
+        }),
+        start: async () => { elapsedMs = logLeadMs; return ''; },
+        logs: async container => container === 'db' ? '' : logText(streaming ? final : startup),
+        appLogs: () => {
+          streaming = true;
+          // Let the deadline close the fake stream without waiting for wall time.
+          elapsedMs = logLeadMs + logCell.seconds * 1000 + 250;
+          const stdout = new PassThrough();
+          const stderr = new PassThrough();
+          stderr.write(logText(live));
+          const child = Object.assign(new ChildProcess(), {
+            stdin: null, stdout, stderr, stdio: [null, stdout, stderr] as [null, PassThrough, PassThrough],
+            kill: () => {
+              if (stderr.writableEnded) return false;
+              stderr.end();
+              child.emit('close', 0, null);
+              return true;
+            },
+          });
+          return child;
+        },
+        down: async () => {},
+      })),
+  });
+  const result = join(out, 'smoke', 'result.json');
+  return {
+    verdict, summary: readFileSync(join(out, 'summary.txt'), 'utf8'),
+    result: existsSync(result) ? JSON.parse(readFileSync(result, 'utf8')) : undefined,
+  };
+}
+
+test('mixed live and final server logs preserve boundaries, warnings, and diagnostic lines', async t => {
+  const readError = 'read unix /docker.sock: connection reset by peer';
+  const cliWarning = '  Docker CLI warning  ';
+  const liveNoise = [readError, 'null', '[{}]', ''];
+  const finalNoise = [readError, cliWarning, '"Docker CLI message"', '42', 'true', ''];
+  let clean: Awaited<ReturnType<typeof runWithLogs>>;
+  await t.test('JSON only', async t => {
+    clean = await runWithLogs(t, serverLines, serverLines);
+    assert.equal(clean.verdict, 'PASS', clean.summary);
+    assert.equal(clean.result.boundaries.length, sweeps.length);
+    assert.deepEqual(clean.result.boundaries.at(-2).warnings, [operation]);
+  });
+  for (const [source, live, final, startup, expected] of [
+    ['live', [listening, ...liveNoise, ...serverLines.slice(1)], serverLines, [listening],
+      { startup: [], live: liveNoise, final: [] }],
+    ['final', serverLines, [...serverLines, ...finalNoise], [listening],
+      { startup: [], live: [], final: finalNoise }],
+    ['startup', serverLines, serverLines, [cliWarning, listening],
+      { startup: [cliWarning], live: [], final: [] }],
+  ] as const) await t.test(`mixed ${source} log`, async t => {
+    const mixed = await runWithLogs(t, live, final, startup);
+    assert.equal(mixed.verdict, 'PASS', mixed.summary);
+    assert.deepEqual(mixed.result.boundaries, clean.result.boundaries);
+    assert.deepEqual(mixed.result.diagnostics.warnings, clean.result.diagnostics.warnings);
+    assert.deepEqual(mixed.result.judgment, clean.result.judgment);
+    assert.deepEqual(mixed.result.diagnostics.nonJsonLines, expected);
+    const lines = expected[source];
+    assert.ok(mixed.summary.includes([`  Non-JSON lines (${source}): ${lines.length}`,
+      ...lines.map(line => `    ${JSON.stringify(line)}`)].join('\n')));
+  });
+});
+
+test('a malformed server event still fails in both live and final logs', async t => {
+  const malformed = sweeps[0].replace(at(1), 'bad timestamp');
+  for (const source of ['live', 'final']) await t.test(source, async t => {
+    const logs = [...serverLines, malformed];
+    const run = await runWithLogs(t, source === 'live' ? logs : serverLines, source === 'final' ? logs : serverLines);
+    assert.equal(run.verdict, 'INVALID');
+    assert.match(run.summary, /Missing or invalid server log timestamp/);
+  });
+});
+
+test('final log reconciliation still catches boundaries and warnings missed by the live stream', async t => {
+  await t.test('missing boundary', async t => {
+    const run = await runWithLogs(t, serverLines.slice(0, -1), serverLines);
+    assert.equal(run.verdict, 'INVALID');
+    assert.equal(run.result.boundaries.at(-1).sample, null);
+    assert.ok(run.result.judgment.invalid.includes('Missing sweep sample'));
+  });
+  await t.test('missing warning', async t => {
+    const run = await runWithLogs(t, serverLines.filter(line => line !== warning), serverLines);
+    assert.equal(run.verdict, 'INVALID');
+    assert.deepEqual(run.result.boundaries.at(-2).warnings, [operation]);
+    assert.ok(run.result.judgment.invalid.includes('Wrong cutoff at sweep 5'));
+  });
 });
