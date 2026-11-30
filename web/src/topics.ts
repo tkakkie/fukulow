@@ -472,7 +472,7 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
         w.accessGen = accessGen
         w.reads.set(slot, token)
       } else {
-        return { result: { ok: false, kind: 'network' } as Result<T>, isCurrent, startedAt }
+        return { result: { ok: false, kind: 'network' } as Result<T>, isCurrent, startedAt, endedByDeadline: false }
       }
     }
     const knownGeneration = sync.get().historyGeneration
@@ -491,10 +491,13 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
       signal,
     }) : undefined
     try {
-      const response = reuse ? prefetched : await (deadline ? Promise.race([operation, deadline.until]) : operation)
+      const deadlineToken = Symbol('deadline')
+      const raced = reuse ? prefetched : await (deadline ? Promise.race([operation, deadline.until.then(() => deadlineToken)]) : operation)
+      const endedByDeadline = typeof raced === 'symbol'
+      const response: Result<T> = typeof raced === 'symbol' ? networkFailure : raced
       if (isCurrent() && observeGeneration(sync, response) === 'stale') {
         const result: Result<T> = response.ok ? { ok: false, kind: 'network' } : response
-        return { result, isCurrent: () => false, startedAt }
+        return { result, isCurrent: () => false, startedAt, endedByDeadline }
       }
       const state = sync.get().channels[channel]
       const belowFloor = response.ok && response.data && typeof response.data === 'object' &&
@@ -510,7 +513,7 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
         withSync(channel, () => { void sync.channelUnavailable(channel) })
         notify(channel)
       }
-      return { result, startedAt, isCurrent: reuse ? () => !early?.signal.aborted && isCurrent() : isCurrent }
+      return { result, startedAt, endedByDeadline, isCurrent: reuse ? () => !early?.signal.aborted && isCurrent() : isCurrent }
     } finally { deadline?.clear() }
   }
   function mergeBaselines(w: Window, response: Pick<TopicPage, 'as_of_seq' | 'topics'>, startedAt: number, fromList = false) {
@@ -1051,7 +1054,7 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
         const startedVersionEpoch = sync.get().channels[channel]?.versionEpoch
         const startedAccessGen = channelAccess.generation(channel)
         t.loading = true; t.error = false; t.notFound = false; notify(channel)
-        const { result, isCurrent } = await read(channel, w, `topic:${topicId}`, () => options.api.listTopicMessages(channel, topicId,
+        const { result, isCurrent, endedByDeadline } = await read(channel, w, `topic:${topicId}`, () => options.api.listTopicMessages(channel, topicId,
           latest || t.before === undefined ? { history_generation: sync.get().historyGeneration } : { history_generation: sync.get().historyGeneration, as_of_seq: t.asOfSeq, before_seq: t.before }))
         if (!isCurrent() || w.topics.get(topicId) !== t) {
           const invalidatedByVersionEpoch = initial && !t.initialized &&
@@ -1060,7 +1063,7 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
             !w.reads.has(`topic:${topicId}`) &&
             sync.get().channels[channel]?.versionEpoch !== startedVersionEpoch
           if (invalidatedByVersionEpoch) {
-            if (t.invalidationRetries < MAX_INITIAL_TOPIC_INVALIDATION_RETRIES) {
+            if (!endedByDeadline && t.invalidationRetries < MAX_INITIAL_TOPIC_INVALIDATION_RETRIES) {
               t.invalidationRetries++
               continue
             }

@@ -604,6 +604,112 @@ describe('Topic summary lines, TopicList and TopicView states', () => {
     }
   })
 
+  it('does not auto-retry an invalidated initial Topic read that ended by deadline while still pending, and manual retry succeeds (#1253)', async () => {
+    vi.useFakeTimers()
+    const net = fakeNetwork()
+    const t1 = { ...record(1, 'A'), topic_id: 'T', body: 'トピック1件目' }
+    const t2 = { ...record(2, 'A'), topic_id: 'T', body: 'トピック2件目' }
+    const t3 = { ...record(3, 'A'), topic_id: 'T', body: 'トピック3件目' }
+    net.pages.A = ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, messages: [t3], has_more: false })
+    net.topicSummaries['A:T'] = ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, topic: summary('T', 3, 3) })
+    type TopicPageResult = ReturnType<typeof ok<{ history_generation: string; as_of_seq: number; messages: typeof t1[]; has_more: boolean }>>
+    const requests: ReturnType<typeof deferred<TopicPageResult>>[] = []
+    let inFlight = 0
+    let maxInFlight = 0
+    const opts = net.options('me')
+    const raw = createSession({
+      selfId: 'me',
+      onEnded: vi.fn(),
+      ...opts,
+      topicsApi: {
+        ...opts.topicsApi!,
+        listTopicMessages: () => {
+          const d = deferred<TopicPageResult>()
+          requests.push(d)
+          inFlight++
+          maxInFlight = Math.max(maxInFlight, inFlight)
+          return d.promise.finally(() => { inFlight-- })
+        },
+      },
+    })
+    net.socket.onReady()
+    net.lists[0].resolve(ok({ history_generation: HISTORY_GENERATION, channels: [channel('A', 'general')] }))
+    await settle()
+    net.subscribed('A', 3)
+    await settle()
+
+    const host = dom.doc.createElement('div')
+    dom.doc.body.appendChild(host)
+    const instance = mount(TopicView, {
+      target: host as unknown as Element,
+      props: {
+        channel: syncAdapter(raw.sync).channel('A'),
+        topics: topicsAdapter(raw.topics, 'A'),
+        channelId: 'A',
+        topicId: 'T',
+        topicName: 'キーボード検証',
+        selfId: 'me',
+      },
+    })
+    try {
+      await settle()
+      expect(requests).toHaveLength(1)
+      expect(inFlight).toBe(1)
+
+      // Advance versionEpoch while the initial Topic read is held open.
+      const beforeEpoch = raw.sync.get().channels.A.versionEpoch
+      await raw.sync.settleHistory('A', Array.from({ length: 1501 }, (_, i) => ({
+        ...msg(100 + i, null), version: 10_000 + i,
+      })))
+      expect(raw.sync.get().channels.A.versionEpoch).toBeGreaterThan(beforeEpoch)
+
+      // Pass the 30s request deadline while the first request is still pending.
+      await vi.advanceTimersByTimeAsync(30_000)
+      await settle()
+      flushSync()
+
+      // Must not start a second request while the first is still in flight; show retryable error instead.
+      expect(requests).toHaveLength(1)
+      expect(inFlight).toBe(1)
+      expect(maxInFlight).toBe(1)
+      expect(raw.topics.get('A').topic('T').initialized).toBe(false)
+      expect(raw.topics.get('A').topic('T').loading).toBe(false)
+      expect(raw.topics.get('A').topic('T').error).toBe(true)
+      expect(host.querySelector('.ui-skeleton')).toBeNull()
+      const retryButtons = buttonsByText(host, '再試行')
+      expect(retryButtons).toHaveLength(1)
+
+      // Releasing the timed-out first request leaves the retryable error intact.
+      requests[0].resolve(ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, messages: [t1, t2, t3], has_more: false }))
+      await settle()
+      flushSync()
+      expect(requests).toHaveLength(1)
+      expect(inFlight).toBe(0)
+      expect(raw.topics.get('A').topic('T').error).toBe(true)
+
+      // Clicking 再試行 starts a fresh request and initializes the TopicView.
+      buttonsByText(host, '再試行')[0].click()
+      flushSync()
+      await settle()
+      expect(requests).toHaveLength(2)
+      expect(maxInFlight).toBe(1)
+
+      requests[1].resolve(ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, messages: [t1, t2, t3], has_more: false }))
+      await settle()
+      flushSync()
+
+      expect(raw.topics.get('A').topic('T').initialized).toBe(true)
+      expect(raw.topics.get('A').topic('T').error).toBe(false)
+      expect(buttonsByText(host, '再試行')).toHaveLength(0)
+      expect(host.querySelector(`[data-message-id="${t1.id}"] .ui-message-row`)).not.toBeNull()
+      expect(host.querySelector(`[data-message-id="${t3.id}"] .ui-message-row`)).not.toBeNull()
+    } finally {
+      await unmount(instance)
+      raw.close()
+      vi.useRealTimers()
+    }
+  })
+
   it('keeps focus on the focused row across a large prepend when scrollTop clamps to current DOM bounds (#1253)', async () => {
     const net = fakeNetwork()
     const older = Array.from({ length: 49 }, (_, i) => ({
