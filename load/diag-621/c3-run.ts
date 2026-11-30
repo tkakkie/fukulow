@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { seed, type Stack } from '../slice5/stack.ts';
-import { deadlineMs, measuredSeconds, prepareWindow, rate, schedule, type Window } from './c3-plan.ts';
+import { deadlineMs, measuredSeconds, prepareWindow, cloneDatabase, rate, schedule, type Window } from './c3-plan.ts';
 import { verifyPins, verifySmoke, type Pin, type Pins } from './c3-pins.ts';
 import { countChecks, disableMaintenance, fixtureChecks, fixtureReasons, maintenanceReasons, maintenanceSQL,
   settleFixture, shapeSQL, workersSQL, type Maintenance, type Workers } from './c3-fixture.ts';
@@ -163,7 +163,7 @@ async function windowRun(window: Window, seedFixture: Fixture): Promise<WindowRe
     const db = await prepareWindow(window, {
       clone(name) {
         sql('postgres', 'CHECKPOINT;', 'checkpoint before sample clone');
-        sql('postgres', `CREATE DATABASE ${name} TEMPLATE seed_base;`, 'clone settled seed');
+        cloneDatabase((query, operation) => sql('postgres', query, operation), name);
         clone = name;
       },
       disableMaintenance: name => { sql(name, disableMaintenance, 'disable automatic maintenance on clone'); },
