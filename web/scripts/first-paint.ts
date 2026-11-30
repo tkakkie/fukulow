@@ -1260,11 +1260,20 @@ async function main(): Promise<void> {
   const scenario = parseScenario(process.env.FIRST_PAINT_SCENARIO)
   const accessSwitchBack = isAccessSwitchBackScenario(scenario) ? scenario : null
   const revoked = accessSwitchBack === 'switch-back-revoked'
-  const requireAuthorLookup = scenario === 'topic-first-open' ? false : parseRequireAuthorLookup(process.env.FIRST_PAINT_REQUIRE_AUTHOR_LOOKUP)
-  const intentDelayMs = scenario === 'channel-first-visit' || scenario === 'topic-first-open'
-    ? parseIntentDelay(process.env.FIRST_PAINT_INTENT_DELAY_MS) : 0
+  const firstVisit = scenario === 'channel-first-visit' || scenario === 'topic-first-open'
+  const authorLookupOption = process.env.FIRST_PAINT_REQUIRE_AUTHOR_LOOKUP
+  const requireAuthorLookup = scenario === 'topic-first-open' && authorLookupOption === undefined
+    ? false : parseRequireAuthorLookup(authorLookupOption)
+  if (scenario === 'topic-first-open' && requireAuthorLookup) {
+    throw new Error('FIRST_PAINT_REQUIRE_AUTHOR_LOOKUP cannot be enabled for topic-first-open')
+  }
+  const delayOption = process.env.FIRST_PAINT_INTENT_DELAY_MS
+  if (delayOption !== undefined && !firstVisit) {
+    throw new Error('FIRST_PAINT_INTENT_DELAY_MS requires channel-first-visit or topic-first-open')
+  }
+  const intentDelayMs = parseIntentDelay(delayOption)
   const intentCancel = parseIntentCancel(process.env.FIRST_PAINT_INTENT_CANCEL)
-  if (intentCancel && scenario !== 'channel-first-visit' && scenario !== 'topic-first-open') {
+  if (intentCancel && !firstVisit) {
     throw new Error('FIRST_PAINT_INTENT_CANCEL requires channel-first-visit or topic-first-open')
   }
   mkdirSync(outDir, { recursive: true })

@@ -30,7 +30,7 @@ async function step() {
   flushSync()
 }
 
-function mountWorkspace(opts?: { withUnread?: boolean; intentPrefetch?: boolean }) {
+function mountWorkspace(opts?: { withUnread?: boolean; intentPrefetch?: boolean; withTopic?: boolean }) {
   const net = fakeNetwork()
   const options = net.options('me')
   const timelineCalls: string[] = []
@@ -63,7 +63,7 @@ function mountWorkspace(opts?: { withUnread?: boolean; intentPrefetch?: boolean 
     has_more: false,
     items: c2Msgs.map(message => ({ kind: 'message' as const, message })),
   })
-  if (opts?.intentPrefetch) {
+  if (opts?.intentPrefetch && opts.withTopic !== false) {
     const topicMessage = { ...c1Msgs[0], topic_id: 'T' }
     net.pages.c1 = ok({
       history_generation: GEN, as_of_seq: 2, has_more: false,
@@ -142,7 +142,7 @@ function mountWorkspace(opts?: { withUnread?: boolean; intentPrefetch?: boolean 
     },
     replies(id: string) {
       let a = repliesCache.get(id)
-      if (!a) repliesCache.set(id, a = repliesAdapter(rawSession.replies, id))
+      if (!a) repliesCache.set(id, a = repliesAdapter(rawSession.replies, id, opts?.intentPrefetch ? rawSession.replyCounts : undefined))
       return a
     },
     unread: opts?.withUnread === false ? undefined : (id: string) => {
@@ -267,6 +267,53 @@ it('waits for pointer-down on a Channel row and shows its prefetched rows only a
     await step()
     expect(w.host.querySelector('#main-content [data-message-id="c2-m1"]')).not.toBeNull()
     expect(w.timelineCalls.filter(id => id === 'c2')).toHaveLength(1)
+  } finally { w.cleanup() }
+})
+
+it('does not prefetch Reply chains while arrowing through rows without Replies', async () => {
+  vi.useFakeTimers()
+  const w = mountWorkspace({ intentPrefetch: true, withTopic: false })
+  try {
+    await w.init()
+    expect(w.rawSession.replyCounts.get('c1')).toMatchObject({ 'c1-m1': 0, 'c1-m2': 0 })
+    const first = w.host.querySelector('[data-message-id="c1-m1"] article')!
+    const second = w.host.querySelector('[data-message-id="c1-m2"] article')!
+    for (const row of [first, second]) {
+      const matches = row.matches.bind(row)
+      vi.spyOn(row, 'matches').mockImplementation(selector => selector === ':focus-visible' || matches(selector))
+    }
+    first.focus()
+    first.dispatchEvent(new MiniDomEvent('focus'))
+    await vi.advanceTimersByTimeAsync(150)
+    first.dispatchEvent(Object.assign(new MiniDomEvent('keydown', { bubbles: true, cancelable: true }), { key: 'ArrowDown' }))
+    await step()
+    expect(dom.doc.activeElement).toBe(second)
+    first.dispatchEvent(new MiniDomEvent('blur'))
+    second.dispatchEvent(new MiniDomEvent('focus'))
+    await vi.advanceTimersByTimeAsync(150)
+    expect(w.replyReads).not.toHaveBeenCalled()
+  } finally { w.cleanup() }
+})
+
+it('cancels a focused Reply opener’s prefetch when the pointer leaves it', async () => {
+  vi.useFakeTimers()
+  const w = mountWorkspace({ intentPrefetch: true })
+  try {
+    await w.init()
+    w.replyReads.mockImplementationOnce(() => new Promise(() => {}))
+    const opener = w.host.querySelector('[data-message-id="c1-m2"] .ui-message-row__footer button')!
+    const matches = opener.matches.bind(opener)
+    vi.spyOn(opener, 'matches').mockImplementation(selector => selector === ':focus-visible' || matches(selector))
+    opener.dispatchEvent(new MiniDomEvent('focus'))
+    await vi.advanceTimersByTimeAsync(120)
+    expect(w.replyReads).toHaveBeenCalledOnce()
+    const signal = w.replyReads.mock.calls[0][3]!
+    opener.dispatchEvent(Object.assign(new MiniDomEvent('pointerdown', { bubbles: true }), { button: 0, isPrimary: true }))
+    await step()
+    expect(signal.aborted).toBe(false)
+    opener.dispatchEvent(new MiniDomEvent('pointerleave'))
+    expect(signal.aborted).toBe(true)
+    expect(w.replyReads).toHaveBeenCalledOnce()
   } finally { w.cleanup() }
 })
 

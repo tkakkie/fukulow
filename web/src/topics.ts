@@ -899,7 +899,8 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
       const { intent } = options
       const state = sync.get(), c = state.channels[channel], w = windows.get(channel)
       const generation = state.historyGeneration
-      if (!intent || !generation || !state.connected || channelAccess.isBlocked(channel) || options.isDm?.(channel)) return
+      if (!intent || !generation || !state.connected || !state.running || state.organization !== 'available' ||
+        channelAccess.isBlocked(channel) || options.isDm?.(channel)) return
       if (topic !== undefined) {
         if (!c?.subscription?.confirmed || w?.activeTopic === topic || w?.topics.get(topic)?.initialized) return
         return intent.pool.start('topic', channel, topic, trigger, generation, signal =>

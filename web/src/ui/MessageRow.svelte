@@ -25,7 +25,7 @@
 <script lang="ts">
   import { on } from 'svelte/events'
   import { navigationIntentAction } from '../intent-prefetch.svelte'
-  import type { IntentTarget, ReplyIntentAnchor } from '../intent-prefetch'
+  import type { IntentTarget, ReplyIntentAnchor } from '../intent-prefetch.svelte'
   import { shouldOpenRepliesFromRowKey } from '../composer-keys'
   import Button from './Button.svelte'
   import MessageBody from './MessageBody.svelte'
@@ -385,7 +385,7 @@
 <!-- Message rows are roving-tabindex `<article>` elements with row keyboard navigation (docs/ui.md §5, §6, §9). -->
 <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
 <article
-  use:replyFocusIntent={replyIntent}
+  use:replyFocusIntent={replyCount !== null && replyCount > 0 ? replyIntent : undefined}
   bind:this={rowRef}
   class="ui-message-row"
   class:ui-message-row--mentioned={mentioned || (!pendingStatus && (mentions ?? []).some(target => target.member_id === selfId))}

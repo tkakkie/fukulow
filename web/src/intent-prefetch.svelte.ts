@@ -1,6 +1,7 @@
 import { getContext, setContext } from 'svelte'
 import type { Action } from 'svelte/action'
 import type { IntentTarget, IntentTrigger } from './intent-prefetch'
+export type { IntentTarget, ReplyIntentAnchor } from './intent-prefetch'
 
 const key = Symbol('navigation intent')
 type Forward = (target: IntentTarget, trigger: IntentTrigger) => (() => void) | undefined
@@ -28,7 +29,7 @@ export function navigationIntentAction(focusOnly = false): Action<HTMLElement, I
     const start = (trigger: IntentTrigger) => {
       if (!target) return
       const next = forward(target, trigger)
-      if (next) { cancel = next; pointer = trigger === 'pointer' }
+      if (next) { cancel = next; pointer ||= trigger === 'pointer' }
     }
     const down = (event: PointerEvent) => {
       if (!event.defaultPrevented && event.isPrimary && event.button === 0) start('pointer')

@@ -50,10 +50,17 @@ export function createIntentPrefetch(reportAccess: (result: Result<unknown>) => 
   function discard(channel?: string) {
     if (active && (channel === undefined || active.channel === channel)) cancel(active)
   }
+  function cancelUnclaimed(entry: Entry) {
+    return () => {
+      if (active === entry && !entry.selected && !entry.claimed) cancel(entry)
+    }
+  }
   function start<K extends Kind>(kind: K, channel: string, id: string | undefined, trigger: IntentTrigger, generation: string,
     load: (signal: AbortSignal) => Promise<Result<Pages[K]> | undefined>) {
     if (Date.now() < backoffUntil || active?.claimed || active?.selected) return
-    if (active?.kind === kind && active.channel === channel && active.id === id && (active.result || trigger === 'focus')) return
+    if (active?.kind === kind && active.channel === channel && active.id === id && (active.result || trigger === 'focus')) {
+      return cancelUnclaimed(active)
+    }
     discard()
     const entry: Entry = { kind, channel, id, abort: new AbortController(), selected: false, claimed: false }
     active = entry
@@ -90,9 +97,7 @@ export function createIntentPrefetch(reportAccess: (result: Result<unknown>) => 
     entry.timer = setTimeout(() => cancel(entry), INTENT_LIFETIME_MS)
     if (trigger === 'focus') entry.focusTimer = setTimeout(request, FOCUS_DELAY_MS)
     else request()
-    return () => {
-      if (active === entry && !entry.selected && !entry.claimed) cancel(entry)
-    }
+    return cancelUnclaimed(entry)
   }
   function select(kind: Kind, channel: string, id?: string) {
     if (!active) return

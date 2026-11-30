@@ -73,6 +73,7 @@ export async function verifySwitchBackExpectedRowCount(
 export async function extractPhaseMetricsInPage(args: {
   settleTimeoutMs: number
   firstPage?: { path: string; apiStartIndex: number }
+  includePrefetchInApiCalls?: boolean
   intentCancel?: boolean
 }): Promise<PhaseMetricsSnapshot> {
   type RawPhaseApiCall = {
@@ -103,7 +104,7 @@ export async function extractPhaseMetricsInPage(args: {
     }
   ).__fp345
 
-  const trackedCalls = args.intentCancel ? [] : s.apiCalls.slice(s.phaseApiStartIndex)
+  const clickCalls = args.intentCancel ? [] : s.apiCalls.slice(s.phaseApiStartIndex)
   const firstPage = args.firstPage
   const firstPageCalls = firstPage && s.apiCalls.slice(firstPage.apiStartIndex).filter(call => {
     if (call.method !== 'GET' || call.rawPathname !== firstPage.path) return false
@@ -111,7 +112,10 @@ export async function extractPhaseMetricsInPage(args: {
     return !['as_of_seq', 'before_position', 'after_position', 'before_seq'].some(key => query.has(key)) &&
       (!args.intentCancel || !query.has('after_seq'))
   })
-  const settling = firstPageCalls ? [...trackedCalls, ...firstPageCalls] : trackedCalls
+  const clickCallSet = new Set(clickCalls)
+  const preClickFirstPageCalls = firstPageCalls?.filter(call => !clickCallSet.has(call)) ?? []
+  const settling = [...preClickFirstPageCalls, ...clickCalls]
+  const trackedCalls = args.includePrefetchInApiCalls ? settling : clickCalls
   if (args.settleTimeoutMs > 0 && settling.some((c) => c.end === null)) {
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
@@ -132,7 +136,8 @@ export async function extractPhaseMetricsInPage(args: {
     const end = c.end ?? performance.now()
     return {
       method: c.method,
-      path: c.path,
+      // The probe still templates the starting Channel when the intent GET begins.
+      path: clickCallSet.has(c) ? c.path : c.path.replace(/\/channels\/[^/]+/, '/channels/{channel}'),
       start: Number((c.start - origin).toFixed(2)),
       duration: Number((end - c.start).toFixed(2)),
       status: c.status,
@@ -683,6 +688,7 @@ export async function measureChannelFirstVisitRun(options: {
     const snapshot = await page.evaluate(extractPhaseMetricsInPage, {
       settleTimeoutMs: failureReason ? 500 : 2_000,
       firstPage: target.firstPage,
+      ...(intentDelayMs > 0 ? { includePrefetchInApiCalls: true } : {}),
     })
     return classifyChannelFirstVisitRun(
       {

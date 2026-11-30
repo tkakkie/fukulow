@@ -13,6 +13,7 @@ import { accessOutcome } from './core-wasm'
 import { createDms, dmsApi, type Dms, type DmsApi } from './dms'
 import type { InitialTimeline } from './initial-timeline'
 import { createIntentPrefetch, type IntentTarget, type IntentTrigger } from './intent-prefetch'
+import { shouldDiscardIntent } from './intent-prefetch-discard'
 import type { NavigationSnapshot } from './navigation'
 import { createMoveChain, type MoveChainApi } from './move-chain'
 import { repliesApi, type RepliesApi } from './replies'
@@ -427,14 +428,7 @@ export function createSession(options: SessionOptions) {
     const previous = previousSync
     previousSync = state
     const id = prefetch.channel
-    if (id !== undefined) {
-      const before = previous.channels[id], next = state.channels[id]
-      if (!state.running || !state.connected || state.session !== 'signed_in' || state.organization !== 'available' ||
-        previous.historyGeneration !== state.historyGeneration || previous.historyEpoch !== state.historyEpoch ||
-        (before?.watched && !next?.watched) || next?.state === 'unavailable' ||
-        (before && next && (before.versionEpoch !== next.versionEpoch || before.mutationSeq !== next.mutationSeq)) ||
-        records?.get(id)?.some(message => message.deleted)) prefetch.discard(id)
-    }
+    if (id !== undefined && shouldDiscardIntent(previous, state, records, id)) prefetch.discard(id)
     if ((previous.connection !== null && previous.connection !== state.connection) || (previous.connected && !state.connected)) sections.disconnected()
     if (previous.historyEpoch !== state.historyEpoch) {
       dms?.resetHistory()

@@ -7,10 +7,48 @@ import {
   ORG_A_ID,
   ORG_B_ID,
   SWITCH_BACK_CHANNEL_2_ID,
+  classifyChannelFirstVisitRun,
   classifyOrgSwitchRun,
   isOrgBChannelPathname,
+  summarizeChannelFirstVisitCell,
 } from './first-paint-scenarios-summary.ts'
 import { md5Uuid, withScenarioProbeGlobals } from './first-paint-scenarios-test-helpers.ts'
+
+it('counts the target pre-click first page once in the intent cell’s API totals', async () => {
+  const pathname = `/o/${ORG_A_ID}/c/${HOT_CHANNEL_ID}`
+  const path = `/api/v1/orgs/${ORG_A_ID}/channels/${CHANNEL_FIRST_VISIT_ID}/timeline`
+  await withScenarioProbeGlobals(pathname, async ({ win }) => {
+    installFirstPaintProbe({ expectedOrg: ORG_A_ID, expectedChannel: HOT_CHANNEL_ID })
+    const fetch = win.fetch as typeof globalThis.fetch
+    await (await fetch(path)).json()
+    const probe = win.__fp345 as { apiCalls: unknown[]; beginPhase(opts: Record<string, unknown>): void }
+    const firstPage = { path, apiStartIndex: probe.apiCalls.length }
+    await (await fetch(path.replace(CHANNEL_FIRST_VISIT_ID, HOT_CHANNEL_ID))).json()
+    await (await fetch(`${path}?before_position=42`)).json()
+    await (await fetch(path)).json()
+    probe.beginPhase({ expectedOrg: ORG_A_ID, expectedChannel: CHANNEL_FIRST_VISIT_ID })
+
+    const options = { settleTimeoutMs: 0, firstPage }
+    const clickOnly = await extractPhaseMetricsInPage(options)
+    expect(clickOnly.apiCalls).toEqual([])
+    const intent = await extractPhaseMetricsInPage({ ...options, includePrefetchInApiCalls: true })
+    const run = classifyChannelFirstVisitRun({
+      ...intent, run: 1, targetChannelMatched: true,
+      timelineVisibleMs: 1, timelinePaintedMs: 2, firstNamedRowMs: 3,
+    }, { requireAuthorLookup: false, intentDelayMs: 25 })
+    const cell = summarizeChannelFirstVisitCell({ label: 'unthrottled', rttMs: null, cdp: null }, [run])
+    expect(run.intentPrefetch).toMatchObject({ hit: true, prefetchRequests: 1, selectionRequests: 0 })
+    expect(Object.keys(cell.apiByPath)).toEqual(['GET /api/v1/orgs/{org}/channels/{channel}/timeline'])
+    expect(Object.values(cell.apiByPath)[0].count).toBe(1)
+
+    await (await fetch(path)).json()
+    const withSelectionRead = await extractPhaseMetricsInPage({ ...options, includePrefetchInApiCalls: true })
+    expect(withSelectionRead.apiCalls.map(call => call.path)).toEqual([
+      '/api/v1/orgs/{org}/channels/{channel}/timeline',
+      '/api/v1/orgs/{org}/channels/{channel}/timeline',
+    ])
+  })
+})
 
 it('captures only the cancelled target first page, including aborts after response headers', async () => {
   const pathname = `/o/${ORG_A_ID}/c/${HOT_CHANNEL_ID}`

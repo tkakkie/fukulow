@@ -29,6 +29,18 @@ it('waits for keyboard focus to stay and aborts on leave', async () => {
   expect(pool.take('channel', 'A')).toBeUndefined()
 })
 
+it('lets pointerleave cancel the first page already fetched by focus', async () => {
+  const pool = createIntentPrefetch(vi.fn())
+  const load = vi.fn<(signal: AbortSignal) => Promise<Result<TimelinePage>>>(success)
+  pool.start('channel', 'A', undefined, 'focus', 'generation', load)
+  await vi.advanceTimersByTimeAsync(120)
+  const leave = pool.start('channel', 'A', undefined, 'pointer', 'generation', load)
+  leave?.()
+  expect(load).toHaveBeenCalledOnce()
+  expect(load.mock.calls[0][0].aborted).toBe(true)
+  expect(pool.take('channel', 'A')).toBeUndefined()
+})
+
 it('aborts the old intent and keeps one transport in flight across first-page types', async () => {
   const pool = createIntentPrefetch(vi.fn())
   const pending = deferred<Result<TimelinePage>>()

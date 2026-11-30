@@ -1,6 +1,6 @@
 <script lang="ts">
   import { navigationIntentAction } from '../intent-prefetch.svelte'
-  import type { IntentTarget } from '../intent-prefetch'
+  import type { IntentTarget } from '../intent-prefetch.svelte'
   import type { Snippet } from 'svelte'
   import Badge from './Badge.svelte'
 

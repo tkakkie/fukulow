@@ -317,7 +317,8 @@ export function createReplies(sync: Sync, options: { api: RepliesApi; requestTim
       const { intent } = options
       const channel = anchor.channel_id, state = sync.get(), c = state.channels[channel]
       const generation = state.historyGeneration
-      if (!intent || !generation || !c?.subscription?.confirmed || channelAccess.isBlocked(channel) ||
+      if (!intent || !generation || !state.connected || !state.running || state.organization !== 'available' ||
+        !c?.subscription?.confirmed || channelAccess.isBlocked(channel) ||
         anchor.deleted || c.versions[anchor.id]?.[1] || anchor.version < (c.moveSeq ?? 0)) return
       const old = chains.get(channel)
       if (old?.rootId === (anchor.reply_root_id ?? anchor.id) &&
