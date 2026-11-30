@@ -31,7 +31,7 @@ import {
   measureSwitchBackRun,
   verifySwitchBackExpectedRowCount,
 } from './first-paint-scenarios.ts'
-import { parseIntentDelay } from './first-paint-intent.ts'
+import { parseIntentCancel, parseIntentDelay, type FirstPageOutcome } from './first-paint-intent.ts'
 import {
   ORG_B_MEMBER_SETUP_SQL,
   SCENARIO_WARMUP_RUNS,
@@ -42,11 +42,14 @@ import {
   isAccessSwitchBackScenario,
   parseRequireAuthorLookup,
   parseScenario,
+  summarizeCancelledIntentCell,
   summarizeChannelFirstVisitCell,
   summarizeOrgSwitchCell,
   summarizeSwitchBackCell,
   type ChannelFirstVisitCellSummary,
   type ChannelFirstVisitRunMetrics,
+  type CancelledIntentCellSummary,
+  type CancelledIntentRun,
   type OrgSwitchCellSummary,
   type OrgSwitchRunMetrics,
   type SwitchBackCellSummary,
@@ -257,10 +260,12 @@ export function installFirstPaintProbe({
   expectedOrg,
   expectedChannel,
   trackAccessRefresh = false,
+  trackIntentOutcome = false,
 }: {
   expectedOrg: string
   expectedChannel: string
   trackAccessRefresh?: boolean
+  trackIntentOutcome?: boolean
 }): void {
   type RawApiCall = {
     seq: number
@@ -275,6 +280,7 @@ export function installFirstPaintProbe({
     bodyReadEnd?: number
     end: number | null
     status: number
+    outcome?: FirstPageOutcome
     latestEndedBefore: string | null
     done: Promise<void>
   }
@@ -847,6 +853,9 @@ export function installFirstPaintProbe({
     const accessRefresh = trackAccessRefresh && method === 'GET' && parsedUrl.origin === window.location.origin &&
       (parsedUrl.pathname === `/api/v1/orgs/${expectedOrg}/me` || parsedUrl.pathname === `/api/v1/orgs/${expectedOrg}/channels`)
     if (accessRefresh) pendingAccessRefreshes.add(record)
+    const signal = trackIntentOutcome ? init?.signal ?? (input instanceof Request ? input.signal : undefined) : undefined
+    const failureOutcome = (error: unknown): FirstPageOutcome =>
+      signal?.aborted || (error instanceof Error && error.name === 'AbortError') ? 'aborted' : 'failed'
     try {
       // Park refresh GETs before they enter the TLS proxy. Both legs then use
       // the timed RTT, and unrelated HTTP or WebSocket streams can keep moving.
@@ -854,8 +863,9 @@ export function installFirstPaintProbe({
       const response = await origFetch(input, init)
       record.headersEnd = performance.now()
       record.status = response.status
-      const markEnd = () => {
+      const markEnd = (outcome: FirstPageOutcome = 'completed') => {
         if (record.end === null) {
+          if (trackIntentOutcome) record.outcome = outcome
           record.end = performance.now()
           resolveDone()
           if (response.status >= 500) pendingAccessRefreshes.delete(record)
@@ -870,6 +880,9 @@ export function installFirstPaintProbe({
           const body = await origJson()
           if (trackAccessRefresh) record.bodyReadEnd = performance.now()
           return body
+        } catch (error) {
+          if (trackIntentOutcome) markEnd(failureOutcome(error))
+          throw error
         } finally {
           markEnd()
           pendingAccessRefreshes.delete(record)
@@ -879,6 +892,9 @@ export function installFirstPaintProbe({
       response.text = async () => {
         try {
           return await origText()
+        } catch (error) {
+          if (trackIntentOutcome) markEnd(failureOutcome(error))
+          throw error
         } finally {
           markEnd()
           pendingAccessRefreshes.delete(record)
@@ -887,9 +903,10 @@ export function installFirstPaintProbe({
       void response
         .clone()
         .arrayBuffer()
-        .then(markEnd, markEnd)
+        .then(() => markEnd(), (error: unknown) => markEnd(trackIntentOutcome ? failureOutcome(error) : undefined))
       return response
     } catch (err) {
+      if (trackIntentOutcome && record.end === null) record.outcome = failureOutcome(err)
       record.end = performance.now()
       resolveDone()
       pendingAccessRefreshes.delete(record)
@@ -1246,6 +1263,10 @@ async function main(): Promise<void> {
   const requireAuthorLookup = scenario === 'topic-first-open' ? false : parseRequireAuthorLookup(process.env.FIRST_PAINT_REQUIRE_AUTHOR_LOOKUP)
   const intentDelayMs = scenario === 'channel-first-visit' || scenario === 'topic-first-open'
     ? parseIntentDelay(process.env.FIRST_PAINT_INTENT_DELAY_MS) : 0
+  const intentCancel = parseIntentCancel(process.env.FIRST_PAINT_INTENT_CANCEL)
+  if (intentCancel && scenario !== 'channel-first-visit' && scenario !== 'topic-first-open') {
+    throw new Error('FIRST_PAINT_INTENT_CANCEL requires channel-first-visit or topic-first-open')
+  }
   mkdirSync(outDir, { recursive: true })
   if (
     !process.env.DOCKER_CONFIG &&
@@ -1666,8 +1687,8 @@ async function main(): Promise<void> {
           }
           writeFileSync(resultsPath, JSON.stringify(report, null, 2))
         } else if (scenario === 'channel-first-visit' || scenario === 'topic-first-open') {
-          const rawCells: Record<string, ChannelFirstVisitRunMetrics[]> = {}
-          const summaries: ChannelFirstVisitCellSummary[] = []
+          const rawCells: Record<string, (ChannelFirstVisitRunMetrics | CancelledIntentRun)[]> = {}
+          const summaries: (ChannelFirstVisitCellSummary | CancelledIntentCellSummary)[] = []
 
           for (const net of networkProfiles) {
             console.log(
@@ -1684,29 +1705,34 @@ async function main(): Promise<void> {
                 requireAuthorLookup,
                 scenario,
                 intentDelayMs,
+                intentCancel,
                 installProbe: installFirstPaintProbe,
               })
             }
             const runs: ChannelFirstVisitRunMetrics[] = []
+            const cancelledRuns: CancelledIntentRun[] = []
             for (let i = 1; i <= runsPerCell; i++) {
-              runs.push(
-                await measureChannelFirstVisitRun({
-                  browser,
-                  viewport,
-                  storageState,
-                  baseUrl,
-                  network: net,
-                  runNumber: i,
-                  requireAuthorLookup,
-                  scenario,
-                  intentDelayMs,
-                  installProbe: installFirstPaintProbe,
-                }),
-              )
+              const run = await measureChannelFirstVisitRun({
+                browser,
+                viewport,
+                storageState,
+                baseUrl,
+                network: net,
+                runNumber: i,
+                requireAuthorLookup,
+                scenario,
+                intentDelayMs,
+                intentCancel,
+                installProbe: installFirstPaintProbe,
+              })
+              if ('cancelledFirstPageCalls' in run) cancelledRuns.push(run)
+              else runs.push(run)
             }
             const cellKey = `${scenario}|${net.label}|warm`
-            rawCells[cellKey] = runs
-            summaries.push(summarizeChannelFirstVisitCell(net, runs, scenario))
+            rawCells[cellKey] = intentCancel ? cancelledRuns : runs
+            summaries.push(intentCancel
+              ? summarizeCancelledIntentCell(net, cancelledRuns, scenario)
+              : summarizeChannelFirstVisitCell(net, runs, scenario))
           }
 
           const report = {
@@ -1715,7 +1741,8 @@ async function main(): Promise<void> {
             scenarioWarmupRunsPerProfile: SCENARIO_WARMUP_RUNS,
             scenarioOptions: {
               requireAuthorLookup,
-              ...(intentDelayMs > 0 ? { intentDelayMs } : {}),
+              ...(intentDelayMs > 0 || intentCancel ? { intentDelayMs } : {}),
+              ...(intentCancel ? { intentCancel } : {}),
             },
             summaries,
             rawCells,

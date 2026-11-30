@@ -1,7 +1,7 @@
 // Playwright/CDP runners and in-page extraction for first-paint perceived-speed scenarios (#1184, #1183, #1181).
 import { setTimeout as delay } from 'node:timers/promises'
 import type { APIRequestContext, Browser, CDPSession, Page } from '@playwright/test'
-import { selectFirstVisitTargetInPage } from './first-paint-intent.ts'
+import { selectFirstVisitTargetInPage, type FirstPageOutcome, type IntentCancelMode } from './first-paint-intent.ts'
 import {
   CHANNEL_FIRST_VISIT_ID,
   HOT_CHANNEL_ID,
@@ -20,6 +20,7 @@ import {
   computeSwitchBackExpectedRowCount,
   isOrgBChannelPathname,
   resolveSwitchBackPostClickFailure,
+  type CancelledIntentRun,
   type ChannelFirstVisitRunMetrics,
   type FirstVisitScenario,
   type OrgSwitchRunMetrics,
@@ -72,6 +73,7 @@ export async function verifySwitchBackExpectedRowCount(
 export async function extractPhaseMetricsInPage(args: {
   settleTimeoutMs: number
   firstPage?: { path: string; apiStartIndex: number }
+  intentCancel?: boolean
 }): Promise<PhaseMetricsSnapshot> {
   type RawPhaseApiCall = {
     method: string
@@ -81,6 +83,8 @@ export async function extractPhaseMetricsInPage(args: {
     start: number
     end: number | null
     status: number
+    outcome?: FirstPageOutcome
+    inFlightAtCancel?: boolean
     done: Promise<void>
   }
   const s = (
@@ -99,12 +103,13 @@ export async function extractPhaseMetricsInPage(args: {
     }
   ).__fp345
 
-  const trackedCalls = s.apiCalls.slice(s.phaseApiStartIndex)
+  const trackedCalls = args.intentCancel ? [] : s.apiCalls.slice(s.phaseApiStartIndex)
   const firstPage = args.firstPage
   const firstPageCalls = firstPage && s.apiCalls.slice(firstPage.apiStartIndex).filter(call => {
     if (call.method !== 'GET' || call.rawPathname !== firstPage.path) return false
     const query = new URLSearchParams(call.search)
-    return !['as_of_seq', 'before_position', 'after_position', 'before_seq'].some(key => query.has(key))
+    return !['as_of_seq', 'before_position', 'after_position', 'before_seq'].some(key => query.has(key)) &&
+      (!args.intentCancel || !query.has('after_seq'))
   })
   const settling = firstPageCalls ? [...trackedCalls, ...firstPageCalls] : trackedCalls
   if (args.settleTimeoutMs > 0 && settling.some((c) => c.end === null)) {
@@ -144,11 +149,15 @@ export async function extractPhaseMetricsInPage(args: {
     skeletonSeen: Boolean(s.skeletonSeen),
     wsResubscribedMs: rel(s.wsSubscribedMs),
     apiCalls,
-    ...(firstPageCalls ? { firstPageCalls: firstPageCalls.map(call => ({
-      beforeClick: call.start < origin,
-      endMs: rel(call.end ?? performance.now())!,
-      status: call.end === null ? 0 : call.status,
-    })) } : {}),
+    ...(args.intentCancel ? { cancelledFirstPageCalls: firstPageCalls?.map(call => ({
+      outcome: call.outcome ?? 'pending',
+      inFlightAtCancel: call.inFlightAtCancel === true,
+    })) } :
+      firstPageCalls ? { firstPageCalls: firstPageCalls.map(call => ({
+        beforeClick: call.start < origin,
+        endMs: rel(call.end ?? performance.now())!,
+        status: call.end === null ? 0 : call.status,
+      })) } : {}),
   }
 }
 
@@ -562,11 +571,24 @@ export async function measureChannelFirstVisitRun(options: {
   requireAuthorLookup?: boolean
   scenario?: FirstVisitScenario
   intentDelayMs?: number
-  installProbe: (args: { expectedOrg: string; expectedChannel: string }) => void
-}): Promise<ChannelFirstVisitRunMetrics> {
+  intentCancel?: IntentCancelMode
+  installProbe: (args: { expectedOrg: string; expectedChannel: string; trackIntentOutcome?: boolean }) => void
+}): Promise<ChannelFirstVisitRunMetrics | CancelledIntentRun> {
   const topic = options.scenario === 'topic-first-open'
   const intentDelayMs = options.intentDelayMs ?? 0
+  const intentCancel = options.intentCancel
   const classifyOptions = { requireAuthorLookup: options.requireAuthorLookup, intentDelayMs }
+  const failedRun = (invalidReason: string) => intentCancel
+    ? { run: options.runNumber, valid: false, invalidReason, cancelledFirstPageCalls: null }
+    : classifyChannelFirstVisitRun({
+        run: options.runNumber,
+        targetChannelMatched: false,
+        timelineVisibleMs: null,
+        timelinePaintedMs: null,
+        firstNamedRowMs: null,
+        apiCalls: [],
+        failureReason: invalidReason,
+      }, classifyOptions)
   const context = await options.browser.newContext({
     viewport: options.viewport,
     storageState: options.storageState,
@@ -576,6 +598,7 @@ export async function measureChannelFirstVisitRun(options: {
     await page.addInitScript(options.installProbe, {
       expectedOrg: ORG_A_ID,
       expectedChannel: HOT_CHANNEL_ID,
+      ...(intentCancel ? { trackIntentOutcome: true } : {}),
     })
     const cdp = await context.newCDPSession(page)
     await cdp.send('Network.enable')
@@ -595,30 +618,38 @@ export async function measureChannelFirstVisitRun(options: {
     })
     await delay(SCENARIO_SETTLE_MS)
 
-    // Apply RTT only to the uncached selection, including its optional intent delay.
+    // Apply RTT after the initial Channel has settled.
     await applyRttProfile(cdp, options.network)
 
-    const clickedTarget = await page.evaluate(
+    const target = await page.evaluate(
       selectFirstVisitTargetInPage,
-      { orgA: ORG_A_ID, targetChannelId: topic ? HOT_CHANNEL_ID : CHANNEL_FIRST_VISIT_ID, buttonSelector, topic, intentDelayMs },
+      {
+        orgA: ORG_A_ID,
+        targetChannelId: topic ? HOT_CHANNEL_ID : CHANNEL_FIRST_VISIT_ID,
+        buttonSelector,
+        topic,
+        intentDelayMs,
+        ...(intentCancel ? { intentCancel } : {}),
+      },
     )
 
-    if (!clickedTarget.ok) {
-      return classifyChannelFirstVisitRun(
-        {
-          run: options.runNumber,
-          targetChannelMatched: false,
-          timelineVisibleMs: null,
-          timelinePaintedMs: null,
-          firstNamedRowMs: null,
-          apiCalls: [],
-          failureReason: clickedTarget.reason,
-        },
-        classifyOptions,
-      )
+    if (!target.ok) return failedRun(target.reason)
+    if (intentCancel) {
+      const snapshot = await page.evaluate(extractPhaseMetricsInPage, {
+        settleTimeoutMs: 2_000, firstPage: target.firstPage, intentCancel: true,
+      })
+      if (snapshot.pathname !== target.startingPath) return failedRun('cancel_navigated')
+      if (!snapshot.cancelledFirstPageCalls) return failedRun('cancel_capture_missing')
+      return {
+        run: options.runNumber,
+        valid: true,
+        invalidReason: null,
+        cancelledFirstPageCalls: snapshot.cancelledFirstPageCalls,
+        ...(target.topicId === undefined ? {} : { targetTopicId: target.topicId }),
+      }
     }
 
-    const expectedTargetPath = clickedTarget.pathname
+    const expectedTargetPath = target.pathname
     let failureReason: string | null = null
     try {
       await page.waitForFunction(
@@ -651,7 +682,7 @@ export async function measureChannelFirstVisitRun(options: {
 
     const snapshot = await page.evaluate(extractPhaseMetricsInPage, {
       settleTimeoutMs: failureReason ? 500 : 2_000,
-      firstPage: clickedTarget.firstPage,
+      firstPage: target.firstPage,
     })
     return classifyChannelFirstVisitRun(
       {
@@ -662,24 +693,13 @@ export async function measureChannelFirstVisitRun(options: {
         firstNamedRowMs: snapshot.firstNamedRowMs,
         apiCalls: snapshot.apiCalls,
         firstPageCalls: snapshot.firstPageCalls,
-        targetTopicId: clickedTarget.topicId,
+        targetTopicId: target.topicId,
         failureReason,
       },
       classifyOptions,
     )
   } catch {
-    return classifyChannelFirstVisitRun(
-      {
-        run: options.runNumber,
-        targetChannelMatched: false,
-        timelineVisibleMs: null,
-        timelinePaintedMs: null,
-        firstNamedRowMs: null,
-        apiCalls: [],
-        failureReason: 'setup_or_navigation_error',
-      },
-      classifyOptions,
-    )
+    return failedRun('setup_or_navigation_error')
   } finally {
     await page.close()
     await context.close()

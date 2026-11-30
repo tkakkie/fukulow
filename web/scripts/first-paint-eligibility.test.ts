@@ -145,6 +145,20 @@ test('requires first-visit setup metadata, matching cell keys and complete raw c
   for (const report of reports) expect(checkFirstPaintEligibility([report]).ok).toBe(false)
 })
 
+test('accepts report-only cancellation outcomes without navigation timings', () => {
+  const report = {
+    ...firstVisitReport,
+    scenarioOptions: { intentCancel: 'leave' },
+    rawCells: { [firstVisitKey]: [
+      { valid: true, cancelledFirstPageCalls: [] },
+      { valid: true, cancelledFirstPageCalls: [{ outcome: 'pending', inFlightAtCancel: true }] },
+    ] },
+  }
+  expect(checkFirstPaintEligibility([report]).ok).toBe(true)
+  expect(checkFirstPaintEligibility([{ ...report, scenarioOptions: {} }]).ok).toBe(false)
+  expect(checkFirstPaintEligibility([{ ...report, rawCells: { [firstVisitKey]: [{ valid: true }, { valid: true }] } }]).ok).toBe(false)
+})
+
 test.each([
   { valid: false }, { targetChannelMatched: false }, { timelineVisibleMs: null }, { firstNamedRowMs: null },
 ])('rejects invalid first-visit captures even with a fully valid summary %j', (override) => {

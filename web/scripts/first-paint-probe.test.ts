@@ -12,6 +12,47 @@ import {
 } from './first-paint-scenarios-summary.ts'
 import { md5Uuid, withScenarioProbeGlobals } from './first-paint-scenarios-test-helpers.ts'
 
+it('captures only the cancelled target first page, including aborts after response headers', async () => {
+  const pathname = `/o/${ORG_A_ID}/c/${HOT_CHANNEL_ID}`
+  const path = `/api/v1/orgs/${ORG_A_ID}/channels/${HOT_CHANNEL_ID}/topics/first/messages`
+  await withScenarioProbeGlobals(pathname, async ({ win }) => {
+    win.fetch = async (input: string, init?: RequestInit) => {
+      if (input.endsWith('failed')) throw new TypeError('network failure')
+      if (!init?.signal) return new Response('{}')
+      const signal = init.signal
+      if (input.endsWith('headers')) {
+        return new Promise<Response>((_, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+        })
+      }
+      return new Response(new ReadableStream({
+        start(stream) {
+          signal.addEventListener('abort', () => stream.error(signal.reason), { once: true })
+        },
+      }))
+    }
+    installFirstPaintProbe({ expectedOrg: ORG_A_ID, expectedChannel: HOT_CHANNEL_ID, trackIntentOutcome: true })
+    const fetch = win.fetch as typeof globalThis.fetch
+    await (await fetch(path)).json()
+    const firstPage = { path, apiStartIndex: 1 }
+    await (await fetch(path.replace('/first/', '/other/'))).json()
+    await (await fetch(`${path}?after_seq=42`)).json()
+    await (await fetch(path)).json()
+    const controller = new AbortController()
+    const headersRejected = expect(fetch(`${path}?test=headers`, { signal: controller.signal })).rejects.toHaveProperty('name', 'AbortError')
+    const response = await fetch(path, { signal: controller.signal })
+    const bodyRejected = expect(response.json()).rejects.toHaveProperty('name', 'AbortError')
+    await expect(fetch(`${path}?test=failed`)).rejects.toThrow('network failure')
+    const before = await extractPhaseMetricsInPage({ settleTimeoutMs: 0, firstPage, intentCancel: true })
+    expect(before.cancelledFirstPageCalls?.map(call => call.outcome)).toEqual(['completed', 'pending', 'pending', 'failed'])
+    controller.abort()
+    await Promise.all([headersRejected, bodyRejected])
+    const after = await extractPhaseMetricsInPage({ settleTimeoutMs: 1_000, firstPage, intentCancel: true })
+    expect(after.cancelledFirstPageCalls?.map(call => call.outcome)).toEqual(['completed', 'aborted', 'aborted', 'failed'])
+    expect(after.firstPageCalls).toBeUndefined()
+  })
+})
+
 describe('first-paint probe mid-page phases, rAF epoch, MutationObserver, and WebSocket subscribed filter', () => {
   it('generalized probe supports mid-page org-switch and switch-back phases without leaking data', async () => {
     const orgBChannel = md5Uuid('chan-b-1')

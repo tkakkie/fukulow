@@ -5,7 +5,7 @@ import {
   type NetworkProfileLabel,
   type PercentileSummary,
 } from './first-paint-summary.ts'
-import { classifyFirstPageCalls, type FirstPageCall } from './first-paint-intent.ts'
+import { classifyFirstPageCalls, type CancelledFirstPageCall, type FirstPageCall } from './first-paint-intent.ts'
 
 export const accessSwitchBackScenarios = ['switch-back-confirmed', 'switch-back-unconfirmed', 'switch-back-revoked'] as const
 export type AccessSwitchBackScenario = typeof accessSwitchBackScenarios[number]
@@ -160,6 +160,7 @@ export type PhaseMetricsSnapshot = {
   wsResubscribedMs: number | null
   apiCalls: ScenarioApiCall[]
   firstPageCalls?: FirstPageCall[]
+  cancelledFirstPageCalls?: CancelledFirstPageCall[]
 }
 
 export type ScenarioComparisonStatus = 'eligible' | 'INCONCLUSIVE'
@@ -696,5 +697,48 @@ export function summarizeChannelFirstVisitCell(
     apiByPath: summarizeApiCallsByPath(valid),
     ...(intent.length ? { intentPrefetch: { hits, misses: intent.length - hits,
       extraRequestsPerSelection: intent.map(selection => selection.extraRequests) } } : {}),
+  }
+}
+
+export type CancelledIntentRun = {
+  run: number
+  valid: boolean
+  invalidReason: string | null
+  cancelledFirstPageCalls: CancelledFirstPageCall[] | null
+  targetTopicId?: string
+}
+
+export type CancelledIntentCellSummary = ReturnType<typeof summarizeCancelledIntentCell>
+
+export function summarizeCancelledIntentCell(
+  network: ScenarioNetworkProfile,
+  runs: CancelledIntentRun[],
+  scenario: FirstVisitScenario,
+) {
+  const cancelledIntents = runs.flatMap(({ run, valid, cancelledFirstPageCalls }) => {
+    if (!valid || !cancelledFirstPageCalls) return []
+    const counts = { completed: 0, aborted: 0, failed: 0, pending: 0 }
+    const inFlight = cancelledFirstPageCalls.filter(call => call.inFlightAtCancel)
+    for (const { outcome } of cancelledFirstPageCalls) counts[outcome]++
+    return [{
+      run,
+      requestsStarted: cancelledFirstPageCalls.length,
+      ...counts,
+      inFlightAtCancel: inFlight.length,
+      abortedInFlight: inFlight.filter(call => call.outcome === 'aborted').length,
+      // Without a selection, the first-page request baseline is zero.
+      extraRequests: cancelledFirstPageCalls.length,
+    }]
+  })
+  return {
+    scenario,
+    network: network.label,
+    rttMs: network.rttMs,
+    cache: 'warm' as const,
+    runs: runs.length,
+    validRuns: cancelledIntents.length,
+    invalidRuns: runs.length - cancelledIntents.length,
+    invalidReasons: countInvalidReasons(runs),
+    cancelledIntents,
   }
 }

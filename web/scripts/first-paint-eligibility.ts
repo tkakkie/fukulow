@@ -108,6 +108,9 @@ export function checkFirstPaintEligibility(results: readonly unknown[]): { ok: b
       continue
     }
     const firstVisit = scenario === 'channel-first-visit' || scenario === 'topic-first-open'
+    const cancelMode = firstVisit && isRecord(result.scenarioOptions) ? result.scenarioOptions.intentCancel : undefined
+    const cancelRun = cancelMode === 'move' || cancelMode === 'leave'
+    if (cancelMode !== undefined && !cancelRun) fail(`${scenario}: unknown intent cancel mode`)
     const needsCaptureData = scenario === 'load' || firstVisit
     const checkRawCounts = accessSwitchBack || needsCaptureData || Object.hasOwn(result, 'rawCells')
     const rawCells = isRecord(result.rawCells) ? result.rawCells : undefined
@@ -176,10 +179,14 @@ export function checkFirstPaintEligibility(results: readonly unknown[]): { ok: b
 
       // Load records only completed captures and has no explicit validity count.
       for (const [sampleIndex, sample] of samples.entries()) {
-        if (!isRecord(sample) || !Number.isFinite(sample.timelineVisibleMs) ||
-            (firstVisit
-              ? sample.valid !== true || sample.targetChannelMatched !== true || !Number.isFinite(sample.firstNamedRowMs)
-              : !Number.isFinite(sample.timelinePaintedMs))) {
+        const validCapture = isRecord(sample) && (cancelRun
+          ? sample.valid === true && Array.isArray(sample.cancelledFirstPageCalls) &&
+            sample.cancelledFirstPageCalls.every((call) => isRecord(call) && typeof call.inFlightAtCancel === 'boolean' &&
+              typeof call.outcome === 'string' && ['completed', 'aborted', 'failed', 'pending'].includes(call.outcome))
+          : Number.isFinite(sample.timelineVisibleMs) && (firstVisit
+              ? sample.valid === true && sample.targetChannelMatched === true && Number.isFinite(sample.firstNamedRowMs)
+              : Number.isFinite(sample.timelinePaintedMs)))
+        if (!validCapture) {
           fail(`${key}: raw run ${sampleIndex + 1} has invalid capture data`)
         }
       }
