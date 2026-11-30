@@ -4,11 +4,14 @@ import { EventEmitter } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { test, type TestContext } from 'node:test';
 import { macRunLabel } from './mac-host.ts';
-import { parseRunArgs, run } from './run.ts';
+
+// run.ts reads load/ paths from the repository root at import; npm --prefix load test runs from load/.
+process.chdir(resolve(import.meta.dirname, '../..'));
+const { parseRunArgs, run } = await import('./run.ts');
 
 const localId = `sha256:${'a'.repeat(64)}`;
 const runId = 'rehearsal-883-test';
