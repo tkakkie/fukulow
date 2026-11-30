@@ -572,6 +572,7 @@ export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Top
         const oldVisit = resetHistory && visit?.scope.channel === id ? visit : undefined
         const archived = c.archived
         const sameHistory = !resetHistory && old?.state !== 'unavailable' && !c.stopped
+        const prevRequiredBase = sameHistory ? c.requiredBase : 0
         const lostThrough = sameHistory ? Math.max(c.lostThrough, c.unwatchedThrough, now?.cursor ?? 0) : 0
         const requiredBase = sameHistory ? Math.max(c.requiredBase, lostThrough) : 0
         const keepBaseline = sameHistory && options.refreshList !== undefined && !c.error &&
@@ -583,12 +584,50 @@ export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Top
           main.requiredPosition = Math.max(c.main.requiredPosition, c.main.position)
         }
         const aggregate = keepBaseline ? c.aggregate : undefined
+        const prevTopics = sameHistory ? c.topics : undefined
         fence(id, c)
         channels.set(id, c = { ...channelState(), archived, main, aggregate, requiredBase, lostThrough })
         if (resetHistory || old?.state === 'unavailable' || !options.ensureList) rebootstrap = true
         else if (!keepBaseline) needBaseline = true
-        topicRebootstrap = true
-        for (const b of oldBaselines) { c.ignoredBaselines.add(b); getScope(c, b.summary.id) }
+        let anyStaleTopic = false
+        for (const b of oldBaselines) {
+          const topicId = b.summary.id
+          const prevScope = prevTopics?.get(topicId)
+          const keepTopic = sameHistory &&
+            b.asOfSeq >= prevRequiredBase &&
+            !prevScope?.error && !prevScope?.stopped && !prevScope?.topicMissing &&
+            !prevScope?.recovery &&
+            b.summary.read_seq >= Math.max(prevScope?.position ?? 0, prevScope?.requiredPosition ?? 0) &&
+            !options.topics?.isSummaryStale?.(id, topicId)
+          if (keepTopic) {
+            const scope = getScope(c, topicId)
+            scope.baseline = topicBaseline(Math.max(b.asOfSeq, requiredBase), b.summary)
+            scope.position = Math.max(prevScope?.position ?? 0, b.summary.read_seq)
+            scope.requiredPosition = Math.max(prevScope?.requiredPosition ?? 0, scope.position)
+            c.observedBaselines.add(b)
+          } else {
+            anyStaleTopic = true
+            c.ignoredBaselines.add(b)
+            const scope = getScope(c, topicId)
+            if (sameHistory && prevScope) {
+              scope.position = prevScope.position
+              scope.requiredPosition = Math.max(prevScope.requiredPosition, prevScope.position)
+              if (prevScope.recovery) scope.recovery = { ...prevScope.recovery }
+            }
+          }
+        }
+        if (sameHistory && prevTopics) {
+          for (const [topicId, prevScope] of prevTopics) {
+            if (c.topics.has(topicId)) continue
+            if (prevScope.position > 0 || prevScope.requiredPosition > 0 || prevScope.recovery) {
+              const scope = getScope(c, topicId)
+              scope.position = prevScope.position
+              scope.requiredPosition = Math.max(prevScope.requiredPosition, prevScope.position)
+              if (prevScope.recovery) scope.recovery = { ...prevScope.recovery }
+            }
+          }
+        }
+        if (!sameHistory || anyStaleTopic) topicRebootstrap = true
         if (oldVisit) visit = { id: Symbol(), scope: oldVisit.scope, boundary: null, unreadAtEntry: null, presented: new Set(), covered: [], needsPresentation: false }
         channelChanged = true
       }
@@ -838,7 +877,19 @@ export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Top
       return c && s && !needsRecovery(c, s) && !s.stopped ? s.baseline?.readSeq ?? -1 : -1
     },
     activityRead(id: string, topic: string | null, readSeq?: number, viaActivity = false) {
-      if (topic === null || !watched(id)) return
+      if (topic === null) return
+      if (!watched(id)) {
+        const c = channels.get(id)
+        const s = c?.topics.get(topic)
+        if (!c || !s) return
+        if (s.stopped || (readSeq !== undefined && readSeq <= (s.baseline?.readSeq ?? -1) && !needsRecovery(c, s))) return
+        if (readSeq !== undefined && readSeq <= s.requiredPosition && s.recovery && !s.recovery.stopped) return
+        const invalidatedAt = stampTopicEvidence()
+        s.recovery = { invalidatedAt, after: readSeq === undefined ? invalidatedAt : s.recovery?.after ?? 0 }
+        if (readSeq !== undefined) s.requiredPosition = Math.max(s.requiredPosition, readSeq)
+        notify(id)
+        return
+      }
       const c = getChannel(id)
       const activityHeld = options.topics?.hasActivitySummary(id, topic)
       if (!c.topics.has(topic) && !activityHeld) return

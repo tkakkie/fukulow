@@ -119,7 +119,10 @@ export function createSession(options: SessionOptions) {
     topicReadSeq: (id, topic) => unread.activityTopicCoverage(id, topic),
     // Subscribe rechecks Channel access (C9) and Organization Membership (C10) after the startup snapshot.
     ready: () => { dms?.ready(); sections.ready() },
-    read: notice => unread.activityRead(notice.channel_id, notice.topic_id, notice.read_seq, true),
+    read: notice => {
+      if (notice.topic_id !== null) topics.activityTopicRead(notice.channel_id, notice.topic_id, notice.read_seq)
+      unread.activityRead(notice.channel_id, notice.topic_id, notice.read_seq, true)
+    },
     revoke: id => {
       channelAccess.revoke(id)
       options.initialTimeline?.discard(id)
@@ -135,6 +138,7 @@ export function createSession(options: SessionOptions) {
     random: options.sync?.random,
   })
   const isDm = (id: string) => dms?.get().rows.some(row => row.identity.id === id) ?? false
+  let isKnownOrdinary = (_id: string) => false
   const source: ChannelsApi = options.channelsApi ?? {
     listChannels: (signal, readId) => api.listChannels(organizationId, undefined, signal, { history_generation: history?.get().historyGeneration }, readId),
     createChannel: body => api.createChannel(organizationId, body),
@@ -147,7 +151,7 @@ export function createSession(options: SessionOptions) {
   const replySource = options.repliesApi ?? repliesApi(organizationId)
   const unreadSource = options.unreadApi ?? unreadApi(organizationId, () => history?.get().historyGeneration)
   const topicComposition = createTopicSync({ ...options.sync, activity, channelAccess, selfId: options.selfId, organizationId,
-    isDm, initialTimeline: options.initialTimeline,
+    isDm, isKnownOrdinary: id => isKnownOrdinary(id), initialTimeline: options.initialTimeline,
     api: { listChannelEvents: (channel, query) => observe(() => timeline.listChannelEvents(channel, query)),
       listMessages: (channel, query) => observe(() => timeline.listMessages(channel, query)),
       sendMessage: async (channel, body) => {
@@ -303,6 +307,33 @@ export function createSession(options: SessionOptions) {
       hasInitialChannels: () => initialChannels !== undefined,
     },
   )
+  let listAccess: MemberListAccess = options.initialRole ?? 'guest'
+  let roleFreshVersion = 0
+  let listFreshVersion = 0
+  const leftAccess = new Map<string, { role: number; list: number }>()
+  const prevWatched = new Set<string>()
+  const isVerifiedNonGuest = () => listAccess === 'owner' || listAccess === 'admin' || listAccess === 'member'
+  const hasFreshAccess = (id: string) => {
+    const left = leftAccess.get(id)
+    return left !== undefined && roleFreshVersion > left.role && listFreshVersion > left.list
+  }
+  const knownPublicChannel = (id: string) => {
+    const auth = channels.authorizedList.get()
+    if (!auth.current) return false
+    const listed = auth.channels.find(c => c.id === id)
+    if (listed) return listed.visibility === 'public'
+    const state = channels.get()
+    const archived = state.archivedList?.status === 'ready'
+      ? state.archivedList.channels.find(c => c.id === id)
+      : undefined
+    if (archived) return archived.visibility === 'public'
+    return state.openChannel?.id === id && !state.openChannelPending && state.openChannel.visibility === 'public'
+  }
+  isKnownOrdinary = id => !closed && !unavailable && isVerifiedNonGuest() && hasFreshAccess(id) && channels.isOrdinary(id) && !isDm(id) && knownPublicChannel(id)
+  const stopAuthorizedList = channels.authorizedList.subscribe(() => {
+    if (channels.authorizedList.get().current) listFreshVersion++
+    topics.refreshPending()
+  })
   const channelCreation = createChannelCreation(options.initialCanCreateChannels ?? false, channels.create)
   const sections = createSections({
     api: options.sectionsApi ?? sectionsApi(organizationId), activity, list: channels.authorizedList, observeAccess: reportAccess,
@@ -346,12 +377,13 @@ export function createSession(options: SessionOptions) {
   function reportOrganizationUnavailable(apply = applyUnavailable) {
     if (!closed && !unavailable && sync.get().organization === 'available') return apply()
   }
-  let listAccess: MemberListAccess = options.initialRole ?? 'guest'
   const memberListAccess = () => listAccess
   const capabilities = createActivityTarget({
     load: signal => observe(() => api.getOrganizationMe(organizationId, undefined, signal)),
     accept: identity => {
       listAccess = identity.member.role
+      roleFreshVersion++
+      topics.refreshPending()
       // Resume held lists after revalidation. A confirmed Guest starts with no rows.
       activity.invalidateMemberLists()
       options.onIdentity?.(identity)
@@ -359,6 +391,7 @@ export function createSession(options: SessionOptions) {
     },
     hide: reason => {
       if (listAccess !== null) listAccess = listAccess === 'guest' ? null : 'revalidating'
+      topics.refreshPending()
       options.onIdentityInvalidated?.()
       channelCreation.invalidate(reason)
     },
@@ -367,6 +400,7 @@ export function createSession(options: SessionOptions) {
       channelCreation.failed()
       if (listAccess === null) return
       listAccess = null
+      topics.refreshPending()
       activity.invalidateMemberLists()
     },
     terminal: r => !r.ok && accessOutcome('capabilities', 'current', api.normalizedFailure(r)) !== 'local_outcome',
@@ -387,6 +421,20 @@ export function createSession(options: SessionOptions) {
     }
     if (!state.connected) activity.disconnected()
     if (state.organization === 'unavailable') { retireOrganization(); return }
+    for (const [id, ch] of Object.entries(state.channels)) {
+      if (ch.watched) {
+        prevWatched.add(id)
+        if (ch.subscription?.confirmed) leftAccess.delete(id)
+      } else if (prevWatched.delete(id)) {
+        leftAccess.set(id, { role: roleFreshVersion, list: listFreshVersion })
+      }
+    }
+    for (const id of [...prevWatched]) {
+      if (!state.channels[id]?.watched) {
+        prevWatched.delete(id)
+        leftAccess.set(id, { role: roleFreshVersion, list: listFreshVersion })
+      }
+    }
     const id = channels.get().selectedId
     const nextUnavailable = id !== null && state.channels[id]?.state === 'unavailable'
     if (nextUnavailable !== openUnavailable) {
@@ -485,7 +533,7 @@ export function createSession(options: SessionOptions) {
       stopActivity(); activity.close(); capabilities.close()
       navigationTargets.close(); replyCounts.close()
       stopSearchBudget(); searchAnchor.close()
-      stopFollowing(); stopSync(); stopMemberAccess(); stopMemberChannelAccess()
+      stopFollowing(); stopSync(); stopAuthorizedList(); stopMemberAccess(); stopMemberChannelAccess()
       for (const { controller } of [...memberControllers.values()]) controller.close()
       memberControllers.clear()
       channelRevokeListeners.clear()

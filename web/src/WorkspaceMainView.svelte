@@ -29,6 +29,7 @@
     currentLive = false,
     currentTimelineUnavailable = false,
     currentTopics = null,
+    currentProjection = null,
     currentReplies = null,
     currentUnread = null,
     activeTopicId = null,
@@ -88,6 +89,7 @@
     currentLive?: boolean
     currentTimelineUnavailable?: boolean
     currentTopics?: TopicsAdapter | null
+    currentProjection?: TopicsAdapter | null
     currentReplies?: RepliesAdapter | null
     currentUnread?: UnreadAdapter | null
     activeTopicId?: string | null
@@ -289,6 +291,7 @@
             bind:this={timelineRef}
             channel={currentChannel}
             topics={currentTopics}
+            projection={currentProjection}
             replies={currentReplies}
             unread={currentUnread}
             channelId={selected.id}
