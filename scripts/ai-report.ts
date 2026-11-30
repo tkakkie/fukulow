@@ -56,8 +56,10 @@ function postComment(target: 'pr' | 'issue', number: string, body: string): void
     input: body,
     stdio: ['pipe', 'inherit', 'inherit'],
   })
+  // gh may exit before reading the body; its exit status then matters more than the EPIPE from writing stdin.
+  const exit = result.signal ?? result.status
+  if (exit !== null && exit !== 0) throw new Error(`gh ${target} comment failed (${exit})`)
   if (result.error) throw result.error
-  if (result.status !== 0) throw new Error(`gh ${target} comment failed (${result.signal ?? result.status})`)
 }
 
 function main(args: string[]): void {

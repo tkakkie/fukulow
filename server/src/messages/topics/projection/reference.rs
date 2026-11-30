@@ -1,5 +1,7 @@
-use super::*;
-use crate::messages::row::TOPIC_MESSAGE_COLUMNS;
+use crate::{
+    channels,
+    messages::{mentions, row::TOPIC_MESSAGE_COLUMNS},
+};
 
 // Reconstruct every Topic's position BEFORE the exclusive boundary. Current
 // topics.last_seq cannot enumerate Topics that moved after W. Counts use the same

@@ -53,8 +53,8 @@ test('a changed limit on one side fails', () => {
     'SECTION_NAME_MAX = 60', 'SECTION_NAME_MAX = 61')), /Section name: web\/src\/section-ui.ts SECTION_NAME_MAX differs/)
   assert.throws(() => checkContract(edit('server/src/messages/send.rs',
     'self.body.chars().count() > 4000', 'self.body.chars().count() > 5000')), /message body: server\/src\/messages\/send.rs allows 5000/)
-  assert.throws(() => checkContract(edit('server/src/channels.rs',
-    'name.chars().count() > 128', 'name.chars().count() > 100')), /Channel name: server\/src\/channels.rs allows 100/)
+  assert.throws(() => checkContract(edit('server/src/channels/create.rs',
+    'name.chars().count() > 128', 'name.chars().count() > 100')), /Channel name: server\/src\/channels\/create.rs allows 100/)
   assert.throws(() => checkContract(edit('web/src/message-rules.ts',
     'TOPIC_NAME_MAX = 60', 'TOPIC_NAME_MAX = 64')), /Topic name: web\/src\/message-rules.ts TOPIC_NAME_MAX differs/)
   assert.throws(() => checkContract(edit('web/src/channels.ts',

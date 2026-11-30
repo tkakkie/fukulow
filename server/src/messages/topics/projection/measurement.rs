@@ -1,8 +1,11 @@
 //! Manual #326 probe: migrate and seed load/hot-plans/seed.sql first. Supply a
 //! throwaway fukulow_app DATABASE_URL, then run this ignored test in release mode.
-use super::*;
-use sqlx::{Connection, postgres::PgPoolOptions};
 use std::time::Instant;
+
+use sqlx::{Connection, Row, postgres::PgPoolOptions};
+use uuid::Uuid;
+
+use super::page_sql;
 
 async fn page(
     connection: &mut sqlx::PgConnection,

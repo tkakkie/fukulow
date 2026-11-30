@@ -32,7 +32,7 @@ jobs:
         run: node web/scripts/check-doc-budgets.ts
       - run: rustup toolchain install --profile minimal
       # Prebuilt, checksum-verified binary: `cargo install` compiled it for 60-90 s in every job.
-      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with: { tool: wasm-bindgen@0.2.130 }
       - run: npm --prefix web ci
       - run: npm --prefix web run check
@@ -66,6 +66,10 @@ jobs:
       - run: npm --prefix load ci --ignore-scripts
       - run: npm --prefix load run check && npm --prefix load test
       - run: rustup toolchain install --profile minimal
+      - name: Native load bot checks against a scripted loopback server
+        run: |
+          cargo clippy --locked -p fukulow-load-bot --all-targets -- -D warnings
+          cargo test --locked -p fukulow-load-bot
       - name: MSR helper checks without hardware access
         working-directory: load/harness-core/perf-helper
         run: |
@@ -145,14 +149,14 @@ jobs:
         with: { node-version-file: .node-version, cache: npm, cache-dependency-path: web/package-lock.json }
       - run: rustup toolchain install --profile minimal  # version and components come from rust-toolchain.toml
       # Prebuilt, checksum-verified binary: `cargo install` compiled it for 60-90 s in every job.
-      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with: { tool: wasm-bindgen@0.2.130 }
       - run: npm --prefix web ci # also for the invariants check, which imports typescript
       - run: npm --prefix web run build
       - uses: Swatinem/rust-cache@v2
         # Shards build the same target; one main save is enough (PR-ref saves would evict main's, 10 GB limit).
         with: { save-if: "${{ github.ref == 'refs/heads/main' && matrix.shard == 1 }}" }
-      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with: { tool: cargo-nextest@0.9.151 }
       # nextest schedules tests of all binaries in one pool (cargo test runs lib, main and tests/*.rs one after another).
       # Keep the build flags in sync with cargo nextest list in web/scripts/cargo-list.ts.
@@ -182,7 +186,7 @@ jobs:
         with: { node-version-file: .node-version, cache: npm, cache-dependency-path: web/package-lock.json }
       - run: rustup toolchain install --profile minimal  # version and components come from rust-toolchain.toml
       # Prebuilt, checksum-verified binary: `cargo install` compiled it for 60-90 s in every job.
-      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with: { tool: wasm-bindgen@0.2.130 }
       - run: npm --prefix web ci
       - run: npm --prefix web run build

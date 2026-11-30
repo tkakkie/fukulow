@@ -148,7 +148,7 @@ test('phone 375px: create Topic, open Topic from panel list, post in Topic view,
   const topicId = await summaryButton.getAttribute('data-topic-id')
 
   // Open panel on phone -> select Topic from panel Topic list -> drops panel and opens Topic view
-  await page.getByRole('button', { name: 'パネルを開く(⌘.)', exact: true }).click()
+  await page.getByRole('button', { name: /^パネルを開く\((?:⌘\.|Ctrl\+\.)\)$/ }).click()
   await expect(page.locator('.workspace')).toHaveAttribute('data-mobile-level', 'panel')
   const panelTopicBtn = page
     .locator('#panel-content')
@@ -225,7 +225,7 @@ test('keyboard path: create Topic, open Topic view, send a Message, and return t
   await page.keyboard.press('Shift+Tab')
   await expect(topicRows.last()).toBeFocused()
   await page.keyboard.press('Shift+Tab')
-  await expect(page.getByRole('button', { name: 'パネルを開く(⌘.)', exact: true })).toBeFocused()
+  await expect(page.getByRole('button', { name: /^パネルを開く\((?:⌘\.|Ctrl\+\.)\)$/ })).toBeFocused()
   await page.keyboard.press('Shift+Tab')
   const backButton = page.getByRole('button', { name: 'チャンネルへ戻る', exact: true })
   await expect(backButton).toBeFocused()

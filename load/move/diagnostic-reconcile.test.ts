@@ -28,7 +28,7 @@ const route = { send: ['POST', '/api/v1/orgs/{org}/channels/{id}/messages'],
 const complete = (lane: keyof typeof route, status: number) =>
   event({ event: 'http_completed' }, { span: { method: route[lane][0], route: route[lane][1], status } });
 
-async function fixture(arm = step, send: { attempted: number; rejected503: number; dropped: number; samples: number; early503?: number } =
+async function fixture(arm = step, send: { attempted: number; rejected503: number; dropped: number; samples: number; early503?: number; clientTimeouts?: number } =
   { attempted: 19, rejected503: 2, dropped: 1, samples: 1 }) {
   // Small arrival rates keep unit fixtures short. D0's production plan still uses the existing rates.
   const plan = { ...p, sendRate: (send.attempted + send.dropped) / p.seconds, channelRate: 1, readerRate: 1 };
@@ -43,16 +43,20 @@ async function fixture(arm = step, send: { attempted: number; rejected503: numbe
     scenarioDrops: { send: send.dropped, ...(arm.arm === 'move' && { move: 1 }), reader: 0, channels: 0, topic0: 0, topic1: 0, topic2: 0, topic3: 0 },
     committedMoves: arm.arm === 'move' ? 18 : undefined, moveVerified: arm.arm === 'move' ? true : undefined,
   };
+  const sendLane = summary.lanes.send!;
+  sendLane.clientTimeouts = send.clientTimeouts ?? 0;
+  sendLane.accepted -= sendLane.clientTimeouts;
+  const timeoutAt = at + 11_000;
   const points: string[] = [];
   const log: string[] = [];
   const point = (metric: string, value: number, scenario?: string, status?: string, when = at + 100) => {
     points.push(JSON.stringify({ type: 'Point', metric, data: { time: iso(when), value, tags: { scenario, status } } }));
   };
-  const attempts = (scenario: string, n: number, code: string) => {
+  const attempts = (scenario: string, n: number, code: string, when?: number) => {
     for (let i = 0; i < n; i++) {
-      point('iterations', 1, scenario);
-      point('iteration_duration', 1, scenario);
-      point('http_reqs', 1, scenario, code);
+      point('iterations', 1, scenario, undefined, when);
+      point('iteration_duration', 1, scenario, undefined, when);
+      point('http_reqs', 1, scenario, code, when);
       if (scenario.startsWith('topic')) point('move_topic_reads', 1, scenario);
     }
   };
@@ -63,10 +67,12 @@ async function fixture(arm = step, send: { attempted: number; rejected503: numbe
       point('move_scenario_start_ms', at, label, undefined, at);
       attempts(label, row.accepted, code);
       attempts(label, row.rejected503, '503');
+      attempts(label, row.clientTimeouts, '0', timeoutAt);
     }
     if (row.droppedIterations) point('dropped_iterations', row.droppedIterations, label);
     for (const counter of diagnosticCounters) {
-      for (let i = 0; i < row.attempted; i++) point(`move_${counter}`, Number(i < row[counter]), label);
+      for (let i = 0; i < row.attempted; i++)
+        point(`move_${counter}`, Number(i < row[counter]), label, undefined, counter === 'clientTimeouts' && i < row[counter] ? timeoutAt : undefined);
     }
     for (let i = 0; i < row.accepted; i++) {
       point('move_success_ms', 1, label);
@@ -93,6 +99,8 @@ async function fixture(arm = step, send: { attempted: number; rejected503: numbe
     ...Array.from({ length: 5 }, () => phase('channels', 'channel_list_total', { organization: 'a' })));
   if (arm.arm === 'move') log.push(phase('move', 'move_access_sql'), phase('move', 'move_chain_lookup'),
     ...Array.from({ length: 18 }, () => phase('move', 'move_apply')));
+  if (sendLane.clientTimeouts) log.push(event({ event: 'move_diag_timing', lane: 'send', phase: 'channel_admission_wait',
+    us: 12_000_000, interrupted: false }, { timestamp: iso(at + 14_000) }));
   const app = { ...appEvidence(log.join('\n'), organizations), anchorRetained: true, truncationSigns: 0 };
   async function* lines() { yield* points; }
   const groups = ['send_insert', 'channel_advisory_write', 'move_update', 'move_chain_lookup',
@@ -104,7 +112,7 @@ async function fixture(arm = step, send: { attempted: number; rejected503: numbe
       end: { hostBeforeMs: at + 45_000, hostAfterMs: at + 45_020, vmMs: at + 45_010, offsetMs: 0, roundTripMs: 20, readingCount: 3 } },
     app, k6: await k6Evidence(lines()), failures: [] as string[],
     postgres: { statementsAvailable: true, statements: groups.map((group, i) => ({ group, queryId: String(i), calls: 2,
-      execMs: 1, text: null, estimatedLockMs: 0, estimatedExecExcludingLockMs: 1 })),
+      execMs: 1, estimatedLockMs: 0, estimatedExecExcludingLockMs: 1 })),
     failures: 0, samples: [], skippedTicks: 0, coveredMs: 10_000, steadyCoverageMs: 10_000, waits: [] },
     containers: { samples: [], summary: Object.fromEntries(['app', 'postgres', 'k6'].map(name => [name, {
       samples: 2, missing: 1, peakMemoryBytes: 10, nrThrottledDelta: 0, throttledUsecDelta: 0 }])) },
@@ -117,6 +125,21 @@ test('diagnostic collectors reconcile summary, stream and app through each lane 
   assert.deepEqual(check().problems, []);
   assert.equal(check().windows.reader.offered.end - check().windows.send.offered.end, p.drain * 1000);
   assert.equal(check().windows.reader.drained.end - check().windows.reader.offered.end, p.drain * 1000);
+});
+
+test('matched send timeout gets its own report state and still fails the original completeness check', async () => {
+  const { capture, check } = await fixture(baseline, { attempted: 19, rejected503: 2, dropped: 1, samples: 1, clientTimeouts: 1 });
+  const result = check();
+  assert.deepEqual(result.sendTimeout, { state: 'client timeout, server work continued', clientTimeouts: 1,
+    longWaits: 1, matches: [{ timeoutAtMs: at + 11_000, waitStartMs: at + 2_000, waitEndMs: at + 14_000 }], collectorFault: false });
+  const mismatch = 'app completion trace disagrees with k6 for Main-timeline sends';
+  assert.deepEqual(result.problems, [mismatch]);
+  assert.equal(diagnosticRunComplete(true, 1, [result]), false);
+  assert.equal(remainingArmsSkipped(true, mismatch), true);
+  capture.app.completed.send[201]--;
+  const withCollectorFault = check();
+  assert.equal(withCollectorFault.sendTimeout.matches.length, 1);
+  assert.equal(withCollectorFault.sendTimeout.collectorFault, true);
 });
 
 test('per-lane 503 reconciliation rejects equal aggregate totals that hide a missing write-lane event', async () => {
@@ -311,17 +334,29 @@ test('diagnostic rejects a 2 s Docker VM clock offset at either arm boundary', a
 
 test('diagnostic report labels main-timeline sends and excludes Topic sends and topics_last_seq maintenance', async () => {
   const { check } = await fixture();
-  const { checks, clock } = check();
+  const { checks, clock, sendTimeout, utilisation } = check();
   assert.deepEqual(checks.find(row => row.metric.includes('send_topic_record')), {
     metric: 'Main-timeline sends send_topic_record no-op hook on the main timeline', status: 'EVALUATED', reasons: [],
   });
-  const markdown = renderDiagnostic([{ step, checks, clock }], [], true, 'all');
+  const markdown = renderDiagnostic([{ step, checks, clock, diagnostics: { sendTimeout, utilisation,
+    committedMessages: { at, count: 0 },
+    postgres: { tableSnapshots: 2, logAutovacuumMinDurationMs: 0, activitySamples: 5, sampleSeconds: 5,
+      countsIntervals: 4, log: { file: 'diag-postgres.log', vacuumEvents: 2 }, failures: ['pg_stat_activity / pg_stat_statements'] },
+    host: { records: 2, thermalSamples: 6, sampleSeconds: 5 },
+  } }], [], true, 'all');
   for (const boundary of ['start', 'end'])
     assert.ok(markdown.includes(`Docker VM minus host clock offset at arm ${boundary} was 0.0 ms (round trip 20 ms).`));
   assert.match(markdown, /Main-timeline sends send_topic_record no-op hook on the main timeline/);
   assert.match(markdown, /NOT EVALUATED\*\* — send into a Topic/);
   assert.match(markdown, /NOT EVALUATED\*\* — send-time topics_last_seq update/);
   assert.match(markdown, /Topic record operation is a no-op/);
+  assert.match(markdown, /\*\*Report only\*\*/);
+  assert.match(markdown, /Committed Messages in the hot Channel observed after the arm · 0/);
+  assert.match(markdown, /Per-Channel utilisation .*with admitted_work p50 20 µs and one permit/);
+  assert.match(markdown, /2\/2 table snapshots.*5 all-backend activity samples, 4 usable Channel-list counts statement intervals/);
+  assert.match(markdown, /\[diag-postgres\.log\]\(diag-postgres\.log\) with 2 autovacuum or autoanalyze events/);
+  assert.match(markdown, /Missing PostgreSQL readings · pg_stat_activity \/ pg_stat_statements/);
+  assert.match(markdown, /Ubuntu host · 2\/2 host records and 6 thermal samples/);
 });
 
 test('diagnostic report claims the Topic-list change only when Topic reads run', () => {

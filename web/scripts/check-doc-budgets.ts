@@ -18,6 +18,7 @@ export const BUDGETS_KIB = new Map<string, number>([
   ['docs/invariants/auth.md', 34],
   ['docs/invariants/channels.md', 23],
   ['docs/invariants/deployment.md', 33],
+  ['docs/invariants/dms.md', 6],
   ['docs/invariants/messages.md', 29],
   ['docs/invariants/realtime.md', 39],
   ['docs/invariants/replies.md', 25],

@@ -1,0 +1,96 @@
+use uuid::Uuid;
+
+use crate::auth::{self, Action, ApiError, Auth, Role};
+
+use super::{
+    Channel, ChannelCapabilities, ChannelVisibility, dms, visibility::visible_channel_sql,
+};
+
+// The caller can compose the visible list with Messages-owned Unread data in
+// one snapshot without querying Channel tables outside their owning module.
+pub(crate) async fn visible_list<'e, E: sqlx::PgExecutor<'e>>(
+    executor: E,
+    auth: &Auth,
+    archived: Option<bool>,
+) -> Result<Vec<Channel>, ApiError> {
+    Ok(
+        visible_channel_rows(executor, auth, ChannelSelection::List(archived))
+            .await?
+            .into_iter()
+            .filter_map(|row| row.ordinary(auth.identity.organization.organization_id))
+            .collect(),
+    )
+}
+
+#[derive(sqlx::FromRow)]
+pub(super) struct VisibleChannelRow {
+    pub(super) id: Option<Uuid>,
+    name: Option<String>,
+    visibility: Option<ChannelVisibility>,
+    role: Role,
+    manager: bool,
+    archived: bool,
+}
+
+impl VisibleChannelRow {
+    pub(super) fn ordinary(self, organization: Uuid) -> Option<Channel> {
+        let visibility = self.visibility?;
+        let capabilities = ChannelCapabilities::for_visible(
+            organization,
+            self.role,
+            matches!(visibility, ChannelVisibility::Public),
+            self.manager,
+            self.archived,
+        );
+        Some(Channel {
+            kind: dms::OrdinaryChannelKind::Channel,
+            id: self.id?,
+            name: self.name?,
+            visibility,
+            archived: self.archived,
+            capabilities,
+        })
+    }
+}
+
+pub(super) enum ChannelSelection {
+    List(Option<bool>),
+    ById(Uuid),
+}
+
+pub(super) async fn visible_channel_rows<'e, E: sqlx::PgExecutor<'e>>(
+    executor: E,
+    auth: &Auth,
+    selection: ChannelSelection,
+) -> Result<Vec<VisibleChannelRow>, ApiError> {
+    auth.require(Action::ReadOrganization)?;
+    let visible = visible_channel_sql();
+    let (filter, order) = match selection {
+        ChannelSelection::List(_) => (
+            "c.kind='channel' AND ($4::bool IS NULL OR (c.archived_at IS NOT NULL)=$4)",
+            "ORDER BY lower(c.name COLLATE \"C\"), c.id",
+        ),
+        ChannelSelection::ById(_) => ("c.id=$4", ""),
+    };
+    // The LEFT JOIN retains one empty row for an active Member with no visible Channels.
+    let sql = format!(
+        "SELECT c.id, c.name, c.visibility, u.role, EXISTS (SELECT 1 FROM channel_members cm WHERE cm.organization_id=$1 AND cm.member_id=$2 AND cm.membership_revision=$3 AND cm.organization_id=c.organization_id AND cm.channel_id=c.id AND cm.member_id=u.id AND cm.membership_revision=u.membership_revision AND cm.manager) AS manager, \
+         c.archived_at IS NOT NULL AS archived FROM ({}) u \
+         LEFT JOIN channels c ON c.organization_id = $1 AND ({filter}) AND ({visible}) \
+         WHERE u.id = $2 AND u.membership_revision = $3 {order}",
+        auth::ACTIVE_MEMBERS_SQL
+    );
+    let query = sqlx::query_as(&sql)
+        .bind(auth.identity.organization.organization_id)
+        .bind(auth.identity.member.id)
+        .bind(auth.membership_revision);
+    let query = match selection {
+        ChannelSelection::List(archived) => query.bind(archived),
+        ChannelSelection::ById(id) => query.bind(id),
+    };
+    let rows = query.fetch_all(executor).await?;
+    if rows.is_empty() {
+        return Err(ApiError::organization_unavailable());
+    }
+    Ok(rows)
+}

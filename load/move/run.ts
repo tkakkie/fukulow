@@ -4,21 +4,24 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { arch, cpus, loadavg, platform, release, tmpdir, totalmem } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseArgs, promisify } from 'node:util';
+import { promisify } from 'node:util';
 import { diagnosticScope, k6CeilingWarnings } from './diagnostic-evidence.ts';
+import { captureUbuntuHost } from './diagnostic-host.ts';
 import type { DiagnosticSummary } from './diagnostic-integrity.ts';
-import { diagnosticLaneLabels, diagnosticRunComplete, reconcileDiagnostic } from './diagnostic-reconcile.ts';
+import { diagnosticLaneLabels, diagnosticRunComplete, reconcileDiagnostic, type DiagnosticCheck } from './diagnostic-reconcile.ts';
 import { buildDiagnosticK6, captureDiagnostic, diagnosticImage, diagnosticK6Sources, diagnosticOutput } from './diagnostic.ts';
-import { attributionLabel, diagnosticLabel, diagnosticMode, diagnosticSelection, readSampleEnvironment, rejectDiagnosticImage, remainingArmsSkipped,
+import { attributionLabel, diagnosticLabel, diagnosticMode, readSampleEnvironment, rejectDiagnosticImage, remainingArmsSkipped,
   type ReadLanes } from './diagnostic-mode.ts';
-import { buildFixture, committedMoves, head, type Seeded } from './fixture.ts';
+import { capturePostgresArm } from './diagnostic-postgres.ts';
+import { buildFixture, committedMessagesSql, committedMoves, head, type Seeded } from './fixture.ts';
 import { armInvalid, infrastructureFailure, judge, type Attempt, type Measurement, type Result } from './judge.ts';
 import { latency, storage } from './measure.ts';
-import { moveLimits, plan, rehearsalPlan, rehearsalSteps, stepId, steps, thresholds, type Plan, type Step } from './plan.ts';
+import { moveLimits, stepId, thresholds, type Plan, type Step } from './plan.ts';
 import { render, renderDiagnostic } from './report.ts';
+import { parseRunArgs, selectRun } from './run-selection.ts';
 import { command, docker, sampler, sleep, startStack, type Stack } from '../slice5/stack.ts';
 import { assertDockerHeadroom } from '../harness-core/host.ts';
-import { stages, type Mode } from '../harness-core/stages.ts';
+import { stages, type RunCheck } from '../harness-core/stages.ts';
 
 const exec = promisify(execFile);
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -67,7 +70,7 @@ export function k6Started(stdout: string, generatorSamples: number) {
 }
 
 export async function generator(stack: Stack, seeded: Seeded, p: Plan, step: Step, dir: string, labels: Record<string, string>, k6: string, signal: AbortSignal,
-  startSampling: () => void, diagnosticRun = false, readLanes: ReadLanes = 'all', fusedRank = false) {
+  startSampling: () => void, diagnosticRun = false, readLanes: ReadLanes = 'all', fusedRank = false, dbLog?: string) {
   save(join(dir, 'data.json'), seeded.data);
   save(join(dir, 'tokens.json'), seeded.tokens);
   const name = `${stack.env.LOAD_PROJECT}-k6`;
@@ -84,6 +87,14 @@ export async function generator(stack: Stack, seeded: Seeded, p: Plan, step: Ste
   const resources = diagnosticRun ? undefined : sampler(stack, () => name);
   const capture = output ? await captureDiagnostic(stack, name, output.file,
     { partD: seeded.data.organization, reader: seeded.data.otherOrganization }, fusedRank) : undefined;
+  const host = capture && dbLog ? captureUbuntuHost(dirname(dbLog)) : undefined;
+  let postgres: Awaited<ReturnType<typeof capturePostgresArm>> | undefined;
+  try {
+    if (capture && dbLog) postgres = await capturePostgresArm(stack, committedMessagesSql(seeded.data, prior), dbLog);
+  } catch { /* An unavailable supplemental capture is reported separately. */ }
+  const finishPrevention = async () => capture && dbLog ? {
+    postgres: await postgres?.finish().catch(() => undefined), host: host?.finish(),
+  } : undefined;
   const seconds = step.part === 'E' ? p.replaySeconds : p.seconds;
   let stdout = '', stderr = '';
   let problem: string | undefined;
@@ -108,6 +119,8 @@ export async function generator(stack: Stack, seeded: Seeded, p: Plan, step: Ste
       diagnostic = first.split(/ReferenceError|TypeError|SyntaxError/)[0].slice(0, 100);
   } finally {
     const endedWall = Date.now(), elapsedMono = performance.now() - startedMono;
+    host?.pause();
+    postgres?.pause();
     const line = stdout.split('\n').find(l => l.startsWith('MOVE_RESULT '));
     try {
       if (line) raw = JSON.parse(line.slice('MOVE_RESULT '.length)) as DiagnosticSummary;
@@ -125,7 +138,8 @@ export async function generator(stack: Stack, seeded: Seeded, p: Plan, step: Ste
       if (k6Started(stdout, (resources?.samples.length ?? 0) + (extra?.containers.summary.k6?.samples ?? 0))) startSampling();
     }
   }
-  if (!raw?.lanes) return { problem: problem ?? 'Missing k6 summary', diagnostic, samples: resources?.samples, extra };
+  if (!raw?.lanes) return { problem: problem ?? 'Missing k6 summary', diagnostic, samples: resources?.samples, extra,
+    prevention: await finishPrevention() };
   const evidence = raw.started ? resources?.window(raw.started, raw.started + seconds * 1000) : undefined;
   const measurement: Measurement = { lanes: raw.lanes, topicReaders: raw.topicReaders, evidence: evidence?.evidence };
   if (step.arm === 'move' && step.part !== 'E') {
@@ -138,24 +152,13 @@ export async function generator(stack: Stack, seeded: Seeded, p: Plan, step: Ste
       problem ??= 'DIAGNOSTIC Move verification query failed';
     }
   }
-  return { measurement, problem, diagnostic, samples: resources?.samples, cpu: evidence?.cpu, started: raw.started, extra, summary: diagnosticRun ? { ...raw, moveVerified: measurement.moveVerified } : undefined };
+  return { measurement, problem, diagnostic, samples: resources?.samples, cpu: evidence?.cpu, started: raw.started, extra,
+    summary: diagnosticRun ? { ...raw, moveVerified: measurement.moveVerified } : undefined, prevention: await finishPrevention() };
 }
 
 const usage = 'Usage: node load/move/run.ts --out NEW_DIRECTORY [--commit FULL_SHA --image IMAGE | --diagnostic [--commit PINNED_SHA] [--sizes 100,1000] [--round 1] [--read-lanes all|channels|topics]] [--smoke | --rehearsal]';
 // #758 D0 waiter value: Docker VM free space before the image builds, stacks and k6 output.
 export const headroomBytes = 20 * 1024 ** 3;
-
-// Mode, plan and arms of one invocation. Without --smoke or --rehearsal the run is the recorded job,
-// unchanged: plan(false) and every formal step, or the DIAGNOSTIC selection.
-export function selectRun(values: { smoke?: boolean; rehearsal?: boolean; diagnostic?: boolean; sizes?: string; round?: string;
-  image?: string; commit?: string; 'read-lanes'?: string }) {
-  if (values.smoke && values.rehearsal) throw new Error('Pass at most one of --smoke and --rehearsal');
-  const mode: Mode = values.smoke ? 'smoke' : values.rehearsal ? 'rehearsal' : 'recorded';
-  const selection = diagnosticSelection(values);
-  const p: Plan = selection?.plan ?? (mode === 'rehearsal' ? rehearsalPlan() : plan(mode === 'smoke'));
-  const orderedSteps = selection?.steps ?? (p.rehearsal ? rehearsalSteps(p) : steps(p));
-  return { mode, selection, p, orderedSteps };
-}
 
 // #769 fail fast: stop after the first measured arm if judge() would already call it INVALID.
 // DIAGNOSTIC arms keep their own missing-evidence stop (remainingArmsSkipped) after every arm.
@@ -173,6 +176,17 @@ export function rehearsalChecks(p: Plan, results: Result[]) {
     .map(round => ({ step: `${row.part}-${row.size}-r${round.round}-functional`,
       problems: round.functional.reasons.length ? round.functional.reasons : [round.functional.status] })));
   return [...arms, ...functional];
+}
+
+export function diagnosticStatusChecks(captured: boolean, arms: { step: Step; checks: DiagnosticCheck[] }[]): RunCheck[] {
+  return [
+    { name: 'Diagnostic capture complete', passed: captured, detail: captured ? 'All scheduled arms completed' : 'Incomplete diagnostic capture' },
+    ...arms.flatMap(arm => arm.checks.map(check => ({
+      name: `${stepId(arm.step)}: ${check.metric}`,
+      passed: check.status === 'EVALUATED',
+      detail: check.reasons.join('; '),
+    }))),
+  ];
 }
 
 // Any INVALID or unjudged verdict is never evidence. A valid FAIL stays evidence-eligible but fails the run.
@@ -206,9 +220,7 @@ function postgresImage() {
 }
 
 async function main() {
-  const { values } = parseArgs({ options: { commit: { type: 'string' }, image: { type: 'string' },
-    out: { type: 'string' }, smoke: { type: 'boolean' }, rehearsal: { type: 'boolean' }, diagnostic: { type: 'boolean' },
-    sizes: { type: 'string' }, round: { type: 'string' }, 'read-lanes': { type: 'string' } } });
+  const { values } = parseRunArgs();
   const { mode, selection, p, orderedSteps } = selectRun(values);
   if (!values.out || (!selection && (!values.commit || !values.image))) throw new Error(usage);
   const commit = selection ? selection.commit : values.commit!;
@@ -270,7 +282,8 @@ async function main() {
       .split('\n').filter(file => file.endsWith('.ts') || (selection && (file === selection.patch || diagnosticK6Sources.includes(file))));
     const tracked = ['load/seed.ts', 'load/events.ts', 'load/compose.yml', 'load/channel-log.sql', 'load/slice5/stack.ts',
       'load/slice5/fixture.ts', 'load/slice5/judge.ts', 'load/pool-before-after-summary.ts',
-      'load/harness-core/stages.ts', 'load/harness-core/host.ts', ...harnessFiles];
+      'load/harness-core/stages.ts', 'load/harness-core/host.ts',
+      ...(selection ? ['load/harness-core/host-record.ts', 'load/harness-core/thermal.ts'] : []), ...harnessFiles];
     save(join(output, selection ? 'DIAGNOSTIC-metadata.json' : 'metadata.json'), {
       // Formal metadata keeps its pre-diagnostic key order; a rehearsal says so first.
       ...(selection ? { mode: diagnosticMode, evidence: false, ...(p.rehearsal && { rehearsal: true }),
@@ -297,7 +310,7 @@ async function main() {
         row.attempts.push(attempt);
         let stage = 'stack launch';
         let artifacts: object = {};
-        let captured: Pick<Awaited<ReturnType<typeof generator>>, 'extra' | 'started' | 'summary'> | undefined;
+        let captured: Pick<Awaited<ReturnType<typeof generator>>, 'extra' | 'started' | 'summary' | 'prevention'> | undefined;
         let reconciliation: ReturnType<typeof reconcileDiagnostic> | undefined;
         let stepCleaned = false;
         const startSampling = () => { stage = 'measurement'; run.startSampling(); };
@@ -314,7 +327,7 @@ async function main() {
           const measured = step.part === 'A' ? await latency(stack, seeded, p, abort.signal, startSampling)
             : step.part === 'F' ? await storage(stack, seeded, p, step, abort.signal, startSampling)
             : await generator(stack, seeded, p, step, dir, labels, k6, abort.signal, startSampling, Boolean(selection),
-              selection?.readLanes, k6Arch === 'arm64');
+              selection?.readLanes, k6Arch === 'arm64', selection && join(output, `DIAGNOSTIC-${id}-postgres.log`));
           attempt.measurement = measured.measurement;
           if ('problem' in measured) attempt.problem = measured.problem;
           artifacts = measured;
@@ -335,14 +348,24 @@ async function main() {
           }
           if (selection) {
             const capture = captured?.extra;
-            const { checks, windows, clock, problems } = reconciliation ?? reconcileDiagnostic(p, step, selection, captured?.summary, capture, attempt.problem);
+            const { checks, windows, clock, problems, sendTimeout, utilisation } =
+              reconciliation ?? reconcileDiagnostic(p, step, selection, captured?.summary, capture, attempt.problem);
+            const { postgres, host } = captured?.prevention ?? {};
+            const diagnostics = { sendTimeout, utilisation, committedMessages: postgres?.committed,
+              postgres: postgres && { tableSnapshots: Number(postgres.before !== null) + Number(postgres.after !== null),
+                logAutovacuumMinDurationMs: postgres.before?.logAutovacuumMinDurationMs ?? null,
+                activitySamples: postgres.samples.filter(Boolean).length, sampleSeconds: postgres.sampleSeconds,
+                countsIntervals: postgres.countsDeltas.filter(delta => delta?.rows.some(row => row.status === 'ok')).length,
+                log: postgres.log, failures: postgres.failures },
+              host: host && { records: Number(host.before !== null) + Number(host.after !== null),
+                thermalSamples: host.samples.filter(sample => !('error' in sample)).length, sampleSeconds: host.sampleSeconds } };
             const arm = { mode: diagnosticMode, evidence: false, scope: diagnosticScope, laneLabels: diagnosticLaneLabels,
               readLanes: selection.readLanes, attribution, step, problem: attempt.problem,
               started: captured?.started, windows, clock, checks, problems,
               workload: captured?.summary && { ...captured.summary, mode: diagnosticMode },
-              server: capture?.app?.byLane };
+              server: capture?.app?.byLane, diagnostics };
             diagnosticArms.push(arm);
-            save(join(output, `DIAGNOSTIC-${id}.json`), { ...arm, capture });
+            save(join(output, `DIAGNOSTIC-${id}.json`), { ...arm, capture, prevention: captured?.prevention });
           } else {
             save(join(output, `${id}.json`), { step, ...artifacts, ...attempt });
           }
@@ -402,6 +425,11 @@ async function main() {
     }
     const passed = selection ? captured : summary !== undefined && finished
       && (p.rehearsal ? summary.clean : p.smoke ? summary.report.verdict.functional === 'PASS' : summary.report.verdict.overall === 'PASS');
+    const checks = mode !== 'rehearsal' ? undefined : selection ? diagnosticStatusChecks(captured, diagnosticArms) : [
+      { name: 'Rehearsal complete and clean', passed: summary?.clean === true,
+        detail: summary?.clean ? 'All scheduled arms completed and passed' : 'Incomplete rehearsal or failed checks' },
+      ...(summary?.checks.map(check => ({ name: check.step, passed: check.problems.length === 0, detail: check.problems.join('; ') })) ?? []),
+    ];
     let line = '';
     const status = run.finish(() => {
       if (selection) {
@@ -424,7 +452,7 @@ async function main() {
       }
     }, { ...statusFlags({ passed, finished, cleanupIssues: cleanupIssues.length, stoppedEarly: stoppedEarly !== undefined, armProblem,
       diagnostic: Boolean(selection), diagnosticIncomplete: Boolean(selection) && !captured, judged: summary && { p, results, verdict: summary.report.verdict } }),
-    interrupted: abort.signal.aborted, summaryInvalidates: true });
+    interrupted: abort.signal.aborted, summaryInvalidates: true, checks });
     if (line) console.log(line);
     console.log(`Move harness status ${status.outcome} (${mode}, evidence ${status.evidence})`);
     if (!passed || status.summaryFailed) process.exitCode = 1;

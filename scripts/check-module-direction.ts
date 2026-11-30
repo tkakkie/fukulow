@@ -41,6 +41,21 @@ export function checkWorkspace(driver: string): void {
   if (process.env.MODULE_DIRECTION_EDGES !== undefined) {
     throw new Error('MODULE_DIRECTION_EDGES is only supported by the fixture driver')
   }
+  // Check dependency declarations too: integration tests and examples can have
+  // arbitrary rustc crate names, and unused or target-specific edges have no HIR.
+  const { packages } = JSON.parse(run('cargo', ['metadata', '--locked', '--no-deps', '--format-version', '1'])) as {
+    packages: { name: string; dependencies: { name: string }[] }[]
+  }
+  const workspace = new Set(packages.map(pkg => pkg.name))
+  for (const pkg of packages) {
+    for (const dep of pkg.dependencies) {
+      const bot = 'fukulow-load-bot'
+      if (workspace.has(dep.name) && (pkg.name === bot || dep.name === bot)
+          && !(pkg.name === bot && ['fukulow-api', 'fukulow-client-core'].includes(dep.name))) {
+        throw new Error(`module direction: ${pkg.name} must not depend on ${dep.name}`)
+      }
+    }
+  }
   run('cargo', ['check', '--locked', '--all-targets', '--features', 'fukulow-client-core/wasm'], {
     ...process.env,
     RUSTC_WORKSPACE_WRAPPER: driver,

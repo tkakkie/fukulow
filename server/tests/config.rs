@@ -1,10 +1,6 @@
 #![cfg(test)]
 
-use std::{
-    ffi::OsStr,
-    os::unix::ffi::OsStrExt,
-    process::{Command, Output},
-};
+use std::{ffi::OsStr, os::unix::ffi::OsStrExt, process::Command};
 
 #[path = "support/pools.rs"]
 mod test_support;
@@ -19,69 +15,79 @@ fn server_command() -> Command {
     command
 }
 
-fn assert_config_error(output: Output, diagnostic: &str) {
+#[track_caller]
+fn startup_stderr(command: &mut Command) -> String {
+    let output = command.output().unwrap();
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
-    assert_eq!(
-        String::from_utf8(output.stderr).unwrap(),
-        format!("Error: {diagnostic:?}\n")
-    );
+    String::from_utf8(output.stderr).unwrap()
+}
+
+#[track_caller]
+fn assert_config_error(command: &mut Command, diagnostic: &str) {
+    assert_eq!(startup_stderr(command), format!("Error: {diagnostic:?}\n"));
+}
+
+fn run_startup_cases<T: Send>(cases: impl IntoIterator<Item = T>, run: impl Fn(T) + Sync) {
+    std::thread::scope(|scope| {
+        for case in cases {
+            let run = &run;
+            scope.spawn(move || run(case));
+        }
+    });
 }
 
 #[test]
 fn startup_rejects_invalid_measurement_send_buffers_before_database_access() {
-    for invalid in ["", "0", "-1", "+1", "1.5", "2147483648", "secret-buffer"] {
-        let output = server_command()
-            .env("FUKULOW_MEASUREMENT_SNDBUF", invalid)
-            .output()
-            .unwrap();
-        assert_config_error(
-            output,
-            "FUKULOW_MEASUREMENT_SNDBUF must be an integer from 1 to 2147483647",
-        );
-    }
+    run_startup_cases(
+        ["", "0", "-1", "+1", "1.5", "2147483648", "secret-buffer"],
+        |invalid| {
+            assert_config_error(
+                server_command().env("FUKULOW_MEASUREMENT_SNDBUF", invalid),
+                "FUKULOW_MEASUREMENT_SNDBUF must be an integer from 1 to 2147483647",
+            );
+        },
+    );
 }
 
 #[test]
 fn measured_server_requires_a_new_dedicated_trace_file_in_both_modes() {
     let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
     std::fs::create_dir(&dir).unwrap();
-    let existing = dir.join("trace");
-    std::fs::write(&existing, "existing logs").unwrap();
-    for switch in ["0", "1"] {
-        for path in [None, Some(existing.as_path())] {
-            let mut server = server_command();
-            server
-                .env("FUKULOW_REVOCATION_MEASUREMENT", "1")
-                .env("FUKULOW_REVOCATION_TRACE_EVENTS", switch);
-            if let Some(path) = path {
-                server.env("FUKULOW_REVOCATION_TRACE_PATH", path);
-            }
-            let output = server.output().unwrap();
-            assert!(!output.status.success());
-            let stderr = String::from_utf8(output.stderr).unwrap();
-            assert!(stderr.contains("FUKULOW_REVOCATION_TRACE_PATH"), "{stderr}");
-            assert!(!stderr.contains("DATABASE_URL"), "{stderr}");
+    let cases = ["0", "1"]
+        .into_iter()
+        .flat_map(|switch| [(switch, false), (switch, true)]);
+    run_startup_cases(cases, |(switch, with_existing_file)| {
+        let mut server = server_command();
+        server
+            .env("FUKULOW_REVOCATION_MEASUREMENT", "1")
+            .env("FUKULOW_REVOCATION_TRACE_EVENTS", switch);
+        let existing = dir.join(switch);
+        if with_existing_file {
+            std::fs::write(&existing, "existing logs").unwrap();
+            server.env("FUKULOW_REVOCATION_TRACE_PATH", &existing);
         }
-    }
-    assert_eq!(std::fs::read_to_string(&existing).unwrap(), "existing logs");
+        let stderr = startup_stderr(&mut server);
+        assert!(stderr.contains("FUKULOW_REVOCATION_TRACE_PATH"), "{stderr}");
+        assert!(!stderr.contains("DATABASE_URL"), "{stderr}");
+        if with_existing_file {
+            assert_eq!(std::fs::read_to_string(&existing).unwrap(), "existing logs");
+        }
+    });
     std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
 fn startup_panics_never_echo_payloads_or_secrets() {
-    let output = Command::new(env!("CARGO_BIN_EXE_fukulow-server"))
-        .env_clear()
-        .env(
-            "TOKIO_WORKER_THREADS",
-            "postgres://user:secret-startup-password@localhost/db",
-        )
-        .env("RUST_BACKTRACE", "full")
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    assert!(output.stdout.is_empty());
-    let stderr = String::from_utf8(output.stderr).unwrap();
+    let stderr = startup_stderr(
+        Command::new(env!("CARGO_BIN_EXE_fukulow-server"))
+            .env_clear()
+            .env(
+                "TOKIO_WORKER_THREADS",
+                "postgres://user:secret-startup-password@localhost/db",
+            )
+            .env("RUST_BACKTRACE", "full"),
+    );
     for forbidden in [
         "secret-",
         "postgres://",
@@ -114,18 +120,15 @@ async fn migrate_command_preserves_missing_role_instruction_and_suppresses_datab
         .query_pairs_mut()
         .append_pair("options", "-c search_path=public,pg_catalog");
     let run = || {
-        Command::new(env!("CARGO_BIN_EXE_fukulow-server"))
-            .env_clear()
-            .arg("migrate")
-            .env("DATABASE_URL", database_url.as_str())
-            .output()
-            .unwrap()
+        startup_stderr(
+            Command::new(env!("CARGO_BIN_EXE_fukulow-server"))
+                .env_clear()
+                .arg("migrate")
+                .env("DATABASE_URL", database_url.as_str()),
+        )
     };
-    let output = run();
-    assert!(!output.status.success());
-    assert!(output.stdout.is_empty());
     assert_eq!(
-        String::from_utf8(output.stderr).unwrap().trim(),
+        run().trim(),
         "Error: \"Database role fukulow_app is missing; run `migrate roles` first\""
     );
     let history: Option<String> =
@@ -154,10 +157,7 @@ async fn migrate_command_preserves_missing_role_instruction_and_suppresses_datab
             sqlx::raw_sql("CREATE FUNCTION public.fail_grants() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'secret-grants-payload'; END $$; CREATE EVENT TRIGGER fail_grants ON ddl_command_start WHEN TAG IN ('REVOKE') EXECUTE FUNCTION public.fail_grants()")
                 .execute(&pool).await.unwrap();
         }
-        let output = run();
-        assert!(!output.status.success());
-        assert!(output.stdout.is_empty());
-        let stderr = String::from_utf8(output.stderr).unwrap();
+        let stderr = run();
         assert_eq!(
             stderr.lines().count(),
             2,
@@ -193,60 +193,65 @@ async fn migrate_command_preserves_missing_role_instruction_and_suppresses_datab
 
 #[test]
 fn startup_database_diagnostics_never_echo_sensitive_inputs() {
-    for args in [vec![], vec!["migrate"], vec!["migrate", "roles"]] {
-        let output = Command::new(env!("CARGO_BIN_EXE_fukulow-server"))
-            .env_clear()
-            .args(args)
-            .env("DATABASE_URL", "secret-invalid-database-url")
-            .env("FUKULOW_SETUP_TOKEN", "secret-setup-value")
-            .env("POSTGRES_APP_PASSWORD", "secret-role-value")
-            .output()
-            .unwrap();
-        assert!(!output.status.success());
-        assert!(output.stdout.is_empty());
-        let error = String::from_utf8(output.stderr).unwrap();
-        assert!(!error.contains("secret-"), "{error}");
-        assert!(error.contains("database_failure"), "{error}");
-        assert!(error.contains("Database connection failed (diagnostics suppressed); check DATABASE_URL syntax, credentials and PostgreSQL availability"), "{error}");
-    }
+    run_startup_cases(
+        [vec![], vec!["migrate"], vec!["migrate", "roles"]],
+        |args| {
+            let error = startup_stderr(
+                Command::new(env!("CARGO_BIN_EXE_fukulow-server"))
+                    .env_clear()
+                    .args(args)
+                    .env("DATABASE_URL", "secret-invalid-database-url")
+                    .env("FUKULOW_SETUP_TOKEN", "secret-setup-value")
+                    .env("POSTGRES_APP_PASSWORD", "secret-role-value"),
+            );
+            assert!(!error.contains("secret-"), "{error}");
+            assert!(error.contains("database_failure"), "{error}");
+            assert!(error.contains("Database connection failed (diagnostics suppressed); check DATABASE_URL syntax, credentials and PostgreSQL availability"), "{error}");
+        },
+    );
 }
 
 #[test]
 fn roles_command_requires_password_before_connecting_and_rejects_unknown_commands() {
-    for password in [
-        None,
-        Some(OsStr::new("")),
-        Some(OsStr::from_bytes(INVALID_UTF8)),
-    ] {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_fukulow-server"));
-        command.env_clear().args(["migrate", "roles"]);
-        if let Some(password) = password {
-            command.env("POSTGRES_APP_PASSWORD", password);
-        }
-        assert_config_error(
-            command.output().unwrap(),
-            "POSTGRES_APP_PASSWORD must be set to a nonempty app database password in UTF-8",
-        );
-    }
-    for args in [
-        vec!["unknown"],
-        vec!["migrate", "unknown"],
-        vec!["migrate", "roles", "unknown"],
-    ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_fukulow-server"))
-            .env_clear()
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(!output.status.success());
-        assert!(String::from_utf8(output.stderr).unwrap().contains("Usage:"));
-    }
+    run_startup_cases(
+        [
+            None,
+            Some(OsStr::new("")),
+            Some(OsStr::from_bytes(INVALID_UTF8)),
+        ],
+        |password| {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_fukulow-server"));
+            command.env_clear().args(["migrate", "roles"]);
+            if let Some(password) = password {
+                command.env("POSTGRES_APP_PASSWORD", password);
+            }
+            assert_config_error(
+                &mut command,
+                "POSTGRES_APP_PASSWORD must be set to a nonempty app database password in UTF-8",
+            );
+        },
+    );
+    run_startup_cases(
+        [
+            vec!["unknown"],
+            vec!["migrate", "unknown"],
+            vec!["migrate", "roles", "unknown"],
+        ],
+        |args| {
+            let stderr = startup_stderr(
+                Command::new(env!("CARGO_BIN_EXE_fukulow-server"))
+                    .env_clear()
+                    .args(args),
+            );
+            assert!(stderr.contains("Usage:"));
+        },
+    );
 }
 
 #[test]
 fn startup_requires_setup_token_regardless_of_cookie_security() {
     for cookie_secure in [None, Some("true"), Some("false")] {
-        for setup_token in [
+        let setup_tokens = [
             None,
             Some(""),
             Some(" \t\n"),
@@ -255,7 +260,8 @@ fn startup_requires_setup_token_regardless_of_cookie_security() {
             Some(" setup-token-local-test-only\t"),
             Some("setup-token-test-only"),
             Some(" custom-setup-token-test-only "),
-        ] {
+        ];
+        run_startup_cases(setup_tokens, |setup_token| {
             let mut command = Command::new(env!("CARGO_BIN_EXE_fukulow-server"));
             command.env_clear().env("DATABASE_URL", "invalid-test-url");
             if let Some(value) = cookie_secure {
@@ -264,9 +270,7 @@ fn startup_requires_setup_token_regardless_of_cookie_security() {
             if let Some(value) = setup_token {
                 command.env("FUKULOW_SETUP_TOKEN", value);
             }
-            let output = command.output().unwrap();
-            assert!(!output.status.success());
-            let error = String::from_utf8(output.stderr).unwrap();
+            let error = startup_stderr(&mut command);
             if matches!(
                 setup_token,
                 Some("setup-token-test-only" | " custom-setup-token-test-only ")
@@ -282,8 +286,7 @@ fn startup_requires_setup_token_regardless_of_cookie_security() {
             assert!(!error.contains("setup-token-test-only"));
             assert!(!error.contains("setup-token-local-test-only"));
             assert!(!error.contains("custom-setup-token-test-only"));
-            assert!(output.stdout.is_empty());
-        }
+        });
     }
 }
 
@@ -295,12 +298,13 @@ fn startup_names_invalid_configuration_without_echoing_values() {
         vec!["migrate", "roles"],
         vec!["rotate-history-generation", "--all"],
     ] {
-        for invalid in [
+        let values = [
             None,
             Some(OsStr::new("")),
             Some(OsStr::new(" \t")),
             Some(OsStr::from_bytes(INVALID_UTF8)),
-        ] {
+        ];
+        run_startup_cases(values, |invalid| {
             let mut command = server_command();
             command
                 .args(&args)
@@ -309,13 +313,13 @@ fn startup_names_invalid_configuration_without_echoing_values() {
                 command.env("DATABASE_URL", value);
             }
             assert_config_error(
-                command.output().unwrap(),
+                &mut command,
                 "DATABASE_URL must be set to a PostgreSQL connection URL in UTF-8",
             );
-        }
+        });
     }
 
-    for name in [
+    let names = [
         "FUKULOW_ADDR",
         "FUKULOW_WS_ALLOWED_ORIGINS",
         "FUKULOW_TRUSTED_PROXIES",
@@ -324,17 +328,16 @@ fn startup_names_invalid_configuration_without_echoing_values() {
         "FUKULOW_SEND_REFILL_PER_SECOND",
         "FUKULOW_DB_MAX_CONNECTIONS",
         "FUKULOW_DB_ACQUIRE_TIMEOUT_MS",
-    ] {
+    ];
+    run_startup_cases(names, |name| {
         assert_config_error(
             server_command()
                 .env("DATABASE_URL", "test-only-invalid-url")
-                .env(name, OsStr::from_bytes(INVALID_UTF8))
-                .output()
-                .unwrap(),
+                .env(name, OsStr::from_bytes(INVALID_UTF8)),
             &format!("{name} must be valid UTF-8"),
         );
-    }
-    for (name, diagnostic) in [
+    });
+    let diagnostics = [
         (
             "FUKULOW_SETUP_TOKEN",
             "FUKULOW_SETUP_TOKEN must be set to a private, random, nonblank UTF-8 token",
@@ -344,25 +347,26 @@ fn startup_names_invalid_configuration_without_echoing_values() {
             "FUKULOW_COOKIE_SECURE must be true or false",
         ),
         (
+            "FUKULOW_ALLOWED_HOST",
+            "FUKULOW_ALLOWED_HOST must be valid text",
+        ),
+        (
             "FUKULOW_SEARCH_ENGINE",
             "FUKULOW_SEARCH_ENGINE must be disabled or d3r",
         ),
-    ] {
+    ];
+    run_startup_cases(diagnostics, |(name, diagnostic)| {
         assert_config_error(
             server_command()
                 .env("DATABASE_URL", "test-only-invalid-url")
-                .env(name, OsStr::from_bytes(INVALID_UTF8))
-                .output()
-                .unwrap(),
+                .env(name, OsStr::from_bytes(INVALID_UTF8)),
             diagnostic,
         );
-    }
+    });
     assert_config_error(
         server_command()
             .arg("probe")
-            .env("FUKULOW_ADDR", "secret-config-test-only:invalid-port")
-            .output()
-            .unwrap(),
+            .env("FUKULOW_ADDR", "secret-config-test-only:invalid-port"),
         "Readiness probe failed; check FUKULOW_ADDR (host:port) and that the app is ready",
     );
 }
@@ -376,16 +380,14 @@ async fn startup_names_listener_setting_on_bind_failure(pool: sqlx::PgPool) {
     assert_config_error(
         server_command()
             .env("DATABASE_URL", database_url.as_str())
-            .env("FUKULOW_ADDR", "secret-config-test-only:invalid-port")
-            .output()
-            .unwrap(),
+            .env("FUKULOW_ADDR", "secret-config-test-only:invalid-port"),
         "Listener bind failed; set FUKULOW_ADDR to a local host and available port",
     );
 }
 
 #[test]
 fn startup_rejects_partial_or_invalid_proxy_configuration_before_database_access() {
-    for (peers, header, expected) in [
+    let cases = [
         (Some("192.0.2.1"), None, "configure FUKULOW_TRUSTED_PROXIES"),
         (
             None,
@@ -422,7 +424,8 @@ fn startup_rejects_partial_or_invalid_proxy_configuration_before_database_access
             Some("x-forwarded-for"),
             "FUKULOW_TRUSTED_PROXIES must contain",
         ),
-    ] {
+    ];
+    run_startup_cases(cases, |(peers, header, expected)| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_fukulow-server"));
         command
             .env_clear()
@@ -436,16 +439,14 @@ fn startup_rejects_partial_or_invalid_proxy_configuration_before_database_access
         if let Some(header) = header {
             command.env("FUKULOW_CLIENT_IP_HEADER", header);
         }
-        let output = command.output().unwrap();
-        assert!(!output.status.success());
-        let error = String::from_utf8(output.stderr).unwrap();
+        let error = startup_stderr(&mut command);
         assert!(error.contains(expected), "{error}");
-    }
+    });
 }
 
 #[test]
 fn startup_rejects_invalid_allowed_host_before_database_access() {
-    for host in [
+    let hosts = [
         "",
         "*",
         "https://chat.example",
@@ -455,45 +456,40 @@ fn startup_rejects_invalid_allowed_host_before_database_access() {
         "chat.example:",
         "chat.example:65536",
         "[not-ip]:443",
-    ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_fukulow-server"))
-            .env_clear()
-            .env("DATABASE_URL", "invalid-test-url")
-            .env("FUKULOW_SETUP_TOKEN", "setup-token-test-only")
-            .env("FUKULOW_ALLOWED_HOST", host)
-            .output()
-            .unwrap();
-        assert!(!output.status.success());
-        let error = String::from_utf8(output.stderr).unwrap();
+    ];
+    run_startup_cases(hosts, |host| {
+        let error = startup_stderr(
+            Command::new(env!("CARGO_BIN_EXE_fukulow-server"))
+                .env_clear()
+                .env("DATABASE_URL", "invalid-test-url")
+                .env("FUKULOW_SETUP_TOKEN", "setup-token-test-only")
+                .env("FUKULOW_ALLOWED_HOST", host),
+        );
         assert!(
             error.contains("FUKULOW_ALLOWED_HOST must be one hostname or IP"),
             "{error}"
         );
-    }
+    });
 }
 
 #[test]
 fn startup_rejects_invalid_websocket_origins_before_database_access() {
-    for origins in [
+    let cases = [
         "",
         "*",
         "https://chat.example/path",
         "https://chat.example:99999",
-    ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_fukulow-server"))
-            .env_clear()
-            .env("DATABASE_URL", "invalid-test-url")
-            .env("FUKULOW_SETUP_TOKEN", "setup-token-test-only")
-            .env("FUKULOW_WS_ALLOWED_ORIGINS", origins)
-            .output()
-            .unwrap();
-        assert!(!output.status.success());
-        assert!(
-            String::from_utf8(output.stderr)
-                .unwrap()
-                .contains("FUKULOW_WS_ALLOWED_ORIGINS")
+    ];
+    run_startup_cases(cases, |origins| {
+        let stderr = startup_stderr(
+            Command::new(env!("CARGO_BIN_EXE_fukulow-server"))
+                .env_clear()
+                .env("DATABASE_URL", "invalid-test-url")
+                .env("FUKULOW_SETUP_TOKEN", "setup-token-test-only")
+                .env("FUKULOW_WS_ALLOWED_ORIGINS", origins),
         );
-    }
+        assert!(stderr.contains("FUKULOW_WS_ALLOWED_ORIGINS"));
+    });
 }
 
 #[test]
@@ -527,19 +523,16 @@ fn startup_rejects_invalid_pool_configuration_before_database_access() {
             ],
         ),
     ] {
-        for value in values {
-            let output = Command::new(env!("CARGO_BIN_EXE_fukulow-server"))
-                .env_clear()
-                .env("FUKULOW_SETUP_TOKEN", "setup-token-test-only")
-                .env("DATABASE_URL", "invalid-test-url")
-                .env(name, value)
-                .output()
-                .unwrap();
-            assert!(!output.status.success());
-            let error = String::from_utf8(output.stderr).unwrap();
+        run_startup_cases(values, |value| {
+            let error = startup_stderr(
+                Command::new(env!("CARGO_BIN_EXE_fukulow-server"))
+                    .env_clear()
+                    .env("FUKULOW_SETUP_TOKEN", "setup-token-test-only")
+                    .env("DATABASE_URL", "invalid-test-url")
+                    .env(name, value),
+            );
             assert!(error.contains(name), "{error}");
             assert!(!error.contains("panicked"), "{error}");
-            assert!(output.stdout.is_empty());
-        }
+        });
     }
 }

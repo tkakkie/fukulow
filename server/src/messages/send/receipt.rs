@@ -25,10 +25,18 @@ pub(in crate::messages) async fn committed(
         pool,
         organization_id,
         async |tx: &mut sqlx::PgConnection| {
-            let archived = channels::visible_archive_state(tx, organization_id, sender, channel_id)
-                .await?
-                .ok_or(MessageError::OrganizationUnavailable)?
-                .ok_or(MessageError::NotFound)?;
+            let archived =
+                match channels::visible_archive_state(tx, organization_id, sender, channel_id)
+                    .await?
+                {
+                    channels::ArchiveAccess::OrganizationUnavailable => {
+                        return Err(MessageError::OrganizationUnavailable);
+                    }
+                    channels::ArchiveAccess::ChannelUnavailable => {
+                        return Err(MessageError::NotFound);
+                    }
+                    channels::ArchiveAccess::Visible { archived } => archived,
+                };
             if input.history_generation.is_some() {
                 history::validate(
                     tx,

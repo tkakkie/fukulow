@@ -589,3 +589,167 @@ it('keeps previously displayed search Messages on terminal Organization loss and
     session.close()
   }
 })
+
+it('A9 revoke clears search anchor rows, blocks paging and fences a pending search page', async () => {
+  const delayed = deferred<Result<MessagePage>>()
+  const read = vi.fn(async (query?: ListMessagesQuery) => query?.after_seq === 40 ? delayed.promise
+    : query?.before_seq !== undefined ? page([], 100) : page([record(40)], 100, true))
+  const { anchor, session, net, ready } = client(read)
+  try {
+    await ready()
+    anchor.open(target)
+    await flush()
+    expect(anchor.get()?.messages.map(m => m.id)).toEqual(['id40'])
+
+    const paging = anchor.loadNewer()
+    await flush()
+    const callsBefore = read.mock.calls.length
+
+    net.event({ type: 'channel_access_revoked', channel_id: 'A' })
+    await flush()
+    expect(anchor.get()).toMatchObject({ status: 'missing', messages: [] })
+
+    delayed.resolve(page([record(50)], 100))
+    await paging
+    expect(anchor.get()).toMatchObject({ status: 'missing', messages: [] })
+
+    await anchor.loadOlder()
+    await anchor.loadNewer()
+    await anchor.retry()
+    anchor.open({ ...target, messageId: 'id41', createdSeq: 41 })
+    await flush()
+    expect(read).toHaveBeenCalledTimes(callsBefore)
+    expect(anchor.get()).toMatchObject({ status: 'missing', messages: [] })
+  } finally {
+    session.close()
+  }
+})
+
+it('re-grant after A9 revoke discards a late pre-revoke search anchor page', async () => {
+  const preRevoke = deferred<Result<MessagePage>>()
+  let phase: 'pre' | 'post' = 'pre'
+  const read = vi.fn(async (query?: ListMessagesQuery) => {
+    if (phase === 'pre' && query?.after_seq === 39) return preRevoke.promise
+    return query?.before_seq !== undefined ? page([], 200) : page([record(40)], 200)
+  })
+  const { anchor, session, net, ready } = client(read, 100, () => ({ watermark: phase === 'pre' ? 100 : 200, generation }))
+  try {
+    await ready()
+    anchor.open(target)
+    await flush()
+
+    net.event({ type: 'channel_access_revoked', channel_id: 'A' })
+    await flush()
+    expect(anchor.get()).toMatchObject({ status: 'missing', messages: [] })
+
+    phase = 'post'
+    net.event({ type: 'channel_access_gained', channel_id: 'A' })
+    await flushSearch()
+    anchor.open({ ...target, messageId: 'id40', createdSeq: 40 })
+    preRevoke.resolve(page([{ ...record(40), body: 'pre-revoke' }], 100))
+    await flushSearch()
+    expect(anchor.get()).toMatchObject({ status: 'ready', asOfSeq: 200, messages: [record(40)] })
+  } finally {
+    session.close()
+  }
+})
+
+it('a Topic opened from Search keeps its displayed rows across A9 revoke and history reset until C9 or re-grant', async () => {
+  const topicMsg = { ...record(40), topic_id: 'T1', body: 'search-opened topic message' }
+  const freshMsg = { ...record(40), topic_id: 'T1', body: 'post-regrant topic message' }
+  const delayed = deferred<Result<MessagePage>>()
+  let phase: 'pre' | 'post' = 'pre'
+  const read = vi.fn(async (query?: ListMessagesQuery) => {
+    if (phase === 'pre' && query?.after_seq === 40) return delayed.promise
+    const msg = phase === 'pre' ? topicMsg : freshMsg
+    const watermark = phase === 'pre' ? 100 : 200
+    return page(query?.before_seq !== undefined ? [] : [msg], watermark, phase === 'pre')
+  })
+  const { anchor, session, net, ready } = client(read, 100, () => ({ watermark: phase === 'pre' ? 100 : 200, generation }))
+  try {
+    await ready()
+    anchor.open({ ...target, topicId: 'T1' })
+    await flush()
+    expect(anchor.get()).toMatchObject({ status: 'ready', messages: [topicMsg], hasNewer: true })
+
+    const paging = anchor.loadNewer()
+    await flush()
+    const callsBefore = read.mock.calls.length
+
+    // A9 revoke freezes the Topic search anchor with its displayed rows intact and blocks paging.
+    net.event({ type: 'channel_access_revoked', channel_id: 'A' })
+    await flush()
+    expect(anchor.get()).toMatchObject({ status: 'ready', messages: [topicMsg], hasOlder: false, hasNewer: false, paging: false })
+
+    // Pending page cannot mutate the frozen Topic search anchor.
+    delayed.resolve(page([{ ...record(50), topic_id: 'T1' }], 100))
+    await paging
+    await anchor.loadOlder()
+    await anchor.loadNewer()
+    expect(read).toHaveBeenCalledTimes(callsBefore)
+    expect(anchor.get()?.messages).toEqual([topicMsg])
+
+    // An Organization history reset while revoked must not erase the frozen Topic search anchor.
+    session.sync.observeHistoryGeneration()
+    await flush()
+    net.socket.onReady()
+    await flush()
+    expect(anchor.get()).toMatchObject({ status: 'ready', messages: [topicMsg] })
+
+    // Re-grant reloads fresh Topic rows.
+    phase = 'post'
+    net.timelines.A = ok({ history_generation: generation, as_of_seq: 200, items: [], has_more: false })
+    net.event({ type: 'channel_access_gained', channel_id: 'A' })
+    await flushSearch()
+    net.subscribed('A', 200)
+    await flushSearch()
+    expect(session.sync.get().channels.A.subscription?.confirmed).toBe(true)
+    expect(anchor.get()).toMatchObject({ status: 'ready', asOfSeq: 200, messages: [freshMsg] })
+
+    // Revoke again and deliver C9: C9 transitions the search anchor to missing.
+    net.event({ type: 'channel_access_revoked', channel_id: 'A' })
+    await flush()
+    expect(anchor.get()).toMatchObject({ status: 'ready', messages: [freshMsg] })
+    net.event({ type: 'channel_access_lost', channel_id: 'A' })
+    await flush()
+    expect(anchor.get()).toMatchObject({ status: 'missing', messages: [] })
+  } finally {
+    session.close()
+  }
+})
+
+it('gain after C9 without reselection does not reopen or restart reads for a Search-opened Topic', async () => {
+  const topicMsg = { ...record(40), topic_id: 'T1', body: 'search-opened topic message' }
+  const read = vi.fn(async (query?: ListMessagesQuery) =>
+    page(query?.before_seq !== undefined ? [] : [topicMsg], 100, false))
+  const { anchor, session, net, ready } = client(read, 100, () => ({ watermark: 100, generation }))
+  try {
+    await ready()
+    anchor.open({ ...target, topicId: 'T1' })
+    await flush()
+    expect(anchor.get()).toMatchObject({ status: 'ready', messages: [topicMsg] })
+
+    // A9 freezes the Search-opened Topic, then C9 marks the Channel unavailable and the anchor missing.
+    net.event({ type: 'channel_access_revoked', channel_id: 'A' })
+    await flush()
+    expect(anchor.get()).toMatchObject({ status: 'ready', messages: [topicMsg] })
+
+    net.event({ type: 'channel_access_lost', channel_id: 'A' })
+    await flush()
+    expect(session.sync.get().channels.A.state).toBe('unavailable')
+    expect(anchor.get()).toMatchObject({ status: 'missing', messages: [] })
+
+    const callsBefore = read.mock.calls.length
+    // Gain without reselection must not reopen the anchor or start a REST read while C9 is still in effect.
+    net.event({ type: 'channel_access_gained', channel_id: 'A' })
+    await flushSearch()
+    await anchor.retry()
+    await anchor.loadOlder()
+    await anchor.loadNewer()
+    expect(read).toHaveBeenCalledTimes(callsBefore)
+    expect(session.sync.get().channels.A.state).toBe('unavailable')
+    expect(anchor.get()).toMatchObject({ status: 'missing', messages: [] })
+  } finally {
+    session.close()
+  }
+})

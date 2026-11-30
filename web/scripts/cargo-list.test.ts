@@ -166,8 +166,24 @@ echo 'unexpected stderr' >&2
     }
   })
 
+  it('matches nested integration tests by their declared module path and binary', () => {
+    const r = makeRoot({
+      'server/tests/contract.rs': 'mod contract { mod document; mod orphan { #[test] fn real() {} } }\n',
+      'server/tests/contract/document.rs': t,
+      'server/tests/contract/orphan.rs': t,
+      'server/tests/other.rs': '#[path = "elsewhere.rs"]\nmod elsewhere;\n',
+    })
+    const binary = 'tests/contract.rs'
+    const ref = 'server/tests/contract/document.rs::real'
+    const c = checker(r, [{ binary, name: 'contract::document::real' }, { binary, name: 'contract::orphan::real' }])
+    expect(c(ref)).toEqual([])
+    expect(c('server/tests/contract/orphan.rs::real')[0]).toContain('not in the Rust module tree')
+    expect(checker(r, [{ binary, name: 'document::real' }])(ref)[0]).toContain('contract::document::real')
+    expect(checker(r, [{ binary: 'tests/other.rs', name: 'contract::document::real' }])(ref)[0]).toContain(binary)
+  })
+
   it('fails an unmappable path', () => {
-    expect(check('server/tests/helpers/mod.rs::real')[0]).toContain('cannot be mapped')
+    expect(check('server/tests/helpers/mod.rs::real')[0]).toContain('not in the Rust module tree')
   })
 
   it('fails when cargo is unavailable instead of skipping', () => {

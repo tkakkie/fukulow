@@ -146,7 +146,14 @@ mod tests {
     use super::registry::MAX_CHANNEL_NOTIFICATIONS;
     use super::*;
     use crate::test_support::Gate;
+    use sqlx::PgPool;
     use std::time::Duration;
+
+    fn lazy_pool() -> PgPool {
+        sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://unused:unused@127.0.0.1:1/unused")
+            .unwrap()
+    }
 
     fn committed_message(channel: Uuid) -> Message {
         Message {
@@ -171,9 +178,7 @@ mod tests {
     async fn global_notification_reservations_bound_tasks_and_release_on_cancel() {
         let delivery = Delivery::default();
         let organization = Uuid::new_v4();
-        let pool = sqlx::postgres::PgPoolOptions::new()
-            .connect_lazy("postgres://unused:unused@127.0.0.1:1/unused")
-            .unwrap();
+        let pool = lazy_pool();
         // No task can be polled on this current-thread runtime until we yield.
         for _ in 0..MAX_PENDING_NOTIFICATIONS {
             let message = committed_message(Uuid::new_v4());
@@ -228,9 +233,7 @@ mod tests {
         let channel = Uuid::new_v4();
         let mut affected = delivery.queue(organization, (Uuid::new_v4(), 0), 1);
         affected.subscribe(channel);
-        let pool = sqlx::postgres::PgPoolOptions::new()
-            .connect_lazy("postgres://unused:unused@127.0.0.1:1/unused")
-            .unwrap();
+        let pool = lazy_pool();
         delivery
             .notification(organization, channel, 1)
             .spawn(pool, committed_message(channel));
@@ -270,9 +273,7 @@ mod tests {
                 })
             };
             gate.entered().await;
-            let pool = sqlx::postgres::PgPoolOptions::new()
-                .connect_lazy("postgres://unused:unused@127.0.0.1:1/unused")
-                .unwrap();
+            let pool = lazy_pool();
             delivery
                 .notification(organization, channel, 1)
                 .spawn(pool, committed_message(channel));
@@ -339,9 +340,7 @@ mod tests {
             })
             .collect();
         // A cap rejection must not spawn a publication task.
-        let pool = sqlx::postgres::PgPoolOptions::new()
-            .connect_lazy("postgres://unused:unused@127.0.0.1:1/unused")
-            .unwrap();
+        let pool = lazy_pool();
         delivery
             .notification(organization, channel, 1)
             .spawn(pool, committed_message(channel));
@@ -368,9 +367,7 @@ mod tests {
             let delivery = Delivery::default();
             let organization = Uuid::new_v4();
             delivery.hold_notification_timeouts(organization, hold_timeout);
-            let pool = sqlx::postgres::PgPoolOptions::new()
-                .connect_lazy("postgres://unused:unused@127.0.0.1:1/unused")
-                .unwrap();
+            let pool = lazy_pool();
             let mut hot = delivery.queue(organization, (Uuid::new_v4(), 0), 1);
             let hot_channel = Uuid::new_v4();
             hot.subscribe(hot_channel);
@@ -509,9 +506,7 @@ mod tests {
         affected.subscribe(channel);
         let message = committed_message(channel);
         let gate = pause_publication(message.client_message_id);
-        let pool = sqlx::postgres::PgPoolOptions::new()
-            .connect_lazy("postgres://unused:unused@127.0.0.1:1/unused")
-            .unwrap();
+        let pool = lazy_pool();
         delivery
             .notification(organization, channel, 1)
             .spawn(pool, message);
@@ -627,30 +622,12 @@ mod tests {
         let channel = Uuid::new_v4();
         let mut affected = delivery.queue(organization, (Uuid::new_v4(), 0), 1);
         affected.subscribe(channel);
-        let key = Uuid::new_v4();
-        let gate = pause_publication(key);
-        let pool = sqlx::postgres::PgPoolOptions::new()
-            .connect_lazy("postgres://unused:unused@127.0.0.1:1/unused")
-            .unwrap();
-        delivery.notification(organization, channel, 1).spawn(
-            pool,
-            Message {
-                history_generation: uuid::Uuid::nil(),
-                id: Uuid::new_v4(),
-                channel_id: channel,
-                created_seq: 1,
-                version: 1,
-                deleted: false,
-                client_message_id: key,
-                sender: Uuid::new_v4(),
-                body: Some("committed".into()),
-                created_at: "now".into(),
-                topic_id: None,
-                reply_to: None,
-                reply_root_id: None,
-                mentions: Some(Vec::new()),
-            },
-        );
+        let message = committed_message(channel);
+        let gate = pause_publication(message.client_message_id);
+        let pool = lazy_pool();
+        delivery
+            .notification(organization, channel, 1)
+            .spawn(pool, message);
         gate.entered().await;
         assert_eq!(
             delivery.notifications.available_permits(),
@@ -697,28 +674,10 @@ mod tests {
         other_channel.subscribe(Uuid::new_v4());
         let mut other_org = delivery.queue(Uuid::new_v4(), (Uuid::new_v4(), 0), 1);
         other_org.subscribe(channel);
-        let pool = sqlx::postgres::PgPoolOptions::new()
-            .connect_lazy("postgres://unused:unused@127.0.0.1:1/unused")
-            .unwrap();
-        delivery.notification(organization, channel, 1).spawn(
-            pool,
-            Message {
-                history_generation: uuid::Uuid::nil(),
-                id: Uuid::new_v4(),
-                channel_id: channel,
-                created_seq: 1,
-                version: 1,
-                deleted: false,
-                client_message_id: Uuid::new_v4(),
-                sender: Uuid::new_v4(),
-                body: Some("committed".into()),
-                created_at: "now".into(),
-                topic_id: None,
-                reply_to: None,
-                reply_root_id: None,
-                mentions: Some(Vec::new()),
-            },
-        );
+        let pool = lazy_pool();
+        delivery
+            .notification(organization, channel, 1)
+            .spawn(pool, committed_message(channel));
         // The current-thread runtime cannot poll the spawned future until we yield.
         let task = delivery.tasks.lock().unwrap().pop().unwrap();
         task.abort();

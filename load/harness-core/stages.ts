@@ -5,6 +5,8 @@ import { join } from 'node:path';
 // job rerun once the same night. Once sampling starts, any failure is a result and never reruns.
 export type Mode = 'smoke' | 'rehearsal' | 'recorded';
 export type Outcome = 'success' | 'setup-failure' | 'result-failure' | 'interrupted';
+export type RunCheck = { name: string; passed: boolean; detail: string };
+type StatusFlags = { failed: boolean; interrupted: boolean; invalidEvidence?: boolean; checks?: RunCheck[] };
 
 export function outcome(o: { failed: boolean; interrupted: boolean; sampling: boolean }): Outcome {
   if (o.interrupted) return 'interrupted';
@@ -30,25 +32,25 @@ export function stages(out: string, mode: Mode, runId?: string, { includeStage =
     // Call immediately before the first measured sample is taken.
     startSampling() { sampling = true; },
     done(name: string) { complete.push(name); },
-    write(o: { failed: boolean; interrupted: boolean; summaryFailed?: boolean; invalidEvidence?: boolean }) {
+    write(o: StatusFlags & { summaryFailed?: boolean }) {
       const result = outcome({ ...o, sampling });
       // After sampling, recorded failures can be evidence unless the caller flags invalid data.
       const evidence = !o.invalidEvidence && mode === 'recorded' && (result === 'success' || result === 'result-failure');
       const status = { ...(runId === undefined ? {} : { runId }), mode, ...(includeStage ? { stage: mode } : {}), evidence, outcome: result, sampling, lastStage: stage, complete,
-        summaryFailed: o.summaryFailed ?? false, finished: new Date().toISOString() };
+        summaryFailed: o.summaryFailed ?? false, finished: new Date().toISOString(), ...(o.checks && { checks: o.checks }) };
       writeFileSync(join(out, 'status.json'), JSON.stringify(status, null, 2) + '\n');
       return status;
     },
     // Aggregation errors (for example invalid samples) must never stop status.json from being written.
     // summaryInvalidates: a rejected summary means the samples are invalid, so the run is never evidence.
-    finish(summarize: () => void, o: { failed: boolean; interrupted: boolean; invalidEvidence?: boolean; summaryInvalidates?: boolean }) {
+    finish(summarize: () => void, o: StatusFlags & { summaryInvalidates?: boolean }) {
       let summaryFailed = false;
       try { summarize(); } catch (error) {
         summaryFailed = true;
         console.error(`summary failed (${error instanceof Error ? error.name : 'unknown error'})`);
       }
       const invalidEvidence = o.invalidEvidence || (summaryFailed && o.summaryInvalidates === true);
-      return this.write({ failed: o.failed || summaryFailed, interrupted: o.interrupted, summaryFailed, invalidEvidence });
+      return this.write({ ...o, failed: o.failed || summaryFailed, summaryFailed, invalidEvidence });
     },
   };
 }

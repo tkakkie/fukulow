@@ -1,0 +1,32 @@
+8:const MARGIN = Number(process.env.MARGIN ?? 2000)
+9:type Cell = { name: string; n: number; k: number; rate: number; backlog: number; seconds: number; purge: 'fair' | 'old' | 'slow' }
+43:      const limit = cell.purge === 'slow' ? 1 : 10, size = cell.purge === 'slow' ? 100 : 1000
+81:      const al = rows.map((_, i) => (prevT === -Infinity ? expired(i, ts) : expired(i, prevT - MARGIN)))
+107:  { name: 'R1 slow purge', n: 2000, k: 4, rate: 125, backlog: 20000, seconds: 600, purge: 'slow' },
+108:  { name: 'R2 slow purge', n: 2000, k: 200, rate: 2.5, backlog: 0, seconds: 600, purge: 'slow' },
+MARGIN=0
+R1 fair sweeps≈9.0 drained 200/200 max drain tick 9 {"raw FAIL":200,"aligned PASS":200}
+R2 fair sweeps≈9.0 drained 200/200 max drain tick 0 {"raw FAIL":200,"aligned PASS":183,"aligned FAIL":17}
+N0 fair sweeps≈115.0 drained 200/200 max drain tick 0 {"raw FAIL":200,"aligned FAIL":200}
+R1 slow purge sweeps≈9.0 drained 0/200 max drain tick 0 {"raw FAIL":200,"aligned FAIL":200}
+R2 slow purge sweeps≈9.0 drained 200/200 max drain tick 0 {"raw FAIL":200,"aligned FAIL":200}
+R2 old purge sweeps≈0.0 drained 200/200 max drain tick 0 {"raw INVALID":200,"aligned INVALID":200}
+R1 old purge sweeps≈0.0 drained 0/200 max drain tick 0 {"raw INVALID":200,"aligned INVALID":200}
+MARGIN=1000
+R1 fair sweeps≈9.0 drained 200/200 max drain tick 9 {"raw FAIL":200,"aligned PASS":200}
+R2 fair sweeps≈9.0 drained 200/200 max drain tick 0 {"raw FAIL":200,"aligned PASS":200}
+N0 fair sweeps≈115.0 drained 200/200 max drain tick 0 {"raw FAIL":200,"aligned FAIL":200}
+R1 slow purge sweeps≈9.0 drained 0/200 max drain tick 0 {"raw FAIL":200,"aligned FAIL":200}
+R2 slow purge sweeps≈9.0 drained 200/200 max drain tick 0 {"raw FAIL":200,"aligned FAIL":200}
+R2 old purge sweeps≈0.0 drained 200/200 max drain tick 0 {"raw INVALID":200,"aligned INVALID":200}
+R1 old purge sweeps≈0.0 drained 0/200 max drain tick 0 {"raw INVALID":200,"aligned INVALID":200}
+MARGIN=2000
+R1 fair sweeps≈9.0 drained 200/200 max drain tick 9 {"raw FAIL":200,"aligned PASS":200}
+R2 fair sweeps≈9.0 drained 200/200 max drain tick 0 {"raw FAIL":200,"aligned PASS":200}
+N0 fair sweeps≈115.0 drained 200/200 max drain tick 0 {"raw FAIL":200,"aligned FAIL":200}
+R1 slow purge sweeps≈9.0 drained 0/200 max drain tick 0 {"raw FAIL":200,"aligned FAIL":200}
+R2 slow purge sweeps≈9.0 drained 200/200 max drain tick 0 {"raw FAIL":200,"aligned FAIL":200}
+R2 old purge sweeps≈0.0 drained 200/200 max drain tick 0 {"raw INVALID":200,"aligned INVALID":200}
+R1 old purge sweeps≈0.0 drained 0/200 max drain tick 0 {"raw INVALID":200,"aligned INVALID":200}
+
+[exited with code 0]

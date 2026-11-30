@@ -5,6 +5,7 @@ import type { LoadAverages, Platform } from './platform.ts';
 import type { PolicySnapshot } from '../harness-core/cpu-policy.ts';
 import { formatHostBusy } from './host-busy.ts';
 import type { Job, Queue } from './queue.ts';
+import { rehearsalProblem } from './rehearsal-gate.ts';
 
 // One measurement launcher for macOS and Linux (#867). It does the shared steps of every hand-written
 // waiter once: wait for an idle host, claim HOST-BUSY and always release it, preflight, the job's
@@ -52,7 +53,7 @@ export function launchExitCode(outcome: Result['outcome']): number {
 }
 
 // Processes that make a host busy (same list as the hand-written waiters).
-export const workerPattern = /codex exec|agy -p|cargo (test|build|nextest|check|clippy)|playwright|vitest|k6 run|node load\//;
+export const workerPattern = /codex exec|agy -p|claude (?:.* )?(?:-p|--print)(?: |$)|cargo (test|build|nextest|check|clippy)|playwright|vitest|k6 run|node load\//;
 export const maxLoad15 = 3;
 export const pollMs = 60_000;
 export const coolPollMs = 15_000;
@@ -480,7 +481,13 @@ export async function launch(q: Queue, d: Deps): Promise<Result> {
   // would be mixed with this session's, so it is a STOP.
   const leftovers = (job: Job) => ['idle.json', 'cooldown.json', 'host-before.json', 'launch-check.json', 'thermal.jsonl', 'host-after.json', 'clock-events.json']
     .map(f => join(q.chainDir, `${job.name}-${f}`)).filter(f => d.exists(f));
+  const rehearsalStop = (job: Job) => {
+    const problem = rehearsalProblem(job, d.read);
+    return problem === null ? null : stop(`${job.name} rehearsal gate: ${problem}`);
+  };
   const body = async (): Promise<Result> => {
+    const first = rehearsalStop(q.jobs[0]);
+    if (first) return first;
     log(`queue ${q.name} (launch session ${launchSession}): ${q.jobs.map(j => `${j.name} (#${j.issue})`).join(', ')}; waiting for an idle host`);
     for (;;) {
       if (aborted) return stop(`${aborted} while waiting`);
@@ -501,6 +508,8 @@ export async function launch(q: Queue, d: Deps): Promise<Result> {
     liveAtClaim = new Set(claimRows.filter(([, state]) => runningStates.has(state)).map(([id]) => id));
     for (const job of q.jobs) {
       if (aborted) return stop(`${aborted}; ${job.name} not started`);
+      const rehearsal = rehearsalStop(job);
+      if (rehearsal) return rehearsal;
       const old = leftovers(job);
       if (old.length > 0) return stop(`${job.name}: chain records from another session exist: ${old.join(', ')}; job not started`);
       const idleProblem = await waitForIdle(job);
@@ -522,6 +531,8 @@ export async function launch(q: Queue, d: Deps): Promise<Result> {
         if (aborted) return stop(`${aborted} during the gate; ${job.name} not started`);
         if (gate !== 0) return stop(`${job.name} gate did not pass; job not started`);
       }
+      const latest = rehearsalStop(job); // The reference may become stale during the idle wait or gate.
+      if (latest) return latest;
       const late = launchCheck(job);
       if (late.problems.length > 0) return stop(`${job.name} launch check: ${late.problems.join('; ')}; job not started`);
       // A thermal job's clock check starts at the journal's current cursor (option 1b).

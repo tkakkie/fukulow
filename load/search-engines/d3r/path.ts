@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs';
 import { hash } from '../manifest.ts';
 import { literal, member, org, trimQuery } from '../seed.ts';
 
-export const sources = {
+// The manifests record this original query path separately from live source hashes.
+export const queryPathSources = {
   engine: 'server/src/messages/search/d3r.rs',
   page: 'server/src/messages/search/page.sql',
   search: 'server/src/messages/search.rs',
@@ -11,6 +12,10 @@ export const sources = {
   auth: 'server/src/auth.rs',
   authorization: 'server/src/auth/authorization.rs',
   context: 'server/src/database/context.rs',
+} as const;
+export const sources = {
+  ...queryPathSources,
+  channelVisibility: 'server/src/channels/visibility.rs',
 } as const;
 const root = new URL('../../../', import.meta.url);
 export const readSource = (path: string) => readFileSync(new URL(path, root), 'utf8');
@@ -21,7 +26,7 @@ function required(pattern: RegExp, text: string) {
 }
 const engineSource = readSource(sources.engine);
 const searchSource = readSource(sources.search);
-const channelsSource = readSource(sources.channels);
+const visibilitySource = readSource(sources.channelVisibility);
 const authSource = readSource(sources.auth);
 export const pageSize = Number(required(/const PAGE_SIZE: usize = (\d+);/, searchSource));
 export const shortError = required(/fn query_too_short\(\)[\s\S]*?ApiError\(StatusCode::BAD_REQUEST, "([^"]+)"/, searchSource);
@@ -63,11 +68,11 @@ const normalizeSql = required(/sqlx::query_scalar\("(SELECT public\.fukulow_sear
 const activeMembers = required(/const ACTIVE_MEMBERS_SQL: &str = "([^"]+)"/, authSource);
 const memberSql = required(/format!\("(\{ACTIVE_MEMBERS_SQL\} AND id = .*?)\{locking\}"\)/, authSource)
   .replace('{ACTIVE_MEMBERS_SQL}', activeMembers);
-const visibleSql = required(/fn visible_channel_sql\(\)[\s\S]*?format!\(\s*"([^"]+)"/, channelsSource)
+const visibleSql = required(/fn visible_channel_sql\(\)[\s\S]*?format!\(\s*"([^"]+)"/, visibilitySource)
   .replace(/\\\n\s*/g, ' ')
   .replace('{public_roles}', "'owner','admin','member'")
   .replace('{explicit_roles}', "'owner','admin','member','guest'");
-const unfilteredScopeSql = required(/fn search_scopes\([\s\S]*?format!\(\s*"([^"]+)"/, channelsSource)
+const unfilteredScopeSql = required(/fn search_scopes\([\s\S]*?format!\(\s*"([^"]+)"/, visibilitySource)
   .replace(/\\\n\s*/g, ' ').replace('{filter_sql}', '').replace('{}', memberSql).replace('{}', visibleSql);
 
 export const scopeContext = (context: Context) => context === null ? ''

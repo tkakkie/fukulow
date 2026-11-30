@@ -127,6 +127,11 @@ test('the first Channel creation press survives initial list loading and activit
   const orgPath = `**/api/v1/orgs/${org}`
   let meReads = 0
   let postCount = 0
+  // Fall back from /startup so this test exercises the gated GET /channels loading-list path.
+  await page.route(
+    url => url.pathname === `/api/v1/orgs/${org}/startup`,
+    route => route.fulfill({ status: 503, json: { error: 'unavailable' } satisfies ErrorBody }),
+  )
   await page.route(orgPath + '/channels', async route => {
     if (route.request().method() === 'POST') postCount++
     else await list.promise
