@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import type { APIRequestContext } from '@playwright/test'
 import type { components } from '../src/api-schema.d.ts'
-import { CHANNEL_FIRST_VISIT_ID, HOT_CHANNEL_ID, ORG_A_ID, type FirstPaintScenario } from './first-paint-scenarios.ts'
+import { CHANNEL_FIRST_VISIT_ID, HOT_CHANNEL_ID, ORG_A_ID, type FirstPaintScenario } from './first-paint-scenarios-summary.ts'
 
 const setupFile = 'load/hot-plans/channel-first-visit.sql'
 

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import type { APIResponse } from '@playwright/test'
 import { expect, it, vi } from 'vitest'
 import { applyChannelFirstVisitSetup, verifyChannelFirstVisitSetup } from './first-paint-channel-first-visit-setup.ts'
-import { CHANNEL_FIRST_VISIT_ID, HOT_CHANNEL_ID, ORG_A_ID } from './first-paint-scenarios.ts'
+import { CHANNEL_FIRST_VISIT_ID, HOT_CHANNEL_ID, ORG_A_ID } from './first-paint-scenarios-summary.ts'
 
 const channelsPath = `/api/v1/orgs/${ORG_A_ID}/channels`
 const timelinePath = `${channelsPath}/${CHANNEL_FIRST_VISIT_ID}/timeline`
