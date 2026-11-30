@@ -6,7 +6,9 @@ import { resolve } from 'node:path';
 import type { Config } from './dms-formal-config.ts';
 import { judge } from './dms-formal-judgment.ts';
 import { spawnSync } from 'node:child_process';
-import { abortSettleMs, cleanupReserveMs, collectionEndMs, collectionSlackMs, dbLogCommand, dbLogTimeoutMs, hostStopMaxMs, localCleanupMs, run, samplerStopEndMs, seedDbLogMs, type Runtime } from './dms-formal-run.ts';
+import { cleanupReserveMs, collectionEndMs, collectionSlackMs, dbLogCommand, dbLogTimeoutMs, localCleanupMs, run, type Runtime } from './dms-formal-run.ts';
+import { abortSettleMs, formalSeedDbLogReserveMs, hostStopMaxMs, samplerStopEndMs, seedDbLogMs } from './dms-formal-seed-instrumentation.ts';
+import { dbLogStreamLimits } from './dms-formal-log-stream.ts';
 import type { Command } from './dms-formal-exec.ts';
 import { kernelFiles, snapshotsPerSession, stopTiming } from './dms-formal-seed-samplers.ts';
 import { checkout, inspectImage, temporary, testImage } from './dms-formal-run-fixture.ts';
@@ -83,7 +85,7 @@ function lifecycle(t:Parameters<typeof temporary>[0],failTransfer=false) {
       if(failTransfer && !failed && dest.endsWith('/summary.tgz')) {failed=true;throw new Error('summary transfer failed');}
       if(dest.includes('/preflight-'))writeFileSync(dest,JSON.stringify({machine:dest}));
       else if(dest.endsWith('/image.json')||dest.endsWith('/db-image.json'))writeFileSync(dest,JSON.stringify([{Id:'sha256:stub'}]));
-      else if(command.args.at(-2)!.endsWith('/formal')) {mkdirSync(dest+'/formal');for(let i=0;i<10;i++)writeFileSync(dest+'/formal/org-'+i+'.json','{}');}
+      else if(command.args.at(-2)!.endsWith('/formal')) {mkdirSync(dest+'/formal',{recursive:true});for(let i=0;i<10;i++)writeFileSync(dest+'/formal/org-'+i+'.json','{}');}
       else writeFileSync(dest,'stub');
     }
     return {code:0,stdout:text.includes('du -sb')?'1':''};
@@ -139,6 +141,10 @@ test('pool-overhead seed failure retains partial timing evidence without startin
   };
   await assert.rejects(run(config,runtime),/ssh failed \(exit 1\)/);
   assert.equal(events.filter(event=>event.includes("'seed'")).length,1);
+  const starts=events.filter(event=>event.includes("'fukulow-sampler'")||event.includes("'db-log-follow'"));
+  assert.equal(starts.length,3);
+  assert.ok(starts.every(event=>event.includes(" db 'timeout' ")));
+  assert.ok(!events.some(event=>/ 'timeout' '--signal=KILL' '\d+s' '(?:iostat|vm_stat|log)'(?: |$)/.test(event)));
   assert.ok(!events.some(event=>event.includes("'restore'")));
   assert.equal(events.filter(event=>event.includes(' cleanup && timeout')).length,3);
   assert.equal(readFileSync(config.output+'/formal/seed-timing.jsonl','utf8'),timing);
@@ -147,7 +153,14 @@ test('pool-overhead seed failure retains partial timing evidence without startin
   assert.equal(summary.infrastructureFailure,true);
   assert.equal(summary.acceptance,false);
   assert.deepEqual(summary.attempts,[]);
+  const {seedInstrumentation:{collection,collectionFailures}}=JSON.parse(readFileSync(config.output+'/metadata.json','utf8'));
+  const unavailable={status:'unavailable',reason:'unavailable on the SSH target'};
+  assert.deepEqual([collection.hostSamples,collection.hostLog,collection.vmLogs],[unavailable,unavailable,unavailable]);
+  assert.ok(!collectionFailures.some((failure:string)=>/^(?:host-samples\.jsonl|host\.log|docker-vm)/.test(failure)));
+  assert.ok(!collectionFailures.some((failure:string)=>failure.startsWith('sampler-raw:')));
   const status=JSON.parse(readFileSync(config.output+'/status.json','utf8'));
+  assert.equal(existsSync('/tmp/'+status.id+'/sampler-raw'),false);
+  assert.equal(existsSync('/tmp/'+status.id),false);
   assert.equal(status.outcome,'infrastructure-failed');
   assert.equal(status.operation,'seed');
 });
@@ -236,6 +249,15 @@ test('seed diagnostic collection ends before the three local cleanup allowances,
   assert.ok(samplerStopEndMs(end)-fired>=stopTiming.fastStopCommandMs+stopTiming.fastGraceMs,'a stop that starts after the deadline still gets its fast stop command and grace');
   // A signal without a deadline gets the same slack.
   assert.equal(collectionEndMs(undefined,fired),fired+collectionSlackMs);
+});
+test('formal seed collection fits the fast sampler stop alongside both DB log reserves',()=>{
+  const deadline=Date.parse('2026-11-23T06:00:00Z'), fired=deadline-cleanupReserveMs;
+  const end=collectionEndMs(deadline,fired)-dbLogTimeoutMs;
+  const samplerEnd=samplerStopEndMs(end,formalSeedDbLogReserveMs);
+  assert.equal(end-samplerEnd-abortSettleMs-hostStopMaxMs,
+    dbLogStreamLimits.markerCommandMs+dbLogStreamLimits.fastMarkerWaitMs+abortSettleMs);
+  assert.ok(samplerEnd-fired>=stopTiming.fastStopCommandMs+stopTiming.fastGraceMs,
+    'the DB logs leave room for the fast sampler stop command and grace');
 });
 test('unverified owned-process cleanup prevents retention and another restore',async t=>{
   const {config,runtime,events}=lifecycle(t);const original=runtime.exec;
