@@ -2,8 +2,8 @@ import { identityOrder, rememberIdentityResponse } from './identity-order'
 import type { Message } from './api'
 import { lookupAuthors, isOrganizationUnavailable, isSessionEnded, type DisplayIdentity, type Member } from './api'
 
-// Provisional (#1181): short bounded wait for first-page author names before rendering the メンバー fallback;
-// the final value comes from the before measurement.
+// Upper bound (#1181, measured on PR 1188): first-page rows wait at most this long for author names,
+// then render the メンバー fallback and update the names in place when the lookup returns.
 export const FIRST_DISPLAY_AUTHORS_TIMEOUT_MS = 100
 
 export function senderName(identity: DisplayIdentity | undefined): string {

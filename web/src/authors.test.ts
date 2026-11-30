@@ -317,8 +317,8 @@ describe('author identities', () => {
     c.close()
   })
 
-  it('bounds the provisional first-display wait well below 1.5 s and exposes immediate readiness when wait is 0 ms', async () => {
-    expect(FIRST_DISPLAY_AUTHORS_TIMEOUT_MS).toBeLessThan(1_500)
+  it('bounds the first-display wait at 100 ms and exposes immediate readiness when wait is 0 ms', async () => {
+    expect(FIRST_DISPLAY_AUTHORS_TIMEOUT_MS).toBe(100)
     vi.useFakeTimers()
     try {
       const lookup = vi.fn(() => new Promise<ReturnType<typeof ok>>(() => {}))
