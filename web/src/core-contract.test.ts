@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { expect, it, vi } from 'vitest'
 import { WasmCore } from '../wasm/fukulow_client_core'
 import { createCore } from './core-wasm'
+import { restoreMessageBody } from './core-message-bodies'
 import { MAIN_MESSAGE_LIMIT, REPLY_MESSAGE_LIMIT, TOPIC_MESSAGE_LIMIT, TOTAL_MESSAGE_LIMIT, type Input } from './protocol-types'
 import { record } from './protocol-test-helpers'
 import { identityOrder, rememberIdentityResponse } from './identity-order'
@@ -70,6 +71,7 @@ it('keeps the latest Main window and trims a different Channel at the total budg
     history_generation: first[0].history_generation, as_of_seq: 400, messages: first.slice(200, 400), has_more: false,
   } })
   const held = core.get().channels.A.messages
+  const previous = core.get()
   expect(held).toHaveLength(MAIN_MESSAGE_LIMIT)
   const append = first.at(-1)!
   feed({ type: 'event', connection: core.get().connection!, event: {
@@ -78,6 +80,10 @@ it('keeps the latest Main window and trims a different Channel at the total budg
   feed({ type: 'event', connection: core.get().connection!, event: { type: 'message', kind: 'create', seq: 401, message: append } })
   expect(core.get().channels.A.messages).toEqual(first.slice(1))
   expect(core.get().channels.A.messages[0]).toBe(held[1])
+  const evicted = { ...held[0], body: 0 }
+  expect(restoreMessageBody({ ...evicted }, ['0'], 400, [append.body!], previous)).toEqual(held[0])
+  expect(() => restoreMessageBody(evicted, ['0'], 400, [append.body!], core.get()))
+    .toThrow('Missing confirmed Message body')
 
   history('B', Array.from({ length: 200 }, (_, i) => record(i + 1, 'B')), 200)
   history('C', [record(1, 'C')], 1)
@@ -253,6 +259,51 @@ it('keeps confirmed body text in the cached view when Rust carries the same vers
     expect(JSON.parse(wire.mock.lastCall![0]).body).toBe(text)
     expect(effects.find(e => e.type === 'send')).toMatchObject({ body: text })
     expect(core.get().channels.A.pending[0].body).toBe(text)
+  } finally {
+    wire.mockRestore()
+  }
+})
+
+it('rejects malformed or unresolved confirmed body references', () => {
+  const { core, history } = startBoundary()
+  const message = record(1)
+  history('A', [message], 1)
+  const previous = core.get()
+  const encoded = { ...message, body: 0 }
+  for (const raw of ['', ' ', '-1', '0.0', '0x0', '0e0', '+0', '0\n']) {
+    expect(() => restoreMessageBody({ ...encoded }, [raw], 0, ['incoming'], previous))
+      .toThrow('Missing confirmed Message body')
+    expect(() => restoreMessageBody({ ...encoded }, [raw], 1, [], previous))
+      .toThrow('Missing confirmed Message body')
+  }
+  expect(() => restoreMessageBody({ ...encoded }, [], 0, ['incoming'], previous))
+    .toThrow('Missing confirmed Message body')
+  expect(() => restoreMessageBody({ ...encoded }, ['1'], 0, ['incoming'], previous))
+    .toThrow('Missing confirmed Message body')
+  expect(() => restoreMessageBody({ ...encoded, version: 2 }, ['0'], 1, [], previous))
+    .toThrow('Missing confirmed Message body')
+})
+
+const wireMessage = { ...record(1), body: 'confirmed body text' }
+const wireEvent = { type: 'message', kind: 'create', seq: 1, message: wireMessage } as const
+const referenceInputs: Input[] = [
+  { type: 'ack', request: 0, message: wireMessage },
+  { type: 'event', connection: 0, event: wireEvent },
+  { type: 'socket_frame', connection: 0, event: wireEvent },
+  { type: 'events_result', request: 0, page: {
+    history_generation: wireMessage.history_generation, events: [wireEvent], has_more: false,
+  } },
+  { type: 'settle_history', channel: 'A', messages: [wireMessage] },
+]
+
+it.each(referenceInputs)('passes an opaque confirmed body reference to wasm for $type', input => {
+  const core = createCore('me')
+  const wire = vi.spyOn(WasmCore.prototype, 'step')
+  try {
+    core.step(input)
+    const [json] = wire.mock.lastCall!
+    expect(json).toContain('"body":"0"')
+    expect(json).not.toContain(wireMessage.body)
   } finally {
     wire.mockRestore()
   }

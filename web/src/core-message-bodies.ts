@@ -35,7 +35,9 @@ export function restoreMessageBody(encoded: EncodedMessage, references: string[]
   incoming: string[], previous: SyncView): Message {
   const message = encoded as unknown as Message
   if (encoded.body === undefined) return message
-  const reference = Number(references[encoded.body])
+  const raw = references[encoded.body]
+  if (raw === undefined || !/^\d+$/.test(raw)) throw new Error('Missing confirmed Message body')
+  const reference = Number(raw)
   // Rust can carry a body forward only from the retained Message at the same identity and version.
   // Look it up in the pre-step view, which still has its body even if this step removes the row.
   const body = reference < first ? retainedBody(previous, encoded) : incoming[reference - first]
