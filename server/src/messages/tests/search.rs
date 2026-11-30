@@ -1,6 +1,6 @@
 use super::super::search::{SearchEngine, SearchQuery, d3r::D3rEngine, search};
 use super::*;
-use crate::test_support::TestPools;
+use crate::test_support::{Gates, TestPools};
 use axum::Extension;
 
 mod concurrency;
@@ -8,6 +8,14 @@ mod denials;
 mod limits;
 mod maintenance;
 mod paging;
+
+static EXTRACTED_TERMS: Gates<Uuid> = Gates::new();
+
+pub(in crate::messages) fn terms_extracted(client_message_id: Uuid) {
+    if let Some(gate) = EXTRACTED_TERMS.take(&client_message_id) {
+        gate.signal_entered();
+    }
+}
 
 struct Fixture {
     pools: TestPools,
