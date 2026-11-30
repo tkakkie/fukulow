@@ -3,7 +3,8 @@ import { expect, it, vi } from 'vitest'
 import { parseNetworkProfiles } from './first-paint.ts'
 import { accessRunMetrics, measureAccessSwitchBackRun } from './first-paint-switch-back-access.ts'
 import {
-  readAccessFramesInPage, refreshObservationInPage, returnToChannelInPage, switchToChannelInPage,
+  holdAccessRefreshInPage, readAccessFramesInPage, refreshObservationInPage, releaseAccessRefreshInPage,
+  returnToChannelInPage, switchToChannelInPage, waitForAccessTimelineInPage,
 } from './first-paint-switch-back-access-probe.ts'
 import { validateAccessSwitchBackConfig } from './first-paint-switch-back-cells.ts'
 import {
@@ -36,6 +37,8 @@ function mockBrowser(args: {
   refreshWaitMs?: number | null
   refreshError?: Error
   onReturn?: () => void
+  failWhileAway?: boolean
+  incompleteReturn?: boolean
   losePageOnReturn?: boolean
   observedFrames?: typeof frames
 } = {}) {
@@ -43,8 +46,11 @@ function mockBrowser(args: {
   const page = {
     exposeFunction: vi.fn(async (_name: string, receive: () => void) => { report = receive }),
     addInitScript: vi.fn(), goto: vi.fn(), waitForSelector: vi.fn(),
-    waitForFunction: vi.fn(async (fn) => {
+    waitForFunction: vi.fn(async (fn, options?: { path: string; requireSubscribed: boolean }) => {
       if (fn === refreshObservationInPage && args.refreshError) throw args.refreshError
+      if (fn === waitForAccessTimelineInPage && !options?.requireSubscribed && args.failWhileAway) throw new Error('c2_not_ready')
+      if (fn === waitForAccessTimelineInPage && !options?.requireSubscribed && args.incompleteReturn &&
+          options?.path.endsWith(HOT_CHANNEL_ID)) throw new errors.TimeoutError('c1_timeline_timeout')
       return { jsonValue: async () => fn === refreshObservationInPage ? { refreshWaitMs: args.refreshWaitMs } : undefined }
     }),
     evaluate: vi.fn(async (fn) => {
@@ -57,12 +63,14 @@ function mockBrowser(args: {
         }
         return 1_100
       }
+      if (fn === releaseAccessRefreshInPage) return undefined
       if (args.losePageOnReturn) throw new Error('page_closed')
       if (fn === refreshObservationInPage) return { refreshCompleted: args.refreshCompleted ?? false }
       if (fn === readAccessFramesInPage) return args.observedFrames ?? frames
       if (fn === extractPhaseMetricsInPage) return {
         pathname: `/o/${ORG_A_ID}/c/${args.channelId ?? HOT_CHANNEL_ID}`,
-        firstRowMs: args.channelId ? null : 30, timelinePaintedMs: args.channelId ? null : 30,
+        firstRowMs: args.channelId || args.incompleteReturn ? null : 30,
+        timelinePaintedMs: args.channelId || args.incompleteReturn ? null : 30,
         skeletonSeen: true, wsResubscribedMs: 15, apiCalls: [],
       }
       throw new Error('Unexpected mock evaluate')
@@ -94,9 +102,52 @@ it('does not time an S1 return when the 40 s wait expires', async () => {
 })
 
 it('uses the 40 s refresh reason when Playwright times out before the page reports it', async () => {
-  const { browser } = mockBrowser({ refreshError: new errors.TimeoutError('page.waitForFunction: Timeout 40000ms exceeded') })
+  const { browser, page } = mockBrowser({ refreshError: new errors.TimeoutError('page.waitForFunction: Timeout 40000ms exceeded') })
   const result = await measureAccessSwitchBackRun({ ...runBase, browser, scenario: 'switch-back-confirmed' })
   expect(result).toMatchObject({ valid: false, invalidReason: 'refresh_pair_timeout_40s', refreshWaitMs: null })
+  expect(page.waitForFunction.mock.calls.some(([fn]) => fn === holdAccessRefreshInPage)).toBe(false)
+  expect(page.evaluate).not.toHaveBeenCalledWith(releaseAccessRefreshInPage)
+})
+
+it('keeps S1 incomplete when a visible target row never passes full timeline readiness', async () => {
+  const { browser } = mockBrowser({ refreshWaitMs: 1_000, incompleteReturn: true })
+  const result = await measureAccessSwitchBackRun({ ...runBase, browser, scenario: 'switch-back-confirmed' })
+  expect(result).toMatchObject({
+    valid: false, invalidReason: 'incomplete_page', rowPainted: true, skeletonSeen: true,
+    firstRowMs: null, timelinePaintedMs: null,
+  })
+})
+
+it('keeps S2 refreshes held from departure through the click and releases at the cell RTT', async () => {
+  const { browser, page } = mockBrowser()
+  const setRtt = vi.fn()
+  const result = await measureAccessSwitchBackRun({
+    ...runBase, browser, setRtt, rttMs: 80, arm: 'before', scenario: 'switch-back-unconfirmed',
+  })
+  const evaluateOrder = (fn: unknown) => page.evaluate.mock.invocationCallOrder[page.evaluate.mock.calls.findIndex(([call]) => call === fn)]!
+  const holdOrder = page.waitForFunction.mock.invocationCallOrder[
+    page.waitForFunction.mock.calls.findIndex(([fn]) => fn === holdAccessRefreshInPage)
+  ]!
+  expect(result.valid).toBe(true)
+  expect(holdOrder).toBeLessThan(evaluateOrder(switchToChannelInPage))
+  expect(setRtt.mock.calls).toEqual([[80], [0]])
+  expect(setRtt.mock.invocationCallOrder[0]).toBeLessThan(evaluateOrder(returnToChannelInPage))
+  expect(evaluateOrder(returnToChannelInPage)).toBeLessThan(evaluateOrder(releaseAccessRefreshInPage))
+  expect(evaluateOrder(releaseAccessRefreshInPage)).toBeLessThan(evaluateOrder(refreshObservationInPage))
+  expect(evaluateOrder(releaseAccessRefreshInPage)).toBeLessThan(setRtt.mock.invocationCallOrder[1]!)
+  expect(page.evaluate.mock.calls.filter(([fn]) => fn === releaseAccessRefreshInPage)).toHaveLength(1)
+})
+
+it.each([
+  { failWhileAway: true, reason: 'c2_not_ready' },
+  { losePageOnReturn: true, reason: 'page_closed' },
+])('releases the S2 hold on $reason', async ({ reason, ...args }) => {
+  const { browser, page, context } = mockBrowser(args)
+  const result = await measureAccessSwitchBackRun({ ...runBase, browser, scenario: 'switch-back-unconfirmed' })
+  expect(result).toMatchObject({ valid: false, invalidReason: reason })
+  const releaseIndex = page.evaluate.mock.calls.findIndex(([fn]) => fn === releaseAccessRefreshInPage)
+  expect(releaseIndex).toBeGreaterThanOrEqual(0)
+  expect(page.evaluate.mock.invocationCallOrder[releaseIndex]).toBeLessThan(context.close.mock.invocationCallOrder[0]!)
 })
 
 it('counts a forbidden S2 frame in an invalid run and lets exposure override inconclusive', async () => {

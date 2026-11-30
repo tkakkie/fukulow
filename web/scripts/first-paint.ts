@@ -295,6 +295,10 @@ export function installFirstPaintProbe({
   let switchBackExpectedRowCount: number | null = null
   let phaseEpoch = 0
   let pendingSwitchBackPaintRaf = false
+  let accessRefreshHold: Promise<void> | undefined
+  let releaseAccessRefresh = () => {}
+  const pendingAccessRefreshes = new Set<RawApiCall>()
+  let accessRefreshesBeforeHold: RawApiCall[] = []
 
   const state = {
     appMountMs: null as number | null,
@@ -319,6 +323,20 @@ export function installFirstPaintProbe({
     apiCalls: [] as RawApiCall[],
     checkDom: () => {},
     beginPhase: (_opts: BeginPhaseOptions) => 0,
+    holdAccessRefresh: () => {
+      if (!accessRefreshHold) {
+        // Drain requests already sent so none can complete between the two clicks.
+        accessRefreshesBeforeHold = [...pendingAccessRefreshes]
+        accessRefreshHold = new Promise<void>((resolve) => { releaseAccessRefresh = resolve })
+      }
+      return accessRefreshesBeforeHold.every((call) => !pendingAccessRefreshes.has(call))
+    },
+    releaseAccessRefresh: () => {
+      releaseAccessRefresh()
+      accessRefreshHold = undefined
+      releaseAccessRefresh = () => {}
+      accessRefreshesBeforeHold = []
+    },
   }
   Object.assign(window, { __fp345: state })
 
@@ -445,7 +463,7 @@ export function installFirstPaintProbe({
 
   // The Timeline is virtualized (VirtualRows), so only the rows near the scrollport are mounted.
   // setSize is the largest aria-setsize on a counted row; coversScrollport is true when the counted
-  // rows span the scrollport's padding box, allowing one row gap of slack at each edge.
+  // rows span the visible list area, allowing one row gap of slack at each edge.
   const countMainTimelineRows = (): {
     renderedCount: number
     intersectingCount: number
@@ -478,18 +496,28 @@ export function installFirstPaintProbe({
     }
     let padTop = 0
     let padBottom = 0
+    let scrollGap = 0
     let slack = 0
     if (typeof window.getComputedStyle === 'function') {
       const scrollStyle = window.getComputedStyle(scrollEl)
       padTop = cssPx(scrollStyle?.paddingTop)
       padBottom = cssPx(scrollStyle?.paddingBottom)
+      scrollGap = cssPx(scrollStyle?.rowGap)
       const list = scrollEl.querySelector('.timeline-list')
       if (list) slack = cssPx(window.getComputedStyle(list)?.rowGap)
     }
     slack += 4
+    let rowsTop = scrollRect.top + padTop
+    const older = scrollEl.querySelector('.timeline-older')
+    const olderRect = older?.parentElement === scrollEl && isVisibleRow(older) ? getNonZeroRect(older) : null
+    // The Older control precedes the list inside the scrollport. When visible
+    // at the top edge, it occupies space the virtualized rows can't fill.
+    if (olderRect && olderRect.top <= rowsTop + slack && rectIntersects(olderRect, scrollRect)) {
+      rowsTop = Math.max(rowsTop, olderRect.bottom + scrollGap)
+    }
     const coversScrollport =
       renderedCount > 0 &&
-      minTop <= scrollRect.top + padTop + slack &&
+      minTop <= rowsTop + slack &&
       maxBottom >= scrollRect.bottom - padBottom - slack
     return { renderedCount, intersectingCount, setSize, coversScrollport }
   }
@@ -812,7 +840,13 @@ export function installFirstPaintProbe({
       done,
     }
     state.apiCalls.push(record)
+    const accessRefresh = trackAccessRefresh && method === 'GET' && parsedUrl.origin === window.location.origin &&
+      (parsedUrl.pathname === `/api/v1/orgs/${expectedOrg}/me` || parsedUrl.pathname === `/api/v1/orgs/${expectedOrg}/channels`)
+    if (accessRefresh) pendingAccessRefreshes.add(record)
     try {
+      // Park refresh GETs before they enter the TLS proxy. Both legs then use
+      // the timed RTT, and unrelated HTTP or WebSocket streams can keep moving.
+      if (accessRefresh && accessRefreshHold) await accessRefreshHold
       const response = await origFetch(input, init)
       record.headersEnd = performance.now()
       record.status = response.status
@@ -820,6 +854,7 @@ export function installFirstPaintProbe({
         if (record.end === null) {
           record.end = performance.now()
           resolveDone()
+          if (response.status >= 500) pendingAccessRefreshes.delete(record)
           if (switchBackExpectedRowCount !== null && state.timelinePaintedMs === null) {
             queueMicrotask(checkDom)
           }
@@ -833,6 +868,7 @@ export function installFirstPaintProbe({
           return body
         } finally {
           markEnd()
+          pendingAccessRefreshes.delete(record)
         }
       }
       const origText = response.text.bind(response)
@@ -841,6 +877,7 @@ export function installFirstPaintProbe({
           return await origText()
         } finally {
           markEnd()
+          pendingAccessRefreshes.delete(record)
         }
       }
       void response
@@ -851,6 +888,7 @@ export function installFirstPaintProbe({
     } catch (err) {
       record.end = performance.now()
       resolveDone()
+      pendingAccessRefreshes.delete(record)
       if (switchBackExpectedRowCount !== null && state.timelinePaintedMs === null) {
         queueMicrotask(checkDom)
       }

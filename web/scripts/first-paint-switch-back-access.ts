@@ -15,8 +15,10 @@ import {
 } from './first-paint-scenarios-summary.ts'
 import {
   CONFIRMED_REFRESH_TIMEOUT_MS,
+  holdAccessRefreshInPage,
   readAccessFramesInPage,
   refreshObservationInPage,
+  releaseAccessRefreshInPage,
   returnToChannelInPage,
   switchToChannelInPage,
   unavailableFrameInPage,
@@ -91,6 +93,7 @@ export function accessRunMetrics(args: {
 export async function measureAccessSwitchBackRun(options: AccessRunOptions): Promise<AccessSwitchBackRunMetrics> {
   const revoked = options.scenario === 'switch-back-revoked'
   const confirmed = options.scenario === 'switch-back-confirmed'
+  const unconfirmed = options.scenario === 'switch-back-unconfirmed'
   const c1Path = `/o/${ORG_A_ID}/c/${options.channelId}`
   const c2Path = `/o/${ORG_A_ID}/c/${SWITCH_BACK_CHANNEL_2_ID}`
   let restoreNeeded = false
@@ -103,6 +106,7 @@ export async function measureAccessSwitchBackRun(options: AccessRunOptions): Pro
   try {
     if (revoked) await options.membership!.assertPresent()
     const context = await options.browser.newContext({ viewport: options.viewport, storageState: options.storageState })
+    let releaseRefresh: (() => Promise<void>) | undefined
     try {
       const page = await context.newPage()
       await page.exposeFunction('__fpReportForbiddenRow', () => { forbiddenRowReported = true })
@@ -115,6 +119,13 @@ export async function measureAccessSwitchBackRun(options: AccessRunOptions): Pro
         state: 'attached', timeout: SCENARIO_TIMEOUT_MS,
       })
       await delay(SCENARIO_SETTLE_MS)
+      if (unconfirmed) {
+        releaseRefresh = async () => {
+          await page.evaluate(releaseAccessRefreshInPage)
+          releaseRefresh = undefined
+        }
+        await page.waitForFunction(holdAccessRefreshInPage, undefined, { timeout: SCENARIO_TIMEOUT_MS })
+      }
       const leftAt = await page.evaluate(switchToChannelInPage, {
         expectedOrg: ORG_A_ID, expectedChannel: SWITCH_BACK_CHANNEL_2_ID, expectedUrlPrefix: c2Path,
       })
@@ -147,11 +158,12 @@ export async function measureAccessSwitchBackRun(options: AccessRunOptions): Pro
             trackSkeleton: true, switchBackExpectedRowCount: options.expectedRowCount,
           },
           fromPath: c2Path, revoked,
-          exposureBeforeSubscribed: !confirmed && !revoked && options.arm === 'after',
+          exposureBeforeSubscribed: unconfirmed && options.arm === 'after',
           seedIds: options.seedIds,
         })
         if (returnAt === null) throw new Error('c1_return_not_started')
-        if (options.scenario === 'switch-back-unconfirmed') {
+        if (unconfirmed) {
+          await releaseRefresh?.()
           const observation = await page.evaluate(refreshObservationInPage, { ...refreshArgs, returnAt })
           if (observation && observation.refreshCompleted) failureReason = 'refresh_completed_before_return'
         }
@@ -169,6 +181,7 @@ export async function measureAccessSwitchBackRun(options: AccessRunOptions): Pro
           if (!revoked) failureReason ??= 'incomplete_page'
         }
       } finally {
+        await releaseRefresh?.().catch(() => {})
         frames = await page.evaluate(readAccessFramesInPage).catch(() => null)
         if (frames) {
           snapshot = await page.evaluate(extractPhaseMetricsInPage, { settleTimeoutMs: 500 }).catch(() => undefined)
@@ -177,6 +190,7 @@ export async function measureAccessSwitchBackRun(options: AccessRunOptions): Pro
         }
       }
     } finally {
+      await releaseRefresh?.().catch(() => {})
       await context.close()
     }
   } catch (error) {
