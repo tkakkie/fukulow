@@ -22,7 +22,7 @@ impl Fixture {
         fs::write(fixture.0.join("server/Cargo.toml"), header).unwrap();
         fs::write(fixture.0.join("server/src/main.rs"), "fn main() {}\n").unwrap();
         // Cargo resolves every workspace member even though this fixture only tests server lints.
-        for package in ["api-types", "client-core"] {
+        for package in ["api-types", "client-core", "load/bot"] {
             fs::create_dir_all(fixture.0.join(package).join("src")).unwrap();
             let manifest =
                 fs::read_to_string(root.join("..").join(package).join("Cargo.toml")).unwrap();

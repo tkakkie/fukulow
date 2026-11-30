@@ -56,7 +56,7 @@ test('Channel, panel, Back and Forward restore URL, focus and independent drafts
   await page.goto(`/o/${org}/c/${first}`)
   await expect(composer(page)).toBeFocused()
   await composer(page).fill('未送信の下書き')
-  await page.getByRole('button', { name: 'パネルを開く(⌘.)', exact: true }).click()
+  await page.getByRole('button', { name: /^パネルを開く\((?:⌘\.|Ctrl\+\.)\)$/ }).click()
   await expect(page).toHaveURL(new RegExp(`${first}\\?panel=topics$`))
   await expect(page.locator('#panel-content h2')).toBeFocused()
   await page.getByRole('tab', { name: '概要', exact: true }).click()
@@ -76,7 +76,7 @@ test('Channel, panel, Back and Forward restore URL, focus and independent drafts
   await expect(page.locator('#panel-content h2')).toBeFocused()
   await page.keyboard.press('Escape')
   await expect(page).toHaveURL(new RegExp(`${first}$`))
-  await expect(page.getByRole('button', { name: 'パネルを開く(⌘.)', exact: true })).toBeFocused()
+  await expect(page.getByRole('button', { name: /^パネルを開く\((?:⌘\.|Ctrl\+\.)\)$/ })).toBeFocused()
 })
 
 test('phone list, view and panel levels preserve drafts across Back, parent replace and resizing', async ({ page }) => {
@@ -87,7 +87,7 @@ test('phone list, view and panel levels preserve drafts across Back, parent repl
   await expect(page).toHaveURL(new RegExp(`${first}$`))
   await expect(composer(page)).toBeFocused()
   await composer(page).fill('電話の下書き')
-  await page.getByRole('button', { name: 'パネルを開く(⌘.)', exact: true }).click()
+  await page.getByRole('button', { name: /^パネルを開く\((?:⌘\.|Ctrl\+\.)\)$/ }).click()
   await expect(page.locator('.workspace')).toHaveAttribute('data-mobile-level', 'panel')
   await page.goBack()
   await expect(page.locator('.workspace')).toHaveAttribute('data-mobile-level', 'view')
@@ -335,7 +335,7 @@ test('single-Channel phone list intent and Back/Forward preserve URL and History
     await expect(composer(guestPage)).toBeFocused()
     expect(await guestPage.evaluate(() => history.length)).toBe(directLen + 1)
 
-    await guestPage.getByRole('button', { name: 'パネルを開く(⌘.)', exact: true }).click()
+    await guestPage.getByRole('button', { name: /^パネルを開く\((?:⌘\.|Ctrl\+\.)\)$/ }).click()
     await expect(guestPage).toHaveURL(`/o/${org}/c/${singleChannel.id}?panel=topics`)
     await expect(guestPage.locator('.workspace')).toHaveAttribute('data-mobile-level', 'panel')
     await expect(guestPage.locator('#panel-content h2')).toBeFocused()
@@ -406,6 +406,10 @@ test('beforeunload warns for a draft in an Organization that is not selected, in
   const other = '00000000-0000-0000-0000-000000000003'
   const otherOrganization = { ...identity.organizations[0]!, organization_id: other, name: 'Other Organization' }
   await page.route('**/api/v1/me', route => route.fulfill({ json: { ...identity, organizations: [...identity.organizations, otherOrganization] } }))
+  const otherChannels = {
+    history_generation: '00000000-0000-4000-8000-000000000515',
+    channels: [],
+  } satisfies import('../src/api-schema.d.ts').components['schemas']['ChannelList']
   let unavailable = false
   await page.route(`**/api/v1/orgs/${other}/**`, route => {
     const path = new URL(route.request().url()).pathname
@@ -415,7 +419,10 @@ test('beforeunload warns for a draft in an Organization that is not selected, in
     if (path.endsWith('/me/sections')) return route.fulfill(unavailable
       ? { status: 404, json: { error: 'organization_unavailable' } }
       : { json: { generation: '0', sections: [], other_channel_ids: [] } satisfies import('../src/api-schema.d.ts').components['schemas']['SectionLayout'] })
-    if (path.endsWith('/channels')) return route.fulfill({ json: { history_generation: '00000000-0000-4000-8000-000000000515', channels: [] } })
+    if (path.endsWith('/startup')) return route.fulfill(unavailable
+      ? { status: 404, json: { error: 'organization_unavailable' } }
+      : { json: { channel_list: otherChannels, timeline: null } satisfies import('../src/api-schema.d.ts').components['schemas']['StartupResponse'] })
+    if (path.endsWith('/channels')) return route.fulfill({ json: otherChannels })
     if (path.endsWith('/members')) return route.fulfill({ json: { members: [] } })
     return route.continue()
   })
@@ -445,7 +452,7 @@ test('beforeunload warns for a draft in an Organization that is not selected, in
 test('responsive panel geometry: overlays main at 960px, 1100px and 1279px, pushes main at 1280px, and tablet 768px drawer closes on Esc', async ({ page }) => {
   const main = page.locator('#main-content')
   const panel = page.locator('#panel-content')
-  const openPanelBtn = page.getByRole('button', { name: 'パネルを開く(⌘.)', exact: true })
+  const openPanelBtn = page.getByRole('button', { name: /^パネルを開く\((?:⌘\.|Ctrl\+\.)\)$/ })
 
   // 1. 960px, 1100px, 1279px (960-1279px inclusive): open panel overlays main from the right,
   //    stays inside the viewport, and overlaps main vertically without narrowing main

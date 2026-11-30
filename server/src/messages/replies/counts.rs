@@ -1,5 +1,19 @@
-use super::*;
+use axum::{
+    extract::{Path, State, rejection::PathRejection},
+    response::Response,
+};
+use serde::{Deserialize, Serialize};
 use sqlx::Row;
+use utoipa::ToSchema;
+use uuid::Uuid;
+
+#[cfg(test)]
+use crate::messages::tests;
+use crate::{
+    AppState,
+    auth::{ApiJson, DeferredOrganizationAuth, ErrorBody},
+    messages::{MessageError, admission, history, no_store_json},
+};
 
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -68,42 +82,37 @@ pub async fn reply_counts(
     }
     let auth = auth.ok_or(MessageError::OrganizationUnavailable)?;
     let organization = auth.identity.organization.organization_id;
-    let member = (auth.identity.member.id, auth.membership_revision);
-    require_visible_scoped(&state.pool, organization, member, channel).await?;
-    admission::within_work_deadline(async {
-        watermark::read(&state, organization, channel).await?;
-        crate::database::organization_read_only(
-            &state.pool,
-            organization,
-            async |tx: &mut sqlx::PgConnection| {
-                require_visible(&mut *tx, organization, member, channel).await?;
-                let (history_generation, w) =
-                    history::page(tx, organization, channel, input.history_generation, None)
-                        .await?;
-                #[cfg(test)]
-                tests::replies::counts::pause(channel).await;
-                let counts = sqlx::query(COUNTS_SQL)
-                    .bind(organization)
-                    .bind(channel)
-                    .bind(&input.ids)
-                    .bind(w)
-                    .try_map(|row| {
-                        Ok(ReplyCount {
-                            message_id: row.try_get("message_id")?,
-                            root_id: row.try_get("root_id")?,
-                            reply_count: row.try_get("reply_count")?,
-                        })
+    let snapshot = history::prepare_snapshot(
+        &state,
+        &auth,
+        channel,
+        input.history_generation,
+        None,
+        async |_| Ok(()),
+        async |tx: &mut sqlx::PgConnection, history_generation, w| {
+            #[cfg(test)]
+            tests::replies::counts::pause(channel).await;
+            let counts = sqlx::query(COUNTS_SQL)
+                .bind(organization)
+                .bind(channel)
+                .bind(&input.ids)
+                .bind(w)
+                .try_map(|row| {
+                    Ok(ReplyCount {
+                        message_id: row.try_get("message_id")?,
+                        root_id: row.try_get("root_id")?,
+                        reply_count: row.try_get("reply_count")?,
                     })
-                    .fetch_all(&mut *tx)
-                    .await?;
-                Ok(no_store_json(ReplyCountPage {
-                    history_generation,
-                    as_of_seq: w,
-                    counts,
-                }))
-            },
-        )
-        .await
-    })
-    .await
+                })
+                .fetch_all(&mut *tx)
+                .await?;
+            Ok(no_store_json(ReplyCountPage {
+                history_generation,
+                as_of_seq: w,
+                counts,
+            }))
+        },
+    )
+    .await?;
+    admission::within_work_deadline(snapshot).await
 }

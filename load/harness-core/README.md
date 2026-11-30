@@ -38,6 +38,7 @@ Medians are named here, not unified, because their even-count and empty results 
 ## Launching runs (#867)
 
 `node load/launch.ts --queue FILE` replaces the hand-written waiter scripts on macOS and Linux. The queue lists the approved jobs in order, each with its Issue, pinned commit, worktree, command, output and the maintainer's go quoted from chat.
+The Move `rehearsal` queue gate can cover single-size `--diagnostic` jobs only. Multi-size DIAGNOSTIC and non-DIAGNOSTIC formal jobs require stages beyond what one rehearsal runs.
 
 The launcher:
 - waits for an idle host, then claims `HOST-BUSY` and releases it on every exit;
@@ -58,6 +59,14 @@ The launcher:
 - writes `session.json` (session id, queue, outcome, jobs with outputs, labels, exits and confirmations, `hostBusy`), which a judge binds to. The session id is in every chain record and thermal line, in the `HOST-BUSY` marker, and in each gate and job's `FUKULOW_LAUNCH_SESSION`; a job's chain record left by an earlier session is a STOP.
 
 A STOP or a failed job ends the queue. Nothing reruns: a `setup-failure` rerun under the rules below is a new queue entry with its own quoted go. Sleep prevention is `caffeinate` on macOS. On Linux it is the masked sleep targets, which are a preflight condition.
+
+### Ubuntu prep agent (#1176, pilot)
+
+Prep only: pinned checkouts in its own worktrees, builds, smokes and rehearsals (all never-evidence), triage. Codex builds and runs; Claude only triages. One agent at a time.
+- Layout: the Mac writes `runs/<job>/brief.md` on the host; the agent writes `result.md` and its logs next to it.
+- Start, from the Mac, headless, stdin closed: `ssh -n HOST 'cd ~/dev/fukulow/runs/<job> && nohup ~/.local/bin/codex exec -m MODEL --sandbox workspace-write -o result.md "$(cat brief.md)" </dev/null >log 2>&1 &'`.
+- Never: start a recorded or formal run (Mac only, on a quoted go); GitHub writes, push or a Mac token (gh stays the read-only PAT); sudo, setcap or kernel settings; any gate, criterion or frozen file; run while `HOST-BUSY` exists or a recorded run is active.
+- Before a recorded run: `pgrep -fa '[c]odex exec|[a]gy -p|[c]laude (.* )?(-p|--print)( |$)'` is empty (the brackets stop the pattern matching its own ssh shell). The launcher checks the same: `workerPattern` counts headless `codex exec`, `agy -p` and `claude` with `-p`/`--print` anywhere in its arguments as busy, so the job waits.
 
 ### #515 Ubuntu series 1
 

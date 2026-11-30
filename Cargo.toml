@@ -1,5 +1,5 @@
 [workspace]
-members = ["server", "api-types", "client-core"]
+members = ["server", "api-types", "client-core", "load/bot"]
 resolver = "2"
 
 [workspace.package]

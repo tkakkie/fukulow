@@ -30,7 +30,7 @@ impl Recorder {
         events: bool,
     ) -> io::Result<(Arc<Self>, JoinHandle<io::Result<()>>)> {
         let (writer, counters, thread) = TraceWriter::start(sink)?;
-        let dispatch = tracing::Dispatch::new(super::subscriber(writer, true));
+        let dispatch = tracing::Dispatch::new(super::subscriber(writer, true, false));
         Ok((
             Arc::new(Self {
                 dispatch,
