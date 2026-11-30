@@ -18,44 +18,86 @@ export function createRowWindow(update: (range: RowRange) => void, visible: () =
   let resize: ResizeObserver | undefined, intersection: IntersectionObserver | undefined
   const heights = new Map<string, number>(), nodes = new Map<string, HTMLElement>()
   let focused: HTMLElement | null = null
+  let focusedId: string | null = null
+  let pendingScrollTop: number | null = null
+  let pendingLayout = false
   let range: RowRange = { start: 0, end: 0, top: 0, bottom: 0 }
   const listTop = () => root && list ? (list.offsetTop ?? 0) - (root.offsetTop ?? 0) : 0
-  const relativeTop = () => Math.max(0, (root?.scrollTop ?? 0) - listTop())
+  const effectiveScrollTop = () => pendingScrollTop ?? (root?.scrollTop ?? 0)
+  const relativeTop = (scrollTop = effectiveScrollTop()) => Math.max(0, scrollTop - listTop())
+  const activeFocusedId = () => {
+    if (focusedId !== null) return focusedId
+    const active = typeof document !== 'undefined' ? document.activeElement : null
+    if (!active) return null
+    for (const [id, node] of nodes) if (node === active || node.contains(active)) return id
+    return null
+  }
   const anchor = () => {
-    const rawTop = (root?.scrollTop ?? 0) - listTop()
+    const rawTop = effectiveScrollTop() - listTop()
     const top = Math.max(0, rawTop)
     let index = 0
     while (index + 1 < offsets.length && offsets[index + 1] <= top) index++
-    return { id: ids[index], offset: rawTop - offsets[index] }
+    const currentFocusedId = activeFocusedId()
+    const focusedIndex = currentFocusedId !== null ? ids.indexOf(currentFocusedId) : -1
+    return {
+      id: ids[index],
+      offset: rawTop - offsets[index],
+      focused: focusedIndex >= 0 ? { id: currentFocusedId!, offset: rawTop - offsets[focusedIndex] } : undefined,
+    }
   }
-  const refresh = () => {
-    const next = rowRange(offsets, relativeTop(), root?.clientHeight || 640)
+  const refresh = (scrollTop?: number) => {
+    const next = rowRange(offsets, relativeTop(scrollTop), root?.clientHeight || 640)
     if (Object.keys(next).some(key => next[key as keyof RowRange] !== range[key as keyof RowRange])) {
       range = next; update(range)
     }
   }
-  const layout = (saved?: ReturnType<typeof anchor>) => {
+  const layout = (saved?: ReturnType<typeof anchor>, deferScroll = false) => {
     offsets = [0]
     for (const id of ids) offsets.push(offsets.at(-1)! + (heights.get(id) ?? ROW_ESTIMATE) + 4)
-    if (root && saved?.id) {
-      const index = ids.indexOf(saved.id)
-      if (index >= 0) root.scrollTop = Math.max(0, listTop() + offsets[index] + saved.offset)
+    let targetTop: number | undefined
+    if (root && saved) {
+      const index = saved.id !== undefined ? ids.indexOf(saved.id) : -1
+      if (index >= 0) {
+        targetTop = Math.max(0, listTop() + offsets[index] + saved.offset)
+      } else if (saved.focused) {
+        const focusedIndex = ids.indexOf(saved.focused.id)
+        if (focusedIndex >= 0) targetTop = Math.max(0, listTop() + offsets[focusedIndex] + saved.focused.offset)
+      }
     }
+    if (deferScroll) {
+      pendingLayout = true
+      pendingScrollTop = targetTop ?? null
+      refresh(targetTop)
+      return
+    }
+    pendingLayout = false
+    pendingScrollTop = null
+    if (root && targetTop !== undefined) root.scrollTop = targetTop
     refresh()
     laidOut()
   }
   return {
-    setRows(next: string[]) {
+    setRows(next: string[], options?: { deferScroll?: boolean }) {
       if (ids.length === next.length && ids.every((id, i) => id === next[i])) return
       const saved = anchor()
       ids = next
       const kept = new Set(ids)
       for (const id of heights.keys()) if (!kept.has(id)) heights.delete(id)
-      layout(saved)
+      layout(saved, options?.deferScroll ?? false)
+    },
+    commitScroll() {
+      if (!pendingLayout) return
+      pendingLayout = false
+      const target = pendingScrollTop
+      pendingScrollTop = null
+      if (root && target !== null) root.scrollTop = target
+      refresh()
+      laidOut()
     },
     connect(container: HTMLElement, element: HTMLElement) {
       root = container; list = element
-      root.addEventListener('scroll', refresh, { passive: true })
+      const onScroll = () => refresh()
+      root.addEventListener('scroll', onScroll, { passive: true })
       if (typeof ResizeObserver !== 'undefined') {
         resize = new ResizeObserver(entries => {
           const saved = anchor()
@@ -78,27 +120,33 @@ export function createRowWindow(update: (range: RowRange) => void, visible: () =
       for (const node of nodes.values()) { resize?.observe(node); intersection?.observe(node) }
       refresh()
       return () => {
-        container.removeEventListener('scroll', refresh)
+        container.removeEventListener('scroll', onScroll)
         resize?.disconnect(); intersection?.disconnect(); resize = undefined; intersection = undefined
+        pendingLayout = false; pendingScrollTop = null
         root = list = null
       }
     },
     attach(node: HTMLElement, id: string) {
       nodes.set(id, node); resize?.observe(node); intersection?.observe(node)
-      const focus = () => { focused = node }
+      const focus = () => { focused = node; focusedId = id }
       const blur = (event: FocusEvent) => {
-        if (event.relatedTarget && !node.contains(event.relatedTarget as Node) && focused === node) focused = null
+        if (event.relatedTarget && !node.contains(event.relatedTarget as Node) && focused === node) {
+          focused = null
+          focusedId = null
+        }
       }
       node.addEventListener('focusin', focus); node.addEventListener('focusout', blur)
       return { destroy() {
         node.removeEventListener('focusin', focus); node.removeEventListener('focusout', blur)
-        if (focused === node || node.contains(document.activeElement)) { focused = null; focusLost() }
+        if (focused === node || node.contains(document.activeElement)) { focused = null; focusedId = null; focusLost() }
         resize?.unobserve(node); intersection?.unobserve(node); nodes.delete(id)
       } }
     },
     reveal(id: string, align: 'start' | 'end' = 'start') {
       const index = ids.indexOf(id)
       if (!root || index < 0) return
+      pendingLayout = false
+      pendingScrollTop = null
       root.scrollTop = Math.max(0, listTop() + offsets[align === 'end' ? index + 1 : index] -
         (align === 'end' ? root.clientHeight : 0))
       refresh()

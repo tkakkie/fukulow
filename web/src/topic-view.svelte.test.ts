@@ -331,4 +331,165 @@ describe('Topic summary lines, TopicList and TopicView states', () => {
       raw.close()
     }
   })
+
+  it('retries initial Topic history when sync retires Message version evidence mid-read (#1253)', async () => {
+    const net = fakeNetwork()
+    const t1 = { ...record(1, 'A'), topic_id: 'T', body: 'トピック1件目' }
+    const t2 = { ...record(2, 'A'), topic_id: 'T', body: 'トピック2件目' }
+    const t3 = { ...record(3, 'A'), topic_id: 'T', body: 'トピック3件目' }
+    net.pages.A = ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, messages: [t3], has_more: false })
+    net.topicSummaries['A:T'] = ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, topic: summary('T', 3, 3) })
+    const firstRead = deferred<ReturnType<typeof ok<{ history_generation: string; as_of_seq: number; messages: typeof t1[]; has_more: boolean }>>>()
+    let calls = 0
+    const opts = net.options('me')
+    const raw = createSession({
+      selfId: 'me',
+      onEnded: vi.fn(),
+      ...opts,
+      topicsApi: {
+        ...opts.topicsApi!,
+        listTopicMessages: () => {
+          calls++
+          if (calls === 1) return firstRead.promise
+          return Promise.resolve(ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, messages: [t1, t2, t3], has_more: false }))
+        },
+      },
+    })
+    net.socket.onReady()
+    net.lists[0].resolve(ok({ history_generation: HISTORY_GENERATION, channels: [channel('A', 'general')] }))
+    await settle()
+    net.subscribed('A', 3)
+    await settle()
+
+    const host = dom.doc.createElement('div')
+    dom.doc.body.appendChild(host)
+    const instance = mount(TopicView, {
+      target: host as unknown as Element,
+      props: {
+        channel: syncAdapter(raw.sync).channel('A'),
+        topics: topicsAdapter(raw.topics, 'A'),
+        channelId: 'A',
+        topicId: 'T',
+        topicName: 'キーボード検証',
+        selfId: 'me',
+      },
+    })
+    try {
+      await settle()
+      expect(calls).toBe(1)
+      expect(host.querySelector('.ui-skeleton')).not.toBeNull()
+
+      // Retire version evidence while the first Topic history read is in flight.
+      const beforeEpoch = raw.sync.get().channels.A.versionEpoch
+      await raw.sync.settleHistory('A', Array.from({ length: 1501 }, (_, i) => ({
+        ...msg(100 + i, null), version: 10_000 + i,
+      })))
+      expect(raw.sync.get().channels.A.versionEpoch).toBeGreaterThan(beforeEpoch)
+
+      firstRead.resolve(ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, messages: [t1, t2, t3], has_more: false }))
+      await settle()
+      flushSync()
+
+      // Invalidated initial read must be retried automatically rather than stalling on the skeleton.
+      expect(calls).toBe(2)
+      expect(raw.topics.get('A').topic('T').initialized).toBe(true)
+      expect(host.querySelector('.ui-skeleton')).toBeNull()
+      expect(host.querySelector(`[data-message-id="${t1.id}"] .ui-message-row`)).not.toBeNull()
+      expect(host.querySelector(`[data-message-id="${t3.id}"] .ui-message-row`)).not.toBeNull()
+    } finally {
+      await unmount(instance)
+      raw.close()
+    }
+  })
+
+  it('keeps focus on the focused row across a large prepend when scrollTop clamps to current DOM bounds (#1253)', async () => {
+    const net = fakeNetwork()
+    const older = Array.from({ length: 49 }, (_, i) => ({
+      ...record(i + 1, 'A'),
+      topic_id: 'T',
+      body: `トピック${i + 1}件目`,
+    }))
+    const latest = { ...record(50, 'A'), topic_id: 'T', body: 'トピック50件目' }
+    net.pages.A = ok({ history_generation: HISTORY_GENERATION, as_of_seq: 50, messages: [], has_more: false })
+    net.topicSummaries['A:T'] = ok({ history_generation: HISTORY_GENERATION, as_of_seq: 50, topic: summary('T', 50, 50) })
+    let calls = 0
+    const opts = net.options('me')
+    const raw = createSession({
+      selfId: 'me',
+      onEnded: vi.fn(),
+      ...opts,
+      topicsApi: {
+        ...opts.topicsApi!,
+        listTopicMessages: async () => {
+          calls++
+          if (calls === 1) {
+            return ok({ history_generation: HISTORY_GENERATION, as_of_seq: 50, messages: [latest], has_more: true })
+          }
+          return ok({ history_generation: HISTORY_GENERATION, as_of_seq: 50, messages: older, has_more: false })
+        },
+      },
+    })
+    net.socket.onReady()
+    net.lists[0].resolve(ok({ history_generation: HISTORY_GENERATION, channels: [channel('A', 'general')] }))
+    await settle()
+    net.subscribed('A', 50)
+    await settle()
+
+    const host = dom.doc.createElement('div')
+    dom.doc.body.appendChild(host)
+    const tp = topicsAdapter(raw.topics, 'A')
+    const instance = mount(TopicView, {
+      target: host as unknown as Element,
+      props: {
+        channel: syncAdapter(raw.sync).channel('A'),
+        topics: tp,
+        channelId: 'A',
+        topicId: 'T',
+        topicName: 'キーボード検証',
+        selfId: 'me',
+      },
+    })
+    try {
+      await settle()
+      flushSync()
+
+      const scrollEl = host.querySelector('.topic-view__scroll')!
+      expect(scrollEl).not.toBeNull()
+      // Simulate real browser scrollTop clamping against the currently mounted DOM height (spacers + mounted rows).
+      const domScrollHeight = () => {
+        const spacers = queryAll(scrollEl, 'li.spacer')
+        const spacerSum = spacers.reduce((sum, s) => sum + (Number.parseFloat(s.style.getPropertyValue('--row-space')) || 0), 0)
+        const rowCount = queryAll(scrollEl, '[data-window-id]').length
+        return spacerSum + rowCount * 116
+      }
+      let scrollTopValue = 0
+      Object.defineProperty(scrollEl, 'clientHeight', { configurable: true, get: () => 600 })
+      Object.defineProperty(scrollEl, 'scrollHeight', { configurable: true, get: domScrollHeight })
+      Object.defineProperty(scrollEl, 'scrollTop', {
+        configurable: true,
+        get: () => scrollTopValue,
+        set: (value: number) => {
+          const maxScrollTop = Math.max(0, domScrollHeight() - 600)
+          scrollTopValue = Math.max(0, Math.min(value, maxScrollTop))
+        },
+      })
+
+      const rowLatest = host.querySelector(`[data-message-id="${latest.id}"] .ui-message-row`)!
+      expect(rowLatest).not.toBeNull()
+      rowLatest.focus()
+      expect(dom.doc.activeElement).toBe(rowLatest)
+
+      // Prepend 49 older rows above the single-row page: latest must stay mounted and focused despite scrollTop clamping.
+      await tp.loadTopic('T')
+      await settle()
+      flushSync()
+
+      expect(host.querySelector(`[data-message-id="${latest.id}"] .ui-message-row`)).toBe(rowLatest)
+      expect(dom.doc.activeElement).toBe(rowLatest)
+      expect(scrollTopValue).toBeGreaterThan(0)
+    } finally {
+      await unmount(instance)
+      raw.close()
+    }
+  })
 })

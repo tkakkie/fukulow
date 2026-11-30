@@ -237,6 +237,9 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
         if (before && after && before.versionEpoch !== after.versionEpoch) {
           if (!after.watched || w.awaitingConfirmation) { dropWindow(id, w, true); continue }
           freezeWindow(w)
+          if (next.running && next.organization === 'available' && after.state !== 'unavailable' && !w.unavailable && !w.revoked && !revoked) {
+            w.generation = nextGeneration++
+          }
         }
         if (
           !after ||
