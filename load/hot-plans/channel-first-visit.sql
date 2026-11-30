@@ -28,3 +28,4 @@ WHERE s.organization_id = '00000000-0000-4000-8000-00000000000a' AND s.channel_i
   AND s.organization_id = p.organization_id AND s.channel_id = p.channel_id;
 
 COMMIT;
+ANALYZE;

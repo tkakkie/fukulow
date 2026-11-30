@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import type { APIRequestContext } from '@playwright/test'
 import type { components } from '../src/api-schema.d.ts'
-import { CHANNEL_FIRST_VISIT_ID, ORG_A_ID, type FirstPaintScenario } from './first-paint-scenarios.ts'
+import { CHANNEL_FIRST_VISIT_ID, HOT_CHANNEL_ID, ORG_A_ID, type FirstPaintScenario } from './first-paint-scenarios.ts'
 
 const setupFile = 'load/hot-plans/channel-first-visit.sql'
 
@@ -17,13 +17,13 @@ export function applyChannelFirstVisitSetup(scenario: FirstPaintScenario, runSql
     const sql = readFileSync(new URL(`../../${setupFile}`, import.meta.url))
     runSql(sql.toString('utf8'))
     return { file: setupFile, sha256: createHash('sha256').update(sql).digest('hex') }
-  } catch {
-    throw new ChannelFirstVisitSetupError(`Could not apply ${setupFile}`)
+  } catch (err) {
+    throw new ChannelFirstVisitSetupError(`Could not apply ${setupFile}`, { cause: err })
   }
 }
 
 export async function verifyChannelFirstVisitSetup(apiContext: Pick<APIRequestContext, 'get'>): Promise<void> {
-  async function read<K extends 'ChannelList' | 'TimelinePage' | 'MemberList'>(
+  async function read<K extends 'ChannelList' | 'TimelinePage' | 'MemberList' | 'StartupResponse'>(
     path: string,
   ): Promise<components['schemas'][K]> {
     try {
@@ -34,7 +34,7 @@ export async function verifyChannelFirstVisitSetup(apiContext: Pick<APIRequestCo
       return await res.json() as components['schemas'][K]
     } catch (err) {
       if (err instanceof ChannelFirstVisitSetupError) throw err
-      throw new ChannelFirstVisitSetupError(`Could not read GET ${path}`)
+      throw new ChannelFirstVisitSetupError(`Could not read GET ${path}`, { cause: err })
     }
   }
 
@@ -54,6 +54,7 @@ export async function verifyChannelFirstVisitSetup(apiContext: Pick<APIRequestCo
     throw new ChannelFirstVisitSetupError('Measured Member’s Member list is invalid')
   }
   const memberIds = new Set(directory.members.map((member) => member.id))
+  const senderIds = new Set<string>()
   for (const item of page.items) {
     if (item?.kind !== 'message' || typeof item.message?.sender !== 'string' || !item.message.sender) {
       throw new ChannelFirstVisitSetupError('Target Channel newest timeline page contains an item without a Message sender')
@@ -61,5 +62,15 @@ export async function verifyChannelFirstVisitSetup(apiContext: Pick<APIRequestCo
     if (memberIds.has(item.message.sender)) {
       throw new ChannelFirstVisitSetupError('Target Channel newest timeline page has a sender in the measured Member’s Member list')
     }
+    senderIds.add(item.message.sender)
+  }
+
+  const startup = await read<'StartupResponse'>(`/api/v1/orgs/${ORG_A_ID}/startup?channel_id=${HOT_CHANNEL_ID}`)
+  const identities = startup?.timeline?.authors?.identities
+  if (!Array.isArray(identities) || identities.some((identity) => typeof identity?.id !== 'string')) {
+    throw new ChannelFirstVisitSetupError('Hot Channel startup author identities are invalid')
+  }
+  if (identities.some((identity) => senderIds.has(identity.id))) {
+    throw new ChannelFirstVisitSetupError('Target Channel newest timeline page has a sender in the hot Channel startup author identities')
   }
 }

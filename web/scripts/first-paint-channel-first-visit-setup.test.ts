@@ -2,11 +2,12 @@ import { createHash } from 'node:crypto'
 import type { APIResponse } from '@playwright/test'
 import { expect, it, vi } from 'vitest'
 import { applyChannelFirstVisitSetup, verifyChannelFirstVisitSetup } from './first-paint-channel-first-visit-setup.ts'
-import { CHANNEL_FIRST_VISIT_ID, ORG_A_ID } from './first-paint-scenarios.ts'
+import { CHANNEL_FIRST_VISIT_ID, HOT_CHANNEL_ID, ORG_A_ID } from './first-paint-scenarios.ts'
 
 const channelsPath = `/api/v1/orgs/${ORG_A_ID}/channels`
 const timelinePath = `${channelsPath}/${CHANNEL_FIRST_VISIT_ID}/timeline`
 const membersPath = `/api/v1/orgs/${ORG_A_ID}/members`
+const startupPath = `/api/v1/orgs/${ORG_A_ID}/startup?channel_id=${HOT_CHANNEL_ID}`
 
 function measuredMemberApi(responses: Record<string, unknown>) {
   return { get: vi.fn(async (path: string) => {
@@ -56,13 +57,35 @@ it('requires every newest-page sender to be absent from the measured Member’s 
       { kind: 'message', message: { sender: 'sender-2' } },
     ] },
   }
-  const eligible = measuredMemberApi({ ...responses, [membersPath]: { members: [{ id: 'other-member' }] } })
+  const eligible = measuredMemberApi({
+    ...responses,
+    [membersPath]: { members: [{ id: 'other-member' }] },
+    [startupPath]: { timeline: { channel_id: HOT_CHANNEL_ID, authors: { identities: [{ id: 'hot-sender' }] } } },
+  })
   await expect(verifyChannelFirstVisitSetup(eligible)).resolves.toBeUndefined()
-  expect(eligible.get.mock.calls).toEqual([[channelsPath], [timelinePath], [membersPath]])
+  expect(eligible.get.mock.calls).toEqual([[channelsPath], [timelinePath], [membersPath], [startupPath]])
 
   const preloaded = measuredMemberApi({ ...responses, [membersPath]: { members: [{ id: 'sender-2' }] } })
   await expect(verifyChannelFirstVisitSetup(preloaded)).rejects.toMatchObject({
     name: 'ChannelFirstVisitSetupError',
     message: expect.stringContaining('sender in the measured Member’s Member list'),
+  })
+})
+
+it('rejects a newest-page sender already present in the hot Channel startup author identities', async () => {
+  const api = measuredMemberApi({
+    [channelsPath]: { channels: [{ id: CHANNEL_FIRST_VISIT_ID }] },
+    [timelinePath]: { items: [
+      { kind: 'message', message: { sender: 'sender-1' } },
+      { kind: 'message', message: { sender: 'sender-2' } },
+    ] },
+    [membersPath]: { members: [{ id: 'other-member' }] },
+    [startupPath]: { timeline: { channel_id: HOT_CHANNEL_ID, authors: { identities: [
+      { id: 'sender-2', name: 'Former Member', deactivated: true },
+    ] } } },
+  })
+  await expect(verifyChannelFirstVisitSetup(api)).rejects.toMatchObject({
+    name: 'ChannelFirstVisitSetupError',
+    message: expect.stringContaining('startup author identities'),
   })
 })
