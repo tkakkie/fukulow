@@ -16,10 +16,16 @@ export const cpus = () => cpus796;
 export const tmpdir = () => scratch;
 export const hostRecord = () => ({});
 export const linuxViolations = () => [];
-export const frequencyRequest = () => ({ stage: 'control', session, launchPolicy: policy });
+export const frequencyRequest = () => ({ stage: 'control', helper: '/mock-perf-helper', session, launchPolicy: policy });
 export const frequencyRun = () => ({ start: async () => {}, finish: () => {} });
+export const assertHelperOrder = (helper: string, order: number) => {
+  assert.equal(helper, '/mock-perf-helper');
+  assert.equal(order, 3);
+  checkedOrder = true;
+};
 
 let scratch: string;
+let checkedOrder = false;
 let frequency: boolean, sliceMask: string;
 const launched: string[] = [], removed: string[] = [];
 const launchArgs: string[][] = [];
@@ -63,6 +69,11 @@ export function spawnSync(command: string, args: string[]) {
     if (operation === 'show') return result('pub(super) const LIST_COUNTS_SQL: &str = r#"SELECT 1"#;');
   }
   if (command === 'docker') {
+    if (frequency) assert.ok(checkedOrder, 'helper order must be checked before Docker commands');
+    if (operation === 'logs') {
+      assert.equal(removed.length, 0);
+      return result('fixture checkpoint log');
+    }
     if (operation === 'ps' || args.includes('pg_isready')) return result();
     if (operation === 'exec') {
       if (args.at(-1) === '/proc/1/status') return result(`Cpus_allowed_list: ${sets796.server}\n`);
@@ -85,6 +96,7 @@ export function spawnSync(command: string, args: string[]) {
 }
 
 async function runFinal(t: TestContext, mode: 'frequency' | 'standalone', mask = '1-6,9-14') {
+  checkedOrder = false;
   frequency = mode === 'frequency';
   sliceMask = mask;
   launched.length = removed.length = launchArgs.length = 0;
@@ -103,7 +115,7 @@ async function runFinal(t: TestContext, mode: 'frequency' | 'standalone', mask =
   t.mock.method(process, 'exit', (status: number) => { throw new Error(`exit ${status}`); });
   const error = t.mock.method(console, 'error', () => {});
   const mocked = new Set(['node:child_process', 'node:os', '../../harness-core/host-record.ts', './frequency-run.ts',
-    './frequency-host-affinity.ts', './standalone-containers.ts']);
+    './frequency-collector.ts', './frequency-host-affinity.ts', './standalone-containers.ts']);
   const hooks = registerHooks({
     resolve(specifier, context, nextResolve) {
       return context.parentURL === entry.href && mocked.has(specifier)
@@ -114,17 +126,18 @@ async function runFinal(t: TestContext, mode: 'frequency' | 'standalone', mask =
   t.after(() => hooks.deregister());
 
   await assert.rejects(import(entry.href), { message: 'exit 1' });
-  return { error: String(error.mock.calls[0]?.arguments[0]),
+  return { out, error: String(error.mock.calls[0]?.arguments[0]),
     read: (name: string) => JSON.parse(readFileSync(join(out, name), 'utf8')) };
 }
 
 test('a final frequency run writes a fresh finish affinity file after cleaning up both containers', async t => {
-  const { error, read } = await runFinal(t, 'frequency');
+  const { out, error, read } = await runFinal(t, 'frequency');
   assert.match(error, /fixture stop after container launch/);
   assert.equal(launched.length, 2);
   assert.deepEqual(removed, [...launched].reverse());
   assert.deepEqual(read('frequency-host-affinity.json'), hostAffinity());
   assert.deepEqual(read('frequency-host-affinity-after.json'), readHostAffinity(session));
+  assert.match(readFileSync(join(out, 'postgres.log'), 'utf8'), /fixture checkpoint log/);
   assert.equal(read('status.json').complete, false);
 });
 

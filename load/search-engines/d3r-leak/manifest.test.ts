@@ -40,13 +40,24 @@ test('the leak manifest freezes this harness separately from the pinned migratio
   assert.deepEqual(v29Sources.filter(source => v28Hashes.get(source.path) !== source.sha256).map(source => source.path),
     ['load/launcher/launcher.ts', 'load/search-engines/d3r-leak/manifest.ts']);
 
-  const {version: currentVersion, sourceHashes: currentSources, ...currentConditions} = frozen;
-  assert.equal(currentVersion, v29Version + 1);
-  assert.deepEqual(currentConditions, v29Conditions);
-  assert.deepEqual(currentSources.map(source => source.path), v29Sources.map(source => source.path));
+  const {version: v30Version, sourceHashes: v30Sources, ...v30Conditions} = pinnedV30();
+  assert.equal(v30Version, v29Version + 1);
+  assert.deepEqual(v30Conditions, v29Conditions);
+  assert.deepEqual(v30Sources.map(source => source.path), v29Sources.map(source => source.path));
   const v29Hashes = new Map(v29Sources.map(source => [source.path, source.sha256]));
-  assert.deepEqual(currentSources.filter(source => v29Hashes.get(source.path) !== source.sha256).map(source => source.path),
+  assert.deepEqual(v30Sources.filter(source => v29Hashes.get(source.path) !== source.sha256).map(source => source.path),
     ['load/launcher/launcher.ts', 'load/search-engines/d3r-leak/manifest.ts']);
+});
+
+test('leak v31 keeps the v30 schema and conditions while the live d3r manifest adds F2', () => {
+  const {version, sourceHashes, ...conditions} = loadManifest().frozen;
+  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV30();
+  assert.equal(version, previousVersion + 1);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path), previousSources.map(source => source.path));
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r-leak/manifest.ts', 'load/search-engines/d3r/manifest.ts']);
 });
 
 function pinnedV21(): ReturnType<typeof loadManifest>['frozen'] {
@@ -179,6 +190,14 @@ function pinnedV29(): ReturnType<typeof loadManifest>['frozen'] {
   const v29 = JSON.parse(text);
   assert.equal(v29.sha256, hash(JSON.stringify(v29.frozen)));
   return v29.frozen;
+}
+
+function pinnedV30(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('../manifest-d3r-leak-v30.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), 'fad2f0b834c7367de3b3adf74f85ac18a4d504e9620f12756ab9d933c127ffa4');
+  const v30 = JSON.parse(text);
+  assert.equal(v30.sha256, hash(JSON.stringify(v30.frozen)));
+  return v30.frozen;
 }
 
 test('leak v26 records the typed internal failure refactor with v25 schema and conditions', () => {
