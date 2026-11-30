@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
+import { createConnection, createServer as createTcpServer, type Socket } from 'node:net'
 import type { Duplex } from 'node:stream'
 import { expect, it } from 'vitest'
-import { verifyProxyDelay } from './first-paint-delay-proxy-check.ts'
+import { PROXY_RTT_TOLERANCE_MS, verifyProxyDelay } from './first-paint-delay-proxy-check.ts'
 import { startDelayProxy } from './first-paint-delay-proxy.ts'
 import { proxySetupFailure } from './first-paint-switch-back-cells.ts'
 
@@ -72,4 +73,47 @@ it('invalidates setup if either protocol misses the tolerance', async () => {
       await proxy.close()
     }
   })
+})
+
+it.each(['client', 'upstream'] as const)('delivers the full delayed reply when %s half-closes first', async (first) => {
+  let upstream: Socket | undefined
+  const server = createTcpServer({ allowHalfOpen: true, noDelay: true }, (socket) => { upstream = socket })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const address = server.address()
+  if (!address || typeof address === 'string') throw new Error('Missing test TCP server address')
+  const proxy = await startDelayProxy(address.port)
+  const connected = once(server, 'connection')
+  const client = createConnection({ host: '127.0.0.1', port: proxy.port, allowHalfOpen: true, noDelay: true })
+  try {
+    await Promise.all([connected, once(client, 'connect')])
+    if (!upstream) throw new Error('Missing upstream connection')
+    const initiator = first === 'client' ? client : upstream
+    const responder = first === 'client' ? upstream : client
+    const request: Buffer[] = []
+    const reply: Buffer[] = []
+    responder.on('data', (bytes: Buffer) => request.push(bytes))
+    responder.once('end', () => {
+      responder.write('reply ')
+      responder.end('payload')
+    })
+    initiator.on('data', (bytes: Buffer) => reply.push(bytes))
+    const replyEnded = once(initiator, 'end', { signal: AbortSignal.timeout(3_000) })
+
+    const rttMs = 80
+    proxy.setRtt(rttMs)
+    const started = performance.now()
+    initiator.end('request payload')
+    await replyEnded
+    const elapsed = performance.now() - started
+
+    expect(Buffer.concat(request).toString()).toBe('request payload')
+    expect(Buffer.concat(reply).toString()).toBe('reply payload')
+    expect(Math.abs(elapsed - rttMs)).toBeLessThanOrEqual(PROXY_RTT_TOLERANCE_MS)
+  } finally {
+    client.destroy()
+    upstream?.destroy()
+    await proxy.close()
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+  }
 })

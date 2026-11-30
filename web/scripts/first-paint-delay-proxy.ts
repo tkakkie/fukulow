@@ -52,12 +52,11 @@ function forward(source: Socket, target: Socket, delayMs: () => number): () => v
 
 export async function startDelayProxy(upstreamPort: number) {
   let rttMs = 0
-  const connections = new Set<Socket>()
+  const connections = new Set<() => void>()
   const server = createServer({ allowHalfOpen: true, noDelay: true }, (client) => {
     const upstream = createConnection({
       host: '127.0.0.1', port: upstreamPort, allowHalfOpen: true, noDelay: true,
     })
-    connections.add(client)
     const toServer = forward(client, upstream, () => rttMs / 2)
     const toClient = forward(upstream, client, () => rttMs / 2)
     const close = () => {
@@ -65,12 +64,16 @@ export async function startDelayProxy(upstreamPort: number) {
       toClient()
       client.destroy()
       upstream.destroy()
-      connections.delete(client)
     }
+    let closedSockets = 0
+    const forgetWhenClosed = () => {
+      if (++closedSockets === 2) connections.delete(close)
+    }
+    connections.add(close)
     client.once('error', close)
     upstream.once('error', close)
-    client.once('close', close)
-    upstream.once('close', close)
+    client.once('close', forgetWhenClosed)
+    upstream.once('close', forgetWhenClosed)
   })
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
@@ -83,7 +86,7 @@ export async function startDelayProxy(upstreamPort: number) {
       rttMs = ms
     },
     async close() {
-      for (const connection of connections) connection.destroy()
+      for (const close of connections) close()
       await new Promise<void>((resolve, reject) => {
         server.close((error) => error ? reject(error) : resolve())
       })

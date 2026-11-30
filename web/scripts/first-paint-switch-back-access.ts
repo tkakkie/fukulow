@@ -126,8 +126,11 @@ export async function measureAccessSwitchBackRun(options: AccessRunOptions): Pro
       if (confirmed) {
         const observation = await page.waitForFunction(refreshObservationInPage, refreshArgs, {
           timeout: CONFIRMED_REFRESH_TIMEOUT_MS,
+        }).catch((error: unknown) => {
+          if (error instanceof Error && error.name === 'TimeoutError') return null
+          throw error
         })
-        const value = await observation.jsonValue()
+        const value = await observation?.jsonValue()
         if (!value || value.refreshWaitMs === null) throw new Error('refresh_pair_timeout_40s')
         refreshWaitMs = value.refreshWaitMs
       }

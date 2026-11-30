@@ -1,3 +1,4 @@
+import { errors } from '@playwright/test'
 import { expect, it, vi } from 'vitest'
 import { parseNetworkProfiles } from './first-paint.ts'
 import { accessRunMetrics, measureAccessSwitchBackRun } from './first-paint-switch-back-access.ts'
@@ -33,6 +34,7 @@ function mockBrowser(args: {
   channelId?: string
   refreshCompleted?: boolean
   refreshWaitMs?: number | null
+  refreshError?: Error
   onReturn?: () => void
   losePageOnReturn?: boolean
   observedFrames?: typeof frames
@@ -41,9 +43,10 @@ function mockBrowser(args: {
   const page = {
     exposeFunction: vi.fn(async (_name: string, receive: () => void) => { report = receive }),
     addInitScript: vi.fn(), goto: vi.fn(), waitForSelector: vi.fn(),
-    waitForFunction: vi.fn(async (fn) => ({
-      jsonValue: async () => fn === refreshObservationInPage ? { refreshWaitMs: args.refreshWaitMs } : undefined,
-    })),
+    waitForFunction: vi.fn(async (fn) => {
+      if (fn === refreshObservationInPage && args.refreshError) throw args.refreshError
+      return { jsonValue: async () => fn === refreshObservationInPage ? { refreshWaitMs: args.refreshWaitMs } : undefined }
+    }),
     evaluate: vi.fn(async (fn) => {
       if (fn === switchToChannelInPage) return 100
       if (fn === returnToChannelInPage) {
@@ -88,6 +91,12 @@ it('does not time an S1 return when the 40 s wait expires', async () => {
   expect(result).toMatchObject({ valid: false, invalidReason: 'refresh_pair_timeout_40s', refreshWaitMs: null })
   expect(page.evaluate.mock.calls.some(([fn]) => fn === returnToChannelInPage)).toBe(false)
   expect(setRtt).toHaveBeenCalledExactlyOnceWith(0)
+})
+
+it('uses the 40 s refresh reason when Playwright times out before the page reports it', async () => {
+  const { browser } = mockBrowser({ refreshError: new errors.TimeoutError('page.waitForFunction: Timeout 40000ms exceeded') })
+  const result = await measureAccessSwitchBackRun({ ...runBase, browser, scenario: 'switch-back-confirmed' })
+  expect(result).toMatchObject({ valid: false, invalidReason: 'refresh_pair_timeout_40s', refreshWaitMs: null })
 })
 
 it('counts a forbidden S2 frame in an invalid run and lets exposure override inconclusive', async () => {

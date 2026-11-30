@@ -83,7 +83,7 @@ export async function collectAccessSwitchBackCells(options: {
   const rawCells: Record<string, AccessSwitchBackRunMetrics[]> = {}
   const proxySelfTests: Record<string, ProxyDelayCheck> = {}
   const url = new URL(options.upstreamUrl)
-  const proxy = await startDelayProxy(Number(url.port))
+  const proxy = await startDelayProxy(url.port ? Number(url.port) : url.protocol === 'https:' ? 443 : 80)
   try {
     url.port = String(proxy.port)
     const baseUrl = url.origin
