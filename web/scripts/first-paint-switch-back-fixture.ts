@@ -4,6 +4,10 @@ import type { APIRequestContext } from '@playwright/test'
 import type { Channel, Identity, operations } from '../src/api-schema.d.ts'
 import { HOT_CHANNEL_ID, ORG_A_ID } from './first-paint-scenarios-summary.ts'
 
+// The access switch-back scenarios measure only these two #1183 arms; any other FIRST_PAINT_SOURCE_SHA is refused.
+// To reuse them on new revisions: change this pin in a reviewed PR, re-check that the seed still has public
+// channel-1 and private channel-41 with a non-Guest Member, rehearse every cell, and re-pin runs/fp-gate.sh to the
+// matching first-paint-eligibility.ts. Results from different pins are not comparable.
 export const CONFIRMED_SWITCH_BACK_ARMS = {
   before: '76092d844f8bac7e21f52a97d9c4e267aa1972da',
   after: '22949574f1f3cfe858be9af22f4b0b26a1cf2fc3',
