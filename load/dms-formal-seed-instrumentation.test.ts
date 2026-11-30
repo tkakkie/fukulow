@@ -18,7 +18,10 @@ const timing = '{"kind":"batch","organization":6,"batchIndex":124,"durationMs":1
 const seedStop = { organization: 6, batchIndex: 124, rule: 'message-batch', durationMs: 12166 };
 const artifactNames = ['db-samples.txt', 'db-kernel.txt', 'host-samples.jsonl', 'db.log', 'docker-vm/console.log', 'docker-vm/init.log'];
 
-function fixture(t: TestContext, { stop = false, interrupt = false, collectionFailure = false, pilot = false, smoke = false } = {}) {
+function fixture(t: TestContext, {
+  stop = false, interrupt = false, interruptDuringCollection = false, startupFailure = false, collectionFailure = false,
+  pilot = false, smoke = false,
+} = {}) {
   const directory = temporary(t), output = directory + '/output', vmLogDirectory = directory + '/vm';
   mkdirSync(vmLogDirectory);
   for (const name of ['console', 'init']) writeFileSync(vmLogDirectory + '/' + name + '.log', '2026-11-30T00:00:00Z kernel: ready\n');
@@ -55,6 +58,8 @@ function fixture(t: TestContext, { stop = false, interrupt = false, collectionFa
             [JSON.stringify({ atMs: i + 1, checkpointer: {}, wal: {}, io: [] }), 'Time: 2.0 ms']).flat(), '--- psql-exit 0']
           : ['--- pid 9', '--- clk_tck 100', '=== 1.0', ...kernelFiles.map(file => '==> ' + file + ' <=='), secret])
           .concat(self, '--- stopped').join('\n'));
+        // The host sampler opens this path after the two DB samplers have started.
+        if (postgres && startupFailure) mkdirSync(output + '/formal/host-samples.jsonl');
         await Promise.race([loopsStopped, new Promise(resolve => signal!.addEventListener('abort', resolve, { once: true }))]);
         events.push(postgres ? 'end postgres' : 'end kernel');
         return ok();
@@ -72,6 +77,7 @@ function fixture(t: TestContext, { stop = false, interrupt = false, collectionFa
       }
       if (program === 'docker' && text.includes('RAISE LOG')) {
         events.push('mark db log');
+        if (interruptDuringCollection) listeners.get('SIGINT')!();
         appendFileSync(dbRaw, prefix + 'LOG:  ' + /fukulow-log-end-[a-f0-9]+/.exec(text)![0] + '\n');
         return ok();
       }
@@ -135,7 +141,7 @@ function fixture(t: TestContext, { stop = false, interrupt = false, collectionFa
           events.push('seed ended');
           return { code: stop || interrupt ? 1 : 0, stdout: '' };
         }
-        if (operation === 'snapshot') for (const file of artifactNames) assert.ok(existsSync(output + '/formal/' + file), file);
+        if (operation === 'snapshot' && !startupFailure) for (const file of artifactNames) assert.ok(existsSync(output + '/formal/' + file), file);
         if (operation === 'reduce') writeFileSync(root + '/summary-' + /'reduce' (\d+)/.exec(text)![1] + '.tgz', 'summary');
         return ok();
       }
@@ -201,6 +207,32 @@ test('an interrupted formal seed stops its samplers and saves its DB log before 
   assert.ok(events.indexOf('end db log') < events.indexOf('cleanup'));
   assert.deepEqual(json('metadata.json').seedInstrumentation.collectionFailures, ['host.log: failed']);
   assert.ok(!events.some(event => ['snapshot', 'restore', 'overhead-arm'].includes(event)));
+});
+
+test('a partial collector startup stops the started samplers and the formal run continues', async t => {
+  const { config, runtime, events, json } = fixture(t, { startupFailure: true });
+  const result = await run(config, runtime);
+  assert.deepEqual(events.filter(event => /^(?:start |seed ended|stop samplers|end (?:kernel|postgres)|snapshot$)/.test(event)),
+    ['start kernel', 'start postgres', 'seed ended', 'stop samplers', 'end kernel', 'end postgres', 'snapshot']);
+  const { collection, collectionFailures } = json('metadata.json').seedInstrumentation;
+  assert.deepEqual(collection.samplers.failures, []);
+  assert.deepEqual(collectionFailures, ['Seed instrumentation startup failed', 'host-samples.jsonl', 'docker-vm: failed']);
+  assert.deepEqual(json('seed-instrumentation-failure.json').collectionFailures, collectionFailures);
+  assert.equal(result.attempts.length, 6);
+  assert.equal(result.infrastructureFailure, false);
+  assert.equal(json('overhead-comparison.json').status, 'PASS');
+});
+
+test('SIGINT during formal seed collection prevents snapshot and cleans all roles', async t => {
+  const { config, runtime, events, json } = fixture(t, { interruptDuringCollection: true });
+  await assert.rejects(run(config, runtime), /^Error: Interrupted$/);
+  assert.ok(events.indexOf('seed ended') < events.indexOf('mark db log'));
+  assert.ok(events.indexOf('mark db log') < events.indexOf('end db log'));
+  assert.ok(events.indexOf('end db log') < events.indexOf('cleanup'));
+  assert.equal(events.filter(event => event === 'cleanup').length, 3);
+  assert.ok(!events.some(event => ['snapshot', 'restore', 'overhead-arm'].includes(event)));
+  assert.equal(json('metadata.json').seedInstrumentation.collection.dbLogStream.status, 'complete');
+  assert.equal(json('status.json').outcome, 'infrastructure-failed');
 });
 
 test('a seed collection failure leaves the formal comparison and run status identical', async t => {

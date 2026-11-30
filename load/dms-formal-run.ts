@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { mkdirSync, copyFileSync, readFileSync, writeFileSync, chmodSync, renameSync, readdirSync, lstatSync, realpathSync } from 'node:fs';
+import { mkdirSync, copyFileSync, readFileSync, writeFileSync, chmodSync, renameSync, readdirSync, lstatSync, realpathSync, rmdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { isIP } from 'node:net';
 import { readRunConfig, requireSeedDiagnostic, quote, type Config } from './dms-formal-config.ts';
@@ -270,14 +270,14 @@ async function startServices(control: RunControl, localImages: LocalImages | und
 }
 
 function seedCollectors(control: RunControl, secrets: string[]) {
-  const { config, runtime, id, root, roleRoot, abort, progress, bounded, plan } = control;
-  // Run container/host commands on the DB host. The controller retains raw streams in its private scratch.
+  const { config, runtime, id, roleRoot, abort, progress, bounded, plan } = control;
+  // Run container commands on the DB host. The controller retains raw streams in its private scratch.
   const exec: Executor = plan.local ? runtime.exec : command => runtime.exec({
     ...command, program:'ssh', args:[...sshOptions, config.db,
-      ['timeout','--signal=KILL',String(Math.ceil((command.timeout ?? 120_000)/1000))+'s',command.program,...command.args].map(quote).join(' ')],
+      ['timeout','--signal=KILL',String(Math.max(1,Math.ceil((command.timeout ?? 120_000)/1000)))+'s',command.program,...command.args].map(quote).join(' ')],
   });
   return seedInstrumentation({
-    exec, container:id+'-db-1', directory:config.output+'/formal', rawDirectory:roleRoot(config.db)+'/sampler-raw',
+    exec, container:id+'-db-1', directory:config.output+'/formal', rawDirectory:roleRoot(config.db)+'/sampler-raw', local:plan.local,
     vmLogDirectory:plan.local ? runtime.vmLogDirectory ?? dockerVmLogDirectory() : undefined,
     secrets, baseline:plan.baseline, signal:abort.signal, hostLogTimeout:()=>bounded(600_000),
     collectionEnd:()=>collectionEndMs(config.deadline,progress.interruptedAtMs),runDbLogTimeoutMs:plan.instrumentSeed?dbLogTimeoutMs:undefined,
@@ -320,7 +320,8 @@ async function collectSeedDiagnostic(control: RunControl, preflightResult: Await
     // Every expected timing row must be present, with clock rows and server times in the instrumented arm.
     if(timing.batches)collectionFailures.push(...batchSummaryFailures(timing.batches));
   });
-  const {samplers,hostSamples:host,dbLogStream,collectionFailures}=collection;
+  const {samplers,hostSamples,dbLogStream,collectionFailures}=collection;
+  const host=hostSamples && 'commands' in hostSamples ? hostSamples : null;
   const {batches}=timing;
   const overhead={
     instrumentationEffect:baseline?'baseline-arm':'unevaluated',
@@ -346,6 +347,17 @@ async function seedFixture(control: RunControl, secrets: string[]) {
   try {
     if(control.plan.instrumentSeed) {
       await instrumentFormalSeed(seedCollectors(control,secrets),seed,record=>{
+        if(!control.plan.local) {
+          // For SSH runs the controller's scratch holds only the raw collector streams.
+          for(const directory of [root+'/sampler-raw',root]) {
+            try {rmdirSync(directory);}
+            catch(error) {
+              if((error as NodeJS.ErrnoException).code==='ENOENT')continue;
+              record.collectionFailures.push('sampler-raw: controller scratch cleanup failed');
+              break;
+            }
+          }
+        }
         progress.seedInstrumentation=record;
         if(record.collectionFailures.length)try {json('seed-instrumentation-failure.json',{collectionFailures:record.collectionFailures});}
         catch {console.error('Seed instrumentation failure record could not be written');}
