@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url'
 import { chromium, request as pwRequest } from '@playwright/test'
 import { applyChannelFirstVisitSetup, verifyChannelFirstVisitSetup } from './first-paint-channel-first-visit-setup.ts'
 import { collectAccessSwitchBackCells, validateAccessSwitchBackConfig } from './first-paint-switch-back-cells.ts'
+import { collectStartupFaultCells, startupCaptureConfig } from './first-paint-startup-cells.ts'
 import { PRIVATE_CHANNEL_ID, SEED_OWNER_EMAIL } from './first-paint-switch-back-fixture.ts'
 import {
   classifyChannelReads,
@@ -256,10 +257,12 @@ export function installFirstPaintProbe({
   expectedOrg,
   expectedChannel,
   trackAccessRefresh = false,
+  notifyStartupTimeline = false,
 }: {
   expectedOrg: string
   expectedChannel: string
   trackAccessRefresh?: boolean
+  notifyStartupTimeline?: boolean
 }): void {
   type RawApiCall = {
     seq: number
@@ -620,6 +623,7 @@ export function installFirstPaintProbe({
       const items = document.querySelectorAll('.timeline-list .timeline-list__item')
       if (Array.from(items).some((el) => !isIgnoredRow(el) && isVisibleRow(el))) {
         state.timelineVisibleMs = performance.now()
+        if (notifyStartupTimeline) window.dispatchEvent(new Event('first-paint-startup-timeline'))
         if (switchBackExpectedRowCount === null) {
           const epoch = phaseEpoch
           requestAnimationFrame(() => {
@@ -1196,6 +1200,20 @@ async function getServerSpkiHashes(port: number): Promise<string[]> {
   })
 }
 
+async function configurePageNetwork(
+  context: import('@playwright/test').BrowserContext,
+  page: import('@playwright/test').Page,
+  cache: 'cold' | 'warm',
+  network: NetworkProfile,
+) {
+  const cdp = await context.newCDPSession(page)
+  await cdp.send('Network.enable')
+  await cdp.send('Network.setCacheDisabled', { cacheDisabled: false })
+  if (cache === 'cold') await cdp.send('Network.clearBrowserCache')
+  if (network.cdp !== null) await cdp.send('Network.emulateNetworkConditions', network.cdp)
+  return cdp
+}
+
 async function measurePageLoad(
   context: Awaited<ReturnType<Awaited<ReturnType<typeof chromium.launch>>['newContext']>>,
   baseUrl: string,
@@ -1209,20 +1227,7 @@ async function measurePageLoad(
   try {
     await page.addInitScript(installFirstPaintProbe, { expectedOrg: orgId, expectedChannel })
 
-    const cdp = await context.newCDPSession(page)
-    await cdp.send('Network.enable')
-    await cdp.send('Network.setCacheDisabled', { cacheDisabled: false })
-    if (cache === 'cold') {
-      await cdp.send('Network.clearBrowserCache')
-    }
-    if (network.cdp !== null) {
-      await cdp.send('Network.emulateNetworkConditions', {
-        offline: network.cdp.offline,
-        latency: network.cdp.latency,
-        downloadThroughput: network.cdp.downloadThroughput,
-        uploadThroughput: network.cdp.uploadThroughput,
-      })
-    }
+    await configurePageNetwork(context, page, cache, network)
 
     await page.goto(`${baseUrl}${targetPath}`, { waitUntil: 'commit', timeout: 60_000 })
     return await collectRunMetrics(page, {
@@ -1236,7 +1241,8 @@ async function measurePageLoad(
 }
 
 async function main(): Promise<void> {
-  const scenario = parseScenario(process.env.FIRST_PAINT_SCENARIO)
+  const startupCapture = startupCaptureConfig(process.env)
+  const scenario = startupCapture ? 'load' : parseScenario(process.env.FIRST_PAINT_SCENARIO)
   const accessSwitchBack = isAccessSwitchBackScenario(scenario) ? scenario : null
   const revoked = accessSwitchBack === 'switch-back-revoked'
   const requireAuthorLookup = parseRequireAuthorLookup(process.env.FIRST_PAINT_REQUIRE_AUTHOR_LOOKUP)
@@ -1487,6 +1493,23 @@ async function main(): Promise<void> {
         }
 
         const resultsPath = join(outDir, 'results.json')
+        if (startupCapture) {
+          const results = await collectStartupFaultCells({
+            config: startupCapture, paths, profiles: networkProfiles, browser,
+            contextOptions: { viewport, storageState }, baseUrl, output: outDir, runsPerCell,
+            prime: (context, path, network) => measurePageLoad(context, baseUrl, path, 'cold', network, 0),
+            preparePage: async (page, network) => {
+              await page.addInitScript(installFirstPaintProbe, {
+                expectedOrg: orgId, expectedChannel: hotChannelId, notifyStartupTimeline: true,
+              })
+              return configurePageNetwork(page.context(), page, 'warm', network)
+            },
+          })
+          writeFileSync(resultsPath, JSON.stringify({ ...reportEnvelope, ...results }, null, 2))
+          console.log(`Saved full measurement results to ${resultsPath}`)
+          return
+        }
+
         if (accessSwitchBack) {
           const results = await collectAccessSwitchBackCells({
             scenario: accessSwitchBack, sourceSha, apiContext, ownerContext, browser,
