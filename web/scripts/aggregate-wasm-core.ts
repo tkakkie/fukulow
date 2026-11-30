@@ -300,9 +300,12 @@ export function aggregateDirectory(dir: string, { seed = 466, memoryBaseline = '
   const steadyR = compare(bRounds.map((x) => x.steadyMiB), rRounds.map((x) => x.steadyMiB), memSteadyCfg, seed + 41)
   const peakW = compare(memoryRounds.map((x) => x.peakMiB), wRounds.map((x) => x.peakMiB), memPeakCfg, seed + 42)
   const peakR = compare(bRounds.map((x) => x.peakMiB), rRounds.map((x) => x.peakMiB), memPeakCfg, seed + 43)
+  // Plan §5: W against B is a reference comparison with the same statistics and no verdict, so it carries no status.
+  const reference = (c: Omit<ComparisonResult, 'status'> & { status: string }): Omit<ComparisonResult, 'status'> =>
+    Object.fromEntries(Object.entries(c).filter(([key]) => key !== 'status')) as Omit<ComparisonResult, 'status'>
   const wVsB = memoryBaseline === 'R' ? {
-    steady: compare(bRounds.map((x) => x.steadyMiB), wRounds.map((x) => x.steadyMiB), memSteadyCfg, seed + 40),
-    peak: compare(bRounds.map((x) => x.peakMiB), wRounds.map((x) => x.peakMiB), memPeakCfg, seed + 42),
+    steady: reference(compare(bRounds.map((x) => x.steadyMiB), wRounds.map((x) => x.steadyMiB), memSteadyCfg, seed + 40)),
+    peak: reference(compare(bRounds.map((x) => x.peakMiB), wRounds.map((x) => x.peakMiB), memPeakCfg, seed + 42)),
   } : undefined
   // Plan §5: W − B in MiB (difference of the arm medians) is reported as PR 1273's production effect, with no verdict.
   const wMinusB = wVsB && { steadyMiB: wVsB.steady.candidate.median - wVsB.steady.baseline.median, peakMiB: wVsB.peak.candidate.median - wVsB.peak.baseline.median }

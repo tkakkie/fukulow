@@ -168,6 +168,11 @@ describe('aggregateDirectory input checks', () => {
         expect(row.split('|')[4]).toMatch(/vs R \/ .* vs B/)
         expect(row.match(/\b(?:MET|MISSED|INCONCLUSIVE)\b/g)).toEqual([verdict.status])
       }
+      for (const metric of ['steady', 'peak'] as const) {
+        expect(result.memory.wVsB![metric]).not.toHaveProperty('status')
+        expect(result.memory.wVsB![metric].candidate.rounds).toHaveLength(5)
+      }
+      expect(JSON.stringify(result.memory.wVsB)).not.toMatch(/\b(?:MET|MISSED|INCONCLUSIVE)\b/)
       expect(result.memory.wMinusB).toEqual({
         steadyMiB: result.memory.wVsB!.steady.candidate.median - result.memory.wVsB!.steady.baseline.median,
         peakMiB: result.memory.wVsB!.peak.candidate.median - result.memory.wVsB!.peak.baseline.median,
