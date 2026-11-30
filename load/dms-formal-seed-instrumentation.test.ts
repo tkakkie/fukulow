@@ -277,6 +277,7 @@ for (const collectionFailure of [false, true]) test(`a pilot seed stop retains $
   const failures = collectionFailure ? ['host.log: failed'] : [];
   assert.deepEqual(json('metadata.json').seedInstrumentation.collectionFailures, failures);
   if (collectionFailure) assert.deepEqual(json('seed-instrumentation-failure.json').collectionFailures, failures);
+  else assert.equal(existsSync(output + '/seed-instrumentation-failure.json'), false);
   assert.equal(events.filter(event => event === 'seed').length, 1);
   assert.ok(!events.some(event => ['snapshot', 'restore', 'observe', 'generators'].includes(event)));
   assert.equal(existsSync(output + '/pilot.json'), false);
