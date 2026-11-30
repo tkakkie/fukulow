@@ -10,7 +10,7 @@ import { refuseLeftovers } from '../runtime.ts';
 import { cleanup, containers, names, type Names } from './cluster.ts';
 import { git, loadManifest } from './manifest.ts';
 import { options, type Options } from './options.ts';
-import { report, type Evidence } from './report.ts';
+import { report, reportText, type Evidence } from './report.ts';
 import { worker } from './worker.ts';
 
 const workerKey = 'FUKULOW_D3R_CHURN_WORKER';
@@ -66,14 +66,14 @@ async function supervise(args: Options, argv: string[], resources: Names, lock?:
     if (lock) check([]);
     let evidence: Evidence;
     try { evidence = JSON.parse(readFileSync(join(args.out, 'evidence.json'), 'utf8')); }
-    catch { evidence = {snapshots: [], windows: {}, errors: ['Missing worker evidence']}; }
+    catch { evidence = {snapshots: [], windows: {}, progress: {}, errors: ['Missing worker evidence']}; }
     evidence.errors.push(...errors);
     if (code && !evidence.errors.length) evidence.errors.push('Phase A worker did not complete');
     const result = report(args.mode, args.rows, evidence, {cleanupVerified, hostBusy: lock ? hostBusy : null,
       idle: lock ? idle : null, interrupted: interrupted > 1});
-    save(join(args.out, 'report.json'), result);
-    console.log(`Phase A ${result.status} (${join(args.out, 'report.json')})`);
-    for (const finding of result.findings) console.log(finding);
+    const path = join(args.out, 'report.json');
+    save(path, result);
+    console.log(reportText(result, path));
     return interrupted || code || Number(result.invalid.length > 0);
   } finally {
     clearInterval(timer);

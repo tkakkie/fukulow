@@ -9,10 +9,12 @@ const marker = 'D3R_QUERY_DONE';
 
 export class SessionError extends Error {
   readonly diagnostic: ReturnType<typeof cancellation>;
+  readonly elapsedMs: number;
 
-  constructor(message: string, diagnostic: ReturnType<typeof cancellation>) {
+  constructor(message: string, diagnostic: ReturnType<typeof cancellation>, elapsedMs: number) {
     super(message);
     this.diagnostic = diagnostic;
+    this.elapsedMs = elapsedMs;
   }
 }
 
@@ -33,10 +35,10 @@ export async function withSession<T>(container: string, db: string, app: boolean
   const done = new Promise<number | null>(resolve => child.once('close', resolve));
   const failure = (group: string, start: number, code: number | null, timedOut = false) => {
     const diagnostic = cancellation(stderr.toString(), code, timedOut);
-    recordGroup(group, start, diagnostic);
+    const {elapsedMs} = recordGroup(group, start, diagnostic);
     const reason = timedOut ? `${timeouts.psql / 1000} s kill` : diagnostic.sqlstate ?
       `SQLSTATE ${diagnostic.sqlstate} (${diagnostic.reason})` : `exit code ${code ?? 'unavailable'}`;
-    return new SessionError(`${group}: psql ${reason}`, diagnostic);
+    return new SessionError(`${group}: psql ${reason}`, diagnostic, elapsedMs);
   };
   let completed = false;
   let groupNumber = 0;

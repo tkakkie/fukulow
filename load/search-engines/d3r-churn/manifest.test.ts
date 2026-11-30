@@ -14,15 +14,16 @@ import { postgresArgs } from './postgres-settings.ts';
 
 test('the independent Phase A manifest pins sources, settings and registered workloads', () => {
   const {frozen} = loadManifest();
-  assert.equal(frozen.version, 25);
+  assert.equal(frozen.version, 26);
   assert.equal(frozen.postgres.required.autovacuum, 'on');
   assert.deepEqual(frozen.postgres.settings, {max_wal_size: '8GB'});
   assert.deepEqual(postgresArgs, ['-c', 'max_wal_size=8GB']);
   assert.equal(frozen.queries.length, 23);
   assert.equal(full.clients * full.transactions, 100);
-  for (const path of ['load/throughput.ts', 'load/search-m1.ts', 'load/search-m1-results.ts',
+  for (const path of ['load/seed.ts', 'load/throughput.ts', 'load/search-m1.ts', 'load/search-m1-results.ts',
     'load/search-engines/manifest-v18.json', 'load/search-engines/d3r/backfill.ts', 'load/dms-storage.ts',
     'load/search-engines/d3r-churn/run.ts', 'load/search-engines/d3r-churn/session.ts',
+    'load/search-engines/d3r-churn/search-scope.ts',
     'server/migrations/202611260620_create_from_messages.sql']) {
     assert.ok(frozen.sourceHashes.some(source => source.path === path), path);
   }
@@ -32,6 +33,19 @@ test('the independent Phase A manifest pins sources, settings and registered wor
   assert.throws(() => loadManifest(JSON.stringify(tampered)), /content hash mismatch/);
   tampered.sha256 = hash(JSON.stringify(tampered.frozen));
   assert.throws(() => loadManifest(JSON.stringify(tampered)), /source hashes differ/);
+});
+
+test('v26 preserves the v25 experiment settings and repins the changed harness sources', () => {
+  const {version, sourceHashes, ...settings} = loadManifest().frozen;
+  const prior = JSON.parse(readSource(manifestFile.replace('v26.json', 'v25.json'))).frozen;
+  const {version: priorVersion, sourceHashes: priorHashes, ...priorSettings} = prior;
+  assert.equal(version, priorVersion + 1);
+  assert.deepEqual(settings, priorSettings);
+  for (const path of ['load/throughput.ts', 'load/search-engines/d3r-churn/send.ts',
+    'load/search-engines/d3r-churn/report.ts', 'load/search-engines/d3r-churn/snapshot.ts']) {
+    assert.notEqual(sourceHashes.find(entry => entry.path === path)?.sha256,
+      priorHashes.find((entry: {path: string}) => entry.path === path)?.sha256, path);
+  }
 });
 
 test('the merged checkout still uses the pinned product migration and Search inputs', () => verifyProduct());

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { full, modelLabel, queries, sampleSeconds, stages } from './design.ts';
-import { report, type Evidence, type Exit } from './report.ts';
-import { snapshots } from './sequence.ts';
+import { report, reportText, type Evidence, type Exit } from './report.ts';
+import { runStages, snapshots } from './sequence.ts';
 
 const exit: Exit = {cleanupVerified: true, hostBusy: true, idle: true, interrupted: false};
 function sampleWindow(seconds: number) {
@@ -43,6 +43,7 @@ function evidence(smoke = false): Evidence {
     windows: {W1: sampleWindow(full.sendSeconds), [modelLabel]: sampleWindow(full.modelSeconds),
       'W3 IDLE': sampleWindow(full.idleSeconds), 'W3 VACUUM': {...sampleWindow(0), seconds: 20},
       'W3 REINDEX': {...sampleWindow(300), seconds: 350}} as Evidence['windows'],
+    progress: Object.fromEntries(runStages.map(stage => [stage, 'COMPLETE'])),
     errors: [],
   };
 }
@@ -73,6 +74,29 @@ test('a completed rehearsal stays INVALID when W1 Sends are unsustained', () => 
   const result = report('rehearsal', full.rows, values, exit);
   assert.equal(result.status, 'INVALID');
   assert.deepEqual(result.invalid, ['W1 Send not sustained under S1']);
+});
+
+test('an aborted W1 Search reports later stages as NOT RUN in JSON and text', () => {
+  const values = evidence();
+  const reason = 'W1 snapshot: warm-up space1 sweep 1: execute page: psql SQLSTATE 57014 (statement_timeout)';
+  values.progress = {'W0 Search': 'COMPLETE', 'W1 Sends': 'COMPLETE', 'W1 Search': 'RUNNING'};
+  values.errors = [reason];
+  values.send!.sustained = false;
+  values.snapshots.length = 1;
+  delete values.checks;
+  delete values.model;
+  delete values.final;
+  const result = report('rehearsal', full.rows, values, exit);
+  assert.equal(result.status, 'INVALID');
+  assert.ok(result.invalid.includes('W1 Send not sustained under S1'));
+  assert.ok(!result.invalid.includes('Missing run identity'));
+  assert.deepEqual(result.findings, []);
+  assert.deepEqual(result.execution[2], {stage: 'W1 Search', status: 'ABORTED', reason});
+  assert.deepEqual(result.execution.slice(3), runStages.slice(3).map(stage => ({stage, status: 'NOT RUN', reason})));
+  const lines = reportText(result, '/evidence/report.json').split('\n');
+  assert.ok(lines.includes(`W2 MODEL NOT RUN: ${reason}`));
+  assert.ok(lines.includes(`Final identity NOT RUN: ${reason}`));
+  assert.ok(!lines.includes('W2 MODEL INVALID'));
 });
 
 test('formal reports every prerequisite failure explicitly', () => {

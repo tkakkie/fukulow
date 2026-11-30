@@ -48,7 +48,7 @@ test('the diagnostic uses the timed warm-up first page and a local timeout, with
 });
 
 test('diagnostic failures keep the outcome and still attempt every query label once', async () => {
-  const timeout = new SessionError('cancelled', {reason: 'statement_timeout', sqlstate: '57014'});
+  const timeout = new SessionError('cancelled', {reason: 'statement_timeout', sqlstate: '57014'}, 60_000);
   const original = new Error('timed warm-up failed');
   for (const failed of [false, true]) {
     const records: WarmupPlan[] = [];

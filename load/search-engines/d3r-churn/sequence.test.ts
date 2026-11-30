@@ -7,6 +7,7 @@ import { sequence, snapshots } from './sequence.ts';
 test('rehearsal reaches MODEL, idle, VACUUM and REINDEX after unsustained W1 Sends', async () => {
   const actions: string[] = [];
   await sequence('rehearsal', {
+    checkScope: () => {},
     sql: async text => actions.push(text),
     snapshot: async id => { actions.push(`snapshot ${id}`); },
     sends: async () => { actions.push('real Sends'); return false; },
@@ -24,6 +25,7 @@ test('rehearsal reaches MODEL, idle, VACUUM and REINDEX after unsustained W1 Sen
 test('formal stops after the W1 snapshot when Sends are unsustained', async () => {
   const seen: string[] = [];
   await assert.rejects(sequence('formal', {
+    checkScope: () => {},
     sql: async () => {},
     snapshot: async id => { seen.push(id); },
     sends: async () => false,
@@ -36,6 +38,7 @@ test('formal stops after the W1 snapshot when Sends are unsustained', async () =
 test('a failed step cannot produce later snapshot labels', async () => {
   const seen: string[] = [];
   await assert.rejects(sequence('formal', {
+    checkScope: () => {},
     sql: async () => {},
     snapshot: async id => { seen.push(id); },
     sends: async () => true,

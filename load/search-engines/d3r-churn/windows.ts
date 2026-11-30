@@ -42,7 +42,7 @@ export async function monitor(container: string, args: Options, label: Window, s
   return {samples, intervals};
 }
 
-export async function sends(resources: Names, images: Images, args: Options, bodyHash: string) {
+export async function sends(resources: Names, images: Images, args: Options, bodyHash: string, sendIds: string[]) {
   const {record, samples, intervals} = recorder(args.out, 'W1');
   const result = await withSession(resources.client, db, false, 'W1 sampling', async sql => {
     const smoke = args.mode === 'smoke';
@@ -52,7 +52,7 @@ export async function sends(resources: Names, images: Images, args: Options, bod
     let sampling: Promise<void> | undefined;
     let baseline: Promise<Tick> | undefined;
     let end: Promise<Tick> | undefined;
-    const log = send(resources, images, args, mark => {
+    const log = send(resources, images, args, sendIds, mark => {
       if (mark === 'ended') {
         const ended = {wallMs: Date.now(), monotonicMs: performance.now()};
         try { save(`${args.out}/w1-send-end.json`, ended); }

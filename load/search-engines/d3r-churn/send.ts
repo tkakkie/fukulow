@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { createWriteStream, readFileSync } from 'node:fs';
+import { createWriteStream, mkdirSync, readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { finished } from 'node:stream/promises';
 import { collect, type Boundary } from '../../search-m1-results.ts';
@@ -17,10 +17,12 @@ export function sendConfig(smoke: boolean) {
   return {...workload(smoke ? 'hot' : 'many', true), rates: [full.rate], seconds: full.sendSeconds};
 }
 
-export async function send(resources: Names, images: Images, args: Options,
+export async function send(resources: Names, images: Images, args: Options, sendIds: string[],
   onBoundary: (mark: 'prepared' | 'started' | 'ended') => void, signal: AbortSignal) {
   const smoke = args.mode === 'smoke';
   const expected = sendConfig(smoke);
+  const channelIds = smoke ? sendIds.slice(0, 1) : sendIds;
+  assert.equal(channelIds.length, expected.channels, 'W1 setup failure: wrong number of Send Channels');
   const env = {
     BASE_URL: 'http://app:8080', LOAD_EMAIL: loadEmail, LOAD_PASSWORD: loadPassword, LOAD_ORGANIZATION_ID: org(1),
     CHANNELS: String(expected.channels), THROUGHPUT_MEMBERS: String(expected.members),
@@ -29,12 +31,17 @@ export async function send(resources: Names, images: Images, args: Options,
     THROUGHPUT_VUS: String(expected.preAllocatedVUs), THROUGHPUT_MAX_VUS: String(expected.maxVUs),
     REQUEST_TIMEOUT_SECONDS: String(expected.requestTimeoutSeconds),
     THROUGHPUT_BODIES: '/send-bodies.json', THROUGHPUT_RECORD_ACCEPTED_IDS: '1',
+    THROUGHPUT_CHANNEL_IDS: JSON.stringify(channelIds),
   };
+  const metrics = `${args.out}/w1-k6-metrics`;
+  if (!smoke) mkdirSync(metrics, {mode: 0o700});
   docker('create', ...isolatedArgs(resources.k6, 'client', !smoke), '--network', resources.network,
     '--ulimit', 'nofile=65536:65536', '-v', `${process.cwd()}:/work:ro`, '-w', '/work',
     '-v', `${args.out}/send-bodies.json:/send-bodies.json:ro`,
+    ...(!smoke ? ['--user', `${process.getuid!()}:${process.getgid!()}`, '-v', `${metrics}:/metrics`] : []),
     ...Object.entries(env).flatMap(([key, value]) => ['-e', `${key}=${value}`]),
-    images.k6, 'run', '--quiet', '--log-format', 'raw', smoke
+    images.k6, 'run', '--quiet', '--log-format', 'raw',
+    ...(!smoke ? ['--out', 'json=/metrics/points.json.gz'] : []), smoke
       ? 'load/search-engines/d3r-churn/smoke-send.ts' : 'load/throughput.ts');
   verifyImage(resources.k6, images.k6);
   const err = createWriteStream(`${args.out}/w1-k6.log`);

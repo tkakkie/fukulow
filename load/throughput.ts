@@ -80,7 +80,14 @@ export const options: Options = {
 };
 
 export function setup(): Setup {
-  const data = seed({ channels, subscribers: 1, socketsPerSession: channels, visibility: 'public', legacy: false });
+  const existingChannelIds = __ENV.THROUGHPUT_CHANNEL_IDS === undefined
+    ? undefined : JSON.parse(__ENV.THROUGHPUT_CHANNEL_IDS);
+  // A supplied list opts into reuse. Reject JSON null and malformed values before setup.
+  if (__ENV.THROUGHPUT_CHANNEL_IDS !== undefined && !Array.isArray(existingChannelIds)) {
+    throw new Error('THROUGHPUT_CHANNEL_IDS must be an array');
+  }
+  const data = seed({ channels, subscribers: 1, socketsPerSession: channels, visibility: 'public', legacy: false,
+    existingChannelIds });
   try {
     for (let i = 1; i < members; i++) {
       const email = `throughput-${i}@example.invalid`;

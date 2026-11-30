@@ -15,7 +15,8 @@ import { loadManifest, verifyProduct } from './manifest.ts';
 import { planModel, runModel } from './model.ts';
 import type { Options } from './options.ts';
 import type { Evidence } from './report.ts';
-import { sequence } from './sequence.ts';
+import { checkSearchScope, provisionSendChannels, type ScopeIdentity } from './search-scope.ts';
+import { consistencyStage, searchStage, sequence, type RunStage } from './sequence.ts';
 import { withSession } from './session.ts';
 import { sessionEvidence, type SessionEvidence } from './session-evidence.ts';
 import { capture } from './snapshot.ts';
@@ -28,10 +29,24 @@ export function worker(args: Options, resources: Names) {
 
 async function run(args: Options, resources: Names, sqlGroups: SessionEvidence) {
   const diagnostics: NonNullable<Evidence['diagnostics']> = {};
-  const evidence: Evidence = {snapshots: [], diagnostics, windows: {}, checks: {}, errors: [], sqlGroups};
+  const progress: Evidence['progress'] = {};
+  const searchScopes: NonNullable<Evidence['searchScopes']> = {};
+  const evidence: Evidence = {snapshots: [], diagnostics, windows: {}, checks: {}, errors: [], sqlGroups, progress, searchScopes};
   const persist = () => save(join(args.out, 'evidence.json'), evidence);
   const smoke = args.mode === 'smoke';
   const note = (message: string) => console.log(`${stages[args.mode]} | ${message}`);
+  const track = async <T>(stage: RunStage, work: () => Promise<T>) => {
+    progress[stage] = 'RUNNING';
+    persist();
+    const value = await work();
+    progress[stage] = 'COMPLETE';
+    persist();
+    return value;
+  };
+  const recordScope = (stage: RunStage | 'Base fixture') => (scope: ScopeIdentity) => {
+    searchScopes[stage] = scope;
+    persist();
+  };
   try {
     const manifest = loadManifest();
     verifyProduct();
@@ -70,29 +85,38 @@ async function run(args: Options, resources: Names, sqlGroups: SessionEvidence) 
       await archives.preserve(resources, args.out, expected, fresh.record, fresh.normalized);
       docker('exec', resources.server, 'rm', '-rf', '/tmp/backfill');
     }
+    const scopeSql = (text: string) => appSql(resources, text);
+    const {sendIds, expected: expectedScope} = provisionSendChannels(scopeSql, recordScope('Base fixture'));
     let messageCount = args.rows;
     await sequence(args.mode, {
+      checkScope: stage => checkSearchScope(scopeSql, stage, expectedScope, recordScope(stage)),
       sql: async (text, label) => {
-        if (!label || smoke) await maintenanceSql(resources.client, text);
-        else evidence.windows[label] = await maintenance(resources.client, args, label, text);
-        persist();
+        if (!label) await maintenanceSql(resources.client, text);
+        else await track(label, async () => {
+          if (smoke) await maintenanceSql(resources.client, text);
+          else evidence.windows[label] = await maintenance(resources.client, args, label, text);
+        });
       },
       snapshot: async id => {
+        const stage = searchStage(id);
         note(`${id} snapshot`);
         const diagnostic = id === 'W0' || id === 'W1' ? (diagnostics[id] = {warmupPlans: []}) : undefined;
         const w0 = evidence.snapshots.find(snapshot => snapshot.id === 'W0');
-        evidence.snapshots.push(await capture(resources.client, args.out, id, smoke, diagnostic, w0?.physical.visibility.heap_pages));
-        persist();
+        await track(stage, async () => {
+          evidence.snapshots.push(await capture(resources.client, args.out, id, smoke, diagnostic, w0?.physical.visibility.heap_pages));
+        });
         if (id === 'W1' || id === modelLabel) {
-          evidence.checks![id] = await consistency(resources, messageCount, `${id} consistency`);
-          persist();
+          const stage = consistencyStage(id);
+          await track(stage, async () => {
+            evidence.checks![id] = await consistency(resources, messageCount, stage);
+          });
         }
       },
-      sends: async () => {
+      sends: () => track('W1 Sends', async () => {
         note('W1 real Sends');
         const lane = await startApp(resources, images, live.appPassword, !smoke);
         if (lane) save(join(args.out, 'w1-app-placement.json'), lane);
-        const result = await sends(resources, images, args, bodyHash);
+        const result = await sends(resources, images, args, bodyHash, sendIds);
         verifyApp(resources, images);
         verifyImage(resources.k6, images.k6);
         checkBodyHash(args.out, bodyHash);
@@ -102,8 +126,8 @@ async function run(args: Options, resources: Names, sqlGroups: SessionEvidence) 
         persist();
         await stopApp(resources);
         return result.result.sustained;
-      },
-      model: async () => {
+      }),
+      model: () => track(modelLabel, async () => {
         note(`${modelLabel} workloads`);
         const {targets, ...plan} = await withSession(resources.client, db, false, `${modelLabel} planning`, planModel);
         save(join(args.out, 'w2-model-plan.json'), {...plan, targets,
@@ -115,18 +139,18 @@ async function run(args: Options, resources: Names, sqlGroups: SessionEvidence) 
         });
         evidence.windows[modelLabel] = window;
         evidence.model = {...plan, ...result, plannedPerSecond: smoke ? null : plan.planned.total / full.modelSeconds};
-        persist();
-      },
-      idle: async () => {
+      }),
+      idle: () => track('W3 IDLE', async () => {
         note('W3 IDLE');
         evidence.windows['W3 IDLE'] = await monitor(resources.client, args, 'W3 IDLE', full.idleSeconds,
           smoke ? async () => {} : idle);
-        persist();
-      },
+      }),
     });
-    save(join(args.out, 'final-rls.json'), verifyRls(text => appSql(resources, text), {...appSessionSettings, jit: 'off'}));
-    verifyProduct();
-    evidence.final = identity(resources, images);
+    await track('Final identity', async () => {
+      save(join(args.out, 'final-rls.json'), verifyRls(text => appSql(resources, text), {...appSessionSettings, jit: 'off'}));
+      verifyProduct();
+      evidence.final = identity(resources, images);
+    });
   } catch (error) {
     evidence.errors.push(error instanceof SyntaxError ? 'Malformed Phase A data' :
       error instanceof Error ? error.message : 'Unknown Phase A error');

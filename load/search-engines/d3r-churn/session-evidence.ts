@@ -30,12 +30,13 @@ export const sessionEvidence = new AsyncLocalStorage<SessionEvidence>();
 
 export function recordGroup(stage: string, startedMonoMs: number, failure?: Failure) {
   const endedMonoMs = performance.now();
-  const evidence = sessionEvidence.getStore();
-  if (!evidence) return;
   const group = {stage, startedMonoMs, endedMonoMs, elapsedMs: endedMonoMs - startedMonoMs, failure};
+  const evidence = sessionEvidence.getStore();
+  if (!evidence) return group;
   const snapshot = stage.includes(' snapshot:');
   const records = failure ? evidence.failures : snapshot ? evidence.snapshots : evidence.other;
   const limit = failure ? 64 : snapshot ? 2048 : 4096;
   if (records.length < limit) records.push(group);
   else evidence.omitted++;
+  return group;
 }
