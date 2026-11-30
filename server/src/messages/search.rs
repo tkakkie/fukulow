@@ -62,13 +62,21 @@ impl SearchEngine {
         }
     }
 
+    pub(super) async fn extract_terms(
+        tx: &mut PgConnection,
+        body: &str,
+    ) -> Result<Vec<String>, sqlx::Error> {
+        D3rEngine::extract_terms(tx, body).await
+    }
+
     // Keep the durable index current while serving is disabled.
     pub(super) async fn index_send(
         tx: &mut commit::Transaction,
         organization: Uuid,
-        message: Uuid,
+        message: &Message,
+        terms: &[String],
     ) -> Result<(), sqlx::Error> {
-        D3rEngine::index_send(tx, organization, message).await
+        D3rEngine::index_send(tx, organization, message, terms).await
     }
 
     pub(super) fn index_move(tx: &mut commit::Transaction, event: &MessageMoveEvent) {

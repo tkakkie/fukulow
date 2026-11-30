@@ -1,6 +1,8 @@
 use super::*;
 use crate::messages::tests::authors::{grant, revoke};
+use crate::test_support::{Blocked, Count, wait_blocked};
 use sqlx::PgConnection;
+use std::time::Duration;
 
 type Term = (String, Uuid, String, String);
 
@@ -32,9 +34,75 @@ fn grams(terms: &[Term]) -> Vec<&str> {
 }
 
 #[fukulow_test::test]
+async fn send_and_idempotent_resend_match_existing_search_term_insertion(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    let long_body: String = (0x20000..0x20000 + 4000)
+        .map(|scalar| char::from_u32(scalar).unwrap())
+        .collect();
+    let without_xmin = |rows: Vec<Term>| {
+        rows.into_iter()
+            .map(|(term, channel, created_at, _)| (term, channel, created_at))
+            .collect::<Vec<_>>()
+    };
+
+    for text in [
+        "  AbAbA\\%_ \n",
+        "ＦＵＫＵのｶﾀｶﾅにか\u{3099}、Straße",
+        &long_body,
+        "界",
+    ] {
+        let input = input(Uuid::new_v4(), text);
+        let message = sent(&f.app, &f.token, f.public, input.clone()).await;
+        assert_eq!(message["body"], text);
+        let message_id = id(&message);
+        let indexed = terms(&f, message_id).await;
+        assert_eq!(sent(&f.app, &f.token, f.public, input).await, message);
+        assert_eq!(terms(&f, message_id).await, indexed);
+
+        let mut tx = f.pools.admin.begin().await.unwrap();
+        sqlx::query("DELETE FROM message_search_terms WHERE organization_id=$1 AND message_id=$2")
+            .bind(f.org)
+            .bind(message_id)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        D3rEngine::insert_terms(&mut tx, f.org, &[message_id])
+            .await
+            .unwrap();
+        let reindexed = terms_in(&mut tx, f.org, message_id).await.unwrap();
+        assert_eq!(without_xmin(indexed), without_xmin(reindexed));
+        tx.rollback().await.unwrap();
+    }
+}
+
+#[fukulow_test::test]
 async fn search_terms_follow_send_and_move_and_never_return_deleted_messages(pool: PgPool) {
     let f = Fixture::new(pool).await;
-    let sent = f.post(f.public, "Ababa").await;
+    let key = Uuid::new_v4();
+    let extracted = EXTRACTED_TERMS.register(key);
+    let mut holder = f.pools.admin.begin().await.unwrap();
+    commit::lock(&mut holder, f.org, f.public, false)
+        .await
+        .unwrap();
+    let blocker = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *holder)
+        .await
+        .unwrap();
+    let send = {
+        let (app, token, channel) = (f.app.clone(), f.token.clone(), f.public);
+        tokio::spawn(async move { sent(&app, &token, channel, input(key, "Ababa")).await })
+    };
+
+    extracted.entered().await;
+    wait_blocked(
+        &f.pools.admin,
+        Blocked::LockQueryBehind("%pg_advisory_xact_lock(%", blocker),
+        Count::Exactly(1),
+        Duration::from_secs(5),
+    )
+    .await;
+    holder.commit().await.unwrap();
+    let sent = send.await.unwrap();
     let message = id(&sent);
     let initial = terms(&f, message).await;
     assert_eq!(grams(&initial), ["ab", "aba", "ba", "bab"]);

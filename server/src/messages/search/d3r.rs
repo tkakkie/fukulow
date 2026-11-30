@@ -84,18 +84,45 @@ impl D3rEngine {
         })
     }
 
+    pub(super) async fn extract_terms(
+        tx: &mut PgConnection,
+        body: &str,
+    ) -> Result<Vec<String>, sqlx::Error> {
+        sqlx::query_scalar("SELECT ARRAY(SELECT public.fukulow_search_terms($1))")
+            .bind(body)
+            .fetch_one(tx)
+            .await
+    }
+
     pub(super) async fn index_send(
         tx: &mut commit::Transaction,
         organization: Uuid,
-        message: Uuid,
+        message: &Message,
+        terms: &[String],
     ) -> Result<(), sqlx::Error> {
-        Self::insert_terms(tx.connection()?, organization, &[message]).await
+        if terms.is_empty() {
+            return Ok(());
+        }
+        sqlx::query(
+            "INSERT INTO message_search_terms (organization_id, channel_id, term, created_at, message_id)
+             SELECT $1, $2, term, $3::text::timestamptz, $4
+             FROM unnest($5::text[]) AS terms(term)",
+        )
+        .bind(organization)
+        .bind(message.channel_id)
+        .bind(&message.created_at)
+        .bind(message.id)
+        .bind(terms)
+        .execute(tx.connection()?)
+        .await?;
+        Ok(())
     }
 
     pub(super) fn index_move(_tx: &mut commit::Transaction, _event: &MessageMoveEvent) {
         // Move changes Topic and version in the same Channel. Neither is indexed.
     }
 
+    #[cfg(test)]
     pub(in crate::messages) async fn insert_terms(
         tx: &mut PgConnection,
         organization: Uuid,

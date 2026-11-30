@@ -101,6 +101,9 @@ async fn persist_admitted(
             .await?
             .ok_or_else(|| crate::database::InternalError::Invariant.into());
     }
+    let terms = search::SearchEngine::extract_terms(tx.connection_mut()?, &input.body).await?;
+    #[cfg(test)]
+    crate::messages::tests::search::terms_extracted(input.client_message_id);
     let targets = mentions::extract(&input.body);
     let accepted = if let Some((grants, accepted)) = channels::dms::send_locks(
         tx.connection_mut()?,
@@ -211,7 +214,7 @@ async fn persist_admitted(
         .fetch_optional(tx.connection_mut()?)
         .await?;
     if let Some(mut message) = message {
-        search::SearchEngine::index_send(&mut tx, organization_id, message.id).await?;
+        search::SearchEngine::index_send(&mut tx, organization_id, &message, &terms).await?;
         mentions::store(
             tx.connection_mut()?,
             organization_id,
