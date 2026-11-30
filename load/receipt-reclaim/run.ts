@@ -13,7 +13,7 @@ import { modeOf, stages, type Mode } from '../harness-core/stages.ts';
 import { parseHostBusy } from '../launcher/host-busy.ts';
 import { cells, completionSeconds, fixtureSeed, smoke } from './cells.ts';
 import { overall, type Verdict } from './judge.ts';
-import { macHostDescription, macRunId, recordMacHost } from './mac-host.ts';
+import { macHostDescription, macRunId, recordMacHost, watchMacStarts } from './mac-host.ts';
 import { measure } from './measure.ts';
 import { provenance } from './provenance.ts';
 import { stack, workloadLabel } from './stack.ts';
@@ -94,13 +94,13 @@ export async function run({ mode, out, image, imageId, job, session, sets, host 
   let failed = true;
   let error: string | null = null;
   let verdict: Verdict;
-  let macSince: string | undefined;
+  let macWatcher: ReturnType<typeof watchMacStarts> | undefined;
   try {
     if (runLabel !== undefined) {
-      const before = recordMacHost(runLabel, undefined, macDocker);
+      const before = await recordMacHost(runLabel, undefined, macDocker);
       write('host-before.json', before);
       if (before.violations.length) throw new Error(`Mac host preflight failed. ${before.violations.join('; ')}`);
-      macSince = before.at;
+      macWatcher = watchMacStarts(runLabel, before.at);
     } else {
       const before = recordHost(out);
       write('host-before.json', before);
@@ -141,9 +141,9 @@ export async function run({ mode, out, image, imageId, job, session, sets, host 
   } catch (cause) {
     error = cause instanceof Error ? cause.message : 'Unknown error';
   } finally {
-    if (runLabel !== undefined && macSince !== undefined) {
+    if (runLabel !== undefined && macWatcher !== undefined) {
       try {
-        const after = recordMacHost(runLabel, macSince, macDocker);
+        const after = await recordMacHost(runLabel, macWatcher, macDocker);
         write('host-after.json', after);
         if (after.violations.length) throw new Error(after.violations.join('; '));
       } catch (cause) {
