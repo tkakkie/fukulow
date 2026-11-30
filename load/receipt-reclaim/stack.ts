@@ -7,6 +7,7 @@ import { promisify } from 'node:util';
 import { measurementSlice } from '../harness-core/frequency-layout.ts';
 import { cpuList, type CpuSets } from '../harness-core/cpusets.ts';
 import { setupOptions, tcpReadinessArgs, waitReady } from '../harness-core/postgres.ts';
+import { macRunLabel } from './mac-host.ts';
 import { SqlSession } from './sql.ts';
 
 const exec = promisify(execFile);
@@ -16,11 +17,12 @@ const pinnedPg = /^    image: (postgres:\S+)$/m.exec(readFileSync('load/compose.
 if (!pinnedPg) throw new Error('Pinned load PostgreSQL image not found');
 const pgImage: string = pinnedPg;
 
-export function stack(out: string, image: string, sets?: CpuSets) {
+export function stack(out: string, image: string, sets?: CpuSets, runLabel?: string) {
   const project = 'receipt-reclaim-' + randomUUID();
   const override = join(out, 'compose.json');
   const serverPlacement = sets ? { cpuset: cpuList(sets.server), cgroup_parent: measurementSlice } : {};
-  const service = { ...serverPlacement, labels: [label] };
+  const labels = runLabel === undefined ? [label] : [label, `${macRunLabel}=${runLabel}`];
+  const service = { ...serverPlacement, labels };
   writeFileSync(override, JSON.stringify({ services: {
     db: { ...service, volumes: ['receipt-data:/var/lib/postgresql'] },
     migrate: service,
@@ -61,7 +63,7 @@ export function stack(out: string, image: string, sets?: CpuSets) {
     sql(purpose: string, measured: boolean): Pick<SqlSession, 'query' | 'stop'> {
       const options = '-c timezone=UTC -c statement_timeout=100ms';
       const placement = sets ? ['--cpuset-cpus', cpuList(sets.client), '--cgroup-parent', measurementSlice] : [];
-      return new SqlSession(['run', '--rm', '-i', '--pull', 'never', '--label', label,
+      return new SqlSession(['run', '--rm', '-i', '--pull', 'never', ...labels.flatMap(value => ['--label', value]),
         '--label', sqlLabel, ...placement, '--network', `${project}_default`, '--env', 'PGPASSWORD', '--env', 'PGOPTIONS',
         '--entrypoint', 'psql', pgImage, '-XqAt', '-v', 'VERBOSITY=verbose', '-h', 'db', '-U', 'fukulow', '-d', 'fukulow'],
       { ...env, PGPASSWORD: password, PGOPTIONS: (measured ? options : setupOptions(options)) + ` -c application_name=receipt-reclaim-${purpose}` });
