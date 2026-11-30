@@ -24,6 +24,8 @@
 
 <script lang="ts">
   import { on } from 'svelte/events'
+  import { navigationIntentAction } from '../intent-prefetch.svelte'
+  import type { IntentTarget, ReplyIntentAnchor } from '../intent-prefetch'
   import { shouldOpenRepliesFromRowKey } from '../composer-keys'
   import Button from './Button.svelte'
   import MessageBody from './MessageBody.svelte'
@@ -50,6 +52,7 @@
     onretry,
     onrestore,
     ondiscard,
+    replyIntentAnchor,
     onopenreplies,
     onrowfocus,
     onrowkeydown,
@@ -73,10 +76,14 @@
     onretry?: () => void
     onrestore?: () => void
     ondiscard?: () => void
+    replyIntentAnchor?: ReplyIntentAnchor
     onopenreplies?: (opener?: HTMLElement | null) => void
     onrowfocus?: () => void
     onrowkeydown?: (e: KeyboardEvent) => void
   } = $props()
+  const replyFocusIntent = navigationIntentAction(true)
+  const replyIntent = $derived<IntentTarget | undefined>(onopenreplies && replyIntentAnchor
+    ? { kind: 'reply', anchor: replyIntentAnchor } : undefined)
 
   function failureReason(code: string | undefined): string {
     switch (code) {
@@ -378,6 +385,7 @@
 <!-- Message rows are roving-tabindex `<article>` elements with row keyboard navigation (docs/ui.md §5, §6, §9). -->
 <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
 <article
+  use:replyFocusIntent={replyIntent}
   bind:this={rowRef}
   class="ui-message-row"
   class:ui-message-row--mentioned={mentioned || (!pendingStatus && (mentions ?? []).some(target => target.member_id === selfId))}
@@ -470,6 +478,7 @@
       <Button
         variant="quiet"
         tabindex={-1}
+        intentTarget={replyIntent}
         bind:buttonRef={replyBtnRef}
         onclick={() => onopenreplies(replyBtnRef)}
       >

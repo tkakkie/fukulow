@@ -12,6 +12,8 @@ import { createChannels, markChannelsRead, type ChannelsApi } from './channels'
 import { accessOutcome } from './core-wasm'
 import { createDms, dmsApi, type Dms, type DmsApi } from './dms'
 import type { InitialTimeline } from './initial-timeline'
+import { createIntentPrefetch, type IntentTarget, type IntentTrigger } from './intent-prefetch'
+import type { NavigationSnapshot } from './navigation'
 import { createMoveChain, type MoveChainApi } from './move-chain'
 import { repliesApi, type RepliesApi } from './replies'
 import { createReplyCounts, type ReplyCountsApi } from './reply-counts'
@@ -78,7 +80,11 @@ export function createSession(options: SessionOptions) {
   const organizationId = options.organizationId ?? ''
   let closed = false
   let closeSections: (() => void) | undefined
+  const prefetch = createIntentPrefetch(result => reportAccess(result, sync))
+  const discardIntent = () => prefetch.discard()
+  options.accountSignal?.addEventListener('abort', discardIntent, { once: true })
   const notifyEnded = createSessionEndReporter(() => {
+    discardIntent()
     closeSections?.()
     channelCreation.close()
     activity.close()
@@ -108,6 +114,7 @@ export function createSession(options: SessionOptions) {
   // These controllers report access through sync.reportAccess.
   const observeHistory = <T>(run: () => Promise<api.Result<T>>) => observeResponse(run)
   const channelAccess = createChannelAccess()
+  const stopPrefetchAccess = channelAccess.subscribe(change => prefetch.discard(change.channelId))
   const channelRevokeListeners = new Set<(channelId: string) => void>()
   const activity = createActivity({
     kind: id => isDm(id) ? 'dm' : channels.isOrdinary(id) ? 'channel' : undefined,
@@ -134,7 +141,11 @@ export function createSession(options: SessionOptions) {
       }
     },
     access: id => { channelAccess.grant(id); options.initialTimeline?.discard(id); dms?.access(id); unread.activityAccess(id); topics.activityAccess(id); channels.refreshOpen() },
-    reconcile: () => unread.activityReconcile(),
+    reconcile: () => {
+      const id = prefetch.channel
+      if (id !== undefined && !sync.get().channels[id]?.subscription?.confirmed) prefetch.discard(id)
+      unread.activityReconcile()
+    },
     random: options.sync?.random,
   })
   const isDm = (id: string) => dms?.get().rows.some(row => row.identity.id === id) ?? false
@@ -152,6 +163,7 @@ export function createSession(options: SessionOptions) {
   const unreadSource = options.unreadApi ?? unreadApi(organizationId, () => history?.get().historyGeneration)
   const topicComposition = createTopicSync({ ...options.sync, activity, channelAccess, selfId: options.selfId, organizationId,
     isDm, isKnownOrdinary: id => isKnownOrdinary(id), initialTimeline: options.initialTimeline,
+    topicIntent: { pool: prefetch, api: topicSource },
     api: { listChannelEvents: (channel, query) => observe(() => timeline.listChannelEvents(channel, query)),
       listMessages: (channel, query) => observe(() => timeline.listMessages(channel, query)),
       sendMessage: async (channel, body) => {
@@ -177,6 +189,7 @@ export function createSession(options: SessionOptions) {
       channelAccess,
       selfId: options.selfId,
       organizationId,
+      replyIntent: { pool: prefetch, api: replySource },
       repliesApi: {
         listReplyChain: (channel, anchor, query) => observeHistory(() => options.accountSignal
           ? replySource.listReplyChain(channel, anchor, query, options.accountSignal)
@@ -363,6 +376,7 @@ export function createSession(options: SessionOptions) {
   function retireOrganization() {
     if (closed || unavailable) return false
     unavailable = true
+    discardIntent()
     channelCreation.close()
     activity.close(); capabilities.close()
     channels.close()
@@ -406,15 +420,23 @@ export function createSession(options: SessionOptions) {
     terminal: r => !r.ok && accessOutcome('capabilities', 'current', api.normalizedFailure(r)) !== 'local_outcome',
   })
   activity.hold('capabilities', capabilities)
-  let historyEpoch = sync.get().historyEpoch
-  let connection = sync.get().connection, connected = sync.get().connected
+  let previousSync = sync.get()
   let openUnavailable = false
-  const stopSync = sync.subscribe(() => {
+  const stopSync = sync.subscribe((_changed, records) => {
     const state = sync.get()
-    if ((connection !== null && connection !== state.connection) || (connected && !state.connected)) sections.disconnected()
-    connection = state.connection; connected = state.connected
-    if (historyEpoch !== state.historyEpoch) {
-      historyEpoch = state.historyEpoch
+    const previous = previousSync
+    previousSync = state
+    const id = prefetch.channel
+    if (id !== undefined) {
+      const before = previous.channels[id], next = state.channels[id]
+      if (!state.running || !state.connected || state.session !== 'signed_in' || state.organization !== 'available' ||
+        previous.historyGeneration !== state.historyGeneration || previous.historyEpoch !== state.historyEpoch ||
+        (before?.watched && !next?.watched) || next?.state === 'unavailable' ||
+        (before && next && (before.versionEpoch !== next.versionEpoch || before.mutationSeq !== next.mutationSeq)) ||
+        records?.get(id)?.some(message => message.deleted)) prefetch.discard(id)
+    }
+    if ((previous.connection !== null && previous.connection !== state.connection) || (previous.connected && !state.connected)) sections.disconnected()
+    if (previous.historyEpoch !== state.historyEpoch) {
       dms?.resetHistory()
       navigationTargets.resetHistory()
       channels.resetHistory()
@@ -435,8 +457,8 @@ export function createSession(options: SessionOptions) {
         leftAccess.set(id, { role: roleFreshVersion, list: listFreshVersion })
       }
     }
-    const id = channels.get().selectedId
-    const nextUnavailable = id !== null && state.channels[id]?.state === 'unavailable'
+    const selectedId = channels.get().selectedId
+    const nextUnavailable = selectedId !== null && state.channels[selectedId]?.state === 'unavailable'
     if (nextUnavailable !== openUnavailable) {
       openUnavailable = nextUnavailable
       channels.refreshOpen()
@@ -479,6 +501,7 @@ export function createSession(options: SessionOptions) {
   const stopFollowing = channels.subscribe(() => {
     const id = channels.get().selectedId
     if (id === watched) return
+    if (id !== prefetch.channel) discardIntent()
     options.initialTimeline?.select(id)
     if (watched !== null) void sync.unwatch(watched)
     watched = id
@@ -494,6 +517,14 @@ export function createSession(options: SessionOptions) {
   sections.hold()
   return {
     sync, topics, replies, moveChain, replyCounts, unread, channels, channelCreation, sections, dms, navigationTargets, searchAnchor, searchSource,
+    prefetchIntent(target: IntentTarget, trigger: IntentTrigger) {
+      if (accessLifetime() !== 'current' || sync.get().session !== 'signed_in') return
+      if (target.kind === 'reply') return replies.prefetch(target.anchor, trigger)
+      if (target.kind === 'topic') return topics.prefetch(target.channelId, target.topicId, trigger)
+      if (channels.isOrdinary(target.channelId)) return topics.prefetch(target.channelId, undefined, trigger)
+    },
+    navigateIntent(previous: NavigationSnapshot, next: NavigationSnapshot) { prefetch.navigate(organizationId, previous, next) },
+    discardIntent,
     memberListAccess,
     onChannelRevoked(listener: (channelId: string) => void) {
       channelRevokeListeners.add(listener)
@@ -529,6 +560,8 @@ export function createSession(options: SessionOptions) {
     },
     close() {
       closed = true
+      discardIntent(); stopPrefetchAccess()
+      options.accountSignal?.removeEventListener('abort', discardIntent)
       channelCreation.close()
       stopActivity(); activity.close(); capabilities.close()
       navigationTargets.close(); replyCounts.close()

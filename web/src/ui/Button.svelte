@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { navigationIntentAction } from '../intent-prefetch.svelte'
+  import type { IntentTarget } from '../intent-prefetch'
   import type { Snippet } from 'svelte'
 
   export type ButtonVariant = 'primary' | 'secondary' | 'quiet' | 'icon'
@@ -16,6 +18,7 @@
     tabindex,
     testid,
     buttonRef = $bindable(null),
+    intentTarget,
     onclick,
     onkeydown,
     children,
@@ -32,13 +35,16 @@
     tabindex?: number
     testid?: string
     buttonRef?: HTMLButtonElement | null
+    intentTarget?: IntentTarget
     onclick?: (e: MouseEvent) => void
     onkeydown?: (e: KeyboardEvent) => void
     children?: Snippet
   } = $props()
+  const intent = navigationIntentAction()
 </script>
 
 <button
+  use:intent={disabled ? undefined : intentTarget}
   bind:this={buttonRef}
   class="ui-button ui-button--{variant}"
   {type}

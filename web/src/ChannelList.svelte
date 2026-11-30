@@ -441,6 +441,7 @@
     unreadCount={channelUnread !== null && channelUnread > 0 ? channelUnread : 0}
     mentionUnreadCount={channelMentionUnreadCount?.(c.id) ?? 0}
     expanded={isExpanded ? true : undefined}
+    intentTarget={{ kind: 'channel', channelId: c.id }}
     onclick={() => onselect(c.id)}
   >
     {#snippet children()}
@@ -452,6 +453,7 @@
           selected={activeTopicId === t.topicId}
           unreadCount={topicUnread !== null && topicUnread > 0 ? topicUnread : 0}
           mentionUnreadCount={topicUnreadCounts[t.topicId]?.mentionUnreadCount ?? 0}
+          intentTarget={onselecttopic ? { kind: 'topic', channelId: c.id, topicId: t.topicId } : undefined}
           onclick={() => onselecttopic?.(t.topicId)}
         />
       {/each}

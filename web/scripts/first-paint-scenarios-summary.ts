@@ -5,10 +5,12 @@ import {
   type NetworkProfileLabel,
   type PercentileSummary,
 } from './first-paint-summary.ts'
+import { classifyFirstPageCalls, type FirstPageCall } from './first-paint-intent.ts'
 
 export const accessSwitchBackScenarios = ['switch-back-confirmed', 'switch-back-unconfirmed', 'switch-back-revoked'] as const
 export type AccessSwitchBackScenario = typeof accessSwitchBackScenarios[number]
-export type FirstPaintScenario = 'load' | 'org-switch' | 'switch-back' | 'channel-first-visit' | AccessSwitchBackScenario
+export type FirstVisitScenario = 'channel-first-visit' | 'topic-first-open'
+export type FirstPaintScenario = 'load' | 'org-switch' | 'switch-back' | FirstVisitScenario | AccessSwitchBackScenario
 
 export function isAccessSwitchBackScenario(value: string): value is AccessSwitchBackScenario {
   return accessSwitchBackScenarios.some((scenario) => scenario === value)
@@ -62,10 +64,10 @@ ON CONFLICT (organization_id, account_id) DO NOTHING;`
 export function parseScenario(raw: string | undefined): FirstPaintScenario {
   const trimmed = raw?.trim()
   if (!trimmed || trimmed === 'load') return 'load'
-  if (trimmed === 'org-switch' || trimmed === 'switch-back' || trimmed === 'channel-first-visit' ||
+  if (trimmed === 'org-switch' || trimmed === 'switch-back' || trimmed === 'channel-first-visit' || trimmed === 'topic-first-open' ||
       isAccessSwitchBackScenario(trimmed)) return trimmed
   throw new Error(
-    `Invalid FIRST_PAINT_SCENARIO value "${trimmed}"; expected one of: load, org-switch, switch-back, channel-first-visit, ${accessSwitchBackScenarios.join(', ')}.`,
+    `Invalid FIRST_PAINT_SCENARIO value "${trimmed}"; expected one of: load, org-switch, switch-back, channel-first-visit, topic-first-open, ${accessSwitchBackScenarios.join(', ')}.`,
   )
 }
 
@@ -118,7 +120,7 @@ export function buildScenarioDataset<T extends Record<string, unknown>>(
     startingOrganizationId: ORG_A_ID,
     startingChannelId: HOT_CHANNEL_ID,
     targetOrganizationId: ORG_A_ID,
-    targetChannelId: CHANNEL_FIRST_VISIT_ID,
+    targetChannelId: scenario === 'topic-first-open' ? HOT_CHANNEL_ID : CHANNEL_FIRST_VISIT_ID,
   }
 }
 
@@ -157,6 +159,7 @@ export type PhaseMetricsSnapshot = {
   skeletonSeen: boolean
   wsResubscribedMs: number | null
   apiCalls: ScenarioApiCall[]
+  firstPageCalls?: FirstPageCall[]
 }
 
 export type ScenarioComparisonStatus = 'eligible' | 'INCONCLUSIVE'
@@ -273,10 +276,13 @@ export type ChannelFirstVisitRawCapture = {
   firstNamedRowMs: number | null
   apiCalls: ScenarioApiCall[]
   failureReason?: string | null
+  firstPageCalls?: FirstPageCall[]
+  targetTopicId?: string
 }
 
 export type ChannelFirstVisitOptions = {
   requireAuthorLookup?: boolean
+  intentDelayMs?: number
 }
 
 export type ChannelFirstVisitRunMetrics = {
@@ -291,10 +297,12 @@ export type ChannelFirstVisitRunMetrics = {
   authorsEndMs: number | null
   authorLag: number | null
   apiCalls: ScenarioApiCall[]
+  intentPrefetch?: ReturnType<typeof classifyFirstPageCalls>
+  targetTopicId?: string
 }
 
 export type ChannelFirstVisitCellSummary = {
-  scenario: 'channel-first-visit'
+  scenario: FirstVisitScenario
   network: NetworkProfileLabel
   rttMs: number | null
   cache: 'warm'
@@ -314,6 +322,7 @@ export type ChannelFirstVisitCellSummary = {
   authorLagP90: number | null
   targetChannelMatchedCount: number
   apiByPath: Record<string, ScenarioApiSummary>
+  intentPrefetch?: { hits: number; misses: number; extraRequestsPerSelection: number[] }
 }
 
 const ORG_B_CHANNEL_PATH_RE = new RegExp(
@@ -410,7 +419,8 @@ export function classifyChannelFirstVisitRun(
       c.path === '/api/v1/orgs/{org}/channels/{channel}/timeline' &&
       c.start >= 0,
   )
-  const timelineEndMs = timelineCall ? Number((timelineCall.start + timelineCall.duration).toFixed(2)) : null
+  const firstPage = raw.firstPageCalls && classifyFirstPageCalls(raw.firstPageCalls)
+  const timelineEndMs = firstPage ? firstPage.endMs : timelineCall ? Number((timelineCall.start + timelineCall.duration).toFixed(2)) : null
 
   const authorCalls =
     raw.firstNamedRowMs !== null
@@ -455,6 +465,8 @@ export function classifyChannelFirstVisitRun(
     authorsEndMs,
     authorLag,
     apiCalls: raw.apiCalls,
+    ...(raw.targetTopicId === undefined ? {} : { targetTopicId: raw.targetTopicId }),
+    ...(options.intentDelayMs && firstPage ? { intentPrefetch: firstPage } : {}),
   }
 }
 
@@ -651,6 +663,7 @@ export function summarizeAccessSwitchBackCell(
 export function summarizeChannelFirstVisitCell(
   network: ScenarioNetworkProfile,
   runs: ChannelFirstVisitRunMetrics[],
+  scenario: FirstVisitScenario = 'channel-first-visit',
 ): ChannelFirstVisitCellSummary {
   const valid = runs.filter((r) => r.valid)
   const invalidRuns = runs.length - valid.length
@@ -658,8 +671,10 @@ export function summarizeChannelFirstVisitCell(
   const comparisonStatus: ScenarioComparisonStatus = metEligible ? 'eligible' : 'INCONCLUSIVE'
   const ineligibleReason = metEligible ? null : invalidRuns > 0 ? 'failed_runs' : 'no_valid_runs'
   const authorLag = summarizeOptionalNumbers(valid.map((r) => r.authorLag))
+  const intent = valid.flatMap(run => run.intentPrefetch ? [run.intentPrefetch] : [])
+  const hits = intent.filter(selection => selection.hit).length
   return {
-    scenario: 'channel-first-visit',
+    scenario,
     network: network.label,
     rttMs: network.rttMs,
     cache: 'warm',
@@ -679,5 +694,7 @@ export function summarizeChannelFirstVisitCell(
     authorLagP90: authorLag?.p90 ?? null,
     targetChannelMatchedCount: valid.filter((r) => r.targetChannelMatched).length,
     apiByPath: summarizeApiCallsByPath(valid),
+    ...(intent.length ? { intentPrefetch: { hits, misses: intent.length - hits,
+      extraRequestsPerSelection: intent.map(selection => selection.extraRequests) } } : {}),
   }
 }

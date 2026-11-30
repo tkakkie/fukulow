@@ -15,7 +15,7 @@ import { deferred } from './topic-test-helpers'
 import { topicsAdapter } from './topics.svelte'
 import { unreadAdapter } from './unread.svelte'
 import Workspace from './Workspace.svelte'
-import { installMiniDom } from './svelte-dom-test-helpers'
+import { installMiniDom, MiniDomEvent } from './svelte-dom-test-helpers'
 
 const dom = installMiniDom()
 const GEN = '00000000-0000-4000-8000-000000000515'
@@ -30,7 +30,7 @@ async function step() {
   flushSync()
 }
 
-function mountWorkspace(opts?: { withUnread?: boolean }) {
+function mountWorkspace(opts?: { withUnread?: boolean; intentPrefetch?: boolean }) {
   const net = fakeNetwork()
   const options = net.options('me')
   const timelineCalls: string[] = []
@@ -96,6 +96,7 @@ function mountWorkspace(opts?: { withUnread?: boolean }) {
     selfId: 'me',
     initialRole: 'admin',
     onEnded: vi.fn(),
+    organizationId: opts?.intentPrefetch ? 'org-1' : undefined,
     ...options,
     dmsApi: {
       changes: async ({ lane }) => ok({ dms: dmRows.map(({ id, kind, peer }) => ({ id, kind, peer })), next_cursor: lane, caught_up: true }),
@@ -110,6 +111,11 @@ function mountWorkspace(opts?: { withUnread?: boolean }) {
   const repliesCache = new Map<string, ReturnType<typeof repliesAdapter>>()
   const unreadCache = new Map<string, ReturnType<typeof unreadAdapter>>()
   const sessionModel = {
+    ...(opts?.intentPrefetch ? {
+      prefetchIntent: rawSession.prefetchIntent,
+      navigateIntent: rawSession.navigateIntent,
+      discardIntent: rawSession.discardIntent,
+    } : {}),
     sync,
     channels,
     dms,
@@ -220,6 +226,31 @@ function mountWorkspace(opts?: { withUnread?: boolean }) {
     },
   }
 }
+
+it('waits for pointer-down on a Channel row and shows its prefetched rows only after subscribed', async () => {
+  vi.useFakeTimers()
+  const w = mountWorkspace({ intentPrefetch: true })
+  try {
+    await w.init()
+    const row = w.host.querySelector('[data-channel-id="c2"] button.ui-list-row')!
+    row.dispatchEvent(new MiniDomEvent('pointerenter'))
+    row.dispatchEvent(new MiniDomEvent('pointermove', { bubbles: true }))
+    await vi.advanceTimersByTimeAsync(500)
+    expect(w.timelineCalls.filter(id => id === 'c2')).toHaveLength(0)
+
+    row.dispatchEvent(Object.assign(new MiniDomEvent('pointerdown', { bubbles: true }), { button: 0, isPrimary: true }))
+    await step()
+    expect(w.timelineCalls.filter(id => id === 'c2')).toHaveLength(1)
+    expect(w.net.subscribeCount('c2')).toBe(0)
+    row.dispatchEvent(new MiniDomEvent('click', { bubbles: true }))
+    await step()
+    expect(w.host.querySelector('#main-content [data-message-id="c2-m1"]')).toBeNull()
+    w.net.subscribed('c2', 1)
+    await step()
+    expect(w.host.querySelector('#main-content [data-message-id="c2-m1"]')).not.toBeNull()
+    expect(w.timelineCalls.filter(id => id === 'c2')).toHaveLength(1)
+  } finally { w.cleanup() }
+})
 
 describe('retained windows UI (#1183)', () => {
   it('shows retained rows immediately before subscription confirmation on warm switch-back for a known-ordinary Channel without listTimeline refetch, then reconciles replay', async () => {

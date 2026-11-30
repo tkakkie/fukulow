@@ -1,6 +1,7 @@
 import * as api from './api'
 import { createChannelAccess, type ChannelAccess } from './channel-access'
 import { createRequestDeadlines } from './request-deadlines'
+import type { IntentPrefetch, IntentTrigger, ReplyIntentAnchor } from './intent-prefetch'
 import { knownMessageState } from './identity-order'
 import { observeGeneration } from './observe-generation'
 import { isBelowMutationFloor, observeReadAccess } from './projection-read-fences'
@@ -13,12 +14,13 @@ type Sync = ReturnType<typeof createSync>
 export type RepliesApi = {
   listReplyChain(channel: string, anchor: string, query?: ReplyChainQuery, signal?: AbortSignal): Promise<Result<ReplyChainPage>>
 }
+export type ReplyIntentOptions = { pool: IntentPrefetch; api: RepliesApi }
 export const repliesApi = (organizationId: string): RepliesApi => ({
   listReplyChain: (channel, anchor, query, signal) => api.listReplyChain(organizationId, channel, anchor, query, undefined, signal),
 })
 // Half a default page leaves context on both sides of a descendant in one read.
 const ANCHOR_CONTEXT = 25
-const beforeAnchor = (anchor: Message) => anchor.reply_root_id ? Math.max(0, anchor.created_seq - ANCHOR_CONTEXT) : 0
+const beforeAnchor = (anchor: ReplyIntentAnchor) => anchor.reply_root_id ? Math.max(0, anchor.created_seq - ANCHOR_CONTEXT) : 0
 const observedThrough = (c: ChannelState | undefined) => Math.max(c?.cursor ?? 0, c?.heldThrough ?? 0)
 const chain = (anchor: Message, channel: ChannelState | undefined) => ({ anchor, anchorCurrent: true, openedThrough: channel?.cursor ?? 0, rootId: anchor.reply_root_id ?? anchor.id,
   messages: new Map<string, Message>([[anchor.id, anchor]]),
@@ -36,7 +38,7 @@ const chain = (anchor: Message, channel: ChannelState | undefined) => ({ anchor,
 type Chain = ReturnType<typeof chain>
 
 /** One open chain per Channel; projection records settle sends but never enter sync's confirmed window. */
-export function createReplies(sync: Sync, options: { api: RepliesApi; requestTimeoutMs?: number; channelAccess?: ChannelAccess }) {
+export function createReplies(sync: Sync, options: { api: RepliesApi; requestTimeoutMs?: number; channelAccess?: ChannelAccess; intent?: ReplyIntentOptions }) {
   const channelAccess = options.channelAccess ?? sync.channelAccess ?? createChannelAccess()
   const canonical = (channel: string, held: Message | undefined, incoming: Message) =>
     knownMessageState(sync.get().channels[channel], held, incoming)
@@ -177,17 +179,28 @@ export function createReplies(sync: Sync, options: { api: RepliesApi; requestTim
     w.read = token; w.loading = true; w.error = false; notify(new Set([channel]))
     const isCurrent = () => current(channel, w) && channelAccess.isCurrent(channel, accessGen) && w.read === token && sync.get().channels[channel]?.versionEpoch === versionEpoch
     const anchor = w.anchor.id, generation = sync.get().historyGeneration
+    const intent = !w.restart && requestedW === undefined && sync.get().channels[channel]?.subscription?.confirmed
+      ? options.intent?.pool.take('reply', channel, anchor) : undefined
+    const networkFailure: Result<ReplyChainPage> = { ok: false, kind: 'network' }
+    const run = () => options.api.listReplyChain(channel, anchor, { history_generation: generation, as_of_seq: requestedW, after_seq: requestedAfter })
+    let reused = false
     const operation = channelAccess.defer(
       channel,
       accessGen,
-      () => options.api.listReplyChain(channel, anchor, { history_generation: generation, as_of_seq: requestedW, after_seq: requestedAfter }),
-      { ok: false, kind: 'network' } as Result<ReplyChainPage>,
+      intent ? async () => {
+        const prefetched = await intent.result
+        if (!isCurrent()) return networkFailure
+        if (prefetched && !intent.signal.aborted) { reused = true; return prefetched }
+        return run()
+      } : run,
+      networkFailure,
       isCurrent,
     )
     observeReadAccess(sync, operation, session, () => sessionToken)
     const apply = operation.then(result => {
       if (!isCurrent()) return
       w.loading = false
+      if (reused && intent?.signal.aborted) return readMore(channel, restarted)
       const observed = observeGeneration(sync, result, data => {
         const generation = data.history_generation
         if (generation !== undefined) return { generation }
@@ -264,7 +277,7 @@ export function createReplies(sync: Sync, options: { api: RepliesApi; requestTim
       },
     })
     try { await Promise.race([apply, deadline.until]) }
-    finally { deadline.clear() }
+    finally { intent?.release(); deadline.clear() }
   }
   function loadMore(channel: string): Promise<void> {
     const w = chains.get(channel)
@@ -299,6 +312,19 @@ export function createReplies(sync: Sync, options: { api: RepliesApi; requestTim
       let value = snapshots.get(channel)
       if (!value) snapshots.set(channel, value = snapshot(channel))
       return value
+    },
+    prefetch(anchor: ReplyIntentAnchor, trigger: IntentTrigger) {
+      const { intent } = options
+      const channel = anchor.channel_id, state = sync.get(), c = state.channels[channel]
+      const generation = state.historyGeneration
+      if (!intent || !generation || !c?.subscription?.confirmed || channelAccess.isBlocked(channel) ||
+        anchor.deleted || c.versions[anchor.id]?.[1] || anchor.version < (c.moveSeq ?? 0)) return
+      const old = chains.get(channel)
+      if (old?.rootId === (anchor.reply_root_id ?? anchor.id) &&
+        (old.messages.has(anchor.id) || old.anchor.id === anchor.id || old.rootId === anchor.id)) return
+      const id = anchor.id, after = beforeAnchor(anchor)
+      return intent.pool.start('reply', channel, id, trigger, generation, signal =>
+        intent.api.listReplyChain(channel, id, { history_generation: generation, after_seq: after }, signal))
     },
     async open(channel: string, anchor: Message) {
       if (anchor.channel_id !== channel || closed || !sync.get().running || sync.get().organization !== 'available' ||

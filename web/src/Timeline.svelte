@@ -595,6 +595,7 @@
             replyCount={replyCounts[line.message.reply_root_id ?? line.message.id] ?? null}
             focusable
             rovingTabindex={rovingRowId === line.message.id ? 0 : -1}
+            replyIntentAnchor={line.message}
             onopenreplies={onopenreplies && !targetUnavailable
               ? (opener) => onopenreplies(line.message, opener)
               : undefined}
@@ -614,6 +615,7 @@
             {resolveMentionName}
             mentionUnreadCount={uState?.topics[line.topicId]?.mentionUnreadCount ?? 0}
             unreadCount={topicUnread !== null && topicUnread > 0 ? topicUnread : 0}
+            intentTarget={onopentopic && !targetUnavailable ? { kind: 'topic', channelId, topicId: line.topicId } : undefined}
             onclick={() => onopentopic?.(line.topicId)}
             onretry={!targetUnavailable && line.summaryError === 'retryable' && topics
               ? () => void topics.retrySummary(line.topicId).catch(console.error)

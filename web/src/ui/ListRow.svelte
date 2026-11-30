@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { navigationIntentAction } from '../intent-prefetch.svelte'
+  import type { IntentTarget } from '../intent-prefetch'
   import type { Snippet } from 'svelte'
   import Badge from './Badge.svelte'
 
@@ -12,6 +14,7 @@
     unreadCount = 0,
     mentionUnreadCount = 0,
     expanded,
+    intentTarget,
     onclick,
     children,
   }: {
@@ -22,15 +25,18 @@
     unreadCount?: number
     mentionUnreadCount?: number
     expanded?: boolean
+    intentTarget?: IntentTarget
     onclick?: () => void
     children?: Snippet
   } = $props()
+  const intent = navigationIntentAction()
 
   const marker = $derived(prefix ?? (kind === 'channel' ? '#' : '💬'))
 </script>
 
 <div class="ui-list-row-group" class:ui-list-row-group--topic={kind === 'topic'}>
   <button
+    use:intent={intentTarget}
     type="button"
     class="ui-list-row"
     aria-current={selected ? 'true' : undefined}

@@ -78,7 +78,7 @@ export function checkFirstPaintEligibility(results: readonly unknown[]): { ok: b
     const scenario = result.scenario === undefined ? 'load' : result.scenario
     const accessSwitchBack = typeof scenario === 'string' && isAccessSwitchBackScenario(scenario)
     if (!accessSwitchBack && scenario !== 'load' && scenario !== 'org-switch' &&
-        scenario !== 'switch-back' && scenario !== 'channel-first-visit') {
+        scenario !== 'switch-back' && scenario !== 'channel-first-visit' && scenario !== 'topic-first-open') {
       fail('Unknown first-paint scenario')
       continue
     }
@@ -107,11 +107,11 @@ export function checkFirstPaintEligibility(results: readonly unknown[]): { ok: b
       fail(`${scenario} requires non-empty summaries`)
       continue
     }
-    const firstVisit = scenario === 'channel-first-visit'
+    const firstVisit = scenario === 'channel-first-visit' || scenario === 'topic-first-open'
     const needsCaptureData = scenario === 'load' || firstVisit
     const checkRawCounts = accessSwitchBack || needsCaptureData || Object.hasOwn(result, 'rawCells')
     const rawCells = isRecord(result.rawCells) ? result.rawCells : undefined
-    if (firstVisit && !isRecord(result.channelFirstVisitSetup)) {
+    if (scenario === 'channel-first-visit' && !isRecord(result.channelFirstVisitSetup)) {
       fail('channel-first-visit requires channelFirstVisitSetup')
     }
 

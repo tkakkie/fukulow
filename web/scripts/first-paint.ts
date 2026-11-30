@@ -31,6 +31,7 @@ import {
   measureSwitchBackRun,
   verifySwitchBackExpectedRowCount,
 } from './first-paint-scenarios.ts'
+import { parseIntentDelay } from './first-paint-intent.ts'
 import {
   ORG_B_MEMBER_SETUP_SQL,
   SCENARIO_WARMUP_RUNS,
@@ -285,6 +286,7 @@ export function installFirstPaintProbe({
     trackSkeleton?: boolean
     snapshotPreviousRows?: boolean
     switchBackExpectedRowCount?: number | null
+    topicView?: boolean
   }
   let currentExpectedOrg = expectedOrg
   let currentExpectedChannel: string | null = expectedChannel
@@ -293,6 +295,7 @@ export function installFirstPaintProbe({
   let ignoreMessageIds: Set<string> | null = null
   let trackSkeleton = false
   let switchBackExpectedRowCount: number | null = null
+  let rowSelector = '.timeline-list .timeline-list__item'
   let phaseEpoch = 0
   let pendingSwitchBackPaintRaf = false
   let accessRefreshHold: Promise<void> | undefined
@@ -617,7 +620,7 @@ export function installFirstPaintProbe({
       }
     }
     if (state.timelineVisibleMs === null) {
-      const items = document.querySelectorAll('.timeline-list .timeline-list__item')
+      const items = document.querySelectorAll(rowSelector)
       if (Array.from(items).some((el) => !isIgnoredRow(el) && isVisibleRow(el))) {
         state.timelineVisibleMs = performance.now()
         if (switchBackExpectedRowCount === null) {
@@ -630,7 +633,7 @@ export function installFirstPaintProbe({
       }
     }
     // Track each row element through メンバー -> named and retain numeric geometry deltas only.
-    const rows = document.querySelectorAll('.timeline-list .timeline-list__item')
+    const rows = document.querySelectorAll(rowSelector)
     for (const row of Array.from(rows)) {
       if (isIgnoredRow(row)) continue
       const sender = row.querySelector('.ui-message-row__sender')
@@ -736,6 +739,7 @@ export function installFirstPaintProbe({
     templateAnyChannel = Boolean(opts.templateAnyChannel)
     expectedUrlPrefix = opts.expectedUrlPrefix ?? null
     trackSkeleton = Boolean(opts.trackSkeleton)
+    rowSelector = opts.topicView ? '#main-content .topic-view__list .topic-view__item[data-message-id]' : '.timeline-list .timeline-list__item'
     switchBackExpectedRowCount =
       typeof opts.switchBackExpectedRowCount === 'number' ? opts.switchBackExpectedRowCount : null
     const needsSwitchBackObserver = switchBackExpectedRowCount !== null
@@ -1239,7 +1243,9 @@ async function main(): Promise<void> {
   const scenario = parseScenario(process.env.FIRST_PAINT_SCENARIO)
   const accessSwitchBack = isAccessSwitchBackScenario(scenario) ? scenario : null
   const revoked = accessSwitchBack === 'switch-back-revoked'
-  const requireAuthorLookup = parseRequireAuthorLookup(process.env.FIRST_PAINT_REQUIRE_AUTHOR_LOOKUP)
+  const requireAuthorLookup = scenario === 'topic-first-open' ? false : parseRequireAuthorLookup(process.env.FIRST_PAINT_REQUIRE_AUTHOR_LOOKUP)
+  const intentDelayMs = scenario === 'channel-first-visit' || scenario === 'topic-first-open'
+    ? parseIntentDelay(process.env.FIRST_PAINT_INTENT_DELAY_MS) : 0
   mkdirSync(outDir, { recursive: true })
   if (
     !process.env.DOCKER_CONFIG &&
@@ -1659,13 +1665,13 @@ async function main(): Promise<void> {
             rawCells,
           }
           writeFileSync(resultsPath, JSON.stringify(report, null, 2))
-        } else {
+        } else if (scenario === 'channel-first-visit' || scenario === 'topic-first-open') {
           const rawCells: Record<string, ChannelFirstVisitRunMetrics[]> = {}
           const summaries: ChannelFirstVisitCellSummary[] = []
 
           for (const net of networkProfiles) {
             console.log(
-              `Measuring scenario=channel-first-visit network=${net.label} (${SCENARIO_WARMUP_RUNS} warm-up + ${runsPerCell} recorded runs, requireAuthorLookup=${requireAuthorLookup})...`,
+              `Measuring scenario=${scenario} network=${net.label} (${SCENARIO_WARMUP_RUNS} warm-up + ${runsPerCell} recorded runs, requireAuthorLookup=${requireAuthorLookup})...`,
             )
             for (let w = 1; w <= SCENARIO_WARMUP_RUNS; w++) {
               await measureChannelFirstVisitRun({
@@ -1676,6 +1682,8 @@ async function main(): Promise<void> {
                 network: net,
                 runNumber: -w,
                 requireAuthorLookup,
+                scenario,
+                intentDelayMs,
                 installProbe: installFirstPaintProbe,
               })
             }
@@ -1690,13 +1698,15 @@ async function main(): Promise<void> {
                   network: net,
                   runNumber: i,
                   requireAuthorLookup,
+                  scenario,
+                  intentDelayMs,
                   installProbe: installFirstPaintProbe,
                 }),
               )
             }
-            const cellKey = `channel-first-visit|${net.label}|warm`
+            const cellKey = `${scenario}|${net.label}|warm`
             rawCells[cellKey] = runs
-            summaries.push(summarizeChannelFirstVisitCell(net, runs))
+            summaries.push(summarizeChannelFirstVisitCell(net, runs, scenario))
           }
 
           const report = {
@@ -1705,6 +1715,7 @@ async function main(): Promise<void> {
             scenarioWarmupRunsPerProfile: SCENARIO_WARMUP_RUNS,
             scenarioOptions: {
               requireAuthorLookup,
+              ...(intentDelayMs > 0 ? { intentDelayMs } : {}),
             },
             summaries,
             rawCells,

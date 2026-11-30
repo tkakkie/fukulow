@@ -748,6 +748,7 @@
             replyCount={replyCounts[m.reply_root_id ?? m.id] ?? null}
             focusable
             rovingTabindex={rovingRowId === m.id ? 0 : -1}
+            replyIntentAnchor={m}
             onopenreplies={onopenreplies && !targetUnavailable
               ? (opener) => onopenreplies(m, opener)
               : undefined}

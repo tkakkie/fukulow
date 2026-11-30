@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { navigationIntentAction } from '../intent-prefetch.svelte'
+  import type { IntentTarget } from '../intent-prefetch'
   import type { Message } from '../api'
   import { mentionText, type MentionName } from '../mentions'
   import Badge from './Badge.svelte'
@@ -14,6 +16,7 @@
     resolveMentionName,
     mentionUnreadCount = 0,
     unreadCount = 0,
+    intentTarget,
     onclick,
     onretry,
   }: {
@@ -26,13 +29,16 @@
     resolveMentionName?: MentionName
     mentionUnreadCount?: number
     unreadCount?: number
+    intentTarget?: IntentTarget
     onclick?: () => void
     onretry?: () => void
   } = $props()
+  const intent = navigationIntentAction()
 </script>
 
 <div class="ui-topic-summary-group">
   <button
+    use:intent={intentTarget}
     type="button"
     data-topic-id={topicId}
     aria-current={selected ? 'true' : undefined}

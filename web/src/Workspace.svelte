@@ -2,6 +2,7 @@
   import { onDestroy, tick, untrack } from 'svelte'
   import type { Navigation } from './navigation'
   import { navigationAdapter } from './navigation.svelte'
+  import { provideNavigationIntent } from './intent-prefetch.svelte'
   import type { SearchPresentation } from './search-anchor.svelte'
   import { MediaQuery } from 'svelte/reactivity'
   import { BREAKPOINT_QUERIES, resolveViewportClass, type ViewportClass } from './breakpoints'
@@ -89,6 +90,19 @@
     onannounce?: (message: string) => void
     searchSource?: SearchSource
   } = $props()
+
+  provideNavigationIntent((target, trigger) => session.prefetchIntent?.(target, trigger))
+
+  $effect(() => {
+    const owner = session
+    let previous = navigation.get()
+    const unsubscribe = navigation.subscribe(() => {
+      const next = navigation.get()
+      owner.navigateIntent?.(previous, next)
+      previous = next
+    })
+    return () => { unsubscribe(); owner.discardIntent?.() }
+  })
 
   const channels = $derived(session.channels)
   const creationAccess = $derived(channels.creationAccess)

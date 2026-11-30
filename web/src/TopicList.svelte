@@ -10,6 +10,7 @@
 
   let {
     topics,
+    channelId,
     resolveMentionName,
     unread = null,
     activeTopicId = null,
@@ -79,6 +80,7 @@
               {resolveMentionName}
               mentionUnreadCount={uState?.topics[t.topicId]?.mentionUnreadCount ?? 0}
               unreadCount={topicUnread !== null && topicUnread > 0 ? topicUnread : 0}
+              intentTarget={channelId && !unavailable ? { kind: 'topic', channelId, topicId: t.topicId } : undefined}
               onclick={() => onselecttopic(t.topicId)}
               onretry={!unavailable && !state.unavailable && t.summaryError === 'retryable'
                 ? () => void topics.retrySummary(t.topicId)

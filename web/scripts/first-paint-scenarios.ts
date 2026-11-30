@@ -1,6 +1,7 @@
 // Playwright/CDP runners and in-page extraction for first-paint perceived-speed scenarios (#1184, #1183, #1181).
 import { setTimeout as delay } from 'node:timers/promises'
 import type { APIRequestContext, Browser, CDPSession, Page } from '@playwright/test'
+import { selectFirstVisitTargetInPage } from './first-paint-intent.ts'
 import {
   CHANNEL_FIRST_VISIT_ID,
   HOT_CHANNEL_ID,
@@ -20,6 +21,7 @@ import {
   isOrgBChannelPathname,
   resolveSwitchBackPostClickFailure,
   type ChannelFirstVisitRunMetrics,
+  type FirstVisitScenario,
   type OrgSwitchRunMetrics,
   type PhaseMetricsSnapshot,
   type ScenarioApiCall,
@@ -69,10 +71,13 @@ export async function verifySwitchBackExpectedRowCount(
 
 export async function extractPhaseMetricsInPage(args: {
   settleTimeoutMs: number
+  firstPage?: { path: string; apiStartIndex: number }
 }): Promise<PhaseMetricsSnapshot> {
   type RawPhaseApiCall = {
     method: string
     path: string
+    rawPathname: string
+    search: string
     start: number
     end: number | null
     status: number
@@ -95,11 +100,18 @@ export async function extractPhaseMetricsInPage(args: {
   ).__fp345
 
   const trackedCalls = s.apiCalls.slice(s.phaseApiStartIndex)
-  if (args.settleTimeoutMs > 0 && trackedCalls.some((c) => c.end === null)) {
+  const firstPage = args.firstPage
+  const firstPageCalls = firstPage && s.apiCalls.slice(firstPage.apiStartIndex).filter(call => {
+    if (call.method !== 'GET' || call.rawPathname !== firstPage.path) return false
+    const query = new URLSearchParams(call.search)
+    return !['as_of_seq', 'before_position', 'after_position', 'before_seq'].some(key => query.has(key))
+  })
+  const settling = firstPageCalls ? [...trackedCalls, ...firstPageCalls] : trackedCalls
+  if (args.settleTimeoutMs > 0 && settling.some((c) => c.end === null)) {
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
       await Promise.race([
-        Promise.all(trackedCalls.map((c) => c.done)),
+        Promise.all(settling.map((c) => c.done)),
         new Promise<void>((resolve) => {
           timer = setTimeout(resolve, args.settleTimeoutMs)
         }),
@@ -132,6 +144,11 @@ export async function extractPhaseMetricsInPage(args: {
     skeletonSeen: Boolean(s.skeletonSeen),
     wsResubscribedMs: rel(s.wsSubscribedMs),
     apiCalls,
+    ...(firstPageCalls ? { firstPageCalls: firstPageCalls.map(call => ({
+      beforeClick: call.start < origin,
+      endMs: rel(call.end ?? performance.now())!,
+      status: call.end === null ? 0 : call.status,
+    })) } : {}),
   }
 }
 
@@ -543,9 +560,13 @@ export async function measureChannelFirstVisitRun(options: {
   network: ScenarioNetworkProfile
   runNumber: number
   requireAuthorLookup?: boolean
+  scenario?: FirstVisitScenario
+  intentDelayMs?: number
   installProbe: (args: { expectedOrg: string; expectedChannel: string }) => void
 }): Promise<ChannelFirstVisitRunMetrics> {
-  const classifyOptions = { requireAuthorLookup: options.requireAuthorLookup }
+  const topic = options.scenario === 'topic-first-open'
+  const intentDelayMs = options.intentDelayMs ?? 0
+  const classifyOptions = { requireAuthorLookup: options.requireAuthorLookup, intentDelayMs }
   const context = await options.browser.newContext({
     viewport: options.viewport,
     storageState: options.storageState,
@@ -566,48 +587,20 @@ export async function measureChannelFirstVisitRun(options: {
       timeout: SCENARIO_TIMEOUT_MS,
     })
     await waitForStartTimeline(page, SCENARIO_TIMEOUT_MS)
-    await page.waitForSelector(`li.channel-list__item[data-channel-id="${CHANNEL_FIRST_VISIT_ID}"] button.ui-list-row`, {
+    const buttonSelector = topic ? '#main-content button.ui-topic-summary[data-topic-id]'
+      : `li.channel-list__item[data-channel-id="${CHANNEL_FIRST_VISIT_ID}"] button.ui-list-row`
+    await page.waitForSelector(buttonSelector, {
       state: 'attached',
       timeout: SCENARIO_TIMEOUT_MS,
     })
     await delay(SCENARIO_SETTLE_MS)
 
-    // Step 2: Apply RTT profile only for the timed first visit to chan-a-51 (unknown deactivated senders).
+    // Apply RTT only to the uncached selection, including its optional intent delay.
     await applyRttProfile(cdp, options.network)
 
     const clickedTarget = await page.evaluate(
-      ({ orgA, targetChannelId }) => {
-        const btn = document.querySelector<HTMLButtonElement>(
-          `li.channel-list__item[data-channel-id="${targetChannelId}"] button.ui-list-row`,
-        )
-        if (!btn) return { ok: false as const, reason: 'target_channel_button_not_found' }
-        const probe = (
-          window as unknown as {
-            __fp345?: {
-              beginPhase?: (opts: {
-                expectedOrg: string
-                expectedChannel?: string | null
-                templateAnyChannel?: boolean
-                expectedUrlPrefix?: string | null
-                trackSkeleton?: boolean
-                snapshotPreviousRows?: boolean
-              }) => number
-            }
-          }
-        ).__fp345
-        if (!probe?.beginPhase) return { ok: false as const, reason: 'probe_not_ready' }
-        probe.beginPhase({
-          expectedOrg: orgA,
-          expectedChannel: targetChannelId,
-          templateAnyChannel: false,
-          expectedUrlPrefix: `/o/${orgA}/c/${targetChannelId}`,
-          trackSkeleton: false,
-          snapshotPreviousRows: true,
-        })
-        btn.click()
-        return { ok: true as const }
-      },
-      { orgA: ORG_A_ID, targetChannelId: CHANNEL_FIRST_VISIT_ID },
+      selectFirstVisitTargetInPage,
+      { orgA: ORG_A_ID, targetChannelId: topic ? HOT_CHANNEL_ID : CHANNEL_FIRST_VISIT_ID, buttonSelector, topic, intentDelayMs },
     )
 
     if (!clickedTarget.ok) {
@@ -625,7 +618,7 @@ export async function measureChannelFirstVisitRun(options: {
       )
     }
 
-    const expectedTargetPath = `/o/${ORG_A_ID}/c/${CHANNEL_FIRST_VISIT_ID}`
+    const expectedTargetPath = clickedTarget.pathname
     let failureReason: string | null = null
     try {
       await page.waitForFunction(
@@ -658,6 +651,7 @@ export async function measureChannelFirstVisitRun(options: {
 
     const snapshot = await page.evaluate(extractPhaseMetricsInPage, {
       settleTimeoutMs: failureReason ? 500 : 2_000,
+      firstPage: clickedTarget.firstPage,
     })
     return classifyChannelFirstVisitRun(
       {
@@ -667,6 +661,8 @@ export async function measureChannelFirstVisitRun(options: {
         timelinePaintedMs: snapshot.timelinePaintedMs,
         firstNamedRowMs: snapshot.firstNamedRowMs,
         apiCalls: snapshot.apiCalls,
+        firstPageCalls: snapshot.firstPageCalls,
+        targetTopicId: clickedTarget.topicId,
         failureReason,
       },
       classifyOptions,

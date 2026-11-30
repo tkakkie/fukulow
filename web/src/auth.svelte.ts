@@ -14,7 +14,7 @@ import { startInitialSelection } from './initial-timeline'
 import type { Navigation } from './navigation'
 import type { createChannelMembers } from './channel-members'
 import { channelsAdapter, type ChannelsAdapter } from './channels.svelte'
-import { createSession, createSessionEndReporter, startInitialChannels, type SessionOptions } from './session'
+import { createSession, createSessionEndReporter, startInitialChannels, type Session, type SessionOptions } from './session'
 import { initCore } from '#sync-core'
 import { dmsAdapter, type DmsAdapter } from './dms.svelte'
 import { createMembers, watchMemberAccess, type MemberListAccess } from './members'
@@ -31,6 +31,9 @@ import type { SearchSource } from './search-source'
 export type { AuthState } from './auth'
 type InitialSelection = Pick<SessionOptions, 'initialTimeline' | 'initialChannelHint'>
 export type SessionModel = {
+  prefetchIntent?: Session['prefetchIntent']
+  navigateIntent?: Session['navigateIntent']
+  discardIntent?: Session['discardIntent']
   watchAuthors?(authors: Parameters<typeof watchAuthorScope>[2]): () => void
   holdActivity?(key: string, target: ActivityTarget): unknown
   dms?: DmsAdapter
@@ -77,6 +80,9 @@ const defaults: AuthDeps = {
     const replyAdapters = new Map<string, RepliesAdapter>()
     const unreadAdapters = new Map<string, UnreadAdapter>()
     return {
+      prefetchIntent: session.prefetchIntent,
+      navigateIntent: session.navigateIntent,
+      discardIntent: session.discardIntent,
       watchAuthors: authors => watchAuthorScope(session.channels, session.sync, authors),
       holdActivity: session.holdActivity,
       memberListAccess: session.memberListAccess,
