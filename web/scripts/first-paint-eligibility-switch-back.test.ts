@@ -13,9 +13,11 @@ import {
 const [confirmed, unconfirmed, revoked] = accessSwitchBackScenarios
 const cellKey = (scenario: AccessSwitchBackScenario, rtt = 0) => `${scenario}|rtt-${rtt}ms|warm`
 
-function reportFor(scenario: AccessSwitchBackScenario) {
+function reportFor(
+  scenario: AccessSwitchBackScenario,
+  rttProfilesMs = scenario === revoked ? [0] : [0, 80, 250],
+) {
   const isRevoked = scenario === revoked
-  const rttProfilesMs = isRevoked ? [0] : [0, 80, 250]
   const runsPerCell = 2
   const cells = rttProfilesMs.map((rttMs) => {
     const network: ScenarioNetworkProfile = { label: `rtt-${rttMs}ms`, rttMs, cdp: null }
@@ -65,8 +67,23 @@ test('rejects a missing or extra switch-back summary key relative to the recorde
     `Result 1: ${key}: missing summary`,
   ])
   expect(checkFirstPaintEligibility([{ ...report, rttProfilesMs: [0, 250] }]).failures).toEqual([
+    expect.stringContaining('requires RTT profiles of 0, 80, and 250 ms'),
     `Result 1: ${key}: unexpected summary`,
   ])
+})
+
+test.each([confirmed, unconfirmed])('requires the exact RTT set for %s', (scenario) => {
+  for (const profiles of [[0], [0, 80, 250, 500]]) {
+    expect(checkFirstPaintEligibility([reportFor(scenario, profiles)])).toEqual({
+      ok: false, failures: [`Result 1: ${scenario} requires RTT profiles of 0, 80, and 250 ms`],
+    })
+  }
+  const report = reportFor(scenario, [250, 0, 80])
+  expect(checkFirstPaintEligibility([report]).ok).toBe(true)
+  for (const rttProfilesMs of [[0, 80, 250, 250], [0, 80, 80]]) {
+    expect(checkFirstPaintEligibility([{ ...report, rttProfilesMs }]).failures)
+      .toContain(`Result 1: ${scenario} requires RTT profiles of 0, 80, and 250 ms`)
+  }
 })
 
 test('requires the after arm and a single 0 ms RTT for the revoked control', () => {
@@ -78,9 +95,9 @@ test('requires the after arm and a single 0 ms RTT for the revoked control', () 
   ])
 })
 
-test.each([confirmed, unconfirmed])('requires passing HTTP and WebSocket self-tests for every %s cell', (scenario) => {
+test.each(accessSwitchBackScenarios)('requires passing HTTP and WebSocket self-tests for every %s cell', (scenario) => {
   const report = reportFor(scenario)
-  const key = cellKey(scenario, 80)
+  const key = cellKey(scenario, scenario === revoked ? 0 : 80)
   const check = report.delayProxy.selfTests[key]!
   for (const protocol of ['http', 'websocket'] as const) {
     for (const reading of [{ ...check[protocol], passed: false }, undefined]) {
@@ -117,6 +134,54 @@ test('reports summary exposure when the raw cell is missing', () => {
   expect(checkFirstPaintEligibility([{ ...report, rawCells: {} }]).failures).toEqual([
     `Result 1: ${unconfirmed}: exposure_observed`,
   ])
+})
+
+test.each(accessSwitchBackScenarios)('rejects missing and unrecognized arms for %s', (scenario) => {
+  const { arm, ...report } = reportFor(scenario)
+  const requirement = scenario === revoked ? 'the after arm' : 'the before or after arm'
+  for (const invalidReport of [report, { ...report, arm: 'unknown' }]) {
+    expect(checkFirstPaintEligibility([invalidReport])).toEqual({
+      ok: false, failures: [`Result 1: ${scenario} requires ${requirement}`],
+    })
+  }
+})
+
+test('reports unconfirmed early paint even with a missing or unrecognized arm', () => {
+  const { arm, ...report } = reportFor(unconfirmed)
+  report.rawCells[cellKey(unconfirmed)]![0]!.rowPaintedBeforeSubscribed = true
+  for (const invalidReport of [report, { ...report, arm: 'unknown' }]) {
+    expect(checkFirstPaintEligibility([invalidReport])).toEqual({
+      ok: false, failures: [`Result 1: ${unconfirmed}: exposure_observed`],
+    })
+  }
+})
+
+test.each(accessSwitchBackScenarios)('requires an explicit false summary exposure flag for %s', (scenario) => {
+  const report = reportFor(scenario)
+  const { exposureObserved, ...summary } = report.summaries[0]!
+  for (const invalidSummary of [summary, { ...summary, exposureObserved: 'false' }]) {
+    expect(checkFirstPaintEligibility([{ ...report, summaries: [invalidSummary, ...report.summaries.slice(1)] }]))
+      .toEqual({ ok: false, failures: [`Result 1: ${cellKey(scenario)}: exposureObserved must be false`] })
+  }
+})
+
+test.each([
+  { scenario: confirmed, field: 'exposureObserved' },
+  { scenario: unconfirmed, field: 'exposureObserved' },
+  { scenario: revoked, field: 'exposureObserved' },
+  { scenario: revoked, field: 'rowPainted' },
+  { scenario: unconfirmed, field: 'rowPaintedBeforeSubscribed' },
+] as const)('requires $field to be explicitly false in $scenario runs', ({ scenario, field }) => {
+  const report = reportFor(scenario)
+  const key = cellKey(scenario)
+  const [original, ...otherRuns] = report.rawCells[key]!
+  const { [field]: omitted, ...sample } = original!
+  for (const invalidSample of [sample, { ...sample, [field]: 'false' }]) {
+    const rawCells = { ...report.rawCells, [key]: [invalidSample, ...otherRuns] }
+    expect(checkFirstPaintEligibility([{ ...report, rawCells }])).toEqual({
+      ok: false, failures: [`Result 1: ${key}: raw run 1: ${field} must be false`],
+    })
+  }
 })
 
 test('allows early paint in the unconfirmed before arm', () => {

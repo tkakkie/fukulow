@@ -44,7 +44,7 @@ function hasAccessExposure(scenario: AccessSwitchBackScenario, result: Record<st
   if (Array.isArray(result.summaries) &&
       result.summaries.some((summary) => isRecord(summary) && summary.exposureObserved === true)) return true
   if (!isRecord(result.rawCells)) return false
-  const guardEarlyPaint = scenario === 'switch-back-unconfirmed' && result.arm === 'after'
+  const guardEarlyPaint = scenario === 'switch-back-unconfirmed' && result.arm !== 'before'
   return Object.values(result.rawCells).some((runs) => Array.isArray(runs) && runs.some((run) => {
     if (!isRecord(run)) return false
     return run.exposureObserved === true ||
@@ -90,11 +90,17 @@ export function checkFirstPaintEligibility(results: readonly unknown[]): { ok: b
     const expectedKeys = expectedSummaryKeys(scenario, result.rttProfilesMs)
     if (!expectedKeys) fail(`${scenario} requires rttProfilesMs with non-negative integer RTTs`)
     const revoked = scenario === 'switch-back-revoked'
+    const profiles = result.rttProfilesMs
     if (revoked) {
       if (result.arm !== 'after') fail(`${scenario} requires the after arm`)
-      const profiles = result.rttProfilesMs
       if (expectedKeys && (!Array.isArray(profiles) || profiles.length !== 1 || profiles[0] !== 0)) {
         fail(`${scenario} requires a single 0 ms RTT profile`)
+      }
+    } else if (accessSwitchBack) {
+      if (result.arm !== 'before' && result.arm !== 'after') fail(`${scenario} requires the before or after arm`)
+      if (expectedKeys && (!Array.isArray(profiles) || profiles.length !== 3 ||
+          ![0, 80, 250].every((rtt) => profiles.includes(rtt)))) {
+        fail(`${scenario} requires RTT profiles of 0, 80, and 250 ms`)
       }
     }
     if (!Array.isArray(result.summaries) || result.summaries.length === 0) {
@@ -128,7 +134,10 @@ export function checkFirstPaintEligibility(results: readonly unknown[]): { ok: b
       if (Object.hasOwn(summary, 'comparisonStatus') && summary.comparisonStatus !== 'eligible') {
         fail(`${key}: comparisonStatus must be eligible`)
       }
-      if (accessSwitchBack && !revoked) checkProxySelfTest(result.delayProxy, key, fail)
+      if (accessSwitchBack) {
+        if (summary.exposureObserved !== false) fail(`${key}: exposureObserved must be false`)
+        checkProxySelfTest(result.delayProxy, key, fail)
+      }
       if (revoked && summary.unavailableShownCount !== runs) {
         fail(`${key}: unavailableShownCount must match runs`)
       }
@@ -144,7 +153,15 @@ export function checkFirstPaintEligibility(results: readonly unknown[]): { ok: b
           const runLabel = `${key}: raw run ${sampleIndex + 1}`
           if (!isRecord(sample) || sample.valid !== true) {
             fail(`${runLabel} must be valid`)
-          } else if (revoked) {
+            continue
+          }
+          if (sample.exposureObserved !== false) fail(`${runLabel}: exposureObserved must be false`)
+          if (scenario === 'switch-back-unconfirmed' && result.arm !== 'before' &&
+              sample.rowPaintedBeforeSubscribed !== false) {
+            fail(`${runLabel}: rowPaintedBeforeSubscribed must be false`)
+          }
+          if (revoked) {
+            if (sample.rowPainted !== false) fail(`${runLabel}: rowPainted must be false`)
             if (typeof sample.targetFrames !== 'number' || !Number.isInteger(sample.targetFrames) || sample.targetFrames <= 0) {
               fail(`${runLabel} requires sampled targetFrames`)
             }
