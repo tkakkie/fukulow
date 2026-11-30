@@ -23,25 +23,29 @@ import {
   type RunMetrics,
 } from './first-paint-summary.ts'
 import {
+  measureChannelFirstVisitRun,
+  measureOrgSwitchRun,
+  measureSwitchBackRun,
+  verifySwitchBackExpectedRowCount,
+} from './first-paint-scenarios.ts'
+import {
   ORG_B_MEMBER_SETUP_SQL,
   SCENARIO_WARMUP_RUNS,
   SWITCH_BACK_FIXTURE_HELD_ROWS,
   SWITCH_BACK_FIXTURE_SOURCE,
-  measureChannelFirstVisitRun,
-  measureOrgSwitchRun,
-  measureSwitchBackRun,
+  buildScenarioDataset,
+  parseRequireAuthorLookup,
   parseScenario,
   summarizeChannelFirstVisitCell,
   summarizeOrgSwitchCell,
   summarizeSwitchBackCell,
-  verifySwitchBackExpectedRowCount,
   type ChannelFirstVisitCellSummary,
   type ChannelFirstVisitRunMetrics,
   type OrgSwitchCellSummary,
   type OrgSwitchRunMetrics,
   type SwitchBackCellSummary,
   type SwitchBackRunMetrics,
-} from './first-paint-scenarios.ts'
+} from './first-paint-scenarios-summary.ts'
 
 export {
   summarizeCell,
@@ -51,7 +55,7 @@ export {
   type PercentileSummary,
   type RunMetrics,
 } from './first-paint-summary.ts'
-export { parseScenario, type FirstPaintScenario } from './first-paint-scenarios.ts'
+export { parseScenario, type FirstPaintScenario } from './first-paint-scenarios-summary.ts'
 
 const external = process.env.FIRST_PAINT_EXTERNAL === '1'
 const targetDomain = process.env.FIRST_PAINT_DOMAIN ?? 'localhost'
@@ -565,7 +569,9 @@ export function installFirstPaintProbe({
           if (Array.from(msgRows).some((el) => !isIgnoredRow(el) && isVisibleRow(el) && isInViewportNonZero(el))) {
             state.firstRowMs = performance.now()
             if (state.timelinePaintedMs === null) {
+              const epoch = phaseEpoch
               requestAnimationFrame(() => {
+                if (epoch !== phaseEpoch) return
                 if (state.timelinePaintedMs === null) state.timelinePaintedMs = performance.now()
               })
             }
@@ -578,7 +584,9 @@ export function installFirstPaintProbe({
       if (Array.from(items).some((el) => !isIgnoredRow(el) && isVisibleRow(el))) {
         state.timelineVisibleMs = performance.now()
         if (switchBackExpectedRowCount === null) {
+          const epoch = phaseEpoch
           requestAnimationFrame(() => {
+            if (epoch !== phaseEpoch) return
             if (state.timelinePaintedMs === null) state.timelinePaintedMs = performance.now()
           })
         }
@@ -850,8 +858,13 @@ export function installFirstPaintProbe({
       this.addEventListener('message', (ev) => {
         if (typeof ev.data === 'string' && state.wsSubscribedMs === null) {
           try {
-            const parsed = JSON.parse(ev.data) as { type?: string }
-            if (parsed.type === 'subscribed') state.wsSubscribedMs = performance.now()
+            const parsed = JSON.parse(ev.data) as { type?: string; channel_id?: string }
+            if (
+              parsed.type === 'subscribed' &&
+              (currentExpectedChannel === null || parsed.channel_id === currentExpectedChannel)
+            ) {
+              state.wsSubscribedMs = performance.now()
+            }
           } catch {
             // ignore non-JSON
           }
@@ -1172,6 +1185,7 @@ async function measurePageLoad(
 
 async function main(): Promise<void> {
   const scenario = parseScenario(process.env.FIRST_PAINT_SCENARIO)
+  const requireAuthorLookup = parseRequireAuthorLookup(process.env.FIRST_PAINT_REQUIRE_AUTHOR_LOOKUP)
   mkdirSync(outDir, { recursive: true })
   if (
     !process.env.DOCKER_CONFIG &&
@@ -1378,7 +1392,7 @@ async function main(): Promise<void> {
             nodeVersion: process.version,
           },
           postgresVersion: pgVersion,
-          dataset: {
+          dataset: buildScenarioDataset(scenario, {
             source: 'load/hot-plans/seed.sql',
             organizationId: orgId,
             memberEmail,
@@ -1391,7 +1405,7 @@ async function main(): Promise<void> {
             openedChannelTopics: 2_000,
             otherChannelsMessagesEach: 2_000,
             membersInOrgA: 10_000,
-          },
+          }),
           cdpThrottleProfile,
           ...(process.env.FIRST_PAINT_RTT_MS?.trim()
             ? { rttProfilesMs: networkProfiles.map((n) => n.rttMs) }
@@ -1557,7 +1571,7 @@ async function main(): Promise<void> {
 
           for (const net of networkProfiles) {
             console.log(
-              `Measuring scenario=channel-first-visit network=${net.label} (${SCENARIO_WARMUP_RUNS} warm-up + ${runsPerCell} recorded runs)...`,
+              `Measuring scenario=channel-first-visit network=${net.label} (${SCENARIO_WARMUP_RUNS} warm-up + ${runsPerCell} recorded runs, requireAuthorLookup=${requireAuthorLookup})...`,
             )
             for (let w = 1; w <= SCENARIO_WARMUP_RUNS; w++) {
               await measureChannelFirstVisitRun({
@@ -1567,6 +1581,7 @@ async function main(): Promise<void> {
                 baseUrl,
                 network: net,
                 runNumber: -w,
+                requireAuthorLookup,
                 installProbe: installFirstPaintProbe,
               })
             }
@@ -1580,6 +1595,7 @@ async function main(): Promise<void> {
                   baseUrl,
                   network: net,
                   runNumber: i,
+                  requireAuthorLookup,
                   installProbe: installFirstPaintProbe,
                 }),
               )
@@ -1593,6 +1609,9 @@ async function main(): Promise<void> {
             ...reportEnvelope,
             scenario,
             scenarioWarmupRunsPerProfile: SCENARIO_WARMUP_RUNS,
+            scenarioOptions: {
+              requireAuthorLookup,
+            },
             summaries,
             rawCells,
           }
