@@ -412,12 +412,15 @@ export class MiniElement extends MiniNode {
   clientHeight = 0
   readonly content: MiniDocumentFragment
   readonly dataset: Record<string, string> = {}
+  private readonly styleProps = new Map<string, string>()
   readonly style = {
-    setProperty() {},
-    removeProperty() {},
-    getPropertyValue() {
-      return ''
+    setProperty: (name: string, value: string) => {
+      this.styleProps.set(name, value)
     },
+    removeProperty: (name: string) => {
+      this.styleProps.delete(name)
+    },
+    getPropertyValue: (name: string) => this.styleProps.get(name) ?? '',
   }
   readonly classList = {
     toggle: (cls: string, force?: boolean): boolean => {

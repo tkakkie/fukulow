@@ -68,3 +68,59 @@ it('does not jump scrollTop past content above the list when ResizeObserver meas
   expect(root.scrollTop).toBe(12)
   close()
 })
+
+it('keeps a focused row inside range across a large prepend when scrollTop clamps to current DOM bounds (#1253)', () => {
+  vi.stubGlobal('document', { activeElement: null })
+  let currentRange = { start: 0, end: 1, top: 0, bottom: 0 }
+  let committedHeight = 116
+  let scrollTopValue = 0
+  let scrollWrites = 0
+  const root = {
+    clientHeight: 600,
+    offsetTop: 0,
+    get scrollTop() { return scrollTopValue },
+    set scrollTop(value: number) {
+      scrollWrites++
+      const maxScrollTop = Math.max(0, committedHeight - 600)
+      scrollTopValue = Math.max(0, Math.min(value, maxScrollTop))
+    },
+    addEventListener() {},
+    removeEventListener() {},
+  } as unknown as HTMLElement
+  const lost = vi.fn()
+  const controller = createRowWindow(next => { currentRange = next }, vi.fn(), lost)
+  controller.setRows(['m50'], { deferScroll: true })
+  const close = controller.connect(root, { offsetTop: 0 } as HTMLElement)
+  controller.commitScroll()
+
+  const focusHandlers = new Map<string, () => void>()
+  const node = {
+    contains: () => false,
+    addEventListener: (event: string, handler: () => void) => focusHandlers.set(event, handler),
+    removeEventListener() {},
+  } as unknown as HTMLElement
+  const attached = controller.attach(node, 'm50')
+  focusHandlers.get('focusin')!()
+  scrollWrites = 0
+
+  // Prepend 49 rows before m50 while the DOM still only has 1 row (maxScrollTop === 0).
+  const expanded = Array.from({ length: 50 }, (_, i) => `m${i + 1}`)
+  controller.setRows(expanded, { deferScroll: true })
+  // Must not write scrollTop against the old DOM bounds before the list grows.
+  expect(scrollWrites).toBe(0)
+  // Range must already include m50 (index 49) before Svelte diffs {#each}.
+  expect(currentRange.start).toBeLessThanOrEqual(49)
+  expect(currentRange.end).toBeGreaterThan(49)
+
+  // Commit the new DOM height (spacers + mounted rows), then apply deferred scrollTop.
+  committedHeight = currentRange.top + (currentRange.end - currentRange.start) * 116 + currentRange.bottom
+  controller.commitScroll()
+  expect(scrollWrites).toBe(1)
+  expect(scrollTopValue).toBe(committedHeight - 600)
+  expect(currentRange.start).toBeLessThanOrEqual(49)
+  expect(currentRange.end).toBeGreaterThan(49)
+  expect(lost).not.toHaveBeenCalled()
+
+  attached.destroy()
+  close()
+})
