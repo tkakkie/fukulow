@@ -1,0 +1,125 @@
+{
+  "scenario": "channel-first-visit",
+  "runsPerCell": 2,
+  "summaries": [
+    {
+      "scenario": "channel-first-visit",
+      "network": "rtt-0ms",
+      "rttMs": 0,
+      "cache": "warm",
+      "runs": 2,
+      "validRuns": 0,
+      "invalidRuns": 2,
+      "invalidReasons": {
+        "setup_or_navigation_error": 2
+      },
+      "timelineVisibleMs": null,
+      "timelinePaintedMs": null,
+      "firstNamedRowMs": null,
+      "timelineEndMs": null,
+      "authorsEndMs": null,
+      "authorLag": null,
+      "authorLagP90": null,
+      "targetChannelMatchedCount": 0,
+      "apiByPath": {}
+    },
+    {
+      "scenario": "channel-first-visit",
+      "network": "rtt-80ms",
+      "rttMs": 80,
+      "cache": "warm",
+      "runs": 2,
+      "validRuns": 0,
+      "invalidRuns": 2,
+      "invalidReasons": {
+        "setup_or_navigation_error": 2
+      },
+      "timelineVisibleMs": null,
+      "timelinePaintedMs": null,
+      "firstNamedRowMs": null,
+      "timelineEndMs": null,
+      "authorsEndMs": null,
+      "authorLag": null,
+      "authorLagP90": null,
+      "targetChannelMatchedCount": 0,
+      "apiByPath": {}
+    },
+    {
+      "scenario": "channel-first-visit",
+      "network": "rtt-250ms",
+      "rttMs": 250,
+      "cache": "warm",
+      "runs": 2,
+      "validRuns": 0,
+      "invalidRuns": 2,
+      "invalidReasons": {
+        "setup_or_navigation_error": 2
+      },
+      "timelineVisibleMs": null,
+      "timelinePaintedMs": null,
+      "firstNamedRowMs": null,
+      "timelineEndMs": null,
+      "authorsEndMs": null,
+      "authorLag": null,
+      "authorLagP90": null,
+      "targetChannelMatchedCount": 0,
+      "apiByPath": {}
+    }
+  ],
+  "rawCells": {
+    "channel-first-visit|rtt-0ms|warm": [
+      {
+        "run": 1,
+        "valid": false,
+        "invalidReason": "setup_or_navigation_error",
+        "targetChannelMatched": false,
+        "timelineVisibleMs": null,
+        "firstNamedRowMs": null
+      },
+      {
+        "run": 2,
+        "valid": false,
+        "invalidReason": "setup_or_navigation_error",
+        "targetChannelMatched": false,
+        "timelineVisibleMs": null,
+        "firstNamedRowMs": null
+      }
+    ],
+    "channel-first-visit|rtt-80ms|warm": [
+      {
+        "run": 1,
+        "valid": false,
+        "invalidReason": "setup_or_navigation_error",
+        "targetChannelMatched": false,
+        "timelineVisibleMs": null,
+        "firstNamedRowMs": null
+      },
+      {
+        "run": 2,
+        "valid": false,
+        "invalidReason": "setup_or_navigation_error",
+        "targetChannelMatched": false,
+        "timelineVisibleMs": null,
+        "firstNamedRowMs": null
+      }
+    ],
+    "channel-first-visit|rtt-250ms|warm": [
+      {
+        "run": 1,
+        "valid": false,
+        "invalidReason": "setup_or_navigation_error",
+        "targetChannelMatched": false,
+        "timelineVisibleMs": null,
+        "firstNamedRowMs": null
+      },
+      {
+        "run": 2,
+        "valid": false,
+        "invalidReason": "setup_or_navigation_error",
+        "targetChannelMatched": false,
+        "timelineVisibleMs": null,
+        "firstNamedRowMs": null
+      }
+    ]
+  }
+}
