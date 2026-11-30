@@ -7,7 +7,12 @@
   } from './announcements'
   import { createNavigation } from './navigation'
   import { createAuth } from './auth.svelte'
-  import { focusTarget, restoreFocusAfterDialogClose, type SkipLinkTargetId } from './focus-management'
+  import {
+    focusIfVisible,
+    focusTarget,
+    isResetOrDisconnectedActive,
+    type SkipLinkTargetId,
+  } from './focus-management'
   import InviteAccept from './InviteAccept.svelte'
   import Logo from './Logo.svelte'
   import { inviteFromLocation } from './invite-acceptance'
@@ -35,6 +40,7 @@
 
   let settingsOpen = $state(false)
   let settingsOpener: HTMLElement | null = null
+  let workspaceRef = $state<{ focusSettingsFallback(): boolean } | null>(null)
   let workspaceSettingsBtn = $state<HTMLButtonElement | null>(null)
   let fallbackSettingsBtn = $state<HTMLButtonElement | null>(null)
   let organizationName = $state('')
@@ -55,12 +61,23 @@
     pageAnnouncement = announcementQueue.enqueue(msg)
   }
 
-  function openSettings() {
-    const active = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    settingsOpener = active && active !== document.body && active !== document.documentElement
-      ? active
-      : (workspaceSettingsBtn ?? fallbackSettingsBtn)
+  function openSettings(e?: MouseEvent) {
+    const invoker = e?.currentTarget instanceof HTMLElement ? e.currentTarget : null
+    settingsOpener = invoker ?? workspaceSettingsBtn ?? fallbackSettingsBtn
     settingsOpen = true
+  }
+
+  function restoreSettingsFocus(opener: HTMLElement | null): boolean {
+    if (opener && opener !== workspaceSettingsBtn && focusIfVisible(opener)) {
+      return true
+    }
+    if (workspaceRef) {
+      return workspaceRef.focusSettingsFallback()
+    }
+    return (
+      focusIfVisible(fallbackSettingsBtn) ||
+      focusIfVisible(document.getElementById(skipTargetId))
+    )
   }
 
   async function closeSettings() {
@@ -68,16 +85,16 @@
     const opener = settingsOpener
     settingsOpener = null
     await tick()
-    restoreFocusAfterDialogClose(opener, workspaceSettingsBtn ?? fallbackSettingsBtn)
+    restoreSettingsFocus(opener)
   }
 
-  // Hand focus from the loading fallback's 設定 button to Workspace's button if Workspace mounts while it holds focus.
+  // Hand focus from the loading fallback's 設定 button to Workspace if Workspace mounts while it holds focus.
   $effect.pre(() => {
     const workspaceMounted = Boolean(auth.view.screen === 'app' && auth.session && auth.organization)
     if (workspaceMounted && !settingsOpen && fallbackSettingsBtn && document.activeElement === fallbackSettingsBtn) {
       void tick().then(() => {
-        if (!settingsOpen && (!document.activeElement || document.activeElement === document.body || document.activeElement === document.documentElement)) {
-          focusTarget(workspaceSettingsBtn)
+        if (!settingsOpen && workspaceRef && isResetOrDisconnectedActive(document.activeElement)) {
+          workspaceRef.focusSettingsFallback()
         }
       })
     }
@@ -192,6 +209,7 @@
       <div class="app-shell__body">
         {#key session}
           <Workspace
+            bind:this={workspaceRef}
             {session}
             {navigation}
             members={auth.members}

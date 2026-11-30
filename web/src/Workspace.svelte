@@ -86,7 +86,7 @@
     settingsButtonRef?: HTMLButtonElement | null
     resolveSenderName?: (senderId: string) => string
     onselectorganization?: (id: string) => void
-    onsettings?: () => void
+    onsettings?: (e: MouseEvent) => void
     onsignout?: () => void
     onannounce?: (message: string) => void
     searchSource?: SearchSource
@@ -724,6 +724,31 @@
     void tick().then(() => {
       focusIfVisible(channelListHeadingRef)
     })
+  }
+
+  export function focusSettingsFallback(): boolean {
+    if (!(isPhone && effectiveMobileLevel !== 'channels') && focusIfVisible(settingsButtonRef)) {
+      return true
+    }
+    if (isPhone && effectiveMobileLevel === 'panel') {
+      if (activeReplyMessageId) {
+        if (focusIfVisible(replyComposerRef ?? document.querySelector<HTMLElement>('#panel-content textarea'))) {
+          return true
+        }
+      }
+      return focusIfVisible(panelHeadingRef) || focusIfVisible(document.getElementById('panel-content'))
+    }
+    if (isPhone && effectiveMobileLevel === 'channels') {
+      return focusIfVisible(channelListHeadingRef) || focusIfVisible(document.getElementById('channel-content'))
+    }
+    if (searchOpen) {
+      if (focusIfVisible(searchInputRef) || focusIfVisible(searchResultsHeadingRef)) {
+        return true
+      }
+    } else if (focusIfVisible(mainComposerRef) || focusIfVisible(mainHeadingRef)) {
+      return true
+    }
+    return focusIfVisible(document.getElementById(currentSkipTargetId))
   }
 
   function resolveSearchContext(hit: SearchHit): string {
