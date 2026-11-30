@@ -40,7 +40,8 @@ export function ledger() {
   }
   function inFlight(at: number, sendOnly = false) {
     return [...requests.values()].filter(row => (!sendOnly || row.lane === 'send') && row.start < at &&
-      (!row.response || row.response.end > at)).length;
+      // Date.now() floors to the millisecond, so a response stamped `at` may end after `at`; count it as in flight.
+      (!row.response || row.response.end >= at)).length;
   }
   const startedBetween = (from: number, to: number) => [...requests.values()].filter(row => row.start >= from && row.start < to).length;
   const sendUnconfirmed = (end: number) => [...requests.values()].some(row =>

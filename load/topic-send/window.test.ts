@@ -53,4 +53,6 @@ test('client membership uses [t0, t1) starts, retains drain outcomes, and checks
   assert.equal(rows.inFlight(1000, true), 1);
   assert.equal(rows.inFlight(61000, true), 1);
   assert.equal(rows.inFlight(76000), 2);
+  // A response stamped in the boundary millisecond may have ended after it.
+  assert.equal(rows.inFlight(64000, true), 2);
 });

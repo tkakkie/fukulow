@@ -89,6 +89,16 @@ test('D1 flags candidate edge backlog, with no validity, throughput or ratio exc
   assert.deepEqual(d1.edgeBacklog, [4]);
 });
 
+test('D1 flags edge backlog only in the paired rounds it aggregates', () => {
+  const rows = clean(), s = sample();
+  s.edges[1].queued = 100;
+  replace(rows, 7, s);
+  replace(rows, 6, drop());
+  const d1 = verdict(rows, 'D1');
+  assert.deepEqual(d1.rounds, [1, 2, 3]);
+  assert.deepEqual(d1.edgeBacklog, []);
+});
+
 test('ratio thresholds include the registered bound and D2 judges each read metric', () => {
   const rows = clean(), s = sample();
   s.send.p95 = 11;

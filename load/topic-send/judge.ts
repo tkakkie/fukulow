@@ -53,7 +53,7 @@ function compare(results: Result[], rate: Rate, arm: Candidate): Judgment[] {
     const rounds = rate === 'S1' ? paired : xRounds;
     const note = {
       ...(rate === 'S1' && (id === 'L1' || id === 'L2') && t1.status === 'NOT MET' && { censored: true as const }),
-      ...(id === 'D1' && { edgeBacklog: [...x].filter(([, sample]) => edgeBacklog(sample)).map(([round]) => round) }),
+      ...(id === 'D1' && { edgeBacklog: rounds.filter(round => edgeBacklog(x.get(round)!)) }),
     };
     const reason = gate ?? (rounds.length < 3 ? `fewer than 3 ${rate === 'S1' ? 'paired valid' : 'valid X'} rounds` : undefined);
     if (reason) return { ...skip(id, rounds, reason), ...note };
