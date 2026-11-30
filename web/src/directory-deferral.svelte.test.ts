@@ -172,6 +172,8 @@ describe('Deferred Member directory and first-display author resolution (#954 R1
       ],
       listMembers: listMembersFn,
       lookupAuthors: lookupAuthorsFn,
+      // Keep the author wait open past activity_ready's 200 ms Role revalidation debounce in this test.
+      firstDisplayTimeoutMs: 500,
     })
     try {
       // Connect edge, initial Channel list addition, and activity_ready must not start the directory.

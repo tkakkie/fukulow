@@ -14,8 +14,8 @@ import { bindLiterals, channels, checksumSql, countsCheckOutcome, eventsSince, f
 import { frequencyRequest, frequencyRun } from './frequency-run.ts';
 import { assertHelperOrder } from './frequency-collector.ts';
 import { affinityProblems, readAffinity, type Affinity } from './frequency-affinity.ts';
-import { frequencyClientArgs, frequencyContainerReadbacks, frequencyServerArgs, probeImage as image,
-  serverImageArgs } from './frequency-containers.ts';
+import { frequencyClientArgs, frequencyContainerReadbacks, frequencyServerArgs, probeImage as image } from './frequency-containers.ts';
+import { requireMeasurementSlice, sharedContainerCpuReadback, standaloneServerArgs } from './standalone-containers.ts';
 import { hostAffinityProblems, readHostAffinity } from './frequency-host-affinity.ts';
 import type { CounterBlock, ReferenceWindow } from './frequency-evidence.ts';
 import { frequencyWorkSeconds, pgbenchTimeoutGraceSeconds } from './frequency-timing.ts';
@@ -475,6 +475,7 @@ function checkHostAffinity(stage: 'preflight' | 'finish') {
 }
 try {
   checkHostAffinity('preflight');
+  if (cpuSets && !request) requireMeasurementSlice(cpuSets);
   const preflight = idleHost();
   const recordBefore = hostRecord(out);
   save('host-record-before.json', recordBefore);
@@ -489,7 +490,7 @@ try {
   }
   // With CPU sets, taskset wraps the image's entrypoint, so the postmaster and every backend inherit the server set.
   run('docker', ['run', '-d', '--rm', '--name', container, '--label', workloadLabel, '--network', 'none', '-e', 'POSTGRES_PASSWORD=probe',
-    '-v', `${work}:/work:ro`, ...(request ? frequencyServerArgs() : serverImageArgs(cpuSets?.server)), ...postgresSettingsArgs(attribution)]);
+    '-v', `${work}:/work:ro`, ...(request ? frequencyServerArgs() : standaloneServerArgs(cpuSets)), ...postgresSettingsArgs(attribution)]);
   serverStarted = true;
   for (let i = 0; spawnSync('docker', ['exec', container, 'pg_isready', '-U', 'postgres', '-h', '127.0.0.1']).status !== 0; i++) {
     if (i > 60) throw new Error('PostgreSQL did not become ready');
@@ -502,6 +503,9 @@ try {
     save('frequency-container-cpusets.json',
       frequencyContainerReadbacks(request.session, container, clientContainer, args => run('docker', args)));
     frequency?.observeHousekeeping();
+  } else if (cpuSets) {
+    const inspect = run('docker', ['inspect', '--format', '{{.Id}} {{.State.Pid}}', container]);
+    save('container-cpusets.json', { ...cpuSets, ...sharedContainerCpuReadback(inspect, cpuSets) });
   }
   // Max frequencies per set make a swapped or mixed split visible in the record (Zen 5 vs Zen 5c).
   const maxKHz = (set: number[]) => [...new Set(set.map(c => Object.entries(recordBefore.maxFrequencyKHz ?? {}).find(([, cs]) => cs.includes(c))?.[0] ?? 'unknown'))];

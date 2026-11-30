@@ -2044,3 +2044,71 @@ Closed as not planned on the maintainer's decision (chat, 2026-11-29; [comment](
 - Behaviour at 12 or 15 permits beyond the one stopped rehearsal.
 
 **Decision** (translated from Japanese, [comment](https://github.com/tkakkie/fukulow/issues/668#issuecomment-7255605162)): "The permit count stays at 9; M1 is not pursued. No Go 4, no extra measurement, no rerun, no implementation fix. The formal-run verdicts, E6 INCONCLUSIVE and the existing criteria do not change. Diagnostic PR #1180 is closed without merging." Not a confirmation of safety. Reopening M1 needs per-send server timing and a same-block Hcap p9 control, as a new decision.
+
+## #955 first-display A/B (2026-11-30, Mac)
+
+Mac-relative. The scored run was started once on the maintainer's go ("開始して", chat, 2026-11-30). It ran on 2026-11-30 from 02:58 to 03:55 JST. The criteria are the ones registered in [7243430200](https://github.com/tkakkie/fukulow/issues/955#issuecomment-7243430200), clarified in [7243501150](https://github.com/tkakkie/fukulow/issues/955#issuecomment-7243501150) and [7243557954](https://github.com/tkakkie/fukulow/issues/955#issuecomment-7243557954). The T2/T3 MET, MISSED and INCONCLUSIVE rules come from the #980 registration ([7163748477](https://github.com/tkakkie/fukulow/issues/980#issuecomment-7163748477)), which the plan says it follows. No criterion was changed after the results.
+
+**Result: one T2 cell is still INCONCLUSIVE after 9 rounds, so the overall verdict is INCONCLUSIVE. T1 is MET in both cells. Nothing is MISSED.**
+
+### Run validity
+| Check | Result |
+|---|---|
+| Arms | B `6b425ae9`, A `4031f5c1`, images built once, revisions match |
+| Harness | `110a5242` (pinned); runner v2, same hashes as the v2b rehearsal |
+| Default Channel (rehearsal) | `rehearsalMatch: MATCH` |
+| Rounds | 9 of 9 valid, 0 void; registered extension from 5 to 9 taken after round 5 |
+| Scored runs | 5 per cell, 8 cells, 2 arms, 9 rounds (720 navigations) |
+| Host guard | 18 of 18 slot starts: AC on, no foreign processes or containers, load1 0.99 to 2.26 (limit 3); start idle check load1 1.72 |
+| HOST-BUSY | held from start to end, one job, exit 0, containers left 0 |
+| Treatment-active check | PASSED on 720 of 720 scored navigations, 0 failures |
+
+### Results (median of round values, 9 rounds; delta = median of paired A - B)
+Timeline visible, ms.
+
+| Route | Profile | p50 B | p50 A | Delta [95% CI] | p95 B | p95 A | p95 delta [95% CI] |
+|---|---|---|---|---|---|---|---|
+| `/` | unthrottled cold | 125.1 | 100.5 | -24.7 [-28.2, -18.8] | 132.9 | 102.2 | -29.1 [-34.9, -20.4] |
+| `/` | unthrottled warm | 118.6 | 99.5 | -18.7 [-25.3, -16.4] | 129.5 | 101.2 | -28.9 [-35.7, -26.4] |
+| `/` | throttled cold | 2476.4 | 2337.2 | -142.2 [-153.3, -130.6] | 2486.0 | 2344.8 | -145.4 [-152.9, -137.1] |
+| `/` | throttled warm | 1670.1 | 1094.1 | -577.4 [-588.2, -563.0] | 1678.7 | 1105.4 | -582.9 [-601.4, -562.1] |
+| `/o/:org/c/:channel` | unthrottled cold | 129.4 | 100.4 | -28.9 [-36.3, -20.8] | 136.7 | 107.8 | -27.0 [-36.1, -21.9] |
+| `/o/:org/c/:channel` | unthrottled warm | 127.0 | 99.2 | -27.6 [-32.4, -26.5] | 133.4 | 100.7 | -32.8 [-37.5, -29.0] |
+| `/o/:org/c/:channel` | throttled cold | 2517.6 | 2339.2 | -181.7 [-183.1, -172.1] | 2530.1 | 2352.0 | -178.4 [-186.4, -170.1] |
+| `/o/:org/c/:channel` | throttled warm | 1640.1 | 1093.0 | -547.3 [-552.6, -541.3] | 1663.3 | 1107.0 | -555.0 [-705.1, -548.1] |
+
+FCP p50, ms. Only the cells that matter for T2 are listed; all other FCP cells are MET with an upper CI bound at or below the bound (FCP delta 0 to +12 ms).
+
+| Route | Profile | B | A | Delta [95% CI] | Bound (+5%) | T2 |
+|---|---|---|---|---|---|---|
+| `/` | throttled warm | 236 | 248 | +8 [4, 12] | 11.8 | **INCONCLUSIVE** |
+| `/o/:org/c/:channel` | throttled warm | 240 | 240 | +8 [0, 12] | 12.0 | MET (upper equals bound) |
+| `/` | throttled cold | 1084 | 1096 | +12 [4, 16] | 54.2 | MET |
+| `/o/:org/c/:channel` | throttled cold | 1084 | 1100 | +12 [12, 20] | 54.2 | MET |
+
+### Criteria, one by one
+- **Treatment-active check (validity): PASSED.** 720 of 720 scored navigations. A had a 200 `/startup` and no `/timeline` or `/message-authors` before the Timeline. B had no `/startup` and a `/timeline` before the Timeline. Warm-ups are not checked (known limit, "unavailable"). B's "no `/startup`" is checked up to the harness snapshot before its settle wait (registered in 7243557954).
+- **Void rounds: 0.** The run is valid (limit is 2).
+- **Target 1 (throttled cold Timeline p50, both routes): MET in both.** `/`: CI [-153.3, -130.6], upper < 0. `/o/:org/c/:channel`: CI [-183.1, -172.1], upper < 0. No cell is MISSED, so T1 does not cause a FAIL.
+- **Target 2 (p50 of Timeline and FCP, 16 pairs, bound +5.0% of B's median round p50): 15 MET, 1 INCONCLUSIVE.**
+  - All 8 Timeline p50 pairs are MET with large margins (A is faster everywhere).
+  - 7 of 8 FCP p50 pairs are MET.
+  - **INCONCLUSIVE:** `/` throttled warm FCP p50. Delta +8 ms, CI [4, 12] ms, bound 11.8 ms. The CI upper (12) is 0.2 ms above the bound, and the CI lower (4) is below it, so it is neither MET nor MISSED. It was already INCONCLUSIVE after 5 rounds, and still is after 9. No further extension is registered.
+  - Edge case: `/o/:org/c/:channel` throttled warm FCP p50 has CI upper 12.0 and bound 12.0. The rule is "CI upper <= bound", so it is MET. The runner computes this exactly (12 <= 12). It is a tie, and it is reported as registered.
+- **Target 3 (Timeline p95, 8 cells, bound +10.0%): 8 of 8 MET.** All deltas are strongly negative.
+- **Extension:** taken once after round 5, as registered (no MISSED, some cell INCONCLUSIVE). No second extension exists.
+
+### Verdict
+**INCONCLUSIVE.** The registered rule is "a T2 or T3 cell is still INCONCLUSIVE after 9 rounds". The PASS and "PASS (no measurable improvement)" outcomes need T2 and T3 MET in all cells, so neither applies. FAIL needs a MISSED target, and there is none.
+
+### Notes
+- The one INCONCLUSIVE cell is an FCP regression check, not the improvement target. FCP is quantised in 4 ms steps in this harness. Across the 9 rounds the paired FCP deltas in that cell were between +4 and +16 ms (A later in every round). The CI is that of 9 paired deltas, so a 0.2 ms miss of the bound is within one quantisation step. This is context only. It does not change the verdict, and the criteria are not changed after the results.
+- Throttled FCP is about 12 ms later in A in the throttled cold cells too (+12 ms on 1084 ms, about 1%), well inside the bound.
+- The Timeline gains are large: about 19 to 29 ms unthrottled, 142 to 182 ms throttled cold, and 547 to 577 ms throttled warm.
+- The timing-chain diagnostics anchored on `/timeline` and the warm-up `/timeline` durations are unavailable in A (registered known limit).
+- Pre-Timeline read counts per run are in the full record. B showed 1 `/me`, 1 Organization `/me`, 1 `/timeline`, 1 `/message-authors` and 1 to 2 `/channels` per navigation, and no `/startup`.
+- Mac-relative only. No Ubuntu number is put next to these results. The slow or failing `/startup` case is tracked in #1173 and was not part of this run.
+- #955 stays OPEN until the maintainer reviews this result. Direction B is not started.
+
+### Maintainer decision (chat, 2026-11-30), added after the verbatim record above
+Quoted from [#955 comment 7264659608](https://github.com/tkakkie/fukulow/issues/955#issuecomment-7264659608): "正式計測結果を承認します。正式判定は INCONCLUSIVE のまま記録し、判定基準は変更しないでください。FCP の残存リスクは、タイムラインの大幅な高速化を踏まえ、メンテナー判断として受容します。追加計測およびロールバックは不要です。現行の `/startup` 実装を維持してください。計測結果と例外受容の理由を所定のドキュメントに記録してください。遅延・失敗時の検証は #1173 で継続してください。Option B には着手しないでください。以上を記録したうえで #955 をクローズしてください。" This supersedes the "#955 stays OPEN" note in the record above, which is kept verbatim.

@@ -85,7 +85,7 @@ Compose screens from the shared components (one per kind) in `web/src/ui/`: Butt
 - `Button` accepts optional `tabindex` (`0 | -1`) and `buttonRef` so composite widgets can exclude secondary pointer buttons from `Tab` while keeping a programmatic return-focus target.
 - `MessageRow` accepts `focusable`, `rovingTabindex` (`0 | -1`), `onrowfocus`, `onrowkeydown`, `onopenreplies(opener)`. Each timeline gives exactly one confirmed row `rovingTabindex={0}` (active, otherwise latest, §9). `Tab` enters without clearing the Composer draft. Row `Enter`/`R` passes `rowRef` as opener; clicking the inline reply Button (`tabindex={-1}`) passes `buttonRef`.
 - `Timeline`, `TopicView` and `ReplyPanel` share `createTimelineScrollController`, `measureTimelineItems`, `handleTimelineContainerScroll` and `applyTimelineScrollAction` from `web/src/timeline-scroll.ts` for pinned tracking, anchoring, own-send scroll to bottom and `新着 n件 ↓` (§8).
-- Sender labels: resolve first-page authors before display with a bounded timeout so failed or slow lookups never block display; see §10 for deactivated authors and use `メンバー` for unknown or pending authors.
+- Sender labels: show authorized Messages once positioned after a short bounded wait for first-page author names, rendering `メンバー` for pending or unknown authors and updating labels in place when names arrive without remounting rows or re-announcing; see §10 for deactivated authors.
 
 Render states consistently everywhere (A2-2). Each state with fixed copy is one component, and views pass only its actions (target until #835 merges).
 
@@ -155,7 +155,7 @@ Keyboard first: every action has a keyboard path; frequent ones have shortcuts a
 - Individual commands beyond moving, panel and shortcut list come in follow-up Issues.
 
 ## 10. Japanese copy
-- Every Message view and announcement retains `名前（無効）` for deactivated authors (full-width parentheses, no space). Show the whole name and state as visible, ordinary accessible text in the sender label. Never use colour alone.
+- Every Message view and announcement retains `名前（無効）` for deactivated authors (full-width parentheses, no space). Long names truncate on one line with an ellipsis while keeping `（無効）` visible outside the ellipsis, revealing the full name on hover, row focus and tap; keep the full name and state as ordinary accessible text for screen readers. Never use colour alone.
 - Polite plain tone (です・ます), short; no exclamation marks; no blame.
 - Errors: what happened + what to do, for example `メッセージを読み込めませんでした。通信状況を確認して、もう一度お試しください。` Never show raw codes, HTTP status or English error values.
 - Desktop notifications (#413): `新しいダイレクトメッセージがあります` for DMs, else `新しいメンションがあります`; no body, sender, names or count.

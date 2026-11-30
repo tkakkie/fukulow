@@ -3,10 +3,11 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { allowedCpus, cpuList, pinned, type CpuSets } from '../../harness-core/cpusets.ts';
 import { postgresSettingsArgs } from './final-commands.ts';
-import { probeImage, serverImageArgs } from './frequency-containers.ts';
+import { probeImage } from './frequency-containers.ts';
 import type { RehearsalPlan } from './migration-rehearsal-plan.ts';
 import { timedSql } from './migration-rehearsal-sql.ts';
 import type { Timing } from './migration-rehearsal-report.ts';
+import { sharedContainerCpuReadback, standaloneServerArgs } from './standalone-containers.ts';
 
 const owner = 'fukulow';
 const database = 'rehearsal';
@@ -48,7 +49,7 @@ export function rehearsalPostgres(work: string, plan: RehearsalPlan, cpuSets: Cp
     await docker(['run', '--detach', '--rm', '--name', name, '--label', rehearsalLabel, '--network', 'none',
       '--shm-size', String(shmBytes), '-e', `POSTGRES_USER=${owner}`, '-e', `POSTGRES_DB=${database}`,
       '-e', 'POSTGRES_PASSWORD=probe', '-v', `${work}:/work:ro`,
-      ...serverImageArgs(cpuSets?.server), ...settings], { timeout: 5 * 60_000 });
+      ...standaloneServerArgs(cpuSets), ...settings], { timeout: 5 * 60_000 });
     const deadline = Date.now() + 90_000;
     for (;;) {
       signal.throwIfAborted();
@@ -60,6 +61,9 @@ export function rehearsalPostgres(work: string, plan: RehearsalPlan, cpuSets: Cp
         await delay(1000, undefined, { signal });
       }
     }
+    const containerPlacement = cpuSets
+      ? sharedContainerCpuReadback(await docker(['inspect', '--format', '{{.Id}} {{.State.Pid}}', name], { signal }), cpuSets)
+      : undefined;
     if (cpuSets) {
       const read = (cmd: string[]) => docker(['exec', name, ...cmd], { signal });
       const actual = await Promise.all([
@@ -70,7 +74,7 @@ export function rehearsalPostgres(work: string, plan: RehearsalPlan, cpuSets: Cp
         throw new Error('PostgreSQL or psql CPU sets did not take effect');
       }
     }
-    return { owner, shmBytes, settings, imageId: await docker(['inspect', '--format', '{{.Image}}', name], { signal }) };
+    return { owner, shmBytes, settings, containerPlacement, imageId: await docker(['inspect', '--format', '{{.Image}}', name], { signal }) };
   }
 
   async function step(sql: string, timeoutMs: number) {

@@ -12,6 +12,7 @@ import { reportLabel, sanityResult, writeRehearsalReport, type Check, type Inven
 import { countsCheck, forwardReads, inventory, transaction } from './migration-rehearsal-sql.ts';
 import { rehearsalSources } from './migration-rehearsal-sources.ts';
 import { makeTraversable, stageSql } from './stage-sql.ts';
+import { requireMeasurementSlice } from './standalone-containers.ts';
 
 const { values } = parseArgs({ options: {
   size: { type: 'string' }, out: { type: 'string' }, smoke: { type: 'boolean' },
@@ -62,6 +63,7 @@ try {
   } };
 
   active = 'Start PostgreSQL';
+  if (cpuSets) requireMeasurementSlice(cpuSets);
   const db = postgres = rehearsalPostgres(work, plan, cpuSets, abort.signal);
   Object.assign(report.environment, await db.start());
 
