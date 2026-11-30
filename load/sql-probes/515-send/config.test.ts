@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
-import { arms, bodies, workload } from './config.ts';
+import { bodies, runOrder, workload } from './config.ts';
 
 test('P1 matches the U2 long body shape and limits the control alphabet to four scalars', () => {
   for (const body of [bodies.original, bodies.control]) {
@@ -16,7 +16,13 @@ test('P1 matches the U2 long body shape and limits the control alphabet to four 
 });
 
 test('sampling windows have fixed durations and alternate from B to A', () => {
-  assert.deepEqual(arms, ['B', 'A']);
-  assert.equal(workload('probe').seconds, 20);
-  assert.ok(workload('rehearsal').seconds < workload('probe').seconds);
+  assert.deepEqual(runOrder(false).map(({ arm, body }) => `${body}-${arm}`),
+    ['original-B', 'original-A', 'control-B', 'control-A', 'short-B', 'short-A']);
+  assert.deepEqual(workload('probe'), { seconds: 20, shortWarmup: 5, perChannel: 5000 });
+  assert.deepEqual(workload('rehearsal'), { seconds: 2, shortWarmup: 1, perChannel: 25 });
+});
+
+test('the P1 rerun selects all three arms for each long body without a P2 window', () => {
+  assert.deepEqual(runOrder(true).map(({ arm, body }) => `${body}-${arm}`),
+    ['original-B', 'original-A', 'original-A1266', 'control-B', 'control-A', 'control-A1266']);
 });

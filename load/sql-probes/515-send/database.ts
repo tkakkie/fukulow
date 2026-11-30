@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { evictionReason, statementSQL } from '../../diag-621/c3-statements.ts';
 import { hasStatementFields, type Statement } from '../../diag-621/validity.ts';
-import type { Arm } from '../../slice5/config.ts';
 import { dbSettings } from '../../slice5/config.ts';
 import { snapshot, sleep, walWindow, type Seeded, type Stack } from '../../slice5/stack.ts';
 import { appliedSettingsSQL, watchedRelationsSQL } from '../../slice5/fixture.ts';
 import { uuidPattern } from './client.ts';
+import type { Arm } from './config.ts';
 
 const pgOptions = {
   shared_preload_libraries: 'pg_stat_statements,auto_explain',
@@ -80,7 +80,7 @@ export type Commit = { key: string; id: string; seq: number; termRows: number };
 
 export function committedRows(stack: Stack, seeded: Seeded, arm: Arm, startSeq: number): Commit[] {
   const { where } = scope(seeded);
-  const terms = arm === 'A' ? `(SELECT count(*) FROM message_search_terms t
+  const terms = arm !== 'B' ? `(SELECT count(*) FROM message_search_terms t
     WHERE t.organization_id=m.organization_id AND t.message_id=m.id AND t.channel_id=m.channel_id)` : '0';
   return JSON.parse(stack.sql(`SELECT coalesce(json_agg(s ORDER BY s.seq), '[]') FROM (
     SELECT m.client_message_id AS key, m.id, m.seq, ${terms} AS "termRows"

@@ -4,21 +4,19 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { Arm } from '../../slice5/config.ts';
 import type { RunChild } from '../../slice5/child.ts';
 import { postgresImage } from '../../slice5/part-d.ts';
 import { command, docker } from '../../slice5/stack.ts';
-import { arms, classification, revisions, u2Harness } from './config.ts';
+import { arms, classification, extractionChange, revisions, u2Harness, type Arm } from './config.ts';
 
 const patches = {
   A: fileURLToPath(new URL('./patch-A.diff', import.meta.url)),
   B: fileURLToPath(new URL('./patch-B.diff', import.meta.url)),
+  A1266: fileURLToPath(new URL('./patch-A1266.diff', import.meta.url)),
 };
 const checkout = fileURLToPath(new URL('../../../', import.meta.url));
 
-export function patchFor(revision: string) {
-  const arm = arms.find(arm => revisions[arm] === revision);
-  if (!arm) throw new Error(`Unknown #515 send probe revision ${revision}`);
+export function patchFor(arm: Arm) {
   return patches[arm];
 }
 
@@ -29,8 +27,8 @@ function archive(source: string, revision: string, paths: string[]) {
   finally { rmSync(tar); }
 }
 
-export function applyPatch(source: string, revision: string, checkOnly: boolean) {
-  const patch = patchFor(revision);
+export function applyPatch(source: string, arm: Arm, checkOnly: boolean) {
+  const patch = patchFor(arm);
   const apply = (args: string[]) => execFileSync('git', ['apply', ...args, patch], { cwd: source, stdio: 'pipe' });
   apply(['--check']);
   if (!checkOnly) apply([]);
@@ -44,19 +42,20 @@ export async function withArchive<T>(revision: string, paths: string[], action: 
   } finally { rmSync(source, { recursive: true, force: true }); }
 }
 
-export async function checkPatches() {
-  for (const arm of arms) {
+export async function checkPatches(selected: readonly Arm[] = arms) {
+  for (const arm of selected) {
     await withArchive(revisions[arm], ['server/src/messages.rs', 'server/src/messages'],
-      source => applyPatch(source, revisions[arm], true));
+      source => applyPatch(source, arm, true));
   }
 }
 
 export function imageSpec(arm: Arm) {
   const revision = revisions[arm];
-  const patchHash = createHash('sha256').update(readFileSync(patchFor(revision))).digest('hex');
+  const patchHash = createHash('sha256').update(readFileSync(patchFor(arm))).digest('hex');
   const labels = { 'org.opencontainers.image.revision': revision, 'io.fukulow.515-send.patch-sha256': patchHash,
     'io.fukulow.515-send.classification': classification };
-  return { revision, patchHash, labels, tag: `fukulow-515-send:${revision.slice(0, 12)}-${patchHash.slice(0, 12)}` };
+  return { revision, patchHash, labels, tag: `fukulow-515-send:${revision.slice(0, 12)}-${patchHash.slice(0, 12)}`,
+    ...(arm === 'A1266' && { productChange: { commit: extractionChange, scope: 'server product changes only' } }) };
 }
 
 export function inspectProbeImage(spec: ReturnType<typeof imageSpec>) {
@@ -82,7 +81,7 @@ export async function buildImages(run: RunChild) {
   for (const arm of arms) {
     const spec = imageSpec(arm);
     await withArchive(spec.revision, [], async source => {
-      applyPatch(source, spec.revision, false);
+      applyPatch(source, arm, false);
       console.log(`${classification} building ${arm} ${spec.revision}`);
       const result = await run('docker', ['build', ...Object.entries(spec.labels).flatMap(([key, value]) => ['--label', `${key}=${value}`]),
         '-t', spec.tag, source], { timeoutMs: 3_600_000 });
@@ -96,5 +95,5 @@ export async function buildImages(run: RunChild) {
 
 export async function withPinnedStacks<T>(action: (sources: Record<Arm, string>) => T | Promise<T>) {
   const paths = ['load/compose.yml', 'deploy'];
-  return withArchive(revisions.B, paths, B => withArchive(revisions.A, paths, A => action({ B, A })));
+  return withArchive(revisions.B, paths, B => withArchive(revisions.A, paths, A => action({ B, A, A1266: A })));
 }

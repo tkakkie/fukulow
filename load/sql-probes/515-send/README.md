@@ -1,6 +1,6 @@
 # #515 DIAGNOSTIC send probes
 
-Every run is diagnostic and carries no #515 criterion evidence. The harness uses A `110a5242`, B `b975ffa0` and the U2 send settings and inputs from `0b66d632`. Each body runs B then A on fresh disposable stacks. The probe uses the full U2 Part B fixture (4,000 Members, 200 Channels, 5,000 prefilled Messages per Channel). Only one Channel receives sends. The U2 second-Organization fixture is present and there is no reader traffic. The runner checks the logical fixture checksum and applied settings before sampling each arm.
+Every run is DIAGNOSTIC and carries no #515 criterion evidence. The harness uses A `110a5242`, B `b975ffa0` and the U2 send settings and inputs from `0b66d632`. By default each body runs B then A on fresh disposable stacks. The probe uses the full U2 Part B fixture (4,000 Members, 200 Channels, 5,000 prefilled Messages per Channel). Only one Channel receives sends. The U2 second-Organization fixture is present and there is no reader traffic. The runner checks the logical fixture checksum and applied settings before sampling each arm.
 
 - P1 uses one in-flight request for 20 seconds per arm for each of the original and control bodies. Both have 16,000 UTF-8 bytes and 4,000 Unicode scalars. The four-scalar control can also change TOAST compression. Use B's INSERT and WAL comparison when interpreting that effect.
 - P2 offers 100 sends per second for 20 seconds per arm using the U2 17-byte body, after five seconds of fixed-rate warmup. The app and database stay up between warmup and sampling. k6 starts a fresh client for the sampled window.
@@ -27,7 +27,20 @@ node load/launch.ts --queue "$rehearsal_queue"
 node load/launch.ts --queue "$probe_queue"
 ```
 
-The six sample windows take 12 seconds in rehearsal and 120 seconds in probe mode, with an additional 2 or 10 seconds of P2 warmup. Reserve roughly 3–8 minutes for rehearsal and 6–20 minutes for the probe including fixture setup and teardown. Image builds and launcher cooldown are separate.
+The default six sample windows take 12 seconds in rehearsal and 120 seconds in probe mode, with an additional 2 or 10 seconds of P2 warmup. Reserve roughly 3–8 minutes for rehearsal and 6–20 minutes for the probe including fixture setup and teardown. Image builds and launcher cooldown are separate.
+
+## DIAGNOSTIC #1266 P1 rerun
+
+`--p1-rerun` selects B, A, then A1266 for each P1 body using the same fixture, placement, verification and one in-flight request. A1266 uses A's `110a5242` source and stack files. Its image patch adds the server product change from `3b810109` (#1266) and the timing spans. A1266 records `d3r_extract` before advisory-lock acquisition and times only the unnest insert in `d3r_index`. Patch checks and image builds above cover all three arms.
+
+Use these job commands with the same launcher procedure, rehearsal first.
+
+```sh
+node load/sql-probes/515-send/run.ts --rehearsal --p1-rerun --out "$rehearsal_out" --chain-dir "$rehearsal_chain"
+node load/sql-probes/515-send/run.ts --probe --p1-rerun --out "$probe_out" --chain-dir "$probe_chain"
+```
+
+The six windows use the usual two-second rehearsal or 20-second probe duration, with no P2 warmup. After verifying that A and A1266 have identical term counts on every commit for each body, `comparison.json` reports the per-arm metrics and A1266/A and A1266/B ratios. It uses `appPhasesMs.lock_to_commit` for writer-slot hold and divides verified commits by the configured window length for sends/s. Unavailable phases appear as null in the comparison. WAL per commit uses cluster LSN advancement.
 
 ## Artifacts
 

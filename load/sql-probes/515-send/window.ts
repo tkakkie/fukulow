@@ -3,10 +3,10 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Message } from '../../../web/src/api-schema.d.ts';
 import { autovacuumSQL, channelLogSQL, checksumSQL, prefillSQL, settleSQL } from '../../slice5/fixture.ts';
-import { fixture, type Arm } from '../../slice5/config.ts';
+import { fixture } from '../../slice5/config.ts';
 import { seed, send, sleep, type Stack } from '../../slice5/stack.ts';
 import { checkClient, configureClient, runClient, uuidPattern, type ClientResult } from './client.ts';
-import { bodies, classification, rate, workload, type Body, type Mode } from './config.ts';
+import { bodies, classification, rate, workload, type Arm, type Body, type Mode } from './config.ts';
 import { afterWindow, beforeWindow, channelSequence, committedRows, prepareCollector, statementDelta, statementSnapshot } from './database.ts';
 import { distribution, phaseDistributions, statementSummary, termSummary, tracesFromLogs, triggerSummary, verifyCommits, walPerCommit } from './summary.ts';
 
@@ -42,7 +42,7 @@ export async function runWindow(o: { arm: Arm; body: Body; mode: Mode; names: { 
       stack.sql(autovacuumSQL);
       stack.sql(prefillSQL(seeded.organization, seeded.channels, seeded.channels.map(() => plan.perChannel),
         { members: fixture.members, perChannel: plan.perChannel }));
-      stack.sql(channelLogSQL(arm, seeded.organization, seeded.channels));
+      stack.sql(channelLogSQL(arm === 'A1266' ? 'A' : arm, seeded.organization, seeded.channels));
       const checksum = stack.sql(checksumSQL);
       stack.sql(settleSQL);
       const collector = await prepareCollector(stack, seeded);
@@ -102,7 +102,7 @@ export async function runWindow(o: { arm: Arm; body: Body; mode: Mode; names: { 
     const statements = statementDelta(baseline.counters, after);
     const finalWal = after.walDelta;
     if (finalWal.statsReset) throw new Error('WAL or checkpointer statistics reset during the sample');
-    save('summary.json', { arm, body, seconds: plan.seconds, offeredRate: measuredRate || null,
+    const summary = { arm, body, seconds: plan.seconds, offeredRate: measuredRate || null,
       actualRate: commits.length / plan.seconds,
       bodyBytes: Buffer.byteLength(bodies[body]), bodyScalars: [...bodies[body]].length,
       attempts: client.attempts.length, verifiedCommits: commits.length, httpMs: distribution(client.attempts.map(a => a.elapsedMs)),
@@ -112,7 +112,9 @@ export async function runWindow(o: { arm: Arm; body: Body; mode: Mode; names: { 
         maintenanceClean: finalWal.autovacuumInside.length === 0 && finalWal.autovacuumAllTables === 0 && finalWal.checkpointsInside === 0,
         lsnBytesPerVerifiedCommit: walPerCommit(finalWal.lsnBytes, commits.length) },
       statements: statementSummary(arm, statements, commits.length),
-      sampledTriggerMs: triggerSummary(after.plans) });
+      sampledTriggerMs: triggerSummary(after.plans) };
+    save('summary.json', summary);
+    return summary;
   } finally {
     writeFileSync(join(out, 'DIAGNOSTIC-app.log'), `${classification} #515 send probe\n${appLogs()}\n`);
   }
