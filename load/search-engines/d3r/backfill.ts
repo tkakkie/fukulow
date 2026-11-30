@@ -27,11 +27,12 @@ export function expectedTerms(normalized: string) {
   return { count: grams.size, sha256: h.digest('hex') };
 }
 
-// Read the production write statement and provide a bounded, Organization-local
-// selection of Message IDs to its array argument.
+// Backfill uses the batched reference insert. The server test
+// send_and_idempotent_resend_match_existing_search_term_insertion checks that it writes the same rows as send.
 export function insertSql(engine: string, o: number, after: string) {
-  const statement = engine.match(/"(INSERT INTO message_search_terms [^"]+)"/)?.[1];
-  assert.ok(statement && statement.includes('m.id=ANY($2)'), 'Production term insertion changed');
+  const statement = engine.match(/\bfn insert_terms\([^{}]+\{\s*sqlx::query\(\s*"(INSERT INTO message_search_terms [^"]+)"/)?.[1];
+  assert.ok(statement && statement.includes('m.organization_id=$1 AND m.id=ANY($2) AND NOT m.deleted')
+    && statement.includes('public.fukulow_search_terms(m.body)'), 'Reference term insertion in insert_terms changed');
   return `WITH batch AS MATERIALIZED (
     SELECT id FROM public.messages WHERE ${fromScope(o, after)} ORDER BY id LIMIT ${batchSize}
   ), inserted AS (
