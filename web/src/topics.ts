@@ -30,9 +30,10 @@ export const topicsApi = (organizationId: string, generation: () => string | und
   listTopicMessages: (c, t, q, signal) => api.listTopicMessages(organizationId, c, t, q, undefined, signal),
 })
 type Paging = { asOfSeq?: number; before?: number; through?: number; hasMore: boolean; hasNewer: boolean; following: boolean; newerCount: number; loading: boolean; error: boolean }
-type TopicWindow = { asOfSeq?: number; messages: Map<number, Message>; before?: number; through?: number; initialized: boolean; hasMore: boolean; hasNewer: boolean; following: boolean; newerCount: number; loading: boolean; error: boolean; notFound: boolean }
+type TopicWindow = { asOfSeq?: number; messages: Map<number, Message>; before?: number; through?: number; initialized: boolean; hasMore: boolean; hasNewer: boolean; following: boolean; newerCount: number; loading: boolean; error: boolean; notFound: boolean; invalidationRetries: number }
+const MAX_INITIAL_TOPIC_INVALIDATION_RETRIES = 3
 const paging = (): Paging => ({ hasMore: true, hasNewer: false, following: true, newerCount: 0, loading: false, error: false })
-const topicWindow = (): TopicWindow => ({ messages: new Map(), initialized: false, hasMore: true, hasNewer: false, following: true, newerCount: 0, loading: false, error: false, notFound: false })
+const topicWindow = (): TopicWindow => ({ messages: new Map(), initialized: false, hasMore: true, hasNewer: false, following: true, newerCount: 0, loading: false, error: false, notFound: false, invalidationRetries: 0 })
 const window = (channel: string, generation: number, accessGen: number) => ({ channel, generation, accessGen, revoked: false, main: paging(), list: paging(), messages: new Map<number, Message>(),
   listRead: Promise.resolve(), listVersion: 0, listPage: undefined as symbol | undefined,
   moveRefresh: undefined as { main: boolean; list: boolean; summaries: Set<string> } | undefined,
@@ -68,7 +69,7 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
   let batching = false
   let sessionToken = 0
   let nextGeneration = 1
-  const freezeWindow = (w: Window) => {
+  const freezeWindow = (w: Window, preserveInitialTopicLoading = false) => {
     clearSummaryTimers(w)
     w.reads.clear()
     w.listVersion++
@@ -76,7 +77,7 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
     w.summaries.clear()
     w.main.loading = false
     w.list.loading = false
-    for (const t of w.topics.values()) t.loading = false
+    for (const t of w.topics.values()) if (!preserveInitialTopicLoading || t.initialized) t.loading = false
   }
   const cancelReads = () => {
     for (const w of windows.values()) clearSummaryTimers(w)
@@ -236,10 +237,7 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
       if (w) {
         if (before && after && before.versionEpoch !== after.versionEpoch) {
           if (!after.watched || w.awaitingConfirmation) { dropWindow(id, w, true); continue }
-          freezeWindow(w)
-          if (next.running && next.organization === 'available' && after.state !== 'unavailable' && !w.unavailable && !w.revoked && !revoked) {
-            w.generation = nextGeneration++
-          }
+          freezeWindow(w, true)
         }
         if (
           !after ||
@@ -1046,41 +1044,70 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
         trimMessages(t.messages, topicLimit)
       }
       if (!current(channel, w) || (!latest && (t.loading || !t.hasMore))) return
+      if (t.error) t.invalidationRetries = 0
       const older = t.initialized && !latest
-      t.loading = true; t.error = false; t.notFound = false; notify(channel)
-      const { result, isCurrent } = await read(channel, w, `topic:${topicId}`, () => options.api.listTopicMessages(channel, topicId,
-        latest || t.before === undefined ? { history_generation: sync.get().historyGeneration } : { history_generation: sync.get().historyGeneration, as_of_seq: t.asOfSeq, before_seq: t.before }))
-      if (!isCurrent() || w.topics.get(topicId) !== t) return
-      t.loading = false
-      if (!result.ok && result.kind === 'http' && result.error === 'snapshot_expired' && !restarted) {
-        t.messages.clear(); t.asOfSeq = undefined; t.before = undefined; t.initialized = false; t.hasMore = true
-        const state = sync.get().channels[channel]
-        if (!purgedChannels.has(channel)) {
-          for (const m of state?.messages ?? []) if (m.topic_id === topicId && m.version >= state!.mutationSeq) t.messages.set(m.created_seq, m)
+      for (;;) {
+        const initial = !t.initialized
+        const startedVersionEpoch = sync.get().channels[channel]?.versionEpoch
+        const startedAccessGen = channelAccess.generation(channel)
+        t.loading = true; t.error = false; t.notFound = false; notify(channel)
+        const { result, isCurrent } = await read(channel, w, `topic:${topicId}`, () => options.api.listTopicMessages(channel, topicId,
+          latest || t.before === undefined ? { history_generation: sync.get().historyGeneration } : { history_generation: sync.get().historyGeneration, as_of_seq: t.asOfSeq, before_seq: t.before }))
+        if (!isCurrent() || w.topics.get(topicId) !== t) {
+          const invalidatedByVersionEpoch = initial && !t.initialized &&
+            w.topics.get(topicId) === t && w.activeTopic === topicId &&
+            current(channel, w) && channelAccess.isCurrent(channel, startedAccessGen) &&
+            !w.reads.has(`topic:${topicId}`) &&
+            sync.get().channels[channel]?.versionEpoch !== startedVersionEpoch
+          if (invalidatedByVersionEpoch) {
+            if (t.invalidationRetries < MAX_INITIAL_TOPIC_INVALIDATION_RETRIES) {
+              t.invalidationRetries++
+              continue
+            }
+            t.loading = false
+            t.error = true
+            notify(channel)
+            return
+          }
+          if (w.topics.get(topicId) === t && !w.reads.has(`topic:${topicId}`) && t.loading) {
+            t.loading = false
+            notify(channel)
+          }
+          return
         }
-        return this.loadTopic(channel, topicId, true, true)
-      }
-      const missing = !result.ok && result.kind === 'http' && result.status === 404 && result.error === 'topic_not_found'
-      t.notFound = missing
-      t.error = !result.ok && !missing
-      if (result.ok) {
-        t.asOfSeq = result.data.as_of_seq
-        if (latest) t.messages.clear()
-        if (!older) { t.hasNewer = false; t.following = true; t.newerCount = 0; t.through = undefined }
-        t.initialized = true
-        t.through = Math.max(t.through ?? 0, result.data.messages.at(-1)?.created_seq ?? 0)
-        for (const m of result.data.messages) { const state = canonical(channel, t.messages.get(m.created_seq), m); if (state) t.messages.set(m.created_seq, state) }
-        if (!older && !purgedChannels.has(channel)) {
-          const suffix = (sync.get().channels[channel]?.messages ?? []).filter(m => m.topic_id === topicId && m.created_seq > (t!.through ?? 0))
-          if (w.evidence.floor > (t.through ?? 0) || countSequencesAfter(w.evidence.sequences.get(topicId) ?? [], t.through ?? 0) > suffix.length) t.hasNewer = true
-          else for (const m of suffix) { const state = canonical(channel, t.messages.get(m.created_seq), m); if (state) t.messages.set(m.created_seq, state) }
+        t.loading = false
+        if (!result.ok && result.kind === 'http' && result.error === 'snapshot_expired' && !restarted) {
+          t.messages.clear(); t.asOfSeq = undefined; t.before = undefined; t.initialized = false; t.hasMore = true
+          const state = sync.get().channels[channel]
+          if (!purgedChannels.has(channel)) {
+            for (const m of state?.messages ?? []) if (m.topic_id === topicId && m.version >= state!.mutationSeq) t.messages.set(m.created_seq, m)
+          }
+          return this.loadTopic(channel, topicId, true, true)
         }
-        t.before = result.data.messages[0]?.created_seq; t.hasMore = result.data.has_more
-        trimTopic(t, older ? 'older' : 'newer')
-        if (t.hasNewer) t.through = Math.max(0, ...t.messages.keys())
-        withSync(channel, () => { void sync.settleHistory(channel, result.data.messages) })
+        const missing = !result.ok && result.kind === 'http' && result.status === 404 && result.error === 'topic_not_found'
+        t.notFound = missing
+        t.error = !result.ok && !missing
+        if (result.ok) {
+          t.invalidationRetries = 0
+          t.asOfSeq = result.data.as_of_seq
+          if (latest) t.messages.clear()
+          if (!older) { t.hasNewer = false; t.following = true; t.newerCount = 0; t.through = undefined }
+          t.initialized = true
+          t.through = Math.max(t.through ?? 0, result.data.messages.at(-1)?.created_seq ?? 0)
+          for (const m of result.data.messages) { const state = canonical(channel, t.messages.get(m.created_seq), m); if (state) t.messages.set(m.created_seq, state) }
+          if (!older && !purgedChannels.has(channel)) {
+            const suffix = (sync.get().channels[channel]?.messages ?? []).filter(m => m.topic_id === topicId && m.created_seq > (t!.through ?? 0))
+            if (w.evidence.floor > (t.through ?? 0) || countSequencesAfter(w.evidence.sequences.get(topicId) ?? [], t.through ?? 0) > suffix.length) t.hasNewer = true
+            else for (const m of suffix) { const state = canonical(channel, t.messages.get(m.created_seq), m); if (state) t.messages.set(m.created_seq, state) }
+          }
+          t.before = result.data.messages[0]?.created_seq; t.hasMore = result.data.has_more
+          trimTopic(t, older ? 'older' : 'newer')
+          if (t.hasNewer) t.through = Math.max(0, ...t.messages.keys())
+          withSync(channel, () => { void sync.settleHistory(channel, result.data.messages) })
+        }
+        notify(channel)
+        return
       }
-      notify(channel)
     },
     replaceSession() { clearActivity(); sessionToken++; cancelReads(); windows.clear(); purgedChannels.clear(); dmAwaitingConfirmation.clear(); notify() },
     close() {
