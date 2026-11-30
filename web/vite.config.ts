@@ -8,6 +8,7 @@ import { svelte } from '@sveltejs/vite-plugin-svelte'
 import { defineConfig } from 'vitest/config'
 
 const PERF_TESTS = 'src/**/*.perf.test.ts'
+const svelteTestRuntime = (find: RegExp) => ({ find, replacement: fileURLToPath(new URL('./scripts/svelte-test-runtime.ts', import.meta.url)) })
 
 // https://vite.dev/config/
 export default defineConfig(({ mode }) => {
@@ -19,6 +20,7 @@ export default defineConfig(({ mode }) => {
     resolve: { alias: [
       { find: '#sync-core', replacement: fileURLToPath(new URL('./src/core-wasm.ts', import.meta.url)) },
       ...(test ? [{ find: /^\.\/core-values$/, replacement: fileURLToPath(new URL('./scripts/core-test-values.ts', import.meta.url)) }] : []),
+      ...(test ? [svelteTestRuntime(/^svelte$/), svelteTestRuntime(/^svelte\/internal\/init-operations$/)] : []),
     ] },
     plugins: [
       { name: 'precompressed-brotli', apply: 'build',

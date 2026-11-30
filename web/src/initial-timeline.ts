@@ -8,11 +8,12 @@ import { startStartupRead } from './startup-read'
 export type InitialRead<T> = { result: Promise<Result<T> | undefined>; signal: AbortSignal; accept?(data: T): void }
 
 /** Owns one first-page request until the selected Channel's bootstrap claims it. */
-export function startInitialTimeline({ startup, channels, ...options }: {
+export function startInitialTimeline({ startup, channels, membershipConfirmed, ...options }: {
   organizationId: string
   channelHint: string | null
   channels?: Promise<Result<ChannelList>>
   startup?: Promise<Result<StartupResponse> | undefined>
+  membershipConfirmed?: Promise<boolean>
   onAuthors?(identities: DisplayIdentity[]): void
   accountSignal: AbortSignal
   load: typeof listTimeline
@@ -37,6 +38,7 @@ export function startInitialTimeline({ startup, channels, ...options }: {
     snapshot = undefined
     startup = undefined
     channels = undefined
+    membershipConfirmed = undefined
     // Selection fences data immediately. Let the bounded transport still report a late 401.
     invalidated.abort()
   }
@@ -53,6 +55,9 @@ export function startInitialTimeline({ startup, channels, ...options }: {
     }
     channels = undefined
     if (!channel || signal.aborted) return
+    const confirmed = membershipConfirmed ? await membershipConfirmed : true
+    membershipConfirmed = undefined
+    if (!confirmed || signal.aborted) return
     const result = startup && await startup
     startup = undefined
     if (signal.aborted) return
@@ -125,28 +130,55 @@ export function startInitialSelection(options: Omit<Parameters<typeof startIniti
   let unavailable = false
   let closed = false
   let onUnavailable: (() => void) | undefined = options.onUnavailableBeforeSession
+  const closeController = new AbortController()
+  const active = () => !closed && !unavailable && !options.accountSignal.aborted
   function markUnavailable() {
     if (!onUnavailable) return
     unavailable = true
+    closeController.abort()
     initialTimeline?.discard()
     onUnavailable()
   }
-  const startup = options.loadStartup && startStartupRead(
+  let rawStartup = options.loadStartup && startStartupRead(
     options.loadStartup, options.organizationId, hint, options.accountSignal, options.onEnded, markUnavailable,
   )
+  const startupReady = rawStartup?.then(() => undefined)
+  const membership = options.membershipConfirmed ?? Promise.resolve(true)
+  const confirmed = new Promise<boolean>(resolve => {
+    if (!active()) { resolve(false); return }
+    const stop = () => resolve(false)
+    closeController.signal.addEventListener('abort', stop, { once: true })
+    options.accountSignal.addEventListener('abort', stop, { once: true })
+    void membership.then(ok => {
+      closeController.signal.removeEventListener('abort', stop)
+      options.accountSignal.removeEventListener('abort', stop)
+      resolve(ok && active())
+    })
+  })
+  // Keep /startup data private to the in-flight read until Membership is confirmed.
+  const startup = rawStartup && confirmed.then(async ok => {
+    const pending = rawStartup
+    rawStartup = undefined
+    if (!ok || !active() || !pending) return
+    const result = await pending
+    return active() ? result : undefined
+  })
   const loadChannels = options.loadChannels
   const fallback = loadChannels && (() => loadChannels(options.organizationId, options.accountSignal).then(list => {
     if (isSessionEnded(list)) options.onEnded()
     return list
   }))
-  const initialChannels = startup ? startup.then(result => {
+  let initialChannels: Promise<Result<ChannelList>> | undefined = startup ? startup.then(async result => {
+    if (!active()) return { ok: false, kind: 'network' } as const
     if (result?.ok) return { ok: true, data: result.data.channel_list } as const
     if (result && (isSessionEnded(result) || isOrganizationUnavailable(result))) return result
-    if (!closed && !options.accountSignal.aborted && fallback) return fallback()
-    return { ok: false, kind: 'network' } as const
-  }) : fallback?.()
+    if (!await confirmed || !active() || !fallback) return { ok: false, kind: 'network' } as const
+    return fallback()
+  }) : fallback ? confirmed.then(ok => ok && active()
+    ? fallback()
+    : { ok: false, kind: 'network' } as const) : undefined
   const initialTimeline = options.load && startInitialTimeline({
-    ...options, channelHint: hint, load: options.load, channels: initialChannels, startup, onUnavailable: markUnavailable,
+    ...options, channelHint: hint, load: options.load, channels: initialChannels, startup, membershipConfirmed: confirmed, onUnavailable: markUnavailable,
   })
   if (initialTimeline && !initialTimeline.signal.aborted) {
     const unsubscribe = options.navigation?.subscribe(() => {
@@ -158,11 +190,18 @@ export function startInitialSelection(options: Omit<Parameters<typeof startIniti
   }
   return {
     initialChannelHint,
-    initialChannels,
+    get initialChannels() { return initialChannels },
     initialTimeline,
-    startupReady: startup?.then(() => undefined),
+    startupReady,
     get unavailable() { return unavailable },
     attachSession(markUnavailable: () => void) { onUnavailable = markUnavailable },
-    close() { closed = true; onUnavailable = undefined; initialTimeline?.discard() },
+    close() {
+      closed = true
+      rawStartup = undefined
+      initialChannels = undefined
+      onUnavailable = undefined
+      closeController.abort()
+      initialTimeline?.discard()
+    },
   }
 }

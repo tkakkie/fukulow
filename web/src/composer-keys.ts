@@ -1,32 +1,20 @@
-/** IME composition keyCode used by browsers when an IME processes the key event (`docs/ui.md` §6, §9). */
-export const IME_COMPOSING_KEY_CODE = 229
+import {
+  IME_COMPOSING_KEY_CODE,
+  isImeComposing,
+  matchComposerShortcut,
+  matchMessageRowShortcut,
+  matchesShortcut,
+  type KeyEventLike,
+} from './keymap-match'
 
-export type KeyEventLike = {
-  key: string
-  shiftKey?: boolean
-  altKey?: boolean
-  ctrlKey?: boolean
-  metaKey?: boolean
-  isComposing?: boolean
-  keyCode?: number
-  which?: number
-  defaultPrevented?: boolean
-}
-
-/** True when an IME composition is active (`isComposing` or `keyCode === 229`). */
-export function isImeComposing(event: Pick<KeyEventLike, 'isComposing' | 'keyCode' | 'which'>): boolean {
-  return Boolean(event.isComposing) || event.keyCode === IME_COMPOSING_KEY_CODE || event.which === IME_COMPOSING_KEY_CODE
-}
+export { IME_COMPOSING_KEY_CODE, isImeComposing, type KeyEventLike }
 
 /**
  * True when a Composer keydown event should submit the Message (`docs/ui.md` §6, §9):
  * plain `Enter` without modifiers, not `defaultPrevented`, and not while the IME is composing.
  */
 export function shouldSubmitOnEnter(event: KeyEventLike): boolean {
-  if (event.defaultPrevented) return false
-  if (isImeComposing(event)) return false
-  if (event.key !== 'Enter') return false
-  return !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey
+  return matchComposerShortcut(event, false) === 'composer-send'
 }
 
 /**
@@ -34,10 +22,7 @@ export function shouldSubmitOnEnter(event: KeyEventLike): boolean {
  * plain `Escape` without modifiers, not `defaultPrevented`, and not while the IME is composing.
  */
 export function shouldCloseOnEscape(event: KeyEventLike): boolean {
-  if (event.defaultPrevented) return false
-  if (isImeComposing(event)) return false
-  if (event.key !== 'Escape') return false
-  return !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey
+  return matchesShortcut('close-layer', event, 'any')
 }
 
 /**
@@ -46,11 +31,7 @@ export function shouldCloseOnEscape(event: KeyEventLike): boolean {
  * and not while the IME is composing.
  */
 export function shouldTogglePanelShortcut(event: KeyEventLike): boolean {
-  if (event.defaultPrevented) return false
-  if (isImeComposing(event)) return false
-  if (event.key !== '.') return false
-  if (event.shiftKey || event.altKey) return false
-  return Boolean(event.metaKey) !== Boolean(event.ctrlKey)
+  return matchesShortcut('toggle-panel', event, 'any')
 }
 
 /**
@@ -90,10 +71,7 @@ export function shouldFocusLatestMessageOnArrowUp(
   draft: string,
   topicDraft = '',
 ): boolean {
-  if (event.defaultPrevented || isImeComposing(event)) return false
-  if (event.key !== 'ArrowUp') return false
-  if (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return false
-  return draft.length === 0 && topicDraft.length === 0
+  return matchComposerShortcut(event, draft.length === 0 && topicDraft.length === 0) === 'composer-focus-latest'
 }
 
 /**
@@ -101,9 +79,7 @@ export function shouldFocusLatestMessageOnArrowUp(
  * Reply chain (`返信のつながり`) (`docs/ui.md` §9).
  */
 export function shouldOpenRepliesFromRowKey(event: KeyEventLike): boolean {
-  if (event.defaultPrevented || isImeComposing(event)) return false
-  if (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return false
-  return event.key === 'Enter' || event.key === 'r' || event.key === 'R'
+  return matchMessageRowShortcut(event) === 'message-open-replies'
 }
 
 /**
@@ -116,17 +92,14 @@ export function stepMessageRowIndex(
   event: KeyEventLike,
 ): number | null {
   if (totalRows <= 0 || currentIndex < 0 || currentIndex >= totalRows) return null
-  if (event.defaultPrevented || isImeComposing(event)) return null
-  if (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return null
-
-  switch (event.key) {
-    case 'ArrowUp':
+  switch (matchMessageRowShortcut(event)) {
+    case 'message-prev':
       return Math.max(0, currentIndex - 1)
-    case 'ArrowDown':
+    case 'message-next':
       return Math.min(totalRows - 1, currentIndex + 1)
-    case 'Home':
+    case 'message-first':
       return 0
-    case 'End':
+    case 'message-last':
       return totalRows - 1
     default:
       return null

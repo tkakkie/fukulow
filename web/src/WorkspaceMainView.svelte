@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Channel, DmDiscovery, Member, Message, SearchHit } from './api'
   import DmSendStatus from './DmSendStatus.svelte'
+  import { formatAriaLabelWithShortcut } from './keymap-format'
   import type { MentionName } from './mentions'
   import type { RepliesAdapter } from './replies.svelte'
   import type { SearchState, SearchTarget } from './search'
@@ -210,7 +211,7 @@
           <Button
             bind:buttonRef={panelToggleBtn}
             variant="icon"
-            ariaLabel={panelOpen ? 'パネルを閉じる(⌘.)' : 'パネルを開く(⌘.)'}
+            ariaLabel={formatAriaLabelWithShortcut(panelOpen ? 'パネルを閉じる' : 'パネルを開く', 'toggle-panel')}
             ariaExpanded={panelOpen}
             onclick={ontogglepanel}
           >

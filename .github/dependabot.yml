@@ -1,4 +1,5 @@
 version: 2
+# /load is not watched: frozen measurement manifests hash load/package*.json and load/compose.yml, so a bump there breaks them (PR 1245). Update /load by hand with new manifest versions.
 updates:
   - package-ecosystem: cargo
     directory: /
@@ -6,13 +7,6 @@ updates:
     groups: { cargo: { patterns: ["*"] } }
   - package-ecosystem: npm
     directory: /web
-    schedule: { interval: weekly }
-    groups: { npm: { patterns: ["*"] } }
-    ignore:
-      - dependency-name: typescript
-        update-types: ["version-update:semver-major"]
-  - package-ecosystem: npm
-    directory: /load
     schedule: { interval: weekly }
     groups: { npm: { patterns: ["*"] } }
     ignore:
@@ -26,7 +20,7 @@ updates:
     directory: /
     schedule: { interval: weekly }
   - package-ecosystem: docker-compose
-    directories: ["/", "/load"]
+    directory: /
     schedule: { interval: weekly }
     groups: { compose: { patterns: ["*"] } }
     ignore:

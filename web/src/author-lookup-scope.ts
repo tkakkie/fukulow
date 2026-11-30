@@ -51,7 +51,13 @@ export function watchAuthorScope(
   const stopSelection = channels.subscribe(update)
   const stopSync = sync.subscribe(update)
   const stopActivity = sync.onActivity(notice => {
-    if (notice.type === 'channel_access_revoked' && notice.channel_id === previous.selection) invalidate()
+    if (notice.type !== 'channel_access_revoked') return
+    if (previous.selection !== null && !previous.unavailable && notice.channel_id !== previous.selection) {
+      initial = false
+      authors.retry()
+    } else {
+      invalidate()
+    }
   })
   return () => { stopSelection(); stopSync(); stopActivity() }
 }

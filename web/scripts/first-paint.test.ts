@@ -8,9 +8,11 @@ import {
   AUTHOR_LOOKUP_API_PATH,
   DIRECTORY_API_PATH,
   collectRunMetrics,
+  computeNameUpdateLayoutShift,
   extractRunMetricsInPage,
   findDiagnosticStarts,
   installFirstPaintProbe,
+  parseNetworkProfiles,
   resolveArmSourceSha,
   summarizeCell,
   waitForPageMilestones,
@@ -659,5 +661,293 @@ describe('first-paint measurement diagnostics (#954 R1)', () => {
     } finally {
       performance.clearMarks('fukulow:read:channels')
     }
+  })
+
+  it('parses default network profiles unchanged and supports 0/80/250 ms RTT profiles via FIRST_PAINT_RTT_MS', () => {
+    const defaults = parseNetworkProfiles(undefined)
+    expect(defaults.map((p) => p.label)).toEqual(['unthrottled', 'throttled'])
+    expect(defaults[0].cdp).toBeNull()
+    expect(defaults[1].cdp?.latency).toBe(150)
+
+    const rtts = parseNetworkProfiles('0, 80, 250, 80')
+    expect(rtts).toEqual([
+      { label: 'rtt-0ms', rttMs: 0, cdp: null },
+      { label: 'rtt-80ms', rttMs: 80, cdp: { offline: false, latency: 80, downloadThroughput: -1, uploadThroughput: -1 } },
+      { label: 'rtt-250ms', rttMs: 250, cdp: { offline: false, latency: 250, downloadThroughput: -1, uploadThroughput: -1 } },
+    ])
+
+    expect(() => parseNetworkProfiles('-10')).toThrow(/FIRST_PAINT_RTT_MS/)
+    expect(() => parseNetworkProfiles('abc')).toThrow(/FIRST_PAINT_RTT_MS/)
+  })
+
+  it('records name-update layout shift without capturing Message bodies or sender names', async () => {
+    expect(computeNameUpdateLayoutShift({ relabelGeometrySamples: [] })).toBe(0)
+    expect(
+      computeNameUpdateLayoutShift({
+        relabelGeometrySamples: [
+          { bodyOffsetDeltaPx: 0, metaHeightDeltaPx: 0, rowHeightDeltaPx: 0, maxDeltaPx: 0 },
+          { bodyOffsetDeltaPx: 43, metaHeightDeltaPx: 43, rowHeightDeltaPx: 43, maxDeltaPx: 43 },
+        ],
+      }),
+    ).toBe(43)
+
+    // End-to-end probe test: track the same row through メンバー -> named, ignore unrelated row
+    // insertions, detect relabels even when another named row disappears, and retain numeric samples only.
+    await withProbeGlobals(({ doc, win, triggerMutation }) => (async () => {
+      installFirstPaintProbe({ expectedOrg: 'org-1', expectedChannel: 'ch-1' })
+      const app = doc.createElement('div')
+      app.setAttribute('id', 'app')
+      const list = doc.createElement('div')
+      list.setAttribute('class', 'timeline-list')
+
+      const makeRow = (initialSender: string, bodyText: string, geom: { rowHeight: number; metaHeight: number; contentOffset: number }) => {
+        const item = doc.createElement('div')
+        item.setAttribute('class', 'timeline-list__item')
+        const meta = doc.createElement('header')
+        meta.setAttribute('class', 'ui-message-row__meta')
+        const sender = doc.createElement('span')
+        sender.setAttribute('class', 'ui-message-row__sender')
+        sender.textContent = initialSender
+        const content = doc.createElement('div')
+        content.setAttribute('class', 'ui-message-row__content')
+        content.textContent = bodyText
+        meta.appendChild(sender)
+        item.appendChild(meta)
+        item.appendChild(content)
+        ;(item as unknown as { getBoundingClientRect: () => DOMRect }).getBoundingClientRect = () =>
+          ({ top: 100, height: geom.rowHeight } as DOMRect)
+        ;(meta as unknown as { getBoundingClientRect: () => DOMRect }).getBoundingClientRect = () =>
+          ({ top: 100, height: geom.metaHeight } as DOMRect)
+        ;(content as unknown as { getBoundingClientRect: () => DOMRect }).getBoundingClientRect = () =>
+          ({ top: 100 + geom.contentOffset, height: 24 } as DOMRect)
+        return { item, sender, geom }
+      }
+
+      const placeholderRow = makeRow('メンバー', 'SECRET_MESSAGE_BODY_TEXT', { rowHeight: 60, metaHeight: 20, contentOffset: 24 })
+      list.appendChild(placeholderRow.item)
+      app.appendChild(list)
+      doc.body.appendChild(app)
+
+      triggerMutation()
+      const probe = win.__fp345 as {
+        timelineVisibleMs: number | null
+        firstNamedRowMs: number | null
+        lastNameUpdateMs: number | null
+        relabelGeometrySamples: Array<{ bodyOffsetDeltaPx: number; metaHeightDeltaPx: number; rowHeightDeltaPx: number; maxDeltaPx: number }>
+      }
+      expect(probe.timelineVisibleMs).not.toBeNull()
+      expect(probe.firstNamedRowMs).toBeNull()
+      expect(probe.relabelGeometrySamples).toEqual([])
+
+      // An unrelated newly inserted named row must NOT count as a relabel.
+      const insertedNamedRow = makeRow('INSERTED_OTHER_AUTHOR', 'OTHER_BODY', { rowHeight: 60, metaHeight: 20, contentOffset: 24 })
+      list.appendChild(insertedNamedRow.item)
+      triggerMutation()
+      expect(probe.firstNamedRowMs).not.toBeNull()
+      expect(probe.lastNameUpdateMs).toBeNull()
+      expect(probe.relabelGeometrySamples).toEqual([])
+
+      // Remove the unrelated named row at the same time as placeholderRow relabels (net named count stays 1).
+      // Tracking the same row element still detects the relabel and captures its 43 px shift.
+      list.removeChild(insertedNamedRow.item)
+      placeholderRow.sender.textContent = 'SECRET_SENDER_NAME'
+      placeholderRow.geom.metaHeight = 63
+      placeholderRow.geom.contentOffset = 67
+      placeholderRow.geom.rowHeight = 103
+      triggerMutation()
+
+      expect(probe.lastNameUpdateMs).not.toBeNull()
+      expect(probe.relabelGeometrySamples).toEqual([
+        { bodyOffsetDeltaPx: 43, metaHeightDeltaPx: 43, rowHeightDeltaPx: 43, maxDeltaPx: 43 },
+      ])
+
+      Object.assign(probe, {
+        fcpMs: 90,
+        wsConnectStartMs: 110,
+        wsOpenMs: 120,
+        wsSubscribeSentMs: 125,
+        wsSubscribedMs: 140,
+      })
+      const metrics = await extractRunMetricsInPage({
+        run: 1,
+        expectedOrg: 'org-1',
+        expectedChannel: 'ch-1',
+        settleTimeoutMs: 0,
+      })
+      expect(metrics.nameUpdateLayoutShift).toBe(43)
+      const serialized = JSON.stringify(metrics)
+      expect(serialized).not.toContain('SECRET_MESSAGE_BODY_TEXT')
+      expect(serialized).not.toContain('SECRET_SENDER_NAME')
+      expect(serialized).not.toContain('INSERTED_OTHER_AUTHOR')
+    })())
+  })
+
+  it('excludes rows detached or with zero rect before the animation-frame sample instead of counting them as shifts', async () => {
+    await withProbeGlobals(({ doc, win, triggerMutation }) => (async () => {
+      const rafQueue: Array<() => void> = []
+      const g = globalThis as Record<string, unknown>
+      g.requestAnimationFrame = (cb: () => void) => {
+        rafQueue.push(cb)
+        return rafQueue.length
+      }
+      const flushRaf = () => {
+        while (rafQueue.length > 0) rafQueue.shift()!()
+      }
+
+      installFirstPaintProbe({ expectedOrg: 'org-1', expectedChannel: 'ch-1' })
+      const app = doc.createElement('div')
+      app.setAttribute('id', 'app')
+      const list = doc.createElement('div')
+      list.setAttribute('class', 'timeline-list')
+      app.appendChild(list)
+      doc.body.appendChild(app)
+
+      const makeRow = (initialSender: string, geom: { rowHeight: number; metaHeight: number; contentOffset: number; width?: number }) => {
+        const item = doc.createElement('div')
+        item.setAttribute('class', 'timeline-list__item')
+        const meta = doc.createElement('header')
+        meta.setAttribute('class', 'ui-message-row__meta')
+        const sender = doc.createElement('span')
+        sender.setAttribute('class', 'ui-message-row__sender')
+        sender.textContent = initialSender
+        const content = doc.createElement('div')
+        content.setAttribute('class', 'ui-message-row__content')
+        content.textContent = 'BODY_DETACHED_CHECK'
+        meta.appendChild(sender)
+        item.appendChild(meta)
+        item.appendChild(content)
+        ;(item as unknown as { getBoundingClientRect: () => DOMRect }).getBoundingClientRect = () =>
+          item.isConnected
+            ? ({ top: 100, width: geom.width ?? 300, height: geom.rowHeight } as DOMRect)
+            : ({ top: 0, width: 0, height: 0 } as DOMRect)
+        ;(meta as unknown as { getBoundingClientRect: () => DOMRect }).getBoundingClientRect = () =>
+          meta.isConnected
+            ? ({ top: 100, width: geom.width ?? 300, height: geom.metaHeight } as DOMRect)
+            : ({ top: 0, width: 0, height: 0 } as DOMRect)
+        ;(content as unknown as { getBoundingClientRect: () => DOMRect }).getBoundingClientRect = () =>
+          content.isConnected
+            ? ({ top: 100 + geom.contentOffset, width: geom.width ?? 300, height: geom.rowHeight > 0 ? 24 : 0 } as DOMRect)
+            : ({ top: 0, width: 0, height: 0 } as DOMRect)
+        return { item, sender, geom }
+      }
+
+      // Case 1: row is detached before the rAF sample runs.
+      const detachedRow = makeRow('メンバー', { rowHeight: 60, metaHeight: 20, contentOffset: 24 })
+      list.appendChild(detachedRow.item)
+      triggerMutation()
+      flushRaf()
+
+      detachedRow.sender.textContent = 'DETACHED_AUTHOR_NAME'
+      triggerMutation()
+      list.removeChild(detachedRow.item)
+      flushRaf()
+
+      const probe = win.__fp345 as {
+        relabelGeometrySamples: Array<{ maxDeltaPx: number }>
+        relabelGeometryExcluded?: { detached: number; zeroRect: number }
+      }
+      expect(probe.relabelGeometrySamples).toEqual([])
+      expect(probe.relabelGeometryExcluded).toEqual({ detached: 1, zeroRect: 0 })
+
+      // Case 2: connected row collapses to a zero rect before the rAF sample runs.
+      const zeroRectRow = makeRow('メンバー', { rowHeight: 60, metaHeight: 20, contentOffset: 24 })
+      list.appendChild(zeroRectRow.item)
+      triggerMutation()
+      flushRaf()
+
+      zeroRectRow.sender.textContent = 'ZERO_RECT_AUTHOR_NAME'
+      triggerMutation()
+      zeroRectRow.geom.rowHeight = 0
+      zeroRectRow.geom.metaHeight = 0
+      zeroRectRow.geom.contentOffset = 0
+      zeroRectRow.geom.width = 0
+      flushRaf()
+
+      expect(probe.relabelGeometrySamples).toEqual([])
+      expect(probe.relabelGeometryExcluded).toEqual({ detached: 1, zeroRect: 1 })
+
+      Object.assign(probe, {
+        fcpMs: 90,
+        wsConnectStartMs: 110,
+        wsOpenMs: 120,
+        wsSubscribeSentMs: 125,
+        wsSubscribedMs: 140,
+      })
+      const metrics = await extractRunMetricsInPage({
+        run: 1,
+        expectedOrg: 'org-1',
+        expectedChannel: 'ch-1',
+        settleTimeoutMs: 0,
+      })
+      expect(metrics.nameUpdateLayoutShift).toBe(0)
+      expect(metrics.relabelGeometryExcluded).toEqual({ detached: 1, zeroRect: 1 })
+      const serialized = JSON.stringify(metrics)
+      expect(serialized).not.toContain('DETACHED_AUTHOR_NAME')
+      expect(serialized).not.toContain('ZERO_RECT_AUTHOR_NAME')
+      expect(serialized).not.toContain('BODY_DETACHED_CHECK')
+    })())
+  })
+
+  it('keeps default load CellSummary output keys unchanged', () => {
+    const run: RunMetrics = {
+      run: 1,
+      ttfbMs: 10,
+      htmlEndMs: 20,
+      htmlTransferBytes: 1000,
+      fcpMs: 140,
+      blankScreenMs: 140,
+      jsEndMs: 100,
+      cssEndMs: 80,
+      wasmEndMs: 110,
+      assetsEndMs: 110,
+      assetsTransferBytes: 50000,
+      appMountMs: 150,
+      wsConnectStartMs: 160,
+      wsOpenMs: 180,
+      wsSubscribeSentMs: 185,
+      wsSubscribedMs: 210,
+      timelineVisibleMs: 310,
+      timelinePaintedMs: 325,
+      firstNamedRowMs: 330,
+      directoryStartMs: 350,
+      authorLookupStartMs: 190,
+      apiCalls: [],
+      channelReads: {
+        valid: true,
+        status: 'valid',
+        invalidReasons: [],
+        reads: [],
+        countsByClass: { 'O5-only': 0, startup: 0, composite: 0, empty: 0, unknown: 0 },
+        countedReads: 0,
+      },
+      timingChain: [],
+    }
+    const summary = summarizeCell('/', '/', 'unthrottled', 'warm', [run])
+    expect(Object.keys(summary)).toEqual([
+      'pathLabel',
+      'path',
+      'network',
+      'cache',
+      'runs',
+      'ttfbMs',
+      'fcpMs',
+      'blankScreenMs',
+      'assetsEndMs',
+      'jsEndMs',
+      'cssEndMs',
+      'wasmEndMs',
+      'appMountMs',
+      'wsSubscribedMs',
+      'timelineVisibleMs',
+      'firstNamedRowMs',
+      'nameUpdateLayoutShift',
+      'directoryStartMs',
+      'authorLookupStartMs',
+      'assetsTransferBytes',
+      'htmlTransferBytes',
+      'apiByLabel',
+      'channelReads',
+      'timingChain',
+    ])
   })
 })

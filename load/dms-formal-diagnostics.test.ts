@@ -159,9 +159,10 @@ test('restore command stderr is captured without writing its contents to the wor
   assert.equal(records()[0].exitCode,1);
 });
 
-test('only formal pool-overhead runs build the baseline image; the seed diagnostic skips it', () => {
+test('only SSH pool-overhead runs build the baseline image during measurement setup', () => {
   assert.equal(buildsBaseline({ overhead: true }), true);
   assert.equal(buildsBaseline({ overhead: true, pilot: true }), false);
   assert.equal(buildsBaseline({ overhead: true, seedDiagnostic: true }), false);
   assert.equal(buildsBaseline({ overhead: false }), false);
+  assert.equal(buildsBaseline({ target: 'local', overhead: true }), false);
 });

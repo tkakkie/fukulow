@@ -40,6 +40,7 @@ API `/api/v1`; OpenAPI from Rust (utoipa) -> `openapi.json` -> TS types; shared 
 
 ## Boundaries
 - The explicit acyclic edge table in `scripts/module-direction.rs` governs module direction: `realtime` -> `messages`, `channels`, `auth`; `messages` -> `channels`, `auth`; `channels` -> `auth`; `messages`, `realtime` -> `fukulow_api` (shared wire crate, leaf); `fukulow_client_core` -> `fukulow_api` only (native + feature-gated wasm binding; no server edge to the core). Cross-module references require a listed direct edge. Reachability does not grant permission. More crates need a PR reason (responsibility, dependency direction, build time, testability). Preserve this DAG across crates and release one binary and one image. Production domain split: #378.
+- The load-only `bot` may reference `fukulow_client_core` and `fukulow_api`. Bot and server are isolated in both directions, including tests.
 - CI enforces the leaves `database`, `shutdown`, and `observability` (#319, #328, #895). The only incoming edges are `auth`, `channels`, `messages`, `realtime` -> `database`, `observability`; `messages`, `realtime` -> `shutdown`.
 - A module owns its tables and exposes functions; others never query them. Handlers live in their module: parse, call, map errors.
 - Web layers (target for new code, Tier 2): (1) small components: display, input, a11y, Japanese strings; no I/O, `fetch`, sockets or sync rules. (2) `.svelte.ts` adapter: thin `$state`/`$derived` over the controller.
