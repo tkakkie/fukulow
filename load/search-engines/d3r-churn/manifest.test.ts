@@ -14,7 +14,7 @@ import { postgresArgs } from './postgres-settings.ts';
 
 test('the independent Phase A manifest pins sources, settings and registered workloads', () => {
   const {frozen} = loadManifest();
-  assert.equal(frozen.version, 24);
+  assert.equal(frozen.version, 25);
   assert.equal(frozen.postgres.required.autovacuum, 'on');
   assert.deepEqual(frozen.postgres.settings, {max_wal_size: '8GB'});
   assert.deepEqual(postgresArgs, ['-c', 'max_wal_size=8GB']);

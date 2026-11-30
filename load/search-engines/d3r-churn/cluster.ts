@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { cpuList } from '../../harness-core/cpusets.ts';
 import { containerCpuArgs } from '../../harness-core/frequency-container-args.ts';
 import { measurementSlice, sets796 } from '../../harness-core/frequency-layout.ts';
@@ -9,7 +10,7 @@ import { checkPlacement } from '../../revocation-holds-placement.ts';
 import { boundedCommand, command, CommandTimeoutError, docker, sql } from '../bench.ts';
 import { resolveImage } from '../manifest.ts';
 import { snapshotLaunch } from '../d3r/snapshot.ts';
-import { cleanupCluster, names as baseNames, placement } from '../d3r-leak/cluster.ts';
+import { names as baseNames, placement } from '../d3r-leak/cluster.ts';
 import { ownershipLabel, timeouts } from '../runtime.ts';
 import { appSettings, base, db, k6Reference, sourceCommit } from './design.ts';
 import type { Options } from './options.ts';
@@ -17,6 +18,8 @@ import { postgresArgs } from './postgres-settings.ts';
 
 const dataDir = '/var/lib/postgresql';
 const socket = '/var/run/postgresql';
+// Removing the restored ~70 GB volume can outlast the normal Docker cleanup timeout.
+const phaseARemovalMs = 180_000;
 
 export function names() {
   const names = baseNames();
@@ -26,21 +29,29 @@ export function names() {
 export type Names = ReturnType<typeof names>;
 export const containers = ({server, client, app, migrate, k6}: Names) => [server, client, app, migrate, k6];
 
-export function cleanup(resources: Names) {
-  const call = (...args: string[]) => boundedCommand('docker', args, timeouts.cleanup);
+export function cleanup(resources: Names, run = boundedCommand) {
   const errors: Error[] = [];
   const attempt = (action: () => void) => {
     try { action(); } catch (error) { errors.push(error as Error); }
   };
-  const existing = () => call('container', 'ls', '-a', '--format', '{{.Names}}').split('\n');
-  for (const name of [resources.k6, resources.app, resources.migrate]) {
-    attempt(() => { if (existing().includes(name)) call('rm', '-fv', name); });
+  const groups = [
+    {kind: 'container', list: ['-a', '--format', '{{.Names}}'], flags: ['-fv'],
+      owned: [resources.k6, resources.app, resources.migrate, resources.client, resources.server]},
+    {kind: 'volume', list: ['--format', '{{.Name}}'], flags: ['-f'], owned: [resources.socket, resources.data]},
+    {kind: 'network', list: ['--format', '{{.Name}}'], flags: [], owned: [resources.network]},
+  ];
+  const existing = ({kind, list}: typeof groups[number]) =>
+    run('docker', [kind, 'ls', ...list], timeouts.cleanup).split('\n');
+  for (const group of groups) {
+    attempt(() => {
+      const present = existing(group);
+      for (const name of group.owned.filter(name => present.includes(name))) {
+        attempt(() => run('docker', [group.kind, 'rm', ...group.flags, name], phaseARemovalMs));
+      }
+    });
   }
-  attempt(() => cleanupCluster(resources));
-  const networks = () => call('network', 'ls', '--format', '{{.Name}}').split('\n');
-  attempt(() => { if (networks().includes(resources.network)) call('network', 'rm', resources.network); });
-  attempt(() => assert.ok(!existing().some(name => containers(resources).includes(name)) &&
-    !networks().includes(resources.network), 'Owned Phase A resources remain'));
+  attempt(() => assert.ok(groups.flatMap(group => existing(group).filter(name => group.owned.includes(name))).length === 0,
+    'Owned Phase A resources remain'));
   if (errors.length) throw new AggregateError(errors, errors.map(error => error.message).join('; '));
 }
 
@@ -79,6 +90,48 @@ async function ready(service: string, check: () => string) {
   }
 }
 
+export async function waitForBackfillExtraction(server: string, run = boundedCommand,
+  now = () => performance.now(), pause: (ms: number) => Promise<void> = sleep) {
+  // Match the separate archive extraction budget used by formal d3r restores.
+  const deadline = now() + timeouts.psql;
+  const unfinished = new Error(`Backfill extraction did not finish within ${timeouts.psql} ms (${server})`);
+  const probe = (args: string[]) => {
+    const remaining = deadline - now();
+    if (remaining <= 0) throw unfinished;
+    try {
+      return run('docker', args, Math.ceil(remaining));
+    } catch (error) {
+      if (error instanceof CommandTimeoutError) throw unfinished;
+      throw error;
+    }
+  };
+  while (now() < deadline) {
+    let marker: string | undefined;
+    let markerError: unknown;
+    try {
+      marker = probe(['exec', server, 'sh', '-c', 'if test -e /tmp/backfill-extracted; then printf extracted; fi']);
+    } catch (error) {
+      if (error === unfinished) throw error;
+      markerError = error;
+    }
+    if (now() >= deadline) throw unfinished;
+    if (marker === 'extracted') return;
+    if (probe(['inspect', '--format', '{{.State.Running}}', server]) === 'false') {
+      let logs: string;
+      try {
+        // Docker sends container stderr to the caller's stderr, which boundedCommand does not return.
+        logs = run('sh', ['-c', 'docker logs --tail 20 "$1" 2>&1', 'sh', server], timeouts.cleanup);
+      } catch (error) {
+        logs = `Could not read container logs: ${String(error)}`;
+      }
+      throw new Error(`Backfill extraction did not finish: container ${server} exited during extraction\n${logs || '(no container logs)'}`);
+    }
+    if (markerError) throw markerError;
+    await pause(Math.max(0, Math.min(1_000, deadline - now())));
+  }
+  throw unfinished;
+}
+
 export async function start(resources: Names, images: Images, session?: string, from?: string) {
   const {server, data, client, network, socket: socketVolume, migrate} = resources;
   const pgPassword = randomUUID(), appPassword = randomUUID();
@@ -94,6 +147,7 @@ export async function start(resources: Names, images: Images, session?: string, 
     '-e', 'POSTGRES_USER=fukulow', '-e', `POSTGRES_DB=${db}`, '-e', 'POSTGRES_PASSWORD', '-e', 'POSTGRES_APP_PASSWORD',
     ...launch.options, images.pg, ...launch.args, 'postgres', ...postgresArgs], undefined,
   {...process.env, POSTGRES_PASSWORD: pgPassword, POSTGRES_APP_PASSWORD: appPassword});
+  if (from) await waitForBackfillExtraction(server);
   docker('run', '-d', ...isolatedArgs(client, 'client', !!session), '--network=none', '--tmpfs', dataDir,
     '--mount', `${mount},readonly,volume-nocopy`, '-e', `PGHOST=${socket}`, '-e', 'LC_ALL=C',
     '--entrypoint', 'sleep', images.pg, 'infinity');
