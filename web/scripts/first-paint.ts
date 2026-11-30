@@ -10,6 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { connect as tlsConnect, type DetailedPeerCertificate } from 'node:tls'
 import { fileURLToPath } from 'node:url'
 import { chromium, request as pwRequest } from '@playwright/test'
+import { applyChannelFirstVisitSetup, verifyChannelFirstVisitSetup } from './first-paint-channel-first-visit-setup.ts'
 import {
   classifyChannelReads,
   summarizeReportChannelReads,
@@ -1280,6 +1281,9 @@ async function main(): Promise<void> {
       console.log('Seeding database with load/hot-plans/seed.sql (#325 dataset scale)...')
       const seedSql = readFileSync(join(root, 'load/hot-plans/seed.sql'), 'utf8')
       dc(['exec', '-T', 'db', 'psql', '-U', 'fukulow', '-d', 'fukulow', '-v', 'ON_ERROR_STOP=1'], seedSql)
+      const channelFirstVisitSetup = applyChannelFirstVisitSetup(scenario, (sql) => {
+        dc(['exec', '-T', 'db', 'psql', '-U', 'fukulow', '-d', 'fukulow', '-v', 'ON_ERROR_STOP=1'], sql)
+      })
       dc([
         'exec',
         '-T',
@@ -1319,6 +1323,7 @@ async function main(): Promise<void> {
       if (signInRes.status() !== 200) {
         throw new Error(`Sign-in as ${memberEmail} failed with status ${signInRes.status()}`)
       }
+      if (scenario === 'channel-first-visit') await verifyChannelFirstVisitSetup(apiContext)
       const storageState = await apiContext.storageState()
       // Provisioning uses the private app port; only timed navigations traverse TLS.
       if (external) for (const cookie of storageState.cookies) { cookie.domain = targetDomain; cookie.secure = true }
@@ -1396,16 +1401,19 @@ async function main(): Promise<void> {
             source: 'load/hot-plans/seed.sql',
             organizationId: orgId,
             memberEmail,
-            visibleChannels: 50,
-            publicChannels: 40,
+            visibleChannels: channelFirstVisitSetup ? 51 : 50,
+            publicChannels: channelFirstVisitSetup ? 41 : 40,
             privateChannels: 10,
             openedChannelId: hotChannelId,
             openedChannelName: 'channel-1',
             openedChannelMessages: 100_000,
             openedChannelTopics: 2_000,
-            otherChannelsMessagesEach: 2_000,
-            membersInOrgA: 10_000,
+            ...(channelFirstVisitSetup
+              ? { otherSeedChannelsMessagesEach: 2_000, firstVisitChannelMessages: 200 }
+              : { otherChannelsMessagesEach: 2_000 }),
+            membersInOrgA: channelFirstVisitSetup ? 10_020 : 10_000,
           }),
+          ...(channelFirstVisitSetup ? { channelFirstVisitSetup } : {}),
           cdpThrottleProfile,
           ...(process.env.FIRST_PAINT_RTT_MS?.trim()
             ? { rttProfilesMs: networkProfiles.map((n) => n.rttMs) }
