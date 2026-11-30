@@ -6,16 +6,24 @@ import { dbPostgresCommand, preflightMarks, seedScriptArgs } from './dms-formal-
 import { postgresCommand } from './dms-formal-seed-diagnostic.ts';
 
 const conditions = { sha: 'a'.repeat(40), machine: 'm1', load: '1/25', limits: { dbCpu: 2 }, scenario: 'main', mode: 'formal', postgres: 'postgres:18',
-  shape: { organizations: 10, batchesPerOrganization: 200 }, imageDigest: 'sha256:1', harnessSha256: 'h1' };
+  shape: { organizations: 10, batchesPerOrganization: 200 }, imageDigest: 'sha256:'+'1'.repeat(64), harnessSha256: 'h1' };
 const arm = (name: 'instrumented' | 'baseline', medianMs: number, seedSeconds: number, extra: object = {}) => ({ arm: name, infrastructureFailure: false,
   collectionFailures: [], conditions, overhead: { seedSeconds, batches: { medianMs, batches: 2000, medianBatches: 1990 } }, ...extra });
 
 test('the instrumentation effect is the matched difference of the two arms, without any threshold', () => {
-  assert.deepEqual(compareSeedArms(arm('instrumented', 900, 3000), arm('baseline', 880, 2950, { conditions: { ...conditions, imageDigest: 'sha256:2', harnessSha256: 'h2' } })), {
+  assert.deepEqual(compareSeedArms(arm('instrumented', 900, 3000), arm('baseline', 880, 2950, { conditions: { ...conditions, harnessSha256: 'h2' } })), {
     status: 'compared', reasons: [],
     instrumented: { seedSeconds: 3000, medianBatchMs: 900, batches: 2000 }, baseline: { seedSeconds: 2950, medianBatchMs: 880, batches: 2000 },
     medianBatchDeltaMs: 20, medianBatchRatio: 1.0227, seedSecondsDelta: 50, seedSecondsRatio: 1.0169,
   });
+});
+
+test('B7 requires the same full image ID in both arms', () => {
+  const instrumented = arm('instrumented', 900, 3000);
+  const changed = arm('baseline', 880, 2950, { conditions: { ...conditions, imageDigest: 'sha256:'+'2'.repeat(64) } });
+  const missing = { ...conditions }; Reflect.deleteProperty(missing, 'imageDigest');
+  assert.deepEqual(compareSeedArms(instrumented, changed).reasons, ['conditions differ: imageDigest']);
+  assert.equal(compareSeedArms(arm('instrumented', 900, 3000, { conditions: missing }), arm('baseline', 880, 2950, { conditions: missing })).status, 'unevaluated');
 });
 
 test('the effect stays unevaluated unless both arms exist, completed and ran under the same conditions', () => {

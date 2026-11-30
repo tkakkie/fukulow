@@ -94,7 +94,7 @@ export async function reportOverheadArm(directory:string,exec:Executor,label='FO
     }
     const conditions={loadScale:load.factor,target:context.target ?? 'ssh',label:context.label ?? 'FORMAL',sha:context.sha,patchSha256:context.patchSha256,hosts:[appObservation.before.host,dbObservation.before.host,context.generator.host],limits:[appObservation.before.limits,dbObservation.before.limits,generatorLimits],snapshot:fixture.snapshot,generator:{...context.generator,configurations:configurations.map(({DM_EPOCH,...rest}:Record<string,string>)=>rest)},toolchains:[appObservation.before.toolchains,dbObservation.before.toolchains,context.toolchains]};
     for(const obs of [appObservation,dbObservation])if(obs.before.sha!==context.sha)reasons.push('Source SHA mismatch');
-    if(appObservation.before.revision!==context.sha)reasons.push('Image SHA mismatch');
+    if(appObservation.before.revision!==(context.expectedRevision ?? context.sha))reasons.push('Image SHA mismatch');
     if(appObservation.before.image!==context.expectedImage)reasons.push('Image digest mismatch');
     const report:OverheadArm={label:context.label ?? 'FORMAL',acceptance:false,load,arm:context.arm,metrics,samples,conditions,imageDigest:appObservation.before.image,reasons};
     writeFileSync(directory+'/judgment.json',JSON.stringify(report,null,2),{mode:0o600});return report;

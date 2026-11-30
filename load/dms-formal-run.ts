@@ -5,7 +5,9 @@ import { isIP } from 'node:net';
 import { readRunConfig, requireSeedDiagnostic, quote, type Config } from './dms-formal-config.ts';
 import { execute, checked, transferImage, CommandFailure, type Executor } from './dms-formal-exec.ts';
 import { requireHeadroom, GiB, summaryLimit } from './dms-formal-storage.ts';
-import { poolOverheadDesign, judgeOverhead, type OverheadArm } from './dms-formal-overhead.ts';
+import { poolOverheadDesign, judgeOverhead, overheadOrder, type OverheadArm } from './dms-formal-overhead.ts';
+import { ImageSetupError, verifyLocalImages, type LocalImages } from './dms-formal-images.ts';
+import { prepareImages } from './dms-formal-prepare.ts';
 import { isMixedScenario, scenarioAcceptance } from './dms-formal-scenarios.ts';
 import { scaledLoad, localLimits, localCopy } from './dms-formal-local.ts';
 import { deferredScenarios, judge } from './dms-formal-judgment.ts';
@@ -123,7 +125,7 @@ function createRunControl(config: Config, runtime: Runtime, plan: RunPlan) {
     progress.phase='cleanup';status();
     if(!diagnostic)await saveRunDbLog();
     // Local roles share one daemon: cleanup is sequential to avoid racing the
-    // same run-owned containers, networks, volumes and image tags.
+    // same run-owned containers, networks and volumes.
     const localCleanup=async()=>{
       const rows:PromiseSettledResult<string>[]=[];
       for(const host of hosts) {
@@ -159,7 +161,7 @@ function createRunControl(config: Config, runtime: Runtime, plan: RunPlan) {
   const setRunSecrets = (secrets: string[]) => { runSecrets = secrets; };
   const finish = async () => {
     try {
-      await cleanup();
+      if(progress.outcome!=='setup-failure')await cleanup();
     } catch (error) {
       progress.lastError='Remote cleanup incomplete';
       throw error;
@@ -169,7 +171,7 @@ function createRunControl(config: Config, runtime: Runtime, plan: RunPlan) {
       runtime.off('SIGINT',signal);
       runtime.off('SIGTERM',signal);
       progress.phase=progress.lastError?'failed':'complete';
-      progress.outcome=progress.lastError?'infrastructure-failed':'complete';
+      if(progress.outcome!=='setup-failure')progress.outcome=progress.lastError?'infrastructure-failed':'complete';
       status();
     }
   };
@@ -179,16 +181,30 @@ function createRunControl(config: Config, runtime: Runtime, plan: RunPlan) {
 
 type RunControl = ReturnType<typeof createRunControl>;
 
+export function imageArms(images: LocalImages, plan: Pick<RunPlan,'diagnostic'|'baseline'|'pilot'|'totalArms'>) {
+  if(plan.diagnostic)return [{arm:plan.baseline?'baseline':'instrumented',...images.candidate}];
+  return Array.from({length:plan.totalArms},(_,index)=>{
+    const arm=images.baseline?overheadOrder[index]:plan.pilot?'C':'app';
+    return {attempt:index+1,arm,...(arm==='B'?images.baseline:images.candidate)};
+  });
+}
 
 async function preflight(control: RunControl) {
   const { config, runtime, id, root, checkout, roleRoot, json, hosts, change, checkpoint,
-    remote, upload, worker, artifact, setRunSecrets } = control;
+    remote, upload, worker, artifact, setRunSecrets, abort, bounded } = control;
   const { diagnostic, overhead, baseline, rehearsal, marked, design, label, load, local, pilot, patchSha256, totalArms } = control.plan;
   mkdirSync(config.output,{mode:0o700});
   if(diagnostic)json('summary.json',{status:'NOT EVALUATED',acceptance:false,attempts:[],...marked});
   else if(overhead)json('summary.json',{scenario:'pool-overhead',status:'NOT EVALUATED',acceptance:false,design});
   requireHeadroom(config.output,2*GiB);
-  json('metadata.json',{id,mode:config.mode,label,load,pilot,limits:local?(config.limits ?? localLimits):undefined,sha:config.sha,acceptance:false,...marked});
+  const metadata={id,mode:config.mode,label,load,pilot,limits:local?(config.limits ?? localLimits):undefined,sha:config.sha,acceptance:false,...marked};
+  json('metadata.json',metadata);
+  let localImages: LocalImages | undefined;
+  if(local) {
+    change('verify-images');
+    localImages=await verifyLocalImages(runtime.exec,config,abort.signal,bounded(120_000));
+    json('metadata.json',{...metadata,imageArms:imageArms(localImages,control.plan)});
+  }
   change('preflight');
   const address=async(host:string)=>{
     const text=await checked(runtime.exec,{program:'ssh',args:['-G',host],timeout:10000});
@@ -198,7 +214,7 @@ async function preflight(control: RunControl) {
   const [appAddress,dbAddress]=local?['localhost','db']:await Promise.all([address(config.app),address(config.db)]);
   if(!local && isIP(appAddress))throw new Error('Remote app SSH HostName must be a DNS hostname: HTTPS clients omit TLS SNI for IP addresses, which Caddy strict_sni_host rejects');
   const pin=(file:string,pattern:RegExp)=>{const value=pattern.exec(readFileSync(`${checkout}/${file}`,'utf8'))?.[1];if(!value)throw new Error('Missing repository image pin');return value;};
-  const common={...(diagnostic?{seedDiagnostic:true}:{}),...(baseline?{seedBaseline:true}:{}),...(rehearsal?{seedRehearsal:true}:{}),id,overhead,pilot,pilotImage:config.pilotImage,pilotSeconds:config.pilotSeconds ?? 60,target:config.target ?? 'ssh',loadScale:load.factor,load,limits:local?(config.limits ?? localLimits):undefined,sourceCheckout:checkout,localRoot:root,label,patchSha256,scenario:overhead||config.scenario==='smoke'?'main':config.scenario,sha:config.sha,mode:config.mode,appAddress,dbAddress,generatorTarget:config.generator,attempts:totalArms,dbPassword:randomBytes(32).toString('hex'),appPassword:randomBytes(32).toString('hex'),setupToken:randomBytes(32).toString('hex'),postgres:pin('load/compose.yml',/image: (postgres:\S+)/),k6:pin('Makefile',/K6_IMAGE := (\S+)/),caddy:pin('compose.yml',/image: (caddy:\S+)/),nodeVersion:readFileSync(`${checkout}/.node-version`,'utf8').trim()};
+  const common={...(diagnostic?{seedDiagnostic:true}:{}),...(baseline?{seedBaseline:true}:{}),...(rehearsal?{seedRehearsal:true}:{}),id,overhead,pilot,localImages,pilotSeconds:config.pilotSeconds ?? 60,target:config.target ?? 'ssh',loadScale:load.factor,load,limits:local?(config.limits ?? localLimits):undefined,sourceCheckout:checkout,localRoot:root,label,patchSha256,scenario:overhead||config.scenario==='smoke'?'main':config.scenario,sha:config.sha,mode:config.mode,appAddress,dbAddress,generatorTarget:config.generator,attempts:totalArms,dbPassword:randomBytes(32).toString('hex'),appPassword:randomBytes(32).toString('hex'),setupToken:randomBytes(32).toString('hex'),postgres:pin('load/compose.yml',/image: (postgres:\S+)/),k6:pin('Makefile',/K6_IMAGE := (\S+)/),caddy:pin('compose.yml',/image: (caddy:\S+)/),nodeVersion:readFileSync(`${checkout}/.node-version`,'utf8').trim()};
   setRunSecrets([common.dbPassword,common.appPassword,common.setupToken]);
   if(!diagnostic)json('private-state.json',{...common,hosts});
   await checked(runtime.exec,{program:'tar',args:['--exclude=node_modules','-czf',`${config.output}/harness.tgz`,'-C',checkout,'load','web/src','deploy/Caddyfile'],timeout:120000});
@@ -223,11 +239,12 @@ async function preflight(control: RunControl) {
   return { common, identities };
 }
 
-async function buildAndStartServices(control: RunControl): Promise<string> {
+async function startServices(control: RunControl, localImages: LocalImages | undefined): Promise<string> {
   const { config, runtime, id, roleRoot, abort, change, checkpoint, worker, artifact, upload } = control;
   const { local, overhead, diagnostic, pilot } = control.plan;
-  change('build');
-  await worker(config.app,'build',0,0,overhead?15000000:7500000);
+  const imageSetup=local?'stage-local-images':'build';
+  change(imageSetup);
+  await worker(config.app,imageSetup,0,0,overhead?15000000:7500000);
   for(const host of local?[]:[config.db,config.generator]) {
     checkpoint();await runtime.transfer([...sshOptions,config.app,`timeout --signal=KILL 600s docker save ${quote(id+':release')}`],[...sshOptions,host,'timeout --signal=KILL 600s docker load'],600000,abort.signal);
   }
@@ -245,6 +262,7 @@ async function buildAndStartServices(control: RunControl): Promise<string> {
   }
   if(!diagnostic)await artifact(config.app,'image.json',`${config.output}/image.json`);
   const imageId=JSON.parse(readFileSync(diagnostic?roleRoot(config.app)+'/image.json':`${config.output}/image.json`,'utf8'))[0].Id;
+  if(localImages && imageId!==localImages.candidate.imageId)throw new Error('Started app image ID mismatch');
   if(!diagnostic)await artifact(config.db,'image.json',`${config.output}/db-image.json`);
   if(JSON.parse(readFileSync(diagnostic?roleRoot(config.db)+'/image.json':`${config.output}/db-image.json`,'utf8'))[0].Id!==imageId)throw new Error('Transferred image digest mismatch');
   const ca=diagnostic?roleRoot(config.app)+'/ca.crt':`${config.output}/ca.crt`;
@@ -373,7 +391,7 @@ async function seedFixture(control: RunControl) {
 function recordFixture(control: RunControl, common: Awaited<ReturnType<typeof preflight>>['common'], imageId: string) {
   const { config, id, json } = control;
   const { label, load, pilot, totalArms, overhead, patchSha256 } = control.plan;
-  json('metadata.json',{id,mode:config.mode,label,load,pilot,limits:common.limits,sha:config.sha,harnessSha256:createHash('sha256').update(readFileSync(`${config.output}/harness.tgz`)).digest('hex'),imageDigest:imageId,scenario:config.scenario,attempts:totalArms,...(overhead?{pairs:pilot?0:3,patchSha256}:{}),images:{postgres:common.postgres,k6:common.k6,caddy:common.caddy},sampleExtension:pilot?'Pilot only: 15 s ramp, 15 s warm-up, configured short core':overhead?'none; core is minute 10–15':config.mode==='formal'?'Minutes 40-44 supplement the fixed minute-10–40 core to exceed 10,000 aggregate create/renew samples at unchanged rates.':'none',tls:'Per-run Caddy internal CA; generator SSL_CERT_FILE=/ca.crt, Node NODE_EXTRA_CA_CERTS. Verification enabled.',deferredScenarios});
+  json('metadata.json',{id,mode:config.mode,label,load,pilot,limits:common.limits,sha:config.sha,harnessSha256:createHash('sha256').update(readFileSync(`${config.output}/harness.tgz`)).digest('hex'),imageDigest:imageId,scenario:config.scenario,attempts:totalArms,...(overhead?{pairs:pilot?0:3,patchSha256}:{}),imageArms:common.localImages?imageArms(common.localImages,control.plan):undefined,images:{postgres:common.postgres,k6:common.k6,caddy:common.caddy},sampleExtension:pilot?'Pilot only: 15 s ramp, 15 s warm-up, configured short core':overhead?'none; core is minute 10–15':config.mode==='formal'?'Minutes 40-44 supplement the fixed minute-10–40 core to exceed 10,000 aggregate create/renew samples at unchanged rates.':'none',tls:'Per-run Caddy internal CA; generator SSL_CERT_FILE=/ca.crt, Node NODE_EXTRA_CA_CERTS. Verification enabled.',deferredScenarios});
 }
 
 async function runAttempt(control: RunControl, attempt: number, directory: string, results: unknown[]) {
@@ -468,6 +486,7 @@ function writeRunSummary(control: RunControl, results: unknown[]) {
 }
 
 export async function run(config:Config, runtime:Runtime=defaultRuntime) {
+  if(config.prepareImage)throw new Error('Use image preparation before running a measurement');
   const plan = planRun(config);
   const { label, design, overhead, diagnostic, pilot, marked, patchSha256 } = plan;
   if(!isMixedScenario(config.scenario) && !overhead && config.scenario!=='smoke') {
@@ -481,7 +500,7 @@ export async function run(config:Config, runtime:Runtime=defaultRuntime) {
   const results:unknown[]=[];
   try {
     const fixture = await preflight(control);
-    const imageId = await buildAndStartServices(control);
+    const imageId = await startServices(control,fixture.common.localImages);
     change('seed');
     if(diagnostic) {
       await collectSeedDiagnostic(control,fixture,imageId);
@@ -495,9 +514,10 @@ export async function run(config:Config, runtime:Runtime=defaultRuntime) {
     await retainHostEvidence(control);
     writeRunSummary(control,results);
   } catch(error) {
-    progress.lastError=diagnostic?failureDetails(error).message:error instanceof Error?error.message:'Runner failed';
+    progress.lastError=diagnostic && !(error instanceof ImageSetupError)?failureDetails(error).message:error instanceof Error?error.message:'Runner failed';
     const {phase, attempt, lastError, seedStop} = progress;
-    json('failure.json',{label,phase,attempt,lastError,acceptance:false,...(diagnostic?{status:'NOT EVALUATED',seedStop,...marked}:{})});
+    if(phase==='verify-images')progress.outcome='setup-failure';
+    json('failure.json',{label,phase,attempt,lastError,acceptance:false,...(progress.outcome==='setup-failure'?{outcome:progress.outcome}:{}),...(diagnostic?{status:'NOT EVALUATED',seedStop,...marked}:{})});
     if(phase==='seed' && !diagnostic)json('summary.json',{status:'NOT EVALUATED',acceptance:false,infrastructureFailure:true,attempts:results,phase,reason:lastError,...(overhead?{design}:{})});
     throw error;
   } finally {
@@ -507,6 +527,16 @@ export async function run(config:Config, runtime:Runtime=defaultRuntime) {
 }
 
 if(process.argv[1]===import.meta.filename) {
-  try {const config=readRunConfig(process.argv.slice(2),resolve(import.meta.dirname,'..'));run(config).then(result=>{process.exitCode=result.infrastructureFailure?1:config.seedDiagnostic?0:config.pilot?(result.attempts[0] as {sustained?:boolean})?.sustained?0:2:2;}).catch(()=>{console.error('DM formal run failed; inspect private status.json and failure.json');process.exitCode=1;});}
+  try {
+    const checkout=resolve(import.meta.dirname,'..'),config=readRunConfig(process.argv.slice(2),checkout);
+    if(config.prepareImage) {
+      planRun(config);
+      const abort=new AbortController(),stop=()=>abort.abort();
+      process.once('SIGINT',stop);process.once('SIGTERM',stop);
+      prepareImages(config,checkout,execute,abort.signal).then(pins=>console.log(JSON.stringify(pins,null,2))).catch(error=>{
+        console.error(error instanceof Error?error.message:'Image preparation failed');process.exitCode=1;
+      }).finally(()=>{process.off('SIGINT',stop);process.off('SIGTERM',stop);});
+    } else run(config).then(result=>{process.exitCode=result.infrastructureFailure?1:config.seedDiagnostic?0:config.pilot?(result.attempts[0] as {sustained?:boolean})?.sustained?0:2:2;}).catch(()=>{console.error('DM formal run failed; inspect private status.json and failure.json');process.exitCode=1;});
+  }
   catch(error){console.error(error instanceof Error?error.message:'Invalid config');process.exitCode=1;}
 }
