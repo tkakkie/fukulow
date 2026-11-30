@@ -183,7 +183,8 @@ function parseRoundFile(file: string): RoundData {
   const arm = meta.arm, round = num(meta, 'round')
   const readValues = (rec: Record<string, unknown>): Values => {
     if (rec.values === undefined) return arm === 'R' ? 'ts-native' : 'test'
-    if (rec.values === 'prod' || rec.values === 'test' || (arm === 'R' && rec.values === 'ts-native')) return rec.values
+    // R is the old TS core and never uses a value translator; B and W are wasm runs with one.
+    if (arm === 'R' ? rec.values === 'ts-native' : rec.values === 'prod' || rec.values === 'test') return rec.values as Values
     throw new Error(`${file}: ${String(rec.type)}.values is invalid for ${arm}`)
   }
   const values = readValues(meta)
@@ -303,6 +304,9 @@ export function aggregateDirectory(dir: string, { seed = 466, memoryBaseline = '
     steady: compare(bRounds.map((x) => x.steadyMiB), wRounds.map((x) => x.steadyMiB), memSteadyCfg, seed + 40),
     peak: compare(bRounds.map((x) => x.peakMiB), wRounds.map((x) => x.peakMiB), memPeakCfg, seed + 42),
   } : undefined
+  // Plan §5: W − B in MiB (difference of the arm medians) is reported as PR 1273's production effect, with no verdict.
+  const wMinusB = wVsB && { steadyMiB: wVsB.steady.candidate.median - wVsB.steady.baseline.median, peakMiB: wVsB.peak.candidate.median - wVsB.peak.baseline.median }
+  const fmtMiB = (v: number) => `${v >= 0 ? '+' : '−'}${Math.abs(v).toFixed(2)} MiB`
 
   const slopeB = summarizeRounds(bRounds.map((x) => x.olsSlope)), slopeW = summarizeRounds(wRounds.map((x) => x.olsSlope)), slopeR = summarizeRounds(rRounds.map((x) => x.olsSlope))
   const wasmKiB = summarizeRounds(wRounds.map((x) => x.wasmPeakKiB)), wasmPages = summarizeRounds(wRounds.map((x) => x.wasmPeakPages))
@@ -321,8 +325,8 @@ export function aggregateDirectory(dir: string, { seed = 466, memoryBaseline = '
     `| Sustained latency (ms) | 100 msg/s × 60 s across 8 Channels, p50 / p95 / p99 | ${fmtVal(sustW50.baseline)} / ${fmtVal(sustW95.baseline)} / ${fmtVal(sustW99.baseline)} | ${fmtVal(sustW50.candidate)} / ${fmtCand(sustW95)} / ${fmtVal(sustW99.candidate)} (queue ${maxQueueW}) | ${fmtVal(sustR50.candidate)} / ${fmtCand(sustR95)} / ${fmtVal(sustR99.candidate)} | p95 <= +10%, queue 0 | ${sustStatus} |`,
     `| Max sustainable rate (msg/s) | 10 s stepped arrival windows | ${fmtVal(rateB, 0)} | ${fmtVal(rateW, 0)} | ${fmtVal(rateR, 0)} | >= 500 msg/s | ${rateStatus} |`,
     `| Bulk receipt (ms) | 8×50, 2×200 history; 250, 1000 catch-up p50 / p95 | ${bulkCellStr(bulkW, 'baseline')} | ${bulkCellStr(bulkW, 'candidate')} | ${bulkCellStr(bulkR, 'candidate')} | <= +10% | ${bulkStatus} |`,
-    `| Steady memory (MiB, baseline ${memoryBaseline}) | Post-GC heap + wasm linear (2.5k–10k msg) | ${fmtVal(steadyR.baseline)} | ${fmtCand(steadyW, 2, ` (wasm: ${wasmKiB.median.toFixed(0)} KiB)`)}${wVsB ? ` vs R / ${fmtCand(wVsB.steady)} vs B` : ''} | ${fmtCand(steadyR)} | <= +10% | ${steadyW.status} |`,
-    `| Peak memory (MiB, baseline ${memoryBaseline}) | Pre-GC peak heap + wasm linear | ${fmtVal(peakR.baseline)} | ${fmtCand(peakW, 2, ` (wasm: ${wasmPages.median.toFixed(0)} pages)`)}${wVsB ? ` vs R / ${fmtCand(wVsB.peak)} vs B` : ''} | ${fmtCand(peakR)} | <= +20% | ${peakW.status} |`,
+    `| Steady memory (MiB, baseline ${memoryBaseline}) | Post-GC heap + wasm linear (2.5k–10k msg) | ${fmtVal(steadyR.baseline)} | ${fmtCand(steadyW, 2, ` (wasm: ${wasmKiB.median.toFixed(0)} KiB)`)}${wVsB ? ` vs R / ${fmtCand(wVsB.steady)} vs B, W − B ${fmtMiB(wMinusB!.steadyMiB)}` : ''} | ${fmtCand(steadyR)} | <= +10% | ${steadyW.status} |`,
+    `| Peak memory (MiB, baseline ${memoryBaseline}) | Pre-GC peak heap + wasm linear | ${fmtVal(peakR.baseline)} | ${fmtCand(peakW, 2, ` (wasm: ${wasmPages.median.toFixed(0)} pages)`)}${wVsB ? ` vs R / ${fmtCand(wVsB.peak)} vs B, W − B ${fmtMiB(wMinusB!.peakMiB)}` : ''} | ${fmtCand(peakR)} | <= +20% | ${peakW.status} |`,
     `| Memory growth slope | OLS slope over 2.5k–10k msg (B/msg); wasm pages added | ${fmtVal(slopeB)} B/msg; +0 pages | ${fmtVal(slopeW)} B/msg; +${wasmPagesAddedMax} pages | ${fmtVal(slopeR)} B/msg; +0 pages | <= +64 B/msg; +0 pages | ${slopeStatus} |`,
   ]
 
@@ -358,7 +362,7 @@ export function aggregateDirectory(dir: string, { seed = 466, memoryBaseline = '
     sustained: { W: { p50: sustW50, p95: sustW95, p99: sustW99, maxQueue: maxQueueW }, R: { p50: sustR50, p95: sustR95, p99: sustR99 }, status: sustStatus },
     maxSustainableRate: { B: rateB, W: rateW, R: rateR, status: rateStatus },
     bulk: { W: bulkW, R: bulkR, status: bulkStatus },
-    memory: { steadyW, steadyR, peakW, peakR, slopeB, slopeW, slopeR, wasmKiB, wasmPages, wasmPagesAddedMax, slopeStatus },
+    memory: { steadyW, steadyR, peakW, peakR, slopeB, slopeW, slopeR, wasmKiB, wasmPages, wasmPagesAddedMax, slopeStatus, ...(wVsB ? { wVsB, wMinusB } : {}) },
     firstDisplayMarkdown: firstDisplayRows.join('\n'),
     markdownTable: [
       ...(firstDisplayRows.length ? [...firstDisplayRows, ''] : []), ...markdownRows,

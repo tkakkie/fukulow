@@ -55,3 +55,14 @@ it('feeds only canonical UUIDs to production values throughout a harness smoke r
     rmSync(dir, { recursive: true, force: true })
   }
 }, 50_000)
+
+it('rejects an unknown --values mode before measuring', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wasm-core-values-'))
+  const script = fileURLToPath(new URL('./measure-wasm-core.ts', import.meta.url))
+  try {
+    await expect(promisify(execFile)(process.execPath, ['--expose-gc', script, '--core', 'wasm', '--values', 'other', '--out', dir]))
+      .rejects.toMatchObject({ stderr: expect.stringMatching(/--values must be prod or test/) })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

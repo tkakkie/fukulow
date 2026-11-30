@@ -10,6 +10,7 @@ import {
   evaluateMetric,
   nearestRank,
   olsSlope,
+  parseAggregateOptions,
   type Arm,
 } from './aggregate-wasm-core.ts'
 
@@ -167,12 +168,31 @@ describe('aggregateDirectory input checks', () => {
         expect(row.split('|')[4]).toMatch(/vs R \/ .* vs B/)
         expect(row.match(/\b(?:MET|MISSED|INCONCLUSIVE)\b/g)).toEqual([verdict.status])
       }
+      expect(result.memory.wMinusB).toEqual({
+        steadyMiB: result.memory.wVsB!.steady.candidate.median - result.memory.wVsB!.steady.baseline.median,
+        peakMiB: result.memory.wVsB!.peak.candidate.median - result.memory.wVsB!.peak.baseline.median,
+      })
+      expect(result.markdownTable).toMatch(/\| Steady memory .*vs B, W − B [+−]\d+\.\d\d MiB/)
       expect(result.markdownTable).toContain('cross-harness: R is the TS core at 117e75a1; JS-side drift since then is included')
     })
   })
 
   it('rejects the R memory baseline unless B and W used production values', () => {
     withDir(all(), (dir) => expect(() => aggregateDirectory(dir, { memoryBaseline: 'R' })).toThrow(/--memory-baseline R needs B and W measured with --values prod, not test/))
+  })
+
+  it('rejects values that do not fit the arm', () => {
+    for (const [arm, bad] of [['R', 'prod'], ['R', 'test'], ['B', 'ts-native'], ['W', 'ts-native'], ['W', 'other']] as const) {
+      const files = all()
+      for (const key of Object.keys(files)) if (key.endsWith(`-${arm}.jsonl`)) files[key] = tag(files[key], bad)
+      withDir(files, (dir) => expect(() => aggregateDirectory(dir)).toThrow(new RegExp(`values is invalid for ${arm}`)))
+    }
+  })
+
+  it('rejects an unknown --memory-baseline', () => {
+    expect(() => parseAggregateOptions(['dir', '--memory-baseline', 'W'])).toThrow(/--memory-baseline must be R or B/)
+    expect(() => parseAggregateOptions(['dir', '--memory-baseline'])).toThrow(/--memory-baseline must be R or B/)
+    expect(parseAggregateOptions(['dir'])).toEqual({ memoryBaseline: 'B', rehearsal: false, seed: undefined })
   })
 
   it('rejects differing values modes between B and W', () => {
