@@ -2,11 +2,15 @@ import { expect, it, vi } from 'vitest'
 import type { MiniElement } from '../src/svelte-dom-test-helpers.ts'
 import {
   CONFIRMED_REFRESH_TIMEOUT_MS,
+  holdAccessRefreshInPage,
   readAccessFramesInPage,
   refreshObservationInPage,
+  releaseAccessRefreshInPage,
   returnToChannelInPage,
+  waitForAccessTimelineInPage,
 } from './first-paint-switch-back-access-probe.ts'
 import { withScenarioProbeGlobals } from './first-paint-scenarios-test-helpers.ts'
+import { installFirstPaintProbe } from './first-paint.ts'
 
 const c1 = { expectedOrg: 'org', expectedChannel: 'c1', expectedUrlPrefix: '/c1' }
 const refreshArgs = { org: 'org', waitLimitMs: CONFIRMED_REFRESH_TIMEOUT_MS }
@@ -61,12 +65,134 @@ it('rejects either refresh endpoint in S2, including reads that were in flight a
   })
 })
 
+it('drains previous refreshes and holds only new access GETs through the return cutoff', async () => {
+  await withScenarioProbeGlobals('/c2', async ({ win }) => {
+    const sent = vi.fn(async (_path: string, _init?: RequestInit) => new Response('{}'))
+    win.fetch = sent
+    installFirstPaintProbe({ ...c1, trackAccessRefresh: true })
+    const fetch = win.fetch as typeof globalThis.fetch
+    const base = '/api/v1/orgs/org'
+    const me = `${base}/me`
+    const channels = `${base}/channels?history_generation=g`
+    const prior = await fetch(me)
+    expect(holdAccessRefreshInPage()).toBe(false)
+
+    const heldMe = fetch(me).then((res) => res.json())
+    const heldChannels = fetch(channels).then((res) => res.json())
+    try {
+      await prior.json()
+      expect(holdAccessRefreshInPage()).toBe(true)
+      const leftAt = performance.now()
+      const timeline = `${base}/channels/c2/timeline`
+      await fetch(timeline)
+      await fetch(`${base}/channels`, { method: 'POST' })
+      expect(sent.mock.calls.map(([path]) => path)).toEqual([me, timeline, `${base}/channels`])
+
+      const returnAt = performance.now()
+      const args = { ...refreshArgs, leftAt, returnAt }
+      expect(refreshObservationInPage(args)).toMatchObject({ refreshCompleted: false })
+      releaseAccessRefreshInPage()
+      await Promise.all([heldMe, heldChannels])
+      expect(sent.mock.calls.slice(-2).map(([path]) => path)).toEqual([me, channels])
+      expect(refreshObservationInPage(args)).toMatchObject({ refreshCompleted: false })
+      await fetch(me)
+      expect(sent).toHaveBeenCalledTimes(6)
+    } finally {
+      releaseAccessRefreshInPage()
+    }
+  })
+})
+
 type VisibleElement = MiniElement & { checkVisibility: () => boolean; getBoundingClientRect: () => DOMRect }
-function putOnScreen(element: MiniElement, top = 30) {
+function putOnScreen(element: MiniElement, top = 30, height = 80) {
   const visible = element as VisibleElement
   visible.checkVisibility = () => true
-  visible.getBoundingClientRect = () => ({ top, bottom: top + 80, left: 20, right: 300, width: 280, height: 80 }) as DOMRect
+  visible.getBoundingClientRect = () => ({ top, bottom: top + height, left: 20, right: 300, width: 280, height }) as DOMRect
 }
+
+it('times an unscrolled virtualized S1 return whose Older control occupies the top of the scrollport', () => {
+  withScenarioProbeGlobals('/c2', ({ doc, win, setPathname, flushRaf, triggerMutation }) => {
+    installFirstPaintProbe(c1)
+    const main = doc.createElement('main')
+    main.setAttribute('id', 'main-content')
+    const scroll = doc.createElement('div')
+    scroll.setAttribute('class', 'timeline-scroll')
+    putOnScreen(scroll, 80, 514)
+    const older = doc.createElement('div')
+    older.setAttribute('class', 'timeline-older')
+    putOnScreen(older, 88, 32)
+    older.appendChild(doc.createElement('button'))
+    const list = doc.createElement('ul')
+    list.setAttribute('class', 'timeline-list')
+    doc.body.appendChild(main)
+    main.appendChild(scroll)
+    scroll.appendChild(older)
+    scroll.appendChild(list)
+    const getComputedStyle = win.getComputedStyle as (el: MiniElement) => { visibility: string; display: string }
+    win.getComputedStyle = (el: MiniElement) => ({
+      ...getComputedStyle(el), rowGap: el === scroll ? '8px' : '4px',
+      ...(el === scroll ? { paddingTop: '8px', paddingBottom: '8px' } : {}),
+    })
+    const skeleton = doc.createElement('div')
+    skeleton.setAttribute('class', 'ui-skeleton')
+    const rows = Array.from({ length: 5 }, (_, i) => {
+      const row = doc.createElement('li')
+      row.setAttribute('data-message-id', `c1-${i}`)
+      row.setAttribute('aria-setsize', '50')
+      putOnScreen(row, 128 + 100 * i, 96)
+      return row
+    })
+    const item = doc.createElement('li')
+    item.setAttribute('class', 'channel-list__item')
+    item.setAttribute('data-channel-id', 'c1')
+    const button = doc.createElement('button')
+    button.setAttribute('class', 'ui-list-row')
+    doc.body.appendChild(item)
+    item.appendChild(button)
+
+    const clock = vi.spyOn(performance, 'now')
+    try {
+      clock.mockReturnValue(100)
+      button.addEventListener('click', () => {
+        setPathname('/c1')
+        main.appendChild(skeleton)
+        for (const row of rows) list.appendChild(row)
+        triggerMutation()
+      })
+      const probe = win.__fp345 as { firstRowMs: number | null; timelinePaintedMs: number | null; skeletonSeen: boolean }
+      expect(returnToChannelInPage({
+        phase: { ...c1, trackSkeleton: true, switchBackExpectedRowCount: 50 },
+        fromPath: '/c2', revoked: false, exposureBeforeSubscribed: false, seedIds: [],
+      })).toBe(100)
+
+      flushRaf()
+      expect(probe).toMatchObject({ skeletonSeen: true, firstRowMs: null, timelinePaintedMs: null })
+      main.removeChild(skeleton)
+      rows.at(-1)!.setAttribute('hidden', '')
+      triggerMutation()
+      flushRaf()
+      expect(readAccessFramesInPage()).toMatchObject({ rowPainted: true })
+      expect(waitForAccessTimelineInPage({ path: '/c1', requireSubscribed: false })).toBe(false)
+
+      rows.at(-1)!.removeAttribute('hidden')
+      rows[0]!.setAttribute('hidden', '')
+      triggerMutation()
+      flushRaf()
+      expect(waitForAccessTimelineInPage({ path: '/c1', requireSubscribed: false })).toBe(false)
+
+      clock.mockReturnValue(110)
+      rows[0]!.removeAttribute('hidden')
+      triggerMutation()
+      expect(probe.firstRowMs).toBeNull()
+      clock.mockReturnValue(120)
+      flushRaf()
+      expect(probe).toMatchObject({ skeletonSeen: true, firstRowMs: 120, timelinePaintedMs: 120 })
+      expect(waitForAccessTimelineInPage({ path: '/c1', requireSubscribed: false })).toBe(true)
+    } finally {
+      clock.mockRestore()
+    }
+  }, { deferRaf: true })
+})
 
 it('latches a single exposed frame on Browser Back even when the row disappears before the unavailable banner', () => {
   withScenarioProbeGlobals('/c2', ({ doc, win, setPathname, flushRaf }) => {

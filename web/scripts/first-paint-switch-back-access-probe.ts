@@ -24,6 +24,8 @@ type SwitchBackProbe = {
   __fp345: {
     beginPhase: (options: PhaseOptions) => number
     checkDom: () => void
+    holdAccessRefresh: () => boolean
+    releaseAccessRefresh: () => void
     apiCalls: AccessRead[]
     lastRoleInvalidationMs: number | null
     firstRowMs: number | null
@@ -39,6 +41,14 @@ export type AccessFrames = {
   rowPaintedBeforeSubscribed: boolean
   unavailableShown: boolean
   targetFrames: number
+}
+
+export function holdAccessRefreshInPage(): boolean {
+  return (window as unknown as SwitchBackProbe).__fp345.holdAccessRefresh()
+}
+
+export function releaseAccessRefreshInPage(): void {
+  (window as unknown as SwitchBackProbe).__fp345.releaseAccessRefresh()
 }
 
 export function refreshObservationInPage(args: {
