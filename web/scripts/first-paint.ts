@@ -11,6 +11,8 @@ import { connect as tlsConnect, type DetailedPeerCertificate } from 'node:tls'
 import { fileURLToPath } from 'node:url'
 import { chromium, request as pwRequest } from '@playwright/test'
 import { applyChannelFirstVisitSetup, verifyChannelFirstVisitSetup } from './first-paint-channel-first-visit-setup.ts'
+import { collectAccessSwitchBackCells, validateAccessSwitchBackConfig } from './first-paint-switch-back-cells.ts'
+import { PRIVATE_CHANNEL_ID, SEED_OWNER_EMAIL } from './first-paint-switch-back-fixture.ts'
 import {
   classifyChannelReads,
   summarizeReportChannelReads,
@@ -32,9 +34,11 @@ import {
 import {
   ORG_B_MEMBER_SETUP_SQL,
   SCENARIO_WARMUP_RUNS,
+  SWITCH_BACK_CHANNEL_2_ID,
   SWITCH_BACK_FIXTURE_HELD_ROWS,
   SWITCH_BACK_FIXTURE_SOURCE,
   buildScenarioDataset,
+  isAccessSwitchBackScenario,
   parseRequireAuthorLookup,
   parseScenario,
   summarizeChannelFirstVisitCell,
@@ -251,9 +255,11 @@ export async function waitForPageMilestones(
 export function installFirstPaintProbe({
   expectedOrg,
   expectedChannel,
+  trackAccessRefresh = false,
 }: {
   expectedOrg: string
   expectedChannel: string
+  trackAccessRefresh?: boolean
 }): void {
   type RawApiCall = {
     seq: number
@@ -265,6 +271,7 @@ export function installFirstPaintProbe({
     label: string
     start: number
     headersEnd: number
+    bodyReadEnd?: number
     end: number | null
     status: number
     latestEndedBefore: string | null
@@ -308,6 +315,7 @@ export function installFirstPaintProbe({
     wsOpenMs: null as number | null,
     wsSubscribeSentMs: null as number | null,
     wsSubscribedMs: null as number | null,
+    lastRoleInvalidationMs: null as number | null,
     apiCalls: [] as RawApiCall[],
     checkDom: () => {},
     beginPhase: (_opts: BeginPhaseOptions) => 0,
@@ -820,7 +828,9 @@ export function installFirstPaintProbe({
       const origJson = response.json.bind(response)
       response.json = async () => {
         try {
-          return await origJson()
+          const body = await origJson()
+          if (trackAccessRefresh) record.bodyReadEnd = performance.now()
+          return body
         } finally {
           markEnd()
         }
@@ -857,11 +867,13 @@ export function installFirstPaintProbe({
         if (state.wsOpenMs === null) state.wsOpenMs = performance.now()
       })
       this.addEventListener('message', (ev) => {
-        if (typeof ev.data === 'string' && state.wsSubscribedMs === null) {
+        if (typeof ev.data === 'string' && (trackAccessRefresh || state.wsSubscribedMs === null)) {
           try {
             const parsed = JSON.parse(ev.data) as { type?: string; channel_id?: string }
+            if (trackAccessRefresh && (parsed.type === 'activity_ready' || parsed.type === 'activity_reset' ||
+                parsed.type === 'members_changed')) state.lastRoleInvalidationMs = performance.now()
             if (
-              parsed.type === 'subscribed' &&
+              state.wsSubscribedMs === null && parsed.type === 'subscribed' &&
               (currentExpectedChannel === null || parsed.channel_id === currentExpectedChannel)
             ) {
               state.wsSubscribedMs = performance.now()
@@ -1153,10 +1165,11 @@ async function measurePageLoad(
   cache: 'cold' | 'warm',
   network: NetworkProfile,
   runNumber: number,
+  expectedChannel = hotChannelId,
 ): Promise<RunMetrics> {
   const page = await context.newPage()
   try {
-    await page.addInitScript(installFirstPaintProbe, { expectedOrg: orgId, expectedChannel: hotChannelId })
+    await page.addInitScript(installFirstPaintProbe, { expectedOrg: orgId, expectedChannel })
 
     const cdp = await context.newCDPSession(page)
     await cdp.send('Network.enable')
@@ -1177,7 +1190,7 @@ async function measurePageLoad(
     return await collectRunMetrics(page, {
       runNumber,
       expectedOrg: orgId,
-      expectedChannel: hotChannelId,
+      expectedChannel,
     })
   } finally {
     await page.close()
@@ -1186,6 +1199,8 @@ async function measurePageLoad(
 
 async function main(): Promise<void> {
   const scenario = parseScenario(process.env.FIRST_PAINT_SCENARIO)
+  const accessSwitchBack = isAccessSwitchBackScenario(scenario) ? scenario : null
+  const revoked = accessSwitchBack === 'switch-back-revoked'
   const requireAuthorLookup = parseRequireAuthorLookup(process.env.FIRST_PAINT_REQUIRE_AUTHOR_LOOKUP)
   mkdirSync(outDir, { recursive: true })
   if (
@@ -1224,6 +1239,8 @@ async function main(): Promise<void> {
     },
     checkoutSha: commitSha,
   })
+  const networkProfiles = parseNetworkProfiles(process.env.FIRST_PAINT_RTT_MS)
+  if (accessSwitchBack) validateAccessSwitchBackConfig(accessSwitchBack, sourceSha, networkProfiles)
   if (!external) writeFileSync(
     overridePath,
     `services:
@@ -1251,6 +1268,7 @@ async function main(): Promise<void> {
     console.log(`${profile} HTTPS listening at ${baseUrl}`)
 
     const apiContext = await pwRequest.newContext({ baseURL: external ? process.env.FIRST_PAINT_API : baseUrl, ignoreHTTPSErrors: true })
+    let ownerContext: typeof apiContext | undefined
     try {
       for (let i = 0; i < 30; i++) {
         try {
@@ -1296,7 +1314,8 @@ async function main(): Promise<void> {
         '-v',
         'ON_ERROR_STOP=1',
         '-c',
-        `UPDATE accounts SET password_hash = (SELECT password_hash FROM accounts WHERE email = 'seed@example.invalid') WHERE email = '${memberEmail}';`,
+        `UPDATE accounts SET password_hash = (SELECT password_hash FROM accounts WHERE email = 'seed@example.invalid')
+         WHERE email IN ('${memberEmail}'${revoked ? `, '${SEED_OWNER_EMAIL}'` : ''});`,
       ])
 
       if (scenario === 'org-switch') {
@@ -1324,6 +1343,13 @@ async function main(): Promise<void> {
         throw new Error(`Sign-in as ${memberEmail} failed with status ${signInRes.status()}`)
       }
       if (scenario === 'channel-first-visit') await verifyChannelFirstVisitSetup(apiContext)
+      if (revoked) {
+        ownerContext = await pwRequest.newContext({ baseURL: external ? process.env.FIRST_PAINT_API : baseUrl, ignoreHTTPSErrors: true })
+        const ownerSignIn = await ownerContext.post('/api/v1/session', {
+          data: { email: SEED_OWNER_EMAIL, password: memberPassword },
+        })
+        if (ownerSignIn.status() !== 200) throw new Error(`Seed Owner sign-in failed with status ${ownerSignIn.status()}`)
+      }
       const storageState = await apiContext.storageState()
       // Provisioning uses the private app port; only timed navigations traverse TLS.
       if (external) for (const cookie of storageState.cookies) { cookie.domain = targetDomain; cookie.secure = true }
@@ -1354,6 +1380,7 @@ async function main(): Promise<void> {
       const browser = await chromium.launch({
         headless: true,
         args: [`--ignore-certificate-errors-spki-list=${spkiHashes.join(',')}`,
+          ...(accessSwitchBack ? ['--disable-quic'] : []),
           ...(external ? [`--host-resolver-rules=MAP ${targetDomain} 127.0.0.1`] : [])],
       })
       try {
@@ -1362,21 +1389,19 @@ async function main(): Promise<void> {
           { label: '/', path: '/' },
           { label: '/o/:org/c/:channel', path: directChannelPath },
         ]
-        const networkProfiles = parseNetworkProfiles(process.env.FIRST_PAINT_RTT_MS)
         const unthrottledProfile: NetworkProfile = { label: 'unthrottled', rttMs: null, cdp: null }
 
-        console.log(`Running ${warmupRuns} warm-up navigations to stabilize PostgreSQL buffer/plan cache...`)
         const warmupMetrics: RunMetrics[] = []
-        const warmupCtx = await browser.newContext({
-          viewport,
-          storageState,
-        })
-        try {
-          for (let w = 1; w <= warmupRuns; w++) {
-            warmupMetrics.push(await measurePageLoad(warmupCtx, baseUrl, '/', 'warm', unthrottledProfile, w))
+        if (!accessSwitchBack) {
+          console.log(`Running ${warmupRuns} warm-up navigations to stabilize PostgreSQL buffer/plan cache...`)
+          const warmupCtx = await browser.newContext({ viewport, storageState })
+          try {
+            for (let w = 1; w <= warmupRuns; w++) {
+              warmupMetrics.push(await measurePageLoad(warmupCtx, baseUrl, '/', 'warm', unthrottledProfile, w))
+            }
+          } finally {
+            await warmupCtx.close()
           }
-        } finally {
-          await warmupCtx.close()
         }
 
         const reportEnvelope = {
@@ -1404,17 +1429,17 @@ async function main(): Promise<void> {
             visibleChannels: channelFirstVisitSetup ? 51 : 50,
             publicChannels: channelFirstVisitSetup ? 41 : 40,
             privateChannels: 10,
-            openedChannelId: hotChannelId,
-            openedChannelName: 'channel-1',
-            openedChannelMessages: 100_000,
-            openedChannelTopics: 2_000,
+            openedChannelId: revoked ? PRIVATE_CHANNEL_ID : hotChannelId,
+            openedChannelName: revoked ? 'channel-41' : 'channel-1',
+            openedChannelMessages: revoked ? 2_000 : 100_000,
+            openedChannelTopics: revoked ? 0 : 2_000,
             ...(channelFirstVisitSetup
               ? { otherSeedChannelsMessagesEach: 2_000, firstVisitChannelMessages: 200 }
               : { otherChannelsMessagesEach: 2_000 }),
             membersInOrgA: channelFirstVisitSetup ? 10_020 : 10_000,
-          }),
+          }, revoked ? PRIVATE_CHANNEL_ID : hotChannelId),
           ...(channelFirstVisitSetup ? { channelFirstVisitSetup } : {}),
-          cdpThrottleProfile,
+          ...(accessSwitchBack ? {} : { cdpThrottleProfile }),
           ...(process.env.FIRST_PAINT_RTT_MS?.trim()
             ? { rttProfilesMs: networkProfiles.map((n) => n.rttMs) }
             : {}),
@@ -1424,6 +1449,29 @@ async function main(): Promise<void> {
         }
 
         const resultsPath = join(outDir, 'results.json')
+        if (accessSwitchBack) {
+          const results = await collectAccessSwitchBackCells({
+            scenario: accessSwitchBack, sourceSha, apiContext, ownerContext, browser,
+            upstreamUrl: baseUrl, storageState, viewport, networkProfiles, runsPerCell, warmupRuns,
+            installProbe: installFirstPaintProbe,
+            warmup: async (proxyUrl, path) => {
+              const context = await browser.newContext({ viewport, storageState })
+              try {
+                for (let w = 1; w <= warmupRuns; w++) {
+                  const warmPath = w % 2 === 1 ? path : `/o/${orgId}/c/${SWITCH_BACK_CHANNEL_2_ID}`
+                  const channelId = warmPath.split('/').at(-1)!
+                  await measurePageLoad(context, proxyUrl, warmPath, 'warm', unthrottledProfile, w, channelId)
+                }
+              } finally {
+                await context.close()
+              }
+            },
+          })
+          writeFileSync(resultsPath, JSON.stringify({ ...reportEnvelope, scenario, ...results }, null, 2))
+          console.log(`Saved full measurement results to ${resultsPath}`)
+          return
+        }
+
         if (scenario === 'load') {
           const rawCells: Record<string, RunMetrics[]> = {}
           const summaries: CellSummary[] = []
@@ -1630,6 +1678,7 @@ async function main(): Promise<void> {
         await browser.close()
       }
     } finally {
+      await ownerContext?.dispose()
       await apiContext.dispose()
     }
   } finally {
