@@ -7,6 +7,7 @@ import { cpuFile, usage } from '../diag-621/c3-observer.ts';
 import { cloneDatabase } from '../diag-621/c3-plan.ts';
 import { dump, json, type Runtime } from '../diag-621/c3-runtime.ts';
 import { checkpoint } from '../diag-621/window.ts';
+import { boundaryEvidence } from './boundary.ts';
 import { client, readRates } from './client.ts';
 import { databaseDelta, dbSnapshotSQL, type DbSnapshot } from './database.ts';
 import { fingerprint, type seed } from './fixture.ts';
@@ -125,6 +126,9 @@ export async function recordCell(cell: Cell, o: Options, attempt: number, order:
       },
       async finish({ start, end, drain }, { b, a, opened, closed, drainEdge }) {
         const drainRecord = await drainEdge, serverDrain = drainRecord?.edge;
+        const boundaries = save('boundaries', boundaryEvidence({ start, end }, { start: b, end: a },
+          { start: opened, end: closed, drain: drainRecord }));
+        result.reasons.push(...boundaries.reasons);
         if (closed && drainRecord && drainRecord.target_ns - closed.target_ns !== seconds.drain * 1e9)
           result.reasons.push('Server drain boundary does not match the 15-second drain');
         const traffic = await k6.finish(start, end);
