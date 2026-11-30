@@ -71,7 +71,7 @@ beforeEach(() => vi.useFakeTimers())
 afterEach(() => vi.useRealTimers())
 
 describe('retained inactive projection windows (#1183)', () => {
-  it('retains inactive Channel projection windows across switch-back without refetching listTimeline and reconciles replayed events', async () => {
+  it('switch-back reuses retained windows without listTimeline and reconciles replay', async () => {
     const activity = createActivity({ watched: () => true })
     const c = topicClient(activity)
     try {
@@ -128,7 +128,7 @@ describe('retained inactive projection windows (#1183)', () => {
     }
   })
 
-  it('evicts least-recently-used inactive windows to stay within MAIN_MESSAGE_LIMIT and INACTIVE_CHANNEL_LIMIT', async () => {
+  it('LRU eviction keeps MAIN_MESSAGE_LIMIT and INACTIVE_CHANNEL_LIMIT', async () => {
     const c = topicClient()
     try {
       await c.sync.start()
@@ -211,7 +211,7 @@ describe('retained inactive projection windows (#1183)', () => {
     }
   })
 
-  it('drops inactive retained windows when the connection drops and shows no retained rows while disconnected or after reconnect', async () => {
+  it('disconnect purges retained windows and shows none during or after reconnect', async () => {
     const c = topicClient()
     try {
       c.topicsApi.listTimeline.mockImplementation((async (ch = 'A') => ok(pageFor(ch, 1, 3))) as typeof c.topicsApi.listTimeline)
@@ -512,7 +512,7 @@ describe('retained inactive projection windows (#1183)', () => {
     }
   })
 
-  it('regression: C8 history generation change and clamp purge retained windows', async () => {
+  it('regression: C8 generation change and clamp purge retained windows', async () => {
     const c = topicClient()
     try {
       c.topicsApi.listTimeline.mockImplementation((async (ch = 'A') => ok(pageFor(ch, 1, 5))) as typeof c.topicsApi.listTimeline)
@@ -1161,7 +1161,7 @@ describe('retained inactive projection windows (#1183)', () => {
     }
   })
 
-  it('retrying main load during stalled warm-return confirmation recovers via fresh authorized read or fails cleanly', async () => {
+  it('stalled confirmation retry reloads via authorized read or fails', async () => {
     const c = topicClient()
     try {
       c.topicsApi.listTimeline.mockResolvedValueOnce(ok(pageFor('A', 1, 3)))
@@ -2012,7 +2012,7 @@ describe('retained inactive projection windows (#1183)', () => {
     }
   })
 
-  it('leaving again before confirmation preserves staleSummaries until a later confirmation consumes them', async () => {
+  it('leaving before confirmation keeps staleSummaries for the next confirmation', async () => {
     const activity = createActivity({ watched: () => true })
     const c = topicClient(activity)
     try {
@@ -2086,7 +2086,7 @@ describe('retained inactive projection windows (#1183)', () => {
     }
   })
 
-  it('cross-device Topic read while inactive marks only that Topic stale and refreshes it on switch-back', async () => {
+  it('cross-device read while inactive refreshes only that Topic on return', async () => {
     const c1Unread: UnreadChannel = {
       ...channel('c1', 'general'),
       history_generation: GEN,
@@ -2173,7 +2173,7 @@ describe('retained inactive projection windows (#1183)', () => {
     }
   })
 
-  it('summary refresh returning an older surviving Message replaces a tombstoned latest excerpt', async () => {
+  it('summary refresh replaces a tombstoned latest excerpt with an older Message', async () => {
     const activity = createActivity({ watched: () => true })
     const c = topicClient(activity)
     try {
@@ -2416,7 +2416,7 @@ describe('retained inactive projection windows (#1183)', () => {
     }
   })
 
-  it('confirmed authorized DM renders cached Messages after disconnect and reconnect', async () => {
+  it('confirmed DM renders cached Messages after reconnect', async () => {
     const net = fakeNetwork()
     const dm1 = dm('dm1', { history_generation: GEN, as_of_seq: 2, read_seq: 2, main_unread_count: 0, unread_count: 0 })
     const dmMsgs = [
@@ -2485,7 +2485,7 @@ describe('retained inactive projection windows (#1183)', () => {
     }
   })
 
-  it('quiet switch-back after an unrelated main-timeline Message advances the cursor issues zero reads for unchanged Topics and refreshes only a changed Topic', async () => {
+  it('quiet switch-back after an unrelated Message rereads only the changed Topic', async () => {
     const c1Unread: UnreadChannel = {
       ...channel('c1', 'general'),
       history_generation: GEN,
@@ -2592,7 +2592,7 @@ describe('retained inactive projection windows (#1183)', () => {
     }
   })
 
-  it('delayed 404 topic_not_found summary response older than a newer Create does not erase the Topic', async () => {
+  it('stale topic_not_found older than a newer Create keeps the Topic', async () => {
     const activity = createActivity({ watched: () => true })
     const c = topicClient(activity)
     try {
