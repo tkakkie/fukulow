@@ -1,6 +1,8 @@
+import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import {
   aggregateDirectory,
@@ -8,6 +10,7 @@ import {
   evaluateMetric,
   nearestRank,
   olsSlope,
+  type Arm,
 } from './aggregate-wasm-core.ts'
 
 describe('aggregate-wasm-core statistics (§3)', () => {
@@ -84,13 +87,15 @@ describe('aggregate-wasm-core statistics (§3)', () => {
 })
 
 describe('aggregateDirectory input checks', () => {
-  const round = (arm: string, n: number, omit?: string) => [
+  const steady = { B: [18.1, 18.2, 18.19, 18.3, 18.2], W: [18.3, 18.35, 18.37, 18.4, 18.31], R: [11.3, 11.47, 11.52, 11.49, 11.44] }
+  const peak = { B: [46.3, 46.1, 46.5, 46.4, 46.2], W: [52.1, 52.4, 52.19, 52.3, 52.2], R: [42, 44.37, 45, 43, 44.4] }
+  const round = (arm: Arm, n: number, omit?: string) => [
     { type: 'meta', arm, round: n, smoke: false },
     { type: 'step_summary', combinedP50: 5, combinedP95: 30, combinedP99: 60 },
     { type: 'sustained', p50: 1, p95: 2, p99: 3, finalQueue: 0 },
     { type: 'max_rate_summary', maxSustainableRateMsgPerSec: 8000 },
     ...['history_8x50', 'history_2x200', 'catchup_250', 'catchup_1000'].map((subCase) => ({ type: 'bulk_receipt', subCase, p50: 1, p95: 2 })),
-    { type: 'memory_summary', steadyMedianMiB: 50, peakMaxMiB: 80, wasmPeakKiB: 0, wasmPeakPages: 0, wasmPagesAddedPostWarmup: 0, olsSlopeBytesPerMessage: 1 },
+    { type: 'memory_summary', steadyMedianMiB: steady[arm][n - 1], peakMaxMiB: peak[arm][n - 1], wasmPeakKiB: 0, wasmPeakPages: 0, wasmPagesAddedPostWarmup: 0, olsSlopeBytesPerMessage: 1 },
     { type: 'g3_integrity', passed: true, totalStepAssertions: 1, totalRunCompletionAssertions: 1 },
   ].filter((l) => l.type !== omit).map((l) => JSON.stringify(l)).join('\n')
   const withDir = (files: Record<string, string>, check: (dir: string) => void) => {
@@ -100,25 +105,118 @@ describe('aggregateDirectory input checks', () => {
       check(dir)
     } finally { rmSync(dir, { recursive: true, force: true }) }
   }
-  const all = (omitFromW?: string) => Object.fromEntries([1, 2].flatMap((n) =>
+  const all = (omitFromW?: string, rounds = [1, 2, 3, 4, 5]) => Object.fromEntries(rounds.flatMap((n) =>
     (['B', 'W', 'R'] as const).map((arm) => [`round-${n}-${arm}.jsonl`, round(arm, n, arm === 'W' ? omitFromW : undefined)])))
+  const tag = (jsonl: string, values: string) => jsonl.split('\n').map((l) => JSON.stringify({ ...JSON.parse(l), values })).join('\n')
 
   it('aggregates complete paired rounds', () => {
-    withDir(all(), (dir) => expect(aggregateDirectory(dir, 466, [2]).step.status).toBe('MET'))
+    withDir(all(), (dir) => expect(aggregateDirectory(dir).step.status).toBe('MET'))
   })
   it('rejects a round with a missing section instead of scoring it as 0 or passed', () => {
-    withDir(all('memory_summary'), (dir) => expect(() => aggregateDirectory(dir, 466, [2])).toThrow(/missing memory_summary/))
-    withDir(all('g3_integrity'), (dir) => expect(() => aggregateDirectory(dir, 466, [2])).toThrow(/missing g3_integrity/))
+    withDir(all('memory_summary'), (dir) => expect(() => aggregateDirectory(dir)).toThrow(/missing memory_summary/))
+    withDir(all('g3_integrity'), (dir) => expect(() => aggregateDirectory(dir)).toThrow(/missing g3_integrity/))
   })
   it('rejects a round count the plan does not use', () => {
-    withDir(all(), (dir) => expect(() => aggregateDirectory(dir)).toThrow(/the plan needs 5 or 9/))
+    withDir(all(undefined, [1, 2]), (dir) => expect(() => aggregateDirectory(dir)).toThrow(/the plan needs 5 or 9/))
   })
   it('rejects a failed G3 integrity record', () => {
     const files = all(); files['round-1-W.jsonl'] = files['round-1-W.jsonl'].replace('"passed":true', '"passed":false')
-    withDir(files, (dir) => expect(() => aggregateDirectory(dir, 466, [2])).toThrow(/G3 integrity did not pass/))
+    withDir(files, (dir) => expect(() => aggregateDirectory(dir)).toThrow(/G3 integrity did not pass/))
   })
   it('rejects arms that do not cover the same rounds', () => {
     const files = all(); delete files['round-2-R.jsonl']
-    withDir(files, (dir) => expect(() => aggregateDirectory(dir, 466, [2])).toThrow(/R rounds/))
+    withDir(files, (dir) => expect(() => aggregateDirectory(dir)).toThrow(/R rounds/))
+  })
+
+  const steadyConfig = { thresholdPct: 10, minDetectableFloor: 0.5, baselineSpreadFloor: 0.5 }
+  const peakConfig = { thresholdPct: 20, minDetectableFloor: 0.5, baselineSpreadFloor: 0.5 }
+
+  it('keeps #487 memory verdicts and the B baseline when values tags are absent', () => {
+    withDir(all(), (dir) => {
+      const result = aggregateDirectory(dir)
+      expect(result.values).toEqual({ B: 'test', W: 'test', R: 'ts-native' })
+      expect(result.memoryBaselineArmUsed).toBe('B')
+      expect(result.memory.steadyW).toEqual(evaluateMetric(steady.B, steady.W, steadyConfig, 506))
+      expect(result.memory.peakW).toEqual(evaluateMetric(peak.B, peak.W, peakConfig, 508))
+      expect(result.markdownTable).toContain('Status (steady/peak vs B)')
+      expect(result.markdownTable).toMatch(/Steady memory .*baseline B.*\| MET \|/)
+      expect(result.markdownTable).toMatch(/Peak memory .*baseline B.*\| MET \|/)
+    })
+  })
+
+  it('uses evaluateMetric(R, W) for steady and peak only and still prints W vs B', () => {
+    const files = all()
+    for (const key of Object.keys(files)) if (!key.endsWith('-R.jsonl')) files[key] = tag(files[key], 'prod')
+    withDir(files, (dir) => {
+      const defaults = aggregateDirectory(dir)
+      const result = aggregateDirectory(dir, { memoryBaseline: 'R' })
+      const steadyVerdict = evaluateMetric(steady.R, steady.W, steadyConfig, 506)
+      const peakVerdict = evaluateMetric(peak.R, peak.W, peakConfig, 508)
+      expect(result.values).toEqual({ B: 'prod', W: 'prod', R: 'ts-native' })
+      expect(result.memory.steadyW).toEqual(steadyVerdict)
+      expect(result.memory.peakW).toEqual(peakVerdict)
+      expect(result.step).toEqual(defaults.step)
+      expect(result.sustained).toEqual(defaults.sustained)
+      expect(result.bulk).toEqual(defaults.bulk)
+      expect(result.maxSustainableRate).toEqual(defaults.maxSustainableRate)
+      expect(result.memory.slopeStatus).toEqual(defaults.memory.slopeStatus)
+      expect(result.markdownTable).toContain('Status (steady/peak vs R)')
+      for (const [metric, verdict] of [['Steady', steadyVerdict], ['Peak', peakVerdict]] as const) {
+        const row = result.markdownTable.split('\n').find((l) => l.startsWith(`| ${metric} memory`))!
+        expect(row).toContain(`baseline R`)
+        expect(row.split('|')[4]).toMatch(/vs R \/ .* vs B/)
+        expect(row.match(/\b(?:MET|MISSED|INCONCLUSIVE)\b/g)).toEqual([verdict.status])
+      }
+      expect(result.markdownTable).toContain('cross-harness: R is the TS core at 117e75a1; JS-side drift since then is included')
+    })
+  })
+
+  it('rejects the R memory baseline unless B and W used production values', () => {
+    withDir(all(), (dir) => expect(() => aggregateDirectory(dir, { memoryBaseline: 'R' })).toThrow(/--memory-baseline R needs B and W measured with --values prod, not test/))
+  })
+
+  it('rejects differing values modes between B and W', () => {
+    const files = all()
+    for (const key of Object.keys(files)) if (key.endsWith('-W.jsonl')) files[key] = tag(files[key], 'prod')
+    withDir(files, (dir) => expect(() => aggregateDirectory(dir)).toThrow(/values mismatch: B uses test, W uses prod/))
+  })
+
+  it('rejects mixed values within an arm across rounds or records', () => {
+    const files = all()
+    files['round-1-B.jsonl'] = tag(files['round-1-B.jsonl'], 'prod')
+    withDir(files, (dir) => expect(() => aggregateDirectory(dir)).toThrow(/mixed values within arm B/))
+    files['round-2-W.jsonl'] = files['round-2-W.jsonl'].replace('"combinedP50"', '"values":"prod","combinedP50"')
+    withDir(files, (dir) => expect(() => aggregateDirectory(dir)).toThrow(/mixed values within arm W/))
+  })
+
+  it('prints every status as REHEARSAL for one matching round with first display', () => {
+    const files = all(undefined, [1])
+    files['round-1-W.jsonl'] = files['round-1-W.jsonl'].replace('"combinedP99":60', '"combinedP99":100')
+    for (const key of ['round-1-B.jsonl', 'round-1-W.jsonl']) files[key] = tag(files[key], 'prod')
+    for (const arm of ['B', 'W', 'R'] as const) {
+      files[`fp/${arm}/round-1/results.json`] = JSON.stringify({ arm, round: 1, summaries: Array.from({ length: 8 }, (_, i) => ({
+        pathLabel: `path${i}`, network: 'network', cache: 'cache', fcpMs: { p50: 20, p95: 25 }, timelineVisibleMs: { p50: 30, p95: 35 },
+      })) })
+    }
+    withDir(files, (dir) => {
+      const script = fileURLToPath(new URL('./aggregate-wasm-core.ts', import.meta.url))
+      const report = execFileSync(process.execPath, [script, dir, '--rehearsal', '--memory-baseline', 'R'], { encoding: 'utf8' })
+      expect(report.match(/\| REHEARSAL \|/g)).toHaveLength(15)
+      expect(report).not.toMatch(/\b(?:MET|MISSED|INCONCLUSIVE|PASS|HOLD|INVESTIGATE)\b/)
+      expect(report).toContain('Status (steady/peak vs R)')
+    })
+  })
+
+  it('rejects one round without --rehearsal and multiple rounds with --rehearsal', () => {
+    withDir(all(undefined, [1]), (dir) => expect(() => aggregateDirectory(dir)).toThrow(/1 rounds for B, the plan needs 5 or 9/))
+    withDir(all(), (dir) => expect(() => aggregateDirectory(dir, { rehearsal: true })).toThrow(/5 rounds for B, the plan needs 1/))
+  })
+
+  it('still checks round labels and required records in rehearsal', () => {
+    const files = all(undefined, [1])
+    files['round-1-R.jsonl'] = round('R', 2)
+    withDir(files, (dir) => expect(() => aggregateDirectory(dir, { rehearsal: true })).toThrow(/R rounds/))
+    files['round-1-R.jsonl'] = round('R', 1, 'memory_summary')
+    withDir(files, (dir) => expect(() => aggregateDirectory(dir, { rehearsal: true })).toThrow(/missing memory_summary/))
   })
 })

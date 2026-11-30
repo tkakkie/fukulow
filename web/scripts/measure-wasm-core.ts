@@ -1,7 +1,7 @@
 // Rust/wasm measurement harness; historical #466 TS arms run from their original checkout.
 // Usage:
-//   node --expose-gc web/scripts/measure-wasm-core.ts --core wasm --out <dir> [--round <n>] [--smoke]
-//   node web/scripts/measure-wasm-core.ts --aggregate --out <dir>
+//   node --expose-gc web/scripts/measure-wasm-core.ts --core wasm --out <dir> [--round <n>] [--values prod|test] [--smoke]
+//   node web/scripts/measure-wasm-core.ts --aggregate --out <dir> [--memory-baseline R|B] [--rehearsal]
 //   node web/scripts/aggregate-receive-path.ts <dir>   (#727 A1/A2 split and start criteria)
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { registerHooks } from 'node:module'
@@ -14,7 +14,7 @@ import {
   MAIN_MESSAGE_LIMIT, REPLY_MESSAGE_LIMIT, TOPIC_MESSAGE_LIMIT, TOTAL_MESSAGE_LIMIT,
   type Input, type SyncCore, type SyncView,
 } from '../src/protocol-types.ts'
-import { aggregateDirectory, type Arm } from './aggregate-wasm-core.ts'
+import { aggregateDirectory, parseAggregateOptions, type Arm } from './aggregate-wasm-core.ts'
 import { FIXTURE_GENERATION, fixtureUuid } from './client-core-ids.ts'
 import { measureReceivePath, type BulkTimer, type ReplayRuntime } from './measure-receive-path.ts'
 import { nearestRank, olsSlope, summarizeSamples } from './measure-stats.ts'
@@ -150,13 +150,15 @@ function bootstrapGridCore(createCoreFn: (selfId: string) => SyncCore, channelsC
 async function main() {
   const args = process.argv.slice(2), outIdx = args.indexOf('--out')
   const outDir = outIdx >= 0 && args[outIdx + 1] ? resolve(args[outIdx + 1]) : ''
-  if (!outDir) { console.error('Usage: node --expose-gc web/scripts/measure-wasm-core.ts --core wasm --out <dir> [--smoke]'); process.exit(1) }
-  if (args.includes('--aggregate')) { console.log(aggregateDirectory(outDir).markdownTable); return }
+  if (!outDir) { console.error('Usage: node --expose-gc web/scripts/measure-wasm-core.ts --core wasm --out <dir> [--values prod|test] [--smoke]'); process.exit(1) }
+  if (args.includes('--aggregate')) { console.log(aggregateDirectory(outDir, parseAggregateOptions(args)).markdownTable); return }
 
   const coreIdx = args.indexOf('--core'), coreKind = (coreIdx >= 0 ? args[coreIdx + 1] : 'wasm') as 'wasm'
   if (coreKind !== 'wasm') throw new Error(`--core must be wasm (got ${coreKind}); use the historical checkout for TS measurements`)
   const smoke = args.includes('--smoke'), armIdx = args.indexOf('--arm')
   const arm: Arm = (armIdx >= 0 ? args[armIdx + 1] : 'W') as Arm
+  const valuesIdx = args.indexOf('--values'), values = valuesIdx < 0 ? 'test' : args[valuesIdx + 1]
+  if (values !== 'prod' && values !== 'test') throw new Error('--values must be prod or test')
 
   mkdirSync(outDir, { recursive: true })
   const roundIdx = args.indexOf('--round')
@@ -165,20 +167,21 @@ async function main() {
   const outFile = join(outDir, `round-${round}-${coreKind}.jsonl`)
 
   const syncCoreTargetUrl = pathToFileURL(resolve(webDir, 'src/core-wasm.ts')).href
-  // #727 A1/A2 load `?prod` and `?probe` copies of core-wasm.ts and sync.ts with production core-values; the
-  // existing sections above keep the test translator. `?probe` also swaps in the timestamping wasm glue.
+  const selectedCoreUrl = values === 'prod' ? `${syncCoreTargetUrl}?prod` : syncCoreTargetUrl
+  const prodValuesUrl = pathToFileURL(resolve(webDir, 'src/core-values.ts')).href
+  const testValuesUrl = pathToFileURL(resolve(webDir, 'scripts/core-test-values.ts')).href
+  // #727 A1/A2 always use production values. `?probe` also swaps in the timestamping wasm glue.
   const variantOf = (url: string | undefined) => url?.endsWith('?prod') ? 'prod' : url?.endsWith('?probe') ? 'probe' : undefined
 
   registerHooks({
     resolve(specifier, context, nextResolve) {
       const variant = variantOf(context.parentURL)
-      if (variant && specifier === './core-values') return { url: pathToFileURL(resolve(webDir, 'src/core-values.ts')).href, shortCircuit: true }
+      if (specifier === './core-values') return { url: variant || values === 'prod' ? prodValuesUrl : testValuesUrl, shortCircuit: true }
       if (variant && specifier === '#sync-core') {
         return { url: variant === 'probe' ? pathToFileURL(resolve(webDir, 'scripts/receive-probe-core.ts')).href : `${syncCoreTargetUrl}?prod`, shortCircuit: true }
       }
       if (variant === 'probe' && specifier === '../wasm/fukulow_client_core') return { url: pathToFileURL(resolve(webDir, 'scripts/receive-probe-wasm.ts')).href, shortCircuit: true }
-      if (specifier === './core-values') return { url: pathToFileURL(resolve(webDir, 'scripts/core-test-values.ts')).href, shortCircuit: true }
-      if (specifier === '#sync-core') return { url: syncCoreTargetUrl, shortCircuit: true }
+      if (specifier === '#sync-core') return { url: selectedCoreUrl, shortCircuit: true }
       if ((specifier.startsWith('./') || specifier.startsWith('../')) && context.parentURL) {
         const base = dirname(fileURLToPath(context.parentURL))
         if (specifier.endsWith('.js') && existsSync(resolve(base, specifier.slice(0, -3) + '.ts'))) return nextResolve(pathToFileURL(resolve(base, specifier.slice(0, -3) + '.ts')).href, context)
@@ -201,9 +204,9 @@ async function main() {
   const releaseCores = async () => {
     if (typeof global.gc === 'function') { global.gc(); await delay(0); global.gc(); await delay(0) }
   }
-  const createSelectedCore: (selfId: string) => SyncCore = ((await import(syncCoreTargetUrl)) as { createCore: (selfId: string) => SyncCore }).createCore
+  const createSelectedCore: (selfId: string) => SyncCore = ((await import(selectedCoreUrl)) as { createCore: (selfId: string) => SyncCore }).createCore
 
-  const jsonLines: string[] = [], emit = (record: Record<string, unknown>) => jsonLines.push(JSON.stringify(record))
+  const jsonLines: string[] = [], emit = (record: Record<string, unknown>) => jsonLines.push(JSON.stringify({ ...record, values }))
   emit({ type: 'meta', arm, core: coreKind, round, smoke, nodeVersion: process.version, timestamp: new Date().toISOString() })
 
   const { createSync } = (await import(pathToFileURL(resolve(webDir, 'src/sync.ts')).href)) as { createSync: CreateSyncFn }
@@ -426,7 +429,7 @@ async function main() {
   }
 
   const driver = await import('../src/protocol-driver-test-helpers.ts')
-  const mixedTraces = buildMixedTraces(SELF_UUID, driver)
+  const mixedTraces = buildMixedTraces(SELF_UUID, driver, values === 'prod')
   const totalTraceSteps = mixedTraces.reduce((acc, t) => acc + t.inputs.length, 0)
   if (totalTraceSteps <= 6000) throw new Error(`Expected >6000 trace steps, got ${totalTraceSteps}`)
   { const warmCore = createSelectedCore(SELF_UUID); for (const input of mixedTraces[0].inputs.slice(0, warmupSteps)) warmCore.step(input) }
@@ -682,7 +685,7 @@ async function main() {
     writeFileSync(outFile, jsonLines.join('\n') + '\n')
 
     console.log(JSON.stringify({
-      arm, core: coreKind, round, smoke, outFile, stepUs: combinedSum,
+      arm, core: coreKind, round, smoke, values, outFile, stepUs: combinedSum,
       sustainedMs: { p50: sustainedRes.p50, p95: sustainedRes.p95, p99: sustainedRes.p99, finalQueue: sustainedRes.finalQueue },
       maxSustainableRateMsgPerSec: maxSustainableRate,
       memory: {
