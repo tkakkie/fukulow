@@ -7,7 +7,11 @@ import { expect, test } from 'vitest'
 import { checkFirstPaintEligibility } from './first-paint-eligibility.ts'
 
 function scenarioReport(scenario: string, overrides: Record<string, unknown> = {}) {
-  return { scenario, summaries: [{ scenario, network: 'rtt-0ms', cache: 'warm', runs: 2, validRuns: 2, ...overrides }] }
+  return {
+    scenario,
+    rttProfilesMs: [0],
+    summaries: [{ scenario, network: 'rtt-0ms', cache: 'warm', runs: 2, validRuns: 2, ...overrides }],
+  }
 }
 
 const firstVisit = 'channel-first-visit'
@@ -20,18 +24,82 @@ const firstVisitReport = {
   rawCells: { [firstVisitKey]: [capture, capture] },
 }
 const loadKey = '/|unthrottled|cold'
-const loadReport = {
-  runsPerCell: 1,
-  summaries: [{ pathLabel: '/', network: 'unthrottled', cache: 'cold', runs: 1 }],
-  rawCells: { [loadKey]: [{ timelineVisibleMs: 10, timelinePaintedMs: 12 }] },
+function loadReportFor(networks: string[]) {
+  const summaries = networks.flatMap((network) => ['/', '/o/:org/c/:channel'].flatMap((pathLabel) =>
+    ['cold', 'warm'].map((cache) => ({ pathLabel, network, cache, runs: 1 }))))
+  return {
+    runsPerCell: 1,
+    summaries,
+    rawCells: Object.fromEntries(summaries.map(({ pathLabel, network, cache }) => [
+      `${pathLabel}|${network}|${cache}`, [{ timelineVisibleMs: 10, timelinePaintedMs: 12 }],
+    ])),
+  }
 }
+const loadReport = loadReportFor(['unthrottled', 'throttled'])
 const rehearsal = new URL('./fixtures/first-paint-1185-rehearsal.json', import.meta.url)
+
+test('rejects an empty result list', () => {
+  expect(checkFirstPaintEligibility([])).toEqual({ ok: false, failures: ['No rehearsal results supplied'] })
+})
 
 test('passes every known report shape, including summaries without a comparison status', () => {
   expect(checkFirstPaintEligibility([
     loadReport, scenarioReport('org-switch', { comparisonStatus: 'eligible' }),
     scenarioReport('switch-back', { comparisonStatus: 'eligible' }), firstVisitReport,
   ])).toEqual({ ok: true, failures: [] })
+})
+
+test.each(['org-switch', 'switch-back', firstVisit])('requires an RTT profile list for %s', (scenario) => {
+  const report = scenario === firstVisit ? firstVisitReport : scenarioReport(scenario)
+  const { rttProfilesMs, ...withoutProfiles } = report
+  expect(checkFirstPaintEligibility([withoutProfiles]).failures).toEqual([
+    expect.stringContaining(`${scenario} requires rttProfilesMs`),
+  ])
+})
+
+test.each(['org-switch', 'switch-back', firstVisit])('rejects a dropped %s summary and raw cell', (scenario) => {
+  const key = `${scenario}|rtt-80ms|warm`
+  const report = {
+    ...firstVisitReport,
+    ...scenarioReport(scenario),
+    rttProfilesMs: [0, 80],
+    rawCells: { [`${scenario}|rtt-0ms|warm`]: [capture, capture] },
+  }
+  const complete = {
+    ...report,
+    summaries: [...report.summaries, { ...report.summaries[0], network: 'rtt-80ms' }],
+    rawCells: { ...report.rawCells, [key]: [capture, capture] },
+  }
+  expect(checkFirstPaintEligibility([complete]).ok).toBe(true)
+  expect(checkFirstPaintEligibility([report]).failures).toEqual([`Result 1: ${key}: missing summary`])
+  expect(checkFirstPaintEligibility([{ ...complete, rttProfilesMs: [0] }]).failures).toEqual([
+    `Result 1: ${key}: unexpected summary`,
+  ])
+})
+
+test.each(['org-switch', 'switch-back'])('rejects a dropped %s summary with its raw cell intact', (scenario) => {
+  const report = scenarioReport(scenario)
+  const key = `${scenario}|rtt-100ms|warm`
+  const result = checkFirstPaintEligibility([{
+    ...report,
+    runsPerCell: 2,
+    rawCells: { [`${scenario}|rtt-0ms|warm`]: [{}, {}], [key]: [{}, {}] },
+  }])
+  expect(result).toEqual({ ok: false, failures: [`Result 1: ${key}: raw cell has no summary`] })
+})
+
+test.each(['org-switch', 'switch-back'])('rejects a %s raw count that differs from runsPerCell', (scenario) => {
+  const key = `${scenario}|rtt-0ms|warm`
+  const report = {
+    ...scenarioReport(scenario),
+    runsPerCell: 3,
+    rawCells: { [key]: [{}, {}] },
+  }
+  expect(checkFirstPaintEligibility([{ ...report, runsPerCell: 2 }]).ok).toBe(true)
+  expect(checkFirstPaintEligibility([report])).toEqual({
+    ok: false,
+    failures: [`Result 1: ${key}: raw cell count must match runs and runsPerCell`],
+  })
 })
 
 test('rejects zero valid runs even with an eligible comparison status', () => {
@@ -85,9 +153,22 @@ test.each([
 })
 
 test('requires complete load captures to establish the valid run count', () => {
-  const incomplete = { ...loadReport, rawCells: { [loadKey]: [{ timelineVisibleMs: 10 }] } }
+  const incomplete = { ...loadReport, rawCells: { ...loadReport.rawCells, [loadKey]: [{ timelineVisibleMs: 10 }] } }
   expect(checkFirstPaintEligibility([incomplete]).ok).toBe(false)
   expect(checkFirstPaintEligibility([{ ...loadReport, rawCells: {} }]).ok).toBe(false)
+})
+
+test.each([
+  { report: loadReport, network: 'throttled' },
+  { report: { ...loadReportFor(['rtt-0ms', 'rtt-80ms']), rttProfilesMs: [0, 80] }, network: 'rtt-80ms' },
+])('rejects a dropped load summary and raw cell for $network', ({ report, network }) => {
+  const key = `/o/:org/c/:channel|${network}|warm`
+  const { [key]: droppedCell, ...rawCells } = report.rawCells
+  const summaries = report.summaries.filter((summary) => `${summary.pathLabel}|${summary.network}|${summary.cache}` !== key)
+  expect(checkFirstPaintEligibility([report]).ok).toBe(true)
+  expect(checkFirstPaintEligibility([{ ...report, summaries, rawCells }]).failures).toEqual([
+    `Result 1: ${key}: missing summary`,
+  ])
 })
 
 test('CLI succeeds only when every input file passes and identifies each rejected file', () => {

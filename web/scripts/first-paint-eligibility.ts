@@ -1,5 +1,7 @@
 import { readFileSync } from 'node:fs'
 
+const loadPaths = ['/', '/o/:org/c/:channel']
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
@@ -8,12 +10,28 @@ function summaryKey(scenario: unknown, summary: Record<string, unknown>): string
   const { network, cache, pathLabel } = summary
   if (typeof network !== 'string' || !/^(unthrottled|throttled|rtt-\d+ms)$/.test(network)) return
   if (scenario === 'load' && summary.scenario === undefined &&
-      (pathLabel === '/' || pathLabel === '/o/:org/c/:channel') && (cache === 'cold' || cache === 'warm')) {
+      typeof pathLabel === 'string' && loadPaths.includes(pathLabel) && (cache === 'cold' || cache === 'warm')) {
     return `${pathLabel}|${network}|${cache}`
   }
   if (scenario !== 'load' && summary.scenario === scenario && cache === 'warm') {
     return `${scenario}|${network}|${cache}`
   }
+}
+
+function expectedSummaryKeys(scenario: string, profiles: unknown): Set<string> | undefined {
+  let networks: string[]
+  if (scenario === 'load' && profiles === undefined) {
+    networks = ['unthrottled', 'throttled']
+  } else if (Array.isArray(profiles) && profiles.length > 0 &&
+      profiles.every((rtt) => Number.isInteger(rtt) && rtt >= 0)) {
+    networks = profiles.map((rtt) => `rtt-${rtt}ms`)
+  } else {
+    return
+  }
+
+  return new Set(networks.flatMap((network) => scenario === 'load'
+    ? loadPaths.flatMap((path) => [`${path}|${network}|cold`, `${path}|${network}|warm`])
+    : [`${scenario}|${network}|warm`]))
 }
 
 export function checkFirstPaintEligibility(results: readonly unknown[]): { ok: boolean; failures: string[] } {
@@ -32,12 +50,15 @@ export function checkFirstPaintEligibility(results: readonly unknown[]): { ok: b
       fail('Unknown first-paint scenario')
       continue
     }
+    const expectedKeys = expectedSummaryKeys(scenario, result.rttProfilesMs)
+    if (!expectedKeys) fail(`${scenario} requires rttProfilesMs with non-negative integer RTTs`)
     if (!Array.isArray(result.summaries) || result.summaries.length === 0) {
       fail(`${scenario} requires non-empty summaries`)
       continue
     }
     const firstVisit = scenario === 'channel-first-visit'
-    const needsRawCells = scenario === 'load' || firstVisit
+    const needsCaptureData = scenario === 'load' || firstVisit
+    const checkRawCounts = needsCaptureData || Object.hasOwn(result, 'rawCells')
     const rawCells = isRecord(result.rawCells) ? result.rawCells : undefined
     if (firstVisit && !isRecord(result.channelFirstVisitSetup)) {
       fail('channel-first-visit requires channelFirstVisitSetup')
@@ -52,6 +73,7 @@ export function checkFirstPaintEligibility(results: readonly unknown[]): { ok: b
       }
       if (keys.has(key)) fail(`${key}: duplicate summary`)
       keys.add(key)
+      if (expectedKeys && !expectedKeys.has(key)) fail(`${key}: unexpected summary`)
       const { runs, validRuns } = summary
       if (typeof runs !== 'number' || !Number.isInteger(runs) || runs <= 0) {
         fail(`${key}: runs must be a positive integer`)
@@ -61,14 +83,16 @@ export function checkFirstPaintEligibility(results: readonly unknown[]): { ok: b
       if (Object.hasOwn(summary, 'comparisonStatus') && summary.comparisonStatus !== 'eligible') {
         fail(`${key}: comparisonStatus must be eligible`)
       }
-      if (!needsRawCells) continue
+      if (!checkRawCounts) continue
 
-      // Load records only completed captures and has no explicit validity count.
       const samples = rawCells?.[key]
       if (!Array.isArray(samples) || samples.length !== runs || samples.length !== result.runsPerCell) {
         fail(`${key}: raw cell count must match runs and runsPerCell`)
         continue
       }
+      if (!needsCaptureData) continue
+
+      // Load records only completed captures and has no explicit validity count.
       for (const [sampleIndex, sample] of samples.entries()) {
         if (!isRecord(sample) || !Number.isFinite(sample.timelineVisibleMs) ||
             (firstVisit
@@ -78,7 +102,12 @@ export function checkFirstPaintEligibility(results: readonly unknown[]): { ok: b
         }
       }
     }
-    if (needsRawCells && rawCells) {
+    if (expectedKeys) {
+      for (const key of expectedKeys) {
+        if (!keys.has(key)) fail(`${key}: missing summary`)
+      }
+    }
+    if (rawCells) {
       for (const key of Object.keys(rawCells)) {
         if (!keys.has(key)) fail(`${key}: raw cell has no summary`)
       }
