@@ -82,3 +82,11 @@ test('non-finite capture and target times yield invalid reasons and null offsets
   assert.deepEqual(reasons, ['DB start', 'CPU end', 'Server start', 'Server end'].map(name =>
     `${name} boundary offset is non-finite (NaN ms)`));
 });
+
+test('an early server read is invalid', () => {
+  const { samples, server } = captures();
+  server.start.read_ns -= 1e6;
+  const { offsetsMs, reasons } = boundaryEvidence(window, samples, server);
+  assert.equal(offsetsMs.server.start, -1);
+  assert.deepEqual(reasons, [`Server start boundary offset -1 ms is outside [0, ${boundaryToleranceMs}] ms`]);
+});
