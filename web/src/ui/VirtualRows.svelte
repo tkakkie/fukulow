@@ -31,6 +31,11 @@
     if (revealing || !untrack(() => followBottom)) return
     void tick().then(() => { if (!revealing && container) container.scrollTop = container.scrollHeight }).catch(console.error)
   })
+  // Update the visible range before Svelte diffs the keyed {#each} so prepends do not transiently unmount focused rows.
+  $effect.pre(() => {
+    const ids = [...items.map(rowId), ...pendingItems.map(item => `pending:${pendingId(item)}`)]
+    untrack(() => window.setRows(ids))
+  })
   // Moving a keyed <li> via insertBefore blurs a focused descendant in Chromium; restore it unless focus moved intentionally.
   $effect.pre(() => {
     void items.slice(range.start, range.end).map(rowId)
@@ -46,10 +51,6 @@
     if (active === null || active === document.body || active === document.documentElement) {
       target.focus({ preventScroll: true })
     }
-  })
-  $effect(() => {
-    const ids = [...items.map(rowId), ...pendingItems.map(item => `pending:${pendingId(item)}`)]
-    untrack(() => window.setRows(ids))
   })
   $effect(() => { if (container && list) return window.connect(container, list) })
   $effect(() => {

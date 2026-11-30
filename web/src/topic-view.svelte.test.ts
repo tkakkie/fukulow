@@ -7,7 +7,8 @@ import TopicView from './TopicView.svelte'
 import { topicsAdapter } from './topics.svelte'
 import { windowClient } from './message-window-test-helpers'
 import { msg, summary } from './topic-test-helpers'
-import { buttonsByText, installMiniDom, queryAll } from './svelte-dom-test-helpers'
+import { buttonsByText, installMiniDom, MiniDomEvent, queryAll } from './svelte-dom-test-helpers'
+import { deferred } from './unread-test-helpers'
 import { HISTORY_GENERATION } from './topic-workspace-test-helpers'
 
 const dom = installMiniDom()
@@ -183,6 +184,148 @@ describe('Topic summary lines, TopicList and TopicView states', () => {
       expect(tc.composer.draft).toBe('二度目の拒否トピック本文')
       expect(textarea.value).toBe('二度目の拒否トピック本文')
       expect(dom.doc.activeElement).toBe(textarea)
+    } finally {
+      await unmount(instance)
+      raw.close()
+    }
+  })
+
+  it('keeps TopicView in loading skeleton until initial topic history finishes even when sync already holds the latest Message (#1253)', async () => {
+    const net = fakeNetwork()
+    const t1 = { ...record(1, 'A'), topic_id: 'T', body: 'トピック1件目' }
+    const t2 = { ...record(2, 'A'), topic_id: 'T', body: 'トピック2件目' }
+    const t3 = { ...record(3, 'A'), topic_id: 'T', body: 'トピック3件目' }
+    // Sync already holds t3 (as after main timeline bootstrap settles topic_summary.latest_message).
+    net.pages.A = ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, messages: [t3], has_more: false })
+    net.topicSummaries['A:T'] = ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, topic: summary('T', 3, 3) })
+    const topicPage = deferred<ReturnType<typeof ok<{ history_generation: string; as_of_seq: number; messages: typeof t1[]; has_more: boolean }>>>()
+    const opts = net.options('me')
+    const raw = createSession({
+      selfId: 'me',
+      onEnded: vi.fn(),
+      ...opts,
+      topicsApi: {
+        ...opts.topicsApi!,
+        listTopicMessages: () => topicPage.promise,
+      },
+    })
+    net.socket.onReady()
+    net.lists[0].resolve(ok({ history_generation: HISTORY_GENERATION, channels: [channel('A', 'general')] }))
+    await settle()
+    net.subscribed('A', 3)
+    await settle()
+
+    const host = dom.doc.createElement('div')
+    dom.doc.body.appendChild(host)
+    const instance = mount(TopicView, {
+      target: host as unknown as Element,
+      props: {
+        channel: syncAdapter(raw.sync).channel('A'),
+        topics: topicsAdapter(raw.topics, 'A'),
+        channelId: 'A',
+        topicId: 'T',
+        topicName: 'キーボード検証',
+        selfId: 'me',
+      },
+    })
+    try {
+      await settle()
+      // Initial topic history is still in flight: do not expose the partial [t3] list as ready.
+      expect(host.querySelector('[aria-label="トピックを読み込み中"]')).not.toBeNull()
+      expect(host.querySelector(`[data-message-id="${t3.id}"]`)).toBeNull()
+
+      topicPage.resolve(ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, messages: [t1, t2, t3], has_more: false }))
+      await settle()
+      flushSync()
+
+      expect(host.querySelector('[aria-label="トピックを読み込み中"]')).toBeNull()
+      const rowT2 = host.querySelector(`[data-message-id="${t2.id}"] .ui-message-row`)!
+      const rowT3 = host.querySelector(`[data-message-id="${t3.id}"] .ui-message-row`)!
+      expect(rowT2).not.toBeNull()
+      expect(rowT3).not.toBeNull()
+      expect(rowT3.getAttribute('tabindex')).toBe('0')
+
+      const composer = host.querySelector('textarea')!
+      composer.focus()
+      const up1 = new MiniDomEvent('keydown', { bubbles: true, cancelable: true })
+      up1.key = 'ArrowUp'
+      composer.dispatchEvent(up1)
+      await settle()
+      expect(dom.doc.activeElement).toBe(rowT3)
+
+      const up2 = new MiniDomEvent('keydown', { bubbles: true, cancelable: true })
+      up2.key = 'ArrowUp'
+      rowT3.dispatchEvent(up2)
+      await settle()
+      expect(dom.doc.activeElement).toBe(rowT2)
+    } finally {
+      await unmount(instance)
+      raw.close()
+    }
+  })
+
+  it('keeps focus on a mounted Message row when older rows are prepended into VirtualRows (#1253)', async () => {
+    const net = fakeNetwork()
+    const t1 = { ...record(1, 'A'), topic_id: 'T', body: 'トピック1件目' }
+    const t2 = { ...record(2, 'A'), topic_id: 'T', body: 'トピック2件目' }
+    const t3 = { ...record(3, 'A'), topic_id: 'T', body: 'トピック3件目' }
+    net.pages.A = ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, messages: [], has_more: false })
+    net.topicSummaries['A:T'] = ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, topic: summary('T', 3, 3) })
+    let calls = 0
+    const opts = net.options('me')
+    const raw = createSession({
+      selfId: 'me',
+      onEnded: vi.fn(),
+      ...opts,
+      topicsApi: {
+        ...opts.topicsApi!,
+        listTopicMessages: async () => {
+          calls++
+          if (calls === 1) {
+            return ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, messages: [t3], has_more: true })
+          }
+          return ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, messages: [t1, t2], has_more: false })
+        },
+      },
+    })
+    net.socket.onReady()
+    net.lists[0].resolve(ok({ history_generation: HISTORY_GENERATION, channels: [channel('A', 'general')] }))
+    await settle()
+    net.subscribed('A', 3)
+    await settle()
+
+    const host = dom.doc.createElement('div')
+    dom.doc.body.appendChild(host)
+    const tp = topicsAdapter(raw.topics, 'A')
+    const instance = mount(TopicView, {
+      target: host as unknown as Element,
+      props: {
+        channel: syncAdapter(raw.sync).channel('A'),
+        topics: tp,
+        channelId: 'A',
+        topicId: 'T',
+        topicName: 'キーボード検証',
+        selfId: 'me',
+      },
+    })
+    try {
+      await settle()
+      flushSync()
+
+      const rowT3 = host.querySelector(`[data-message-id="${t3.id}"] .ui-message-row`)!
+      expect(rowT3).not.toBeNull()
+      rowT3.focus()
+      expect(dom.doc.activeElement).toBe(rowT3)
+
+      // Prepending [t1, t2] before [t3] must update VirtualRows range before DOM diffing so t3 is not transiently unmounted.
+      await tp.loadTopic('T')
+      await settle()
+      flushSync()
+
+      expect(host.querySelector(`[data-message-id="${t1.id}"] .ui-message-row`)).not.toBeNull()
+      expect(host.querySelector(`[data-message-id="${t2.id}"] .ui-message-row`)).not.toBeNull()
+      expect(host.querySelector(`[data-message-id="${t3.id}"] .ui-message-row`)).toBe(rowT3)
+      expect(dom.doc.activeElement).toBe(rowT3)
     } finally {
       await unmount(instance)
       raw.close()

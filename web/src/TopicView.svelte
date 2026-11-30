@@ -369,9 +369,11 @@
     targetUnavailable
       ? 'unavailable'
       : search ? (!search.view || search.view.status === 'loading' ? 'loading' : 'ready')
-      : topicStatus === 'error' || (view.error && view.messages.length === 0)
+      : topicStatus === 'error' || (view.error && (!view.initialized || view.messages.length === 0))
         ? 'error'
-        : ((topicStatus === 'loading' || view.loading) && view.messages.length === 0) || awaitingInitialSenders
+        : (topicStatus === 'loading' && view.messages.length === 0) ||
+            (!view.initialized && (s.status === 'loading' || view.loading || view.hasMore)) ||
+            awaitingInitialSenders
           ? 'loading'
           : 'ready',
   )
@@ -508,7 +510,7 @@
       !positioning &&
       effectiveStatus === 'loading' &&
       !scrollView.loadingTimedOut &&
-      (awaitingInitialSenders || (view.messages.length === 0 && pending.length === 0)),
+      (awaitingInitialSenders || (pending.length === 0 && (!view.initialized || view.messages.length === 0))),
   )
   const showTopicBody = $derived(!topicUnavailableEmpty && !showInitialSkeleton)
 
