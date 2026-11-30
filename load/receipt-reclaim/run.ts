@@ -18,6 +18,8 @@ import { measure } from './measure.ts';
 import { provenance } from './provenance.ts';
 import { stack, workloadLabel } from './stack.ts';
 
+const summaryNonJsonLineLimit = 10;
+
 const usage = `node load/receipt-reclaim/run.ts --smoke --image IMAGE --out NEW_DIRECTORY
 Ubuntu launcher job (#883, workloadLabel "${workloadLabel}"):
   taskset -c CLIENT_CPUS node load/receipt-reclaim/run.ts (--rehearsal | --recorded)
@@ -172,7 +174,8 @@ export async function run({ mode, out, image, imageId, job, session, sets, host 
         ...result.reasons.map(reason => `  ${reason}`),
         ...Object.entries(result.nonJsonLines ?? {}).flatMap(([source, lines]) => lines.length ? [
           `  Non-JSON lines (${source}): ${lines.length}`,
-          ...lines.map(line => `    ${JSON.stringify(line)}`),
+          ...lines.slice(0, summaryNonJsonLineLimit).map(line => `    ${JSON.stringify(line)}`),
+          ...(lines.length > summaryNonJsonLineLimit ? [`    ... and ${lines.length - summaryNonJsonLineLimit} more`] : []),
         ] : []),
       ]),
       ...(mode !== 'smoke' && results.find(result => result.cell === 'N0')?.verdict === 'PASS'

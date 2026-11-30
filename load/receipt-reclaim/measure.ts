@@ -115,10 +115,11 @@ export async function measure(cell: Cell, out: string, image: string, signal: Ab
     await waitUntil(startMs - 600, stop);
     await dbStack.start(app);
     let ready = false;
-    const startupNonJsonLines: string[] = [];
+    let startupNonJsonLines: string[] = [];
     const startupDeadline = performance.now() + 10_000;
     while (performance.now() < startupDeadline) {
       const startupLog = await dbStack.logs(app);
+      startupNonJsonLines = [];
       const listening = events(startupLog, startupNonJsonLines).find(event => event.kind === 'ready');
       if (listening) {
         if (listening.atUs >= startUs) throw new Error('Server did not start before planned cell start');

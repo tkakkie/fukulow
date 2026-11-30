@@ -120,7 +120,9 @@ const warning = JSON.stringify({
 });
 const serverLines = [listening, ...sweeps.slice(0, 4), warning, ...sweeps.slice(4)];
 
-async function runWithLogs(t: TestContext, live: readonly string[], final: readonly string[], startup: readonly string[] = [listening]) {
+async function runWithLogs(
+  t: TestContext, live: readonly string[], final: readonly string[], startup: readonly (readonly string[])[] = [[listening]],
+) {
   const directory = mkdtempSync(join(tmpdir(), 'receipt-reclaim-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const cwd = process.cwd();
@@ -135,6 +137,7 @@ async function runWithLogs(t: TestContext, live: readonly string[], final: reado
   const f = fixture(logCell, (epoch + logLeadMs) * 1000);
   const logText = (lines: readonly string[]) => lines.join('\n') + '\n';
   let streaming = false;
+  let startupPoll = 0;
   const out = join(directory, 'run');
   const verdict = await run({ mode: 'smoke', out, image: 'test', imageId: 'test' }, {
     recordHost: path => ({ ...hostRecord(path, () => null), platform: 'test' }),
@@ -152,7 +155,11 @@ async function runWithLogs(t: TestContext, live: readonly string[], final: reado
           stop: () => {},
         }),
         start: async () => { elapsedMs = logLeadMs; return ''; },
-        logs: async container => container === 'db' ? '' : logText(streaming ? final : startup),
+        logs: async container => {
+          if (container === 'db') return '';
+          if (streaming) return logText(final);
+          return logText(startup[startupPoll++] ?? assert.fail('Unexpected startup log poll'));
+        },
         appLogs: () => {
           streaming = true;
           // Let the deadline close the fake stream without waiting for wall time.
@@ -194,11 +201,11 @@ test('mixed live and final server logs preserve boundaries, warnings, and diagno
     assert.deepEqual(clean.result.boundaries.at(-2).warnings, [operation]);
   });
   for (const [source, live, final, startup, expected] of [
-    ['live', [listening, ...liveNoise, ...serverLines.slice(1)], serverLines, [listening],
+    ['live', [listening, ...liveNoise, ...serverLines.slice(1)], serverLines, [[listening]],
       { startup: [], live: liveNoise, final: [] }],
-    ['final', serverLines, [...serverLines, ...finalNoise], [listening],
+    ['final', serverLines, [...serverLines, ...finalNoise], [[listening]],
       { startup: [], live: [], final: finalNoise }],
-    ['startup', serverLines, serverLines, [cliWarning, listening],
+    ['startup', serverLines, serverLines, [[cliWarning, listening]],
       { startup: [cliWarning], live: [], final: [] }],
   ] as const) await t.test(`mixed ${source} log`, async t => {
     const mixed = await runWithLogs(t, live, final, startup);
@@ -211,6 +218,37 @@ test('mixed live and final server logs preserve boundaries, warnings, and diagno
     assert.ok(mixed.summary.includes([`  Non-JSON lines (${source}): ${lines.length}`,
       ...lines.map(line => `    ${JSON.stringify(line)}`)].join('\n')));
   });
+});
+
+test('startup diagnostics use only the poll that reports readiness', async t => {
+  const startupLine = 'Starting server';
+  const run = await runWithLogs(t, serverLines, serverLines, [
+    [startupLine, 'Transient Docker CLI warning'],
+    [startupLine, listening],
+  ]);
+  assert.equal(run.verdict, 'PASS', run.summary);
+  assert.deepEqual(run.result.diagnostics.nonJsonLines.startup, [startupLine]);
+  assert.match(run.summary, /Non-JSON lines \(startup\): 1\n/);
+});
+
+test('the text summary limits non-JSON diagnostics per source and reports the full counts', async t => {
+  const noise = (source: string, count: number) =>
+    Array.from({ length: count }, (_, index) => `${source} diagnostic ${index + 1}`);
+  const diagnostics = { startup: noise('startup', 12), live: noise('live', 10), final: noise('final', 13) };
+  const run = await runWithLogs(t, [...serverLines, ...diagnostics.live], [...serverLines, ...diagnostics.final],
+    [[...diagnostics.startup, listening]]);
+  assert.equal(run.verdict, 'PASS', run.summary);
+  assert.deepEqual(run.result.diagnostics.nonJsonLines, diagnostics);
+  assert.deepEqual(run.summary.split('\n').filter(line => line.startsWith('  ')), [
+    '  Non-JSON lines (startup): 12',
+    ...diagnostics.startup.slice(0, 10).map(line => `    "${line}"`),
+    '    ... and 2 more',
+    '  Non-JSON lines (live): 10',
+    ...diagnostics.live.map(line => `    "${line}"`),
+    '  Non-JSON lines (final): 13',
+    ...diagnostics.final.slice(0, 10).map(line => `    "${line}"`),
+    '    ... and 3 more',
+  ]);
 });
 
 test('a malformed server event still fails in both live and final logs', async t => {

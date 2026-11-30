@@ -1,12 +1,34 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { purgeDurations, purgeEvent, timestampUs } from './logs.ts';
+import { events, purgeDurations, purgeEvent, timestampUs } from './logs.ts';
 
 const timestamp = '2026-11-29T11:11:13.123456789Z';
 const atUs = 1795950673123456;
 const log = (target: string, level: string, event: string, operation?: string) =>
   JSON.stringify({ timestamp, target, level, fields: { event, operation } });
 const measurement = 'fukulow_receipt_purge_measurement';
+
+test('purgeEvent returns non-JSON and non-object JSON lines verbatim', () => {
+  for (const line of ['  Docker CLI warning  ', '', 'null', '[{}]', '"message"', '42', 'true']) {
+    assert.equal(purgeEvent(line), line);
+  }
+  assert.equal(purgeEvent('{}'), null);
+});
+
+test('events separates diagnostics from recognized events in CRLF logs', () => {
+  const diagnostics: string[] = [];
+  assert.deepEqual(events('', diagnostics), []);
+  assert.deepEqual(diagnostics, []);
+
+  const ready = log('fukulow', 'INFO', 'server_listening');
+  const sweep = log(measurement, 'TRACE', 'receipt_discovery_sweep');
+  const lines = [ready, '  Docker CLI warning  ', '', '{}', sweep, 'null', ''];
+  assert.deepEqual(events(lines.join('\r\n'), diagnostics), [
+    { kind: 'ready', atUs },
+    { kind: 'boundary', atUs },
+  ]);
+  assert.deepEqual(diagnostics, ['  Docker CLI warning  ', '', 'null']);
+});
 
 test('receipt sweeps use the gated TRACE target and preserve server microseconds', () => {
   assert.equal(timestampUs(timestamp), atUs);
