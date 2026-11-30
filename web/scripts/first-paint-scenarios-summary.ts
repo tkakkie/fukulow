@@ -14,7 +14,7 @@ export const ORG_B_ID = '00000000-0000-4000-8000-00000000000b'
 export const HOT_CHANNEL_ID = '386df2c5-c664-ee3d-2a08-b1c9f0a0275c'
 // md5('chan-a-2')::uuid from load/hot-plans/seed.sql (public, 2,000 Messages)
 export const SWITCH_BACK_CHANNEL_2_ID = 'c8f95850-2ba5-55c4-7f59-c8f571eb9791'
-// md5('chan-a-51')::uuid from load/hot-plans/seed.sql (public, 200 Messages from 20 deactivated Members)
+// md5('chan-a-51')::uuid from load/hot-plans/channel-first-visit.sql (public, 200 Messages from 20 deactivated Members)
 export const CHANNEL_FIRST_VISIT_ID = '141bacc9-1530-ccaf-a545-e45aa4b4e2bc'
 
 export const SCENARIO_TIMEOUT_MS = 30_000
