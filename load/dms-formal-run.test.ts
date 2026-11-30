@@ -9,7 +9,7 @@ import { spawnSync } from 'node:child_process';
 import { abortSettleMs, cleanupReserveMs, collectionEndMs, collectionSlackMs, dbLogCommand, dbLogTimeoutMs, hostStopMaxMs, localCleanupMs, run, samplerStopEndMs, seedDbLogMs, type Runtime } from './dms-formal-run.ts';
 import type { Command } from './dms-formal-exec.ts';
 import { kernelFiles, snapshotsPerSession, stopTiming } from './dms-formal-seed-samplers.ts';
-import { checkout, temporary } from './dms-formal-run-fixture.ts';
+import { checkout, inspectImage, temporary, testImage } from './dms-formal-run-fixture.ts';
 
 function stub(t:Parameters<typeof temporary>[0],interrupt:boolean) {
   const path=temporary(t),events:string[]=[],listeners=new Map<string,()=>void>();
@@ -326,7 +326,7 @@ async function seedDiagnosticArm(t:TestContext,outcome:string,rehearsal=false) {
   const path=temporary(t), events:string[]=[], listeners=new Map<string,()=>void>();
   const shape=rehearsal?{organizations:1,batchesPerOrganization:5}:{organizations:10,batchesPerOrganization:200};
   const config:Config={app:'app',db:'db',generator:'generator',sha:'a'.repeat(40),output:path+'/output',
-    scenario:'pool-overhead',attempts:3,mode:'formal',target:'local',seedDiagnostic:true,...(outcome.startsWith('baseline')?{seedBaseline:true}:{}),...(rehearsal?{seedRehearsal:true}:{}),
+    scenario:'pool-overhead',attempts:3,mode:'formal',target:'local',imageId:testImage.imageId,seedDiagnostic:true,...(outcome.startsWith('baseline')?{seedBaseline:true}:{}),...(rehearsal?{seedRehearsal:true}:{}),
     reviewedPatchSha256:createHash('sha256').update(readFileSync(checkout+'/load/pool-overhead-baseline.patch')).digest('hex')};
   const stop={organization:6,batchIndex:124,durationMs:12166,baselineMs:983.941,rule:'message-batch',
     limitMs:2951.823,startedAtMs:100,endedAtMs:12266};
@@ -350,6 +350,7 @@ async function seedDiagnosticArm(t:TestContext,outcome:string,rehearsal=false) {
   const runtime:Runtime={vmLogDirectory,on:(signal,listener)=>{listeners.set(signal,listener);},off:()=>{},transfer:async()=>{},
     exec:async command=>{
       const text=command.args.join(' ');
+      if(command.program==='docker' && command.args[0]==='image')return {code:0,stdout:JSON.stringify(inspectImage())};
       if(command.program==='tar')writeFileSync(command.args[2],'archive');
       if(command.program==='cp')cpSync(command.args[1]!,command.args[2]!);
       if(command.args[0]?.endsWith('dms-formal-local.ts'))return {code:0,stdout:'1'};
@@ -393,7 +394,7 @@ async function seedDiagnosticArm(t:TestContext,outcome:string,rehearsal=false) {
           t.after(()=>rmSync(resolve(roleRoot,'..'),{recursive:true,force:true}));
         }
         if(text.includes("'preflight'"))writeFileSync(roleRoot+'/preflight.json','{"machine":"local"}');
-        if(text.includes("'app'") || text.includes("'database'"))writeFileSync(roleRoot+'/image.json','[{"Id":"stub"}]');
+        if(text.includes("'app'") || text.includes("'database'"))writeFileSync(roleRoot+'/image.json',JSON.stringify(inspectImage()));
         if(text.includes("'app'"))writeFileSync(roleRoot+'/ca.crt','cert');
         if(text.includes("'seed'")) {
           events.push('seed');
@@ -454,6 +455,8 @@ async function seedDiagnosticArm(t:TestContext,outcome:string,rehearsal=false) {
     :outcome==='interrupted'?['host.log: failed']:outcome==='interrupted-late'?['db.log: redaction cut short: no time left before cleanup','db.log: server duration missing or incomplete on 1325 of 1325 batches','docker-vm: failed','host.log: failed']:[]);
   assert.equal(summary.infrastructureFailure,outcome!=='success'&&outcome!=='baseline');
   assert.equal(summary.arm,baseline?'baseline':'instrumented');
+  assert.deepEqual(metadata.imageArms,[{arm:summary.arm,...testImage}]);
+  assert.equal(summary.conditions.imageDigest,testImage.imageId);
   assert.deepEqual(Object.keys(summary.conditions).sort(),['harnessSha256','imageDigest','limits','load','machine','mode','postgres','scenario','sha','shape']);
   assert.deepEqual(summary.collectionMissing,[]);
   assert.equal(summary.vmLogs.status,outcome==='interrupted-late'?'failed':vmGap?'partial':'complete');

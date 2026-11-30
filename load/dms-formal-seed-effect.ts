@@ -6,13 +6,13 @@
 // its status is never `compared`. A rehearsal arm and a full arm are never compared.
 import { readFileSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
+import { imageIdPattern } from './dms-formal-images.ts';
 
 type Batches = { medianMs: number | null; batches: number; medianBatches: number };
 type ArmSummary = { arm?: string; rehearsal?: boolean; infrastructureFailure?: boolean; seedStop?: unknown; collectionFailures?: string[];
   conditions?: Record<string, unknown>; overhead?: { seedSeconds?: number; batches?: Batches | null } };
-// Conditions that must be identical. The image and harness digests are recorded in each summary but not required to
-// match: a rebuild or a new archive of the same SHA can change them without changing the seed.
-export const matchedConditions = ['sha', 'machine', 'load', 'limits', 'scenario', 'mode', 'postgres', 'shape'] as const;
+// The archive digest is retained for provenance. Its bytes can differ between runs on the same source.
+export const matchedConditions = ['sha', 'imageDigest', 'machine', 'load', 'limits', 'scenario', 'mode', 'postgres', 'shape'] as const;
 
 const armFigures = (summary: ArmSummary) => ({ seedSeconds: summary.overhead?.seedSeconds ?? null, medianBatchMs: summary.overhead?.batches?.medianMs ?? null,
   batches: summary.overhead?.batches?.batches ?? null });
@@ -29,6 +29,8 @@ export function compareSeedArms(instrumented: ArmSummary | undefined, baseline: 
     if (rehearsal && summary.rehearsal !== true) reasons.push(`${name} arm is not a rehearsal`);
     if (summary.infrastructureFailure !== false || summary.seedStop || (summary.collectionFailures ?? ['missing']).length)
       reasons.push(`${name} arm did not complete its seed and collection`);
+    const imageId = summary.conditions?.imageDigest;
+    if (summary.conditions && (typeof imageId !== 'string' || !imageIdPattern.test(imageId))) reasons.push(`${name} arm has no verified image ID`);
     if (typeof summary.overhead?.seedSeconds !== 'number' || typeof summary.overhead?.batches?.medianMs !== 'number') reasons.push(`${name} arm has no seed timing`);
   }
   if (instrumented?.conditions && baseline?.conditions) {
