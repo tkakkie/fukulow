@@ -11,6 +11,7 @@ import { navigationTargetsAdapter } from './navigation-targets.svelte'
 import { repliesAdapter } from './replies.svelte'
 import { createSession } from './session'
 import { syncAdapter } from './sync.svelte'
+import { deferred } from './topic-test-helpers'
 import { topicsAdapter } from './topics.svelte'
 import { unreadAdapter } from './unread.svelte'
 import Workspace from './Workspace.svelte'
@@ -242,6 +243,7 @@ describe('retained windows UI (#1183)', () => {
       // Switch back to c1 (known-ordinary public with current access established): retained rows render immediately before subscribed with no Skeleton and no listTimeline refetch.
       w.navigation.navigate({ type: 'channel', organizationId: 'org-1', channelId: 'c1' })
       await step()
+      expect(w.rawSession.sync.get().channels.c1.subscription?.confirmed).toBe(false)
       expect(w.timelineCalls.filter(c => c === 'c1')).toHaveLength(1)
       expect(w.host.querySelector('#main-content [data-message-id="c1-m1"]')).not.toBeNull()
       expect(w.host.querySelector('#main-content [data-message-id="c1-m2"]')).not.toBeNull()
@@ -259,6 +261,57 @@ describe('retained windows UI (#1183)', () => {
       expect(w.host.querySelector('#main-content [aria-label="メッセージを読み込み中"]')).toBeNull()
     } finally {
       w.cleanup()
+    }
+  })
+
+  it.each([true, false])('unconfirmed main reloads through listTimeline (subscribed first: %s)', async subscribedFirst => {
+    vi.useFakeTimers()
+    const me = deferred<Result<Identity>>()
+    const meSpy = vi.spyOn(api, 'getOrganizationMe').mockReturnValue(me.promise)
+    const w = mountWorkspace()
+    try {
+      await w.init()
+      expect(w.host.querySelector('#main-content [data-message-id="c1-m2"]')).not.toBeNull()
+      w.navigation.navigate({ type: 'channel', organizationId: 'org-1', channelId: 'c2' })
+      await step()
+      w.net.subscribed('c2', 1)
+      await step()
+
+      const listsBefore = w.net.lists.length
+      w.net.event({ type: 'members_changed' })
+      w.net.event({ type: 'channel_list_changed' })
+      await vi.advanceTimersByTimeAsync(250)
+      await step()
+      expect(meSpy).toHaveBeenCalled()
+      expect(w.net.lists.length).toBeGreaterThan(listsBefore)
+
+      const timeline = deferred<Result<TimelinePage>>()
+      w.net.timelines.c1 = timeline.promise as unknown as Result<TimelinePage>
+      w.navigation.navigate({ type: 'channel', organizationId: 'org-1', channelId: 'c1' })
+      await step()
+      expect(w.rawSession.sync.get().channels.c1.subscription?.confirmed).toBe(false)
+      expect(w.timelineCalls.filter(c => c === 'c1')).toHaveLength(2)
+      expect(w.host.querySelector('#main-content [aria-label="メッセージを読み込み中"]')).not.toBeNull()
+      expect(w.host.querySelector('#main-content [data-message-id^="c1-"]')).toBeNull()
+
+      if (subscribedFirst) {
+        w.net.subscribed('c1', 2)
+        await step()
+        expect(w.rawSession.sync.get().channels.c1.subscription?.confirmed).toBe(true)
+        expect(w.host.querySelector('#main-content [data-message-id^="c1-"]')).toBeNull()
+      }
+
+      const message = { ...record(2, 'c1'), id: 'c1-m2', version: 3, body: 'fresh from listTimeline', sender: 'other' }
+      timeline.resolve(ok({ history_generation: GEN, as_of_seq: 3, has_more: false, items: [{ kind: 'message', message }] }))
+      await step()
+      expect(w.rawSession.sync.get().channels.c1.subscription?.confirmed).toBe(subscribedFirst)
+      expect(w.timelineCalls.filter(c => c === 'c1')).toHaveLength(2)
+      expect(w.host.querySelector('#main-content [data-message-id="c1-m2"]')?.textContent).toContain(message.body)
+      expect(w.host.querySelector('#main-content [data-message-id="c1-m1"]')).toBeNull()
+      expect(w.host.querySelector('#main-content [aria-label="メッセージを読み込み中"]')).toBeNull()
+    } finally {
+      w.cleanup()
+      meSpy.mockRestore()
     }
   })
 
@@ -325,6 +378,7 @@ describe('retained windows UI (#1183)', () => {
   })
 
   it('shows no retained rows on return after access revoked while away or while connection is down', async () => {
+    vi.useFakeTimers()
     const w = mountWorkspace()
     try {
       await w.init()
@@ -332,6 +386,7 @@ describe('retained windows UI (#1183)', () => {
       await step()
       w.net.subscribed('c2', 1)
       await step()
+      await w.establishFreshAccess()
 
       // Access revoked while away on c2.
       w.net.event({ type: 'channel_access_revoked', channel_id: 'c1' })

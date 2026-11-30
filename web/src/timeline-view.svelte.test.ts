@@ -225,8 +225,7 @@ describe('Timeline and TopicView controller regressions (#842)', () => {
       expect(session.topics.get('A').main.asOfSeq).toBe(5)
       expect(session.topics.get('A').lines).toHaveLength(5)
 
-      // Leave A for B (within INACTIVE_CHANNEL_LIMIT): sync keeps A's cursor and 1 retained row,
-      // while topics deletes A's window.
+      // Leave A for B within INACTIVE_CHANNEL_LIMIT so both caches can retain A's data.
       await session.sync.unwatch('A')
       await session.sync.watch('B')
       net.subscribed('B', 1)
@@ -239,8 +238,7 @@ describe('Timeline and TopicView controller regressions (#842)', () => {
       const chA = syncAdapter(session.sync).channel('A')
       const topicsA = topicsAdapter(session.topics, 'A')
 
-      // Mount Timeline for A before sync.watch('A') runs: its $effect calls topics.loadMain()
-      // while watched is still false, which returns early without fetching.
+      // Mount A before sync.watch('A') runs so the initial effect sees an unwatched Channel.
       const instance = mount(Timeline, {
         target: host as unknown as Element,
         props: { channel: chA, topics: topicsA, channelId: 'A', selfId: 'me' },
@@ -250,15 +248,15 @@ describe('Timeline and TopicView controller regressions (#842)', () => {
         await settle()
         expect(net.history.filter((h) => h.channel === 'A')).toHaveLength(historyCallsBeforeReturn)
         expect(session.topics.get('A').main.asOfSeq).toBeUndefined()
+        expect(host.querySelectorAll('article')).toHaveLength(0)
 
-        // Now sync.watch('A') sets watched = true. A is a retained inactive window (#1183), so confirmation shows its full
-        // main timeline from the retained rows without another history read; a non-retained window still reloads (#1228).
+        // Watching A must start the full authorized read even while subscribed is pending.
         await session.sync.watch('A')
-        net.subscribed('A', 5)
         flushSync()
         await settle()
 
-        expect(net.history.filter((h) => h.channel === 'A')).toHaveLength(historyCallsBeforeReturn)
+        expect(session.sync.get().channels.A.subscription?.confirmed).toBe(false)
+        expect(net.history.filter((h) => h.channel === 'A')).toHaveLength(historyCallsBeforeReturn + 1)
         expect(session.topics.get('A').main.asOfSeq).toBe(5)
         expect(session.topics.get('A').lines.map((l) => (l.kind === 'message' ? l.message.created_seq : -1))).toEqual([1, 2, 3, 4, 5])
         expect(host.querySelectorAll('article')).toHaveLength(5)

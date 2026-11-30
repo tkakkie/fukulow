@@ -344,9 +344,11 @@
   $effect(() => {
     if (!topics || !tState || targetUnavailable || s.status !== 'ready') return
     const mainKey = `${currentChannelId}:${tState.generation}`
+    // While awaiting confirmation, loading means the Channel is watched and the authorized read can start.
+    const canLoadMain = tState.awaitingConfirmation ? tState.main.loading : !tState.main.loading
     if (
       tState.main.asOfSeq === undefined &&
-      !tState.main.loading &&
+      canLoadMain &&
       !tState.main.error &&
       requestedMainFor !== mainKey
     ) {
