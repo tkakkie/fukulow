@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
+import { WasmCore } from '../wasm/fukulow_client_core'
 import { createCore } from './core-wasm'
 import { MAIN_MESSAGE_LIMIT, REPLY_MESSAGE_LIMIT, TOPIC_MESSAGE_LIMIT, TOTAL_MESSAGE_LIMIT, type Input } from './protocol-types'
 import { record } from './protocol-test-helpers'
@@ -216,3 +217,43 @@ function startBoundary() {
   }
   return { core, feed, history }
 }
+
+it('keeps confirmed body text in the cached view when Rust carries the same version forward', () => {
+  const { core, feed, history } = startBoundary()
+  const first = { ...record(1), body: '本文 😀 e\u0301' }
+  const wire = vi.spyOn(WasmCore.prototype, 'step')
+  try {
+    history('A', [first], 1)
+    const before = core.get().channels.A.messages
+    expect(before[0]).toBe(first)
+    expect(JSON.parse(wire.mock.lastCall![0]).page.messages[0].body).toBe('0')
+
+    const refresh = (message: typeof first) => {
+      const request = feed({ type: 'refresh', channel: 'A' }).effects.find(e => e.type === 'fetch_history')!.id
+      return feed({ type: 'history_result', request, refreshMentionNames: true, page: {
+        history_generation: first.history_generation, as_of_seq: message.version, messages: [message], has_more: false,
+      } })
+    }
+    const incoming = { ...first, body: 'ignored equal-version body', mentions: [{ member_id: 'other', name: 'Updated' }] }
+    const refreshed = refresh(incoming).records.get('A')?.[0]
+    expect(refreshed).toEqual({ ...incoming, body: first.body })
+    expect(core.get().channels.A.messages[0]).toBe(refreshed)
+    expect(before[0]).toBe(first)
+    expect(incoming.body).toBe('ignored equal-version body')
+
+    const edit = { ...first, version: 2, body: '' }
+    expect(refresh(edit).records.get('A')?.[0]).toBe(edit)
+    expect(core.get().channels.A.messages[0]).toBe(edit)
+    const tombstone = { ...edit, version: 3, deleted: true, body: 'discarded' }
+    expect(refresh(tombstone).records.get('A')?.[0]).not.toHaveProperty('body')
+    expect(core.get().channels.A.messages[0]).not.toHaveProperty('body')
+
+    const text = 'Pending body stays available for retries'
+    const { effects } = feed({ type: 'user_send', channel: 'A', clientMessageId: 'pending', body: text })
+    expect(JSON.parse(wire.mock.lastCall![0]).body).toBe(text)
+    expect(effects.find(e => e.type === 'send')).toMatchObject({ body: text })
+    expect(core.get().channels.A.pending[0].body).toBe(text)
+  } finally {
+    wire.mockRestore()
+  }
+})
