@@ -6,7 +6,13 @@ import {
   type PercentileSummary,
 } from './first-paint-summary.ts'
 
-export type FirstPaintScenario = 'load' | 'org-switch' | 'switch-back' | 'channel-first-visit'
+export const accessSwitchBackScenarios = ['switch-back-confirmed', 'switch-back-unconfirmed', 'switch-back-revoked'] as const
+export type AccessSwitchBackScenario = typeof accessSwitchBackScenarios[number]
+export type FirstPaintScenario = 'load' | 'org-switch' | 'switch-back' | 'channel-first-visit' | AccessSwitchBackScenario
+
+export function isAccessSwitchBackScenario(value: string): value is AccessSwitchBackScenario {
+  return accessSwitchBackScenarios.some((scenario) => scenario === value)
+}
 
 export const ORG_A_ID = '00000000-0000-4000-8000-00000000000a'
 export const ORG_B_ID = '00000000-0000-4000-8000-00000000000b'
@@ -56,9 +62,10 @@ ON CONFLICT (organization_id, account_id) DO NOTHING;`
 export function parseScenario(raw: string | undefined): FirstPaintScenario {
   const trimmed = raw?.trim()
   if (!trimmed || trimmed === 'load') return 'load'
-  if (trimmed === 'org-switch' || trimmed === 'switch-back' || trimmed === 'channel-first-visit') return trimmed
+  if (trimmed === 'org-switch' || trimmed === 'switch-back' || trimmed === 'channel-first-visit' ||
+      isAccessSwitchBackScenario(trimmed)) return trimmed
   throw new Error(
-    `Invalid FIRST_PAINT_SCENARIO value "${trimmed}"; expected one of: load, org-switch, switch-back, channel-first-visit.`,
+    `Invalid FIRST_PAINT_SCENARIO value "${trimmed}"; expected one of: load, org-switch, switch-back, channel-first-visit, ${accessSwitchBackScenarios.join(', ')}.`,
   )
 }
 
@@ -84,6 +91,7 @@ export type ScenarioDatasetTargets =
 export function buildScenarioDataset<T extends Record<string, unknown>>(
   scenario: FirstPaintScenario,
   baseDataset: T,
+  switchBackChannelId = HOT_CHANNEL_ID,
 ): T & ScenarioDatasetTargets {
   if (scenario === 'load') return baseDataset as T & ScenarioDatasetTargets
   if (scenario === 'org-switch') {
@@ -95,14 +103,14 @@ export function buildScenarioDataset<T extends Record<string, unknown>>(
       targetChannelId: null,
     }
   }
-  if (scenario === 'switch-back') {
+  if (scenario === 'switch-back' || isAccessSwitchBackScenario(scenario)) {
     return {
       ...baseDataset,
       startingOrganizationId: ORG_A_ID,
-      startingChannelId: HOT_CHANNEL_ID,
+      startingChannelId: switchBackChannelId,
       intermediateChannelId: SWITCH_BACK_CHANNEL_2_ID,
       targetOrganizationId: ORG_A_ID,
-      targetChannelId: HOT_CHANNEL_ID,
+      targetChannelId: switchBackChannelId,
     }
   }
   return {
@@ -593,6 +601,50 @@ export function summarizeSwitchBackCell(
     skeletonSeenCount: valid.filter((r) => r.skeletonSeen).length,
     targetChannelMatchedCount: valid.filter((r) => r.targetChannelMatched).length,
     apiByPath: summarizeApiCallsByPath(valid),
+  }
+}
+
+export type AccessSwitchBackRunMetrics = SwitchBackRunMetrics & {
+  refreshWaitMs: number | null
+  rowPainted: boolean
+  rowPaintedBeforeSubscribed: boolean
+  unavailableShown: boolean
+  targetFrames: number
+  exposureObserved: boolean
+}
+
+export function summarizeAccessSwitchBackCell(
+  scenario: AccessSwitchBackScenario,
+  network: ScenarioNetworkProfile,
+  runs: AccessSwitchBackRunMetrics[],
+) {
+  const valid = runs.filter((run) => run.valid)
+  const exposureObserved = runs.some((run) => run.exposureObserved)
+  const metEligible = runs.length > 0 && valid.length === runs.length && !exposureObserved
+  return {
+    scenario,
+    network: network.label,
+    rttMs: network.rttMs,
+    cache: 'warm' as const,
+    runs: runs.length,
+    validRuns: valid.length,
+    invalidRuns: runs.length - valid.length,
+    invalidReasons: countInvalidReasons(runs),
+    expectedRowCount: runs[0]?.expectedRowCount ?? null,
+    metEligible,
+    comparisonStatus: exposureObserved ? 'Not MET' : metEligible ? 'eligible' : 'INCONCLUSIVE',
+    exposureObserved,
+    exposedRuns: runs.filter((run) => run.exposureObserved).length,
+    skeletonSeenCount: runs.filter((run) => run.skeletonSeen).length,
+    listTimelineCalls: runs.length > 0 ? summarizeNumbers(runs.map((run) => run.listTimelineCalls)) : null,
+    listTimelineRunCount: runs.filter((run) => run.listTimelineCalls > 0).length,
+    rowPaintedCount: runs.filter((run) => run.rowPainted).length,
+    rowPaintedBeforeSubscribedCount: runs.filter((run) => run.rowPaintedBeforeSubscribed).length,
+    unavailableShownCount: runs.filter((run) => run.unavailableShown).length,
+    firstRowMs: summarizeOptionalNumbers(valid.map((run) => run.firstRowMs)),
+    timelinePaintedMs: summarizeOptionalNumbers(valid.map((run) => run.timelinePaintedMs)),
+    wsResubscribedMs: summarizeOptionalNumbers(valid.map((run) => run.wsResubscribedMs)),
+    refreshWaitMs: summarizeOptionalNumbers(valid.map((run) => run.refreshWaitMs)),
   }
 }
 
