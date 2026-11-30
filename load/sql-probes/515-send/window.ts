@@ -19,11 +19,11 @@ export function checkFixture(expected: FixtureIdentity | undefined, actual: Fixt
 }
 
 // The measurement client is unreachable until fixture, warmup and collector checks pass.
-export async function sampleAfterSetup<T>(setup: () => Promise<void>, warmup: () => Promise<void>, before: () => T,
+export async function sampleAfterSetup<T>(setup: () => Promise<void>, warmup: () => Promise<number>, before: (warmupCount: number) => T,
   sample: () => Promise<ClientResult>) {
   await setup();
-  await warmup();
-  const baseline = before();
+  const warmupCount = await warmup();
+  const baseline = before(warmupCount);
   return { baseline, client: await sample() };
 }
 
@@ -66,19 +66,22 @@ export async function runWindow(o: { arm: Arm; body: Body; mode: Mode; names: { 
       statementSummary(arm, statementDelta(sanityBefore, statementSnapshot(stack)), 1);
       o.checkActive();
     }, async () => {
+      let warmupCount = 0;
       if (measuredRate) {
         const seq = channelSequence(stack, seeded);
         const warmup = await runClient({ ...o.client, name: o.names.warm, seconds: plan.shortWarmup, rate: measuredRate });
         save('warmup.json', warmup);
         checkClient(warmup, plan.shortWarmup * measuredRate);
         verifyCommits(warmup.attempts, committedRows(stack, seeded, arm, seq), seq);
+        warmupCount = warmup.iterations;
       }
       o.checkActive();
       await sleep(1000);
-    }, () => {
+      return warmupCount;
+    }, warmupCount => {
       o.checkActive();
       const startSeq = channelSequence(stack, seeded);
-      const expected = plan.perChannel + 1 + plan.shortWarmup * measuredRate;
+      const expected = plan.perChannel + 1 + warmupCount;
       if (startSeq !== expected) throw new Error('Pre-sample sends did not drain to the expected Channel sequence');
       const counters = beforeWindow(stack, watched);
       save('before.json', { ...counters, startSeq });
@@ -100,11 +103,14 @@ export async function runWindow(o: { arm: Arm; body: Body; mode: Mode; names: { 
     const finalWal = after.walDelta;
     if (finalWal.statsReset) throw new Error('WAL or checkpointer statistics reset during the sample');
     save('summary.json', { arm, body, seconds: plan.seconds, offeredRate: measuredRate || null,
+      actualRate: commits.length / plan.seconds,
       bodyBytes: Buffer.byteLength(bodies[body]), bodyScalars: [...bodies[body]].length,
       attempts: client.attempts.length, verifiedCommits: commits.length, httpMs: distribution(client.attempts.map(a => a.elapsedMs)),
       appPhasesMs: phaseDistributions(arm, commits, traces),
       terms: termSummary(arm, commits),
-      runWal: { ...finalWal, lsnBytesPerVerifiedCommit: walPerCommit(finalWal.lsnBytes, commits.length) },
+      runWal: { ...finalWal,
+        maintenanceClean: finalWal.autovacuumInside.length === 0 && finalWal.autovacuumAllTables === 0 && finalWal.checkpointsInside === 0,
+        lsnBytesPerVerifiedCommit: walPerCommit(finalWal.lsnBytes, commits.length) },
       statements: statementSummary(arm, statements, commits.length),
       sampledTriggerMs: triggerSummary(after.plans) });
   } finally {

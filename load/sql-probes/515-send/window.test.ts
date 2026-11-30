@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { checkClient, parseClient } from './client.ts';
+import { checkClient, parseClient, type ClientResult } from './client.ts';
 import { checkFixture, sampleAfterSetup } from './window.ts';
 
 test('a failed setup, warmup or baseline stops before the measurement client starts', async () => {
@@ -11,9 +11,32 @@ test('a failed setup, warmup or baseline stops before the measurement client sta
       visited.push(stage);
       if (stage === failure) throw new Error(stage);
     };
-    await assert.rejects(() => sampleAfterSetup(async () => step('setup'), async () => step('warmup'),
+    await assert.rejects(() => sampleAfterSetup(async () => step('setup'), async () => { step('warmup'); return 0; },
       () => step('baseline'), async () => assert.fail('measurement client started')), new RegExp(failure));
     assert.deepEqual(visited, stages.slice(0, stages.indexOf(failure) + 1));
+  }
+});
+
+test('the baseline receives the accepted warmup count and out-of-range warmups block sampling', async () => {
+  const expected = 21;
+  const sample = (iterations: number, before: (warmupCount: number) => number) => {
+    const attempts = Array.from({ length: iterations }, (_, iteration) => {
+      const key = `12345678-1234-1234-1234-${String(iteration).padStart(12, '0')}`;
+      return { iteration, key, status: 201, elapsedMs: 1, startedMs: iteration, id: key, responseKey: key };
+    });
+    const warmup: ClientResult = { iterations, attempts, dropped: 0 };
+    return sampleAfterSetup(async () => {}, async () => {
+      checkClient(warmup, expected);
+      return warmup.iterations;
+    }, before, async () => ({ iterations: 1, attempts: attempts.slice(0, 1), dropped: 0 }));
+  };
+  for (const count of [20, 22]) {
+    const { baseline, client } = await sample(count, warmupCount => warmupCount);
+    assert.equal(baseline, count);
+    assert.equal(client.iterations, 1);
+  }
+  for (const count of [19, 23]) {
+    await assert.rejects(() => sample(count, () => assert.fail('baseline captured after invalid warmup')), /counts differ/);
   }
 });
 

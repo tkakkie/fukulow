@@ -24,8 +24,10 @@ export function parseClient(stdout: string, stderr: string): ClientResult {
 
 export function checkClient(result: ClientResult, expected?: number) {
   const { attempts, iterations, dropped } = result;
-  if (dropped !== 0 || !iterations || iterations !== attempts.length || (expected !== undefined && iterations !== expected))
-    throw new Error(`k6 send counts differ (iterations ${iterations}, log rows ${attempts.length}, dropped ${dropped}, expected ${expected ?? 'closed loop'})`);
+  const min = expected === undefined ? 1 : Math.ceil(expected * 0.95);
+  const max = expected === undefined ? Infinity : expected + 1;
+  if (dropped !== 0 || iterations !== attempts.length || !iterations || iterations < min || iterations > max)
+    throw new Error(`k6 send counts differ (iterations ${iterations}, log rows ${attempts.length}, dropped ${dropped}, expected ${expected === undefined ? 'closed loop' : `${min}–${max}`})`);
   if (new Set(attempts.map(a => a.key)).size !== iterations || attempts.some((a, i) =>
     a.iteration !== i || !uuidPattern.test(a.key) || ![a.elapsedMs, a.startedMs].every(n => Number.isFinite(n) && n >= 0)))
     throw new Error('Malformed k6 attempts');
