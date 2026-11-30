@@ -887,4 +887,67 @@ describe('first-paint measurement diagnostics (#954 R1)', () => {
       expect(serialized).not.toContain('BODY_DETACHED_CHECK')
     })())
   })
+
+  it('keeps default load CellSummary output keys unchanged', () => {
+    const run: RunMetrics = {
+      run: 1,
+      ttfbMs: 10,
+      htmlEndMs: 20,
+      htmlTransferBytes: 1000,
+      fcpMs: 140,
+      blankScreenMs: 140,
+      jsEndMs: 100,
+      cssEndMs: 80,
+      wasmEndMs: 110,
+      assetsEndMs: 110,
+      assetsTransferBytes: 50000,
+      appMountMs: 150,
+      wsConnectStartMs: 160,
+      wsOpenMs: 180,
+      wsSubscribeSentMs: 185,
+      wsSubscribedMs: 210,
+      timelineVisibleMs: 310,
+      timelinePaintedMs: 325,
+      firstNamedRowMs: 330,
+      directoryStartMs: 350,
+      authorLookupStartMs: 190,
+      apiCalls: [],
+      channelReads: {
+        valid: true,
+        status: 'valid',
+        invalidReasons: [],
+        reads: [],
+        countsByClass: { 'O5-only': 0, startup: 0, composite: 0, empty: 0, unknown: 0 },
+        countedReads: 0,
+      },
+      timingChain: [],
+    }
+    const summary = summarizeCell('/', '/', 'unthrottled', 'warm', [run])
+    expect(Object.keys(summary)).toEqual([
+      'pathLabel',
+      'path',
+      'network',
+      'cache',
+      'runs',
+      'ttfbMs',
+      'fcpMs',
+      'blankScreenMs',
+      'assetsEndMs',
+      'jsEndMs',
+      'cssEndMs',
+      'wasmEndMs',
+      'appMountMs',
+      'wsSubscribedMs',
+      'timelineVisibleMs',
+      'firstNamedRowMs',
+      'nameUpdateLayoutShift',
+      'directoryStartMs',
+      'authorLookupStartMs',
+      'assetsTransferBytes',
+      'htmlTransferBytes',
+      'apiByLabel',
+      'channelReads',
+      'timingChain',
+    ])
+  })
 })
