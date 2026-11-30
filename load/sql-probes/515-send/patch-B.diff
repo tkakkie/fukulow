@@ -1,0 +1,214 @@
+diff --git a/server/src/messages.rs b/server/src/messages.rs
+index d35224d..e89ef1e 100644
+--- a/server/src/messages.rs
++++ b/server/src/messages.rs
+@@ -28,6 +28,7 @@ mod mentions;
+ pub use fukulow_api::{ListMessagesQuery, Mention, Message, MessagePage, SendMessageRequest};
+ pub use limiter::SendLimit;
+ pub(crate) mod replies;
++mod send_probe;
+ pub use replies::{ReplyChainPage, ReplyChainQuery, reply_chain};
+ pub(crate) mod topics;
+ pub(crate) mod unread;
+@@ -178,6 +179,7 @@ pub async fn send_message(
+     path: Result<Path<(Uuid, Uuid)>, PathRejection>,
+     ApiJson(input): ApiJson<SendMessageRequest>,
+ ) -> Result<Response, MessageError> {
++    let probe_started = std::time::Instant::now();
+     let Path((_, channel_id)) = path.map_err(|_| MessageError::InvalidInput)?;
+     input.validate()?;
+     let auth = auth.ok_or(MessageError::OrganizationUnavailable)?;
+@@ -234,6 +236,7 @@ pub async fn send_message(
+     lead.charge()?;
+     #[cfg(test)]
+     limiter::charged(input.client_message_id).await;
++    let probe_preflight = probe_started.elapsed();
+     let admission = state.message_delivery.admission(&state.pool);
+     let waiter = match admission.reserve_send(organization_id, channel_id) {
+         Ok(waiter) => waiter,
+@@ -245,7 +248,7 @@ pub async fn send_message(
+     };
+     // Finish persistence even if the HTTP caller disconnects; notification is detached.
+     let work = state.message_delivery.work.enter();
+-    let message = tokio::spawn(async move {
++    let worker = async move {
+         let _work = work;
+         lead.executing();
+         let result = persist(
+@@ -263,7 +266,13 @@ pub async fn send_message(
+         let unknown = matches!(failure, Some(MessageError::Database(error)) if !commit::definitely_rolled_back(error));
+         lead.settle(unknown, failure.map(MessageError::replay));
+         result
+-    })
++    };
++    let message = tokio::spawn(send_probe::run(
++        key.2,
++        probe_started,
++        probe_preflight,
++        worker,
++    ))
+     .await
+     .map_err(|_| MessageError::Database(sqlx::Error::WorkerCrashed))??;
+     Ok(created(message))
+@@ -670,7 +679,9 @@ async fn persist_admitted(
+     )
+     .await?;
+     // Bound every subsequent lock wait, including the counter and idempotency key.
++    let lock_started = std::time::Instant::now();
+     commit::lock(tx.connection()?, organization_id, channel_id, false).await?;
++    send_probe::record("advisory_lock_wait", lock_started);
+     // Row locking serializes only sends in this channel. Both allocation and insertion
+     // roll back together, including a concurrent duplicate that loses the unique-key race.
+     let seq: i64 = sqlx::query_scalar(
+@@ -691,6 +702,7 @@ async fn persist_admitted(
+         .await?
+     };
+     let reply_root_id = parent.as_ref().map(|p| p.reply_root_id.unwrap_or(p.id));
++    let insert_started = std::time::Instant::now();
+     let message = sqlx::query(
+         "INSERT INTO messages (organization_id, id, channel_id, seq, sender, client_message_id, body, topic_id, reply_to_id, reply_root_id) \
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) \
+@@ -700,6 +712,7 @@ async fn persist_admitted(
+     ).bind(organization_id).bind(Uuid::new_v4()).bind(channel_id).bind(seq).bind(sender)
+         .bind(input.client_message_id).bind(&input.body).bind(topic_id).bind(input.reply_to).bind(reply_root_id).try_map(|row| message_from_row(&row))
+         .fetch_optional(tx.connection()?).await?;
++    send_probe::record("message_insert", insert_started);
+     if let Some(mut message) = message {
+         mentions::store(tx.connection()?, organization_id, &mut message, &accepted).await?;
+         topics::record(tx.connection()?, organization_id, topic_id, seq).await?;
+diff --git a/server/src/messages/admission.rs b/server/src/messages/admission.rs
+index db96e32..066ee3f 100644
+--- a/server/src/messages/admission.rs
++++ b/server/src/messages/admission.rs
+@@ -70,6 +70,8 @@ pub(super) struct Permit {
+     slots: Option<Arc<Slots>>,
+     channel: Option<OwnedSemaphorePermit>,
+     global: Option<OwnedSemaphorePermit>,
++    probe_channel_acquired: Option<std::time::Instant>,
++    probe_global_acquired: Option<std::time::Instant>,
+ }
+ 
+ impl Admission {
+@@ -155,6 +157,8 @@ impl Admission {
+             slots: Some(slots),
+             channel: None,
+             global: None,
++            probe_channel_acquired: None,
++            probe_global_acquired: None,
+         };
+         // Send waiters hold no connection, so absorb ordinary hot-Channel bursts
+         // for as long as the pool's former acquire budget allowed.
+@@ -169,14 +173,26 @@ impl Admission {
+         } else {
+             Rejection::WatermarkChannel
+         };
+-        permit.channel = Some(acquire(&semaphore, deadline, channel_rejection).await?);
++        let channel_started = std::time::Instant::now();
++        let channel_permit = acquire(&semaphore, deadline, channel_rejection).await;
++        if send {
++            let ended = super::send_probe::record("channel_wait", channel_started);
++            permit.probe_channel_acquired = channel_permit.as_ref().ok().map(|_| ended);
++        }
++        permit.channel = Some(channel_permit?);
+         let global = if send { &self.send } else { &self.watermark };
+         let global_rejection = if send {
+             Rejection::SendGlobal
+         } else {
+             Rejection::WatermarkGlobal
+         };
+-        permit.global = Some(acquire(global, deadline, global_rejection).await?);
++        let global_started = std::time::Instant::now();
++        let global_permit = acquire(global, deadline, global_rejection).await;
++        if send {
++            let ended = super::send_probe::record("global_wait", global_started);
++            permit.probe_global_acquired = global_permit.as_ref().ok().map(|_| ended);
++        }
++        permit.global = Some(global_permit?);
+         Ok(permit)
+     }
+ }
+@@ -202,6 +218,12 @@ impl Drop for Permit {
+     fn drop(&mut self) {
+         drop(self.global.take());
+         drop(self.channel.take());
++        if let Some(started) = self.probe_channel_acquired {
++            super::send_probe::record("channel_slot_hold", started);
++        }
++        if let Some(started) = self.probe_global_acquired {
++            super::send_probe::record("writer_slot_hold", started);
++        }
+         let mut channels = self
+             .admission
+             .channels
+diff --git a/server/src/messages/commit.rs b/server/src/messages/commit.rs
+index fdf4f86..509584a 100644
+--- a/server/src/messages/commit.rs
++++ b/server/src/messages/commit.rs
+@@ -35,7 +35,10 @@ impl Transaction {
+     }
+ 
+     pub(crate) async fn commit(mut self) -> Result<(), sqlx::Error> {
+-        self.connection()?.execute("COMMIT").await?;
++        let started = std::time::Instant::now();
++        let committed = self.connection()?.execute("COMMIT").await;
++        super::send_probe::record("commit", started);
++        committed?;
+         drop(self.connection.take());
+         Ok(())
+     }
+diff --git a/server/src/messages/send_probe.rs b/server/src/messages/send_probe.rs
+new file mode 100644
+index 0000000..26364f7
+--- /dev/null
++++ b/server/src/messages/send_probe.rs
+@@ -0,0 +1,50 @@
++use std::{
++    cell::RefCell,
++    time::{Duration, Instant},
++};
++
++use uuid::Uuid;
++
++type Phase = (&'static str, u64, u64);
++
++tokio::task_local! {
++    static SEND_PHASES: (Instant, RefCell<Vec<Phase>>);
++}
++
++pub(super) async fn run<T, E>(
++    key: Uuid,
++    started: Instant,
++    preflight: Duration,
++    work: impl Future<Output = Result<T, E>>,
++) -> Result<T, E> {
++    let phases = vec![("preflight", 0, preflight.as_nanos() as u64)];
++    SEND_PHASES
++        .scope((started, RefCell::new(phases)), async {
++            let result = work.await;
++            SEND_PHASES.with(|(_, phases)| {
++                let phases = serde_json::json!(*phases.borrow());
++                tracing::info!(
++                    target: "fukulow",
++                    event = "DIAGNOSTIC_515_SEND",
++                    client_message_id = %key,
++                    worker_ok = result.is_ok(),
++                    phases = %phases,
++                );
++            });
++            result
++        })
++        .await
++}
++
++// Buffer timestamps so logging never runs under a writer permit.
++pub(super) fn record(phase: &'static str, started: Instant) -> Instant {
++    let ended = Instant::now();
++    let _ = SEND_PHASES.try_with(|(epoch, phases)| {
++        phases.borrow_mut().push((
++            phase,
++            started.duration_since(*epoch).as_nanos() as u64,
++            ended.duration_since(started).as_nanos() as u64,
++        ));
++    });
++    ended
++}
