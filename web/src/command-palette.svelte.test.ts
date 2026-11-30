@@ -165,6 +165,79 @@ describe('CommandPalette.svelte and ShortcutListDialog.svelte (#215)', () => {
     host.remove()
   })
 
+  it('keeps no active item and ignores Enter when a query starts with zero matches and a Topic arrives later', async () => {
+    const host = dom.doc.createElement('div')
+    dom.doc.body.appendChild(host)
+
+    const onselect = vi.fn<(command: PaletteCommand) => void>()
+    const topicItem: PaletteItem = {
+      id: 'topic:c1:t1',
+      group: 'topic',
+      label: 'リリース準備',
+      command: { kind: 'select-topic', topicId: 't1' },
+    }
+    const state = $state({
+      open: true,
+      items: [makeChannelItem('c1', 'general')] as PaletteItem[],
+    })
+
+    const instance = mount(CommandPalette, {
+      target: host as unknown as Element,
+      props: {
+        get open() { return state.open },
+        get items() { return state.items },
+        platform: 'mac',
+        onselect,
+        onclose: () => { state.open = false },
+      },
+    })
+    flushSync()
+    await tick()
+
+    const input = host.querySelector('input[role="combobox"]')!
+    expect(input).not.toBeNull()
+
+    // Query starts with zero matches before the Topic finishes loading
+    input.value = 'リリース準備'
+    input.dispatchEvent(new MiniDomEvent('input', { bubbles: true }))
+    flushSync()
+    await tick()
+
+    expect(host.querySelectorAll('[role="option"]')).toHaveLength(0)
+    expect(input.getAttribute('aria-activedescendant')).toBeNull()
+
+    // Matching Topic arrives later via live update
+    state.items = [makeChannelItem('c1', 'general'), topicItem]
+    flushSync()
+    await tick()
+
+    const options = host.querySelectorAll('[role="option"]')
+    expect(options).toHaveLength(1)
+    expect(options[0].textContent).toContain('リリース準備')
+    expect(options[0].getAttribute('aria-selected')).toBe('false')
+    expect(input.getAttribute('aria-activedescendant')).toBeNull()
+
+    // Enter must do nothing until an option is explicitly highlighted
+    input.dispatchEvent(new MiniDomEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    flushSync()
+    expect(onselect).not.toHaveBeenCalled()
+
+    // ArrowDown highlights the arrived Topic, then Enter selects it
+    input.dispatchEvent(new MiniDomEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
+    flushSync()
+    await tick()
+    expect(options[0].getAttribute('aria-selected')).toBe('true')
+    expect(input.getAttribute('aria-activedescendant')).toBe(options[0].getAttribute('id'))
+
+    input.dispatchEvent(new MiniDomEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    flushSync()
+    expect(onselect).toHaveBeenCalledTimes(1)
+    expect(onselect).toHaveBeenCalledWith({ kind: 'select-topic', topicId: 't1' })
+
+    unmount(instance)
+    host.remove()
+  })
+
   it('restores focus to an explicit rail button invoker even when focus remained on the Composer', async () => {
     const host = dom.doc.createElement('div')
     dom.doc.body.appendChild(host)

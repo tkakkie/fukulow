@@ -126,6 +126,8 @@ test('command palette (⌘K/Ctrl+K), shortcut list (⌘//Ctrl+/), Alt+↑/↓ an
   await page.keyboard.press('Enter')
   await expect(page).toHaveURL(new RegExp(`/o/${org}/c/${chA.id}$`))
   await expect(mainComposer(page)).toBeFocused()
+  // Palette searches already-loaded Topics (docs/ui.md §9); wait for Channel A's Topic to load before opening it.
+  await expect(page.locator('#channel-content').getByText(`リリース準備-${suffix}`)).toBeVisible()
 
   await railPaletteBtn.focus()
   await page.keyboard.press('ControlOrMeta+k')
