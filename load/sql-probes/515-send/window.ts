@@ -1,0 +1,119 @@
+import { randomUUID } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { Message } from '../../../web/src/api-schema.d.ts';
+import { autovacuumSQL, channelLogSQL, checksumSQL, prefillSQL, settleSQL } from '../../slice5/fixture.ts';
+import { fixture, type Arm } from '../../slice5/config.ts';
+import { seed, send, sleep, type Stack } from '../../slice5/stack.ts';
+import { checkClient, configureClient, runClient, uuidPattern, type ClientResult } from './client.ts';
+import { bodies, classification, rate, workload, type Body, type Mode } from './config.ts';
+import { afterWindow, beforeWindow, channelSequence, committedRows, prepareCollector, statementDelta, statementSnapshot } from './database.ts';
+import { distribution, phaseDistributions, statementSummary, termSummary, tracesFromLogs, triggerSummary, verifyCommits, walPerCommit } from './summary.ts';
+
+export type Save = (file: string, value: Record<string, unknown>) => void;
+type FixtureIdentity = { checksum: string; settings: unknown };
+export function checkFixture(expected: FixtureIdentity | undefined, actual: FixtureIdentity) {
+  if (!/^[0-9a-f]{32}$/.test(actual.checksum)) throw new Error('Fixture checksum missing');
+  if (expected && (expected.checksum !== actual.checksum || JSON.stringify(expected.settings) !== JSON.stringify(actual.settings)))
+    throw new Error('Fixtures or applied settings differ between arms');
+}
+
+// The measurement client is unreachable until fixture, warmup and collector checks pass.
+export async function sampleAfterSetup<T>(setup: () => Promise<void>, warmup: () => Promise<number>, before: (warmupCount: number) => T,
+  sample: () => Promise<ClientResult>) {
+  await setup();
+  const warmupCount = await warmup();
+  const baseline = before(warmupCount);
+  return { baseline, client: await sample() };
+}
+
+export async function runWindow(o: { arm: Arm; body: Body; mode: Mode; names: { warm: string; measured: string }; save: Save;
+  client: Pick<Parameters<typeof runClient>[0], 'out' | 'dir' | 'image' | 'run' | 'verify' | 'stack'>;
+  checkFixture: (identity: FixtureIdentity) => void; onStart: () => void; checkActive: () => void }) {
+  const { stack, dir, out } = o.client;
+  const { arm, body, save } = o;
+  const plan = workload(o.mode), measuredRate = body === 'short' ? rate : 0;
+  const appLogs = () => stack.dc('logs', '--no-color', '--no-log-prefix', 'app');
+  let watched: number[] = [];
+  try {
+    const seeded = await seed(stack);
+    const { baseline, client } = await sampleAfterSetup(async () => {
+      stack.sql('CREATE EXTENSION IF NOT EXISTS pg_stat_statements;');
+      stack.sql(autovacuumSQL);
+      stack.sql(prefillSQL(seeded.organization, seeded.channels, seeded.channels.map(() => plan.perChannel),
+        { members: fixture.members, perChannel: plan.perChannel }));
+      stack.sql(channelLogSQL(arm, seeded.organization, seeded.channels));
+      const checksum = stack.sql(checksumSQL);
+      stack.sql(settleSQL);
+      const collector = await prepareCollector(stack, seeded);
+      watched = collector.watched;
+      save('fixture.json', { arm, body, members: fixture.members, channels: fixture.channels, plan, checksum,
+        role: collector.role, settings: collector.settings, watched });
+      o.checkFixture({ checksum, settings: collector.settings });
+      configureClient(dir, seeded, body);
+      const seq = channelSequence(stack, seeded);
+      if (seq !== plan.perChannel) throw new Error('Initial Channel sequence differs from the fixture');
+      const key = randomUUID();
+      const sanityBefore = statementSnapshot(stack);
+      const response = await send(stack, seeded, 0, seeded.channels[0], { client_message_id: key, body: bodies[body] }) as Message;
+      if (response.client_message_id !== key || !uuidPattern.test(response.id))
+        throw new Error('Sanity send returned mismatched identifiers');
+      const rows = committedRows(stack, seeded, arm, seq);
+      const sanity = { iteration: 0, key, id: response.id, status: 201, startedMs: 0, elapsedMs: 0 };
+      verifyCommits([sanity], rows, seq);
+      termSummary(arm, rows);
+      phaseDistributions(arm, rows, tracesFromLogs(appLogs()));
+      statementSummary(arm, statementDelta(sanityBefore, statementSnapshot(stack)), 1);
+      o.checkActive();
+    }, async () => {
+      let warmupCount = 0;
+      if (measuredRate) {
+        const seq = channelSequence(stack, seeded);
+        const warmup = await runClient({ ...o.client, name: o.names.warm, seconds: plan.shortWarmup, rate: measuredRate });
+        save('warmup.json', warmup);
+        checkClient(warmup, plan.shortWarmup * measuredRate);
+        verifyCommits(warmup.attempts, committedRows(stack, seeded, arm, seq), seq);
+        warmupCount = warmup.iterations;
+      }
+      o.checkActive();
+      await sleep(1000);
+      return warmupCount;
+    }, warmupCount => {
+      o.checkActive();
+      const startSeq = channelSequence(stack, seeded);
+      const expected = plan.perChannel + 1 + warmupCount;
+      if (startSeq !== expected) throw new Error('Pre-sample sends did not drain to the expected Channel sequence');
+      const counters = beforeWindow(stack, watched);
+      save('before.json', { ...counters, startSeq });
+      return { counters, startSeq };
+    }, () => runClient({ ...o.client, name: o.names.measured, seconds: plan.seconds, rate: measuredRate, onStart: o.onStart }));
+
+    save('client.json', client);
+    const after = await afterWindow(stack, watched, baseline.counters);
+    save('after.json', after);
+    const commits = committedRows(stack, seeded, arm, baseline.startSeq);
+    save('commits.json', { rows: commits });
+    const traces = tracesFromLogs(appLogs());
+    const keys = new Set(client.attempts.map(a => a.key));
+    save('phases.json', { rows: traces.filter(row => keys.has(row.key)) });
+    o.checkActive();
+    checkClient(client, measuredRate ? measuredRate * plan.seconds : undefined);
+    verifyCommits(client.attempts, commits, baseline.startSeq);
+    const statements = statementDelta(baseline.counters, after);
+    const finalWal = after.walDelta;
+    if (finalWal.statsReset) throw new Error('WAL or checkpointer statistics reset during the sample');
+    save('summary.json', { arm, body, seconds: plan.seconds, offeredRate: measuredRate || null,
+      actualRate: commits.length / plan.seconds,
+      bodyBytes: Buffer.byteLength(bodies[body]), bodyScalars: [...bodies[body]].length,
+      attempts: client.attempts.length, verifiedCommits: commits.length, httpMs: distribution(client.attempts.map(a => a.elapsedMs)),
+      appPhasesMs: phaseDistributions(arm, commits, traces),
+      terms: termSummary(arm, commits),
+      runWal: { ...finalWal,
+        maintenanceClean: finalWal.autovacuumInside.length === 0 && finalWal.autovacuumAllTables === 0 && finalWal.checkpointsInside === 0,
+        lsnBytesPerVerifiedCommit: walPerCommit(finalWal.lsnBytes, commits.length) },
+      statements: statementSummary(arm, statements, commits.length),
+      sampledTriggerMs: triggerSummary(after.plans) });
+  } finally {
+    writeFileSync(join(out, 'DIAGNOSTIC-app.log'), `${classification} #515 send probe\n${appLogs()}\n`);
+  }
+}

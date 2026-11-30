@@ -32,7 +32,8 @@ export function dbCommand(logAutovacuum = false) {
 
 export async function startStack(o: { arm?: Arm; id: string; project: string; source: string; image: string; privateDir: string;
   burst: number; refill: number; labels?: Record<string, string>; port?: string; diagnostic?: boolean;
-  appEnvironment?: Record<string, string>; ubuntu?: { placement: { cgroup_parent: string; cpuset: string }; verify: VerifyPlacement }; }) {
+  appEnvironment?: Record<string, string>; dbOptions?: string[];
+  ubuntu?: { placement: { cgroup_parent: string; cpuset: string }; verify: VerifyPlacement }; }) {
   const env: NodeJS.ProcessEnv = { PATH: process.env.PATH, HOME: process.env.HOME, DOCKER_HOST: process.env.DOCKER_HOST, DOCKER_CONTEXT: process.env.DOCKER_CONTEXT,
     LOAD_PROJECT: `${o.project}-${o.id}`.toLowerCase(), LOAD_PORT: o.port ?? port, LOAD_DB_PASSWORD: randomUUID(), LOAD_APP_PASSWORD: randomUUID(),
     LOAD_SETUP_TOKEN: randomUUID(), LOAD_APP_IMAGE: o.image, LOAD_SERVER_SOURCE: o.source,
@@ -43,7 +44,7 @@ export async function startStack(o: { arm?: Arm; id: string; project: string; so
   writeFileSync(override, JSON.stringify({ services: {
     app: { labels, ...placement, ...(o.diagnostic && { logging: { options: { 'max-size': '40m' } } }), environment: { FUKULOW_CLIENT_IP_HEADER: 'x-load-client-ip', FUKULOW_TRUSTED_PROXIES: '0.0.0.0/0,::/0', ...o.appEnvironment } },
     migrate: { labels, ...placement },
-    db: { labels, ...placement, command: dbCommand(o.diagnostic), ...(o.labels && { volumes: ['db-data:/var/lib/postgresql'] }) },
+    db: { labels, ...placement, command: [...dbCommand(o.diagnostic), ...(o.dbOptions ?? [])], ...(o.labels && { volumes: ['db-data:/var/lib/postgresql'] }) },
   }, ...(o.labels && { networks: { default: { labels: o.labels } }, volumes: { 'db-data': { labels: o.labels } } }) }), { mode: 0o600 });
   // The arm's own load/compose.yml, so ../deploy is that arm's deploy/.
   const compose = ['compose', '--env-file', '/dev/null', '-p', env.LOAD_PROJECT!, '-f', `${o.source}/load/compose.yml`, '-f', override];
