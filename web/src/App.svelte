@@ -7,7 +7,7 @@
   } from './announcements'
   import { createNavigation } from './navigation'
   import { createAuth } from './auth.svelte'
-  import { focusTarget, type SkipLinkTargetId } from './focus-management'
+  import { focusTarget, restoreFocusAfterDialogClose, type SkipLinkTargetId } from './focus-management'
   import InviteAccept from './InviteAccept.svelte'
   import Logo from './Logo.svelte'
   import { inviteFromLocation } from './invite-acceptance'
@@ -35,6 +35,8 @@
 
   let settingsOpen = $state(false)
   let settingsOpener: HTMLElement | null = null
+  let workspaceSettingsBtn = $state<HTMLButtonElement | null>(null)
+  let fallbackSettingsBtn = $state<HTMLButtonElement | null>(null)
   let organizationName = $state('')
   let name = $state('')
   let email = $state('')
@@ -54,15 +56,32 @@
   }
 
   function openSettings() {
-    settingsOpener = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    const active = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    settingsOpener = active && active !== document.body && active !== document.documentElement
+      ? active
+      : (workspaceSettingsBtn ?? fallbackSettingsBtn)
     settingsOpen = true
   }
 
   async function closeSettings() {
     settingsOpen = false
+    const opener = settingsOpener
+    settingsOpener = null
     await tick()
-    focusTarget(settingsOpener)
+    restoreFocusAfterDialogClose(opener, workspaceSettingsBtn ?? fallbackSettingsBtn)
   }
+
+  // Hand focus from the loading fallback's 設定 button to Workspace's button if Workspace mounts while it holds focus.
+  $effect.pre(() => {
+    const workspaceMounted = Boolean(auth.view.screen === 'app' && auth.session && auth.organization)
+    if (workspaceMounted && !settingsOpen && fallbackSettingsBtn && document.activeElement === fallbackSettingsBtn) {
+      void tick().then(() => {
+        if (!settingsOpen && (!document.activeElement || document.activeElement === document.body || document.activeElement === document.documentElement)) {
+          focusTarget(workspaceSettingsBtn)
+        }
+      })
+    }
+  })
 
   function handleSkipToContent(e: MouseEvent) {
     const target = typeof document !== 'undefined' ? document.getElementById(skipTargetId) : null
@@ -182,6 +201,7 @@
             busy={auth.busy}
             authError={auth.error}
             bind:skipTargetId={workspaceSkipTargetId}
+            bind:settingsButtonRef={workspaceSettingsBtn}
             onselectorganization={(id) => void auth.selectOrganization(id)}
             onsettings={openSettings}
             onsignout={doSignOut}
@@ -193,7 +213,7 @@
       <div class="app-fallback">
         <nav class="app-fallback__rail" aria-label="メインナビゲーション">
           <div class="app-fallback__logo" aria-hidden="true"><Logo /></div>
-          <Button variant="icon" ariaLabel="設定" onclick={openSettings}>⚙</Button>
+          <Button bind:buttonRef={fallbackSettingsBtn} variant="icon" ariaLabel="設定" onclick={openSettings}>⚙</Button>
           <Button variant="icon" ariaLabel="ログアウト" disabled={auth.busy} onclick={doSignOut}>⇥</Button>
         </nav>
         <main id="main-content" class="app-fallback__main" tabindex="-1">

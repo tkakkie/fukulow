@@ -66,6 +66,7 @@
     busy = false,
     authError = '',
     skipTargetId = $bindable<SkipLinkTargetId>('main-content'),
+    settingsButtonRef = $bindable<HTMLButtonElement | null>(null),
     resolveSenderName,
     onselectorganization,
     onsettings,
@@ -82,6 +83,7 @@
     busy?: boolean
     authError?: string
     skipTargetId?: SkipLinkTargetId
+    settingsButtonRef?: HTMLButtonElement | null
     resolveSenderName?: (senderId: string) => string
     onselectorganization?: (id: string) => void
     onsettings?: () => void
@@ -951,7 +953,7 @@
 
     <div class="rail__bottom">
       {#if onsettings}
-        <Button variant="icon" ariaLabel="設定" onclick={onsettings}>⚙</Button>
+        <Button bind:buttonRef={settingsButtonRef} variant="icon" ariaLabel="設定" onclick={onsettings}>⚙</Button>
       {/if}
       {#if onsignout}
         <Button variant="icon" ariaLabel="ログアウト" disabled={busy} onclick={onsignout}>⇥</Button>
