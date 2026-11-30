@@ -13,10 +13,10 @@ import { scaledLoad, localLimits, localCopy } from './dms-formal-local.ts';
 import { deferredScenarios, judge } from './dms-formal-judgment.ts';
 import { renderJudgment } from './dms-formal-judgment-markdown.ts';
 import { failureDetails, writeDiagnostic } from './dms-formal-diagnostics.ts';
-import { redactSeedDbLogs, saveSeedDbLogs, seedFailure, seedRehearsal, type SeedStop } from './dms-formal-seed-diagnostic.ts';
-import { batchSummaryFailures, seedBatchSummary, seedShape, startSeedSamplers, type SeedSamplerRecord, type StopOptions } from './dms-formal-seed-samplers.ts';
-import { startDbLogStream, startVmLogStream, type DbLogStreamRecord, type LogStopOptions, type VmLogStreamRecord } from './dms-formal-log-stream.ts';
-import { dockerVmLogDirectory, hostCommandTimeoutMs, redactHostText, saveHostLog, startHostSampler, type HostSampleCoverage } from './dms-formal-host-records.ts';
+import { redactSeedDbLogs, seedFailure, seedRehearsal, type SeedStop } from './dms-formal-seed-diagnostic.ts';
+import { batchSummaryFailures, seedBatchSummary, seedShape } from './dms-formal-seed-samplers.ts';
+import { dockerVmLogDirectory, redactHostText } from './dms-formal-host-records.ts';
+import { instrumentFormalSeed, seedInstrumentation, type FormalSeedInstrumentation } from './dms-formal-seed-instrumentation.ts';
 export const sshOptions=['-o','BatchMode=yes','-o','ConnectTimeout=10','-o','ServerAliveInterval=15','-o','ServerAliveCountMax=2','-o','StrictHostKeyChecking=yes'];
 export type Runtime = { exec:Executor; transfer:typeof transferImage; on:(signal:'SIGINT'|'SIGTERM',listener:()=>void)=>void; off:(signal:'SIGINT'|'SIGTERM',listener:()=>void)=>void; vmLogDirectory?:string };
 const defaultRuntime:Runtime={exec:execute,transfer:transferImage,on:(s,f)=>process.on(s,f),off:(s,f)=>process.off(s,f)};
@@ -27,13 +27,9 @@ export const dbLogTimeoutMs=10_000;
 // Seed diagnostic collection after an interrupt or the deadline: the sampler stop, the host sampler stop and the DB
 // log all end within collectionSlackMs of it, so the three local cleanups keep their allowances (checked by a test).
 export const collectionSlackMs=cleanupReserveMs-3*localCleanupMs;
-export const seedDbLogMs={normal:30_000,fast:15_000};
-// The host sampler's last tick (two parallel commands) and the executor's teardown after an aborted sampler exec.
-export const hostStopMaxMs=hostCommandTimeoutMs+1_000, abortSettleMs=1_000;
 // Wall-clock end of the collection: the cleanup allowances before the deadline, and the slack after an interrupt.
 export const collectionEndMs=(deadline:number|undefined,interruptedAtMs:number|undefined)=>
   Math.min(deadline===undefined?Infinity:deadline-3*localCleanupMs,interruptedAtMs===undefined?Infinity:interruptedAtMs+collectionSlackMs);
-export const samplerStopEndMs=(end:number)=>end-seedDbLogMs.fast-hostStopMaxMs-abortSettleMs;
 // The DB log of a run, with exit 3 only when Docker reports no such container; any other inspect failure (the daemon
 // refused or did not answer) exits 4, so it is recorded as failed, never as missing.
 export const dbLogCommand=(container:string)=>`sh -c 'out=$(docker container inspect "$1" 2>&1 >/dev/null) || { case "$out" in *"No such container"*|*"No such object"*) exit 3;; esac; exit 4; }; exec docker logs --timestamps "$1" 2>&1' db-log ${quote(container)}`;
@@ -55,7 +51,8 @@ function planRun(config: Config) {
   if(overhead && (config.mode!=='formal' || config.attempts!==3 || config.reviewedPatchSha256!==patchSha256))throw new Error('Pool overhead requires formal mode, three pairs and the reviewed patch SHA256');
   const design={...poolOverheadDesign,label,procedure:local?'MAC-RELATIVE: three pairs B/C, C/B, B/C; identical restored main fixture, scale and recorded resources; 300 s ramp, 300 s warm-up, 300 s judged core; all three roles share the developer Mac and Docker Desktop VM. Raw logs retained.':poolOverheadDesign.procedure};
   const totalArms=diagnostic?0:pilot?1:overhead?6:config.attempts;
-  return { overhead, local, pilot, diagnostic, baseline, rehearsal, marked, load, label, patchSha256, design, totalArms };
+  const instrumentSeed=overhead && config.mode==='formal' && !pilot && !diagnostic;
+  return { overhead, local, pilot, diagnostic, baseline, rehearsal, marked, load, label, patchSha256, design, totalArms, instrumentSeed };
 }
 
 type RunPlan = ReturnType<typeof planRun>;
@@ -74,6 +71,7 @@ function createRunControl(config: Config, runtime: Runtime, plan: RunPlan) {
     interrupted: false,
     interruptedAtMs: undefined as number | undefined,
     seedStop: undefined as SeedStop | undefined,
+    seedInstrumentation: undefined as FormalSeedInstrumentation | undefined,
     infrastructureFailure: false,
     statusWriteFailed: false,
   };
@@ -140,7 +138,7 @@ function createRunControl(config: Config, runtime: Runtime, plan: RunPlan) {
     json('cleanup.json',failures.map((result,index)=>({role:['app','db','generator'][index],ok:result.status==='fulfilled',retained:result.status==='fulfilled'?'Private scratch/raw evidence and shared base images/cache (if bootstrapped)':'Removal failed; inspect host cleanup log'})));
     if (failures.some(result=>result.status==='rejected')) throw new Error('Remote cleanup incomplete; see cleanup.json and private state');
   })();
-  const signal=()=>{progress.interrupted=true;progress.interruptedAtMs ??= Date.now();abort.abort();progress.lastError='Interrupted by signal';status();if(!diagnostic || progress.phase!=='seed')void cleanup().catch(()=>{});};
+  const signal=()=>{progress.interrupted=true;progress.interruptedAtMs ??= Date.now();abort.abort();progress.lastError='Interrupted by signal';status();if(progress.phase!=='seed' || !(diagnostic || plan.instrumentSeed))void cleanup().catch(()=>{});};
   // Registered before the first remote directory, image, container or volume exists.
   runtime.on('SIGINT',signal);runtime.on('SIGTERM',signal);
   const heartbeat=setInterval(status,15000);
@@ -153,7 +151,7 @@ function createRunControl(config: Config, runtime: Runtime, plan: RunPlan) {
   const artifact=async(host:string,path:string,destination:string,raw=false)=>{
     progress.operation='transfer:'+path;status();
     if(!raw) { const size=local?Number(await checked(runtime.exec,{program:process.execPath,args:[resolve(import.meta.dirname,'dms-formal-local.ts'),'size',roleRoot(host)+'/'+path],timeout:bounded(10000),signal:abort.signal})):Number(await remote(host,`du -sb ${quote(root+'/'+path)} | cut -f1`,10000));if(!Number.isFinite(size)||size>summaryLimit)throw new Error('Artifact exceeds bounded 32 MiB transfer'); }
-    if(local) {await localCopy(runtime.exec,roleRoot(host)+'/'+path,lstatSync(roleRoot(host)+'/'+path).isDirectory()?destination+'/'+path.split('/').at(-1):destination,bounded(raw?3600000:120000),abort.signal,`${config.output}/transfer.log`,transferRedact);return;}
+    if(local) {await localCopy(runtime.exec,roleRoot(host)+'/'+path,destination,bounded(raw?3600000:120000),abort.signal,`${config.output}/transfer.log`,transferRedact);return;}
     // scp is bounded, uses SSH config aliases, and never interpolates credentials.
     await checked(runtime.exec,{program:'scp',args:[...sshOptions,'-r',`${host}:${root}/${path}`,destination],timeout:bounded(raw?3600000:120000),signal:abort.signal,log:`${config.output}/transfer.log`,redactLog:transferRedact});
   };
@@ -214,7 +212,7 @@ async function preflight(control: RunControl) {
   const [appAddress,dbAddress]=local?['localhost','db']:await Promise.all([address(config.app),address(config.db)]);
   if(!local && isIP(appAddress))throw new Error('Remote app SSH HostName must be a DNS hostname: HTTPS clients omit TLS SNI for IP addresses, which Caddy strict_sni_host rejects');
   const pin=(file:string,pattern:RegExp)=>{const value=pattern.exec(readFileSync(`${checkout}/${file}`,'utf8'))?.[1];if(!value)throw new Error('Missing repository image pin');return value;};
-  const common={...(diagnostic?{seedDiagnostic:true}:{}),...(baseline?{seedBaseline:true}:{}),...(rehearsal?{seedRehearsal:true}:{}),id,overhead,pilot,localImages,pilotSeconds:config.pilotSeconds ?? 60,target:config.target ?? 'ssh',loadScale:load.factor,load,limits:local?(config.limits ?? localLimits):undefined,sourceCheckout:checkout,localRoot:root,label,patchSha256,scenario:overhead||config.scenario==='smoke'?'main':config.scenario,sha:config.sha,mode:config.mode,appAddress,dbAddress,generatorTarget:config.generator,attempts:totalArms,dbPassword:randomBytes(32).toString('hex'),appPassword:randomBytes(32).toString('hex'),setupToken:randomBytes(32).toString('hex'),postgres:pin('load/compose.yml',/image: (postgres:\S+)/),k6:pin('Makefile',/K6_IMAGE := (\S+)/),caddy:pin('compose.yml',/image: (caddy:\S+)/),nodeVersion:readFileSync(`${checkout}/.node-version`,'utf8').trim()};
+  const common={...(diagnostic?{seedDiagnostic:true}:{}),...(baseline?{seedBaseline:true}:{}),...(rehearsal?{seedRehearsal:true}:{}),...(control.plan.instrumentSeed?{seedInstrumentation:true}:{}),id,overhead,pilot,localImages,pilotSeconds:config.pilotSeconds ?? 60,target:config.target ?? 'ssh',loadScale:load.factor,load,limits:local?(config.limits ?? localLimits):undefined,sourceCheckout:checkout,localRoot:root,label,patchSha256,scenario:overhead||config.scenario==='smoke'?'main':config.scenario,sha:config.sha,mode:config.mode,appAddress,dbAddress,generatorTarget:config.generator,attempts:totalArms,dbPassword:randomBytes(32).toString('hex'),appPassword:randomBytes(32).toString('hex'),setupToken:randomBytes(32).toString('hex'),postgres:pin('load/compose.yml',/image: (postgres:\S+)/),k6:pin('Makefile',/K6_IMAGE := (\S+)/),caddy:pin('compose.yml',/image: (caddy:\S+)/),nodeVersion:readFileSync(`${checkout}/.node-version`,'utf8').trim()};
   setRunSecrets([common.dbPassword,common.appPassword,common.setupToken]);
   if(!diagnostic)json('private-state.json',{...common,hosts});
   await checked(runtime.exec,{program:'tar',args:['--exclude=node_modules','-czf',`${config.output}/harness.tgz`,'-C',checkout,'load','web/src','deploy/Caddyfile'],timeout:120000});
@@ -271,12 +269,27 @@ async function startServices(control: RunControl, localImages: LocalImages | und
   return imageId;
 }
 
+function seedCollectors(control: RunControl, secrets: string[]) {
+  const { config, runtime, id, root, roleRoot, abort, progress, bounded, plan } = control;
+  // Run container/host commands on the DB host. The controller retains raw streams in its private scratch.
+  const exec: Executor = plan.local ? runtime.exec : command => runtime.exec({
+    ...command, program:'ssh', args:[...sshOptions, config.db,
+      ['timeout','--signal=KILL',String(Math.ceil((command.timeout ?? 120_000)/1000))+'s',command.program,...command.args].map(quote).join(' ')],
+  });
+  return seedInstrumentation({
+    exec, container:id+'-db-1', directory:config.output+'/formal', rawDirectory:roleRoot(config.db)+'/sampler-raw',
+    vmLogDirectory:plan.local ? runtime.vmLogDirectory ?? dockerVmLogDirectory() : undefined,
+    secrets, baseline:plan.baseline, signal:abort.signal, hostLogTimeout:()=>bounded(600_000),
+    collectionEnd:()=>collectionEndMs(config.deadline,progress.interruptedAtMs),runDbLogTimeoutMs:plan.instrumentSeed?dbLogTimeoutMs:undefined,
+  });
+}
+
 async function collectSeedDiagnostic(control: RunControl, preflightResult: Awaited<ReturnType<typeof preflight>>, imageId: string) {
-  const { config, runtime, id, roleRoot, worker, abort, bounded, checkpoint, json, progress, status } = control;
+  const { config, roleRoot, worker, checkpoint, json, progress, status } = control;
   const { baseline, rehearsal, marked, load } = control.plan;
   const { common, identities } = preflightResult;
   progress.operation='seed';
-  const directory=`${config.output}/formal`, scratch=roleRoot(config.db)+'/formal', container=id+'-db-1';
+  const directory=`${config.output}/formal`, scratch=roleRoot(config.db)+'/formal';
   const arm=baseline?'baseline':'instrumented';
   // The run conditions, compared between the arms by dms-formal-seed-effect.ts (the machine as a digest, not its name).
   // The seed diagnostic is pool-overhead only, which seeds the main fixture.
@@ -284,24 +297,10 @@ async function collectSeedDiagnostic(control: RunControl, preflightResult: Await
     postgres:common.postgres,imageDigest:imageId,shape:rehearsal?{...seedRehearsal}:seedShape('main'),
     harnessSha256:createHash('sha256').update(readFileSync(`${config.output}/harness.tgz`)).digest('hex')};
   const startedAtMs=Date.now();
-  let stopSamplers:((options?:StopOptions)=>Promise<SeedSamplerRecord>)|undefined, stopHost:(()=>Promise<HostSampleCoverage>)|undefined, seedError:unknown;
-  let stopDbLog:((options?:LogStopOptions)=>Promise<DbLogStreamRecord>)|undefined, stopVmLog:((options?:LogStopOptions)=>VmLogStreamRecord)|undefined, dbLogStream:DbLogStreamRecord|undefined;
-  let samplers:SeedSamplerRecord|undefined, host:HostSampleCoverage|undefined;
-  const collectionFailures:string[]=[];
-  const redact=(text:string)=>redactHostText(text,{secrets:[common.dbPassword,common.appPassword,common.setupToken]});
+  const collectors=seedCollectors(control,[common.dbPassword,common.appPassword,common.setupToken]);
+  let seedError:unknown;
   try {
-    mkdirSync(directory,{mode:0o700});
-    // The baseline arm runs no sampler: only the seed's own timing rows are recorded.
-    if(!baseline) {
-      // Raw sampler output stays in the private run scratch, outside the artifact directory.
-      const raw=roleRoot(config.db)+'/sampler-raw';mkdirSync(raw,{recursive:true,mode:0o700});
-      stopSamplers=startSeedSamplers(runtime.exec,container,{kernel:directory+'/db-kernel.txt',postgres:directory+'/db-samples.txt'},raw,redact);
-      stopHost=startHostSampler(runtime.exec,directory+'/host-samples.jsonl');
-      // The DB log rotates during a full-size seed (B7 pair 1), so the instrumented arm follows it while it runs.
-      stopDbLog=startDbLogStream(runtime.exec,container,directory+'/db.log',raw);
-    }
-    // So do the Docker VM logs: both arms collect them with this same collector (maintainer decision, #426 option A).
-    stopVmLog=startVmLogStream(runtime.vmLogDirectory ?? dockerVmLogDirectory(),directory+'/docker-vm',redact);
+    collectors.start();
     await worker(config.db,'seed',0,0,90000000);
     checkpoint();
   } catch(error) {
@@ -311,43 +310,18 @@ async function collectSeedDiagnostic(control: RunControl, preflightResult: Await
     status();
   }
   const endedAtMs=Date.now();
-  // After an interrupt or the deadline, also one that arrives during the stop, collection is cut short so
-  // container removal keeps its allowances: every step ends by collectionEnd().
-  const collectionEnd=()=>collectionEndMs(config.deadline,progress.interruptedAtMs);
-  if(!baseline) {
-    try {samplers=await stopSamplers?.({hurry:abort.signal,untilMs:()=>samplerStopEndMs(collectionEnd())});} catch {samplers=undefined;}
-    try {host=await stopHost?.();} catch {host=undefined;}
-    if(!samplers)collectionFailures.push('db-kernel.txt','db-samples.txt');
-    else collectionFailures.push(...samplers.failures.map(reason=>(reason.startsWith('kernel')?'db-kernel.txt: ':'db-samples.txt: ')+reason));
-    if(!host?.complete)collectionFailures.push('host-samples.jsonl');
-  }
-  const dbLogMs=Math.min(progress.interrupted?seedDbLogMs.fast:seedDbLogMs.normal,collectionEnd()-Date.now());
-  let dbLog:string|undefined;
-  if(stopDbLog) {
-    // Stopped also with no time left: the follower ends and the raw stream is removed; the record then fails.
-    // The live collection end also applies, so an interrupt during the stop shortens it.
-    const dbLogEnd=Date.now()+Math.max(0,dbLogMs);
-    try {dbLogStream=await stopDbLog({hurry:abort.signal,untilMs:()=>Math.min(dbLogEnd,collectionEnd())});} catch {dbLogStream=undefined;}
-    if(!dbLogStream)collectionFailures.push('db.log: stream stop failed');
-    else collectionFailures.push(...dbLogStream.failures);
-    for(const path of [directory+'/db.log',directory+'/db.log.partial'])if(dbLog===undefined)try {dbLog=readFileSync(path,'utf8');} catch {/* the other name, or none */}
-  }
-  else if(dbLogMs<1_000)collectionFailures.push('db.log: skipped, no time left before cleanup');
-  else try {await saveSeedDbLogs(runtime.exec,container,directory+'/db.log',dbLogMs);dbLog=readFileSync(directory+'/db.log','utf8');}
-  catch {collectionFailures.push('db.log');}
-  let batches:Omit<ReturnType<typeof seedBatchSummary>,'perBatch'>|null=null;
-  try {
-    copyFileSync(scratch+'/seed-timing.jsonl',directory+'/seed-timing.jsonl');
-    const {perBatch,...summary}=seedBatchSummary(readFileSync(directory+'/seed-timing.jsonl','utf8'),dbLog,{shape:conditions.shape,stop:progress.seedStop,arm});batches=summary;
-    if(!baseline)writeFileSync(directory+'/seed-batch-server.jsonl',perBatch.map(row=>JSON.stringify(row)+'\n').join(''),{mode:0o600});
-  } catch {collectionFailures.push('seed-timing.jsonl');}
-  // Every expected row is present, in order and in full (batch 0 included); in the instrumented arm each batch also
-  // carries its clock rows and its complete server-reported time. Anything else is a collection failure.
-  if(batches)collectionFailures.push(...batchSummaryFailures(batches));
-  // The VM log stream's final read, bounded by the collection end; missing, partial, failed or skipped is recorded.
-  const vmLogs=stopVmLog?stopVmLog({untilMs:collectionEnd}):{status:'failed' as const,reason:'Docker VM log stream not started'};
-  const hostLog=await saveHostLog(runtime.exec,directory+'/host.log',startedAtMs,endedAtMs,redact,{timeoutMs:bounded(600000),signal:abort.signal,skip:progress.interrupted});
-  for(const [name,record] of [['docker-vm',vmLogs],['host.log',hostLog]] as const)if(record.status!=='complete')collectionFailures.push(`${name}: ${record.status}`);
+  const timing:{batches:Omit<ReturnType<typeof seedBatchSummary>,'perBatch'>|null}={batches:null};
+  const collection=await collectors.collect(startedAtMs,endedAtMs,(dbLog,collectionFailures)=>{
+    try {
+      copyFileSync(scratch+'/seed-timing.jsonl',directory+'/seed-timing.jsonl');
+      const {perBatch,...summary}=seedBatchSummary(readFileSync(directory+'/seed-timing.jsonl','utf8'),dbLog,{shape:conditions.shape,stop:progress.seedStop,arm});timing.batches=summary;
+      if(!baseline)writeFileSync(directory+'/seed-batch-server.jsonl',perBatch.map(row=>JSON.stringify(row)+'\n').join(''),{mode:0o600});
+    } catch {collectionFailures.push('seed-timing.jsonl');}
+    // Every expected timing row must be present, with clock rows and server times in the instrumented arm.
+    if(timing.batches)collectionFailures.push(...batchSummaryFailures(timing.batches));
+  });
+  const {samplers,hostSamples:host,dbLogStream,collectionFailures}=collection;
+  const {batches}=timing;
   const overhead={
     instrumentationEffect:baseline?'baseline-arm':'unevaluated',
     instrumentationEffectNote:baseline
@@ -360,19 +334,32 @@ async function collectSeedDiagnostic(control: RunControl, preflightResult: Await
     hostCommands:host?.commands ?? null,hostSampleMs:host?.sampleMs ?? null,seedSeconds:(endedAtMs-startedAtMs)/1000,
     recorderMs:batches?.recorderMs ?? null,batches};
   json('summary.json',{status:'NOT EVALUATED',acceptance:false,attempts:[],...marked,load,arm,conditions,
-    infrastructureFailure:progress.interrupted || !!progress.seedStop || collectionFailures.length>0,seedStop:progress.seedStop,collectionFailures,
-    collectionMissing:samplers?.missing ?? [],samplers:samplers??null,hostSamples:host??null,dbLogStream:dbLogStream??null,vmLogs,hostLog,overhead});
+    infrastructureFailure:progress.interrupted || !!progress.seedStop || collectionFailures.length>0,seedStop:progress.seedStop,...collection,overhead});
   if(progress.seedStop)throw seedError;
   checkpoint();
   if(collectionFailures.length)throw new Error('Seed diagnostic record collection failed');
 }
 
-async function seedFixture(control: RunControl) {
-  const { config, root, worker, artifact, json, progress, remote, upload } = control;
-  try {await worker(config.db,'seed',0,0,90000000);}
+async function seedFixture(control: RunControl, secrets: string[]) {
+  const { config, root, worker, artifact, json, progress, remote, upload, checkpoint } = control;
+  const seed=()=>worker(config.db,'seed',0,0,90_000_000);
+  try {
+    if(control.plan.instrumentSeed) {
+      await instrumentFormalSeed(seedCollectors(control,secrets),seed,record=>{
+        progress.seedInstrumentation=record;
+        if(record.collectionFailures.length)try {json('seed-instrumentation-failure.json',{collectionFailures:record.collectionFailures});}
+        catch {console.error('Seed instrumentation failure record could not be written');}
+        try {json('metadata.json',{...JSON.parse(readFileSync(config.output+'/metadata.json','utf8')),seedInstrumentation:record});}
+        catch {console.error('Seed instrumentation metadata could not be written');}
+      });
+      checkpoint();
+      // The collectors must finish while PostgreSQL is still running.
+      await worker(config.db,'snapshot',0,0,90_000_000);
+    } else await seed();
+  }
   catch(error) {
     try {
-      mkdirSync(`${config.output}/formal`,{mode:0o700});
+      mkdirSync(`${config.output}/formal`,{mode:0o700,recursive:true});
       await artifact(config.db,'formal/seed-timing.jsonl',`${config.output}/formal/seed-timing.jsonl`);
     } catch {
       json('seed-timing-transfer-failure.json',{remoteRoot:root,operation:'transfer:formal/seed-timing.jsonl'});
@@ -389,9 +376,9 @@ async function seedFixture(control: RunControl) {
 }
 
 function recordFixture(control: RunControl, common: Awaited<ReturnType<typeof preflight>>['common'], imageId: string) {
-  const { config, id, json } = control;
+  const { config, id, json, progress } = control;
   const { label, load, pilot, totalArms, overhead, patchSha256 } = control.plan;
-  json('metadata.json',{id,mode:config.mode,label,load,pilot,limits:common.limits,sha:config.sha,harnessSha256:createHash('sha256').update(readFileSync(`${config.output}/harness.tgz`)).digest('hex'),imageDigest:imageId,scenario:config.scenario,attempts:totalArms,...(overhead?{pairs:pilot?0:3,patchSha256}:{}),imageArms:common.localImages?imageArms(common.localImages,control.plan):undefined,images:{postgres:common.postgres,k6:common.k6,caddy:common.caddy},sampleExtension:pilot?'Pilot only: 15 s ramp, 15 s warm-up, configured short core':overhead?'none; core is minute 10–15':config.mode==='formal'?'Minutes 40-44 supplement the fixed minute-10–40 core to exceed 10,000 aggregate create/renew samples at unchanged rates.':'none',tls:'Per-run Caddy internal CA; generator SSL_CERT_FILE=/ca.crt, Node NODE_EXTRA_CA_CERTS. Verification enabled.',deferredScenarios});
+  json('metadata.json',{id,mode:config.mode,label,load,pilot,limits:common.limits,sha:config.sha,harnessSha256:createHash('sha256').update(readFileSync(`${config.output}/harness.tgz`)).digest('hex'),imageDigest:imageId,scenario:config.scenario,attempts:totalArms,...(overhead?{pairs:pilot?0:3,patchSha256}:{}),imageArms:common.localImages?imageArms(common.localImages,control.plan):undefined,images:{postgres:common.postgres,k6:common.k6,caddy:common.caddy},sampleExtension:pilot?'Pilot only: 15 s ramp, 15 s warm-up, configured short core':overhead?'none; core is minute 10–15':config.mode==='formal'?'Minutes 40-44 supplement the fixed minute-10–40 core to exceed 10,000 aggregate create/renew samples at unchanged rates.':'none',tls:'Per-run Caddy internal CA; generator SSL_CERT_FILE=/ca.crt, Node NODE_EXTRA_CA_CERTS. Verification enabled.',seedInstrumentation:progress.seedInstrumentation,deferredScenarios});
 }
 
 async function runAttempt(control: RunControl, attempt: number, directory: string, results: unknown[]) {
@@ -506,7 +493,7 @@ export async function run(config:Config, runtime:Runtime=defaultRuntime) {
       await collectSeedDiagnostic(control,fixture,imageId);
       return {scenario:config.scenario,acceptance:false,infrastructureFailure:progress.statusWriteFailed,attempts:results};
     }
-    await seedFixture(control);
+    await seedFixture(control,[fixture.common.dbPassword,fixture.common.appPassword,fixture.common.setupToken]);
     recordFixture(control,fixture.common,imageId);
     await runAttempts(control,results);
     if(pilot)json('pilot.json',{pilot:true,acceptance:false,...results[0] as object});

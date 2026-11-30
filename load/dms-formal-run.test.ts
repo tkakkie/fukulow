@@ -6,7 +6,8 @@ import { resolve } from 'node:path';
 import type { Config } from './dms-formal-config.ts';
 import { judge } from './dms-formal-judgment.ts';
 import { spawnSync } from 'node:child_process';
-import { abortSettleMs, cleanupReserveMs, collectionEndMs, collectionSlackMs, dbLogCommand, dbLogTimeoutMs, hostStopMaxMs, localCleanupMs, run, samplerStopEndMs, seedDbLogMs, type Runtime } from './dms-formal-run.ts';
+import { cleanupReserveMs, collectionEndMs, collectionSlackMs, dbLogCommand, dbLogTimeoutMs, localCleanupMs, run, type Runtime } from './dms-formal-run.ts';
+import { abortSettleMs, hostStopMaxMs, samplerStopEndMs, seedDbLogMs } from './dms-formal-seed-instrumentation.ts';
 import type { Command } from './dms-formal-exec.ts';
 import { kernelFiles, snapshotsPerSession, stopTiming } from './dms-formal-seed-samplers.ts';
 import { checkout, inspectImage, temporary, testImage } from './dms-formal-run-fixture.ts';
@@ -70,6 +71,10 @@ function lifecycle(t:Parameters<typeof temporary>[0],failTransfer=false) {
   const config:Config={app:'app',db:'db',generator:'generator',sha:'a'.repeat(40),output:path+'/output',scenario:'main',attempts:3,mode:'formal'};
   let failed=false;
   const runtime:Runtime={on:()=>{},off:()=>{},transfer:async()=>{},exec:async command=>{
+    if(command.log?.endsWith('/sampler-raw/db-kernel.txt.raw')) {
+      const scratch=resolve(command.log,'../..');
+      t.after(()=>rmSync(scratch,{recursive:true,force:true}));
+    }
     const text=command.args.join(' ');events.push(text);
     try {statuses.push(JSON.parse(readFileSync(config.output+'/status.json','utf8')));}catch{}
     if(command.args.includes('-G'))return {code:0,stdout:'hostname example.invalid\n'};
@@ -83,7 +88,7 @@ function lifecycle(t:Parameters<typeof temporary>[0],failTransfer=false) {
       if(failTransfer && !failed && dest.endsWith('/summary.tgz')) {failed=true;throw new Error('summary transfer failed');}
       if(dest.includes('/preflight-'))writeFileSync(dest,JSON.stringify({machine:dest}));
       else if(dest.endsWith('/image.json')||dest.endsWith('/db-image.json'))writeFileSync(dest,JSON.stringify([{Id:'sha256:stub'}]));
-      else if(command.args.at(-2)!.endsWith('/formal')) {mkdirSync(dest+'/formal');for(let i=0;i<10;i++)writeFileSync(dest+'/formal/org-'+i+'.json','{}');}
+      else if(command.args.at(-2)!.endsWith('/formal')) {mkdirSync(dest+'/formal',{recursive:true});for(let i=0;i<10;i++)writeFileSync(dest+'/formal/org-'+i+'.json','{}');}
       else writeFileSync(dest,'stub');
     }
     return {code:0,stdout:text.includes('du -sb')?'1':''};
@@ -139,6 +144,9 @@ test('pool-overhead seed failure retains partial timing evidence without startin
   };
   await assert.rejects(run(config,runtime),/ssh failed \(exit 1\)/);
   assert.equal(events.filter(event=>event.includes("'seed'")).length,1);
+  const starts=events.filter(event=>event.includes("'fukulow-sampler'")||event.includes("'db-log-follow'"));
+  assert.equal(starts.length,3);
+  assert.ok(starts.every(event=>event.includes(" db 'timeout' ")));
   assert.ok(!events.some(event=>event.includes("'restore'")));
   assert.equal(events.filter(event=>event.includes(' cleanup && timeout')).length,3);
   assert.equal(readFileSync(config.output+'/formal/seed-timing.jsonl','utf8'),timing);

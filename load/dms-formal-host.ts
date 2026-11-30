@@ -22,7 +22,7 @@ import { reportPilot } from './dms-formal-pilot.ts';
 import { reportAttempt } from './dms-formal-results.ts';
 import { failureDetails, restoreSpace, workerLog, writeDiagnostic, type DiagnosticWriter, type ProbeDocker } from './dms-formal-diagnostics.ts';
 import { postgresCommand, seedRehearsal } from './dms-formal-seed-diagnostic.ts';
-export type HostState = { seedDiagnostic?:boolean; seedBaseline?:boolean; seedRehearsal?:boolean; target?:'local'|'ssh';loadScale?:string;limits:LocalLimits;sourceCheckout?:string;localRoot?:string;pilot?:boolean;pilotSeconds?:number;localImages?:LocalImages;label?:string; overhead?:boolean; patchSha256?:string; id: string; sha: string; role: 'app' | 'db' | 'generator'; mode: 'formal' | 'smoke'; scenario: MixedScenario; appAddress: string; dbAddress: string; dbPassword: string; appPassword: string; setupToken: string; k6: string; postgres: string; caddy: string; nodeVersion: string; generatorTarget:string; attempts:number };
+export type HostState = { seedInstrumentation?:true; seedDiagnostic?:boolean; seedBaseline?:boolean; seedRehearsal?:boolean; target?:'local'|'ssh';loadScale?:string;limits:LocalLimits;sourceCheckout?:string;localRoot?:string;pilot?:boolean;pilotSeconds?:number;localImages?:LocalImages;label?:string; overhead?:boolean; patchSha256?:string; id: string; sha: string; role: 'app' | 'db' | 'generator'; mode: 'formal' | 'smoke'; scenario: MixedScenario; appAddress: string; dbAddress: string; dbPassword: string; appPassword: string; setupToken: string; k6: string; postgres: string; caddy: string; nodeVersion: string; generatorTarget:string; attempts:number };
 const root = resolve(import.meta.dirname,'../..');
 const statePath = `${root}/state.json`;
 let cleaning = false;
@@ -185,7 +185,10 @@ async function seed(s: HostState) {
   if(Object.entries(expected).some(([key,value])=>actual[key]!==value))throw new Error('Seed row counts differ from the explicit fixture/probe additions');
   save(`${root}/seed-counts.json`,seeded);
   save(`${root}/seed-duration.json`,{ms:Date.now()-started});
-  if(s.seedDiagnostic)return;
+  if(!s.seedDiagnostic && !s.seedInstrumentation)await snapshot(s);
+}
+
+async function snapshot(s: HostState) {
   await docker([...compose(s),'stop','db']);
   await docker(['volume','create','--label',`dm-formal=${s.id}`,`${s.id}-snapshot`]);
   await copyVolume(execute,s.id,0,s.id+'-data',s.id+'-snapshot',s.target==='local'?s.postgres.replace(/:[^/:@]+@/,'@'):s.postgres,false,s.target==='local');
@@ -462,6 +465,7 @@ async function main() {
     case 'database': await database(s); break;
     case 'app': await app(s); break;
     case 'seed': await seed(s); break;
+    case 'snapshot': return snapshot(s);
     case 'stop-workers': await stopRecordedGroups(root); break;
     case 'stop-copy': await removeCopy(execute,`${s.id}-copy-${attempt}`); break;
     case 'ship': return ship(s,attempt);
@@ -480,7 +484,7 @@ async function main() {
   }
 }
 const workerSteps = new Set([
-  'preflight','rtt','build','stage-local-images','stop-generators','prepare-generator','database','app','seed','stop-workers',
+  'preflight','rtt','build','stage-local-images','stop-generators','prepare-generator','database','app','seed','snapshot','stop-workers',
   'stop-copy','ship','overhead-arm','reduce','restore','retain-raw','stop-app','start-app','observe',
   'generators','durable','cleanup','erase',
 ]);
