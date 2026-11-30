@@ -15,9 +15,22 @@ import {
   summarizeReportChannelReads,
   type CapturedReadMark,
 } from './read-reasons.ts'
-import { summarizeCell, type ApiTiming, type CellSummary, type RunMetrics } from './first-paint-summary.ts'
+import {
+  summarizeCell,
+  type ApiTiming,
+  type CellSummary,
+  type NetworkProfileLabel,
+  type RunMetrics,
+} from './first-paint-summary.ts'
 
-export { summarizeCell, type ApiTiming, type CellSummary, type PercentileSummary, type RunMetrics } from './first-paint-summary.ts'
+export {
+  summarizeCell,
+  type ApiTiming,
+  type CellSummary,
+  type NetworkProfileLabel,
+  type PercentileSummary,
+  type RunMetrics,
+} from './first-paint-summary.ts'
 
 const external = process.env.FIRST_PAINT_EXTERNAL === '1'
 const targetDomain = process.env.FIRST_PAINT_DOMAIN ?? 'localhost'
@@ -42,6 +55,72 @@ const cdpThrottleProfile = {
   uploadThroughput: 93_750,
 } as const
 const viewport = { width: 1280, height: 800 } as const
+
+export type NetworkProfile = {
+  label: NetworkProfileLabel
+  rttMs: number | null
+  cdp: {
+    offline: false
+    latency: number
+    downloadThroughput: number
+    uploadThroughput: number
+  } | null
+}
+
+export function parseNetworkProfiles(rawRttList: string | undefined): NetworkProfile[] {
+  const trimmed = rawRttList?.trim()
+  if (!trimmed) {
+    return [
+      { label: 'unthrottled', rttMs: null, cdp: null },
+      {
+        label: 'throttled',
+        rttMs: cdpThrottleProfile.latency,
+        cdp: {
+          offline: cdpThrottleProfile.offline,
+          latency: cdpThrottleProfile.latency,
+          downloadThroughput: cdpThrottleProfile.downloadThroughput,
+          uploadThroughput: cdpThrottleProfile.uploadThroughput,
+        },
+      },
+    ]
+  }
+  const seen = new Set<number>()
+  const profiles: NetworkProfile[] = []
+  for (const token of trimmed.split(',')) {
+    const part = token.trim()
+    if (!/^\d+$/.test(part)) {
+      throw new Error(`Invalid FIRST_PAINT_RTT_MS value "${part}"; expected comma-separated non-negative integers (e.g. 0,80,250).`)
+    }
+    const rttMs = Number(part)
+    if (seen.has(rttMs)) continue
+    seen.add(rttMs)
+    profiles.push({
+      label: `rtt-${rttMs}ms`,
+      rttMs,
+      cdp: rttMs === 0 ? null : { offline: false, latency: rttMs, downloadThroughput: -1, uploadThroughput: -1 },
+    })
+  }
+  return profiles
+}
+
+export type RelabelGeometrySample = {
+  bodyOffsetDeltaPx: number
+  metaHeightDeltaPx: number
+  rowHeightDeltaPx: number
+  maxDeltaPx: number
+}
+
+export function computeNameUpdateLayoutShift(input: {
+  relabelGeometrySamples: ReadonlyArray<RelabelGeometrySample>
+}): number {
+  let maxShift = 0
+  for (const sample of input.relabelGeometrySamples) {
+    if (Number.isFinite(sample.maxDeltaPx) && sample.maxDeltaPx > maxShift) {
+      maxShift = sample.maxDeltaPx
+    }
+  }
+  return Number(maxShift.toFixed(6))
+}
 
 export const DIRECTORY_API_PATH = '/api/v1/orgs/{org}/members'
 export const AUTHOR_LOOKUP_API_PATH = '/api/v1/orgs/{org}/message-authors'
@@ -169,7 +248,12 @@ export function installFirstPaintProbe({
     fcpMs: null as number | null,
     timelineVisibleMs: null as number | null,
     timelinePaintedMs: null as number | null,
+    firstPlaceholderRowMs: null as number | null,
     firstNamedRowMs: null as number | null,
+    lastNameUpdateMs: null as number | null,
+    lastNameUpdatePaintedMs: null as number | null,
+    relabelGeometrySamples: [] as RelabelGeometrySample[],
+    relabelGeometryExcluded: { detached: 0, zeroRect: 0 },
     wsConnectStartMs: null as number | null,
     wsOpenMs: null as number | null,
     wsSubscribeSentMs: null as number | null,
@@ -185,6 +269,45 @@ export function installFirstPaintProbe({
       }
     }
   }).observe({ type: 'paint', buffered: true })
+
+  type TrackedRowGeometry = {
+    isPlaceholder: boolean
+    rowHeight: number
+    metaHeight: number
+    contentOffset: number
+  }
+  const trackedRows = new WeakMap<Element, TrackedRowGeometry>()
+
+  const isZeroRect = (rect: DOMRect | null): boolean =>
+    !rect ||
+    !Number.isFinite(rect.height) ||
+    rect.height <= 0 ||
+    (typeof rect.width === 'number' && (!Number.isFinite(rect.width) || rect.width <= 0))
+
+  const measureRowGeometry = (
+    row: Element,
+  ):
+    | { ok: true; rowHeight: number; metaHeight: number; contentOffset: number }
+    | { ok: false; reason: 'detached' | 'zeroRect' } => {
+    if ('isConnected' in row && !row.isConnected) {
+      return { ok: false, reason: 'detached' }
+    }
+    const rowRect = typeof row.getBoundingClientRect === 'function' ? row.getBoundingClientRect() : null
+    const meta = row.querySelector('.ui-message-row__meta')
+    const content = row.querySelector('.ui-message-row__content')
+    const metaRect = meta && typeof meta.getBoundingClientRect === 'function' ? meta.getBoundingClientRect() : null
+    const contentRect = content && typeof content.getBoundingClientRect === 'function' ? content.getBoundingClientRect() : null
+    if (isZeroRect(rowRect) || isZeroRect(metaRect) || isZeroRect(contentRect)) {
+      return { ok: false, reason: 'zeroRect' }
+    }
+    const rowHeight = rowRect!.height
+    const metaHeight = metaRect!.height
+    const contentOffset =
+      Number.isFinite(contentRect!.top) && Number.isFinite(rowRect!.top)
+        ? contentRect!.top - rowRect!.top
+        : 0
+    return { ok: true, rowHeight, metaHeight, contentOffset }
+  }
 
   const isVisibleRow = (el: Element): boolean => {
     if (
@@ -217,16 +340,82 @@ export function installFirstPaintProbe({
         })
       }
     }
-    if (state.firstNamedRowMs === null) {
-      const senders = document.querySelectorAll('.timeline-list .timeline-list__item .ui-message-row__sender')
-      if (
-        Array.from(senders).some((el) => {
-          if (!isVisibleRow(el)) return false
-          const text = (el.textContent ?? '').trim()
-          return text.length > 0 && text !== 'メンバー'
-        })
-      ) {
+    // Track each row element through メンバー -> named and retain numeric geometry deltas only.
+    const rows = document.querySelectorAll('.timeline-list .timeline-list__item')
+    for (const row of Array.from(rows)) {
+      const sender = row.querySelector('.ui-message-row__sender')
+      if (!sender || !isVisibleRow(sender)) continue
+      const text = (sender.textContent ?? '').trim()
+      const isPlaceholder = text === 'メンバー'
+      const isNamed = !isPlaceholder && text.length > 0
+      if (!isPlaceholder && !isNamed) continue
+      if (isPlaceholder && state.firstPlaceholderRowMs === null) {
+        state.firstPlaceholderRowMs = performance.now()
+      }
+      if (isNamed && state.firstNamedRowMs === null) {
         state.firstNamedRowMs = performance.now()
+      }
+      const prev = trackedRows.get(row)
+      if (!prev) {
+        const measured = measureRowGeometry(row)
+        if (measured.ok) {
+          trackedRows.set(row, {
+            isPlaceholder,
+            rowHeight: measured.rowHeight,
+            metaHeight: measured.metaHeight,
+            contentOffset: measured.contentOffset,
+          })
+        }
+      } else if (prev.isPlaceholder && isNamed) {
+        const after = measureRowGeometry(row)
+        if (!after.ok) {
+          state.relabelGeometryExcluded[after.reason] += 1
+          trackedRows.delete(row)
+          continue
+        }
+        const deltaFrom = (curr: { rowHeight: number; metaHeight: number; contentOffset: number }): RelabelGeometrySample => {
+          const bodyOffsetDeltaPx = Number(Math.abs(curr.contentOffset - prev.contentOffset).toFixed(6))
+          const metaHeightDeltaPx = Number(Math.abs(curr.metaHeight - prev.metaHeight).toFixed(6))
+          const rowHeightDeltaPx = Number(Math.abs(curr.rowHeight - prev.rowHeight).toFixed(6))
+          const maxDeltaPx = Number(Math.max(bodyOffsetDeltaPx, metaHeightDeltaPx, rowHeightDeltaPx).toFixed(6))
+          return { bodyOffsetDeltaPx, metaHeightDeltaPx, rowHeightDeltaPx, maxDeltaPx }
+        }
+        const sample = deltaFrom(after)
+        state.relabelGeometrySamples.push(sample)
+        trackedRows.set(row, {
+          isPlaceholder: false,
+          rowHeight: after.rowHeight,
+          metaHeight: after.metaHeight,
+          contentOffset: after.contentOffset,
+        })
+        state.lastNameUpdateMs = performance.now()
+        state.lastNameUpdatePaintedMs = null
+        requestAnimationFrame(() => {
+          const painted = measureRowGeometry(row)
+          if (!painted.ok) {
+            state.relabelGeometryExcluded[painted.reason] += 1
+            const idx = state.relabelGeometrySamples.indexOf(sample)
+            if (idx !== -1) state.relabelGeometrySamples.splice(idx, 1)
+            state.lastNameUpdatePaintedMs = performance.now()
+            return
+          }
+          const paintedDelta = deltaFrom(painted)
+          sample.bodyOffsetDeltaPx = Math.max(sample.bodyOffsetDeltaPx, paintedDelta.bodyOffsetDeltaPx)
+          sample.metaHeightDeltaPx = Math.max(sample.metaHeightDeltaPx, paintedDelta.metaHeightDeltaPx)
+          sample.rowHeightDeltaPx = Math.max(sample.rowHeightDeltaPx, paintedDelta.rowHeightDeltaPx)
+          sample.maxDeltaPx = Math.max(sample.maxDeltaPx, paintedDelta.maxDeltaPx)
+          state.lastNameUpdatePaintedMs = performance.now()
+        })
+      } else if (prev.isPlaceholder && isPlaceholder) {
+        const measured = measureRowGeometry(row)
+        if (measured.ok) {
+          trackedRows.set(row, {
+            isPlaceholder: true,
+            rowHeight: measured.rowHeight,
+            metaHeight: measured.metaHeight,
+            contentOffset: measured.contentOffset,
+          })
+        }
       }
     }
   }
@@ -391,7 +580,12 @@ export async function extractRunMetricsInPage(args: {
         fcpMs: number
         timelineVisibleMs: number
         timelinePaintedMs: number
+        firstPlaceholderRowMs?: number | null
         firstNamedRowMs: number | null
+        lastNameUpdateMs?: number | null
+        lastNameUpdatePaintedMs?: number | null
+        relabelGeometrySamples?: RelabelGeometrySample[]
+        relabelGeometryExcluded?: { detached: number; zeroRect: number }
         wsConnectStartMs: number
         wsOpenMs: number
         wsSubscribeSentMs: number
@@ -492,6 +686,26 @@ export async function extractRunMetricsInPage(args: {
     cursor = cursor.latestEndedBefore ? byLabel.get(cursor.latestEndedBefore) : undefined
   }
 
+  if (
+    s.lastNameUpdateMs != null &&
+    s.lastNameUpdatePaintedMs == null &&
+    typeof requestAnimationFrame === 'function'
+  ) {
+    await new Promise<void>((resolve) => {
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+    })
+  }
+
+  let nameUpdateLayoutShift = 0
+  if (Array.isArray(s.relabelGeometrySamples)) {
+    for (const sample of s.relabelGeometrySamples) {
+      if (Number.isFinite(sample.maxDeltaPx) && sample.maxDeltaPx > nameUpdateLayoutShift) {
+        nameUpdateLayoutShift = sample.maxDeltaPx
+      }
+    }
+    nameUpdateLayoutShift = Number(nameUpdateLayoutShift.toFixed(6))
+  }
+
   return {
     run: args.run,
     ttfbMs: Number((nav?.responseStart ?? 0).toFixed(2)),
@@ -512,6 +726,13 @@ export async function extractRunMetricsInPage(args: {
     timelineVisibleMs: Number(s.timelineVisibleMs.toFixed(2)),
     timelinePaintedMs: Number(s.timelinePaintedMs.toFixed(2)),
     firstNamedRowMs: s.firstNamedRowMs !== null ? Number(s.firstNamedRowMs.toFixed(2)) : null,
+    nameUpdateLayoutShift,
+    relabelGeometryExcluded: s.relabelGeometryExcluded
+      ? {
+          detached: Number(s.relabelGeometryExcluded.detached) || 0,
+          zeroRect: Number(s.relabelGeometryExcluded.zeroRect) || 0,
+        }
+      : { detached: 0, zeroRect: 0 },
     apiCalls,
     channelReadMarks,
     timingChain: chain,
@@ -597,7 +818,7 @@ async function measurePageLoad(
   baseUrl: string,
   targetPath: string,
   cache: 'cold' | 'warm',
-  network: 'unthrottled' | 'throttled',
+  network: NetworkProfile,
   runNumber: number,
 ): Promise<RunMetrics> {
   const page = await context.newPage()
@@ -610,12 +831,12 @@ async function measurePageLoad(
     if (cache === 'cold') {
       await cdp.send('Network.clearBrowserCache')
     }
-    if (network === 'throttled') {
+    if (network.cdp !== null) {
       await cdp.send('Network.emulateNetworkConditions', {
-        offline: cdpThrottleProfile.offline,
-        latency: cdpThrottleProfile.latency,
-        downloadThroughput: cdpThrottleProfile.downloadThroughput,
-        uploadThroughput: cdpThrottleProfile.uploadThroughput,
+        offline: network.cdp.offline,
+        latency: network.cdp.latency,
+        downloadThroughput: network.cdp.downloadThroughput,
+        uploadThroughput: network.cdp.uploadThroughput,
       })
     }
 
@@ -774,7 +995,8 @@ async function main(): Promise<void> {
           { label: '/', path: '/' },
           { label: '/o/:org/c/:channel', path: directChannelPath },
         ]
-        const networks: Array<'unthrottled' | 'throttled'> = ['unthrottled', 'throttled']
+        const networkProfiles = parseNetworkProfiles(process.env.FIRST_PAINT_RTT_MS)
+        const unthrottledProfile: NetworkProfile = { label: 'unthrottled', rttMs: null, cdp: null }
 
         console.log(`Running ${warmupRuns} warm-up navigations to stabilize PostgreSQL buffer/plan cache...`)
         const warmupMetrics: RunMetrics[] = []
@@ -784,7 +1006,7 @@ async function main(): Promise<void> {
         })
         try {
           for (let w = 1; w <= warmupRuns; w++) {
-            warmupMetrics.push(await measurePageLoad(warmupCtx, baseUrl, '/', 'warm', 'unthrottled', w))
+            warmupMetrics.push(await measurePageLoad(warmupCtx, baseUrl, '/', 'warm', unthrottledProfile, w))
           }
         } finally {
           await warmupCtx.close()
@@ -793,11 +1015,11 @@ async function main(): Promise<void> {
         const rawCells: Record<string, RunMetrics[]> = {}
         const summaries: CellSummary[] = []
 
-        for (const net of networks) {
+        for (const net of networkProfiles) {
           for (const p of paths) {
             const coldRuns: RunMetrics[] = []
             const warmRuns: RunMetrics[] = []
-            console.log(`Measuring path=${p.label} network=${net} (${runsPerCell} cold + ${runsPerCell} warm runs)...`)
+            console.log(`Measuring path=${p.label} network=${net.label} (${runsPerCell} cold + ${runsPerCell} warm runs)...`)
 
             for (let i = 1; i <= runsPerCell; i++) {
               const context = await browser.newContext({
@@ -814,12 +1036,12 @@ async function main(): Promise<void> {
               }
             }
 
-            const coldKey = `${p.label}|${net}|cold`
-            const warmKey = `${p.label}|${net}|warm`
+            const coldKey = `${p.label}|${net.label}|cold`
+            const warmKey = `${p.label}|${net.label}|warm`
             rawCells[coldKey] = coldRuns
             rawCells[warmKey] = warmRuns
-            summaries.push(summarizeCell(p.label, p.path, net, 'cold', coldRuns))
-            summaries.push(summarizeCell(p.label, p.path, net, 'warm', warmRuns))
+            summaries.push(summarizeCell(p.label, p.path, net.label, 'cold', coldRuns))
+            summaries.push(summarizeCell(p.label, p.path, net.label, 'warm', warmRuns))
           }
         }
 
@@ -859,6 +1081,9 @@ async function main(): Promise<void> {
             membersInOrgA: 10_000,
           },
           cdpThrottleProfile,
+          ...(process.env.FIRST_PAINT_RTT_MS?.trim()
+            ? { rttProfilesMs: networkProfiles.map((n) => n.rttMs) }
+            : {}),
           viewport,
           runsPerCell,
           warmupRuns,
