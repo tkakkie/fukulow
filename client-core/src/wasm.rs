@@ -112,6 +112,8 @@ impl WasmCore {
         Ok(())
     }
     pub fn step(&mut self, input: &str) -> Result<String, JsValue> {
+        // The web bridge passes opaque references in confirmed Message bodies. The
+        // core carries the canonical version's reference and JS resolves its text.
         let input = serde_json::from_str(input).map_err(error)?;
         self.0.step(input).map_err(error)
     }

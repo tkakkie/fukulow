@@ -8,7 +8,10 @@ export function createValues() {
   const symbols = new Map<string, string>()
   function coreId(id: string): string {
     const uuid = fixtureUuid(id)
-    symbols.set(uuid, id)
+    // Canonical UUIDs round-trip by value. Recording each one retains the entire
+    // synthetic Message stream in the #466 harness.
+    if (uuid === id) symbols.delete(uuid)
+    else symbols.set(uuid, id)
     return uuid
   }
   function visit(value: unknown, encode: boolean, field = ''): unknown {
