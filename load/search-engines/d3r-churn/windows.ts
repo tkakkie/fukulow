@@ -60,7 +60,7 @@ export async function sends(resources: Names, images: Images, args: Options, bod
       }
       if (smoke) return;
       if (mark === 'prepared') {
-        baseline = tick(sql, 0).then(point => {
+        baseline = tick(sql, 0, 'W1').then(point => {
           save(`${args.out}/w1-k6-placement.json`, lanePlacement(resources.k6, 'client'));
           return point;
         });
@@ -71,14 +71,14 @@ export async function sends(resources: Names, images: Images, args: Options, bod
         sampling = (async () => {
           assert.ok(baseline, 'W1 preparation marker is missing');
           record(await baseline);
-          await sampleWindow(full.sendSeconds, clock, async second => record(await tick(sql, second)), stop.signal);
+          await sampleWindow(full.sendSeconds, clock, async second => record(await tick(sql, second, 'W1')), stop.signal);
         })();
         void sampling.catch(abort);
       } else {
         end = (async () => {
           assert.ok(sampling, 'W1 workload start marker is missing');
           await sampling;
-          const point = await tick(sql, full.sendSeconds);
+          const point = await tick(sql, full.sendSeconds, 'W1');
           save(`${args.out}/w1-end-sample.json`, point);
           return point;
         })();

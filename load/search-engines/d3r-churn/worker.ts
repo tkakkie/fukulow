@@ -27,7 +27,8 @@ export function worker(args: Options, resources: Names) {
 }
 
 async function run(args: Options, resources: Names, sqlGroups: SessionEvidence) {
-  const evidence: Evidence = {snapshots: [], windows: {}, checks: {}, errors: [], sqlGroups};
+  const diagnostics: NonNullable<Evidence['diagnostics']> = {};
+  const evidence: Evidence = {snapshots: [], diagnostics, windows: {}, checks: {}, errors: [], sqlGroups};
   const persist = () => save(join(args.out, 'evidence.json'), evidence);
   const smoke = args.mode === 'smoke';
   const note = (message: string) => console.log(`${stages[args.mode]} | ${message}`);
@@ -78,7 +79,9 @@ async function run(args: Options, resources: Names, sqlGroups: SessionEvidence) 
       },
       snapshot: async id => {
         note(`${id} snapshot`);
-        evidence.snapshots.push(await capture(resources.client, args.out, id, smoke));
+        const diagnostic = id === 'W0' || id === 'W1' ? (diagnostics[id] = {warmupPlans: []}) : undefined;
+        const w0 = evidence.snapshots.find(snapshot => snapshot.id === 'W0');
+        evidence.snapshots.push(await capture(resources.client, args.out, id, smoke, diagnostic, w0?.physical.visibility.heap_pages));
         persist();
         if (id === 'W1' || id === modelLabel) {
           evidence.checks![id] = await consistency(resources, messageCount, `${id} consistency`);

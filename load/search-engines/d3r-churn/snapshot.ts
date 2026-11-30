@@ -12,6 +12,8 @@ import { base, db, full, queries } from './design.ts';
 import { heap, lookup, maintenance, parseSample, sampleSql } from './sampler.ts';
 import type { SnapshotId } from './sequence.ts';
 import { withSession } from './session.ts';
+import { termStorage } from './term-storage.ts';
+import { warmupPlan, withWarmupPlans, type WarmupPlan } from './warmup-plans.ts';
 
 const physicalSql = `SELECT jsonb_build_object(
   'heap', (SELECT to_jsonb(t) FROM pgstattuple('${heap}') t),
@@ -93,8 +95,7 @@ async function warmSearch(container: string, dir: string, stage: string, page: s
   assert.equal(errors.length, 0, `${stage}: Search warm-up did not return a valid page`);
 }
 
-async function search(container: string, dir: string, stage: string, smoke: boolean) {
-  const {page} = productionPath();
+async function search(container: string, dir: string, stage: string, smoke: boolean, page: string) {
   // The 1M round warms one first page of each accepted query before collecting latency.
   await warmSearch(container, dir, stage, page);
   if (smoke) return {untimedQueries: queries.map(([query]) => query)};
@@ -116,7 +117,10 @@ async function search(container: string, dir: string, stage: string, smoke: bool
   return {latencies, plans, worstP95Ms: Math.max(...latencies.map(result => 'p95' in result ? result.p95 : NaN))};
 }
 
-export async function capture(container: string, destination: string, id: SnapshotId, smoke: boolean) {
+export type SnapshotDiagnostics = {storage?: Awaited<ReturnType<typeof termStorage>> | {status: 'error'}; warmupPlans: WarmupPlan[]};
+
+export async function capture(container: string, destination: string, id: SnapshotId, smoke: boolean,
+  diagnostics?: SnapshotDiagnostics, w0Blocks?: number) {
   const stage = `${id} snapshot`;
   const dir = `${destination}/${id.replaceAll(' ', '-').toLowerCase()}`;
   mkdirSync(dir);
@@ -124,16 +128,35 @@ export async function capture(container: string, destination: string, id: Snapsh
     const sample = parseSample(await owner(sampleSql, 'sample before search'));
     const samplePath = `${dir}/postgres-samples.json`;
     save(samplePath, {before: sample});
-    try {
-      const result = {id, sample, physical: physical(await owner(physicalSql, 'inspect storage'))};
-      save(`${dir}/storage.json`, result);
-      return {...result, search: await search(container, dir, stage, smoke)};
-    } finally {
+    const sampleAfter = async () => {
       let after;
       try { after = parseSample(await owner(sampleSql, 'sample after search')); }
       catch { /* The diagnostic sample must preserve the snapshot's original outcome. */ }
       save(samplePath, {before: sample, after});
+    };
+    let storage;
+    try {
+      storage = physical(await owner(physicalSql, 'inspect storage'));
+      save(`${dir}/storage.json`, {id, sample, physical: storage});
+    } catch (error) {
+      await sampleAfter();
+      throw error;
     }
+    if (diagnostics) {
+      try {
+        diagnostics.storage = await termStorage(container, stage, sample, storage.visibility,
+          id === 'W0' ? storage.visibility.heap_pages : w0Blocks);
+      } catch { diagnostics.storage = {status: 'error'}; }
+    }
+    const {page} = productionPath();
+    const measure = async () => {
+      try { return await search(container, dir, stage, smoke, page); }
+      finally { await sampleAfter(); }
+    };
+    // Run diagnostics after scored statements so the extra scans cannot warm their cache.
+    const measurements = diagnostics ? await withWarmupPlans(measure,
+      (raw, query) => warmupPlan(container, stage, page, raw, query), diagnostics.warmupPlans) : await measure();
+    return {id, sample, physical: storage, search: measurements};
   });
   save(`${dir}/snapshot.json`, evidence);
   return evidence;

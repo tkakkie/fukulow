@@ -8,7 +8,7 @@ import type { ModelPlan, runModel } from './model.ts';
 import { count, type Window } from './sampler.ts';
 import { snapshots } from './sequence.ts';
 import type { SendEvidence } from './send.ts';
-import type { Snapshot } from './snapshot.ts';
+import type { Snapshot, SnapshotDiagnostics } from './snapshot.ts';
 import type { WindowEvidence } from './windows.ts';
 import type { SessionEvidence } from './session-evidence.ts';
 
@@ -20,6 +20,7 @@ export type Evidence = {
   model?: ModelPlan & Awaited<ReturnType<typeof runModel>> & {plannedPerSecond: number | null};
   checks?: Partial<Record<'W1' | typeof modelLabel, Consistency>>;
   snapshots: Snapshot[];
+  diagnostics?: Partial<Record<'W0' | 'W1', SnapshotDiagnostics>>;
   windows: Partial<Record<Window, WindowEvidence & {seconds?: number}>>;
   sqlGroups?: SessionEvidence;
   errors: string[];

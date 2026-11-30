@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { modelLabel } from './design.ts';
-import { interval, lsnBytes, parseSample, sampleSql } from './sampler.ts';
+import { interval, lsnBytes, parseSample, sampleSql, tick, w1SampleSql } from './sampler.ts';
 import { heapFetches, physical } from './snapshot.ts';
 
 export function sample() {
   const at = '2026-11-28T00:00:00Z';
   const table = {n_tup_ins: 0, n_tup_upd: 0, n_live_tup: 120, n_dead_tup: 30, n_ins_since_vacuum: 28,
+    n_mod_since_analyze: 28, vacuum_count: 1, analyze_count: 1, last_vacuum: at, last_analyze: at,
     autovacuum_count: 2, autoanalyze_count: 1, last_autovacuum: at, last_autoanalyze: null,
     total_autovacuum_time: 100.5, total_autoanalyze_time: 20.3};
   return {at, lsn: '1/FFFFFFFE', dbBytes: 200, dbStatsReset: null,
@@ -17,6 +18,21 @@ export function sample() {
     bgwriter: {buffers_clean: 10, stats_reset: at}, wal: {wal_records: 20, stats_reset: at},
     activity: [{wait_event_type: 'Lock', wait_event: 'relation', state: 'active', count: 1}]};
 }
+
+test('W1 samples time and phase for the term heap and retains completed analyze times', async () => {
+  const raw = sample();
+  const point = await tick(async sql => {
+    assert.equal(sql, w1SampleSql);
+    assert.match(sql, /FROM pg_stat_progress_vacuum WHERE datname = current_database\(\) AND relid = 'public\.message_search_terms'::regclass/);
+    assert.match(sql, /FROM pg_stat_progress_analyze WHERE datname = current_database\(\) AND relid = 'public\.message_search_terms'::regclass/);
+    return JSON.stringify({...raw, analyze: [{phase: 'acquiring sample rows', pid: 4}]});
+  }, 300, 'W1');
+  assert.equal(point.sample.at, raw.at);
+  assert.deepEqual(point.sample.vacuum, [{phase: 'scanning heap'}]);
+  assert.deepEqual(point.sample.analyze, [{phase: 'acquiring sample rows'}]);
+  assert.equal(point.sample.terms.last_analyze, raw.at);
+  assert.equal(point.sample.terms.analyze_count, 1);
+});
 
 test('periodic samples preserve physical sizes, vacuum counters, progress and checkpoints', () => {
   const raw = sample();

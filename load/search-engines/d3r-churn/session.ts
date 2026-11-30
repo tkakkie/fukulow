@@ -7,6 +7,15 @@ import { cancellation, recordGroup } from './session-evidence.ts';
 const stderrCap = 4096;
 const marker = 'D3R_QUERY_DONE';
 
+export class SessionError extends Error {
+  readonly diagnostic: ReturnType<typeof cancellation>;
+
+  constructor(message: string, diagnostic: ReturnType<typeof cancellation>) {
+    super(message);
+    this.diagnostic = diagnostic;
+  }
+}
+
 export async function withSession<T>(container: string, db: string, app: boolean, stage: string,
   work: (sql: (text: string, label?: string) => Promise<string>) => Promise<T>,
   open: (file: string, args: string[]) => ChildProcessWithoutNullStreams = spawn) {
@@ -27,7 +36,7 @@ export async function withSession<T>(container: string, db: string, app: boolean
     recordGroup(group, start, diagnostic);
     const reason = timedOut ? `${timeouts.psql / 1000} s kill` : diagnostic.sqlstate ?
       `SQLSTATE ${diagnostic.sqlstate} (${diagnostic.reason})` : `exit code ${code ?? 'unavailable'}`;
-    return new Error(`${group}: psql ${reason}`);
+    return new SessionError(`${group}: psql ${reason}`, diagnostic);
   };
   let completed = false;
   let groupNumber = 0;
