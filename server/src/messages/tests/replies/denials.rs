@@ -230,7 +230,7 @@ async fn reply_stale_member_and_queued_access_loss_deny_send_retry_and_chain(poo
         let chain_auth = super::super::membership::captured_auth(&pool, &token).await;
         let held = delivery
             .admission(&pool)
-            .acquire(org, channel, true)
+            .acquire(org, channel, None)
             .await
             .unwrap();
         // A committed retry answers before admission (#306), so the queued send

@@ -1,4 +1,4 @@
-use sqlx::{PgConnection, PgPool, Postgres, pool::PoolConnection};
+use sqlx::{PgConnection, PgPool};
 
 /// The caller must consume the complete result, including implicit commit, on success.
 pub(crate) async fn detached_query<T>(
@@ -90,7 +90,7 @@ where
 }
 
 pub(super) struct TransactionConnection {
-    pub(super) connection: Option<PoolConnection<Postgres>>,
+    pub(super) connection: Option<super::Checkout>,
     pub(super) finished: bool,
     discard: Discard,
 }

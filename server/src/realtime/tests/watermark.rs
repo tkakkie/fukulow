@@ -767,3 +767,202 @@ async fn sixteen_concurrent_sends_leave_reserved_capacity_for_new_subscription(p
     drop(f);
     app_pool.close().await;
 }
+
+#[fukulow_test::test]
+async fn watermark_timing_callers(pool: PgPool) {
+    use crate::observability::watermark_timing::TimingFixture;
+    use hooks::Phase;
+    let f = fixture(&pool).await;
+    let timing = TimingFixture::new();
+    let socket_timing = timing.clone();
+    let router = Router::new()
+        .route(
+            "/api/v1/orgs/{org}/ws",
+            axum::routing::get(
+                move |State(state): State<AppState>, auth: Auth, ws: WebSocketUpgrade| {
+                    let timing = socket_timing.clone();
+                    async move {
+                        let permit = state.socket_gate.admit(auth.account_id).unwrap();
+                        let activity = state
+                            .message_delivery
+                            .channel_access
+                            .activity
+                            .register(&auth);
+                        ws.on_upgrade(move |mut socket| async move {
+                            timing
+                                .scope(async {
+                                    let mut conn =
+                                        connection::Connection::new(&state, &auth, permit);
+                                    if let Err(code) = conn
+                                        .run(
+                                            &mut socket,
+                                            activity,
+                                            connection::Lifecycle::default(),
+                                        )
+                                        .await
+                                    {
+                                        close(&mut socket, code).await;
+                                    }
+                                })
+                                .await;
+                        })
+                    }
+                },
+            ),
+        )
+        .with_state(f.state.clone());
+    let server = Server::start(router).await;
+    let mut socket = server.connect(&f.token).await;
+    subscribe(&mut socket, f.channel, 0).await;
+    ready(&mut socket, f.channel, 0).await;
+    let observed = |series: &[usize]| {
+        let counters = timing.counts();
+        for (index, count) in counters.into_iter().enumerate() {
+            assert_eq!(
+                count,
+                series.iter().filter(|&&item| item == index).count() as u64,
+                "series {index}"
+            );
+        }
+    };
+    observed(&[0, 3, 6, 9, 24, 27, 30, 33]);
+    let gap = messages::Message {
+        history_generation: Uuid::nil(),
+        id: Uuid::new_v4(),
+        channel_id: f.channel,
+        created_seq: 2,
+        version: 2,
+        deleted: false,
+        client_message_id: Uuid::new_v4(),
+        sender: f.member,
+        body: Some("synthetic live gap".into()),
+        created_at: "2026-12-02T00:00:00Z".into(),
+        topic_id: None,
+        reply_to: None,
+        reply_root_id: None,
+        mentions: None,
+    };
+    f.state.message_delivery.inject_live(
+        f.organization,
+        std::sync::Arc::new(messages::LiveMessage::new(gap).unwrap()),
+    );
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while timing.counts()[15] == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    // The live branch has no timed pool/SQL stages. The projection request uses the HTTP router.
+    let response = timing
+        .scope(request(
+            &f.app,
+            "GET",
+            &format!("/api/v1/channels/{}/messages", f.channel),
+            &f.token,
+            Value::Null,
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    observed(&[0, 3, 6, 9, 12, 15, 18, 21, 24, 27, 30, 33]);
+
+    let gate = hooks::register(f.channel, Phase::Registered, 0);
+    let mut second = server.connect(&f.token).await;
+    subscribe(&mut second, f.channel, 0).await;
+    gate.entered().await;
+    f.state.pool.close().await;
+    gate.release();
+    closed(&mut second, 1011).await;
+    observed(&[0, 0, 3, 3, 6, 9, 12, 15, 18, 21, 24, 25, 27, 30, 33]);
+}
+
+#[fukulow_test::test]
+async fn watermark_work_records_error_or_cancellation_only_in_active_stage(pool: PgPool) {
+    use crate::observability::watermark_timing::TimingFixture;
+    use futures_util::FutureExt;
+    use messages::WatermarkCaller::SubscriptionInitial;
+    let f = fixture(&pool).await;
+    let timing = TimingFixture::new();
+    timing
+        .scope(async {
+            // Admission needs a pool configured with reserved watermark capacity.
+            // Occupy all slots in the real app pool to stop precisely at acquire.
+            let mut occupied = Vec::new();
+            for _ in 0..f.state.pool.options().get_max_connections() {
+                occupied.push(f.state.pool.acquire().await.unwrap());
+            }
+            let mut pending = Box::pin(f.state.message_delivery.latest_seq(
+                &f.state.pool,
+                f.organization,
+                f.channel,
+                SubscriptionInitial,
+            ));
+            assert!(pending.as_mut().now_or_never().is_none());
+            drop(pending);
+            assert_eq!(timing.counts()[24..30], [0, 0, 1, 0, 0, 0]);
+            drop(occupied);
+        })
+        .await;
+    let organization = f.organization;
+    let channel = f.channel;
+    let mut lock = pool.acquire().await.unwrap();
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *lock)
+        .await
+        .unwrap();
+    sqlx::query(
+        "SELECT pg_advisory_lock(hashtextextended($1::uuid::text || '/' || $2::uuid::text, 135))",
+    )
+    .bind(organization)
+    .bind(channel)
+    .execute(&mut *lock)
+    .await
+    .unwrap();
+    timing
+        .scope(async {
+            let mut pending = Box::pin(f.state.message_delivery.latest_seq(
+                &f.state.pool,
+                organization,
+                channel,
+                SubscriptionInitial,
+            ));
+            let blocked = async {
+                while Blocked::Advisory(Advisory::SharedBehind(pid))
+                    .count(&pool)
+                    .await
+                    == 0
+                {
+                    tokio::task::yield_now().await;
+                }
+            };
+            tokio::select! {
+                result = tokio::time::timeout(Duration::from_secs(5), blocked) => result.unwrap(),
+                result = &mut pending => panic!("watermark finished at the barrier: {result:?}"),
+            }
+            drop(pending);
+            assert_eq!(timing.counts()[24..30], [1, 0, 1, 0, 0, 1]);
+        })
+        .await;
+    sqlx::query("SELECT pg_advisory_unlock_all()")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+
+    sqlx::query("ALTER TABLE channel_message_sequences RENAME TO withheld_watermark_sequences")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(
+        timing
+            .scope(f.state.message_delivery.latest_seq(
+                &f.state.pool,
+                organization,
+                channel,
+                SubscriptionInitial,
+            ))
+            .await
+            .is_err()
+    );
+    assert_eq!(timing.counts()[24..30], [2, 0, 1, 0, 1, 1]);
+    assert_eq!(timing.counts()[30..], [0; 6]);
+}

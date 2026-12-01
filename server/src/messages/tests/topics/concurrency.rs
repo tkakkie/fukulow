@@ -112,7 +112,11 @@ async fn topic_read_admission_rejection_returns_retry_after(pool: PgPool) {
         permits.push(
             delivery
                 .admission(&pool)
-                .acquire(org, channel, false)
+                .acquire(
+                    org,
+                    channel,
+                    Some(crate::messages::WatermarkCaller::Projection),
+                )
                 .await
                 .unwrap(),
         );

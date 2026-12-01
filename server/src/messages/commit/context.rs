@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 async fn begin(pool: &PgPool, organization: Uuid) -> Transaction {
     let permit = Admission::new(3)
-        .acquire(organization, Uuid::new_v4(), true)
+        .acquire(organization, Uuid::new_v4(), None)
         .await
         .unwrap();
     Transaction::begin(pool, permit, "BEGIN", Some(organization))

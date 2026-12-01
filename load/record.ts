@@ -13,6 +13,7 @@ import { loadRecipe } from './generator.ts';
 import { appEvidence, proxyEvidence, type AppEvidence, type ProxyEvidence } from './app-evidence.ts';
 import { harnessHashes } from './harness-core/provenance.ts';
 import { burstCpuEvidence } from './subscriptions-burst-cpu.ts';
+import { parseContainerIdentity } from './subscriptions-timing.ts';
 import { startBurstCpuSampler, type BurstCpuCapture } from './subscriptions-cpu-sampler.ts';
 import { awaitAggregateAfter, cgroupUsageUsec, cpuBetween, parseSubscriptionRun, sampledCpuInWindow, subscriptionReport,
   type CompetingLoad, type CpuSnapshot, type SubscriptionRun } from './subscriptions-record.ts';
@@ -58,6 +59,14 @@ const env = { ...inherited, LOAD_PROJECT: project, LOAD_PORT: port, LOAD_DB_PASS
 const compose = ['compose', '--env-file', '/dev/null', '-p', project, '-f', 'load/compose.yml'];
 const command = (file: string, args: string[]) => execFileSync(file, args, { env, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 }).trim();
 const docker = (...args: string[]) => command('docker', args);
+const inspectPoolSource = (container: string) => {
+  try {
+    const inspect = execFileSync('docker', ['inspect', '--format',
+      '[{{json .Id}},{{json .State.StartedAt}},{{json .RestartCount}}]', container],
+    { env, encoding: 'utf8', timeout: 2000, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'ignore'] });
+    return parseContainerIdentity(inspect);
+  } catch { return undefined; }
+};
 const sql = (query: string) => docker(...compose, 'exec', '-T', 'db', 'psql', '-U', 'fukulow', '-d', 'fukulow', '-Atc', query);
 const statsQuery = `SELECT coalesce(json_agg(t), '[]') FROM (
   SELECT queryid::text, toplevel, query, calls, total_exec_time, rows FROM pg_stat_statements
@@ -140,7 +149,7 @@ try {
       'web/scripts/first-paint-summary.ts', 'web/scripts/read-reasons.ts', 'web/scripts/measure-stats.ts', 'web/scripts/mixed-traces.ts',
       'web/scripts/measure-receive-path.ts', 'web/scripts/receive-cases.ts', 'load/harness-core/nearest-rank.ts', 'load/harness-core/provenance.ts', 'load/events.ts', 'web/src/api-schema.d.ts',
       'load/subscriptions.ts', 'load/subscriptions-plan.ts', 'load/subscriptions-outcomes.ts', 'load/subscriptions-attribution.ts', 'load/subscriptions-record.ts',
-      'load/subscriptions-burst-cpu.ts', 'load/subscriptions-cpu-sampler.ts']),
+      'load/subscriptions-burst-cpu.ts', 'load/subscriptions-cpu-sampler.ts', 'load/subscriptions-timing.ts', 'load/pool-stats-schema.ts']),
     commit: command('git', ['rev-parse', 'HEAD']), dirty: command('git', ['status', '--porcelain']),
     serverCommit: command('git', ['-C', env.LOAD_SERVER_SOURCE, 'rev-parse', 'HEAD']),
     serverDirty: command('git', ['-C', env.LOAD_SERVER_SOURCE, 'status', '--porcelain']),
@@ -211,6 +220,7 @@ try {
     FIRST_PAINT_DOMAIN: domain, FUKULOW_SETUP_TOKEN: env.LOAD_SETUP_TOKEN } : env;
   // Not `make load`: make reports k6's exit 99 (failed thresholds, a capacity result) as its own exit 2.
   const generatorCommand = firstPaint ? { file: process.execPath, args: ['web/scripts/first-paint.ts'] } : loadRecipe(generatorEnvironment);
+  const poolSourceBefore = subscriptionsMode ? inspectPoolSource(resourceNames.app) : undefined;
   generatorWindow = { startedAt: Date.now() };
   const generator = spawn(generatorCommand.file, generatorCommand.args,
     { env: generatorEnvironment, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -302,10 +312,11 @@ try {
       };
       const log = await awaitAggregateAfter(readAppLog, run.settledAt, 75_000,
         ms => new Promise(resolve => setTimeout(resolve, ms)));
+      const poolCapture = { before: poolSourceBefore, after: inspectPoolSource(resourceNames.app) };
       const cpuCapture = await burstCpuSampler?.result;
       const report = subscriptionReport(run, log, cpuBetween(cpuSnapshots.before, cpuSnapshots.after),
         sampledCpuInWindow(resources, resourceNames, markerHostAt.before ?? 0, markerHostAt.after ?? 0), competingLoad,
-        { pool: 'load/compose.yml sets no FUKULOW_DB_* override: the server defaults at serverCommit apply' }, readError);
+        { pool: 'load/compose.yml sets no FUKULOW_DB_* override: the server defaults at serverCommit apply' }, readError, poolCapture);
       const firstSendAt = report.outcomes.firstSentAt;
       subscriptions = {
         ...report,

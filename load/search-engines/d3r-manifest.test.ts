@@ -58,8 +58,28 @@ function pinnedV27(): ReturnType<typeof loadManifest> {
   return v27;
 }
 
+function pinnedV28(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('./manifest-v28.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '095a908201ca5bb29486ca9b04768c98809d5bd890b2e4d26865200994f1e31a');
+  const { sha256, frozen } = JSON.parse(text);
+  assert.equal(sha256, hash(JSON.stringify(frozen)));
+  return frozen;
+}
+
+test('v29 records measured sign-in scope with v28 conditions', () => {
+  const { version, date, sourceHashes, ...conditions } = loadManifest().frozen;
+  const { version: priorVersion, date: priorDate, sourceHashes: priorSources, ...priorConditions } = pinnedV28();
+  assert.equal(version, priorVersion + 1);
+  assert.deepEqual([priorDate, date], ['2026-12-01', '2026-12-02']);
+  assert.deepEqual(conditions, priorConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path), priorSources.map(source => source.path));
+  const before = new Map(priorSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r/manifest.ts', sources.auth]);
+});
+
 test('v28 records receipt discovery with v27 conditions', () => {
-  const {version, date, migrations, sourceHashes, ...conditions} = loadManifest().frozen;
+  const {version, date, migrations, sourceHashes, ...conditions} = pinnedV28();
   const {version: previousVersion, date: previousDate, migrations: previousMigrations,
     sourceHashes: previousSources, ...previousConditions} = pinnedV27().frozen;
   assert.equal(version, previousVersion + 1);

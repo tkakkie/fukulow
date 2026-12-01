@@ -160,7 +160,11 @@ async fn reply_chain_watermark_saturation_preserves_denial_precedence_and_retry_
         permits.push(
             delivery
                 .admission(&pool)
-                .acquire(org, private, false)
+                .acquire(
+                    org,
+                    private,
+                    Some(crate::messages::WatermarkCaller::Projection),
+                )
                 .await
                 .unwrap(),
         );

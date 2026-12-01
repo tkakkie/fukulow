@@ -149,7 +149,8 @@ async fn update_and_revoke(
     attempt: SecurityAttempt,
     permit: PasswordPermit,
 ) -> Result<Vec<Vec<u8>>, ApiError> {
-    let mut tx = crate::database::begin(pool).await?;
+    let mut checkout = crate::database::acquire(pool).await?;
+    let mut tx = sqlx::Connection::begin(&mut *checkout).await?;
     let stored = sqlx::query_scalar("SELECT password_hash FROM accounts WHERE id = $1 FOR UPDATE")
         .bind(auth.account_id)
         .fetch_optional(&mut *tx)

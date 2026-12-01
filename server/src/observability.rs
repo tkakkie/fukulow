@@ -21,6 +21,8 @@ use tracing_subscriber::{
 pub(crate) mod notice_permits;
 pub mod revocation_trace;
 mod revocation_trace_writer;
+pub(crate) mod watermark_timing;
+pub use watermark_timing::snapshot as watermark_timing_snapshot;
 
 pub const INTERVAL: Duration = Duration::from_secs(60);
 const REVOCATION_SAMPLE_INTERVAL: Duration = Duration::from_millis(250);
@@ -293,6 +295,13 @@ impl Metrics {
 }
 
 pub(crate) fn admission(kind: Admission) {
+    #[cfg(test)]
+    if TEST_ADMISSIONS
+        .try_with(|metrics| metrics.reject(kind))
+        .is_ok()
+    {
+        return;
+    }
     METRICS.reject(kind);
 }
 
@@ -384,3 +393,27 @@ pub(crate) fn internal_failure(kind: &'static str, failure_kind: &'static str) {
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+#[cfg(test)]
+tokio::task_local! {
+    static TEST_ADMISSIONS: Arc<Metrics>;
+}
+
+#[cfg(test)]
+pub(crate) async fn test_admission_counts<T>(body: impl Future<Output = T>) -> (T, [u64; 2]) {
+    let metrics = Arc::new(Metrics::new());
+    let result = TEST_ADMISSIONS.scope(metrics.clone(), body).await;
+    (
+        result,
+        [Admission::WatermarkChannel, Admission::WatermarkGlobal]
+            .map(|kind| metrics.admissions[kind as usize].load(Relaxed)),
+    )
+}
+
+#[cfg(feature = "internal-bench")]
+pub use watermark_timing::benchmark_stage;
+
+#[cfg(feature = "internal-bench")]
+pub fn with_benchmark_subscriber<T>(body: impl FnOnce() -> T) -> T {
+    tracing::subscriber::with_default(subscriber(std::io::sink, false, false), body)
+}

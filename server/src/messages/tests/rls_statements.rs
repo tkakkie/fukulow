@@ -97,7 +97,12 @@ async fn one_statement_paths_read_only_the_context_organization_under_rls(pool: 
                 let through = i64::try_from(10 * index + 3 * (modes + 1)).unwrap();
                 assert_eq!(
                     watermarks
-                        .latest_seq(&single, organization_id, channel_id)
+                        .latest_seq(
+                            &single,
+                            organization_id,
+                            channel_id,
+                            crate::messages::WatermarkCaller::Projection
+                        )
                         .await
                         .unwrap(),
                     through,
