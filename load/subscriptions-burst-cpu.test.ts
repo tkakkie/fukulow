@@ -66,3 +66,31 @@ test('telemetry reports gaps strictly above the fixed bound and missing burst co
   assert.deepEqual(report([50, 150, 250, 350, 450, 500]).issues,
     ['samples do not cover first send through settlement plus tail']);
 });
+
+test('telemetry reports sample reads strictly longer than 10 ms', () => {
+  const report = (readSpanMs: number) => burstCpuEvidence(
+    [sample(0), sample(100, 0, readSpanMs), sample(200), sample(300), sample(400)], window(25, 90));
+  assert.deepEqual(report(10).issues, []);
+  assert.deepEqual(report(11).issues, ['sample read span exceeds 10 ms']);
+});
+
+test('telemetry reports a missing counter even without an interval', () => {
+  const frame = sample(0);
+  frame.usageUsec.db = null;
+  assert.deepEqual(burstCpuEvidence([frame], null).issues,
+    ['missing burst window or clock samples', 'missing or discontinuous CPU counters']);
+});
+
+test('telemetry reports a decreasing counter between samples', () => {
+  const samples = [0, 100, 200, 300, 400].map(at => sample(at));
+  samples[2].usageUsec.generator = 49_999;
+  const report = burstCpuEvidence(samples, window(25, 90));
+  assert.deepEqual(report.issues, ['missing or discontinuous CPU counters']);
+  assert.deepEqual(report.intervals[1].cores, { app: 1.5, db: 1, generator: null });
+});
+
+test('telemetry preserves a source issue with otherwise valid evidence', () => {
+  const samples = [0, 100, 200, 300, 400].map(at => sample(at));
+  const sourceIssue = 'burst CPU sampler worker failed';
+  assert.deepEqual(burstCpuEvidence(samples, window(25, 90), sourceIssue).issues, [sourceIssue]);
+});

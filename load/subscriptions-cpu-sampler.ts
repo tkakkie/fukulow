@@ -73,8 +73,9 @@ export function startBurstCpuSampler(names: CpuRoles<string>) {
     stop: () => {
       if (stopping) return;
       stopping = true;
-      // Receipt follows settlement. Allow for the wall-to-monotonic alignment bound at the tail edge.
-      worker.postMessage(monotonicMs() + tailMs + alignmentLimitMs);
+      // Receipt follows settlement. A forward clock shift can move the projected end
+      // later by one alignment bound, and coverage adds the uncertainty again.
+      worker.postMessage(monotonicMs() + tailMs + 2 * alignmentLimitMs);
     },
     result,
   };
