@@ -291,6 +291,9 @@ pub(crate) async fn next_maintenance_organization(
 }
 
 /// The restricted maintenance page returns up to 32 Organization ids in turn order.
+/// With no active transaction timer, the function's 1 s timeout arms on entry
+/// and terminates the backend if it fires (25P04). The caller bounds checkout
+/// and work before function entry separately.
 pub(crate) async fn receipt_discovery_organizations(
     pool: &sqlx::PgPool,
     after: Option<Uuid>,

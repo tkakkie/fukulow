@@ -72,8 +72,7 @@ async fn discovery_statement_count(pool: PgPool) {
         ReclaimOutcome::Complete
     );
 
-    // SQLx emits one event per execution, including transaction control. A
-    // simple-query message can contain two SQL statements in one round trip.
+    // SQLx emits one event per execution, including transaction control.
     let events = output.events();
     assert!(
         !events.iter().any(|event| event["level"] == "WARN"),
@@ -98,7 +97,7 @@ async fn discovery_statement_count(pool: PgPool) {
                 .filter(|part| !part.is_empty())
         })
         .collect();
-    assert_eq!(statements.len(), 65);
+    assert_eq!(statements.len(), 33);
     assert_eq!(executions.count(), 33);
     assert_eq!(
         statements
@@ -132,13 +131,32 @@ fn assert_discovery_warning(output: &crate::observability::tests::Capture, reaso
 
 #[fukulow_test::test]
 async fn discovery_logs_timeout(pool: PgPool) {
-    organizations(&pool, 1).await;
+    let org = organizations(&pool, 1).await[0];
+    seed(&pool, org, 1, 0).await;
     let app = crate::test_app_pool(pool.clone()).await;
+    // A table lock can block planning before the context CTE arms the timer.
+    sqlx::query(
+        "ALTER POLICY org_isolation ON operation_receipts
+         USING (organization_id = NULLIF(current_setting('fukulow.organization_id', true), '')::uuid
+                AND (SELECT pg_advisory_xact_lock(1278)) IS NOT NULL)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     let mut lock = pool.begin().await.unwrap();
-    sqlx::query("LOCK TABLE operation_receipts IN ACCESS EXCLUSIVE MODE")
+    sqlx::query("SELECT pg_advisory_xact_lock(1278)")
         .execute(&mut *lock)
         .await
         .unwrap();
+
+    let error = tokio::time::timeout(Duration::from_secs(5), receipts::has_expired(&app, org))
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(
+        error.as_database_error().unwrap().code().as_deref(),
+        Some("25P04")
+    );
 
     // Exercise the scheduler deadline and the database transaction timeout.
     for budget in [Duration::ZERO, Duration::from_secs(30)] {
@@ -153,6 +171,7 @@ async fn discovery_logs_timeout(pool: PgPool) {
         assert_discovery_warning(&output, "timeout");
     }
     lock.rollback().await.unwrap();
+    assert!(receipts::has_expired(&app, org).await.unwrap());
 }
 
 #[fukulow_test::test]
@@ -178,7 +197,7 @@ async fn discovery_logs_db_error(pool: PgPool) {
 async fn probe_scope_clears_on_reuse(pool: PgPool) {
     let orgs = organizations(&pool, 2).await;
     let (local, foreign) = (orgs[0], orgs[1]);
-    seed(&pool, local, 0, 1).await;
+    seed(&pool, local, 1, 1).await;
     seed(&pool, foreign, 1, 0).await;
     let app = crate::test_app_pool(pool.clone()).await;
     let single = sqlx::postgres::PgPoolOptions::new()
@@ -193,13 +212,8 @@ async fn probe_scope_clears_on_reuse(pool: PgPool) {
     let before = clean().await;
     assert!(before.1.is_none());
     assert_eq!(before.3, 0);
-    for (org, expired) in [
-        (foreign, true),
-        (local, false),
-        (foreign, true),
-        (local, false),
-    ] {
-        assert_eq!(receipts::has_expired(&single, org).await.unwrap(), expired);
+    for org in [foreign, local, foreign, local] {
+        assert!(receipts::has_expired(&single, org).await.unwrap());
         assert_eq!(
             clean().await,
             before,

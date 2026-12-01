@@ -5,10 +5,8 @@ use uuid::Uuid;
 #[fukulow_test::test]
 async fn receipt_maintenance_enumerator_is_bounded_ids_only_and_restricted(pool: PgPool) {
     let pools = TestPools::new(pool).await;
-    let list = async |after: Option<Uuid>| -> Vec<Uuid> {
-        sqlx::query_scalar("SELECT public.fukulow_receipt_discovery_organizations($1)")
-            .bind(after)
-            .fetch_one(&pools.app)
+    let list = async |after| {
+        super::receipt_discovery_organizations(&pools.app, after)
             .await
             .unwrap()
     };
@@ -57,4 +55,23 @@ async fn receipt_maintenance_enumerator_is_bounded_ids_only_and_restricted(pool:
         .await
         .unwrap();
     assert!(visible.is_empty(), "tenant rows still require RLS context");
+
+    let mut lock = pools.admin.begin().await.unwrap();
+    sqlx::query("LOCK TABLE organizations IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let error = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        super::receipt_discovery_organizations(&pools.app, None),
+    )
+    .await
+    .unwrap()
+    .unwrap_err();
+    assert_eq!(
+        error.as_database_error().unwrap().code().as_deref(),
+        Some("25P04")
+    );
+    lock.rollback().await.unwrap();
+    assert_eq!(list(None).await, ids[..2]);
 }

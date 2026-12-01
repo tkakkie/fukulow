@@ -49,8 +49,28 @@ test('the leak manifest freezes this harness separately from the pinned migratio
     ['load/launcher/launcher.ts', 'load/search-engines/d3r-leak/manifest.ts']);
 });
 
-test('leak v31 records pre-lock send term extraction and reference backfill with v30 schema and conditions', () => {
+function pinnedV31(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('../manifest-d3r-leak-v31.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), 'a81b5c537818f1aa7d2a92ca3cc89a9e5b5d38a19bac8b47994ada44d81e3917');
+  const v31 = JSON.parse(text);
+  assert.equal(v31.sha256, hash(JSON.stringify(v31.frozen)));
+  return v31.frozen;
+}
+
+test('leak v32 records receipt discovery sources with v31 schema and conditions', () => {
   const {version, sourceHashes, ...conditions} = loadManifest().frozen;
+  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV31();
+  assert.equal(version, previousVersion + 1);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path), previousSources.map(source => source.path));
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['.gitattributes', 'deploy/db-grants.sql', 'load/search-engines/d3r-leak/manifest.ts', 'load/search-engines/d3r/manifest.ts',
+      'load/search-engines/manifest.ts', 'load/search-engines/summarize.ts', sources.context]);
+});
+
+test('leak v31 records pre-lock send term extraction and reference backfill with v30 schema and conditions', () => {
+  const {version, sourceHashes, ...conditions} = pinnedV31();
   const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV30();
   assert.equal(version, previousVersion + 1);
   assert.deepEqual(conditions, previousConditions);
