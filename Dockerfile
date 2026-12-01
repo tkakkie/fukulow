@@ -46,6 +46,7 @@ RUN npm run build --ignore-scripts
 
 FROM web AS notices
 COPY scripts/third-party-notices.ts /app/scripts/third-party-notices.ts
+COPY server/src/messages/search/extractor/ucd16/NOTICE /app/server/src/messages/search/extractor/ucd16/NOTICE
 COPY --from=rust-notices /notices/ /notices/
 COPY LICENSE-MIT LICENSE-APACHE /licenses/
 RUN node /app/scripts/third-party-notices.ts /notices/rust.json /app/web/bundle-licenses.json /notices/shipped-crates.txt /licenses/THIRD-PARTY-NOTICES.txt

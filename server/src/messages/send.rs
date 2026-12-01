@@ -15,6 +15,7 @@ use crate::{
 };
 
 mod admitted;
+pub(super) mod preparation;
 mod receipt;
 #[cfg(test)]
 pub(super) use admitted::existing;

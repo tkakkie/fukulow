@@ -84,23 +84,14 @@ impl D3rEngine {
         })
     }
 
-    pub(super) async fn extract_terms(
-        tx: &mut PgConnection,
-        body: &str,
-    ) -> Result<Vec<String>, sqlx::Error> {
-        sqlx::query_scalar("SELECT ARRAY(SELECT public.fukulow_search_terms($1))")
-            .bind(body)
-            .fetch_one(tx)
-            .await
-    }
-
     pub(super) async fn index_send(
         tx: &mut commit::Transaction,
         organization: Uuid,
         message: &Message,
-        terms: &[String],
+        terms: &super::extractor::Terms,
     ) -> Result<(), sqlx::Error> {
-        if terms.is_empty() {
+        let terms = terms.iter();
+        if terms.len() == 0 {
             return Ok(());
         }
         sqlx::query(
@@ -112,7 +103,7 @@ impl D3rEngine {
         .bind(message.channel_id)
         .bind(&message.created_at)
         .bind(message.id)
-        .bind(terms)
+        .bind(terms.collect::<Vec<_>>())
         .execute(tx.connection()?)
         .await?;
         Ok(())
