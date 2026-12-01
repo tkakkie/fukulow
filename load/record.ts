@@ -12,6 +12,8 @@ import { requireSuccessfulRun } from './summary.ts';
 import { loadRecipe } from './generator.ts';
 import { appEvidence, proxyEvidence, type AppEvidence, type ProxyEvidence } from './app-evidence.ts';
 import { harnessHashes } from './harness-core/provenance.ts';
+import { burstCpuEvidence } from './subscriptions-burst-cpu.ts';
+import { startBurstCpuSampler, type BurstCpuCapture } from './subscriptions-cpu-sampler.ts';
 import { awaitAggregateAfter, cgroupUsageUsec, cpuBetween, parseSubscriptionRun, sampledCpuInWindow, subscriptionReport,
   type CompetingLoad, type CpuSnapshot, type SubscriptionRun } from './subscriptions-record.ts';
 const execAsync = promisify(execFile);
@@ -92,7 +94,10 @@ let appSide: AppEvidence | undefined;
 let proxySide: ProxyEvidence | undefined;
 let primaryError: unknown;
 let subscriptionRun: SubscriptionRun | undefined;
-let subscriptions: ReturnType<typeof subscriptionReport> | undefined;
+let subscriptions: (ReturnType<typeof subscriptionReport> & {
+  burstCpu: ReturnType<typeof burstCpuEvidence> & { sampler: BurstCpuCapture['sampler'] };
+}) | undefined;
+let burstCpuSampler: ReturnType<typeof startBurstCpuSampler> | undefined;
 const cpuSnapshots: Record<string, CpuSnapshot> = {};
 const competingLoad: CompetingLoad[] = [];
 const markerHostAt: Record<string, number> = {};
@@ -134,7 +139,8 @@ try {
       'load/seed.ts', 'load/session-layout.ts', 'load/proxy-target.ts', 'load/proxy-judgment.ts', 'load/proxy-results.ts', 'load/proxy-compare.ts', 'load/proxy-run.ts', 'load/generator.ts', 'load/app-evidence.ts', 'load/throughput.ts', 'load/throughput-summary.ts', 'load/sessions.ts', 'web/src/reconnect.ts', 'load/compat.ts', 'load/delivery.ts', 'load/summary.ts', 'load/compose.yml',
       'web/scripts/first-paint-summary.ts', 'web/scripts/read-reasons.ts', 'web/scripts/measure-stats.ts', 'web/scripts/mixed-traces.ts',
       'web/scripts/measure-receive-path.ts', 'web/scripts/receive-cases.ts', 'load/harness-core/nearest-rank.ts', 'load/harness-core/provenance.ts', 'load/events.ts', 'web/src/api-schema.d.ts',
-      'load/subscriptions.ts', 'load/subscriptions-plan.ts', 'load/subscriptions-outcomes.ts', 'load/subscriptions-attribution.ts', 'load/subscriptions-record.ts']),
+      'load/subscriptions.ts', 'load/subscriptions-plan.ts', 'load/subscriptions-outcomes.ts', 'load/subscriptions-attribution.ts', 'load/subscriptions-record.ts',
+      'load/subscriptions-burst-cpu.ts', 'load/subscriptions-cpu-sampler.ts']),
     commit: command('git', ['rev-parse', 'HEAD']), dirty: command('git', ['status', '--porcelain']),
     serverCommit: command('git', ['-C', env.LOAD_SERVER_SOURCE, 'rev-parse', 'HEAD']),
     serverDirty: command('git', ['-C', env.LOAD_SERVER_SOURCE, 'status', '--porcelain']),
@@ -220,13 +226,19 @@ try {
       const line = buffered.slice(0, end);
       buffered = buffered.slice(end + 1);
       try {
-        if (line.includes('LOAD_MEASUREMENT_START')) capture('before');
+        if (line.includes('LOAD_MEASUREMENT_START')) {
+          if (subscriptionsMode) burstCpuSampler ??= startBurstCpuSampler({ app, db, generator: env.LOAD_CONTAINER_NAME });
+          capture('before');
+        }
         if (line.includes('LOAD_RECONNECT_STORM_READY') && env.LOAD_RECONNECT_STORM === '1' && !restart) {
           const started = Date.now();
           restart = execAsync('docker', [...compose, 'restart', 'app'], { env, timeout: 80_000 })
             .then(() => { restartMs = Date.now() - started; }, error => { measurementError = String(error); });
         }
-        if (line.includes('LOAD_MEASUREMENT_END')) capture('after');
+        if (line.includes('LOAD_MEASUREMENT_END')) {
+          burstCpuSampler?.stop();
+          capture('after');
+        }
         // console.log messages are JSON-quoted in k6's text log output.
         const message = line.includes('msg=') ? JSON.parse(line.match(/msg=("(?:[^"\\]|\\.)*")/)?.[1] || 'null') : line;
         if (typeof message === 'string' && message.startsWith('LOAD_RECONNECT_STORM ')) storm = JSON.parse(message.slice(21));
@@ -255,6 +267,7 @@ try {
     generator.on('close', (code) => done(code ?? 1));
   });
   generatorWindow.endedAt = Date.now();
+  burstCpuSampler?.stop();
   generatorExitCode = exitCode;
   await restart;
   if (env.LOAD_RECONNECT_STORM === '1' && (!storm || restartMs === undefined)) throw new Error('Missing storm measurement/restart');
@@ -289,9 +302,16 @@ try {
       };
       const log = await awaitAggregateAfter(readAppLog, run.settledAt, 75_000,
         ms => new Promise(resolve => setTimeout(resolve, ms)));
-      subscriptions = subscriptionReport(run, log, cpuBetween(cpuSnapshots.before, cpuSnapshots.after),
+      const cpuCapture = await burstCpuSampler?.result;
+      const report = subscriptionReport(run, log, cpuBetween(cpuSnapshots.before, cpuSnapshots.after),
         sampledCpuInWindow(resources, resourceNames, markerHostAt.before ?? 0, markerHostAt.after ?? 0), competingLoad,
         { pool: 'load/compose.yml sets no FUKULOW_DB_* override: the server defaults at serverCommit apply' }, readError);
+      const firstSendAt = report.outcomes.firstSentAt;
+      subscriptions = {
+        ...report,
+        burstCpu: { ...burstCpuEvidence(cpuCapture?.samples ?? [], firstSendAt === null ? null : { firstSendAt, settledAt: run.settledAt },
+          cpuCapture?.sourceIssue), sampler: cpuCapture?.sampler ?? null },
+      };
     }
     if (!summary || (!rate && !subscriptionsMode) || !snapshots.before || !snapshots.after || !resources.length || measurementError) {
       throw new Error(`Incomplete measurement: ${String(measurementError ?? 'missing artifact')}`);
@@ -303,6 +323,8 @@ try {
   primaryError ??= error;
 } finally {
   if (timer) clearInterval(timer);
+  burstCpuSampler?.stop();
+  await burstCpuSampler?.result;
   try { await restart; await sampling; } catch (error) { cleanupErrors.push(error); }
   const attempt = (action: () => void) => {
     try { action(); } catch (error) { cleanupErrors.push(error); }
