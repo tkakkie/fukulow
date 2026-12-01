@@ -15,6 +15,7 @@ import { connectRealtime, type Connection, type RealtimeHandlers } from './realt
 import { createCore, inputMessages } from '#sync-core'
 import { accessOutcome, syncDelay } from './core-wasm'
 import { messageBodyError, topicNameError } from './message-rules'
+import { createSendObservers, type SendObserver, type SubmitReceipt } from './send-observers'
 import type { SyncCore } from './protocol-types'
 import type { AccessLifetime, ChannelState, Effect, HistoryObservation, HistoryObservationResult, Input, MoveVersion } from './protocol-types'
 
@@ -35,6 +36,7 @@ type Wait = Extract<Effect, { type: 'wait' }>
 type SyncAccessSource = { close(): Promise<void>; unavailable(): Promise<void> }
 export type SyncOptions = {
   selfId: string
+  accountSignal?: AbortSignal
   drafts?: DraftStore
   organizationId?: string
   checkMembership?: () => Promise<Result<unknown>>
@@ -44,6 +46,7 @@ export type SyncOptions = {
   onSessionEnded?: () => void
   reportSyncAccess?: (result: Result<unknown>, source?: SyncAccessSource) => void
   reportOrganizationUnavailable?: (apply: () => Promise<void>) => void
+  onSendResponse?: (channel: string, result: Result<Message>) => void
   graceMs?: number
   delay?: (attempt: number) => number
   random?: () => number
@@ -89,7 +92,7 @@ export function createSync(options: SyncOptions) {
     const outcome = accessOutcome('organization', state.running ? 'current' : 'retired_organization', api.normalizedFailure(result))
     if (outcome === 'account_ended') {
       void (source?.close() ?? dispatch({ type: 'stop' }))
-      options.onSessionEnded?.()
+      if (state.session !== 'sign_in_required') options.onSessionEnded?.()
     } else if (outcome === 'organization_unavailable') {
       void (source?.unavailable() ?? dispatch({ type: 'organization_unavailable' }))
     }
@@ -97,9 +100,11 @@ export function createSync(options: SyncOptions) {
   const core = createCore(options.selfId)
   const channelAccess = options.channelAccess ?? createChannelAccess()
   let state = core.get()
+  let sessionEpoch = 0
   let socket: { id: number; transport: Connection } | undefined
   const timers = new Map<number, unknown>()
   const requests = createRequestDeadlines()
+  const sendObservers = createSendObservers()
   const noticeListeners = new Set<(notice: ActivityNotice, connection: number) => void>()
   const inputListeners = new Set<(input: Input, result: ReturnType<SyncCore['step']>, previous: ReturnType<SyncCore['get']>) => void>()
   const listeners = new Set<SyncListener>()
@@ -111,6 +116,10 @@ export function createSync(options: SyncOptions) {
     organizationId: options.organizationId,
     drafts: options.drafts,
   })
+  const sendAccessSource = {
+    close: () => dispatch({ type: 'account_ended' }),
+    unavailable: () => dispatch({ type: 'organization_unavailable' }),
+  }
   const replyKey = (channel: string, replyRootId: string, topicId: string | null) =>
     JSON.stringify([channel, topicId, replyRootId])
   function putOlderError(channel: string, value: boolean): boolean {
@@ -125,18 +134,19 @@ export function createSync(options: SyncOptions) {
       putOlderError(channel, false)
   }
 
-  function dispatch(input: Input, observe?: (result: HistoryObservationResult | undefined) => void): Promise<void> {
+  function dispatch(input: Input, observe?: (result: ReturnType<SyncCore['step']>) => void): Promise<void> {
     if ((input.type === 'event' || input.type === 'socket_frame') && input.event.type === 'message') {
       const channel = 'message' in input.event ? input.event.message.channel_id : input.event.channel_id
       if (channelAccess.isRevoked(channel)) return Promise.resolve()
     }
     if ((input.type === 'event' || input.type === 'socket_frame') && input.event.type === 'message' && 'message' in input.event) rememberIdentityResponse(input.event.message)
-    else if (input.type === 'ack') rememberIdentityResponse(input.message)
     else if (input.type === 'history_result' || input.type === 'events_result') rememberIdentityResponse(input.page)
     else if (input.type === 'settle_history') rememberIdentityResponse(input.messages)
     if (inputMessages(input).some(message => newerMentionResponse(state.channels[message.channel_id]?.messages ?? [], message)))
       input = { ...input, refreshMentionNames: true }
     const previous = state
+    if (input.type === 'session_start' || input.type === 'session_replaced') sessionEpoch++
+    if (input.type === 'unwatch') sendObservers.closeChannel(input.channel)
     if (input.type === 'stop') {
       composerDrafts.detachSubmitted((channel, id) => {
         const request = previous.channels[channel]?.pending.find(p => p.clientMessageId === id)?.request
@@ -152,7 +162,7 @@ export function createSync(options: SyncOptions) {
     for (const channel of result.changedChannels) {
       channelAccess.setUnavailable(channel, state.channels[channel]?.state === 'unavailable')
     }
-    if (observe) observe(result.historyObservation)
+    observe?.(result)
     if (input.type === 'observe_history_generation' &&
       (input.result.kind === 'prefetched' || result.historyObservation === 'ignored' || result.historyObservation === 'stale')) {
       return Promise.resolve()
@@ -205,6 +215,7 @@ export function createSync(options: SyncOptions) {
         }
       }
     }
+    if (result.sendTransitions) sendObservers.publish(result.sendTransitions, channelAccess.isBlocked)
     if (result.stateChanged) listeners.forEach(l => l(result.changedChannels, result.records, result.moves))
     for (const channel of result.changedChannels) {
       channelListeners.get(channel)?.forEach(l => l())
@@ -219,19 +230,61 @@ export function createSync(options: SyncOptions) {
 
   function dispatchObservation(input: Extract<Input, { type: 'history_generation' | 'observe_history_generation' }>) {
     let decision: HistoryObservationResult | undefined
-    void dispatch(input, result => { decision = result })
+    void dispatch(input, result => { decision = result.historyObservation })
     return decision
   }
 
-  // A send can become unknown while HTTP is still in flight. Late results still reach the Session owner.
-  async function request<T>(run: () => Promise<Result<T>>): Promise<Result<T> & { timedOut?: true }> {
-    const deadline = requests.start<Result<T> & { timedOut?: true }>({ ok: false, kind: 'network' }, {
-      timeoutMs: options.requestTimeoutMs ?? 30_000,
-      onTimeout: () => ({ ok: false, kind: 'network', timedOut: true }),
-    })
+  async function request<T>(run: () => Promise<Result<T>>): Promise<Result<T>> {
+    const deadline = requests.start<Result<T>>({ ok: false, kind: 'network' }, { timeoutMs: options.requestTimeoutMs ?? 30_000 })
     try {
       return await Promise.race([run(), deadline.until])
     } catch { return { ok: false, kind: 'network' } }
+    finally { deadline.clear() }
+  }
+
+  async function executeSend(effect: Extract<Effect, { type: 'send' }>) {
+    const { channel, id, client_message_id } = effect
+    if (channelAccess.isRevoked(channel)) return dispatch({ type: 'drop_request', request: id })
+    const accessGen = channelAccess.generation(channel)
+    const epoch = sessionEpoch
+    const deadline = requests.start<void>(undefined, {
+      timeoutMs: options.requestTimeoutMs ?? 30_000,
+      onTimeout() {
+        composerDrafts.dropSubmitted(client_message_id)
+        if (!options.accountSignal?.aborted && channelAccess.isCurrent(channel, accessGen)) void dispatch({ type: 'send_deadline', request: id })
+        else void dispatch({ type: 'drop_request', request: id })
+      },
+    })
+    const completion = (async () => {
+      let result: Result<Message>
+      try {
+        result = await transport.sendMessage(channel, {
+          history_generation: effect.history_generation, client_message_id, body: effect.body,
+          ...(effect.reply_to ? { reply_to: effect.reply_to } : {}),
+          ...(effect.topic_name ? { topic_name: effect.topic_name } : {}),
+        })
+      } catch { result = { ok: false, kind: 'network' } }
+      deadline.clear()
+      if (epoch !== sessionEpoch) return
+      if (options.accountSignal?.aborted) return dispatch({ type: 'drop_request', request: id })
+      composerDrafts.observeSendResult(client_message_id, result)
+      if (!result.ok && result.kind === 'http' && result.status === 401) {
+        reportAccess(result, sendAccessSource)
+        return dispatch({ type: 'drop_request', request: id })
+      }
+      if (!channelAccess.isCurrent(channel, accessGen)) return dispatch({ type: 'drop_request', request: id })
+      const attempt = core.request(id)
+      if (attempt?.type !== 'send') return
+      if (!attempt.stale) {
+        if (api.isOrganizationUnavailable(result)) {
+          reportAccess(result, sendAccessSource)
+        }
+        if (!attempt.timed_out) options.onSendResponse?.(channel, result)
+      }
+      return dispatch(result.ok ? { type: 'ack', request: id, message: result.data }
+        : { type: 'send_failed', request: id, retryAfterMs: result.retryAfterMs, ...api.normalizedFailure(result) })
+    })()
+    try { await Promise.race([completion, deadline.until]) }
     finally { deadline.clear() }
   }
 
@@ -319,30 +372,7 @@ export function createSync(options: SyncOptions) {
           : { type: 'history_failed', request: effect.id, ...api.normalizedFailure(result) })
         break
       }
-      case 'send': {
-        if (channelAccess.isRevoked(effect.channel)) {
-          await dispatch({ type: 'drop_request', request: effect.id })
-          break
-        }
-        const accessGen = channelAccess.generation(effect.channel)
-        const result = await request(() => transport.sendMessage(effect.channel,
-          { history_generation: effect.history_generation, client_message_id: effect.client_message_id, body: effect.body,
-            ...(effect.reply_to ? { reply_to: effect.reply_to } : {}),
-            ...(effect.topic_name ? { topic_name: effect.topic_name } : {}) }).then(result => {
-          composerDrafts.observeSendResult(effect.client_message_id, result)
-          return result
-        }))
-        // Close cancels the wait while detached sends still observe definite refusals.
-        if (result.timedOut) composerDrafts.dropSubmitted(effect.client_message_id)
-        if (!channelAccess.isCurrent(effect.channel, accessGen)) {
-          if (!result.ok) reportAccess(result)
-          await dispatch({ type: 'drop_request', request: effect.id })
-          break
-        }
-        await dispatch(result.ok ? { type: 'ack', request: effect.id, message: result.data }
-          : { type: 'send_failed', request: effect.id, retryAfterMs: result.retryAfterMs, ...api.normalizedFailure(result) })
-        break
-      }
+      case 'send': await executeSend(effect); break
       case 'wait': {
         const ms = effect.purpose === 'send_retry' ? syncDelay(effect.purpose, 0, effect.delayMs)
           : effect.purpose === 'reorder_grace' ? syncDelay(effect.purpose, effect.attempt, options.graceMs ?? 100)
@@ -389,30 +419,56 @@ export function createSync(options: SyncOptions) {
       void dispatch({ type: 'user_discard', channel, clientMessageId })
       return true
     }
-    async function send(
+    function enqueue(
       body: string,
       target: Pick<SendMessageRequest, 'reply_to' | 'topic_name'> & { replyRootId?: string } = {},
       restore?: () => void,
       originTopicId?: string,
-    ) {
-      if (!body.trim() || messageBodyError(body) !== null || !state.running || state.organization === 'unavailable') {
-        return false
-      }
+      observer?: SendObserver,
+    ): { receipt: SubmitReceipt; completion: Promise<void> } | undefined {
+      if (!body.trim() || messageBodyError(body) !== null || !canSend()) return
       if (target.topic_name !== undefined && target.topic_name !== null && topicNameError(target.topic_name) !== null) {
-        return false
+        return
       }
       const clientMessageId = newId()
+      if (state.channels[channel]?.pending.some(p => p.clientMessageId === clientMessageId)) return
       if (restore) composerDrafts.trackSubmitted(clientMessageId, channel, restore)
       if (originTopicId) pendingTopics.set(clientMessageId, originTopicId)
-      const before = state.channels[channel]?.pending
-      const completion = dispatch({ type: 'user_send', channel, clientMessageId, body, ...target })
-      const accepted = state.channels[channel]?.pending !== before
+      const dispose = observer ? sendObservers.watch(channel, clientMessageId, observer) : () => {}
+      let accepted = false
+      const completion = dispatch({ type: 'user_send', channel, clientMessageId, body, ...target }, result => {
+        accepted = result.sendTransitions?.some(delta => delta.admission === 'awaiting') === true
+      })
       if (!accepted) {
+        dispose()
         composerDrafts.dropSubmitted(clientMessageId)
         pendingTopics.delete(clientMessageId)
       }
-      await completion
-      return accepted
+      return { receipt: accepted ? { status: 'queued', client_message_id: clientMessageId, dispose } : { status: 'locally_rejected' }, completion }
+    }
+    async function send(body: string, target?: Parameters<typeof enqueue>[1], restore?: () => void, originTopicId?: string) {
+      const queued = enqueue(body, target, restore, originTopicId)
+      await queued?.completion
+      return queued?.receipt.status === 'queued'
+    }
+    function sendObserved(body: string, observer: SendObserver, target?: Parameters<typeof enqueue>[1], restore?: () => void, originTopicId?: string): SubmitReceipt {
+      return enqueue(body, target, restore, originTopicId, observer)?.receipt ?? { status: 'locally_rejected' }
+    }
+    function draftSubmitters<Args extends unknown[]>(target: ComposerTarget, getIntent: (...args: Args) => {
+      sendTarget: NonNullable<Parameters<typeof enqueue>[1]>
+      topicName?: { value: string; required: boolean }
+    }) {
+      const origin = target.topicId ?? undefined
+      return {
+        submit(...args: Args) {
+          const { sendTarget, topicName } = getIntent(...args)
+          return composerDrafts.submit({ target, canSend, topicName, send: (body, restore) => send(body, sendTarget, restore, origin) })
+        },
+        submitObserved(observer: SendObserver, ...args: Args) {
+          const { sendTarget, topicName } = getIntent(...args)
+          return composerDrafts.submitObserved({ target, canSend, topicName, send: (body, restore) => sendObserved(body, observer, sendTarget, restore, origin) })
+        },
+      }
     }
     function createTopicComposer(topicId: string) {
       const target: ComposerTarget = { channelId: channel, topicId }
@@ -420,13 +476,9 @@ export function createSync(options: SyncOptions) {
         get: (): TopicComposerState => composerDrafts.getScoped(target),
         subscribe: (listener: () => void) => composerDrafts.subscribe(target, listener),
         setDraft: (draft: string) => composerDrafts.setDraft(target, draft),
-        submit: (topicName: string) =>
-          composerDrafts.submit({
-            target,
-            topicName: { value: topicName, required: true },
-            canSend,
-            send: (body, restore) => send(body, { topic_name: topicName }, restore, topicId),
-          }),
+        ...draftSubmitters(target, (topicName: string) => ({
+          topicName: { value: topicName, required: true }, sendTarget: { topic_name: topicName },
+        })),
         restore: (clientMessageId: string): boolean => restorePending(target, clientMessageId),
       }
     }
@@ -436,12 +488,7 @@ export function createSync(options: SyncOptions) {
         get: (): TopicComposerState => composerDrafts.getScoped(target),
         subscribe: (listener: () => void) => composerDrafts.subscribe(target, listener),
         setDraft: (draft: string) => composerDrafts.setDraft(target, draft),
-        submit: (replyTo: string = replyRootId) =>
-          composerDrafts.submit({
-            target,
-            canSend,
-            send: (body, restore) => send(body, { reply_to: replyTo, replyRootId }, restore, topicId ?? undefined),
-          }),
+        ...draftSubmitters(target, (replyTo: string = replyRootId) => ({ sendTarget: { reply_to: replyTo, replyRootId } })),
         retry(clientMessageId: string): Promise<void> {
           const p = state.channels[channel]?.pending.find(entry => entry.clientMessageId === clientMessageId)
           if (!p?.reply_to) return Promise.resolve()
@@ -494,16 +541,15 @@ export function createSync(options: SyncOptions) {
       loadOlder: () => channelAccess.isRevoked(channel) ? Promise.resolve() : dispatch({ type: 'load_older', channel }),
       setDraft: (draft: string) => composerDrafts.setDraft(channelTarget, draft),
       setTopicDraft: (topicDraft: string) => composerDrafts.setTopicDraft(channel, topicDraft),
-      submit() {
+      ...draftSubmitters(channelTarget, () => {
         const topicName = composerDrafts.getChannel(channel).topicDraft
-        return composerDrafts.submit({
-          target: channelTarget,
+        return {
           topicName: { value: topicName, required: false },
-          canSend,
-          send: (body, restore) => send(body, topicName ? { topic_name: topicName } : {}, restore),
-        })
-      },
+          sendTarget: topicName ? { topic_name: topicName } : {},
+        }
+      }),
       send,
+      sendObserved,
       retry: (clientMessageId: string) => dispatch({ type: 'user_retry', channel, clientMessageId }),
       restore: (clientMessageId: string): boolean => restorePending(channelTarget, clientMessageId),
       discard: (clientMessageId: string) => { void dispatch({ type: 'user_discard', channel, clientMessageId }) },
@@ -522,6 +568,7 @@ export function createSync(options: SyncOptions) {
   }
 
   const stopAccess = channelAccess.subscribe(change => {
+    if (change.kind === 'revoke') sendObservers.closeChannel(change.channelId)
     if (change.kind === 'grant' && change.wasRevoked && state.running && state.channels[change.channelId]) {
       void dispatch({ type: 'channel_reset', channel: change.channelId })
       return

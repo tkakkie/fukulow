@@ -54,7 +54,7 @@ export type ChannelState = {
  *  Channel state, but a 401 still means Sign in because the session is the same (C6/C8). */
 export type Request =
   | { type: 'history'; mutationSeq: number; channel: string; page: 'latest' | 'before' | 'after'; seq?: number; stale?: true }
-  | { type: 'send'; channel: string; clientMessageId: string; stale?: true }
+  | { type: 'send'; channel: string; clientMessageId: string; stale?: true; timed_out?: true }
 export type Timer = { purpose: Purpose; channel?: string; clientMessageId?: string }
 export type State = {
   selfId: string
@@ -90,7 +90,7 @@ export type Input = (
   | { type: 'session_start' | 'session_replaced'; selfId: string }
   | { type: 'history_generation'; generation?: string }
   | { type: 'observe_history_generation'; issue?: number; lifetime: AccessLifetime; result: HistoryObservation }
-  | { type: 'stop' | 'organization_unavailable' }
+  | { type: 'stop' | 'account_ended' | 'organization_unavailable' }
   | { type: 'connection_ready'; connection: number }
   | { type: 'socket_closed'; connection: number; code: number }
   | { type: 'socket_disconnected'; connection: number; code: number; opened: boolean; opaque: boolean }
@@ -105,6 +105,7 @@ export type Input = (
   | { type: 'history_failed'; request: number; status: Failure; error?: string }
   | { type: 'settle_history'; channel: string; messages: Message[] }
   | { type: 'send_failed'; request: number; status: Failure; retryAfterMs?: number; error?: string }
+  | { type: 'send_deadline'; request: number }
   | { type: 'ack'; request: number; message: Message }
   | { type: 'drop_request'; request: number }
   | { type: 'timer_elapsed'; id: number }
@@ -113,10 +114,15 @@ export type Input = (
 
 export type SyncView = Omit<State, "requests" | "timers">
 export type MoveVersion = Pick<Extract<ServerEvent, { kind: 'move' }>, 'channel_id' | 'root_id' | 'version' | 'destination_topic_id'>
+export type SendTransition = { channel_id: string; client_message_id: string } & (
+  | { admission: 'admitted'; confirmation: 'confirmed'; message_id: string }
+  | { admission: 'awaiting' | 'refused' | 'throttled' | 'unknown' | 'closed'; confirmation: 'unconfirmed'; attempt?: 'refused' }
+)
 type SocketDelivery = { type: 'sync'; subscription?: number } | { type: 'activity' }
 export type CoreResult = {
   effects: Effect[]; changedChannels: ReadonlySet<string>; records: ReadonlyMap<string, Message[]>
   moves?: readonly MoveVersion[]; stateChanged: boolean; socketDelivery?: SocketDelivery
+  sendTransitions?: readonly SendTransition[]
   historyObservation?: HistoryObservationResult
 }
 export interface SyncCore {

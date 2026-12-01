@@ -151,14 +151,14 @@ export function createSession(options: SessionOptions) {
   const replySource = options.repliesApi ?? repliesApi(organizationId)
   const unreadSource = options.unreadApi ?? unreadApi(organizationId, () => history?.get().historyGeneration)
   const topicComposition = createTopicSync({ ...options.sync, activity, channelAccess, selfId: options.selfId, organizationId,
+    accountSignal: options.accountSignal,
     isDm, isKnownOrdinary: id => isKnownOrdinary(id), initialTimeline: options.initialTimeline,
     api: { listChannelEvents: (channel, query) => observe(() => timeline.listChannelEvents(channel, query)),
       listMessages: (channel, query) => observe(() => timeline.listMessages(channel, query)),
-      sendMessage: async (channel, body) => {
-        const result = await observe(() => timeline.sendMessage(channel, body))
-        if (!closed && !unavailable) dms?.peerRefusal(channel, result)
-        return result
-      } },
+      sendMessage: (channel, body) => timeline.sendMessage(channel, body) },
+    onSendResponse: (channel, result) => {
+      if (!closed && !unavailable) dms?.peerRefusal(channel, result)
+    },
     topicsApi: {
       listTimeline: (channel, query) => observeHistory(() => topicSource.listTimeline(channel, query)),
       listTopics: (channel, query, signal) => observeHistory(() => signal ? topicSource.listTopics(channel, query, signal) : topicSource.listTopics(channel, query)),

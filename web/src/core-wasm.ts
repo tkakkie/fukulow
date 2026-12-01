@@ -147,7 +147,10 @@ export function createCore(selfId: string): SyncCore {
       const records = new Map(out.records.map(([id, messages]) => [id, messages.map(encoded => {
         const m = decodeMessage(encoded)
         const original = originals.get(m.id)
-        if (original && sameMessage(original, m)) return original
+        if (original && sameMessage(original, m)) {
+          if (input.type === 'ack' && !identityOrder(original)) rememberIdentityResponse(original)
+          return original
+        }
         rememberIdentityResponse(m, original ? identityOrder(original) : undefined)
         return m
       })]))
@@ -202,6 +205,7 @@ export function createCore(selfId: string): SyncCore {
       const effects = out.effects.map(e => e.type === 'send' ? expandBody<Send>(e, bodies) : e)
       return { effects, changedChannels: new Set(out.changedChannels), records,
         ...(out.moves ? { moves: out.moves } : {}),
+        ...(out.sendTransitions ? { sendTransitions: out.sendTransitions } : {}),
         ...(out.socketDelivery ? { socketDelivery: out.socketDelivery } : {}),
         ...(out.historyObservation ? { historyObservation: out.historyObservation } : {}), stateChanged: out.stateChanged }
     },

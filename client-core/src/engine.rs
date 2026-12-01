@@ -99,6 +99,13 @@ impl<'a> Step<'a> {
         }
     }
     pub(super) fn teardown(&mut self) {
+        for id in self.ids() {
+            let c = self.channel(id);
+            if c.state != Availability::Unavailable {
+                let pending = c.pending.clone();
+                self.close_send_transitions(id, &pending);
+            }
+        }
         let timers: Vec<_> = self.core.timers.keys().copied().collect();
         for id in timers {
             self.cancel(Some(id));
@@ -177,7 +184,7 @@ impl<'a> Step<'a> {
             self.out.effects.push(Effect::Unsubscribe { channel: id });
         }
         self.invalidate(id, true);
-        let pending = self.interrupt_pending_sends(&old.pending);
+        let pending = self.interrupt_pending_sends(id, &old.pending);
         *self.channel(id) = ChannelView {
             watched: old.watched,
             pending,
@@ -309,22 +316,19 @@ impl<'a> Step<'a> {
         }
     }
     pub fn unavailable(&mut self, id: Uuid) {
-        self.invalidate(id, false);
+        self.invalidate(id, true);
         let c = self.channel(id).clone();
         if c.subscription.is_some() && self.core.session.connected {
             self.out.effects.push(Effect::Unsubscribe { channel: id });
+        }
+        if c.state != Availability::Unavailable {
+            self.close_send_transitions(id, &c.pending);
         }
         let pending = self.fail_pending_sends(&c.pending);
         let c = self.channel(id);
         c.subscription = None;
         c.state = Availability::Unavailable;
         c.pending = pending;
-        for r in self.core.requests.values_mut() {
-            if r.channel() == id && matches!(r, Request::Send { .. }) {
-                r.invalidate();
-                self.metadata_changed = true;
-            }
-        }
     }
     pub fn finish(mut self) -> StepResult {
         if !self.direct {

@@ -2,6 +2,7 @@ use std::sync::LazyLock;
 
 use uuid::Uuid;
 
+use super::preparation::PreparedSend;
 use super::receipt::{committed, receipt};
 use crate::{
     channels,
@@ -45,7 +46,13 @@ pub(in crate::messages) async fn persist(
     input: SendMessageRequest,
     waiter: admission::SendWaiter,
 ) -> Result<Message, MessageError> {
-    let _permit = waiter.acquire().await?;
+    let lane = waiter.enter_channel().await?;
+    let (permit, prepared) = delivery
+        .send_preparation
+        .prepare(lane, input, &delivery.work)
+        .await?
+        .admit()
+        .await?;
     tokio::time::timeout(
         admission::WORK_TIMEOUT,
         persist_admitted(
@@ -54,8 +61,8 @@ pub(in crate::messages) async fn persist(
             organization_id,
             sender,
             channel_id,
-            input,
-            _permit,
+            prepared,
+            permit,
         ),
     )
     .await
@@ -71,10 +78,15 @@ async fn persist_admitted(
     organization_id: Uuid,
     sender: (Uuid, i64),
     channel_id: Uuid,
-    input: SendMessageRequest,
+    prepared: PreparedSend,
     permit: admission::Permit,
 ) -> Result<Message, MessageError> {
     let mut tx = commit::Transaction::begin(pool, permit, "BEGIN", Some(organization_id)).await?;
+    let PreparedSend {
+        input,
+        terms,
+        targets,
+    } = prepared;
     require_visible(tx.connection_mut()?, organization_id, sender, channel_id).await?;
     let history_generation = history::validate(
         tx.connection_mut()?,
@@ -95,16 +107,13 @@ async fn persist_admitted(
     .await?
     .is_some()
     {
+        drop(terms);
         tx.rollback().await?;
         // Reauthorize and resolve names together in the canonical read snapshot.
         return committed(pool, organization_id, member, channel_id, &input)
             .await?
             .ok_or_else(|| crate::database::InternalError::Invariant.into());
     }
-    let terms = search::SearchEngine::extract_terms(tx.connection_mut()?, &input.body).await?;
-    #[cfg(test)]
-    crate::messages::tests::search::terms_extracted(input.client_message_id);
-    let targets = mentions::extract(&input.body);
     let accepted = if let Some((grants, accepted)) = channels::dms::send_locks(
         tx.connection_mut()?,
         organization_id,
@@ -143,6 +152,7 @@ async fn persist_admitted(
                 &input,
             )
             .await?;
+            drop(terms);
             tx.rollback().await?;
             return match canonical {
                 Some((message, true)) => Ok(message),
@@ -215,6 +225,7 @@ async fn persist_admitted(
         .await?;
     if let Some(mut message) = message {
         search::SearchEngine::index_send(&mut tx, organization_id, &message, &terms).await?;
+        drop(terms);
         mentions::store(
             tx.connection_mut()?,
             organization_id,
@@ -242,6 +253,7 @@ async fn persist_admitted(
         notification.spawn(pool.clone(), message.clone());
         return Ok(message);
     }
+    drop(terms);
     tx.rollback().await?;
     // The unique-key conflict implies a committed winner; absence is an invariant failure.
     committed(pool, organization_id, member, channel_id, &input)

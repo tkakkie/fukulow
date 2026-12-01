@@ -536,3 +536,63 @@ fn startup_rejects_invalid_pool_configuration_before_database_access() {
         });
     }
 }
+
+#[fukulow_test::test]
+async fn startup_requires_search_writer_parity_before_binding_even_when_search_is_disabled(
+    pool: sqlx::PgPool,
+) {
+    use sqlx::ConnectOptions;
+    let test_support::TestPools { admin, app } = test_support::TestPools::new(pool).await;
+    let database_url = app.connect_options().to_url_lossy();
+    for broken_terms in [
+        "CREATE OR REPLACE FUNCTION public.fukulow_search_terms(body text) RETURNS SETOF text
+         LANGUAGE sql IMMUTABLE STRICT BEGIN ATOMIC SELECT body WHERE false; END;",
+        "CREATE OR REPLACE FUNCTION public.fukulow_search_terms(body text) RETURNS SETOF text
+         LANGUAGE plpgsql IMMUTABLE STRICT AS $$ BEGIN RAISE EXCEPTION 'secret parity query diagnostic'; END $$;",
+    ] {
+        sqlx::raw_sql(broken_terms).execute(&admin).await.unwrap();
+        for engine in ["disabled", "d3r"] {
+            assert_config_error(
+                server_command()
+                    .env("DATABASE_URL", database_url.as_str())
+                    .env("FUKULOW_SEARCH_ENGINE", engine)
+                    .env("FUKULOW_ADDR", "invalid-bind-address"),
+                "incompatible Search database",
+            );
+        }
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn startup_rejects_non_utf8_with_fixed_error(pool: sqlx::PgPool) {
+    use sqlx::ConnectOptions;
+
+    let database = format!("search_encoding_{}", uuid::Uuid::new_v4().simple());
+    sqlx::query(&format!(
+        "CREATE DATABASE {database} TEMPLATE template0 ENCODING 'LATIN1' LOCALE 'C'"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let database_url = (*pool.connect_options())
+        .clone()
+        .database(&database)
+        .to_url_lossy();
+    let output = server_command()
+        .env("DATABASE_URL", database_url.as_str())
+        .env("FUKULOW_SEARCH_ENGINE", "disabled")
+        .env("FUKULOW_ADDR", "invalid-bind-address")
+        .output();
+    sqlx::query(&format!("DROP DATABASE {database}"))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let output = output.unwrap();
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        "Error: \"incompatible Search database\"\n"
+    );
+}

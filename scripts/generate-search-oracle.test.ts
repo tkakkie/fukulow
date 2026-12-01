@@ -40,8 +40,8 @@ test('the scalar oracle retains ASCII, removal and folding while dropping only f
   assert.throws(() => scalarFunction('SELECT 1'), /Unexpected SQL oracle/)
 })
 
-test('offline NFC regeneration matches the table in the Search test tree byte for byte', () => {
-  const table = new URL('../server/src/messages/tests/search/oracle/generated/nfc.rs', import.meta.url)
+test('offline NFC regeneration matches the table used by the Search writer byte for byte', () => {
+  const table = new URL('../server/src/messages/search/extractor/generated/nfc.rs', import.meta.url)
   assert.deepEqual(readFileSync(table), Buffer.from(nfcSource()))
 })
 

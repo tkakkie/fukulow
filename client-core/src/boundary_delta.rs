@@ -101,6 +101,7 @@ impl<'a> PendingDelta<'a> {
             client_message_id,
             body,
             state,
+            evidence: _,
             request,
             retry_wait,
             failure_code,
@@ -288,6 +289,8 @@ struct StepDelta<'a> {
     effects: Vec<EffectDelta<'a>>,
     records: Vec<(Uuid, Vec<MessageDelta<'a>>)>,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    send_transitions: &'a [SendTransition],
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
     moves: &'a [MoveVersion],
     state_changed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -339,6 +342,7 @@ impl Boundary {
             effects,
             changed_channels,
             records,
+            send_transitions,
             moves,
             state_changed,
             socket_delivery,
@@ -375,6 +379,7 @@ impl Boundary {
             changed_channels,
             effects,
             records,
+            send_transitions,
             moves,
             state_changed: *state_changed,
             socket_delivery,

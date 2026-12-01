@@ -168,6 +168,7 @@ pub(crate) enum Admission {
     SendGlobalQueue,
     SendChannel,
     SendGlobal,
+    SendPreparation,
     WatermarkChannel,
     WatermarkGlobal,
     NotificationChannel,
@@ -178,11 +179,12 @@ pub(crate) enum Admission {
     Password,
 }
 impl Admission {
-    const ALL: [Self; 12] = [
+    const ALL: [Self; 13] = [
         Self::SendChannelQueue,
         Self::SendGlobalQueue,
         Self::SendChannel,
         Self::SendGlobal,
+        Self::SendPreparation,
         Self::WatermarkChannel,
         Self::WatermarkGlobal,
         Self::NotificationChannel,
@@ -198,6 +200,7 @@ impl Admission {
             Self::SendGlobalQueue => "send_global_queue",
             Self::SendChannel => "send_channel",
             Self::SendGlobal => "send_global",
+            Self::SendPreparation => "send_preparation",
             Self::WatermarkChannel => "watermark_channel",
             Self::WatermarkGlobal => "watermark_global",
             Self::NotificationChannel => "notification_channel",

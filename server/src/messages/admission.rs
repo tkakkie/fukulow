@@ -9,7 +9,10 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::{
+    sync::{OwnedSemaphorePermit, Semaphore},
+    time::Instant,
+};
 use uuid::Uuid;
 
 type ChannelKey = (Uuid, Uuid);
@@ -50,12 +53,51 @@ pub(super) struct SendWaiter {
 }
 
 impl SendWaiter {
-    pub(super) async fn acquire(self) -> Result<Permit, super::MessageError> {
+    pub(super) async fn acquire(self) -> Result<Permit, MessageError> {
         self.admission
             .acquire(self.key.0, self.key.1, None)
             .await
-            .map_err(|_| super::MessageError::AdmissionRejected)
-        // Drop the queue reservation once work is admitted (or rejected).
+            .map_err(|_| MessageError::AdmissionRejected)
+    }
+
+    pub(super) async fn enter_channel(self) -> Result<SendLane, MessageError> {
+        // Wait outside the pool for as long as the former pool acquire budget.
+        let deadline = Instant::now() + SEND_ADMISSION_WAIT;
+        let mut permit = self.admission.channel_permit(self.key);
+        permit
+            .acquire_channel(None, deadline)
+            .await
+            .map_err(|_| MessageError::AdmissionRejected)?;
+        Ok(SendLane {
+            permit,
+            deadline,
+            _queued: self,
+        })
+    }
+}
+
+pub(super) struct SendLane {
+    permit: Permit,
+    deadline: Instant,
+    _queued: SendWaiter,
+}
+
+impl SendLane {
+    pub(super) fn deadline(&self) -> Instant {
+        self.deadline
+    }
+
+    pub(super) async fn admit(mut self) -> Result<Permit, MessageError> {
+        self.permit
+            .acquire_global(None, self.deadline)
+            .await
+            .map_err(|_| MessageError::AdmissionRejected)?;
+        if Instant::now() >= self.deadline {
+            admission(Rejection::SendGlobal);
+            return Err(MessageError::AdmissionRejected);
+        }
+        // The queue reservation ends here, while both execution slots stay held.
+        Ok(self.permit)
     }
 }
 
@@ -172,7 +214,38 @@ impl Admission {
         caller: Option<Caller>,
     ) -> Result<Permit, InternalError> {
         let send = caller.is_none();
-        let key = (organization, channel);
+        let mut permit = self.channel_permit((organization, channel));
+        // Contract tests retain both FIFO limits without measuring runner speed.
+        // This switch belongs to one Admission, shared only by its Delivery clones.
+        #[cfg(test)]
+        if !send
+            && self
+                .hold_watermark_timeouts
+                .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            permit.channel = Some(
+                permit
+                    .channel_slots(false)?
+                    .clone()
+                    .acquire_owned()
+                    .await
+                    .unwrap(),
+            );
+            permit.global = Some(self.watermark.clone().acquire_owned().await.unwrap());
+            return Ok(permit);
+        }
+        let deadline = Instant::now()
+            + if send {
+                SEND_ADMISSION_WAIT
+            } else {
+                ADMISSION_WAIT
+            };
+        permit.acquire_channel(caller, deadline).await?;
+        permit.acquire_global(caller, deadline).await?;
+        Ok(permit)
+    }
+
+    fn channel_permit(self: &Arc<Self>, key: ChannelKey) -> Permit {
         let slots = lock_ignoring_poison(&self.channels)
             .entry(key)
             .or_insert_with(|| {
@@ -182,77 +255,81 @@ impl Admission {
                 })
             })
             .clone();
-        let semaphore = if send {
-            slots.send.clone()
-        } else {
-            slots.watermark.clone()
-        };
         // Construct before awaiting so cancellation also removes idle Channel entries.
-        let mut permit = Permit {
+        Permit {
             admission: self.clone(),
             key,
             slots: Some(slots),
             channel: None,
             global: None,
-        };
-        // Contract tests retain both FIFO limits without measuring runner speed.
-        // This switch belongs to one Admission, shared only by its Delivery clones.
-        #[cfg(test)]
-        if !send
-            && self
-                .hold_watermark_timeouts
-                .load(std::sync::atomic::Ordering::Relaxed)
-        {
-            permit.channel = Some(semaphore.acquire_owned().await.unwrap());
-            permit.global = Some(self.watermark.clone().acquire_owned().await.unwrap());
-            return Ok(permit);
         }
-        // Send waiters hold no connection, so absorb ordinary hot-Channel bursts
-        // for as long as the pool's former acquire budget allowed.
-        let wait = if send {
-            SEND_ADMISSION_WAIT
-        } else {
-            ADMISSION_WAIT
-        };
-        let deadline = tokio::time::Instant::now() + wait;
-        let channel_rejection = if send {
+    }
+}
+
+impl Permit {
+    fn channel_slots(&self, send: bool) -> Result<&Arc<Semaphore>, InternalError> {
+        let slots = self.slots.as_ref().ok_or(InternalError::Invariant)?;
+        Ok(if send { &slots.send } else { &slots.watermark })
+    }
+
+    async fn acquire_channel(
+        &mut self,
+        caller: Option<Caller>,
+        deadline: Instant,
+    ) -> Result<(), InternalError> {
+        let send = caller.is_none();
+        let rejection = if send {
             Rejection::SendChannel
         } else {
             Rejection::WatermarkChannel
         };
-        let channel_permit = acquire(
-            &semaphore,
+        let acquired = acquire(
+            self.channel_slots(send)?,
             deadline,
-            channel_rejection,
+            rejection,
             caller,
             Scope::Channel,
         )
         .await;
         #[cfg(test)]
-        if !send && channel_permit.is_err() {
-            self.record_watermark_event(organization, channel, "channel_rejection");
+        if !send && acquired.is_err() {
+            self.admission
+                .record_watermark_event(self.key.0, self.key.1, "channel_rejection");
         }
-        permit.channel = Some(channel_permit?);
-        let global = if send { &self.send } else { &self.watermark };
-        let global_rejection = if send {
+        self.channel = Some(acquired?);
+        Ok(())
+    }
+
+    async fn acquire_global(
+        &mut self,
+        caller: Option<Caller>,
+        deadline: Instant,
+    ) -> Result<(), InternalError> {
+        let send = caller.is_none();
+        let global = if send {
+            &self.admission.send
+        } else {
+            &self.admission.watermark
+        };
+        let rejection = if send {
             Rejection::SendGlobal
         } else {
             Rejection::WatermarkGlobal
         };
-        let global_permit =
-            acquire(global, deadline, global_rejection, caller, Scope::Global).await;
+        let acquired = acquire(global, deadline, rejection, caller, Scope::Global).await;
         #[cfg(test)]
-        if !send && global_permit.is_err() {
-            self.record_watermark_event(organization, channel, "global_rejection");
+        if !send && acquired.is_err() {
+            self.admission
+                .record_watermark_event(self.key.0, self.key.1, "global_rejection");
         }
-        permit.global = Some(global_permit?);
-        Ok(permit)
+        self.global = Some(acquired?);
+        Ok(())
     }
 }
 
 async fn acquire(
     semaphore: &Arc<Semaphore>,
-    deadline: tokio::time::Instant,
+    deadline: Instant,
     rejection: Rejection,
     caller: Option<Caller>,
     scope: Scope,

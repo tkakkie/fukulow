@@ -1,8 +1,8 @@
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { historyObservation, type Result } from './api'
 import { createCore } from './core-wasm'
 import { fixtureUuid } from '../scripts/client-core-ids'
-import { channel, fakeNetwork, ok, settle } from './adapter-test-helpers.svelte'
+import { channel, fakeNetwork, ok, record, settle } from './adapter-test-helpers.svelte'
 import { createSession } from './session'
 
 const previous = '00000000-0000-4000-8000-000000000515'
@@ -88,7 +88,7 @@ it('a Channel list conflict from a replaced Account Session cannot reset history
   }
 })
 
-it('a current send generation conflict resets history and reaches sync as stale', async () => {
+it('a current send generation conflict resets history and leaves the send unknown', async () => {
   const net = fakeNetwork()
   const session = createSession({ selfId: 'me', onEnded: () => {}, ...net.options() })
   const failures: unknown[] = []
@@ -101,9 +101,39 @@ it('a current send generation conflict resets history and reaches sync as stale'
     net.sends[0].resolve({ ok: false, kind: 'http', status: 409, error: 'history_generation_changed' })
     await sent
     expect(session.sync.get().historyEpoch).toBe(1)
-    expect(failures).toEqual(['network'])
+    expect(failures).toEqual([409])
+    expect(session.sync.get().channels.A.pending[0].state).toBe('unknown')
   } finally {
     stop()
     session.close()
+  }
+})
+
+it('the Session does not observe the generation carried by a stale late send ACK', async () => {
+  vi.useFakeTimers()
+  const net = fakeNetwork()
+  const options = net.options()
+  const session = createSession({ ...options, selfId: 'me', onEnded() {}, sync: { ...options.sync, requestTimeoutMs: 100 } })
+  try {
+    net.pages.A = ok({ history_generation: previous, as_of_seq: 100, messages: [record(100)], has_more: false })
+    net.socket.onReady()
+    await session.sync.watch('A')
+    const timeline = session.sync.getTimeline('A')
+    const observer = vi.fn()
+    timeline.sendObserved('pending', observer)
+    await vi.advanceTimersByTimeAsync(100)
+    net.subscribed('A', 90)
+    await settle()
+    const before = session.sync.get()
+    net.sends[0].resolve(ok({ ...record(101), history_generation: fresh, sender: 'me',
+      client_message_id: net.sends[0].body.client_message_id }))
+    await settle()
+    expect(session.sync.get()).toMatchObject({ historyGeneration: previous, historyEpoch: before.historyEpoch })
+    expect(timeline.get().messages.map(message => message.id)).toEqual([record(100).id])
+    expect(timeline.get().pending[0]).toMatchObject({ retryable: true })
+    expect(observer.mock.calls.map(([delta]) => delta.admission)).toEqual(['awaiting', 'unknown'])
+  } finally {
+    session.close()
+    vi.useRealTimers()
   }
 })

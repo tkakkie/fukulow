@@ -1,5 +1,5 @@
 {
-  "sha256": "0b23f3d5dd1bb2d43eaa7f728b170d7c9775f8d474ed78bc365235ce37560c50",
+  "sha256": "3de5a6020a0a4e4531cf781e8fad8d457f0c0812a068d1bb19b656f2bb4f75f4",
   "frozen": {
     "version": 33,
     "schemaCommit": "66e6e266477b1a860358b1d735ad271e7d4f6489",
@@ -241,7 +241,7 @@
       },
       {
         "path": "load/search-engines/d3r-leak/manifest.ts",
-        "sha256": "cc60e9a87565ff60bbcb0e92ea742886233881f636cd646933d351cd875244d3"
+        "sha256": "f680131abc4448d835107e235bfbb8e29963336ab0e219828615716b8ba9af1e"
       },
       {
         "path": "load/search-engines/d3r-leak/options.ts",
@@ -297,7 +297,7 @@
       },
       {
         "path": "load/search-engines/d3r/manifest.ts",
-        "sha256": "0e4fc35c3e58bc319fa4c55a5cf35734951ae827c8dbae2d1b056717e5b8cfa4"
+        "sha256": "7343b3c30f1abd9184694d66db1eba5e9c1921d2597b294f1b0e80e1551c4e04"
       },
       {
         "path": "load/search-engines/d3r/path.ts",
@@ -573,7 +573,7 @@
       },
       {
         "path": "server/src/auth.rs",
-        "sha256": "ff3a8a6c2604ec6971fe7f4501e16593ba898364cc032f8c083613257970926a"
+        "sha256": "14ba1c0feaf96973ec77a7f4db4a52fde62d786ca7797ba4cb243f36f6991be6"
       },
       {
         "path": "server/src/auth/authorization.rs",
@@ -593,11 +593,11 @@
       },
       {
         "path": "server/src/messages/search.rs",
-        "sha256": "6f2e4b00e7a373fc9326f2864595e8cbd138589dafe5637728ac10533ac52379"
+        "sha256": "139f0120b61f2240fb79a62ae9b3a762d26169218a922bc9c70f27d74452fc4f"
       },
       {
         "path": "server/src/messages/search/d3r.rs",
-        "sha256": "c882ca9ad95ed76713f37dcacde78630bed1b1fca8465d8c00cf796819015641"
+        "sha256": "88780bc9abf81cd3db4bdcff7ddc5bffb47973a4f42286198bf00f8340febf73"
       },
       {
         "path": "server/src/messages/search/page.sql",

@@ -9,8 +9,11 @@ use std::{collections::HashMap, sync::Arc};
 mod admission;
 mod cursor;
 pub(super) mod d3r;
+pub(super) mod extractor;
+pub(super) mod writer_database;
 pub(super) use admission::BURST;
 pub use d3r::D3rEngine;
+pub use writer_database::{validate_writer_metadata, validate_writer_parity};
 
 const PAGE_SIZE: usize = 20;
 
@@ -62,19 +65,12 @@ impl SearchEngine {
         }
     }
 
-    pub(super) async fn extract_terms(
-        tx: &mut PgConnection,
-        body: &str,
-    ) -> Result<Vec<String>, sqlx::Error> {
-        D3rEngine::extract_terms(tx, body).await
-    }
-
     // Keep the durable index current while serving is disabled.
     pub(super) async fn index_send(
         tx: &mut commit::Transaction,
         organization: Uuid,
         message: &Message,
-        terms: &[String],
+        terms: &extractor::Terms,
     ) -> Result<(), sqlx::Error> {
         D3rEngine::index_send(tx, organization, message, terms).await
     }
