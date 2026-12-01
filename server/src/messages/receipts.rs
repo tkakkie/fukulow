@@ -146,7 +146,7 @@ pub(crate) async fn record(
 }
 
 pub(super) const BATCH_ROWS: u64 = 1_000;
-const PURGE_TX_TIMEOUT_MS: u32 = 100;
+pub(super) const PURGE_TX_TIMEOUT_MS: u32 = 100;
 
 // As in organization_statement_sql, the LATERAL read depends on the materialized context.
 pub(super) const HAS_EXPIRED_SQL: &str = "WITH fukulow_context AS MATERIALIZED (
@@ -162,12 +162,21 @@ SELECT data.expired FROM fukulow_context CROSS JOIN LATERAL (
     WHERE fukulow_context.id IS NOT NULL OFFSET 0
 ) data";
 
+#[cfg(test)]
 pub(super) async fn has_expired(pool: &PgPool, organization: Uuid) -> Result<bool, sqlx::Error> {
+    has_expired_with_timeout(pool, organization, PURGE_TX_TIMEOUT_MS).await
+}
+
+pub(super) async fn has_expired_with_timeout(
+    pool: &PgPool,
+    organization: Uuid,
+    transaction_timeout_ms: u32,
+) -> Result<bool, sqlx::Error> {
     crate::database::detached_query(pool, async |connection: &mut PgConnection| {
         sqlx::query_scalar(HAS_EXPIRED_SQL)
             .bind(organization)
             .bind(LIFETIME)
-            .bind(PURGE_TX_TIMEOUT_MS.to_string())
+            .bind(transaction_timeout_ms.to_string())
             .fetch_one(connection)
             .await
     })
@@ -188,10 +197,19 @@ pub(super) fn purge_sql() -> String {
     )
 }
 
+#[cfg(test)]
 pub(super) async fn purge(pool: &PgPool, organization: Uuid) -> Result<u64, sqlx::Error> {
+    purge_with_timeout(pool, organization, PURGE_TX_TIMEOUT_MS).await
+}
+
+pub(super) async fn purge_with_timeout(
+    pool: &PgPool,
+    organization: Uuid,
+    transaction_timeout_ms: u32,
+) -> Result<u64, sqlx::Error> {
     crate::database::organization_detached(pool, organization, async |tx: &mut PgConnection| {
         sqlx::query(&format!(
-            "SET LOCAL transaction_timeout = {PURGE_TX_TIMEOUT_MS}"
+            "SET LOCAL transaction_timeout = {transaction_timeout_ms}"
         ))
         .execute(&mut *tx)
         .await?;
