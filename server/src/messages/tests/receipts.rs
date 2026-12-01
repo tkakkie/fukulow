@@ -2,7 +2,43 @@ use super::*;
 use crate::messages::receipts::{self, Kind, Operation, Outcome, Resolution};
 use sha2::Digest;
 
+mod probe_plan;
 mod purge;
+
+async fn organizations(pool: &PgPool, count: u128) -> Vec<Uuid> {
+    let ids: Vec<_> = (1..=count).map(Uuid::from_u128).collect();
+    sqlx::query(
+        "INSERT INTO organizations (organization_id, name)
+         SELECT id, 'Organization' FROM unnest($1::uuid[]) AS org(id)",
+    )
+    .bind(&ids)
+    .execute(pool)
+    .await
+    .unwrap();
+    ids
+}
+
+async fn seed(pool: &PgPool, org: Uuid, expired: i32, fresh: i32) {
+    let actor = Uuid::new_v4();
+    let channel_id = Uuid::new_v4();
+    member(pool, org, actor).await;
+    channel(pool, org, channel_id, actor, false).await;
+    sqlx::query(
+        "INSERT INTO operation_receipts (organization_id, actor, operation_id, kind, channel_id,
+                                        target_id, intent_digest, outcome_version, outcome_deleted, created_at)
+         SELECT $1, $2, gen_random_uuid(), 'edit', $3, gen_random_uuid(), sha256('x'::bytea), 1, false,
+                CASE WHEN n <= $4 THEN now() - interval '8 days' ELSE now() END
+         FROM generate_series(1, $4 + $5) AS n",
+    )
+    .bind(org)
+    .bind(actor)
+    .bind(channel_id)
+    .bind(expired)
+    .bind(fresh)
+    .execute(pool)
+    .await
+    .unwrap();
+}
 
 /// Independent encoder for the original-send receipt, so the SQL encoding is
 /// pinned by a second implementation.

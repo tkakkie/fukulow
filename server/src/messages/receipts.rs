@@ -15,7 +15,7 @@ type Digest = sha2::digest::Output<sha2::Sha256>;
 /// Lifetime approved on #515. A receipt older than this is ignored and may be
 /// replaced. The retry is then a new request, and its stale `expected_version`
 /// keeps it from re-executing.
-const LIFETIME: &str = "7 days";
+pub(super) const LIFETIME: &str = "7 days";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
@@ -145,51 +145,61 @@ pub(crate) async fn record(
     Ok(recorded == 1)
 }
 
-const BATCH_ROWS: u64 = 1_000;
+pub(super) const BATCH_ROWS: u64 = 1_000;
 const PURGE_TX_TIMEOUT_MS: u32 = 100;
+
+// As in organization_statement_sql, the LATERAL read depends on the materialized context.
+pub(super) const HAS_EXPIRED_SQL: &str = "WITH fukulow_context AS MATERIALIZED (
+    SELECT set_config('fukulow.organization_id', $1::uuid::text, true) AS id,
+           set_config('transaction_timeout', $3, true) AS timeout
+)
+SELECT data.expired FROM fukulow_context CROSS JOIN LATERAL (
+    SELECT COALESCE((
+        SELECT created_at FROM operation_receipts
+        WHERE organization_id=$1
+        ORDER BY created_at LIMIT 1
+    ) <= now() - $2::interval, false) AS expired
+    WHERE fukulow_context.id IS NOT NULL OFFSET 0
+) data";
 
 pub(super) async fn has_expired(pool: &PgPool, organization: Uuid) -> Result<bool, sqlx::Error> {
     crate::database::detached_query(pool, async |connection: &mut PgConnection| {
-        // As in organization_statement_sql, the LATERAL read depends on the materialized context.
-        sqlx::query_scalar(
-            "WITH fukulow_context AS MATERIALIZED (
-                SELECT set_config('fukulow.organization_id', $1::uuid::text, true) AS id,
-                       set_config('transaction_timeout', $3, true) AS timeout
-            )
-            SELECT data.expired FROM fukulow_context CROSS JOIN LATERAL (
-                SELECT EXISTS (
-                    SELECT 1 FROM operation_receipts
-                    WHERE organization_id=$1 AND created_at <= now() - $2::interval
-                ) AS expired
-                WHERE fukulow_context.id IS NOT NULL OFFSET 0
-            ) data",
-        )
-        .bind(organization)
-        .bind(LIFETIME)
-        .bind(PURGE_TX_TIMEOUT_MS.to_string())
-        .fetch_one(connection)
-        .await
+        sqlx::query_scalar(HAS_EXPIRED_SQL)
+            .bind(organization)
+            .bind(LIFETIME)
+            .bind(PURGE_TX_TIMEOUT_MS.to_string())
+            .fetch_one(connection)
+            .await
     })
     .await
 }
 
+pub(super) fn purge_sql() -> String {
+    // The row locks keep the selected tuple IDs stable through the DELETE.
+    // Gate the target scan when the planner favors the Organization index for an empty batch.
+    format!(
+        "WITH expired AS MATERIALIZED (\
+            SELECT ctid FROM operation_receipts \
+            WHERE organization_id=$1 AND created_at <= now() - $2::interval \
+            ORDER BY created_at, actor, operation_id LIMIT {BATCH_ROWS} FOR UPDATE SKIP LOCKED) \
+         DELETE FROM operation_receipts r \
+         WHERE r.organization_id=$1 AND r.ctid = ANY(ARRAY(SELECT ctid FROM expired)) \
+           AND EXISTS (SELECT 1 FROM expired)",
+    )
+}
+
 pub(super) async fn purge(pool: &PgPool, organization: Uuid) -> Result<u64, sqlx::Error> {
     crate::database::organization_detached(pool, organization, async |tx: &mut PgConnection| {
-        sqlx::query(&format!("SET LOCAL transaction_timeout = {PURGE_TX_TIMEOUT_MS}"))
-            .execute(&mut *tx)
-            .await?;
-        let deleted = sqlx::query(&format!(
-            "WITH expired AS MATERIALIZED (\
-                SELECT actor, operation_id FROM operation_receipts \
-                WHERE organization_id=$1 AND created_at <= now() - $2::interval \
-                ORDER BY created_at, actor, operation_id LIMIT {BATCH_ROWS} FOR UPDATE SKIP LOCKED) \
-             DELETE FROM operation_receipts r USING expired e \
-             WHERE r.organization_id=$1 AND r.actor=e.actor AND r.operation_id=e.operation_id",
+        sqlx::query(&format!(
+            "SET LOCAL transaction_timeout = {PURGE_TX_TIMEOUT_MS}"
         ))
-        .bind(organization)
-        .bind(LIFETIME)
-        .execute(tx)
+        .execute(&mut *tx)
         .await?;
+        let deleted = sqlx::query(&purge_sql())
+            .bind(organization)
+            .bind(LIFETIME)
+            .execute(tx)
+            .await?;
         Ok(deleted.rows_affected())
     })
     .await
