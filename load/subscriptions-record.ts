@@ -1,7 +1,7 @@
 // #530: the subscription-burst section of load/record.ts results.json: parses the generator's report and combines
 // it with server aggregates, pool samples and CPU into one evidence object. No pass/fail claim is made here.
 import { appEvidence } from './app-evidence.ts';
-import { attribute, parseAggregates } from './subscriptions-attribution.ts';
+import { attribute, parseAggregates, type Aggregate } from './subscriptions-attribution.ts';
 import { client1011, summarizeOutcomes, type SocketRecord } from './subscriptions-outcomes.ts';
 import type { SubscriptionConfig } from './subscriptions-plan.ts';
 import type { ResourceSample } from './throughput-summary.ts';
@@ -56,13 +56,19 @@ export function sampledCpuInWindow(samples: readonly ResourceSample[], names: Re
   }));
 }
 
-/** Polls the app log until it holds an aggregate at or after `after` (generator clock), or the timeout passes. */
+const complete = (aggregate: Aggregate) =>
+  Object.values(aggregate.admissions).reduce((sum, n) => sum + n, 0) === aggregate.admissionTotal;
+
+/**
+ * Polls the app log until it holds a complete aggregate at or after `after` (generator clock), or the timeout passes.
+ * The server writes the `metrics` line and each `admission_rejected` line separately, so a read can land mid-flush.
+ */
 export async function awaitAggregateAfter(readLog: () => string, after: number, timeoutMs: number,
   sleep: (ms: number) => Promise<void>, now: () => number = Date.now): Promise<string> {
   const deadline = now() + timeoutMs;
   for (;;) {
     const log = readLog();
-    if (parseAggregates(log).aggregates.some(aggregate => aggregate.at >= after) || now() >= deadline) return log;
+    if (parseAggregates(log).aggregates.some(aggregate => aggregate.at >= after && complete(aggregate)) || now() >= deadline) return log;
     await sleep(2000);
   }
 }
@@ -70,7 +76,8 @@ export async function awaitAggregateAfter(readLog: () => string, after: number, 
 export type CompetingLoad = { at: string; loadAverage: number[]; otherContainers: number | null };
 
 export function subscriptionReport(run: SubscriptionRun, appLog: string, cpu: ReturnType<typeof cpuBetween>,
-  sampledCpu: ReturnType<typeof sampledCpuInWindow>, competingLoad: CompetingLoad[], serverConfig: Record<string, string | null>) {
+  sampledCpu: ReturnType<typeof sampledCpuInWindow>, competingLoad: CompetingLoad[], serverConfig: Record<string, string | null>,
+  readError?: string) {
   const summary = summarizeOutcomes(run.records);
   const window = { barrierAt: run.barrierAt, burstStartAt: run.burstStartAt, settledAt: run.settledAt };
   return {
@@ -79,7 +86,7 @@ export function subscriptionReport(run: SubscriptionRun, appLog: string, cpu: Re
     outcomes: summary,
     attribution: attribute(parseAggregates(appLog), window, { client1011: client1011(summary), incomplete: summary.incomplete }),
     // Pool samples every second (server/src/database/stats.rs) bracketing burst start to settle.
-    app: appEvidence(appLog, run.burstStartAt, run.settledAt),
+    app: appEvidence(appLog, run.burstStartAt, run.settledAt, readError),
     cpu, sampledCpu, competingLoad,
     clock: 'window and aggregate times share the kernel clock of the generator and app containers',
   };

@@ -48,3 +48,16 @@ test('waiting for a post-burst aggregate polls until one appears or the timeout 
   await awaitAggregateAfter(() => { reads++; return line(10); }, 100, 5_000, async ms => { clock += ms; }, () => clock);
   assert.equal(reads, 4);
 });
+
+test('waiting for a post-burst aggregate skips a read that lands between its metrics and admission_rejected lines', async () => {
+  const metrics = JSON.stringify({ timestamp: new Date(200).toISOString(), target: 'fukulow', fields: { event: 'metrics',
+    active_websockets: 0, admission_rejections: 2, close_1001: 0, close_1011: 2, close_4001: 0, close_4003: 0, close_4008: 0,
+    close_4029: 0, close_other: 0, peer_or_transport_end: 0 } });
+  const rejected = JSON.stringify({ timestamp: new Date(200).toISOString(), target: 'fukulow',
+    fields: { event: 'admission_rejected', kind: 'watermark_channel', count: 2 } });
+  let reads = 0, clock = 0;
+  const logs = [metrics, `${metrics}\n${rejected}`];
+  const log = await awaitAggregateAfter(() => logs[Math.min(reads++, 1)], 100, 60_000, async ms => { clock += ms; }, () => clock);
+  assert.equal(reads, 2);
+  assert.match(log, /admission_rejected/);
+});

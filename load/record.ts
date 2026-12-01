@@ -280,16 +280,18 @@ try {
       if (!subscriptionRun || !appContainer) throw new Error('Missing subscription burst report');
       const run = subscriptionRun;
       // Aggregates are emitted every 60 s: keep the stack up until one follows the settled outcomes.
+      let readError: string | undefined;
       const readAppLog = () => {
         // The app logs to stderr; docker logs keeps the streams apart.
         const read = spawnSync('docker', ['logs', appContainer!], { env, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
+        readError = read.error ? `app log read failed: ${read.error.message}` : read.status !== 0 ? `docker logs exited ${read.status}` : undefined;
         return `${read.stdout ?? ''}\n${read.stderr ?? ''}`;
       };
       const log = await awaitAggregateAfter(readAppLog, run.settledAt, 75_000,
         ms => new Promise(resolve => setTimeout(resolve, ms)));
       subscriptions = subscriptionReport(run, log, cpuBetween(cpuSnapshots.before, cpuSnapshots.after),
         sampledCpuInWindow(resources, resourceNames, markerHostAt.before ?? 0, markerHostAt.after ?? 0), competingLoad,
-        { pool: 'load/compose.yml sets no FUKULOW_DB_* override: the server defaults at serverCommit apply' });
+        { pool: 'load/compose.yml sets no FUKULOW_DB_* override: the server defaults at serverCommit apply' }, readError);
     }
     if (!summary || (!rate && !subscriptionsMode) || !snapshots.before || !snapshots.after || !resources.length || measurementError) {
       throw new Error(`Incomplete measurement: ${String(measurementError ?? 'missing artifact')}`);
