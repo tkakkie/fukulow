@@ -163,6 +163,7 @@ jobs:
       - env:
           SHARD: ${{ matrix.shard }}
         run: |
+          set -euo pipefail
           filter=$(node scripts/server-test-shard.ts "$SHARD")
           cargo nextest run --locked --features fukulow-client-core/wasm --no-fail-fast -E "$filter"
       # Shard 2 had the lightest modelled test load after pinning. Shard 1 runs check-invariants.
