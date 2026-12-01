@@ -162,6 +162,10 @@ async fn bounded_probe_plan(pool: PgPool) {
         }
     }
 
+    sqlx::query("SET plan_cache_mode = force_generic_plan")
+        .execute(&mut *connection)
+        .await
+        .unwrap();
     let fresh = orgs.fresh;
     let old = explain(
         &mut connection,
