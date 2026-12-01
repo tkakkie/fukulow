@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { CpuSample } from '../../search-m1-results.ts';
 import { save } from '../bench.ts';
 import { sampleContainerCpu } from './container-cpu.ts';
+import { dropContext } from './drop-context.ts';
 import { db, full, sampleSeconds } from './design.ts';
 import { interval, lsnBytes, sampleWindow, tick, type Tick, type Window } from './sampler.ts';
-import { send, sendEvidence } from './send.ts';
+import { rawSendPoints, readSendSeries, removeRawSendPoints, sendSeriesFile } from './send-series.ts';
+import { send, sendEvidence, type SendEvidence } from './send.ts';
 import { lanePlacement, maintenanceSql, type Images, type Names } from './cluster.ts';
 import type { Options } from './options.ts';
 import { withSession } from './session.ts';
@@ -47,11 +50,13 @@ export async function monitor(container: string, args: Options, label: Window, s
 export async function sends(resources: Names, images: Images, args: Options, bodyHash: string, sendIds: string[],
   place = lanePlacement) {
   const {record, samples, intervals} = recorder(args.out, 'W1');
-  const result = await withSession(resources.client, db, false, 'W1 sampling', async sql => {
+  const result = await withSession<SendEvidence>(resources.client, db, false, 'W1 sampling', async sql => {
     const smoke = args.mode === 'smoke';
     const stop = new AbortController();
     const abort = (error: unknown) => stop.abort(error);
+    let preparedMs: number | undefined;
     let start: number | undefined;
+    let endMs: number | undefined;
     let sampling: Promise<void> | undefined;
     const cpuSamples: CpuSample[] = [];
     let stopCpu: ReturnType<typeof sampleContainerCpu> | undefined;
@@ -61,11 +66,13 @@ export async function sends(resources: Names, images: Images, args: Options, bod
       if (mark === 'ended') {
         void stopCpu?.();
         const ended = {wallMs: Date.now(), monotonicMs: performance.now()};
+        endMs = ended.wallMs;
         try { save(`${args.out}/w1-send-end.json`, ended); }
         catch (error) { abort(error); }
       }
       if (smoke) return;
       if (mark === 'prepared') {
+        preparedMs = Date.now();
         baseline = tick(sql, 0, 'W1').then(point => {
           save(`${args.out}/w1-k6-placement.json`, place(resources.k6, 'client'));
           return point;
@@ -96,13 +103,24 @@ export async function sends(resources: Names, images: Images, args: Options, bod
       const raw = await log;
       if (smoke) return sendEvidence(args.out, raw, bodyHash, undefined, [], []);
       assert.ok(baseline && sampling && end && start !== undefined, 'W1 boundaries are missing');
-      const boundaries = (await Promise.all([baseline, end])).map(({startedMs, completedMs, sample}) => {
+      const [before, after] = await Promise.all([baseline, end]);
+      const boundaries = [before, after].map(({startedMs, completedMs, sample}) => {
         return {startedMs, completedMs, walBytes: Number(lsnBytes(sample.lsn)), dbBytes: sample.dbBytes};
       });
-      return sendEvidence(args.out, raw, bodyHash, start, boundaries, cpuSamples);
+      const evidence = sendEvidence(args.out, raw, bodyHash, start, boundaries, cpuSamples);
+      const series = await readSendSeries(`${args.out}/${rawSendPoints}`,
+        {preparedMs: preparedMs ?? start, startMs: start, endMs: endMs ?? start});
+      const telemetry = dropContext(series, evidence.step!.totals.droppedIterations, cpuSamples, [...samples, after]);
+      try {
+        writeFileSync(`${args.out}/${sendSeriesFile}`, JSON.stringify({...series, cpu: cpuSamples}) + '\n', {mode: 0o600});
+      } catch {
+        return {...evidence, dropTelemetry: {...telemetry, artifact: null, writeError: 'could not save W1 series'}};
+      }
+      return {...evidence, dropTelemetry: telemetry};
     } finally {
       stop.abort();
       await Promise.allSettled([baseline, sampling, end, stopCpu?.()]);
+      if (!smoke) removeRawSendPoints(args.out);
     }
   });
   return {result, window: {samples, intervals}};

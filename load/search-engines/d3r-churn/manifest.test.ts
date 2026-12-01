@@ -14,7 +14,7 @@ import { postgresArgs } from './postgres-settings.ts';
 
 test('the independent Phase A manifest pins sources, settings and registered workloads', () => {
   const {frozen} = loadManifest();
-  assert.equal(frozen.version, 27);
+  assert.equal(frozen.version, 28);
   assert.equal(frozen.postgres.required.autovacuum, 'on');
   assert.deepEqual(frozen.postgres.settings, {max_wal_size: '8GB'});
   assert.deepEqual(postgresArgs, ['-c', 'max_wal_size=8GB']);
@@ -35,16 +35,16 @@ test('the independent Phase A manifest pins sources, settings and registered wor
   assert.throws(() => loadManifest(JSON.stringify(tampered)), /source hashes differ/);
 });
 
-test('v27 preserves the v26 experiment settings and repins only the W1 CPU harness sources', () => {
+test('v28 preserves the v27 experiment settings and repins only the W1 drop telemetry harness sources', () => {
   const {version, sourceHashes, ...settings} = loadManifest().frozen;
-  const prior = JSON.parse(readSource(manifestFile.replace('v27.json', 'v26.json'))).frozen;
+  const prior = JSON.parse(readSource(manifestFile.replace('v28.json', 'v27.json'))).frozen;
   const {version: priorVersion, sourceHashes: priorHashes, ...priorSettings} = prior;
   assert.equal(version, priorVersion + 1);
   assert.deepEqual(settings, priorSettings);
   const priorByPath = new Map<string, string>(priorHashes.map(({path, sha256}: {path: string; sha256: string}) => [path, sha256]));
   assert.deepEqual(sourceHashes.filter(({path, sha256}) => priorByPath.get(path) !== sha256).map(({path}) => path),
-    ['container-cpu.ts', 'manifest.ts', 'send.ts', 'windows.ts'].map(file => `load/search-engines/d3r-churn/${file}`));
-  assert.equal(sourceHashes.length, priorByPath.size + 1);
+    ['drop-context.ts', 'manifest.ts', 'run.ts', 'send-series.ts', 'send.ts', 'windows.ts'].map(file => `load/search-engines/d3r-churn/${file}`));
+  assert.equal(sourceHashes.length, priorByPath.size + 2);
 });
 
 test('the merged checkout still uses the pinned product migration and Search inputs', () => verifyProduct());

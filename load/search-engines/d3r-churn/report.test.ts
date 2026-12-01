@@ -76,6 +76,15 @@ test('a completed rehearsal stays INVALID when W1 Sends are unsustained', () => 
   assert.deepEqual(result.invalid, ['W1 Send not sustained under S1']);
 });
 
+test('missing W1 drop telemetry is descriptive and leaves a sustained run valid', () => {
+  const values = evidence();
+  values.send!.dropTelemetry = {artifact: null, summaryDropped: 0, recordedDropped: 0, skippedLines: 0,
+    readError: 'missing input', writeError: 'could not save W1 series', dropBuckets: []};
+  const result = report('formal', full.rows, values, exit);
+  assert.equal(result.status, stages.formal);
+  assert.deepEqual(result.send?.dropTelemetry, values.send!.dropTelemetry);
+});
+
 test('an aborted W1 Search reports later stages as NOT RUN in JSON and text', () => {
   const values = evidence();
   const reason = 'W1 snapshot: warm-up space1 sweep 1: execute page: psql SQLSTATE 57014 (statement_timeout)';

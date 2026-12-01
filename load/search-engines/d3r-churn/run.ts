@@ -11,6 +11,7 @@ import { cleanup, containers, names, type Names } from './cluster.ts';
 import { git, loadManifest } from './manifest.ts';
 import { options, type Options } from './options.ts';
 import { report, reportText, type Evidence } from './report.ts';
+import { removeRawSendPoints } from './send-series.ts';
 import { worker } from './worker.ts';
 
 const workerKey = 'FUKULOW_D3R_CHURN_WORKER';
@@ -62,6 +63,7 @@ async function supervise(args: Options, argv: string[], resources: Names, lock?:
     } catch (error) {
       errors.push(error instanceof Error ? error.message : String(error));
     }
+    if (args.mode !== 'smoke') removeRawSendPoints(args.out);
     await new Promise<void>(resolve => setImmediate(resolve));
     if (lock) check([]);
     let evidence: Evidence;

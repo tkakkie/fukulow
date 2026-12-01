@@ -9,9 +9,11 @@ import { acceptedMessages } from '../../search-s1-evidence.ts';
 import { docker } from '../bench.ts';
 import { org } from '../seed.ts';
 import { isolatedArgs, verifyImage, type Images, type Names } from './cluster.ts';
+import type { DropContext } from './drop-context.ts';
 import { full } from './design.ts';
 import { loadEmail, loadPassword } from './fixture.ts';
 import type { Options } from './options.ts';
+import { rawSendDirectory, rawSendFile } from './send-series.ts';
 
 export function sendConfig(smoke: boolean) {
   return {...workload(smoke ? 'hot' : 'many', true), rates: [full.rate], seconds: full.sendSeconds};
@@ -33,7 +35,7 @@ export async function send(resources: Names, images: Images, args: Options, send
     THROUGHPUT_BODIES: '/send-bodies.json', THROUGHPUT_RECORD_ACCEPTED_IDS: '1',
     THROUGHPUT_CHANNEL_IDS: JSON.stringify(channelIds),
   };
-  const metrics = `${args.out}/w1-k6-metrics`;
+  const metrics = `${args.out}/${rawSendDirectory}`;
   if (!smoke) mkdirSync(metrics, {mode: 0o700});
   docker('create', ...isolatedArgs(resources.k6, 'client', !smoke), '--network', resources.network,
     '--ulimit', 'nofile=65536:65536', '-v', `${process.cwd()}:/work:ro`, '-w', '/work',
@@ -41,7 +43,7 @@ export async function send(resources: Names, images: Images, args: Options, send
     ...(!smoke ? ['--user', `${process.getuid!()}:${process.getgid!()}`, '-v', `${metrics}:/metrics`] : []),
     ...Object.entries(env).flatMap(([key, value]) => ['-e', `${key}=${value}`]),
     images.k6, 'run', '--quiet', '--log-format', 'raw',
-    ...(!smoke ? ['--out', 'json=/metrics/points.json.gz'] : []), smoke
+    ...(!smoke ? ['--out', `json=/metrics/${rawSendFile}`] : []), smoke
       ? 'load/search-engines/d3r-churn/smoke-send.ts' : 'load/throughput.ts');
   verifyImage(resources.k6, images.k6);
   const err = createWriteStream(`${args.out}/w1-k6.log`);
@@ -82,4 +84,6 @@ export function sendEvidence(out: string, log: string | undefined, bodyHash: str
     step.steps.length === 1 && classify(step.steps[0], true) === sustained
   ) : null, step};
 }
-export type SendEvidence = ReturnType<typeof sendEvidence>;
+export type SendEvidence = ReturnType<typeof sendEvidence> & {
+  dropTelemetry?: Omit<DropContext, 'artifact'> & {artifact: string | null; writeError?: string};
+};

@@ -71,6 +71,8 @@ switch (process.argv[2]) {
   const args = options(['--smoke', `--out=${out}`, `--app-image=${image}`]);
   const {result} = await sends(names(), {pg: image, app: image, k6: image}, args, '', sendIds);
   assert.equal(result.accepted, 1);
+  assert.equal(result.dropTelemetry, undefined);
+  assert.ok(!existsSync(join(out, 'w1-k6-metrics')));
   const end = JSON.parse(readFileSync(join(out, 'w1-send-end.json'), 'utf8'));
   assert.ok(end.wallMs >= wall && end.wallMs <= Date.now());
   assert.ok(end.monotonicMs >= mono && end.monotonicMs <= performance.now());
@@ -134,8 +136,8 @@ test('W1 collects paired Docker CPU samples and reports peaks in the Send step a
   const metrics = {
     ...Object.fromEntries(Object.entries({throughput_attempted: 1, throughput_accepted: 1,
       throughput_accepted_in_window: 1, throughput_429: 0, throughput_503: 0, throughput_other: 0,
-      dropped_iterations: 0}).map(([key, count]) => [key + '{scenario:' + scenario + '}', {values: {count}}])),
-    dropped_iterations: {values: {count: 0}},
+      dropped_iterations: 1}).map(([key, count]) => [key + '{scenario:' + scenario + '}', {values: {count}}])),
+    dropped_iterations: {values: {count: 1}},
     'http_req_duration{name:throughput_send}': trend, ['http_req_duration{' + tags + '}']: trend,
     ['http_reqs{' + tags + '}']: {values: {count: 1}},
     ['http_reqs{' + tags + ',status:0}']: {values: {count: 0}},
@@ -143,7 +145,7 @@ test('W1 collects paired Docker CPU samples and reports peaks in the Send step a
   };
   const throughput = {...settings, bodySha256: bodyHash, offered: 1, accepted: 1, steps: [
     {name: scenario, rate: rates[0], seconds, startSeconds: 0, attempted: 1, accepted: 1,
-      acceptedInWindow: 1, rejected429: 0, rejected503: 0, otherErrors: 0, droppedIterations: 0},
+      acceptedInWindow: 1, rejected429: 0, rejected503: 0, otherErrors: 0, droppedIterations: 1},
   ]};
   const at = '2026-12-01T00:00:00Z';
   const table = {n_tup_ins: 0, n_tup_upd: 0, n_live_tup: 0, n_dead_tup: 0, n_ins_since_vacuum: 0,
@@ -193,6 +195,9 @@ switch (process.argv[2]) {
       await until('w1-k6-placement.json');
       console.error('LOAD_THROUGHPUT_START');
       await until('paired-stats');
+      const point = {type: 'Point', metric: 'dropped_iterations',
+        data: {time: new Date().toISOString(), value: 1, tags: {scenario: 'step_1'}}};
+      writeFileSync(file('w1-k6-metrics/points.json.gz'), require('node:zlib').gzipSync(JSON.stringify(point)));
       await pause(100);
       console.error('LOAD_S1_ORGANIZATION ${org(1)}');
       console.error('LOAD_S1_ACCEPTED 00000000-0000-4000-a000-000000000001');
@@ -215,4 +220,12 @@ switch (process.argv[2]) {
     assert.equal(row?.resourcesMissing, undefined);
   }
   assert.equal(result.sustained, false);
+  assert.equal(result.dropTelemetry?.artifact, 'w1-k6-series.json');
+  assert.equal(result.dropTelemetry?.recordedDropped, 1);
+  assert.equal(result.dropTelemetry?.summaryDropped, 1);
+  assert.equal(result.dropTelemetry?.dropBuckets[0].dropped, 1);
+  const series = JSON.parse(readFileSync(join(out, 'w1-k6-series.json'), 'utf8'));
+  assert.ok(series.buckets.some((row: {dropped_iterations: number}) => row.dropped_iterations === 1));
+  assert.deepEqual(series.cpu.map(({appCpu, dbCpu}: {appCpu: number; dbCpu: number}) => [appCpu, dbCpu]), [[12.25, 152.5]]);
+  assert.ok(!existsSync(join(out, 'w1-k6-metrics', 'points.json.gz')));
 });
