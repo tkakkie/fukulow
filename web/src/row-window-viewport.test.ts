@@ -1,0 +1,151 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { createRowWindow } from './row-window'
+import { viewportFixture } from './viewport-test-helpers'
+import type { ViewportRowCause } from './viewport-controller'
+import { deferred } from './unread-test-helpers'
+
+beforeEach(() => vi.useFakeTimers())
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
+
+it('follows mixed batches but holds canceled sends alone', async () => {
+  for (const source of ['publication', 'resize']) {
+    for (const mixed of [false, true]) {
+      const { controller, root, element, emit, wheel, addChild } = viewportFixture()
+      let resize: ResizeObserverCallback | undefined
+      vi.stubGlobal('ResizeObserver', class {
+        constructor(callback: ResizeObserverCallback) { resize = callback }
+        observe() {}
+        disconnect() {}
+      })
+      const rows = createRowWindow(vi.fn(), vi.fn(), vi.fn(), undefined, {
+        get: () => controller,
+        afterUpdate: async () => {},
+      })
+      const ids = Array.from({ length: 12 }, (_, i) => String(i))
+      rows.setRows(ids)
+      rows.connect(element, element)
+      await vi.advanceTimersByTimeAsync(32)
+
+      root.scrollTop = 800
+      emit('scroll')
+      const submitted = controller.snapshot()
+      wheel()
+      root.scrollTop = 799
+      emit('scroll')
+      expect(controller.pinned).toBe(true)
+      const send: ViewportRowCause = { kind: 'send', clientId: 'mine', submitted, pending: false }
+      const causes = new Map<string, ViewportRowCause>([['mine', send], ['other', { kind: 'live' }]])
+
+      if (source === 'publication') {
+        const pendingCauses = new Map<string, ViewportRowCause>([['pending:mine', { ...send, pending: true }]])
+        rows.setRows([...ids, 'pending:mine'], { causes: pendingCauses })
+        await vi.advanceTimersByTimeAsync(32)
+        expect(root.scrollTop).toBe(799)
+
+        rows.setRows(mixed ? [...ids, 'mine', 'other'] : [...ids, 'mine'], { causes })
+        root.scrollHeight += 40
+      } else {
+        rows.setRows([...ids, 'mine', 'other'])
+        await vi.advanceTimersByTimeAsync(32)
+        root.scrollTop = 799
+        emit('scroll')
+        rows.setRows([...ids, 'mine', 'other'], { causes })
+        const entries = (mixed ? ['mine', 'other'] : ['mine']).map(id => {
+          const node = addChild()
+          node.dataset.windowId = id
+          rows.attach(node as unknown as HTMLElement, id)
+          return { target: node, borderBoxSize: [{ blockSize: 150 }] } as unknown as ResizeObserverEntry
+        })
+        resize?.(entries, {} as ResizeObserver)
+        root.scrollHeight += 40
+      }
+      await vi.advanceTimersByTimeAsync(48)
+      expect(root.scrollTop, `${source}, mixed=${mixed}`).toBe(mixed ? 840 : 799)
+    }
+  }
+})
+
+it('drops a deferred virtual-window offset after newer input', async () => {
+  const { controller, root, element, wheel, emit } = viewportFixture()
+  const layout = deferred<void>()
+  const rows = createRowWindow(vi.fn(), vi.fn(), vi.fn(), undefined, {
+    get: () => controller,
+    afterUpdate: () => layout.promise,
+  })
+  rows.setRows(Array.from({ length: 10 }, (_, i) => String(i)))
+  rows.connect(element, element)
+  rows.setRows(['older', ...Array.from({ length: 10 }, (_, i) => String(i))])
+  wheel()
+  root.scrollTop = 180
+  emit('scroll')
+  layout.resolve()
+  await vi.advanceTimersByTimeAsync(32)
+  expect(root.scrollTop).toBe(180)
+  expect(root.scrollTo).not.toHaveBeenCalled()
+})
+
+it('renders a pending-only addition without starting a bottom follow', async () => {
+  const { controller, root, element, emit } = viewportFixture()
+  const rows = createRowWindow(vi.fn(), vi.fn(), vi.fn(), undefined, {
+    get: () => controller,
+    afterUpdate: async () => {},
+  })
+  const ids = Array.from({ length: 12 }, (_, i) => String(i))
+  rows.setRows(ids)
+  rows.connect(element, element)
+  await vi.advanceTimersByTimeAsync(32)
+  root.scrollTop = 799
+  emit('scroll')
+  const causes = new Map<string, ViewportRowCause>([
+    ['pending:mine', { kind: 'send', clientId: 'mine', submitted: controller.snapshot(), pending: true }],
+  ])
+  rows.setRows([...ids, 'pending:mine'], { causes })
+  root.scrollHeight += 40
+  await vi.advanceTimersByTimeAsync(32)
+  expect(root.scrollTop).toBe(799)
+})
+
+it('commits only the latest pending virtual layout', async () => {
+  const { controller, root, element } = viewportFixture()
+  const first = deferred<void>()
+  const latest = deferred<void>()
+  const afterUpdate = vi.fn(async () => {})
+  afterUpdate.mockImplementationOnce(async () => {})
+    .mockImplementationOnce(() => first.promise)
+    .mockImplementationOnce(() => latest.promise)
+  const rows = createRowWindow(vi.fn(), vi.fn(), vi.fn(), undefined, { get: () => controller, afterUpdate })
+  const ids = Array.from({ length: 12 }, (_, i) => String(i))
+  rows.setRows(ids)
+  rows.connect(element, element)
+  await vi.advanceTimersByTimeAsync(32)
+  rows.setRows(['older', ...ids])
+  rows.setRows(['oldest', 'older', ...ids])
+  first.resolve()
+  await vi.advanceTimersByTimeAsync(32)
+  expect(root.scrollTo).not.toHaveBeenCalled()
+
+  latest.resolve()
+  await vi.advanceTimersByTimeAsync(32)
+  expect(root.scrollTop).toBe(432)
+  expect(root.scrollTo).toHaveBeenCalledTimes(1)
+})
+
+it('leaves placement to an already scheduled bottom jump', async () => {
+  const { controller, root, element } = viewportFixture()
+  const rows = createRowWindow(vi.fn(), vi.fn(), vi.fn(), undefined, {
+    get: () => controller,
+    afterUpdate: async () => {},
+  })
+  const ids = Array.from({ length: 12 }, (_, i) => String(i))
+  rows.setRows(ids)
+  rows.connect(element, element)
+  await vi.advanceTimersByTimeAsync(32)
+  const approved = controller.claimAdmission(controller.snapshot())!
+  rows.setRows(['older', ...ids])
+  controller.placeBottom(approved)
+  await vi.advanceTimersByTimeAsync(32)
+  expect(root.scrollTo.mock.calls).toEqual([[{ top: 800, behavior: 'instant' }]])
+})

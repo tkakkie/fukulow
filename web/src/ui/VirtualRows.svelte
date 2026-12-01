@@ -1,10 +1,11 @@
 <script lang="ts" generics="T, U">
   import { tick, untrack, type Snippet } from 'svelte'
   import { createRowWindow, type RowRange } from '../row-window'
+  import type { ViewportController, ViewportRowCause, ViewportTicket } from '../viewport-controller'
 
   let { items, rowId, confirmedSeq, container, label, class: className = '', children,
     pendingItems, pendingId, pendingStatus, pendingRow, pendingClass = '',
-    itemClass = '', followBottom = false, onvisible = () => {}, onfocuslost = () => {}, onmounted = () => {} }: {
+    itemClass = '', followBottom = false, viewport, rowCauses, onvisible = () => {}, onfocuslost = () => {}, onmounted = () => {} }: {
     items: T[]
     rowId: (item: T) => string
     confirmedSeq?: (item: T) => number | null
@@ -13,6 +14,8 @@
     class?: string
     itemClass?: string | ((item: T) => string)
     followBottom?: boolean
+    viewport?: ViewportController
+    rowCauses?: ReadonlyMap<string, ViewportRowCause>
     children: Snippet<[T, number]>
     pendingItems: U[]
     pendingId: (item: U) => string
@@ -28,28 +31,37 @@
   let bottomSpacer = $state<HTMLElement | null>(null)
   let range = $state<RowRange>({ start: 0, end: 12, top: 0, bottom: 0 })
   let revealing = false
-  let focusedBeforeReorder: HTMLElement | null = null
+  let focusedBeforeReorder: { node: HTMLElement; ticket?: ViewportTicket } | null = null
   const window = createRowWindow(next => { range = next }, () => onvisible(), () => onfocuslost(), () => {
-    if (revealing || !untrack(() => followBottom)) return
+    if (viewport || revealing || !untrack(() => followBottom)) return
     void tick().then(() => { if (!revealing && container) container.scrollTop = container.scrollHeight }).catch(console.error)
-  })
+  }, { get: () => viewport, afterUpdate: tick })
   const rowIds = $derived([...items.map(rowId), ...pendingItems.map(item => `pending:${pendingId(item)}`)])
   // Update the visible range before Svelte diffs the keyed {#each} so prepends do not transiently unmount focused rows,
   // deferring scrollTop writes until after the DOM grows to avoid clamping against old scroll bounds.
   $effect.pre(() => {
     const ids = rowIds
-    untrack(() => window.setRows(ids, { deferScroll: true }))
+    const causes = rowCauses
+    untrack(() => window.setRows(ids, { deferScroll: true, causes }))
   })
   // Moving a keyed <li> via insertBefore blurs a focused descendant in Chromium; restore it unless focus moved intentionally.
   $effect.pre(() => {
     void items.slice(range.start, range.end).map(rowId)
     const active = typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null
-    focusedBeforeReorder = active && typeof active.focus === 'function' && list?.contains(active) ? active : null
+    focusedBeforeReorder = active && typeof active.focus === 'function' && list?.contains(active)
+      ? { node: active, ticket: viewport?.snapshot() }
+      : null
   })
   $effect(() => {
     void items.slice(range.start, range.end).map(rowId)
-    const target = focusedBeforeReorder
+    const saved = focusedBeforeReorder
     focusedBeforeReorder = null
+    if (!saved) return
+    const target = saved.node
+    if (viewport) {
+      if (saved.ticket && list?.contains(target)) viewport.focus(saved.ticket, target, target, true)
+      return
+    }
     if (!target || target.isConnected === false || !list?.contains(target)) return
     const active = typeof document !== 'undefined' ? document.activeElement : null
     if (active === null || active === document.body || active === document.documentElement) {
@@ -70,8 +82,22 @@
     untrack(() => onmounted(ids))
   })
   function attach(node: HTMLElement, id: string) { return window.attach(node, id) }
-  export async function reveal(id: string, focus = false, align: 'start' | 'end' = 'start') {
-    const mounted = list?.querySelector<HTMLElement>(`[data-window-id="${CSS.escape(id)}"] .ui-message-row`)
+  function messageRow(id: string) {
+    return list?.querySelector<HTMLElement>(`[data-window-id="${CSS.escape(id)}"] .ui-message-row`)
+  }
+
+  export async function reveal(id: string, focus = false, align: 'start' | 'end' = 'start', ticket?: ViewportTicket) {
+    if (viewport) {
+      const controller = viewport
+      const placement = ticket ?? controller.beginNavigation()
+      await controller.reveal(placement, {
+        mount: () => window.reveal(id, align, placement),
+        find: () => messageRow(id),
+        afterUpdate: tick,
+      }, focus)
+      return
+    }
+    const mounted = messageRow(id)
     if (mounted && focus) { mounted.focus(); return }
     revealing = true
     window.reveal(id, align)
