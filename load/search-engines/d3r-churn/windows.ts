@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
+import type { CpuSample } from '../../search-m1-results.ts';
 import { save } from '../bench.ts';
+import { sampleContainerCpu } from './container-cpu.ts';
 import { db, full, sampleSeconds } from './design.ts';
 import { interval, lsnBytes, sampleWindow, tick, type Tick, type Window } from './sampler.ts';
 import { send, sendEvidence } from './send.ts';
@@ -42,7 +44,8 @@ export async function monitor(container: string, args: Options, label: Window, s
   return {samples, intervals};
 }
 
-export async function sends(resources: Names, images: Images, args: Options, bodyHash: string, sendIds: string[]) {
+export async function sends(resources: Names, images: Images, args: Options, bodyHash: string, sendIds: string[],
+  place = lanePlacement) {
   const {record, samples, intervals} = recorder(args.out, 'W1');
   const result = await withSession(resources.client, db, false, 'W1 sampling', async sql => {
     const smoke = args.mode === 'smoke';
@@ -50,10 +53,13 @@ export async function sends(resources: Names, images: Images, args: Options, bod
     const abort = (error: unknown) => stop.abort(error);
     let start: number | undefined;
     let sampling: Promise<void> | undefined;
+    const cpuSamples: CpuSample[] = [];
+    let stopCpu: ReturnType<typeof sampleContainerCpu> | undefined;
     let baseline: Promise<Tick> | undefined;
     let end: Promise<Tick> | undefined;
     const log = send(resources, images, args, sendIds, mark => {
       if (mark === 'ended') {
+        void stopCpu?.();
         const ended = {wallMs: Date.now(), monotonicMs: performance.now()};
         try { save(`${args.out}/w1-send-end.json`, ended); }
         catch (error) { abort(error); }
@@ -61,13 +67,14 @@ export async function sends(resources: Names, images: Images, args: Options, bod
       if (smoke) return;
       if (mark === 'prepared') {
         baseline = tick(sql, 0, 'W1').then(point => {
-          save(`${args.out}/w1-k6-placement.json`, lanePlacement(resources.k6, 'client'));
+          save(`${args.out}/w1-k6-placement.json`, place(resources.k6, 'client'));
           return point;
         });
         void baseline.catch(abort);
       } else if (mark === 'started') {
         start = Date.now();
         const clock = performance.now();
+        stopCpu = sampleContainerCpu(resources.app, resources.server, cpuSamples);
         sampling = (async () => {
           assert.ok(baseline, 'W1 preparation marker is missing');
           record(await baseline);
@@ -87,15 +94,15 @@ export async function sends(resources: Names, images: Images, args: Options, bod
     }, stop.signal);
     try {
       const raw = await log;
-      if (smoke) return sendEvidence(args.out, raw, bodyHash, undefined, []);
+      if (smoke) return sendEvidence(args.out, raw, bodyHash, undefined, [], []);
       assert.ok(baseline && sampling && end && start !== undefined, 'W1 boundaries are missing');
       const boundaries = (await Promise.all([baseline, end])).map(({startedMs, completedMs, sample}) => {
         return {startedMs, completedMs, walBytes: Number(lsnBytes(sample.lsn)), dbBytes: sample.dbBytes};
       });
-      return sendEvidence(args.out, raw, bodyHash, start, boundaries);
+      return sendEvidence(args.out, raw, bodyHash, start, boundaries, cpuSamples);
     } finally {
       stop.abort();
-      await Promise.allSettled([baseline, sampling, end]);
+      await Promise.allSettled([baseline, sampling, end, stopCpu?.()]);
     }
   });
   return {result, window: {samples, intervals}};

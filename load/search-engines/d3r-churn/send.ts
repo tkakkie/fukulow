@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { createWriteStream, mkdirSync, readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { finished } from 'node:stream/promises';
-import { collect, type Boundary } from '../../search-m1-results.ts';
+import { collect, type Boundary, type CpuSample } from '../../search-m1-results.ts';
 import { classify, sustained, workload } from '../../search-m1-report.ts';
 import { acceptedMessages } from '../../search-s1-evidence.ts';
 import { docker } from '../bench.ts';
@@ -72,8 +72,8 @@ export async function send(resources: Names, images: Images, args: Options, send
 }
 
 export function sendEvidence(out: string, log: string | undefined, bodyHash: string, startMs: number | undefined,
-  boundaries: Boundary[]) {
-  const step = log === undefined ? undefined : collect(log, sendConfig(false), startMs, boundaries, [], true);
+  boundaries: Boundary[], samples: CpuSample[]) {
+  const step = log === undefined ? undefined : collect(log, sendConfig(false), startMs, boundaries, samples, true);
   if (step) assert.equal(step.bodySha256, bodyHash, 'W1 k6 body hash does not match the generator');
   const accepted = step?.totals.accepted ?? 1;
   const messages = acceptedMessages(readFileSync(`${out}/w1-k6.log`, 'utf8'), accepted);
