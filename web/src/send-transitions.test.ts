@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import type { ChannelEventPage, Message, Result } from './api'
+import type { ChannelEventPage, Message, MessagePage, Result } from './api'
 import type { SendTransition } from './protocol-types'
 import type { RealtimeHandlers } from './realtime'
 import { createSync, type TimelineApi } from './sync'
@@ -22,12 +22,15 @@ function hold<T>() {
   return { promise, resolve, reject }
 }
 
-async function boot() {
+async function boot(nextHistory?: Promise<Result<MessagePage>>) {
   let id = 0
   let socket!: RealtimeHandlers
   const pending: ReturnType<typeof hold<Result<Message>>>[] = []
   const fills: ReturnType<typeof hold<Result<ChannelEventPage>>>[] = []
   let history = [record(100)]
+  const readHistory = async () => ok({ history_generation: generation, as_of_seq: 100, messages: history, has_more: false })
+  const listMessages = vi.fn<TimelineApi['listMessages']>(readHistory)
+  if (nextHistory) listMessages.mockImplementationOnce(readHistory).mockReturnValueOnce(nextHistory)
   const post = vi.fn<TimelineApi['sendMessage']>(() => {
     const request = hold<Result<Message>>()
     pending.push(request)
@@ -39,7 +42,7 @@ async function boot() {
     connect(handlers) { socket = handlers; return { send() {}, close() {} } },
     api: {
       sendMessage: post,
-      listMessages: async () => ok({ history_generation: generation, as_of_seq: 100, messages: history, has_more: false }),
+      listMessages,
       listChannelEvents() {
         const request = hold<Result<ChannelEventPage>>()
         fills.push(request)
@@ -53,7 +56,7 @@ async function boot() {
   const timeline = sync.getTimeline('A')
   const event = (message: Message) => ({ type: 'message', kind: 'create', seq: message.created_seq, message } as const)
   return {
-    sync, timeline, post, pending, ended,
+    sync, timeline, post, pending, ended, listMessages,
     echo: (message: Message) => socket.onEvent(event(message)),
     subscribed: (caught_up_seq: number) => socket.onEvent({ type: 'subscribed', channel_id: 'A', caught_up_seq, history_generation: generation }),
     lose: () => socket.onEvent({ type: 'channel_access_lost', channel_id: 'A' }),
@@ -132,17 +135,49 @@ it.each([true, false])('retains the observer for unknown and settles only once w
   } finally { await c.sync.close() }
 })
 
+it.each([
+  { field: 'ticket', mismatch: { client_message_id: 'send-2' } },
+  { field: 'Channel', mismatch: { channel_id: 'B' } },
+  { field: 'sender', mismatch: { sender: 'other' } },
+  { field: 'client id', mismatch: { client_message_id: 'unknown-id' } },
+  { field: 'reply_to', mismatch: { reply_to: null } },
+])('a mismatched ACK $field leaves the same key unknown and retryable', async ({ mismatch }) => {
+  const c = await boot()
+  const first = vi.fn<(transition: SendTransition) => void>()
+  const second = vi.fn<(transition: SendTransition) => void>()
+  try {
+    c.timeline.sendObserved('first', first, { reply_to: 'parent', replyRootId: 'root' })
+    c.timeline.sendObserved('second', second, { reply_to: 'parent' })
+    const request = c.sync.get().channels.A.pending[0].request
+    const message = { ...canonical('send-1'), reply_to: 'parent', reply_root_id: 'root' }
+    c.pending[0].resolve(ok({ ...message, ...mismatch }))
+    await flush()
+    expect(c.timeline.get().messages).toEqual([record(100)])
+    expect(c.sync.get().channels.A.pending).toMatchObject([
+      { clientMessageId: 'send-1', state: 'unknown' }, { clientMessageId: 'send-2', state: 'sending' },
+    ])
+    expect(c.sync.request(request)).toBeUndefined()
+    expect(first).toHaveBeenCalledTimes(2)
+    expect(first).toHaveBeenLastCalledWith({ channel_id: 'A', client_message_id: 'send-1', admission: 'unknown', confirmation: 'unconfirmed' })
+    expect(second).toHaveBeenCalledTimes(1)
+    const retry = c.timeline.retry('send-1')
+    expect(c.post).toHaveBeenLastCalledWith('A', {
+      body: 'first', client_message_id: 'send-1', history_generation: generation, reply_to: 'parent',
+    })
+    expect(first.mock.lastCall?.[0].admission).toBe('awaiting')
+    c.pending[2].resolve(ok(message))
+    await retry
+    expect(first.mock.lastCall?.[0].admission).toBe('admitted')
+  } finally { await c.sync.close() }
+})
+
 it('rejects mismatched send proofs', async () => {
   const c = await boot()
   const first = vi.fn<(transition: SendTransition) => void>()
   const second = vi.fn<(transition: SendTransition) => void>()
   try {
     c.timeline.sendObserved('first', first)
-    c.timeline.sendObserved('second', second, { reply_to: 'parent' })
-    c.pending[0].resolve(ok(canonical('send-2')))
-    c.pending[1].resolve(ok(canonical('send-2')))
-    await flush()
-    expect(c.timeline.get().messages).toEqual([record(100)])
+    c.timeline.sendObserved('second', second)
     const own = canonical('send-1')
     await c.sync.settleHistory('A', [record(100), { ...own, history_generation: '00000000-0000-4000-8000-000000000516' },
       { ...own, sender: 'other' }, { ...own, channel_id: 'B' }])
@@ -150,6 +185,33 @@ it('rejects mismatched send proofs', async () => {
     expect(second).toHaveBeenCalledTimes(1)
     expect(c.timeline.get().pending.map(p => p.clientMessageId)).toEqual(['send-1', 'send-2'])
   } finally { await c.sync.close() }
+})
+
+it('clears a timely send deadline before waiting for history reset effects', async () => {
+  const history = hold<Result<MessagePage>>()
+  const c = await boot(history.promise)
+  const deadline = vi.fn()
+  const stop = c.sync.onInput(input => {
+    if (input.type === 'send_deadline') deadline(input)
+  })
+  try {
+    const complete = vi.fn()
+    const sent = c.timeline.send('pending').then(complete)
+    await vi.advanceTimersByTimeAsync(timeoutMs / 2)
+    c.pending[0].resolve({ ok: false, kind: 'http', status: 409, error: 'history_generation_changed' })
+    await flush()
+    expect(c.listMessages).toHaveBeenCalledTimes(2)
+    expect(c.sync.get().channels.A.latest).toBeDefined()
+    await vi.advanceTimersByTimeAsync(timeoutMs / 2)
+    expect(deadline).not.toHaveBeenCalled()
+    expect(complete).not.toHaveBeenCalled()
+    history.resolve(ok({ history_generation: generation, as_of_seq: 100, messages: [record(100)], has_more: false }))
+    await sent
+    expect(complete).toHaveBeenCalledExactlyOnceWith(true)
+  } finally {
+    stop()
+    await c.sync.close()
+  }
 })
 
 it('reports retryable 503 and a refused retry with prior uncertainty separately from proof', async () => {

@@ -269,6 +269,15 @@ impl Step<'_> {
                     || message.client_message_id != client_message_id
                     || message.reply_to != reply_to
                 {
+                    if !timed_out {
+                        self.send_failure(
+                            id,
+                            client_message_id,
+                            request,
+                            (Failure::Other("mismatched_ack".into()), None, None),
+                            AccessOutcome::LocalOutcome,
+                        );
+                    }
                     return;
                 }
                 if !self.accept_generation(message.history_generation) {

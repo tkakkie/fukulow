@@ -264,6 +264,7 @@ export function createSync(options: SyncOptions) {
           ...(effect.topic_name ? { topic_name: effect.topic_name } : {}),
         })
       } catch { result = { ok: false, kind: 'network' } }
+      deadline.clear()
       if (epoch !== sessionEpoch) return
       if (options.accountSignal?.aborted) return dispatch({ type: 'drop_request', request: id })
       composerDrafts.observeSendResult(client_message_id, result)

@@ -337,16 +337,60 @@ fn c5_reports_first_proof_once_in_each_order() {
 }
 
 #[test]
+fn current_mismatched_ack_leaves_same_key_unknown_and_retryable() {
+    for mismatch in [
+        "ticket",
+        "channel_id",
+        "sender",
+        "client_message_id",
+        "reply_to",
+    ] {
+        let mut core = boot();
+        let first = send(&mut core, FIRST);
+        send(&mut core, SECOND);
+        let mut invalid = message(101, FIRST);
+        if mismatch == "ticket" {
+            invalid["client_message_id"] = json!(SECOND);
+        } else {
+            invalid[mismatch] = json!(Uuid::nil());
+        }
+        let result = ack(&mut core, first, invalid);
+        assert!(result.records.is_empty(), "{mismatch}");
+        let pending = &core.channel(CHANNEL).unwrap().pending;
+        assert_eq!(pending[0].client_message_id, FIRST, "{mismatch}");
+        assert_eq!(pending[0].state, PendingState::Unknown, "{mismatch}");
+        assert_eq!(pending[1].state, PendingState::Sending, "{mismatch}");
+        assert_transition(
+            &result,
+            FIRST,
+            SendAdmission::Unknown,
+            SendConfirmation::Unconfirmed,
+        );
+        assert!(core.request(first).is_none(), "{mismatch}");
+        let retry = feed(
+            &mut core,
+            json!({"type":"user_retry","channel":CHANNEL,"clientMessageId":FIRST}),
+        );
+        assert_transition(
+            &retry,
+            FIRST,
+            SendAdmission::Awaiting,
+            SendConfirmation::Unconfirmed,
+        );
+        assert!(
+            matches!(retry.effects.as_slice(), [Effect::Send { id, client_message_id: FIRST, .. }] if *id != first)
+        );
+    }
+}
+
+#[test]
 fn c5_fences_ticket_sender_channel_generation_and_access_lifetime() {
     let mut core = boot();
     let first = send(&mut core, FIRST);
-    let second = send(&mut core, SECOND);
-    let bad_ticket = ack(&mut core, first, message(102, SECOND));
-    assert!(bad_ticket.send_transitions.is_empty() && bad_ticket.records.is_empty());
-    let mut wrong_reply = message(102, SECOND);
-    wrong_reply["reply_to"] = json!(FIRST);
-    let bad_payload = ack(&mut core, second, wrong_reply);
-    assert!(bad_payload.send_transitions.is_empty() && bad_payload.records.is_empty());
+    send(&mut core, SECOND);
+    let unknown_ticket = ack(&mut core, Token::MAX, message(101, FIRST));
+    assert!(unknown_ticket.send_transitions.is_empty() && unknown_ticket.records.is_empty());
+    assert!(core.request(first).is_some());
     for (field, value) in [
         ("sender", json!(Uuid::nil())),
         ("channel_id", json!(Uuid::nil())),
@@ -467,7 +511,13 @@ fn late_ack_is_fenced_before_merge_after_clamp_unwatch_or_c9() {
 
 #[test]
 fn deadline_entries_release_on_retry_settlement_discard_or_late_failure() {
-    for end in ["retry", "settlement", "discard", "failure"] {
+    for end in [
+        "retry",
+        "settlement",
+        "discard",
+        "failure",
+        "mismatched ACK",
+    ] {
         let mut core = boot();
         let request = send(&mut core, FIRST);
         deadline(&mut core, request);
@@ -527,11 +577,12 @@ fn deadline_entries_release_on_retry_settlement_discard_or_late_failure() {
                 );
             }
             _ => {
-                assert!(
+                let result = if end == "mismatched ACK" {
+                    ack(&mut core, request, message(101, SECOND))
+                } else {
                     failure(&mut core, request, json!(429))
-                        .send_transitions
-                        .is_empty()
-                );
+                };
+                assert!(result.send_transitions.is_empty() && result.records.is_empty());
                 assert_eq!(
                     core.channel(CHANNEL).unwrap().pending[0].state,
                     PendingState::Unknown
