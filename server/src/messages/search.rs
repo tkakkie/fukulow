@@ -9,8 +9,6 @@ use std::{collections::HashMap, sync::Arc};
 mod admission;
 mod cursor;
 pub(super) mod d3r;
-#[cfg(test)]
-mod oracle;
 pub(super) use admission::BURST;
 pub use d3r::D3rEngine;
 

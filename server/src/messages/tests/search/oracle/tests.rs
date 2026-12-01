@@ -14,7 +14,7 @@ struct NormalizationCase {
 
 fn normalization_cases() -> Vec<NormalizationCase> {
     let corpus = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("src/messages/search/oracle/ucd16/NormalizationTest.txt.gz");
+        .join("src/messages/tests/search/oracle/ucd16/NormalizationTest.txt.gz");
     let output = Command::new("gzip")
         .arg("-dc")
         .arg(corpus)

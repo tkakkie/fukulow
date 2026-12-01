@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
-import { nfcTables, scalarFunction, updateGenerated, verifiedText, verifyImage } from './generate-search-oracle.ts'
+import { nfcSource, nfcTables, scalarFunction, updateGenerated, verifiedText, verifyImage } from './generate-search-oracle.ts'
 
 test('NFC tables omit compatibility mappings and exclude explicit, singleton and non-starter compositions', () => {
   const data = [
@@ -38,6 +38,11 @@ test('the scalar oracle retains ASCII, removal and folding while dropping only f
   assert.match(scalar, /normalize\(casefold\(normalize\(scalar, NFKC\) COLLATE pg_catalog\.pg_unicode_fast\), NFKC\)/)
   assert.doesNotMatch(scalar, /, NFC\)|CREATE TABLE|fukulow_search_terms/)
   assert.throws(() => scalarFunction('SELECT 1'), /Unexpected SQL oracle/)
+})
+
+test('offline NFC regeneration matches the table in the Search test tree byte for byte', () => {
+  const table = new URL('../server/src/messages/tests/search/oracle/generated/nfc.rs', import.meta.url)
+  assert.deepEqual(readFileSync(table), Buffer.from(nfcSource()))
 })
 
 test('changed input bytes and drift from the Compose image are rejected', () => {

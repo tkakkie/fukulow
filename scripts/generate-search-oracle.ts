@@ -5,7 +5,7 @@ import { gunzipSync } from 'node:zlib'
 import { postgresImageFromCompose } from './restore-drill.ts'
 
 const root = new URL('../', import.meta.url)
-const oracle = new URL('server/src/messages/search/oracle/', root)
+const oracle = new URL('server/src/messages/tests/search/oracle/', root)
 const migration = 'server/migrations/202611210725_message_search.sql'
 const migrationHash = '3bca4a8c7d4ae2113e62aae9c8a4afb959246758288743dfaa8df40f0ccebe26'
 const ucdSource = 'https://www.unicode.org/Public/16.0.0/ucd/'
