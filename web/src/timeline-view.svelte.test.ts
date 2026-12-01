@@ -856,4 +856,136 @@ describe('Timeline and TopicView controller regressions (#842)', () => {
       container.remove()
     }
   })
+
+  it.each(['Timeline', 'TopicView'] as const)(
+    '%s does not exit a later Search visit when a send from an earlier Search visit confirms (#1274)',
+    async (view) => {
+      const net = fakeNetwork()
+      const topicId = view === 'TopicView' ? 'T' : null
+      const msg = { ...record(1, 'A'), topic_id: topicId }
+      const historyGeneration = msg.history_generation
+      net.pages.A = ok({
+        history_generation: historyGeneration,
+        as_of_seq: 1,
+        messages: [msg],
+        has_more: false,
+      })
+      const session = createSession({ selfId: 'me', onEnded: vi.fn(), ...net.options() })
+      net.lists[0].resolve(ok({ history_generation: historyGeneration, channels: [channel('A')] }))
+      const host = dom.doc.createElement('div')
+      dom.doc.body.appendChild(host)
+      try {
+        net.socket.onReady()
+        await settle()
+        await session.sync.watch('A')
+        net.subscribed('A', 1)
+        await settle()
+
+        const ch = syncAdapter(session.sync).channel('A')
+        const topics = topicsAdapter(session.topics, 'A')
+        const makeSearch = (visit: symbol, latest: () => void): SearchPresentation => {
+          const target = { channelId: 'A', topicId, messageId: msg.id, createdSeq: msg.created_seq }
+          return {
+            target,
+            view: {
+              target,
+              visit,
+              status: 'ready',
+              lines: [{ kind: 'message', message: msg }],
+              messages: [msg],
+              reply: undefined,
+              hasOlder: false,
+              hasNewer: true,
+              detached: true,
+              paging: false,
+              pageError: undefined,
+              asOfSeq: 1,
+            },
+            loadOlder: async () => {},
+            loadNewer: async () => {},
+            retry: async () => {},
+            latest,
+          }
+        }
+
+        const visit1 = Symbol('search-1')
+        const visit2 = Symbol('search-2')
+        const latest1 = vi.fn()
+        const latest2 = vi.fn()
+        const props = $state({
+          search: makeSearch(visit1, latest1) as SearchPresentation | undefined,
+        })
+
+        const instance =
+          view === 'Timeline'
+            ? mount(Timeline, {
+                target: host as unknown as Element,
+                props: {
+                  channel: ch,
+                  topics,
+                  channelId: 'A',
+                  selfId: 'me',
+                  get search() {
+                    return props.search
+                  },
+                },
+              })
+            : mount(TopicView, {
+                target: host as unknown as Element,
+                props: {
+                  channel: ch,
+                  topics,
+                  channelId: 'A',
+                  topicId: 'T',
+                  topicName: 'トピックA',
+                  selfId: 'me',
+                  get search() {
+                    return props.search
+                  },
+                },
+              })
+        try {
+          flushSync()
+          await settle()
+
+          // Submit a message during Search visit 1.
+          if (view === 'Timeline') {
+            ch.setDraft('visit 1 send')
+          } else {
+            ch.topic('T').setDraft('visit 1 send')
+          }
+          flushSync()
+          host.querySelector('form')!.dispatchEvent(new MiniDomEvent('submit', { bubbles: true, cancelable: true }))
+          flushSync()
+          await settle()
+          const sent = net.sends[0]
+          expect(sent).toBeDefined()
+
+          // Reuse the same component for a new Search visit 2 before visit 1's send confirms.
+          props.search = makeSearch(visit2, latest2)
+          flushSync()
+          await settle()
+
+          // Confirm visit 1's send: it must NOT exit Search visit 2.
+          sent.resolve(ok({
+            ...record(2, 'A'),
+            sender: 'me',
+            topic_id: topicId,
+            body: 'visit 1 send',
+            client_message_id: sent.body.client_message_id,
+          }))
+          await settle()
+          flushSync()
+
+          expect(latest1).not.toHaveBeenCalled()
+          expect(latest2).not.toHaveBeenCalled()
+          expect(props.search?.view?.visit).toBe(visit2)
+        } finally {
+          await unmount(instance)
+        }
+      } finally {
+        session.close()
+      }
+    },
+  )
 })

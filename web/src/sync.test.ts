@@ -1204,3 +1204,54 @@ it('redundant grant without prior revoke lets an in-flight gap-fill history resu
     await failClient.sync.close()
   }
 })
+
+it('C8 resets settle pending send confirmations to false when interrupted sends become unknown (#1274)', async () => {
+  // Case 1: Organization history_generation change turns in-flight sends unknown and settles confirmed=false.
+  const genClient = controllerClient()
+  try {
+    await ready(genClient)
+    const tl = genClient.sync.getTimeline('A')
+    tl.setDraft('before generation reset')
+    const submission = tl.startSubmit()
+    expect(submission.admitted).toBe(true)
+    expect(genClient.sync.get().channels.A.pending[0]?.state).toBe('sending')
+
+    genClient.sync.observeHistoryGeneration('00000000-0000-4000-8000-000000000999')
+    await flush()
+
+    expect(genClient.sync.get().channels.A.pending[0]?.state).toBe('unknown')
+    const settled = await Promise.race([submission.confirmed, Promise.resolve('pending' as const)])
+    expect(settled).toBe(false)
+  } finally {
+    await genClient.sync.close()
+  }
+
+  // Case 2: Channel clamp (caught_up_seq < after_seq) turns in-flight sends unknown and settles confirmed=false.
+  const clampClient = controllerClient()
+  try {
+    await ready(clampClient)
+    const tl = clampClient.sync.getTimeline('A')
+    tl.setDraft('before clamp')
+    const submission = tl.startSubmit()
+    expect(submission.admitted).toBe(true)
+    expect(clampClient.sync.get().channels.A.pending[0]?.state).toBe('sending')
+
+    await clampClient.feed({ type: 'socket_closed', code: 1006 })
+    await vi.advanceTimersByTimeAsync(10_000)
+    await flush()
+    await clampClient.feed({ type: 'connection_ready' })
+    await clampClient.feed({
+      history_generation: '00000000-0000-4000-8000-000000000515',
+      type: 'subscribed',
+      channel: 'A',
+      caught_up_seq: 50,
+    })
+    await flush()
+
+    expect(clampClient.sync.get().channels.A.pending[0]?.state).toBe('unknown')
+    const settled = await Promise.race([submission.confirmed, Promise.resolve('pending' as const)])
+    expect(settled).toBe(false)
+  } finally {
+    await clampClient.sync.close()
+  }
+})

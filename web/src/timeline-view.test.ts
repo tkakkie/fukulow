@@ -766,4 +766,195 @@ describe('timeline-view: submitMessage sequencing and confirmation (#1274)', () 
 
     scrollController.destroy()
   })
+
+  it('ignores a deferred browser scroll event from a programmatic bottom write after rows grow, while user scroll still wins (#1274)', async () => {
+    const scrollController = createTimelineScrollController()
+    let scrollTopValue = 1000
+    let scrollHeightValue = 4000
+    const clientHeightValue = 600
+    const rows: FakeRow[] = [{ id: 'm-1', seq: 1, top: 10, bottom: 60 }]
+    // Model real browser scrollTop clamping against scrollHeight - clientHeight.
+    const el = {
+      get scrollTop() {
+        return scrollTopValue
+      },
+      set scrollTop(next: number) {
+        const max = Math.max(0, scrollHeightValue - clientHeightValue)
+        scrollTopValue = Math.max(0, Math.min(next, max))
+      },
+      get scrollHeight() {
+        return scrollHeightValue
+      },
+      set scrollHeight(next: number) {
+        scrollHeightValue = next
+      },
+      clientHeight: clientHeightValue,
+      getBoundingClientRect() {
+        return { top: 0, bottom: clientHeightValue, width: 600, height: clientHeightValue }
+      },
+      querySelectorAll(selector: string) {
+        return selector === '[data-message-id]' ? rows.map(makeFakeRowNode) : []
+      },
+      querySelector() {
+        return null
+      },
+    } as unknown as HTMLElement
+
+    const tickGate = deferred<void>()
+    const setProjectionPinned = vi.fn()
+    const ctrl = createTimelineViewController({
+      scrollController,
+      getScrollEl: () => el,
+      getRowWindow: () => null,
+      getFocusableMessageIds: () => ['m-1'],
+      setActiveRowId: () => {},
+      afterUpdate: () => tickGate.promise,
+      setProjectionPinned,
+      hasNewer: () => false,
+    })
+
+    const genBefore = ctrl.getScrollGeneration()
+    const submitPromise = ctrl.submitMessage(() => ({
+      admitted: true,
+      confirmed: Promise.resolve(true),
+      done: Promise.resolve(true),
+    }))
+    // Programmatic write clamps scrollTop to 3400 (4000 - 600).
+    expect(el.scrollTop).toBe(3400)
+    expect(scrollController.get().pinned).toBe(true)
+    expect(setProjectionPinned).toHaveBeenLastCalledWith(true)
+
+    // Real browser order: rows grow before the deferred scroll event from the write is dispatched.
+    scrollHeightValue = 4200
+    expect(ctrl.handleScroll()).toBe(false)
+    expect(ctrl.getScrollGeneration()).toBe(genBefore)
+    expect(scrollController.get().pinned).toBe(true)
+    expect(setProjectionPinned).toHaveBeenLastCalledWith(true)
+
+    // afterUpdate() finishes the jump to the grown bottom (4200 - 600 = 3600).
+    tickGate.resolve()
+    expect(await submitPromise).toBe(true)
+    expect(el.scrollTop).toBe(3600)
+    expect(scrollController.get().pinned).toBe(true)
+
+    // A subsequent real user scroll still wins immediately.
+    el.scrollTop = 1000
+    expect(ctrl.handleScroll()).toBe(true)
+    expect(ctrl.getScrollGeneration()).toBe(genBefore + 1)
+    expect(scrollController.get().pinned).toBe(false)
+    expect(setProjectionPinned).toHaveBeenLastCalledWith(false)
+
+    scrollController.destroy()
+  })
+
+  it('ignores a programmatic anchor-restoration scroll event during an in-flight loadLatest() so the requested jump completes (#1274)', async () => {
+    const scrollController = createTimelineScrollController()
+    const container = makeFakeScrollContainer({
+      scrollTop: 1000,
+      scrollHeight: 4000,
+      clientHeight: 600,
+      rows: [{ id: 'm-1', seq: 1, top: 160, bottom: 210 }],
+    })
+    const loadGate = deferred<void>()
+    const setProjectionPinned = vi.fn()
+    const ctrl = createTimelineViewController({
+      scrollController,
+      getScrollEl: () => container.el,
+      getRowWindow: () => null,
+      getFocusableMessageIds: () => ['m-1'],
+      setActiveRowId: () => {},
+      afterUpdate: async () => {},
+      setProjectionPinned,
+      hasNewer: () => true,
+      loadLatest: () => loadGate.promise,
+    })
+
+    const genBefore = ctrl.getScrollGeneration()
+    const submitPromise = ctrl.submitMessage(() => ({
+      admitted: true,
+      confirmed: Promise.resolve(true),
+      done: Promise.resolve(true),
+    }))
+    await Promise.resolve()
+
+    // While loadLatest() is in flight, programmatic anchor restoration writes scrollTop and its deferred scroll event fires.
+    ctrl.applyScrollAction('preserve_anchor', { messageId: 'm-1', offsetTop: 10 })
+    expect(container.el.scrollTop).toBe(1150)
+    expect(ctrl.handleScroll()).toBe(false)
+    expect(ctrl.getScrollGeneration()).toBe(genBefore)
+
+    // loadLatest() completes: the requested jump-to-bottom must NOT be cancelled.
+    loadGate.resolve()
+    expect(await submitPromise).toBe(true)
+    expect(container.el.scrollTop).toBe(4000)
+    expect(scrollController.get().pinned).toBe(true)
+    expect(setProjectionPinned).toHaveBeenLastCalledWith(true)
+
+    scrollController.destroy()
+  })
+
+  it('fences Search exit on confirmation to the originating Search visit (#1274)', async () => {
+    const scrollController = createTimelineScrollController()
+    const container = makeFakeScrollContainer({
+      scrollTop: 50,
+      scrollHeight: 900,
+      rows: [{ id: 'm-1', seq: 1, top: 10, bottom: 60 }],
+    })
+    const visit1 = Symbol('search-1')
+    const visit2 = Symbol('search-2')
+    let activeVisit: symbol | undefined = visit1
+    const jumpToLatest = vi.fn(() => {
+      activeVisit = undefined
+    })
+    const loadLatest = vi.fn(async () => {})
+    const ctrl = createTimelineViewController({
+      scrollController,
+      getScrollEl: () => container.el,
+      getRowWindow: () => null,
+      getFocusableMessageIds: () => ['m-1'],
+      setActiveRowId: () => {},
+      afterUpdate: async () => {},
+      search: {
+        isActive: () => activeVisit !== undefined,
+        getVisit: () => activeVisit,
+        jumpToLatest,
+        loadOlder: () => {},
+      },
+      loadLatest,
+    })
+
+    const confirm1 = deferred<boolean>()
+    const done1 = deferred<boolean>()
+    const submit1 = ctrl.submitMessage(() => ({
+      admitted: true,
+      confirmed: confirm1.promise,
+      done: done1.promise,
+    }))
+    await Promise.resolve()
+
+    // Switch to a different Search visit before visit 1's send confirms.
+    activeVisit = visit2
+    confirm1.resolve(true)
+    done1.resolve(true)
+    expect(await submit1).toBe(true)
+    expect(activeVisit).toBe(visit2)
+    expect(jumpToLatest).not.toHaveBeenCalled()
+    expect(loadLatest).not.toHaveBeenCalled()
+
+    // A send confirmed in the current Search visit (visit 2) still exits Search.
+    const confirm2 = deferred<boolean>()
+    const done2 = deferred<boolean>()
+    const submit2 = ctrl.submitMessage(() => ({
+      admitted: true,
+      confirmed: confirm2.promise,
+      done: done2.promise,
+    }))
+    confirm2.resolve(true)
+    done2.resolve(true)
+    expect(await submit2).toBe(true)
+    expect(activeVisit).toBeUndefined()
+    expect(jumpToLatest).toHaveBeenCalledTimes(1)
+
+    scrollController.destroy()
+  })
 })

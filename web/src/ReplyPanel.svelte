@@ -509,6 +509,7 @@
   const {
     getScrollGeneration,
     handleScroll,
+    syncScrollPosition,
     focusMessage,
     handleRowKeydown,
     captureCurrentAnchor,
@@ -599,7 +600,7 @@
       const row = scrollEl?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(id)}"]`)
       const rect = row?.getBoundingClientRect(), viewport = scrollEl?.getBoundingClientRect()
       if (!rect || !viewport || rect.top < viewport.top || rect.bottom > viewport.bottom) await rowWindow?.reveal(id)
-      handleScroll()
+      syncScrollPosition()
     }).catch(console.error)
   })
 

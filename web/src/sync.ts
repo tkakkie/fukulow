@@ -222,7 +222,7 @@ export function createSync(options: SyncOptions) {
         }
         const channelUnavailable = state.channels[channel]?.state === 'unavailable'
         for (const p of currentPending) {
-          if (p.state === 'failed' || channelUnavailable) {
+          if (p.state === 'failed' || p.state === 'unknown' || channelUnavailable) {
             settleConfirmation(p.clientMessageId, false)
           }
         }

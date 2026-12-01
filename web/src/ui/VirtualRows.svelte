@@ -1,6 +1,7 @@
 <script lang="ts" generics="T, U">
   import { tick, untrack, type Snippet } from 'svelte'
   import { createRowWindow, type RowRange } from '../row-window'
+  import { setProgrammaticScrollTop } from '../timeline-scroll'
 
   let { items, rowId, confirmedSeq, container, label, class: className = '', children,
     pendingItems, pendingId, pendingStatus, pendingRow, pendingClass = '',
@@ -31,7 +32,11 @@
   let focusedBeforeReorder: HTMLElement | null = null
   const window = createRowWindow(next => { range = next }, () => onvisible(), () => onfocuslost(), () => {
     if (revealing || !untrack(() => followBottom)) return
-    void tick().then(() => { if (!revealing && untrack(() => followBottom) && container) container.scrollTop = container.scrollHeight }).catch(console.error)
+    void tick().then(() => {
+      if (!revealing && untrack(() => followBottom) && container) {
+        setProgrammaticScrollTop(container, container.scrollHeight)
+      }
+    }).catch(console.error)
   })
   const rowIds = $derived([...items.map(rowId), ...pendingItems.map(item => `pending:${pendingId(item)}`)])
   // Update the visible range before Svelte diffs the keyed {#each} so prepends do not transiently unmount focused rows,
@@ -74,11 +79,11 @@
     const mounted = list?.querySelector<HTMLElement>(`[data-window-id="${CSS.escape(id)}"] .ui-message-row`)
     if (mounted && focus) { mounted.focus(); return }
     revealing = true
-    window.reveal(id, align)
+    window.reveal(id, align, !focus)
     await tick()
     if (focus) {
       if (typeof requestAnimationFrame !== 'undefined') await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
-      window.reveal(id, align)
+      window.reveal(id, align, false)
       await tick()
       list?.querySelector<HTMLElement>(`[data-window-id="${CSS.escape(id)}"] .ui-message-row`)?.focus({ preventScroll: true })
     }

@@ -537,6 +537,34 @@ export function handleTimelineContainerScroll(
   )
 }
 
+const programmaticScrollTops = new WeakMap<HTMLElement, number>()
+
+/**
+ * Sets `container.scrollTop` programmatically and records the resulting (browser-clamped)
+ * `scrollTop` so the deferred DOM `scroll` event is recognized as programmatic rather than
+ * a user scroll.
+ */
+export function setProgrammaticScrollTop(container: HTMLElement, scrollTop: number): void {
+  const prev = container.scrollTop
+  container.scrollTop = scrollTop
+  const next = container.scrollTop
+  if (next !== prev) {
+    programmaticScrollTops.set(container, next)
+  }
+}
+
+/**
+ * Returns `true` if a DOM `scroll` event on `container` matches the last programmatic write.
+ * Always clears the pending record so a subsequent user scroll is never mistaken for programmatic.
+ */
+export function consumeProgrammaticScroll(container: HTMLElement | null): boolean {
+  if (!container) return false
+  const expected = programmaticScrollTops.get(container)
+  if (expected === undefined) return false
+  programmaticScrollTops.delete(container)
+  return Math.abs(container.scrollTop - expected) <= 1
+}
+
 /** Applies a scroll action to a timeline scroll container (`docs/ui.md` §8). */
 export function applyTimelineScrollAction(
   container: HTMLElement | null,
@@ -547,7 +575,7 @@ export function applyTimelineScrollAction(
 ): void {
   if (!container || action === 'none') return
   if (action === 'scroll_bottom') {
-    container.scrollTop = container.scrollHeight
+    setProgrammaticScrollTop(container, container.scrollHeight)
     controller.captureAnchor(measureTimelineItems(container))
     return
   }
@@ -561,7 +589,7 @@ export function applyTimelineScrollAction(
     if (targetEl) {
       const cRect = container.getBoundingClientRect()
       const r = targetEl.getBoundingClientRect()
-      container.scrollTop = Math.max(0, container.scrollTop + (r.top - cRect.top))
+      setProgrammaticScrollTop(container, Math.max(0, container.scrollTop + (r.top - cRect.top)))
     }
     const items = measureTimelineItems(container)
     controller.captureAnchor(items)
@@ -580,7 +608,7 @@ export function applyTimelineScrollAction(
     if (el) {
       const cRect = container.getBoundingClientRect()
       const r = el.getBoundingClientRect()
-      container.scrollTop = computeAnchoredScrollTop(container.scrollTop, anchor, r.top - cRect.top, 0)
+      setProgrammaticScrollTop(container, computeAnchoredScrollTop(container.scrollTop, anchor, r.top - cRect.top, 0))
     }
     controller.captureAnchor(measureTimelineItems(container))
   }

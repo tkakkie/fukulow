@@ -6,6 +6,7 @@ import {
 } from './timeline-presentation'
 import {
   applyTimelineScrollAction,
+  consumeProgrammaticScroll,
   handleTimelineContainerScroll,
   measureTimelineItems,
   type ScrollAction,
@@ -19,6 +20,7 @@ export type TimelineRowWindow = {
 
 export type TimelineSearchControl = {
   isActive: () => boolean
+  getVisit?: () => symbol | undefined
   jumpToLatest: () => void
   loadOlder: () => void
 }
@@ -69,8 +71,21 @@ export function createTimelineViewController(options: TimelineViewControllerOpti
     reportTimelinePresented(options.getScrollEl, options.presentation)
   }
 
-  function handleScroll(): void {
+  function handleScroll(): boolean {
+    if (consumeProgrammaticScroll(options.getScrollEl())) {
+      reportPresented()
+      return false
+    }
     scrollGeneration += 1
+    if (options.scrollController.onScroll) {
+      handleTimelineContainerScroll(options.getScrollEl(), { onScroll: options.scrollController.onScroll })
+    }
+    options.setProjectionPinned?.(options.scrollController.get().pinned)
+    reportPresented()
+    return true
+  }
+
+  function syncScrollPosition(): void {
     if (options.scrollController.onScroll) {
       handleTimelineContainerScroll(options.getScrollEl(), { onScroll: options.scrollController.onScroll })
     }
@@ -178,8 +193,13 @@ export function createTimelineViewController(options: TimelineViewControllerOpti
     const submission = startSubmit()
     if (!submission.admitted) return await submission.done
     if (options.search?.isActive()) {
+      const originVisit = options.search.getVisit?.()
       const confirmed = await submission.confirmed
-      if (confirmed && options.search.isActive()) {
+      if (
+        confirmed &&
+        options.search.isActive() &&
+        (!options.search.getVisit || (originVisit !== undefined && options.search.getVisit() === originVisit))
+      ) {
         await jumpToBottom()
       }
       return await submission.done
@@ -210,6 +230,7 @@ export function createTimelineViewController(options: TimelineViewControllerOpti
   return {
     getScrollGeneration,
     handleScroll,
+    syncScrollPosition,
     reportPresented,
     focusMessage,
     handleRowKeydown,

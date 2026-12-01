@@ -238,6 +238,7 @@
     },
     search: {
       isActive: () => Boolean(search),
+      getVisit: () => searchVisit,
       jumpToLatest: () => {
         skipUnreadVisit = true
         search?.latest()
@@ -255,8 +256,9 @@
 
   function handleScroll() {
     if (awaitingInitialSenders) return
-    if (pendingScrollAction?.action === 'scroll_bottom') pendingScrollAction = null
-    handleContainerScroll()
+    if (handleContainerScroll() && pendingScrollAction?.action === 'scroll_bottom') {
+      pendingScrollAction = null
+    }
   }
 
   function retryInitial() {

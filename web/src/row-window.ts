@@ -1,3 +1,5 @@
+import { setProgrammaticScrollTop } from './timeline-scroll'
+
 export const ROW_ESTIMATE = 112
 export const ROW_OVERSCAN = 560
 export type RowRange = { start: number; end: number; top: number; bottom: number }
@@ -72,7 +74,7 @@ export function createRowWindow(update: (range: RowRange) => void, visible: () =
     }
     pendingLayout = false
     pendingScrollTop = null
-    if (root && targetTop !== undefined) root.scrollTop = targetTop
+    if (root && targetTop !== undefined) setProgrammaticScrollTop(root, targetTop)
     refresh()
     laidOut()
   }
@@ -90,7 +92,7 @@ export function createRowWindow(update: (range: RowRange) => void, visible: () =
       pendingLayout = false
       const target = pendingScrollTop
       pendingScrollTop = null
-      if (root && target !== null) root.scrollTop = target
+      if (root && target !== null) setProgrammaticScrollTop(root, target)
       refresh()
       laidOut()
     },
@@ -142,13 +144,17 @@ export function createRowWindow(update: (range: RowRange) => void, visible: () =
         resize?.unobserve(node); intersection?.unobserve(node); nodes.delete(id)
       } }
     },
-    reveal(id: string, align: 'start' | 'end' = 'start') {
+    reveal(id: string, align: 'start' | 'end' = 'start', programmatic = true) {
       const index = ids.indexOf(id)
       if (!root || index < 0) return
       pendingLayout = false
       pendingScrollTop = null
-      root.scrollTop = Math.max(0, listTop() + offsets[align === 'end' ? index + 1 : index] -
-        (align === 'end' ? root.clientHeight : 0))
+      const target = Math.max(
+        0,
+        listTop() + offsets[align === 'end' ? index + 1 : index] - (align === 'end' ? root.clientHeight : 0),
+      )
+      if (programmatic) setProgrammaticScrollTop(root, target)
+      else root.scrollTop = target
       refresh()
     },
   }
