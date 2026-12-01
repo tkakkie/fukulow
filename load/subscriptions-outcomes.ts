@@ -56,6 +56,8 @@ export function summarizeOutcomes(records: readonly SocketRecord[]) {
     // Measured where the generator hands each subscribe frame to k6, not on the wire.
     launchSpanMs: sent.length ? Math.max(...sent) - Math.min(...sent) : null,
     firstSentAt: sent.length ? Math.min(...sent) : null,
+    // Sockets dropped during the barrier hold (e.g. 4008 idle vs 1006 transport) never sent a subscribe frame.
+    closedBeforeBurstByCode: tally(records.filter(r => r.upgrade === 'opened' && r.outcome === 'not_sent').map(r => r.code)),
     closesBeforeSubscribedByCode: tally(records.filter(r => r.outcome === 'close').map(r => r.code)),
     errorEventsByCode: tally(records.filter(r => r.outcome === 'error').map(r => r.code)),
     closedAfterSubscribedByCode: tally(records.filter(r => r.closedAfterSubscribed !== null).map(r => r.closedAfterSubscribed)),

@@ -29,6 +29,7 @@ test('outcomes separate 1011, other Closes, error events, incomplete and upgrade
   assert.deepEqual([summary.sockets, summary.opened, summary.subscribed, summary.close1011, summary.otherCloses,
     summary.errorEvents, summary.incomplete, summary.upgradeFailures, summary.closedBeforeBurst], [9, 7, 2, 1, 1, 1, 1, 2, 1]);
   assert.deepEqual(summary.upgradeFailuresByCode, { 1006: 1, timeout: 1 });
+  assert.deepEqual(summary.closedBeforeBurstByCode, { 4001: 1 });
   assert.deepEqual(summary.closesBeforeSubscribedByCode, { 1011: 1, 1006: 1 });
   assert.deepEqual(summary.errorEventsByCode, { subscription_limit: 1 });
   assert.equal(summary.launched, 6);
