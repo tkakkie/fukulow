@@ -2112,7 +2112,3 @@ FCP p50, ms. Only the cells that matter for T2 are listed; all other FCP cells a
 
 ### Maintainer decision (chat, 2026-11-30), added after the verbatim record above
 Quoted from [#955 comment 7264659608](https://github.com/tkakkie/fukulow/issues/955#issuecomment-7264659608): "正式計測結果を承認します。正式判定は INCONCLUSIVE のまま記録し、判定基準は変更しないでください。FCP の残存リスクは、タイムラインの大幅な高速化を踏まえ、メンテナー判断として受容します。追加計測およびロールバックは不要です。現行の `/startup` 実装を維持してください。計測結果と例外受容の理由を所定のドキュメントに記録してください。遅延・失敗時の検証は #1173 で継続してください。Option B には着手しないでください。以上を記録したうえで #955 をクローズしてください。" This supersedes the "#955 stays OPEN" note in the record above, which is kept verbatim.
-
-## Pool instrumentation baseline patch refresh (#1278, 2026-12-01)
-
-The current `load/pool-overhead-baseline.patch` SHA-256 is `522da87ba2ebf35207108a9931a91203a69d9e04891debacd0132ebb71edbce1`. Refreshed the `server/src/database.rs` hunk header and narrowed its context to two lines on each side of the reporter re-export removal so it applies at `07f4cb9b`. The instrumentation edits are identical. This records patch applicability only.

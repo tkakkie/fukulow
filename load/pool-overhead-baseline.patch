@@ -1,13 +1,15 @@
 diff --git a/server/src/database.rs b/server/src/database.rs
-index acb3625..4c7a84e 100644
+index 1bd2d89e..cc93b74c 100644
 --- a/server/src/database.rs
 +++ b/server/src/database.rs
-@@ -18,5 +18,4 @@ pub(crate) use context::{
+@@ -15,7 +15,6 @@
+ pub(crate) use context::{organization_statement, organization_statement_sql};
  pub use error::InternalError;
  pub use pool::PoolConfig;
 -pub use stats::report_pool_periodically;
  pub(crate) use stats::{acquire, begin};
  #[cfg(test)]
+ pub(crate) use stats::{test_acquisitions, test_inherit_acquisitions};
 diff --git a/server/src/database/stats.rs b/server/src/database/stats.rs
 index f0c6ed45..0840f885 100644
 --- a/server/src/database/stats.rs
