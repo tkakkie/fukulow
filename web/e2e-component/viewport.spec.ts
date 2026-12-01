@@ -36,6 +36,7 @@ for (const direction of ['ltr', 'rtl']) {
       }
     })
     expect(gutter.width).toBeGreaterThan(0)
+    expect(gutter.side).toBe(direction === 'rtl' ? 'left' : 'right')
     expect(gutter.max).toBeGreaterThan(400)
     test.info().annotations.push({ type: 'classic gutter', description: `${gutter.width} CSS px on the ${gutter.side}` })
 

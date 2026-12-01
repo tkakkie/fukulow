@@ -69,6 +69,7 @@ export function bindViewportInput(
   }, { signal })
   root.addEventListener('wheel', event => {
     if (!event.ctrlKey && Math.abs(event.deltaY) > Math.abs(event.deltaX) && ownsInput(root, event, event.deltaY)) {
+      endScrollbar()
       input('wheel')
     }
   }, { passive: true, signal })
@@ -81,7 +82,10 @@ export function bindViewportInput(
       target.isContentEditable || target.closest('input, textarea, select, [role="textbox"]') ||
       (event.key === ' ' && target.closest('button, [role="button"], a[href], summary'))
     )) return
-    if (ownsInput(root, event, event.shiftKey && event.key === ' ' ? -direction : direction)) input('keyboard')
+    if (ownsInput(root, event, event.shiftKey && event.key === ' ' ? -direction : direction)) {
+      endScrollbar()
+      input('keyboard')
+    }
   }, { signal })
   root.addEventListener('touchstart', event => {
     const point = event.touches[0]
@@ -94,7 +98,10 @@ export function bindViewportInput(
     const dy = touch.y - point.clientY
     const dx = touch.x - point.clientX
     touch = { id: point.identifier, x: point.clientX, y: point.clientY }
-    if (Math.abs(dy) > Math.abs(dx) && ownsInput(root, event, dy)) input('touch')
+    if (Math.abs(dy) > Math.abs(dx) && ownsInput(root, event, dy)) {
+      endScrollbar()
+      input('touch')
+    }
   }, { passive: true, signal })
   root.addEventListener('touchend', endTouch, { passive: true, signal })
   root.addEventListener('touchcancel', endTouch, { passive: true, signal })

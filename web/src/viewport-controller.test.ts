@@ -212,14 +212,20 @@ it('settles only the latest write token and frame request', async () => {
   expect(onGeometry).toHaveBeenLastCalledWith(expect.anything(), 'geometry')
 })
 
-it('clears scrollbar gesture provenance on scrollend next pointerdown blur or detach', () => {
-  for (const end of ['scrollend', 'pointerdown', 'blur', 'detach']) {
-    const { controller, element, doc, pointer, emit, onGeometry, detach } = viewportFixture()
+it('clears scrollbar gesture provenance on scrollend next pointerdown blur detach or another scroll input', () => {
+  for (const end of ['scrollend', 'pointerdown', 'blur', 'detach', 'wheel', 'keydown', 'touchmove']) {
+    const { controller, element, doc, pointer, emit, wheel, onGeometry, detach } = viewportFixture()
     pointer(322)
     emit('scroll')
     expect(onGeometry).toHaveBeenLastCalledWith(element, 'scrollbar')
     if (end === 'scrollend') emit(end)
     if (end === 'pointerdown' || end === 'blur') doc.defaultView.dispatchEvent(new Event(end))
+    if (end === 'wheel') wheel()
+    if (end === 'keydown') emit('keydown', { key: 'PageDown' })
+    if (end === 'touchmove') {
+      emit('touchstart', { touches: [{ identifier: 1, clientX: 40, clientY: 60 }] })
+      emit('touchmove', { touches: [{ identifier: 1, clientX: 40, clientY: 40 }] })
+    }
     if (end === 'detach') {
       detach()
       onGeometry.mockClear()
