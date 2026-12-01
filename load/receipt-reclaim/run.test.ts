@@ -220,15 +220,41 @@ test('mixed live and final server logs preserve boundaries, warnings, and diagno
   });
 });
 
-test('startup diagnostics use only the poll that reports readiness', async t => {
+test('startup diagnostics retain a transient Docker CLI warning', async t => {
   const startupLine = 'Starting server';
+  const transient = 'Transient Docker CLI warning';
   const run = await runWithLogs(t, serverLines, serverLines, [
-    [startupLine, 'Transient Docker CLI warning'],
+    [startupLine, transient],
     [startupLine, listening],
   ]);
   assert.equal(run.verdict, 'PASS', run.summary);
-  assert.deepEqual(run.result.diagnostics.nonJsonLines.startup, [startupLine]);
-  assert.match(run.summary, /Non-JSON lines \(startup\): 1\n/);
+  assert.deepEqual(run.result.diagnostics.nonJsonLines.startup, [startupLine, transient]);
+  assert.match(run.summary, /Non-JSON lines \(startup\): 2\n/);
+});
+
+test('startup diagnostics count a cumulative line once across three polls', async t => {
+  const startupLine = 'Starting server';
+  const transient = 'Transient Docker CLI warning';
+  const run = await runWithLogs(t, serverLines, serverLines, [
+    [startupLine],
+    [startupLine, transient],
+    [startupLine, listening],
+  ]);
+  assert.equal(run.verdict, 'PASS', run.summary);
+  assert.deepEqual(run.result.diagnostics.nonJsonLines.startup, [startupLine, transient]);
+  assert.match(run.summary, /Non-JSON lines \(startup\): 2\n/);
+});
+
+test('startup diagnostics retain both occurrences of a line printed twice', async t => {
+  const startupLine = 'Starting server';
+  const transient = 'Transient Docker CLI warning';
+  const run = await runWithLogs(t, serverLines, serverLines, [
+    [startupLine, transient, startupLine],
+    [startupLine, startupLine, listening],
+  ]);
+  assert.equal(run.verdict, 'PASS', run.summary);
+  assert.deepEqual(run.result.diagnostics.nonJsonLines.startup, [startupLine, transient, startupLine]);
+  assert.match(run.summary, /Non-JSON lines \(startup\): 3\n/);
 });
 
 test('the text summary limits non-JSON diagnostics per source and reports the full counts', async t => {

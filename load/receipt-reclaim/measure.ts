@@ -9,6 +9,7 @@ import { cutoff, judge, sweep, type Boundary } from './judge.ts';
 import { events, purgeDurations, purgeEvent, type PurgeEvent } from './logs.ts';
 import { sample } from './sample.ts';
 import { stack } from './stack.ts';
+import { mergeStartupDiagnostics } from './startup-diagnostics.ts';
 import { pollInitial, waitUntil, writeLive, type Clock } from './workload.ts';
 import { expiringRowsPerOrganization, minimumSeedLeadMs, seedRowsPerSecond, type Cell } from './cells.ts';
 import type { CpuSets } from '../harness-core/cpusets.ts';
@@ -119,8 +120,9 @@ export async function measure(cell: Cell, out: string, image: string, signal: Ab
     const startupDeadline = performance.now() + 10_000;
     while (performance.now() < startupDeadline) {
       const startupLog = await dbStack.logs(app);
-      startupNonJsonLines = [];
-      const listening = events(startupLog, startupNonJsonLines).find(event => event.kind === 'ready');
+      const pollNonJsonLines: string[] = [];
+      const listening = events(startupLog, pollNonJsonLines).find(event => event.kind === 'ready');
+      startupNonJsonLines = mergeStartupDiagnostics(startupNonJsonLines, pollNonJsonLines);
       if (listening) {
         if (listening.atUs >= startUs) throw new Error('Server did not start before planned cell start');
         ready = true;
