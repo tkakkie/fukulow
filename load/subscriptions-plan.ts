@@ -27,7 +27,7 @@ export function subscriptionConfig(env: Record<string, string | undefined>): Sub
   return {
     sockets: integer(env, 'SUBSCRIPTION_SOCKETS', 512, 1, 12_000),
     channels,
-    popularChannels: integer(env, 'POPULAR_CHANNELS', 4, 1, channels),
+    popularChannels: integer(env, 'POPULAR_CHANNELS', Math.min(4, channels), 1, channels),
     concentratedPercent: integer(env, 'CONCENTRATED_PERCENT', 50, 0, 100),
     handshakeConcurrency: integer(env, 'HANDSHAKE_CONCURRENCY', 32, 1, 12_000),
     outcomeTimeoutSeconds: integer(env, 'OUTCOME_TIMEOUT_SECONDS', 30, 1, 600),

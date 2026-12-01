@@ -1,7 +1,7 @@
 // #530: the subscription-burst section of load/record.ts results.json: parses the generator's report and combines
 // it with server aggregates, pool samples and CPU into one evidence object. No pass/fail claim is made here.
 import { appEvidence } from './app-evidence.ts';
-import { attribute, parseAggregates, type Aggregate } from './subscriptions-attribution.ts';
+import { attribute, parseAggregates, type Aggregate, type AggregateParse } from './subscriptions-attribution.ts';
 import { client1011, summarizeOutcomes, type SocketRecord } from './subscriptions-outcomes.ts';
 import type { SubscriptionConfig } from './subscriptions-plan.ts';
 import type { ResourceSample } from './throughput-summary.ts';
@@ -73,6 +73,10 @@ export async function awaitAggregateAfter(readLog: () => string, after: number, 
   }
 }
 
+/** A failed log read means the aggregates may be incomplete, so it refuses attribution like a parse failure. */
+export const withReadError = (parsed: AggregateParse, readError?: string): AggregateParse =>
+  readError ? { ...parsed, reasons: [...parsed.reasons, readError] } : parsed;
+
 export type CompetingLoad = { at: string; loadAverage: number[]; otherContainers: number | null };
 
 export function subscriptionReport(run: SubscriptionRun, appLog: string, cpu: ReturnType<typeof cpuBetween>,
@@ -84,7 +88,8 @@ export function subscriptionReport(run: SubscriptionRun, appLog: string, cpu: Re
     claim: 'none: evidence only, no capacity threshold or pass/fail',
     config: run.config, serverConfig, window, timedOut: run.timedOut, unexpectedEvents: run.unexpectedEvents,
     outcomes: summary,
-    attribution: attribute(parseAggregates(appLog), window, { client1011: client1011(summary), incomplete: summary.incomplete }),
+    attribution: attribute(withReadError(parseAggregates(appLog), readError), window,
+      { client1011: client1011(summary), incomplete: summary.incomplete }),
     // Pool samples every second (server/src/database/stats.rs) bracketing burst start to settle.
     app: appEvidence(appLog, run.burstStartAt, run.settledAt, readError),
     cpu, sampledCpu, competingLoad,

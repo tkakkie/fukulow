@@ -50,3 +50,8 @@ test('the seeded layout gives each Account at most the socket cap and the plan n
   assert.equal(new Set(pairs.map(p => p.join(':'))).size, pairs.length);
   assert.ok(pairs.every(([account]) => account < 16));
 });
+
+test('the default popular Channel count never exceeds the configured Channels', () => {
+  assert.equal(subscriptionConfig({ CHANNELS: '2' }).popularChannels, 2);
+  assert.equal(subscriptionConfig({}).popularChannels, 4);
+});

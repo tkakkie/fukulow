@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { subscriptionConfig } from './subscriptions-plan.ts';
-import { awaitAggregateAfter, cgroupUsageUsec, cpuBetween, parseSubscriptionRun, sampledCpuInWindow } from './subscriptions-record.ts';
+import { awaitAggregateAfter, withReadError, cgroupUsageUsec, cpuBetween, parseSubscriptionRun, sampledCpuInWindow } from './subscriptions-record.ts';
 
 const config = subscriptionConfig({ SUBSCRIPTION_SOCKETS: '2', CHANNELS: '2', POPULAR_CHANNELS: '1' });
 const record = { channel: 0, group: 'spread', upgrade: 'opened', handshakeMs: 3, upgradeCode: null, sentAt: 70_001,
@@ -60,4 +60,10 @@ test('waiting for a post-burst aggregate skips a read that lands between its met
   const log = await awaitAggregateAfter(() => logs[Math.min(reads++, 1)], 100, 60_000, async ms => { clock += ms; }, () => clock);
   assert.equal(reads, 2);
   assert.match(log, /admission_rejected/);
+});
+
+test('a failed app log read refuses attribution while keeping parsed aggregates', () => {
+  const parsed = { aggregates: [], reasons: ['unparseable aggregate line'] };
+  assert.deepEqual(withReadError(parsed, 'docker logs exited 1').reasons, ['unparseable aggregate line', 'docker logs exited 1']);
+  assert.equal(withReadError(parsed), parsed);
 });
