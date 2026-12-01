@@ -20,9 +20,12 @@ export function attribution(results: Result[]) {
       sendP95Ms: delta(r => r.sample?.send.p95),
       preAdmissionMeanMs: delta(r => r.timing?.pre_admission.meanMs),
       dmTopicCheckMeanMs: delta(r => r.timing?.reject_dm_topics_scoped.meanMs ?? 0),
+      preparationWaitMeanMs: delta(r => r.timing?.preparation_wait.meanMs),
+      searchTermsMeanMs: delta(r => r.timing?.search_terms.meanMs),
       slotP50Ms: delta(r => r.timing?.slot_hold.p50),
       slotPhasesMeanMs: Object.fromEntries(Object.keys(valid[0]?.row.timing ?? {})
-        .filter(name => !['pre_admission', 'reject_dm_topics_scoped', 'admission_wait', 'slot_hold'].includes(name))
+        .filter(name => !['pre_admission', 'reject_dm_topics_scoped', 'admission_wait', 'slot_hold',
+          'preparation_wait', 'search_terms'].includes(name))
         .map(name => [name, delta(r => r.timing?.[name]?.meanMs ?? 0)])),
     };
   }));

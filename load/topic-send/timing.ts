@@ -7,7 +7,7 @@ const names = [
   'pre_admission', 'reject_dm_topics_scoped', 'admission_wait', 'slot_hold', 'begin', 'require_visible',
   'history_validate', 'idempotency_lookup', 'search_terms', 'authorize', 'parent_before_lock', 'lock',
   'parent_after_lock', 'allocate', 'topic_join', 'insert', 'search_index', 'mentions', 'topic_record', 'commit',
-  'residual', 'rollback',
+  'residual', 'rollback', 'preparation_wait',
 ];
 
 function counts(value: Counts) {

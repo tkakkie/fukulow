@@ -40,7 +40,7 @@ export function report(out: string, mode: Mode, pins: Pins | undefined, results:
     for (const row of deltas) markdown.push(
       `| ${row.rate} | ${row.x} − ${row.reference} | ${row.rounds.join(', ')} | ${ms(row.sendP95Ms)} | ` +
       `${ms(row.preAdmissionMeanMs)} | ${ms(row.dmTopicCheckMeanMs)} | ${ms(row.slotP50Ms)} |`);
-    markdown.push('', 'Read the R − TE client delta alongside the pre-admission delta. The slot-phase deltas are in summary.json.', '');
+    markdown.push('', 'Read the R − TE client delta alongside the pre-admission delta. The preparation and slot-phase deltas are in summary.json.', '');
   }
   markdown.push('## Cells', '');
   for (const row of attempts) {
