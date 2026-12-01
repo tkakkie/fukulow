@@ -162,7 +162,11 @@
   const loadingOlder = $derived(search ? search.view?.paging : tState ? tState.main.asOfSeq !== undefined && tState.main.loading : s.loadingOlder)
   const olderError = $derived(search ? search.view?.pageError === 'older' : tState ? tState.main.asOfSeq !== undefined && tState.main.error : s.olderError)
 
-  const scrollController = createTimelineScrollController()
+  const scrollController = createTimelineScrollController({
+    setProjectionPinned: (pinned) => {
+      if (!search) topics?.setMainPinned(pinned)
+    },
+  })
   const subscribeScroll = createSubscriber((update) => scrollController.subscribe(update))
   const scrollView = $derived.by(() => {
     subscribeScroll()
@@ -256,7 +260,6 @@
   function handleScroll() {
     if (awaitingInitialSenders) return
     handleTimelineContainerScroll(scrollEl, scrollController)
-    topics?.setMainPinned(scrollController.get().pinned)
     reportPresented()
   }
 

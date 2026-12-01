@@ -462,7 +462,9 @@
     focusStableMoveDialogControl()
   }
 
-  const scrollController = createTimelineScrollController()
+  const scrollController = createTimelineScrollController({
+    setProjectionPinned: (pinned) => replies.setPinned(pinned),
+  })
   const subscribeScroll = createSubscriber((update) => scrollController.subscribe(update))
   const scrollView = $derived.by(() => {
     subscribeScroll()
@@ -529,7 +531,6 @@
 
   function handleScroll() {
     handleTimelineContainerScroll(scrollEl, scrollController)
-    replies.setPinned(scrollController.get().pinned)
   }
 
   $effect(() => {
