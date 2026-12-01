@@ -63,6 +63,7 @@ export type TimelineScrollView = {
 
 export type TimelineScrollControllerOptions = {
   channelId?: string
+  setProjectionPinned?: (pinned: boolean) => void
   loadingTimeoutMs?: number
   schedule?: (fn: () => void, ms: number) => unknown
   cancel?: (handle: unknown) => void
@@ -425,6 +426,7 @@ export function createTimelineScrollController(options: TimelineScrollController
       savedAnchor = findFirstVisibleAnchor(items, 0)
       const next = stepTimelineScroll(state, { type: 'scroll', metrics })
       state = next.state
+      options.setProjectionPinned?.(state.pinned)
       notifyIfViewChanged()
     },
     sync(input: Omit<Extract<TimelineScrollInput, { type: 'sync' }>, 'type'>): {
@@ -435,6 +437,7 @@ export function createTimelineScrollController(options: TimelineScrollController
       const anchor = savedAnchor
       const next = stepTimelineScroll(state, { type: 'sync', ...input })
       state = next.state
+      options.setProjectionPinned?.(state.pinned)
       notifyIfViewChanged()
       return { action: next.action, anchor }
     },
