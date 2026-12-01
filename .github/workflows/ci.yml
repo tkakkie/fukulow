@@ -119,7 +119,7 @@ jobs:
             exit 1
           fi
   # server-tests and checks build the real SPA themselves (a few seconds) instead of waiting for the whole `web` job.
-  # The server tests run as 4 nextest slices in parallel; every test still runs on every PR.
+  # The server tests run as 4 nextest partitions in parallel; every test still runs on every PR.
   server-tests:
     runs-on: ubuntu-latest
     # Backstop above the 180s nextest bound plus a cold-cache Rust build (warm jobs: 4-6 min).
@@ -160,9 +160,10 @@ jobs:
         with: { tool: cargo-nextest@0.9.151 }
       # nextest schedules tests of all binaries in one pool (cargo test runs lib, main and tests/*.rs one after another).
       # Keep the build flags in sync with cargo nextest list in web/scripts/cargo-list.ts.
-      - run: cargo nextest run --locked --features fukulow-client-core/wasm --no-fail-fast --partition slice:${{ matrix.shard }}/4
-      # Shard 2 had the lowest median nextest time in the #1275 baseline.
-      - if: matrix.shard == 2
+      # Hashing keeps existing tests on the same shards as tests are added (#1275).
+      - run: cargo nextest run --locked --features fukulow-client-core/wasm --no-fail-fast --partition hash:${{ matrix.shard }}/4
+      # Shard 1 has the lightest estimated nextest load, with room for doctests and check-invariants (#1275).
+      - if: matrix.shard == 1
         run: cargo test --locked --doc # nextest does not run doctests
       - if: matrix.shard == 1
         run: node web/scripts/check-invariants.ts # Lists runnable tests across all shards using the same nextest build. Requires cargo and nextest.

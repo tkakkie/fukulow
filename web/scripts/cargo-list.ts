@@ -38,6 +38,7 @@ export function cargoList(root: string): ListedTest[] {
   const pkg = /^name\s*=\s*"([^"]+)"/m.exec(readFileSync(join(root, 'server/Cargo.toml'), 'utf8'))?.[1]
   if (!pkg) throw new Error('Cannot map the nextest list without a package name in server/Cargo.toml')
   // Match the workspace package selection, features and Cargo profile of server-tests in ci.yml.
+  // Omit --partition so the invariant check sees tests on all four shards.
   const args = ['nextest', 'list', '--locked', '--features', 'fukulow-client-core/wasm', '--message-format', 'json']
   const r = spawnSync('cargo', args, {
     cwd: root,
