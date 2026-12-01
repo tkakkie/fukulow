@@ -46,10 +46,6 @@ async fn fixture(pool: &PgPool) -> Organizations {
         seed(pool, org, 0, 2).await;
     }
     seed(pool, orgs[2], 0, 2).await;
-    sqlx::query("ANALYZE operation_receipts")
-        .execute(pool)
-        .await
-        .unwrap();
     Organizations {
         empty: orgs[0],
         expired: orgs[1],
@@ -114,7 +110,22 @@ async fn explain_purge(connection: &mut PgConnection, statement: &str, org: Uuid
 
 #[fukulow_test::test]
 async fn bounded_probe_plan(pool: PgPool) {
+    // Autovacuum can make the old probe's index-only scan cheap by marking
+    // the backlog pages all-visible. Keep the fixture freshly inserted.
+    // A target of 500 samples up to 150,000 rows, covering the sparse
+    // Organizations whose estimated count can change the old purge's scan.
+    sqlx::query(
+        "ALTER TABLE operation_receipts SET (autovacuum_enabled = false),
+         ALTER COLUMN organization_id SET STATISTICS 500",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     let orgs = fixture(&pool).await;
+    sqlx::query("ANALYZE operation_receipts")
+        .execute(&pool)
+        .await
+        .unwrap();
     let app = crate::test_app_pool(pool).await;
     let mut connection = app.acquire().await.unwrap();
     sqlx::raw_sql(&format!(
@@ -184,7 +195,7 @@ async fn bounded_probe_plan(pool: PgPool) {
     let old = explain_purge(&mut connection, "old_receipt_purge", orgs.expired).await;
     assert!(!is_bounded_index_plan(&old, BATCH_ROWS), "{old}");
     assert!(
-        nodes(&old).any(|node| node["Node Type"] == "Seq Scan"
+        nodes(&old).any(|node| node["Relation Name"] == "operation_receipts"
             && node["Alias"] == "r"
             && row_work(node) >= f64::from(BACKLOG)),
         "{old}"
