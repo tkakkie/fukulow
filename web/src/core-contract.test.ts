@@ -10,7 +10,7 @@ import { windowClient } from './message-window-test-helpers'
 
 it('the wasm bridge preserves the recorded bounded sync contract and API values', () => {
   const contract = JSON.parse(readFileSync(new URL('../../contract/realtime/core-boundary.json', import.meta.url), 'utf8')) as {
-    self: string; initial: unknown; steps: { input: Input; expected: unknown }[]
+    self: string; initial: unknown; steps: { input: Input; expected: { result: { sendTransitions?: unknown } } }[]
   }
   const core = createCore(contract.self)
   const plain = (value: unknown) => JSON.parse(JSON.stringify(value))
@@ -21,7 +21,8 @@ it('the wasm bridge preserves the recorded bounded sync contract and API values'
   expect(plain(snapshot())).toEqual(contract.initial)
   for (const { input, expected } of contract.steps) {
     const result = core.step(input)
-    expect(Object.keys(result).sort()).toEqual(['changedChannels', 'effects', 'records', 'stateChanged'])
+    expect(Object.keys(result).sort()).toEqual(['changedChannels', 'effects', 'records',
+      ...(expected.result.sendTransitions ? ['sendTransitions'] : []), 'stateChanged'])
     expect(plain({ ...snapshot(), result: { ...result, changedChannels: [...result.changedChannels], records: [...result.records] } })).toEqual(expected)
     expect('requests' in core.get() || 'timers' in core.get()).toBe(false)
   }

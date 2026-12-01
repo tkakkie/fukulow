@@ -1133,7 +1133,8 @@ it('redundant grant without prior revoke lets an in-flight send refusal or timeo
       status: 'failed',
       retryable: true,
     })
-    expect(timeoutClient.sync.requestCount()).toBe(0)
+    expect(timeoutClient.sync.requestCount()).toBe(1)
+    expect(timeoutClient.sync.request(timeoutClient.sync.get().channels.A.pending[0].request)).toMatchObject({ timed_out: true })
   } finally {
     await timeoutClient.sync.close()
   }

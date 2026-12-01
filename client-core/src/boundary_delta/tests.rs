@@ -153,6 +153,7 @@ fn message_delta_matches_populated_message_and_tombstone() -> serde_json::Result
 #[test]
 fn pending_delta_matches_populated_and_minimal_pending() -> serde_json::Result<()> {
     let minimal = Pending {
+        evidence: SendEvidence::Fresh,
         client_message_id: Uuid::from_u128(1),
         body: "Pending body".into(),
         state: PendingState::Sending,
@@ -164,6 +165,7 @@ fn pending_delta_matches_populated_and_minimal_pending() -> serde_json::Result<(
         reply_root_id: None,
     };
     let populated = Pending {
+        evidence: SendEvidence::Fresh,
         body: "Another Pending body".into(),
         state: PendingState::Throttled,
         retry_wait: Some(3),

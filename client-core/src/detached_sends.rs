@@ -102,6 +102,7 @@ impl Core {
             channel,
             client_message_id,
             stale: false,
+            ..
         }) = self.request(request)
         else {
             return false;

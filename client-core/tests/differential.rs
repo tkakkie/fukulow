@@ -367,6 +367,10 @@ fn recorded_fixtures_and_seeded_sequences_match_every_step() -> Result<(), Box<d
             }
         }
         let mut observed = serde_json::to_value(result)?;
+        // This oracle predates per-send transitions. Keep comparing its original fields.
+        if let Some(fields) = observed.as_object_mut() {
+            fields.remove("sendTransitions");
+        }
         observed["session"] = serde_json::to_value(core.session())?;
         observed["channels"] = json!({});
         observed["requests"] = json!({});

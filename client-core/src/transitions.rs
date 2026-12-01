@@ -32,6 +32,7 @@ impl Step<'_> {
                 self.direct = true;
                 self.force_changed = true;
             }
+            Input::AccountEnded if self.core.session.running => self.stop(true),
             Input::OrganizationUnavailable => self.organization_unavailable(),
             Input::ObserveHistoryGeneration {
                 issue,
@@ -185,6 +186,7 @@ impl Step<'_> {
                 c.subscription = None;
                 c.last_used = Some(n);
                 self.invalidate(id, false);
+                self.retire_late_acks(id);
             }
             Input::Refresh { channel: id } => {
                 if self.channel(id).state == Availability::Unavailable {
@@ -258,6 +260,7 @@ impl Step<'_> {
                 self.history_response(request, Err((status, error.as_deref())));
             }
             Input::Ack { request, message } => self.send_response(request, Ok(message)),
+            Input::SendDeadline { request } => self.send_deadline(request),
             Input::SendFailed {
                 request,
                 status,
