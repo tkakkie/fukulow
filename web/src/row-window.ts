@@ -94,7 +94,7 @@ export function createRowWindow(
       const ticket = controller.snapshot()
       const previous = currentLayout(controller)
       const batch = { controller, ticket, causes: previous ? [...previous.causes, ...changed] : changed }
-      const follows = controller.planBatchFollow(batch.causes)
+      const follow = controller.planBatchFollow(batch.causes)
       managedLayout = batch
       controller.beginLayout(ticket)
       pendingScrollTop = targetTop ?? null
@@ -103,12 +103,9 @@ export function createRowWindow(
         if (managedLayout !== batch) return
         // The rows have rendered even if their anchor correction has to wait for display.
         batch.causes = []
-        if (currentLayout() && !controller.placingBottom) {
-          if (follows?.()) controller.placeBottom(ticket, follows)
-          else if (targetTop !== undefined) {
-            if (controller.deferLayoutWhileHidden(ticket, commit)) return
-            controller.write(ticket, targetTop)
-          }
+        if (currentLayout() && !follow?.(ticket) && !controller.placingBottom && targetTop !== undefined) {
+          if (controller.deferLayoutWhileHidden(ticket, commit)) return
+          controller.write(ticket, targetTop)
         }
         managedLayout = null
         pendingScrollTop = null

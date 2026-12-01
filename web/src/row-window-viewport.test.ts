@@ -269,3 +269,61 @@ it('drops disposed send follow across render and frame boundaries unless a live 
     }
   }
 })
+
+it.each([
+  { source: 'confirmation', later: 'live arrival', top: 880 },
+  { source: 'confirmation', later: 'live arrival then wheel', top: 760 },
+  { source: 'confirmation', later: 'no arrival', top: 799 },
+  { source: 'admission', later: 'live arrival', top: 880 },
+  { source: 'admission', later: 'live arrival then wheel', top: 760 },
+  { source: 'admission', later: 'no arrival', top: 799 },
+  { source: 'admission', later: 'live arrival while unpinned', top: 200 },
+])('disposes a scheduled $source follow after $later', async ({ source, later, top }) => {
+  const { controller, root, element, emit, wheel, onGeometry } = viewportFixture()
+  const rows = createRowWindow(vi.fn(), vi.fn(), vi.fn(), undefined, {
+    get: () => controller,
+    afterUpdate: () => Promise.resolve(),
+  })
+  const ids = Array.from({ length: 12 }, (_, i) => String(i))
+  rows.setRows(ids)
+  rows.connect(element, element)
+  await vi.advanceTimersByTimeAsync(32)
+  root.scrollTop = later === 'live arrival while unpinned' ? 200 : 799
+  emit('scroll')
+
+  const send = controller.beginSend()
+  const causes = new Map<string, ViewportRowCause>([
+    ['mine', { kind: 'send', send, pending: false }], ['other', { kind: 'live' }],
+  ])
+  const admission = source === 'admission' ? send.claimAdmission()! : null
+  rows.setRows([...ids, 'mine'], { causes })
+  root.scrollHeight += 40
+  if (admission) expect(controller.placeBottom(admission)).toBe(true)
+  await Promise.resolve()
+  expect(controller.placingBottom).toBe(true)
+  expect(vi.getTimerCount()).toBe(1)
+
+  if (later !== 'no arrival') {
+    rows.setRows([...ids, 'mine', 'other'], { causes })
+    root.scrollHeight += 40
+    await Promise.resolve()
+  }
+  expect(root.scrollTo).not.toHaveBeenCalled()
+  expect(vi.getTimerCount()).toBe(1)
+  if (later === 'live arrival then wheel') {
+    wheel()
+    root.scrollTop = 760
+    emit('scroll')
+  }
+  onGeometry.mockClear()
+  send.dispose()
+  expect(send.active).toBe(false)
+  if (later !== 'live arrival') expect(vi.getTimerCount()).toBe(0)
+
+  await vi.advanceTimersByTimeAsync(48)
+  expect(root.scrollTop).toBe(top)
+  expect(root.scrollTo.mock.calls).toEqual(later === 'live arrival' ? [[{ top, behavior: 'instant' }]] : [])
+  expect(controller.placingBottom).toBe(false)
+  expect(vi.getTimerCount()).toBe(0)
+  if (later !== 'live arrival') expect(onGeometry).not.toHaveBeenCalled()
+})

@@ -49,7 +49,7 @@ export function createViewportController(options: ViewportOptions = {}) {
   let sendScope = Symbol()
   let displayed = true
   let geometricPin = true
-  let jump: { ticket: ViewportTicket; ready: boolean; admission: boolean; follows?: () => boolean } | null = null
+  let jump: { ticket: ViewportTicket; ready: boolean; admission: boolean; follows?: () => boolean; liveFollow?: boolean } | null = null
   let settledAdmission: ViewportTicket | null = null
   let writeToken: ViewportTicket | null = null
   let deferredLayout: { ticket: ViewportTicket; commit: () => void } | null = null
@@ -140,9 +140,13 @@ export function createViewportController(options: ViewportOptions = {}) {
         if (!send.active) return
         disposed = true
         if (jump?.ticket[sendOwner] === send || (jump?.follows && !jump.follows())) {
-          advanceIntent(false)
-          restoreGeometricPin()
-          return
+          if (!jump.liveFollow) {
+            advanceIntent(false)
+            restoreGeometricPin()
+            return
+          }
+          jump = { ticket: snapshot(), ready: true, admission: false }
+          queueFrame()
         }
         if (settledAdmission?.[sendOwner] === send) settledAdmission = null
         if (writeToken?.[sendOwner] === send) {
@@ -243,6 +247,14 @@ export function createViewportController(options: ViewportOptions = {}) {
     return !jump && pinned && batchAllowsFollow(causes)
   }
 
+  function placeBottom(ticket: ViewportTicket, follows?: () => boolean): boolean {
+    if (!isCurrent(ticket) || ticket === settledAdmission || (jump && jump.ticket !== ticket) || (follows && !follows())) return false
+    jump = { ticket, ready: true, admission: jump?.admission ?? false, follows, liveFollow: jump?.liveFollow }
+    publishPin()
+    queueFrame()
+    return true
+  }
+
   return {
     snapshot,
     isCurrent,
@@ -307,17 +319,21 @@ export function createViewportController(options: ViewportOptions = {}) {
       retireSendScope()
       restoreGeometricPin()
     },
-    placeBottom(ticket: ViewportTicket, follows?: () => boolean): boolean {
-      if (!isCurrent(ticket) || ticket === settledAdmission || (jump && jump.ticket !== ticket) || (follows && !follows())) return false
-      jump = { ticket, ready: true, admission: jump?.admission ?? false, follows }
-      publishPin()
-      queueFrame()
-      return true
-    },
+    placeBottom,
     followsBatch,
-    // Capture pin before the DOM changes. A send that supplied follow can be disposed before the write.
-    planBatchFollow(causes: readonly ViewportRowCause[]): (() => boolean) | undefined {
-      if (followsBatch(causes)) return () => batchAllowsFollow(causes)
+    planBatchFollow(causes: readonly ViewportRowCause[]): ((ticket: ViewportTicket) => boolean) | undefined {
+      // Capture the pin before render, excluding any temporary pin from a queued placement.
+      const liveFollow = geometricPin && causes.some(cause => cause.kind === 'live')
+      const follows = followsBatch(causes) ? () => batchAllowsFollow(causes) : undefined
+      if (!liveFollow && !follows) return
+      return ticket => {
+        if (!isCurrent(ticket)) return false
+        if (jump) {
+          if (liveFollow) jump.liveFollow = true
+          return false
+        }
+        return placeBottom(ticket, liveFollow ? undefined : follows)
+      }
     },
     focus,
     async reveal(ticket: ViewportTicket, row: RowReveal, takeFocus: boolean): Promise<void> {
