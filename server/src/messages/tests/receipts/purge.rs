@@ -359,7 +359,7 @@ async fn purge_keeps_timed_out_batch_queued(pool: PgPool) {
         seed(&pool, org, 1, 0).await;
     }
     let app = crate::test_app_pool(pool.clone()).await;
-    let lock = block_receipt_delete(&pool, blocked).await;
+    let lock = block_receipt_delete(&pool, blocked, None).await;
 
     let mut purge = Purge::default();
     tick(&mut purge, &app).await;
@@ -374,17 +374,21 @@ async fn purge_keeps_timed_out_batch_queued(pool: PgPool) {
     assert_eq!(remaining(&pool, blocked).await, 0);
 }
 
+/// With `arm_timeout`, the trigger arms a real database timeout only when the DELETE meets
+/// the held lock; without it, the production transaction timeout must end the wait.
 async fn block_receipt_delete(
     pool: &PgPool,
     blocked: Uuid,
+    arm_timeout: Option<u32>,
 ) -> sqlx::Transaction<'static, sqlx::Postgres> {
-    // Arm a real database timeout only when this DELETE encounters the test lock.
-    let timeout_ms = receipts::PURGE_TX_TIMEOUT_MS;
+    let arm = arm_timeout
+        .map(|timeout_ms| format!("SET LOCAL transaction_timeout = {timeout_ms};"))
+        .unwrap_or_default();
     sqlx::raw_sql(&format!(
         "CREATE FUNCTION block_receipt_delete() RETURNS trigger LANGUAGE plpgsql AS $$
          BEGIN
              IF NOT pg_try_advisory_xact_lock(883) THEN
-                 PERFORM set_config('transaction_timeout', '{timeout_ms}', true);
+                 {arm}
                  PERFORM pg_advisory_xact_lock(883);
              END IF;
              RETURN OLD;
@@ -413,7 +417,7 @@ async fn purge_reports_batch_timeout(pool: PgPool) {
         seed(&pool, org, 1, 0).await;
     }
     let app = crate::test_app_pool(pool.clone()).await;
-    let lock = block_receipt_delete(&pool, blocked).await;
+    let lock = block_receipt_delete(&pool, blocked, Some(receipts::PURGE_TX_TIMEOUT_MS)).await;
     let output = crate::observability::tests::Capture::default();
     let mut purge = Purge::without_transaction_timeout();
     assert_eq!(
