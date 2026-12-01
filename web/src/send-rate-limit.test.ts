@@ -15,7 +15,8 @@ async function ready(client: ReturnType<typeof controllerClient>) {
 
 it('429 retries the full request after each header delay without an early send', async () => {
   for (const target of [{}, { topic_name: 'Release' }, { reply_to: 'parent' }]) {
-    const message = { ...record(101), sender: 'me', client_message_id: 'c1', body: '  original\nbody  ' }
+    const message = { ...record(101), sender: 'me', client_message_id: 'c1', body: '  original\nbody  ',
+      reply_to: target.reply_to ?? null, reply_root_id: target.reply_to ?? null }
     const fetcher = vi.fn<typeof fetch>()
       .mockResolvedValueOnce(new Response(JSON.stringify({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([record(100)]).at(-1)?.created_seq ?? 0,  messages: [record(100)], has_more: true })))
       .mockResolvedValueOnce(new Response('{"error":"send_rate_limited"}', { status: 429, headers: { 'Retry-After': '2' } }))

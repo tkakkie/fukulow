@@ -21,8 +21,9 @@ it('a timed-out send cannot restore its draft after stop and a late 409', async 
   expect(await sending).toBe(true)
   const pending = sync.get().channels.A.pending[0]
   expect(pending.state).toBe('unknown')
-  expect(sync.request(pending.request)).toBeUndefined()
+  expect(sync.request(pending.request)).toMatchObject({ timed_out: true })
   await sync.close()
+  expect(sync.request(pending.request)).toBeUndefined()
   net.sends[0].resolve({ ok: false, kind: 'http', status: 409 })
   await settle()
   expect(a.composer.get().draft).toBe('')

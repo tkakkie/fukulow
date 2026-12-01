@@ -87,6 +87,7 @@ export function buildMixedTraces(selfId: string, driver: Pick<typeof import('../
   }
   for (const seed of [1, 42, 464, 0xdeadbeef]) {
     const d = makeRecorder(`generated-${seed}`)
+    const replyTargets = new Map<number, Pick<Message, 'reply_to' | 'reply_root_id'>>()
     let rng = seed
     const random = (n: number) => { rng = (Math.imul(rng, 1664525) + 1013904223) >>> 0; return rng % n }
     const channels = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'].map(id)
@@ -135,7 +136,8 @@ export function buildMixedTraces(selfId: string, driver: Pick<typeof import('../
             : { type: 'history_result', request: Number(token), page: { history_generation: FIXTURE_GENERATION, as_of_seq: messages.at(-1)?.created_seq ?? 0, messages, has_more: hasMore } })
           choices.push({ type: 'history_failed', request: Number(token), status: [401, 403, 404, 500, 'network', 'timeout'][random(6)] as 401 })
         } else {
-          choices.push({ type: 'ack', request: Number(token), message: { ...message, channel_id: r.channel, sender: id('me'), client_message_id: r.clientMessageId } })
+          choices.push({ type: 'ack', request: Number(token), message: { ...message, channel_id: r.channel, sender: id('me'),
+            client_message_id: r.clientMessageId, ...replyTargets.get(Number(token)) } })
           choices.push({ type: 'send_failed', request: Number(token), status: [400, 401, 403, 404, 409, 413, 415, 429, 503, 'network', 'timeout'][random(11)] as 400,
             retryAfterMs: [0, 1000.5, 2000, Number.MAX_SAFE_INTEGER, 1e16][random(5)], error: 'refused' })
         }
@@ -144,7 +146,14 @@ export function buildMixedTraces(selfId: string, driver: Pick<typeof import('../
       else if (index % 127 === 0) d.feed({ type: 'organization_unavailable' })
       else if (index % 173 === 0) { d.feed({ type: 'stop' }); d.feed({ type: 'stop' }); boot() }
       else if (index % 89 === 0 || !state.running) { d.feed({ type: 'session_replaced', selfId: id('me') }); d.feed({ type: 'connection_ready', connection: d.get().connection! }) }
-      else d.feed(choices[random(choices.length)])
+      else {
+        for (const effect of d.feed(choices[random(choices.length)])) {
+          if (effect.type !== 'send' || !effect.reply_to) continue
+          // An echo can clear the pending row before the ACK arrives.
+          const pending = d.get().channels[effect.channel]?.pending.find(p => p.request === effect.id)
+          replyTargets.set(effect.id, { reply_to: effect.reply_to, reply_root_id: pending?.replyRootId ?? effect.reply_to })
+        }
+      }
     }
     traces.push({ id: d.id, inputs: d.inputs })
   }
