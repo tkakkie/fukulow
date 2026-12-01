@@ -38,12 +38,15 @@ export function createRowWindow(
   let focusedId: string | null = null
   let pendingScrollTop: number | null = null
   let pendingLayout = false
-  let managedLayout: { controller: ViewportController; ticket: ViewportTicket } | null = null
+  let managedLayout: { controller: ViewportController; ticket: ViewportTicket; causes: ViewportRowCause[] } | null = null
   let causes: ReadonlyMap<string, ViewportRowCause> | undefined
   let range: RowRange = { start: 0, end: 0, top: 0, bottom: 0 }
   const listTop = () => root && list ? (list.offsetTop ?? 0) - (root.offsetTop ?? 0) : 0
+  const currentLayout = (controller = viewport?.get()) =>
+    managedLayout && managedLayout.controller === controller && controller.isCurrent(managedLayout.ticket)
+      ? managedLayout : null
   const effectiveScrollTop = () => {
-    const current = !managedLayout || managedLayout.controller.isCurrent(managedLayout.ticket)
+    const current = !managedLayout || currentLayout()
     return (current ? pendingScrollTop : null) ?? root?.scrollTop ?? 0
   }
   const relativeTop = (scrollTop = effectiveScrollTop()) => Math.max(0, scrollTop - listTop())
@@ -89,24 +92,32 @@ export function createRowWindow(
     const controller = viewport?.get()
     if (controller && viewport) {
       const ticket = controller.snapshot()
-      const batch = { controller, ticket }
-      const follows = controller.planBatchFollow(changed)
+      const previous = currentLayout(controller)
+      const batch = { controller, ticket, causes: previous ? [...previous.causes, ...changed] : changed }
+      const follows = controller.planBatchFollow(batch.causes)
       managedLayout = batch
       controller.beginLayout(ticket)
       pendingScrollTop = targetTop ?? null
       refresh(targetTop)
-      void viewport.afterUpdate().then(() => {
+      const commit = () => {
         if (managedLayout !== batch) return
+        // The rows have rendered even if their anchor correction has to wait for display.
+        batch.causes = []
+        if (currentLayout() && !controller.placingBottom) {
+          if (follows?.()) controller.placeBottom(ticket, follows)
+          else if (targetTop !== undefined) {
+            if (controller.deferLayoutWhileHidden(ticket, commit)) return
+            controller.write(ticket, targetTop)
+          }
+        }
         managedLayout = null
         pendingScrollTop = null
-        if (!controller.placingBottom) {
-          if (follows?.()) controller.placeBottom(ticket, follows)
-          else if (targetTop !== undefined) controller.write(ticket, targetTop)
-        }
         refresh()
-      }).catch(console.error)
+      }
+      void viewport.afterUpdate().then(commit).catch(console.error)
       return
     }
+    managedLayout = null
     if (deferScroll) {
       pendingLayout = true
       pendingScrollTop = targetTop ?? null
@@ -140,7 +151,9 @@ export function createRowWindow(
           if (!previous.has(id)) changed.push(causeForRow(id, causes))
         }
         for (const id of previous) {
-          if (!kept.has(id)) changed.push(causeForRow(id, previousCauses))
+          if (kept.has(id)) continue
+          const cause = causeForRow(id, previousCauses)
+          changed.push(cause.kind === 'live' ? { kind: 'layout' } : cause)
         }
       }
       layout(saved, options?.deferScroll ?? false, changed)

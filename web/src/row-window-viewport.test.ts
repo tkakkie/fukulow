@@ -133,6 +133,87 @@ it('commits only the latest pending virtual layout', async () => {
   expect(root.scrollTo).toHaveBeenCalledTimes(1)
 })
 
+it.each([false, true])('carries a live arrival across pending layouts unless intent changes (changed=%s)', async changed => {
+  const { controller, root, element, emit, wheel } = viewportFixture()
+  const first = deferred<void>()
+  const latest = deferred<void>()
+  const afterUpdate = vi.fn(async () => {})
+    .mockImplementationOnce(async () => {})
+    .mockImplementationOnce(() => first.promise)
+    .mockImplementationOnce(() => latest.promise)
+  const rows = createRowWindow(vi.fn(), vi.fn(), vi.fn(), undefined, { get: () => controller, afterUpdate })
+  const ids = Array.from({ length: 12 }, (_, i) => String(i))
+  rows.setRows(ids)
+  rows.connect(element, element)
+  await vi.advanceTimersByTimeAsync(32)
+  root.scrollTop = 799
+  emit('scroll')
+  expect(controller.pinned).toBe(true)
+
+  const send = controller.beginSend()
+  send.dispose()
+  const causes = new Map<string, ViewportRowCause>([
+    ['other', { kind: 'live' }], ['mine', { kind: 'send', send, pending: false }],
+  ])
+  rows.setRows([...ids, 'other'], { causes })
+  if (changed) wheel()
+  rows.setRows([...ids, 'other', 'mine'], { causes })
+  root.scrollHeight += 40
+  first.resolve()
+  await Promise.resolve()
+  expect(root.scrollTo).not.toHaveBeenCalled()
+
+  latest.resolve()
+  await vi.advanceTimersByTimeAsync(48)
+  expect(root.scrollTop).toBe(changed ? 799 : 840)
+})
+
+it.each(['same ticket', 'newer input', 'new visit'])('preserves hidden prepends only for the current viewport (%s)', async change => {
+  const { controller, root, element, wheel } = viewportFixture()
+  const rows = createRowWindow(vi.fn(), vi.fn(), vi.fn(), undefined, {
+    get: () => controller,
+    afterUpdate: async () => {},
+  })
+  const ids = Array.from({ length: 12 }, (_, i) => String(i))
+  rows.setRows(ids)
+  rows.connect(element, element)
+  await vi.advanceTimersByTimeAsync(32)
+
+  controller.setDisplayed(false)
+  rows.setRows(['older', ...ids])
+  await vi.advanceTimersByTimeAsync(32)
+  rows.setRows(['oldest', 'older', ...ids])
+  await vi.advanceTimersByTimeAsync(32)
+  expect(root.scrollTo).not.toHaveBeenCalled()
+
+  if (change === 'newer input') wheel()
+  if (change === 'new visit') controller.setVisit(Symbol(), 'target')
+  controller.setDisplayed(true)
+  await vi.advanceTimersByTimeAsync(32)
+  expect(root.scrollTo.mock.calls).toEqual(change === 'same ticket' ? [[{ top: 432, behavior: 'instant' }]] : [])
+})
+
+it('preserves the anchor when a full window trims a live row and adds only a canceled send', async () => {
+  const { controller, root, element, emit, wheel } = viewportFixture()
+  const rows = createRowWindow(vi.fn(), vi.fn(), vi.fn(), undefined, {
+    get: () => controller,
+    afterUpdate: async () => {},
+  })
+  const ids = Array.from({ length: 12 }, (_, i) => String(i))
+  rows.setRows(ids, { causes: new Map([['0', { kind: 'live' }]]) })
+  rows.connect(element, element)
+  await vi.advanceTimersByTimeAsync(32)
+  root.scrollTop = 790
+  emit('scroll')
+  const send = controller.beginSend()
+  wheel()
+  expect(controller.pinned).toBe(true)
+
+  rows.setRows([...ids.slice(1), 'mine'], { causes: new Map([['mine', { kind: 'send', send, pending: false }]]) })
+  await vi.advanceTimersByTimeAsync(48)
+  expect(root.scrollTop).toBe(674)
+})
+
 it('leaves placement to an already scheduled bottom jump', async () => {
   const { controller, root, element } = viewportFixture()
   const rows = createRowWindow(vi.fn(), vi.fn(), vi.fn(), undefined, {

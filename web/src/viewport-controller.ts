@@ -52,6 +52,7 @@ export function createViewportController(options: ViewportOptions = {}) {
   let jump: { ticket: ViewportTicket; ready: boolean; admission: boolean; follows?: () => boolean } | null = null
   let settledAdmission: ViewportTicket | null = null
   let writeToken: ViewportTicket | null = null
+  let deferredLayout: { ticket: ViewportTicket; commit: () => void } | null = null
   let frame: { id: number } | undefined
   const revealFrames = new Map<number, { ticket: ViewportTicket; resolve: () => void }>()
   let pinned = true
@@ -104,6 +105,7 @@ export function createViewportController(options: ViewportOptions = {}) {
     jump = null
     settledAdmission = null
     writeToken = null
+    deferredLayout = null
     clearFrame()
     cancelReveals()
     return snapshot()
@@ -284,9 +286,17 @@ export function createViewportController(options: ViewportOptions = {}) {
     setDisplayed(value: boolean) {
       displayed = value
       if (value) {
+        const pending = deferredLayout
+        deferredLayout = null
+        if (pending && isCurrent(pending.ticket)) pending.commit()
         observe('geometry')
         if (writeToken || jump?.ready) queueFrame()
       }
+    },
+    deferLayoutWhileHidden(ticket: ViewportTicket, commit: () => void): boolean {
+      if (displayed || !isCurrent(ticket)) return false
+      deferredLayout = { ticket, commit }
+      return true
     },
     // Capture before submit dispatch and retain through placement and row attribution.
     // On consumer disposal, release the handle alongside SubmitReceipt.dispose(), even after timeout.
