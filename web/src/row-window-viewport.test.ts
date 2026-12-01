@@ -31,12 +31,12 @@ it('follows mixed batches but holds canceled sends alone', async () => {
 
       root.scrollTop = 800
       emit('scroll')
-      const submitted = controller.snapshot()
+      const pendingSend = controller.beginSend()
       wheel()
       root.scrollTop = 799
       emit('scroll')
       expect(controller.pinned).toBe(true)
-      const send: ViewportRowCause = { kind: 'send', clientId: 'mine', submitted, pending: false }
+      const send: ViewportRowCause = { kind: 'send', send: pendingSend, pending: false }
       const causes = new Map<string, ViewportRowCause>([['mine', send], ['other', { kind: 'live' }]])
 
       if (source === 'publication') {
@@ -100,7 +100,7 @@ it('renders a pending-only addition without starting a bottom follow', async () 
   root.scrollTop = 799
   emit('scroll')
   const causes = new Map<string, ViewportRowCause>([
-    ['pending:mine', { kind: 'send', clientId: 'mine', submitted: controller.snapshot(), pending: true }],
+    ['pending:mine', { kind: 'send', send: controller.beginSend(), pending: true }],
   ])
   rows.setRows([...ids, 'pending:mine'], { causes })
   root.scrollHeight += 40
@@ -143,9 +143,48 @@ it('leaves placement to an already scheduled bottom jump', async () => {
   rows.setRows(ids)
   rows.connect(element, element)
   await vi.advanceTimersByTimeAsync(32)
-  const approved = controller.claimAdmission(controller.snapshot())!
+  const approved = controller.beginSend().claimAdmission()!
   rows.setRows(['older', ...ids])
   controller.placeBottom(approved)
   await vi.advanceTimersByTimeAsync(32)
   expect(root.scrollTo.mock.calls).toEqual([[{ top: 800, behavior: 'instant' }]])
+})
+
+it('drops disposed send follow across render and frame boundaries unless a live arrival also follows', async () => {
+  for (const afterRender of [false, true]) {
+    for (const mixed of [false, true]) {
+      const { controller, root, element, emit } = viewportFixture()
+      const render = deferred<void>()
+      let waiting = false
+      const rows = createRowWindow(vi.fn(), vi.fn(), vi.fn(), undefined, {
+        get: () => controller,
+        afterUpdate: async () => { if (waiting) await render.promise },
+      })
+      const ids = Array.from({ length: 12 }, (_, i) => String(i))
+      rows.setRows(ids)
+      rows.connect(element, element)
+      await vi.advanceTimersByTimeAsync(32)
+      root.scrollTop = 799
+      emit('scroll')
+
+      const send = controller.beginSend()
+      const causes = new Map<string, ViewportRowCause>([
+        ['mine', { kind: 'send', send, pending: false }], ['other', { kind: 'live' }],
+      ])
+      waiting = true
+      rows.setRows(mixed ? [...ids, 'mine', 'other'] : [...ids, 'mine'], { causes })
+      root.scrollHeight += 40
+      if (afterRender) {
+        render.resolve()
+        await Promise.resolve()
+        await Promise.resolve()
+        expect(controller.placingBottom).toBe(true)
+      }
+      send.dispose()
+      if (afterRender && !mixed) expect(vi.getTimerCount()).toBe(0)
+      render.resolve()
+      await vi.advanceTimersByTimeAsync(48)
+      expect(root.scrollTop, `afterRender=${afterRender}, mixed=${mixed}`).toBe(mixed ? 840 : 799)
+    }
+  }
 })

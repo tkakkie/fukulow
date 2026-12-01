@@ -90,7 +90,7 @@ export function createRowWindow(
     if (controller && viewport) {
       const ticket = controller.snapshot()
       const batch = { controller, ticket }
-      const follow = controller.followsBatch(changed)
+      const follows = controller.planBatchFollow(changed)
       managedLayout = batch
       controller.beginLayout(ticket)
       pendingScrollTop = targetTop ?? null
@@ -100,7 +100,7 @@ export function createRowWindow(
         managedLayout = null
         pendingScrollTop = null
         if (!controller.placingBottom) {
-          if (follow) controller.placeBottom(ticket)
+          if (follows?.()) controller.placeBottom(ticket, follows)
           else if (targetTop !== undefined) controller.write(ticket, targetTop)
         }
         refresh()

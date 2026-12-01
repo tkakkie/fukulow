@@ -9,15 +9,16 @@ afterEach(() => {
 
 it('keeps Search and position after post-submit scroll', async () => {
   const { controller, root, wheel, emit, visit } = viewportFixture()
-  const submitted = controller.snapshot()
-  expect(controller.snapshot()).toEqual(submitted) // Another submit takes the same snapshot.
+  const send = controller.beginSend()
+  const submitted = send.submitted
+  expect(controller.beginSend().submitted).toEqual(submitted)
   expect(controller.write(submitted, 799)).toBe(true)
   wheel()
   root.scrollTop -= 0.5
   emit('scroll')
   const anchor = root.scrollTop
 
-  expect(controller.claimAdmission(submitted)).toBeNull()
+  expect(send.claimAdmission()).toBeNull()
   expect(controller.pinned).toBe(true)
   expect(controller.snapshot().visit).toBe(visit)
   await vi.advanceTimersByTimeAsync(32)
@@ -27,9 +28,11 @@ it('keeps Search and position after post-submit scroll', async () => {
 
 it('keeps pin and remeasures a later browser clamp', async () => {
   const { controller, root, emit, onGeometry } = viewportFixture()
-  const submitted = controller.snapshot()
-  const ticket = controller.claimAdmission(submitted)!
-  expect(controller.claimAdmission(submitted)).toBeNull()
+  const send = controller.beginSend()
+  const other = controller.beginSend()
+  const ticket = send.claimAdmission()!
+  expect(send.claimAdmission()).toBeNull()
+  expect(other.claimAdmission()).toBeNull()
   expect(controller.placeBottom(controller.snapshot())).toBe(false)
   emit('scroll')
   expect(controller.pinned).toBe(true)
@@ -63,7 +66,7 @@ it('keeps pin and remeasures a later browser clamp', async () => {
 it('lets later input cancel bottom before its first write or a correction', async () => {
   for (const writeFirst of [false, true]) {
     const { controller, root, wheel, emit } = viewportFixture()
-    const ticket = controller.claimAdmission(controller.snapshot())!
+    const ticket = controller.beginSend().claimAdmission()!
     controller.placeBottom(ticket)
     if (writeFirst) {
       await vi.advanceTimersByTimeAsync(16)
@@ -90,7 +93,6 @@ it('fences commits by all viewport generations', async () => {
     expect(controller.beginLayout(stale)).toBe(false)
     expect(controller.write(stale, 10)).toBe(false)
     expect(controller.placeBottom(stale)).toBe(false)
-    expect(controller.claimAdmission(stale)).toBeNull()
   }
   controller.placeBottom(ticket)
   controller.setVisit(Symbol('same hit'), 'target')
@@ -159,14 +161,15 @@ it('takes classic gutter intent before movement', () => {
   for (const left of [false, true]) {
     const { controller, root, emit, pointer, onGeometry } = viewportFixture()
     root.clientLeft = left ? 17 : 2
-    const ticket = controller.snapshot()
+    const send = controller.beginSend()
+    const ticket = send.submitted
     const gutterX = left ? 19 : 322
     pointer(left ? 11 : 328)
     pointer(100)
     pointer(gutterX, 224) // Horizontal scrollbar or corner.
     expect(controller.isCurrent(ticket)).toBe(true)
     pointer(gutterX)
-    expect(controller.claimAdmission(ticket)).toBeNull()
+    expect(send.claimAdmission()).toBeNull()
     const afterDown = controller.snapshot()
     root.scrollTop++
     emit('scroll')

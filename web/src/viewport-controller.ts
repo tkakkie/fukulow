@@ -1,18 +1,28 @@
 import { isPinnedToBottom } from './timeline-scroll'
 import { bindViewportInput, type ScrollObservation } from './viewport-input'
 
+const sendOwner = Symbol()
+
 export type ViewportTicket = Readonly<{
   element: number
   visit: symbol
   target: string
   intent: number
+  [sendOwner]?: ViewportSend
 }>
 
 export type ViewportRowCause =
   | { kind: 'live' }
   | { kind: 'layout' }
   | { kind: 'pending' }
-  | { kind: 'send'; clientId: string; submitted: ViewportTicket; pending: boolean }
+  | { kind: 'send'; send: ViewportSend; pending: boolean }
+
+export type ViewportSend = {
+  readonly submitted: ViewportTicket
+  readonly active: boolean
+  claimAdmission(): ViewportTicket | null
+  dispose(): void
+}
 
 type GeometrySource = ScrollObservation | 'program'
 type RowReveal = {
@@ -36,12 +46,14 @@ export function createViewportController(options: ViewportOptions = {}) {
   let target = ''
   let intent = 0
   let lastUserIntent = 0
+  let sendScope = Symbol()
   let displayed = true
   let geometricPin = true
-  let jump: { ticket: ViewportTicket; ready: boolean; admission: boolean } | null = null
+  let jump: { ticket: ViewportTicket; ready: boolean; admission: boolean; follows?: () => boolean } | null = null
   let settledAdmission: ViewportTicket | null = null
   let writeToken: ViewportTicket | null = null
   let frame: { id: number } | undefined
+  const revealFrames = new Map<number, { ticket: ViewportTicket; resolve: () => void }>()
   let pinned = true
   const listeners = new Set<() => void>()
 
@@ -54,7 +66,7 @@ export function createViewportController(options: ViewportOptions = {}) {
   }
 
   function isCurrent(ticket: ViewportTicket): boolean {
-    return !!root?.isConnected && sameViewport(ticket) && ticket.intent === intent
+    return !!root?.isConnected && sameViewport(ticket) && ticket.intent === intent && ticket[sendOwner]?.active !== false
   }
 
   function publishPin(): void {
@@ -72,15 +84,73 @@ export function createViewportController(options: ViewportOptions = {}) {
     if (root === owner) options.onGeometry?.(owner, source)
   }
 
+  function clearFrame(): void {
+    if (frame) cancelFrame(frame.id)
+    frame = undefined
+  }
+
+  function cancelReveals(send?: ViewportSend): void {
+    for (const [id, pending] of revealFrames) {
+      if (send && pending.ticket[sendOwner] !== send) continue
+      cancelFrame(id)
+      revealFrames.delete(id)
+      pending.resolve()
+    }
+  }
+
   function advanceIntent(user: boolean): ViewportTicket {
     intent++
     if (user) lastUserIntent = intent
     jump = null
     settledAdmission = null
     writeToken = null
-    if (frame) cancelFrame(frame.id)
-    frame = undefined
+    clearFrame()
+    cancelReveals()
     return snapshot()
+  }
+
+  function retireSendScope(): void {
+    sendScope = Symbol()
+    advanceIntent(false)
+  }
+
+  function restoreGeometricPin(): void {
+    geometricPin = !root || isPinnedToBottom(root)
+    publishPin()
+  }
+
+  function beginSend(): ViewportSend {
+    const submitted = snapshot()
+    const scope = sendScope
+    let disposed = false
+    const send: ViewportSend = {
+      submitted,
+      get active() { return !disposed && scope === sendScope },
+      // Reserve projection pin before publication. The admission owner requests placement after layout is ready.
+      claimAdmission() {
+        if (!send.active || !isCurrent(submitted)) return null
+        const ticket: ViewportTicket = { ...advanceIntent(false), [sendOwner]: send }
+        jump = { ticket, ready: false, admission: true }
+        publishPin()
+        return isCurrent(ticket) ? ticket : null
+      },
+      dispose() {
+        if (!send.active) return
+        disposed = true
+        if (jump?.ticket[sendOwner] === send || (jump?.follows && !jump.follows())) {
+          advanceIntent(false)
+          restoreGeometricPin()
+          return
+        }
+        if (settledAdmission?.[sendOwner] === send) settledAdmission = null
+        if (writeToken?.[sendOwner] === send) {
+          writeToken = null
+          if (!jump?.ready) clearFrame()
+        }
+        cancelReveals(send)
+      },
+    }
+    return send
   }
 
   function beginNavigation(): ViewportTicket {
@@ -108,6 +178,11 @@ export function createViewportController(options: ViewportOptions = {}) {
       }
       const placement = jump
       if (!placement?.ready || !root?.clientHeight || !canWrite(placement.ticket)) return
+      if (placement.follows && !placement.follows()) {
+        jump = null
+        observe('program')
+        return
+      }
       const bottom = root.scrollHeight - root.clientHeight
       // Scroll metrics are rounded independently by the browser.
       if (bottom - root.scrollTop <= 1) {
@@ -148,6 +223,24 @@ export function createViewportController(options: ViewportOptions = {}) {
     return true
   }
 
+  function batchAllowsFollow(causes: readonly ViewportRowCause[]): boolean {
+    let holdAnchor = false
+    for (const cause of causes) {
+      if (cause.kind === 'live') return true
+      if (cause.kind === 'pending') holdAnchor = true
+      if (cause.kind !== 'send') continue
+      const { active, submitted } = cause.send
+      const canceled = !active || (sameViewport(submitted) && submitted.intent < lastUserIntent)
+      if (!cause.pending && !canceled) return true
+      holdAnchor = true
+    }
+    return !holdAnchor
+  }
+
+  function followsBatch(causes: readonly ViewportRowCause[]): boolean {
+    return !jump && pinned && batchAllowsFollow(causes)
+  }
+
   return {
     snapshot,
     isCurrent,
@@ -163,7 +256,7 @@ export function createViewportController(options: ViewportOptions = {}) {
     },
     attach(next: HTMLElement): () => void {
       unbind?.()
-      advanceIntent(false)
+      retireSendScope()
       const generation = ++element
       root = next
       unbind = bindViewportInput(next, beginNavigation, source => {
@@ -174,7 +267,7 @@ export function createViewportController(options: ViewportOptions = {}) {
         if (element !== generation) return
         unbind?.()
         unbind = undefined
-        advanceIntent(false)
+        retireSendScope()
         element++
         root = null
         geometricPin = true
@@ -185,7 +278,7 @@ export function createViewportController(options: ViewportOptions = {}) {
       if (nextVisit === visit && nextTarget === target) return
       visit = nextVisit
       target = nextTarget
-      advanceIntent(false)
+      retireSendScope()
       observe('geometry')
     },
     setDisplayed(value: boolean) {
@@ -195,33 +288,26 @@ export function createViewportController(options: ViewportOptions = {}) {
         if (writeToken || jump?.ready) queueFrame()
       }
     },
-    // Reserve projection pin before publication. The admission owner requests placement after layout is ready.
-    claimAdmission(submitted: ViewportTicket): ViewportTicket | null {
-      if (!isCurrent(submitted)) return null
-      const ticket = advanceIntent(false)
-      jump = { ticket, ready: false, admission: true }
-      publishPin()
-      return ticket
+    // Capture before submit dispatch and retain through placement and row attribution.
+    // On consumer disposal, release the handle alongside SubmitReceipt.dispose(), even after timeout.
+    beginSend,
+    // Retire this viewport's sends and queued work synchronously alongside Channel unwatch.
+    // Slice 3 calls this on each affected viewport. Observer disposal is silent.
+    disposeSends() {
+      retireSendScope()
+      restoreGeometricPin()
     },
-    placeBottom(ticket: ViewportTicket): boolean {
-      if (!isCurrent(ticket) || ticket === settledAdmission || (jump && jump.ticket !== ticket)) return false
-      jump = { ticket, ready: true, admission: jump?.admission ?? false }
+    placeBottom(ticket: ViewportTicket, follows?: () => boolean): boolean {
+      if (!isCurrent(ticket) || ticket === settledAdmission || (jump && jump.ticket !== ticket) || (follows && !follows())) return false
+      jump = { ticket, ready: true, admission: jump?.admission ?? false, follows }
       publishPin()
       queueFrame()
       return true
     },
-    followsBatch(causes: readonly ViewportRowCause[]): boolean {
-      if (jump || !pinned) return false
-      let holdAnchor = false
-      for (const cause of causes) {
-        if (cause.kind === 'live') return true
-        if (cause.kind === 'pending') holdAnchor = true
-        if (cause.kind !== 'send') continue
-        const canceled = sameViewport(cause.submitted) && cause.submitted.intent < lastUserIntent
-        if (!cause.pending && !canceled) return true
-        holdAnchor = true
-      }
-      return !holdAnchor
+    followsBatch,
+    // Capture pin before the DOM changes. A send that supplied follow can be disposed before the write.
+    planBatchFollow(causes: readonly ViewportRowCause[]): (() => boolean) | undefined {
+      if (followsBatch(causes)) return () => batchAllowsFollow(causes)
     },
     focus,
     async reveal(ticket: ViewportTicket, row: RowReveal, takeFocus: boolean): Promise<void> {
@@ -241,7 +327,13 @@ export function createViewportController(options: ViewportOptions = {}) {
       if (!takeFocus) { await row.afterUpdate(); return }
       await row.afterUpdate()
       if (!canWrite(ticket)) return
-      await new Promise<void>(resolve => { requestFrame(() => resolve()) })
+      await new Promise<void>(resolve => {
+        const id = requestFrame(() => {
+          revealFrames.delete(id)
+          resolve()
+        })
+        revealFrames.set(id, { ticket, resolve })
+      })
       if (!canWrite(ticket) || !keepsFocus(doc, previous)) return
       row.mount()
       await row.afterUpdate()

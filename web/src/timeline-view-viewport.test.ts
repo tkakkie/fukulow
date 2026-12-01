@@ -55,14 +55,14 @@ it('signals viewport navigation before revealing from a Message row key', () => 
     setActiveRowId: () => {},
     afterUpdate: async () => {},
   })
-  const submitted = controller.snapshot()
+  const send = controller.beginSend()
   const row = { getAttribute: () => 'first' }
   const target = { closest: () => row }
   view.handleRowKeydown({
     key: 'ArrowDown', target, currentTarget: target, preventDefault: vi.fn(),
   } as unknown as KeyboardEvent)
   expect(reveal).toHaveBeenCalledWith('next', true, 'start', controller.snapshot())
-  expect(controller.claimAdmission(submitted)).toBeNull()
+  expect(send.claimAdmission()).toBeNull()
 })
 
 it('drops an anchor application when its deferred reveal outlives the visit', async () => {

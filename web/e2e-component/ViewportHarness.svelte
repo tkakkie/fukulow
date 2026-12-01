@@ -1,26 +1,27 @@
 <script lang="ts">
   import TimelineFrame from '../src/TimelineFrame.svelte'
   import VirtualRows from '../src/ui/VirtualRows.svelte'
-  import type { ViewportTicket } from '../src/viewport-controller'
+  import type { ViewportSend } from '../src/viewport-controller'
   import { viewportAdapter } from '../src/viewport.svelte'
 
   const viewport = viewportAdapter()
   const visit = Symbol('search visit')
   viewport.controller.setVisit(visit, 'channel')
-  let submitted: ViewportTicket | undefined
+  let submitted: ViewportSend | undefined
   let scrollEl = $state<HTMLElement | null>(null)
   let eligible = $state<boolean | null>(null)
   let { direction }: { direction: 'ltr' | 'rtl' } = $props()
   const rows = Array.from({ length: 9 }, (_, i) => String(i + 1))
 
   function submit() {
-    submitted = viewport.controller.snapshot()
+    submitted?.dispose()
+    submitted = viewport.controller.beginSend()
     eligible = null
   }
 
   function confirm() {
     if (!submitted) return
-    const placement = viewport.controller.claimAdmission(submitted)
+    const placement = submitted.claimAdmission()
     eligible = placement !== null
     if (placement) viewport.controller.placeBottom(placement)
   }

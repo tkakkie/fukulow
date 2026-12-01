@@ -39,7 +39,7 @@ class ViewportTestDocument {
   activeElement = this.body
 }
 
-export function viewportFixture(cancelFrame: (id: number) => void = clearTimeout) {
+export function viewportFixture(cancel: (id: number) => void = clearTimeout) {
   const doc = new ViewportTestDocument()
   const root = new ViewportTestElement(doc)
   const element = root as unknown as HTMLElement
@@ -52,7 +52,8 @@ export function viewportFixture(cancelFrame: (id: number) => void = clearTimeout
   }))
   vi.stubGlobal('CSS', { escape: (value: string) => value })
   const onGeometry = vi.fn()
-  const requestFrame = (callback: FrameRequestCallback) => setTimeout(() => callback(Date.now()), 16) as unknown as number
+  const requestFrame = vi.fn((callback: FrameRequestCallback) => setTimeout(() => callback(Date.now()), 16) as unknown as number)
+  const cancelFrame = vi.fn(cancel)
   const controller = createViewportController({ requestFrame, cancelFrame, onGeometry })
   const visit = Symbol('search')
   controller.setVisit(visit, 'target')
@@ -73,5 +74,5 @@ export function viewportFixture(cancelFrame: (id: number) => void = clearTimeout
     root.children.push(node)
     return node
   }
-  return { controller, visit, doc, root, element, detach, onGeometry, emit, wheel, pointer, addChild }
+  return { controller, visit, doc, root, element, detach, onGeometry, requestFrame, cancelFrame, emit, wheel, pointer, addChild }
 }
