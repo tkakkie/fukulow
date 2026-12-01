@@ -422,6 +422,7 @@ async function seedDiagnosticArm(t:TestContext,outcome:string,rehearsal=false) {
           events.push('seed');
           const workerState=JSON.parse(readFileSync(roleRoot+'/state.json','utf8'));
           assert.equal(workerState.seedDiagnostic,true);
+          assert.equal(workerState.seedInstrumentation,undefined);
           assert.equal(workerState.seedBaseline,baseline?true:undefined);
           assert.equal(workerState.pilot,false);
           assert.equal(workerState.loadScale,'1/25');
@@ -462,6 +463,8 @@ async function seedDiagnosticArm(t:TestContext,outcome:string,rehearsal=false) {
   const summary=JSON.parse(readFileSync(config.output+'/summary.json','utf8'));
   const status=JSON.parse(readFileSync(config.output+'/status.json','utf8'));
   const metadata=JSON.parse(readFileSync(config.output+'/metadata.json','utf8'));
+  assert.equal(metadata.seedInstrumentation,undefined);
+  assert.ok(!existsSync(config.output+'/seed-instrumentation-failure.json'));
   const failed=existsSync(config.output+'/failure.json')?[JSON.parse(readFileSync(config.output+'/failure.json','utf8'))]:[];
   for(const record of [summary,status,metadata,...failed]) {
     assert.equal(record.label,rehearsal?'DIAGNOSTIC REHEARSAL':'DIAGNOSTIC');

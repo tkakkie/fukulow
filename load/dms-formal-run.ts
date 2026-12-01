@@ -51,7 +51,7 @@ function planRun(config: Config) {
   if(overhead && (config.mode!=='formal' || config.attempts!==3 || config.reviewedPatchSha256!==patchSha256))throw new Error('Pool overhead requires formal mode, three pairs and the reviewed patch SHA256');
   const design={...poolOverheadDesign,label,procedure:local?'MAC-RELATIVE: three pairs B/C, C/B, B/C; identical restored main fixture, scale and recorded resources; 300 s ramp, 300 s warm-up, 300 s judged core; all three roles share the developer Mac and Docker Desktop VM. Raw logs retained.':poolOverheadDesign.procedure};
   const totalArms=diagnostic?0:pilot?1:overhead?6:config.attempts;
-  const instrumentSeed=overhead && config.mode==='formal' && !pilot && !diagnostic;
+  const instrumentSeed=overhead && config.mode==='formal' && !diagnostic;
   return { overhead, local, pilot, diagnostic, baseline, rehearsal, marked, load, label, patchSha256, design, totalArms, instrumentSeed };
 }
 
@@ -366,7 +366,7 @@ async function seedFixture(control: RunControl, secrets: string[]) {
       });
       checkpoint();
       // The collectors must finish while PostgreSQL is still running.
-      await worker(config.db,'snapshot',0,0,90_000_000);
+      if(!control.plan.pilot)await worker(config.db,'snapshot',0,0,90_000_000);
     } else await seed();
   }
   catch(error) {
@@ -399,7 +399,8 @@ async function runAttempt(control: RunControl, attempt: number, directory: strin
   change('restore');
   await worker(config.generator,'stop-generators');
   await worker(config.app,'stop-app');
-  await worker(config.db,'restore',attempt,0,7500000);
+  // The single pilot arm can use the freshly seeded DB without a snapshot.
+  if(!pilot)await worker(config.db,'restore',attempt,0,7500000);
   await worker(config.app,overhead&&!pilot?'overhead-arm':'start-app');
 
   // Fixed epoch aligns warm-up and the judged core; startup misses fail the generators.
