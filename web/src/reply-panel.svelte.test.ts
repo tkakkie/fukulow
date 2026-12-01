@@ -5,6 +5,7 @@ import { channel, fakeNetwork, ok, record, settle } from './adapter-test-helpers
 import { channelsAdapter } from './channels.svelte'
 import { createNavigation, type NavigationBrowser } from './navigation'
 import { navigationTargetsAdapter } from './navigation-targets.svelte'
+import { REPLY_MESSAGE_LIMIT } from './protocol-types'
 import { repliesAdapter } from './replies.svelte'
 import ReplyPanel from './ReplyPanel.svelte'
 import { reply, replyClient, root } from './reply-test-helpers'
@@ -1525,6 +1526,98 @@ describe('ReplyPanel states, paging, focus and scroll', () => {
       expect(ch.timeline.pending[0].clientMessageId).toBe(retryablePending.clientMessageId)
       expect(buttonsByText(host, '再送する')).toHaveLength(1)
       expect(buttonsByText(host, '編集して送り直す')).toHaveLength(0)
+    } finally {
+      await unmount(instance)
+      await c.sync.close()
+    }
+  })
+
+  it('synchronizes the Reply projection pin on submit admission so a WS confirmation before any scroll event stays in a full 200-row Reply window (#1274)', async () => {
+    const c = replyClient()
+    await c.boot()
+    const historyGeneration = root().history_generation
+    const repliesList = Array.from({ length: REPLY_MESSAGE_LIMIT }, (_, i) => ({
+      ...reply(i + 2),
+      body: `既存返信 ${i + 1}`,
+    }))
+    c.listReplyChain.mockResolvedValue(ok(replyPage({
+      history_generation: historyGeneration,
+      as_of_seq: REPLY_MESSAGE_LIMIT + 1,
+      root_id: 'id1',
+      messages: repliesList,
+      has_more: false,
+    })))
+    await c.replies.open('A', root())
+    expect(c.replies.get('A').messages).toHaveLength(REPLY_MESSAGE_LIMIT)
+
+    let resolveSend!: (result: Result<ReturnType<typeof reply>>) => void
+    let sentClientMessageId = ''
+    c.sendMessage.mockImplementation((_channel, body) => {
+      sentClientMessageId = body.client_message_id
+      return new Promise((resolve) => {
+        resolveSend = resolve
+      })
+    })
+
+    const host = dom.doc.createElement('div')
+    dom.doc.body.appendChild(host)
+    const ch = syncAdapter(c.sync).channel('A')
+    const replies = repliesAdapter(c.replies, 'A')
+    const instance = mount(ReplyPanel, {
+      target: host as unknown as Element,
+      props: {
+        channel: ch,
+        replies,
+        channelId: 'A',
+        anchorMessageId: 'id1',
+        resolvedAnchor: root(),
+        selfId: 'me',
+      },
+    })
+    try {
+      await settle()
+      flushSync()
+
+      // Scroll up to unpin the full 200-row Reply window.
+      const scroll = host.querySelector('.reply-panel__scroll') as unknown as {
+        scrollTop: number
+        scrollHeight: number
+        clientHeight: number
+        dispatchEvent: (event: MiniDomEvent) => boolean
+      }
+      scroll.scrollHeight = 8000
+      scroll.clientHeight = 600
+      scroll.scrollTop = 1000
+      scroll.dispatchEvent(new MiniDomEvent('scroll'))
+      flushSync()
+
+      // Submit a reply while unpinned without firing any subsequent scroll event.
+      const rc = ch.reply('id1', null)
+      rc.setDraft('未ピンからの返信送信')
+      flushSync()
+      host.querySelector('form.composer')!.dispatchEvent(new MiniDomEvent('submit', { bubbles: true, cancelable: true }))
+      flushSync()
+      await settle()
+      expect(sentClientMessageId).not.toBe('')
+
+      // WebSocket confirmation arrives before any scroll event and before HTTP resolves.
+      const confirmed = {
+        ...reply(REPLY_MESSAGE_LIMIT + 2),
+        sender: 'me',
+        body: '未ピンからの返信送信',
+        client_message_id: sentClientMessageId,
+      }
+      c.event(confirmed)
+      await settle()
+      flushSync()
+
+      expect(c.sync.get().channels.A.pending).toHaveLength(0)
+      expect(c.replies.get('A').hasNewer).toBe(false)
+      expect(c.replies.get('A').newerCount).toBe(0)
+      expect(c.replies.get('A').messages.some((m) => m.id === confirmed.id)).toBe(true)
+
+      resolveSend(ok(confirmed))
+      await settle()
     } finally {
       await unmount(instance)
       await c.sync.close()

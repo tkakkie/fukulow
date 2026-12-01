@@ -17,12 +17,26 @@ export type ComposerTarget = {
   replyRootId?: string | null
 }
 
+export type SendSubmission = {
+  admitted: boolean
+  confirmed: Promise<boolean>
+  done: Promise<boolean>
+}
+
 export type SubmitDraftOptions = {
   target: ComposerTarget
   /** Optional Topic name validation before body validation; `required` rejects empty names (Topic composer). */
   topicName?: { value: string; required: boolean }
   canSend: () => boolean
   send: (body: string, restore: () => void) => Promise<boolean>
+}
+
+export type StartSubmitDraftOptions = {
+  target: ComposerTarget
+  /** Optional Topic name validation before body validation; `required` rejects empty names (Topic composer). */
+  topicName?: { value: string; required: boolean }
+  canSend: () => boolean
+  startSend: (body: string, restore: () => void) => SendSubmission
 }
 
 export type ComposerDraftsOptions = {
@@ -164,6 +178,53 @@ export function createComposerDrafts(options: ComposerDraftsOptions = {}) {
     })
   }
 
+  function prepareSubmit(opts: Pick<SubmitDraftOptions, 'target' | 'topicName' | 'canSend'>): {
+    text: string
+    restore: () => void
+  } | null {
+    const { target, canSend } = opts
+    const key = keyOf(target)
+    const isChannel = isChannelTarget(target)
+    const current = getRaw(target)
+    const text = current.draft
+    const channelTopicDraft = isChannel ? (current as ChannelComposerState).topicDraft : ''
+    if (!text.trim()) return null
+    if (opts.topicName !== undefined) {
+      if (opts.topicName.required || opts.topicName.value.length > 0) {
+        const nameError = topicNameError(opts.topicName.value)
+        if (nameError !== null) {
+          set(target, { composerError: nameError })
+          return null
+        }
+      }
+    }
+    const bodyError = messageBodyError(text)
+    if (bodyError !== null) {
+      set(target, { composerError: bodyError })
+      return null
+    }
+    if (!canSend()) return null
+    const revision = revisionOf(key)
+    set(
+      target,
+      isChannel
+        ? { draft: '', topicDraft: '', composerError: null }
+        : { draft: '', composerError: null },
+    )
+    const dt = draftTargetOf(target)
+    const storeRevision = drafts?.revision(dt)
+    const restore = () => {
+      // Read the draft without caching text from a newer Organization controller.
+      const now = states.get(key)
+      const body = now?.draft ?? drafts?.get(dt) ?? ''
+      const topic = isChannel ? (now as ChannelComposerState | undefined)?.topicDraft ?? drafts?.getTopicDraft(dt) ?? '' : ''
+      if (canRestoreDraft(revision, revisionOf(key), storeRevision, drafts?.revision(dt), body === '' && topic === '')) {
+        set(target, isChannel ? { draft: text, topicDraft: channelTopicDraft } : { draft: text })
+      }
+    }
+    return { text, restore }
+  }
+
   return {
     trackSubmitted: submitted.trackSubmitted,
     dropSubmitted: submitted.dropSubmitted,
@@ -194,49 +255,21 @@ export function createComposerDrafts(options: ComposerDraftsOptions = {}) {
     setDraft,
     setTopicDraft,
 
+    startSubmit(opts: StartSubmitDraftOptions): SendSubmission {
+      const prepared = prepareSubmit(opts)
+      if (!prepared) {
+        return { admitted: false, confirmed: Promise.resolve(false), done: Promise.resolve(false) }
+      }
+      const submission = opts.startSend(prepared.text, prepared.restore)
+      if (!submission.admitted) prepared.restore()
+      return submission
+    },
+
     async submit(opts: SubmitDraftOptions): Promise<boolean> {
-      const { target, canSend, send } = opts
-      const key = keyOf(target)
-      const isChannel = isChannelTarget(target)
-      const current = getRaw(target)
-      const text = current.draft
-      const channelTopicDraft = isChannel ? (current as ChannelComposerState).topicDraft : ''
-      if (!text.trim()) return false
-      if (opts.topicName !== undefined) {
-        if (opts.topicName.required || opts.topicName.value.length > 0) {
-          const nameError = topicNameError(opts.topicName.value)
-          if (nameError !== null) {
-            set(target, { composerError: nameError })
-            return false
-          }
-        }
-      }
-      const bodyError = messageBodyError(text)
-      if (bodyError !== null) {
-        set(target, { composerError: bodyError })
-        return false
-      }
-      if (!canSend()) return false
-      const revision = revisionOf(key)
-      set(
-        target,
-        isChannel
-          ? { draft: '', topicDraft: '', composerError: null }
-          : { draft: '', composerError: null },
-      )
-      const dt = draftTargetOf(target)
-      const storeRevision = drafts?.revision(dt)
-      const restore = () => {
-        // Read the draft without caching text from a newer Organization controller.
-        const now = states.get(key)
-        const body = now?.draft ?? drafts?.get(dt) ?? ''
-        const topic = isChannel ? (now as ChannelComposerState | undefined)?.topicDraft ?? drafts?.getTopicDraft(dt) ?? '' : ''
-        if (canRestoreDraft(revision, revisionOf(key), storeRevision, drafts?.revision(dt), body === '' && topic === '')) {
-          set(target, isChannel ? { draft: text, topicDraft: channelTopicDraft } : { draft: text })
-        }
-      }
-      const accepted = await send(text, restore)
-      if (!accepted) restore()
+      const prepared = prepareSubmit(opts)
+      if (!prepared) return false
+      const accepted = await opts.send(prepared.text, prepared.restore)
+      if (!accepted) prepared.restore()
       return accepted
     },
 

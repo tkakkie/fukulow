@@ -1,4 +1,4 @@
-import { flushSync, mount, tick, unmount } from 'svelte'
+import { createRawSnippet, flushSync, mount, tick, unmount } from 'svelte'
 import { describe, expect, it, vi } from 'vitest'
 import { MAIN_MESSAGE_LIMIT } from './protocol-types'
 import { channel, fakeNetwork, ok, record, settle } from './adapter-test-helpers.svelte'
@@ -9,6 +9,7 @@ import { buttonsByText, installMiniDom, MiniDomEvent } from './svelte-dom-test-h
 import Timeline from './Timeline.svelte'
 import TopicView from './TopicView.svelte'
 import { topicsAdapter, type TopicsAdapter } from './topics.svelte'
+import VirtualRows from './ui/VirtualRows.svelte'
 import { unreadAdapter } from './unread.svelte'
 import { deferred } from './unread-test-helpers'
 
@@ -551,6 +552,308 @@ describe('Timeline and TopicView controller regressions (#842)', () => {
       }
     } finally {
       session.close()
+    }
+  })
+
+  it('does not abandon entry positioning or leave Search when a send is refused with 413 (#1274)', async () => {
+    const net = fakeNetwork()
+    const historyGeneration = record(1, 'A').history_generation
+    const messages = [
+      { ...record(1, 'A'), sender: 'other', body: 'read' },
+      { ...record(2, 'A'), sender: 'other', body: 'first unread' },
+    ]
+    net.pages.A = ok({
+      history_generation: historyGeneration,
+      as_of_seq: 2,
+      messages,
+      has_more: false,
+    })
+    net.timelines.A = ok({
+      history_generation: historyGeneration,
+      as_of_seq: 2,
+      items: messages.map((message) => ({ kind: 'message' as const, message })),
+      has_more: false,
+    })
+    const unreadRow = {
+      ...channel('A'),
+      history_generation: historyGeneration,
+      as_of_seq: 2,
+      read_seq: 1,
+      unread_count: 1,
+      main_unread_count: 1,
+      mention_unread_count: 0,
+      main_mention_unread_count: 0,
+    }
+    net.unreadChannels.A = unreadRow
+    const boundaryGate = deferred<typeof net.unreadListResult>()
+    net.unreadListResult = boundaryGate.promise as unknown as typeof net.unreadListResult
+    const session = createSession({
+      selfId: 'me',
+      onEnded: vi.fn(),
+      ...net.options('me'),
+    })
+    net.lists[0].resolve(ok({ history_generation: historyGeneration, channels: [channel('A')] }))
+    const host = dom.doc.createElement('div')
+    dom.doc.body.appendChild(host)
+    try {
+      net.socket.onReady()
+      await settle()
+      await session.sync.watch('A')
+      net.subscribed('A', 2)
+      await settle()
+
+      const ch = syncAdapter(session.sync).channel('A')
+      const topics = topicsAdapter(session.topics, 'A')
+      const unread = unreadAdapter(session.unread, 'A')
+      let positioningState = false
+      const props = $state({
+        channel: ch,
+        topics,
+        unread,
+        channelId: 'A',
+        selfId: 'me',
+        search: undefined as SearchPresentation | undefined,
+        onpositioningchange: (p: boolean) => { positioningState = p },
+      })
+      const instance = mount(Timeline, { target: host as unknown as Element, props })
+      try {
+        flushSync()
+        await settle()
+        expect(positioningState).toBe(true)
+
+        // Submit while positioning, then refuse with HTTP 413.
+        ch.setDraft('大きすぎる送信')
+        flushSync()
+        host.querySelector('form')!.dispatchEvent(new MiniDomEvent('submit', { bubbles: true, cancelable: true }))
+        flushSync()
+        await settle()
+        const refusedPos = net.sends[0]
+        refusedPos.resolve({ ok: false, kind: 'http', status: 413, error: 'payload_too_large' })
+        await settle()
+        flushSync()
+
+        // Positioning must stay active on a definite refusal; releasing the boundary still shows the Unread marker.
+        expect(positioningState).toBe(true)
+        boundaryGate.resolve(ok({
+          history_generation: historyGeneration,
+          channels: [unreadRow],
+        }))
+        await settle()
+        await settle()
+        flushSync()
+        expect(positioningState).toBe(false)
+        expect(host.querySelector('[data-read-marker="true"]')).not.toBeNull()
+
+        // Now enter Search mode, submit, and refuse with 413: Search must stay active.
+        const latestSpy = vi.fn(() => { props.search = undefined })
+        const target = { channelId: 'A', topicId: null, messageId: messages[0].id, createdSeq: messages[0].created_seq }
+        props.search = {
+          target,
+          view: {
+            target,
+            visit: Symbol('search'),
+            status: 'ready',
+            lines: [{ kind: 'message', message: messages[0] }],
+            messages: [messages[0]],
+            reply: undefined,
+            hasOlder: false,
+            hasNewer: true,
+            detached: true,
+            paging: false,
+            pageError: undefined,
+            asOfSeq: 1,
+          },
+          loadOlder: async () => {},
+          loadNewer: async () => {},
+          retry: async () => {},
+          latest: latestSpy,
+        }
+        flushSync()
+        await settle()
+
+        ch.setDraft('検索中の拒否送信')
+        flushSync()
+        host.querySelector('form')!.dispatchEvent(new MiniDomEvent('submit', { bubbles: true, cancelable: true }))
+        flushSync()
+        await settle()
+        expect(latestSpy).not.toHaveBeenCalled()
+        const refusedSearch = net.sends[1]
+        refusedSearch.resolve({ ok: false, kind: 'http', status: 413, error: 'payload_too_large' })
+        await settle()
+        flushSync()
+        expect(latestSpy).not.toHaveBeenCalled()
+        expect(props.search).toBeDefined()
+
+        // A confirmed send in Search leaves Search once C5 settles it.
+        ch.setDraft('検索中の確定送信')
+        flushSync()
+        host.querySelector('form')!.dispatchEvent(new MiniDomEvent('submit', { bubbles: true, cancelable: true }))
+        flushSync()
+        await settle()
+        expect(latestSpy).not.toHaveBeenCalled()
+        const acceptedSearch = net.sends[2]
+        acceptedSearch.resolve(ok({
+          ...record(3, 'A'),
+          sender: 'me',
+          body: '検索中の確定送信',
+          client_message_id: acceptedSearch.body.client_message_id,
+        }))
+        await settle()
+        flushSync()
+        expect(latestSpy).toHaveBeenCalledTimes(1)
+        expect(props.search).toBeUndefined()
+      } finally {
+        await unmount(instance)
+      }
+    } finally {
+      session.close()
+    }
+  })
+
+  it('does not yank scroll back to bottom when the user scrolls up while Timeline has a pending scroll_bottom before tick() (#1274)', async () => {
+    const net = fakeNetwork()
+    const seeded = Array.from({ length: 5 }, (_, i) => ({
+      ...record(i + 1, 'A'),
+      body: `m${i + 1}`,
+      topic_id: null,
+    }))
+    net.pages.A = ok({
+      history_generation: seeded[0].history_generation,
+      as_of_seq: 5,
+      messages: seeded,
+      has_more: false,
+    })
+    const session = createSession({ selfId: 'me', onEnded: vi.fn(), ...net.options() })
+    net.lists[0].resolve(ok({ history_generation: seeded[0].history_generation, channels: [channel('A')] }))
+    const host = dom.doc.createElement('div')
+    dom.doc.body.appendChild(host)
+    try {
+      net.socket.onReady()
+      await settle()
+      await session.sync.watch('A')
+      net.subscribed('A', 5)
+      await settle()
+
+      const ch = syncAdapter(session.sync).channel('A')
+      const baseTopics = topicsAdapter(session.topics, 'A')
+      const setMainPinned = vi.fn((pinned: boolean) => baseTopics.setMainPinned(pinned))
+      const topics: TopicsAdapter = {
+        get state() {
+          return baseTopics.state
+        },
+        loadMain: baseTopics.loadMain,
+        loadMainLatest: baseTopics.loadMainLatest,
+        loadTopic: baseTopics.loadTopic,
+        loadTopicLatest: baseTopics.loadTopicLatest,
+        loadList: baseTopics.loadList,
+        loadSummary: baseTopics.loadSummary,
+        ensureSummary: baseTopics.ensureSummary,
+        retrySummary: baseTopics.retrySummary,
+        setMainPinned,
+        setTopicPinned: baseTopics.setTopicPinned,
+        releaseTopic: baseTopics.releaseTopic,
+      }
+
+      const instance = mount(Timeline, {
+        target: host as unknown as Element,
+        props: { channel: ch, topics, channelId: 'A', selfId: 'me' },
+      })
+      try {
+        flushSync()
+        await settle()
+        const scrollEl = host.querySelector('.timeline-scroll') as unknown as {
+          scrollTop: number
+          scrollHeight: number
+          clientHeight: number
+          dispatchEvent: (event: MiniDomEvent) => boolean
+        }
+        scrollEl.scrollHeight = 4000
+        scrollEl.clientHeight = 600
+        scrollEl.scrollTop = 3400
+
+        // Live arrival while pinned queues Timeline's deferred `scroll_bottom` in tick().
+        net.event({
+          type: 'message',
+          seq: 6,
+          kind: 'create',
+          message: { ...record(6, 'A'), sender: 'other', body: 'live arrival', topic_id: null },
+        })
+        flushSync()
+
+        // User scrolls up BEFORE tick() flushes Timeline's pending scroll_bottom.
+        scrollEl.scrollTop = 1000
+        scrollEl.dispatchEvent(new MiniDomEvent('scroll'))
+        flushSync()
+
+        await tick()
+        await settle()
+        expect(scrollEl.scrollTop).toBe(1000)
+        expect(setMainPinned).toHaveBeenLastCalledWith(false)
+      } finally {
+        await unmount(instance)
+      }
+    } finally {
+      session.close()
+    }
+  })
+
+  it('VirtualRows does not yank scrollTop to scrollHeight when followBottom turns false before its deferred tick() runs (#1274)', async () => {
+    const rawContainer = dom.doc.createElement('div')
+    const container = rawContainer as unknown as HTMLElement & {
+      scrollTop: number
+      scrollHeight: number
+      clientHeight: number
+    }
+    container.scrollHeight = 4000
+    container.clientHeight = 600
+    container.scrollTop = 3400
+    dom.doc.body.appendChild(rawContainer)
+
+    type RowItem = { id: string }
+    const props = $state({
+      items: [{ id: 'm1' }, { id: 'm2' }] as RowItem[],
+      followBottom: true,
+    })
+    const rowSnippet = createRawSnippet<[unknown, number]>((item) => ({
+      render: () => `<span>${(item() as RowItem).id}</span>`,
+    }))
+    const pendingSnippet = createRawSnippet<[unknown]>((item) => ({
+      render: () => `<span>${(item() as RowItem).id}</span>`,
+    }))
+
+    const instance = mount(VirtualRows, {
+      target: rawContainer as unknown as Element,
+      props: {
+        get items() { return props.items },
+        rowId: (item: unknown) => (item as RowItem).id,
+        pendingItems: [] as RowItem[],
+        pendingId: (item: unknown) => (item as RowItem).id,
+        pendingStatus: () => 'sending',
+        container,
+        label: 'メッセージ一覧',
+        get followBottom() { return props.followBottom },
+        children: rowSnippet,
+        pendingRow: pendingSnippet,
+      },
+    })
+    try {
+      flushSync()
+      await tick()
+
+      // Appending a row while followBottom is true queues VirtualRows's laidOut tick().
+      props.items = [...props.items, { id: 'm3' }]
+      flushSync()
+
+      // Before tick() runs, user scrolls up and followBottom becomes false.
+      props.followBottom = false
+      container.scrollTop = 1000
+      flushSync()
+
+      await tick()
+      expect(container.scrollTop).toBe(1000)
+    } finally {
+      await unmount(instance)
+      container.remove()
     }
   })
 })

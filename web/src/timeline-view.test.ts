@@ -552,3 +552,218 @@ describe('timeline-view: jumpToBottom and loadOlderWithAnchor per scope', () => 
     scrollController.destroy()
   })
 })
+
+describe('timeline-view: submitMessage sequencing and confirmation (#1274)', () => {
+  it('waits for C5 confirmation before leaving Search and stays in Search on a refused send', async () => {
+    const scrollController = createTimelineScrollController()
+    const container = makeFakeScrollContainer({
+      scrollTop: 50,
+      scrollHeight: 900,
+      rows: [{ id: 'm-1', seq: 1, top: 10, bottom: 60 }],
+    })
+    let searchActive = true
+    const jumpToLatest = vi.fn(() => {
+      searchActive = false
+    })
+    const loadLatest = vi.fn(async () => {})
+    const ctrl = createTimelineViewController({
+      scrollController,
+      getScrollEl: () => container.el,
+      getRowWindow: () => null,
+      getFocusableMessageIds: () => ['m-1'],
+      setActiveRowId: () => {},
+      afterUpdate: async () => {},
+      search: {
+        isActive: () => searchActive,
+        jumpToLatest,
+        loadOlder: () => {},
+      },
+      loadLatest,
+    })
+
+    // Refused send (e.g. 413): admitted locally, but never confirmed by C5.
+    const refusedConfirm = deferred<boolean>()
+    const refusedDone = deferred<boolean>()
+    const refusedPromise = ctrl.submitMessage(() => ({
+      admitted: true,
+      confirmed: refusedConfirm.promise,
+      done: refusedDone.promise,
+    }))
+    await Promise.resolve()
+    expect(jumpToLatest).not.toHaveBeenCalled()
+    refusedConfirm.resolve(false)
+    refusedDone.resolve(true)
+    expect(await refusedPromise).toBe(true)
+    expect(searchActive).toBe(true)
+    expect(jumpToLatest).not.toHaveBeenCalled()
+    expect(loadLatest).not.toHaveBeenCalled()
+
+    // Confirmed send: leaves Search only after C5 confirmation arrives.
+    const okConfirm = deferred<boolean>()
+    const okDone = deferred<boolean>()
+    const okPromise = ctrl.submitMessage(() => ({
+      admitted: true,
+      confirmed: okConfirm.promise,
+      done: okDone.promise,
+    }))
+    await Promise.resolve()
+    expect(jumpToLatest).not.toHaveBeenCalled()
+    okConfirm.resolve(true)
+    okDone.resolve(true)
+    expect(await okPromise).toBe(true)
+    expect(searchActive).toBe(false)
+    expect(jumpToLatest).toHaveBeenCalledTimes(1)
+    expect(loadLatest).toHaveBeenCalledTimes(1)
+    expect(container.el.scrollTop).toBe(900)
+
+    scrollController.destroy()
+  })
+
+  it('waits for C5 confirmation before abandoning entry positioning and stays positioning on a refused send', async () => {
+    const scrollController = createTimelineScrollController()
+    const container = makeFakeScrollContainer({
+      scrollTop: 0,
+      scrollHeight: 900,
+      rows: [{ id: 'm-1', seq: 1, top: 10, bottom: 60 }],
+    })
+    let positioning = true
+    const abandonEntryPosition = vi.fn(() => {
+      positioning = false
+    })
+    const setProjectionPinned = vi.fn()
+    const ctrl = createTimelineViewController({
+      scrollController,
+      getScrollEl: () => container.el,
+      getRowWindow: () => null,
+      getFocusableMessageIds: () => ['m-1'],
+      setActiveRowId: () => {},
+      afterUpdate: async () => {},
+      isPositioning: () => positioning,
+      abandonEntryPosition,
+      setProjectionPinned,
+    })
+
+    // Refused send (e.g. 413): must not abandon positioning or jump to bottom.
+    const refusedPromise = ctrl.submitMessage(() => ({
+      admitted: true,
+      confirmed: Promise.resolve(false),
+      done: Promise.resolve(true),
+    }))
+    expect(await refusedPromise).toBe(true)
+    expect(positioning).toBe(true)
+    expect(abandonEntryPosition).not.toHaveBeenCalled()
+    expect(container.el.scrollTop).toBe(0)
+
+    // Confirmed send: abandons positioning, pins projection, and scrolls to bottom.
+    const okConfirm = deferred<boolean>()
+    const okDone = deferred<boolean>()
+    const okPromise = ctrl.submitMessage(() => ({
+      admitted: true,
+      confirmed: okConfirm.promise,
+      done: okDone.promise,
+    }))
+    await Promise.resolve()
+    expect(abandonEntryPosition).not.toHaveBeenCalled()
+    okConfirm.resolve(true)
+    okDone.resolve(true)
+    expect(await okPromise).toBe(true)
+    expect(positioning).toBe(false)
+    expect(abandonEntryPosition).toHaveBeenCalledTimes(1)
+    expect(setProjectionPinned).toHaveBeenLastCalledWith(true)
+    expect(container.el.scrollTop).toBe(900)
+
+    scrollController.destroy()
+  })
+
+  it('lets a user scroll during an in-flight latest-page read win over submit jump-to-bottom', async () => {
+    const scrollController = createTimelineScrollController()
+    const container = makeFakeScrollContainer({
+      scrollTop: 100,
+      scrollHeight: 4000,
+      clientHeight: 400,
+      rows: [{ id: 'm-1', seq: 1, top: 10, bottom: 60 }],
+    })
+    const loadGate = deferred<void>()
+    const setProjectionPinned = vi.fn()
+    const ctrl = createTimelineViewController({
+      scrollController,
+      getScrollEl: () => container.el,
+      getRowWindow: () => null,
+      getFocusableMessageIds: () => ['m-1'],
+      setActiveRowId: () => {},
+      afterUpdate: async () => {},
+      setProjectionPinned,
+      hasNewer: () => true,
+      loadLatest: () => loadGate.promise,
+    })
+
+    const submitPromise = ctrl.submitMessage(() => ({
+      admitted: true,
+      confirmed: Promise.resolve(true),
+      done: Promise.resolve(true),
+    }))
+    await Promise.resolve()
+
+    // User scrolls while loadLatest() is still in flight.
+    container.el.scrollTop = 1200
+    ctrl.handleScroll()
+    expect(scrollController.get().pinned).toBe(false)
+    expect(setProjectionPinned).toHaveBeenLastCalledWith(false)
+
+    // loadLatest() completes: user scroll must win.
+    loadGate.resolve()
+    expect(await submitPromise).toBe(true)
+    expect(container.el.scrollTop).toBe(1200)
+    expect(scrollController.get().pinned).toBe(false)
+    expect(setProjectionPinned).toHaveBeenLastCalledWith(false)
+
+    scrollController.destroy()
+  })
+
+  it('does not drop scroll events while scroll_bottom is pending and lets user scroll win before afterUpdate()', async () => {
+    const scrollController = createTimelineScrollController()
+    const container = makeFakeScrollContainer({
+      scrollTop: 100,
+      scrollHeight: 4000,
+      clientHeight: 400,
+      rows: [{ id: 'm-1', seq: 1, top: 10, bottom: 60 }],
+    })
+    const tickGate = deferred<void>()
+    const setProjectionPinned = vi.fn()
+    const ctrl = createTimelineViewController({
+      scrollController,
+      getScrollEl: () => container.el,
+      getRowWindow: () => null,
+      getFocusableMessageIds: () => ['m-1'],
+      setActiveRowId: () => {},
+      afterUpdate: () => tickGate.promise,
+      setProjectionPinned,
+      hasNewer: () => false,
+    })
+
+    const submitPromise = ctrl.submitMessage(() => ({
+      admitted: true,
+      confirmed: Promise.resolve(true),
+      done: Promise.resolve(true),
+    }))
+    // Synchronously pinned and jumped to bottom on admission.
+    expect(scrollController.get().pinned).toBe(true)
+    expect(setProjectionPinned).toHaveBeenLastCalledWith(true)
+    expect(container.el.scrollTop).toBe(4000)
+
+    // User scrolls up before afterUpdate() settles.
+    container.el.scrollTop = 1000
+    ctrl.handleScroll()
+    expect(scrollController.get().pinned).toBe(false)
+    expect(setProjectionPinned).toHaveBeenLastCalledWith(false)
+
+    // afterUpdate() settles: must not yank scroll back to bottom.
+    tickGate.resolve()
+    expect(await submitPromise).toBe(true)
+    expect(container.el.scrollTop).toBe(1000)
+    expect(scrollController.get().pinned).toBe(false)
+    expect(setProjectionPinned).toHaveBeenLastCalledWith(false)
+
+    scrollController.destroy()
+  })
+})

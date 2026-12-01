@@ -14,7 +14,6 @@
   import {
     applyTimelineScrollAction,
     createTimelineScrollController,
-    handleTimelineContainerScroll,
     isTimelineDisplayed,
     type ScrollAction,
     type ScrollAnchor,
@@ -193,6 +192,8 @@
   const rovingRowId = $derived(resolveRovingMessageId(focusableMessageIds.filter(id => mountedIds.includes(id)), activeRowId))
 
   const {
+    getScrollGeneration,
+    handleScroll: handleContainerScroll,
     reportPresented,
     focusMessage,
     handleRowKeydown,
@@ -200,6 +201,7 @@
     captureCurrentAnchor,
     applyScrollAction,
     jumpToBottom,
+    submitMessage,
     loadOlderWithAnchor,
   } = createTimelineViewController({
     scrollController,
@@ -211,6 +213,12 @@
     },
     afterUpdate: tick,
     isPositioning: () => positioning,
+    abandonEntryPosition: () => {
+      entryPositionAbandoned = true
+    },
+    setProjectionPinned: (pinned) => {
+      if (!search) topics.setTopicPinned(topicId, pinned)
+    },
     presentation: {
       isEnabled: () => Boolean(unread),
       isAwaitingInitialSenders: () => awaitingInitialSenders,
@@ -246,10 +254,9 @@
   })
 
   function handleScroll() {
-    if (awaitingInitialSenders || pendingScrollAction?.action === 'scroll_bottom') return
-    handleTimelineContainerScroll(scrollEl, scrollController)
-    if (!search) topics.setTopicPinned(topicId, scrollController.get().pinned)
-    reportPresented()
+    if (awaitingInitialSenders) return
+    if (pendingScrollAction?.action === 'scroll_bottom') pendingScrollAction = null
+    handleContainerScroll()
   }
 
   function retryInitial() {
@@ -423,6 +430,7 @@
       pendingScrollAction = { action, anchor }
     }
     const revealVisit = searchVisit
+    const syncScrollGen = getScrollGeneration()
     void tick().then(() => {
       if (searchVisit !== revealVisit) return
       if (awaitingInitialSenders || !isTimelineDisplayed(scrollEl, viewSelected)) {
@@ -441,6 +449,11 @@
       if (pendingScrollAction) {
         const deferred = pendingScrollAction
         pendingScrollAction = null
+        if (deferred.action === 'scroll_bottom' && getScrollGeneration() !== syncScrollGen) {
+          captureCurrentAnchor()
+          reportPresented()
+          return
+        }
         if (deferred.action === 'scroll_search_anchor') {
           void revealScrollTarget(deferred.action, null, searchId).then(() => {
             if (searchVisit !== revealVisit || !isTimelineDisplayed(scrollEl, viewSelected)) return
@@ -519,33 +532,9 @@
     if (!search) topics.setTopicPinned(topicId, scrollView.pinned)
   })
 
-  async function handleSubmit(): Promise<boolean> {
-    if (!topicName) return false
-    const beforePending = channel.timeline.pending
-    const submitting = tc.submit(topicName)
-    if (channel.timeline.pending === beforePending) return await submitting
-    if (search) { await jumpToBottom(); return await submitting }
-    if (view.hasNewer) await topics.loadTopicLatest(topicId)
-    if (!positioning) {
-      const action = scrollController.onUserSubmit()
-      topics.setTopicPinned(topicId, true)
-      pendingScrollAction = { action, anchor: null }
-      applyScrollAction(action, null)
-      void tick().then(() => {
-        if (pendingScrollAction?.action === 'scroll_bottom') pendingScrollAction = null
-        applyScrollAction(action, null)
-      }).catch(console.error)
-    }
-    const ok = await submitting
-    if (ok && positioning) {
-      entryPositionAbandoned = true
-      const action = scrollController.onUserSubmit()
-      topics.setTopicPinned(topicId, true)
-      void tick().then(() => {
-        applyScrollAction(action, null)
-      }).catch(console.error)
-    }
-    return ok
+  function handleSubmit(): Promise<boolean> {
+    if (!topicName) return Promise.resolve(false)
+    return submitMessage(() => tc.startSubmit(topicName))
   }
 </script>
 

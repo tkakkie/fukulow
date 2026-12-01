@@ -5,6 +5,7 @@ import {
   createComposerDrafts,
   type ChannelComposerState,
   type ComposerTarget,
+  type SendSubmission,
   type TopicComposerState,
 } from './composer-drafts'
 import type { DraftStore } from './drafts'
@@ -19,7 +20,7 @@ import type { SyncCore } from './protocol-types'
 import type { AccessLifetime, ChannelState, Effect, HistoryObservation, HistoryObservationResult, Input, MoveVersion } from './protocol-types'
 
 export { foldTopicName, MESSAGE_BODY_MAX, messageBodyError, TOPIC_NAME_MAX, topicNameError } from './message-rules'
-export type { ChannelComposerState, TopicComposerState }
+export type { ChannelComposerState, SendSubmission, TopicComposerState }
 
 export type TimelineApi = {
   listChannelEvents(channel: string, query: api.ListChannelEventsQuery): Promise<Result<api.ChannelEventPage>>
@@ -107,6 +108,17 @@ export function createSync(options: SyncOptions) {
   const timelines = new Map<string, ReturnType<typeof timeline>>()
   const olderErrors = new Set<string>()
   const pendingTopics = new Map<string, string>()
+  const pendingConfirmations = new Map<string, (confirmed: boolean) => void>()
+  const settleConfirmation = (clientMessageId: string, confirmed: boolean): void => {
+    const resolve = pendingConfirmations.get(clientMessageId)
+    if (!resolve) return
+    pendingConfirmations.delete(clientMessageId)
+    resolve(confirmed)
+  }
+  const settleAllConfirmations = (confirmed: boolean): void => {
+    for (const resolve of pendingConfirmations.values()) resolve(confirmed)
+    pendingConfirmations.clear()
+  }
   const composerDrafts = createComposerDrafts({
     organizationId: options.organizationId,
     drafts: options.drafts,
@@ -181,8 +193,10 @@ export function createSync(options: SyncOptions) {
       for (const channel of olderErrors) extraChanged.add(channel)
       olderErrors.clear()
       pendingTopics.clear()
+      settleAllConfirmations(false)
       notifyChangedComposers = composerDrafts.resetSession(input.type === 'stop' ? 'stop' : 'start')
     } else {
+      if (state.organization === 'unavailable') settleAllConfirmations(false)
       if (input.type === 'history_failed') {
         const req = previousRequest
         if (req?.type === 'history' && req.page === 'before' && !req.stale) {
@@ -192,12 +206,24 @@ export function createSync(options: SyncOptions) {
           }
         }
       }
+      const settledMessages = input.type === 'settle_history' ? input.messages : inputMessages(input)
       for (const channel of result.changedChannels) {
-        const activeIds = new Set(state.channels[channel]?.pending.map(p => p.clientMessageId) ?? [])
+        const currentPending = state.channels[channel]?.pending ?? []
+        const activeIds = new Set(currentPending.map(p => p.clientMessageId))
         for (const p of previous.channels[channel]?.pending ?? []) {
           if (!activeIds.has(p.clientMessageId)) {
             pendingTopics.delete(p.clientMessageId)
             composerDrafts.dropSubmitted(p.clientMessageId)
+            const confirmed = settledMessages.some(
+              m => m.channel_id === channel && m.sender === state.selfId && m.client_message_id === p.clientMessageId,
+            )
+            settleConfirmation(p.clientMessageId, confirmed)
+          }
+        }
+        const channelUnavailable = state.channels[channel]?.state === 'unavailable'
+        for (const p of currentPending) {
+          if (p.state === 'failed' || channelUnavailable) {
+            settleConfirmation(p.clientMessageId, false)
           }
         }
         if (clearOlderError(channel, previous.channels[channel], state.channels[channel])) {
@@ -389,59 +415,76 @@ export function createSync(options: SyncOptions) {
       void dispatch({ type: 'user_discard', channel, clientMessageId })
       return true
     }
-    async function send(
+    function startSend(
       body: string,
       target: Pick<SendMessageRequest, 'reply_to' | 'topic_name'> & { replyRootId?: string } = {},
       restore?: () => void,
       originTopicId?: string,
-    ) {
+    ): SendSubmission {
       if (!body.trim() || messageBodyError(body) !== null || !state.running || state.organization === 'unavailable') {
-        return false
+        return { admitted: false, confirmed: Promise.resolve(false), done: Promise.resolve(false) }
       }
       if (target.topic_name !== undefined && target.topic_name !== null && topicNameError(target.topic_name) !== null) {
-        return false
+        return { admitted: false, confirmed: Promise.resolve(false), done: Promise.resolve(false) }
       }
       const clientMessageId = newId()
       if (restore) composerDrafts.trackSubmitted(clientMessageId, channel, restore)
       if (originTopicId) pendingTopics.set(clientMessageId, originTopicId)
-      const before = state.channels[channel]?.pending
+      let resolveConfirmed!: (confirmed: boolean) => void
+      const confirmed = new Promise<boolean>((resolve) => {
+        resolveConfirmed = resolve
+      })
+      pendingConfirmations.set(clientMessageId, resolveConfirmed)
       const completion = dispatch({ type: 'user_send', channel, clientMessageId, body, ...target })
-      const accepted = state.channels[channel]?.pending !== before
-      if (!accepted) {
+      const admitted = state.channels[channel]?.pending.some(p => p.clientMessageId === clientMessageId) ?? false
+      if (!admitted) {
         composerDrafts.dropSubmitted(clientMessageId)
         pendingTopics.delete(clientMessageId)
+        settleConfirmation(clientMessageId, false)
+        return { admitted: false, confirmed: Promise.resolve(false), done: completion.then(() => false) }
       }
-      await completion
-      return accepted
+      return { admitted: true, confirmed, done: completion.then(() => true) }
+    }
+    function send(
+      body: string,
+      target: Pick<SendMessageRequest, 'reply_to' | 'topic_name'> & { replyRootId?: string } = {},
+      restore?: () => void,
+      originTopicId?: string,
+    ): Promise<boolean> {
+      return startSend(body, target, restore, originTopicId).done
     }
     function createTopicComposer(topicId: string) {
       const target: ComposerTarget = { channelId: channel, topicId }
+      const startSubmit = (topicName: string): SendSubmission =>
+        composerDrafts.startSubmit({
+          target,
+          topicName: { value: topicName, required: true },
+          canSend,
+          startSend: (body, restore) => startSend(body, { topic_name: topicName }, restore, topicId),
+        })
       return {
         get: (): TopicComposerState => composerDrafts.getScoped(target),
         subscribe: (listener: () => void) => composerDrafts.subscribe(target, listener),
         setDraft: (draft: string) => composerDrafts.setDraft(target, draft),
-        submit: (topicName: string) =>
-          composerDrafts.submit({
-            target,
-            topicName: { value: topicName, required: true },
-            canSend,
-            send: (body, restore) => send(body, { topic_name: topicName }, restore, topicId),
-          }),
+        startSubmit,
+        submit: (topicName: string) => startSubmit(topicName).done,
         restore: (clientMessageId: string): boolean => restorePending(target, clientMessageId),
       }
     }
     function createReplyComposer(replyRootId: string, topicId: string | null) {
       const target: ComposerTarget = { channelId: channel, topicId, replyRootId }
+      const startSubmit = (replyTo: string = replyRootId): SendSubmission =>
+        composerDrafts.startSubmit({
+          target,
+          canSend,
+          startSend: (body, restore) => startSend(body, { reply_to: replyTo, replyRootId }, restore, topicId ?? undefined),
+        })
       return {
         get: (): TopicComposerState => composerDrafts.getScoped(target),
         subscribe: (listener: () => void) => composerDrafts.subscribe(target, listener),
         setDraft: (draft: string) => composerDrafts.setDraft(target, draft),
-        submit: (replyTo: string = replyRootId) =>
-          composerDrafts.submit({
-            target,
-            canSend,
-            send: (body, restore) => send(body, { reply_to: replyTo, replyRootId }, restore, topicId ?? undefined),
-          }),
+        startSubmit,
+        submit: (replyTo: string = replyRootId) => startSubmit(replyTo).done,
         retry(clientMessageId: string): Promise<void> {
           const p = state.channels[channel]?.pending.find(entry => entry.clientMessageId === clientMessageId)
           if (!p?.reply_to) return Promise.resolve()
@@ -494,15 +537,19 @@ export function createSync(options: SyncOptions) {
       loadOlder: () => channelAccess.isRevoked(channel) ? Promise.resolve() : dispatch({ type: 'load_older', channel }),
       setDraft: (draft: string) => composerDrafts.setDraft(channelTarget, draft),
       setTopicDraft: (topicDraft: string) => composerDrafts.setTopicDraft(channel, topicDraft),
-      submit() {
+      startSubmit(): SendSubmission {
         const topicName = composerDrafts.getChannel(channel).topicDraft
-        return composerDrafts.submit({
+        return composerDrafts.startSubmit({
           target: channelTarget,
           topicName: { value: topicName, required: false },
           canSend,
-          send: (body, restore) => send(body, topicName ? { topic_name: topicName } : {}, restore),
+          startSend: (body, restore) => startSend(body, topicName ? { topic_name: topicName } : {}, restore),
         })
       },
+      submit() {
+        return this.startSubmit().done
+      },
+      startSend,
       send,
       retry: (clientMessageId: string) => dispatch({ type: 'user_retry', channel, clientMessageId }),
       restore: (clientMessageId: string): boolean => restorePending(channelTarget, clientMessageId),

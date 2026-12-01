@@ -8,12 +8,13 @@ import {
   topicNameError,
   type createSync,
   type ChannelComposerState,
+  type SendSubmission,
   type TimelineState,
   type TopicComposerState,
 } from './sync'
 
 export { foldTopicName, MESSAGE_BODY_MAX, messageBodyError, TOPIC_NAME_MAX, topicNameError }
-export type { ChannelComposerState, TimelineState, TopicComposerState }
+export type { ChannelComposerState, SendSubmission, TimelineState, TopicComposerState }
 
 type Sync = ReturnType<typeof createSync>
 
@@ -38,6 +39,7 @@ function channelAdapter(sync: Sync, channel: string) {
         return tc.get()
       },
       setDraft: (draft: string) => tc.setDraft(draft),
+      startSubmit: (topicName: string) => tc.startSubmit(topicName),
       submit: (topicName: string) => tc.submit(topicName),
       restore: (clientMessageId: string) => tc.restore(clientMessageId),
     }
@@ -51,6 +53,7 @@ function channelAdapter(sync: Sync, channel: string) {
         return rc.get()
       },
       setDraft: (draft: string) => rc.setDraft(draft),
+      startSubmit: (replyTo?: string) => rc.startSubmit(replyTo),
       submit: (replyTo?: string) => rc.submit(replyTo),
       retry: (clientMessageId: string) => rc.retry(clientMessageId),
       restore: (clientMessageId: string) => rc.restore(clientMessageId),
@@ -77,6 +80,7 @@ function channelAdapter(sync: Sync, channel: string) {
     loadOlder: () => timeline.loadOlder(),
     setDraft: (draft: string) => timeline.setDraft(draft),
     setTopicDraft: (topicDraft: string) => timeline.setTopicDraft(topicDraft),
+    startSubmit: () => timeline.startSubmit(),
     submit: () => timeline.submit(),
     send: (body: string, target?: Pick<SendMessageRequest, 'topic_name' | 'reply_to'>) => timeline.send(body, target),
     retry: (clientMessageId: string) => timeline.retry(clientMessageId),

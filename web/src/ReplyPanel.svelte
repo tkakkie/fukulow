@@ -14,7 +14,6 @@
   import { createTimelineDraftController } from './timeline-draft'
   import {
     createTimelineScrollController,
-    handleTimelineContainerScroll,
   } from './timeline-scroll'
   import { createTimelineViewController, type TimelineRowWindow } from './timeline-view'
   import type { TopicsAdapter } from './topics.svelte'
@@ -508,11 +507,14 @@
 
   // ReplyPanel omits `getPresentation` so reply chains never report read positions (`docs/ui.md` §8).
   const {
+    getScrollGeneration,
+    handleScroll,
     focusMessage,
     handleRowKeydown,
     captureCurrentAnchor,
     applyScrollAction,
     jumpToBottom,
+    submitMessage,
   } = createTimelineViewController({
     scrollController,
     getScrollEl: () => scrollEl,
@@ -523,14 +525,10 @@
     },
     afterUpdate: tick,
     revealBeforeApply: false,
+    setProjectionPinned: (pinned) => replies.setPinned(pinned),
     hasNewer: () => rState.hasNewer,
     loadLatest: () => replies.loadLatest(),
   })
-
-  function handleScroll() {
-    handleTimelineContainerScroll(scrollEl, scrollController)
-    replies.setPinned(scrollController.get().pinned)
-  }
 
   $effect(() => {
     const syncMessages = chainInitialLoading ? [] : visibleMessages
@@ -542,9 +540,12 @@
       pendingIds,
       selfId,
     })
+    replies.setPinned(scrollController.get().pinned)
     if (action !== 'none') {
+      const gen = getScrollGeneration()
       applyScrollAction(action, anchor)
       void tick().then(() => {
+        if (action === 'scroll_bottom' && getScrollGeneration() !== gen) return
         applyScrollAction(action, anchor)
       }).catch(console.error)
     } else {
@@ -553,6 +554,10 @@
         captureCurrentAnchor()
       }).catch(console.error)
     }
+  })
+
+  $effect(() => {
+    replies.setPinned(scrollView.pinned)
   })
 
   function handleRetryLoad() {
@@ -634,18 +639,9 @@
     !showReplyUnavailableBanner && !showReplyEmptyUnavailable && !showReplyInitialSkeleton,
   )
 
-  async function handleSubmit(): Promise<boolean> {
-    if (!canSendReply) return false
-    const beforePending = channel.timeline.pending
-    const submitting = rc.submit(anchorMessageId)
-    if (channel.timeline.pending === beforePending) return await submitting
-    if (rState.hasNewer) await replies.loadLatest()
-    const action = scrollController.onUserSubmit()
-    applyScrollAction(action, null)
-    void tick().then(() => {
-      applyScrollAction(action, null)
-    }).catch(console.error)
-    return await submitting
+  function handleSubmit(): Promise<boolean> {
+    if (!canSendReply) return Promise.resolve(false)
+    return submitMessage(() => rc.startSubmit(anchorMessageId))
   }
 
 </script>

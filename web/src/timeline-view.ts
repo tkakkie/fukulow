@@ -1,3 +1,4 @@
+import type { SendSubmission } from './composer-drafts'
 import { stepMessageRowIndex } from './composer-keys'
 import {
   reportTimelinePresented,
@@ -5,6 +6,7 @@ import {
 } from './timeline-presentation'
 import {
   applyTimelineScrollAction,
+  handleTimelineContainerScroll,
   measureTimelineItems,
   type ScrollAction,
   type ScrollAnchor,
@@ -22,7 +24,7 @@ export type TimelineSearchControl = {
 }
 
 export type TimelineViewControllerOptions = {
-  scrollController: Pick<TimelineScrollController, 'captureAnchor' | 'jumpToBottom'> &
+  scrollController: Pick<TimelineScrollController, 'get' | 'captureAnchor' | 'jumpToBottom' | 'onUserSubmit'> &
     Partial<Pick<TimelineScrollController, 'onScroll'>>
   getScrollEl: () => HTMLElement | null
   getRowWindow: () => TimelineRowWindow | null
@@ -30,6 +32,8 @@ export type TimelineViewControllerOptions = {
   setActiveRowId: (id: string) => void
   afterUpdate: () => Promise<void>
   isPositioning?: () => boolean
+  abandonEntryPosition?: () => void
+  setProjectionPinned?: (pinned: boolean) => void
   /** Omitted by ReplyPanel so reply chains never report read positions (`docs/ui.md` §8). */
   presentation?: TimelinePresentationSource
   /** Whether `applyScrollAction` reveals an unmounted target row before applying scroll; defaults to `true`. */
@@ -55,8 +59,23 @@ function scrollTargetId(
  * reveal/application, jump-to-bottom and anchor-preserving older loads) without `$state`.
  */
 export function createTimelineViewController(options: TimelineViewControllerOptions) {
+  let scrollGeneration = 0
+
+  function getScrollGeneration(): number {
+    return scrollGeneration
+  }
+
   function reportPresented(): void {
     reportTimelinePresented(options.getScrollEl, options.presentation)
+  }
+
+  function handleScroll(): void {
+    scrollGeneration += 1
+    if (options.scrollController.onScroll) {
+      handleTimelineContainerScroll(options.getScrollEl(), { onScroll: options.scrollController.onScroll })
+    }
+    options.setProjectionPinned?.(options.scrollController.get().pinned)
+    reportPresented()
   }
 
   async function focusMessage(id: string | undefined): Promise<void> {
@@ -118,6 +137,7 @@ export function createTimelineViewController(options: TimelineViewControllerOpti
   }
 
   async function jumpToBottom(): Promise<void> {
+    const gen = scrollGeneration
     if (options.search?.isActive()) {
       options.search.jumpToLatest()
       await options.afterUpdate()
@@ -130,9 +150,52 @@ export function createTimelineViewController(options: TimelineViewControllerOpti
       await options.loadLatest?.()
       await options.afterUpdate()
     }
+    if (scrollGeneration !== gen) return
     const action = options.scrollController.jumpToBottom()
+    options.setProjectionPinned?.(true)
     applyScrollAction(action, null)
     reportPresented()
+  }
+
+  async function applySubmitBottomJump(gen: number): Promise<void> {
+    if (options.hasNewer?.()) {
+      await options.loadLatest?.()
+      if (scrollGeneration !== gen) return
+      await options.afterUpdate()
+      if (scrollGeneration !== gen) return
+    }
+    if (scrollGeneration !== gen) return
+    const action = options.scrollController.onUserSubmit()
+    options.setProjectionPinned?.(true)
+    applyScrollAction(action, null)
+    await options.afterUpdate()
+    if (scrollGeneration !== gen) return
+    applyScrollAction(action, null)
+    reportPresented()
+  }
+
+  async function submitMessage(startSubmit: () => SendSubmission): Promise<boolean> {
+    const submission = startSubmit()
+    if (!submission.admitted) return await submission.done
+    if (options.search?.isActive()) {
+      const confirmed = await submission.confirmed
+      if (confirmed && options.search.isActive()) {
+        await jumpToBottom()
+      }
+      return await submission.done
+    }
+    if (options.isPositioning?.()) {
+      const confirmed = await submission.confirmed
+      if (confirmed && options.isPositioning?.()) {
+        options.abandonEntryPosition?.()
+        const gen = scrollGeneration
+        await applySubmitBottomJump(gen)
+      }
+      return await submission.done
+    }
+    const gen = scrollGeneration
+    const [, ok] = await Promise.all([applySubmitBottomJump(gen), submission.done])
+    return ok
   }
 
   function loadOlderWithAnchor(): void {
@@ -145,6 +208,8 @@ export function createTimelineViewController(options: TimelineViewControllerOpti
   }
 
   return {
+    getScrollGeneration,
+    handleScroll,
     reportPresented,
     focusMessage,
     handleRowKeydown,
@@ -152,6 +217,7 @@ export function createTimelineViewController(options: TimelineViewControllerOpti
     captureCurrentAnchor,
     applyScrollAction,
     jumpToBottom,
+    submitMessage,
     loadOlderWithAnchor,
   }
 }

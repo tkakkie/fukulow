@@ -73,31 +73,45 @@ test('bounded timelines keep keyboard navigation and anchors across refetch and 
   await expect(main.locator('[data-status]')).toHaveCount(0)
   await expect(composer).toBeFocused()
   await scroll.evaluate(el => { el.scrollTop = el.scrollHeight / 2; el.dispatchEvent(new Event('scroll')) })
-  let anchor: { id: string; top: number } | null = null
+  let previousAnchor: { id: string; top: number; scrollTop: number; scrollHeight: number } | null = null
+  let settledAnchor: { id: string; top: number } | null = null
   await expect.poll(async () => {
-    anchor = await scroll.evaluate(container => {
-      const view = container.getBoundingClientRect()
-      const minTop = Math.max(120, view.top)
-      const node = [...container.querySelectorAll<HTMLElement>('[data-message-id]')].find(n => {
-        const r = n.getBoundingClientRect()
-        return r.height > 0 && r.top >= minTop && r.bottom <= view.bottom
+    const current = await scroll.evaluate(container => new Promise<{
+      id: string
+      top: number
+      scrollTop: number
+      scrollHeight: number
+    } | null>(resolve => {
+      requestAnimationFrame(() => {
+        const view = container.getBoundingClientRect()
+        const minTop = Math.max(120, view.top)
+        const node = [...container.querySelectorAll<HTMLElement>('[data-message-id]')].find(n => {
+          const r = n.getBoundingClientRect()
+          return r.height > 0 && r.top >= minTop && r.bottom <= view.bottom
+        })
+        if (!node) { resolve(null); return }
+        resolve({
+          id: node.getAttribute('data-message-id')!,
+          top: node.getBoundingClientRect().top,
+          scrollTop: container.scrollTop,
+          scrollHeight: container.scrollHeight,
+        })
       })
-      if (!node) return null
-      return { id: node.getAttribute('data-message-id')!, top: node.getBoundingClientRect().top }
-    })
-    return anchor !== null
+    }))
+    const stable = current !== null && previousAnchor !== null &&
+      current.id === previousAnchor.id &&
+      Math.abs(current.top - previousAnchor.top) < 0.5 &&
+      current.scrollTop === previousAnchor.scrollTop &&
+      current.scrollHeight === previousAnchor.scrollHeight
+    previousAnchor = current
+    if (stable) settledAnchor = { id: current.id, top: current.top }
+    return stable
   }).toBe(true)
-  // Wait one paint cycle after newly mounted middle rows appear so ResizeObserver settles their heights.
-  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
-  const settledAnchor = await main.locator(`[data-message-id="${anchor!.id}"]`).evaluate(el => ({
-    id: el.getAttribute('data-message-id')!,
-    top: el.getBoundingClientRect().top,
-  }))
   await batch(450, i => ({ body: `未ピン到着 ${i}` }))
-  await expect(main.getByRole('button', { name: /新着 \d+件 ↓/ })).toBeVisible()
-  const anchorAfter = main.locator(`[data-message-id="${settledAnchor.id}"]`)
+  await expect(main.getByRole('button', { name: '新着 450件 ↓', exact: true })).toBeVisible()
+  const anchorAfter = main.locator(`[data-message-id="${settledAnchor!.id}"]`)
   await expect(anchorAfter).toBeAttached()
-  expect(Math.abs(await anchorAfter.evaluate(el => el.getBoundingClientRect().top) - settledAnchor.top)).toBeLessThan(3)
+  expect(Math.abs(await anchorAfter.evaluate(el => el.getBoundingClientRect().top) - settledAnchor!.top)).toBeLessThan(3)
 
   for (let i = 0; i < 6; i++) {
     await page.locator(`#channel-content button`).filter({ hasText: other.name }).first().click()
