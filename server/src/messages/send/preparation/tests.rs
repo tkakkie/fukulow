@@ -129,6 +129,8 @@ async fn send_preparation_limits_running_retained_and_admitted_sets() {
     assert_eq!(prep.retained.available_permits(), 7);
     let mut ninth = std::pin::pin!(ninth.admit());
     assert_pending(ninth.as_mut()).await;
+    // A set waiting for the global permit still holds its memory ticket.
+    assert_eq!(prep.retained.available_permits(), 7);
     // The distinct watermark quota still admits a read while every writer is held.
     let watermark = admission.acquire(org, Uuid::new_v4(), false).await.unwrap();
     assert_eq!(admission.available_permits(), 7);
