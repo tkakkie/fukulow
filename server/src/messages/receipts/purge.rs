@@ -1,4 +1,4 @@
-use super::{BATCH_ROWS, has_expired, purge};
+use super::{BATCH_ROWS, PURGE_TX_TIMEOUT_MS, has_expired_with_timeout, purge_with_timeout};
 use crate::{
     auth::members::receipt_discovery_organizations,
     observability::RECEIPT_PURGE_MEASUREMENT_TARGET, shutdown::Shutdown,
@@ -31,14 +31,33 @@ pub(in crate::messages) enum ReclaimOutcome {
     Failed,
 }
 
-#[derive(Default)]
 pub(in crate::messages) struct Purge {
     after: Option<Uuid>,
     queue: VecDeque<Uuid>,
     queued: HashSet<Uuid>,
+    transaction_timeout_ms: u32,
+}
+
+impl Default for Purge {
+    fn default() -> Self {
+        Self {
+            after: None,
+            queue: VecDeque::new(),
+            queued: HashSet::new(),
+            transaction_timeout_ms: PURGE_TX_TIMEOUT_MS,
+        }
+    }
 }
 
 impl Purge {
+    #[cfg(test)]
+    pub(in crate::messages) fn without_transaction_timeout() -> Self {
+        Self {
+            transaction_timeout_ms: 0,
+            ..Self::default()
+        }
+    }
+
     #[cfg(test)]
     pub(in crate::messages) fn is_queued(&self, organization: Uuid) -> bool {
         self.queue.contains(&organization) && self.queued.contains(&organization)
@@ -50,7 +69,9 @@ impl Purge {
             // Advance before I/O so a failed or timed-out probe still yields its turn.
             wrapped |= self.after.is_some_and(|after| org <= after);
             self.after = Some(org);
-            if !self.queued.contains(&org) && has_expired(pool, org).await? {
+            if !self.queued.contains(&org)
+                && has_expired_with_timeout(pool, org, self.transaction_timeout_ms).await?
+            {
                 self.queued.insert(org);
                 self.queue.push_back(org);
             }
@@ -65,7 +86,7 @@ impl Purge {
             };
             // Move to the tail before I/O so a timed-out batch still yields its turn.
             self.queue.rotate_left(1);
-            let deleted = match purge(pool, org).await {
+            let deleted = match purge_with_timeout(pool, org, self.transaction_timeout_ms).await {
                 Ok(deleted) => deleted,
                 Err(error) if transaction_timed_out(&error) => {
                     return Ok(ReclaimOutcome::BatchTimedOut {
