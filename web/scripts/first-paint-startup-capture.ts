@@ -4,7 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { errors, type CDPSession, type Page } from '@playwright/test'
 import { startupNow as now, type ProxyEvidence } from './first-paint-startup-fault.ts'
 import type { StartupFetch } from './first-paint-startup-path.ts'
-import { observeStartupRequests } from './first-paint-startup-requests.ts'
+import { observeStartupRequests, type StartupReadAbort } from './first-paint-startup-requests.ts'
 import type { AppliedProfile } from './first-paint-startup-treatment.ts'
 import { screenSequence, STARTUP_REACH_CAP_MS, startupScreenScript, type ObservedAsset, type ScreenSample } from './first-paint-startup-screen.ts'
 
@@ -80,6 +80,9 @@ export async function captureStartupNavigation(options: {
   })
   await page.exposeBinding('__fpStartupRead', ({ frame }, index: number, fetch: StartupFetch) => {
     if (frame === page.mainFrame() && !tearingDown) fetches.set(index, fetch)
+  })
+  await page.exposeBinding('__fpStartupReadAbort', ({ frame }, abort: StartupReadAbort) => {
+    if (frame === page.mainFrame()) requests.observeReadAbort(abort)
   })
   await page.exposeBinding('__fpStartupSubscribed', ({ frame }, ms: number) => {
     if (frame === page.mainFrame() && !tearingDown) wsSubscribedMs = ms

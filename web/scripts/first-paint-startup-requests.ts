@@ -2,6 +2,8 @@ import type { CDPSession, Page, Request } from '@playwright/test'
 import { isStartupRequest, startupNow as now, type ProxyEvidence } from './first-paint-startup-fault.ts'
 import { classifyStartupPath, type StartupFetch } from './first-paint-startup-path.ts'
 
+export type StartupReadAbort = { path: string; method: string; atMs: number }
+
 const requestPath = (request: Request) => {
   const url = new URL(request.url())
   return url.pathname + url.search
@@ -20,6 +22,7 @@ export function observeStartupRequests(page: Page, cdp: CDPSession) {
   const entries = new Map<Request, { start: number; end: number | null; status: number | null; receivedAt: number | null; failure: string | null }>()
   const websocketPaths = new Map<string, string>()
   const websocketErrors: Array<{ path: string; error: string }> = []
+  const readAborts: StartupReadAbort[] = []
   cdp.on('Network.webSocketCreated', ({ requestId, url }) => websocketPaths.set(requestId, new URL(url).pathname))
   cdp.on('Network.webSocketFrameError', ({ requestId, errorMessage }) => {
     if (active) websocketErrors.push({ path: websocketPaths.get(requestId) ?? '(WebSocket)', error: errorMessage })
@@ -56,6 +59,9 @@ export function observeStartupRequests(page: Page, cdp: CDPSession) {
 
   return {
     beginTeardown() { active = false },
+    observeReadAbort(abort: StartupReadAbort) {
+      if (active && startupRead(abort.path, abort.method)) readAborts.push(abort)
+    },
     finish(
       transport: ProxyEvidence, fetches: StartupFetch[], documentUrl: string,
       timeOrigin: number, cutoffMs: number, reachedTimeline: boolean,
@@ -139,7 +145,20 @@ export function observeStartupRequests(page: Page, cdp: CDPSession) {
         if (!probeMatches.has(probe)) startupRequests.push(startupRecord(null, undefined, probe))
       }
 
-      const exempted = new Set<StartupFetch>()
+      const aborts = readAborts.concat(fetches.flatMap(({ path, signalAbortedAtMs }) =>
+        signalAbortedAtMs === null ? [] : [{ path, method: 'GET', atMs: signalAbortedAtMs }]))
+      // Each signal event can explain one cancellation in each observation stream.
+      const browserAborts = new Set<StartupReadAbort>()
+      const proxyAborts = new Set<StartupReadAbort>()
+      function claimAbort(path: string, method: string, startAt: number, endAt: number | null,
+        claimed: Set<StartupReadAbort>, endSlack: number) {
+        if (endAt === null) return false
+        const match = aborts.find((abort) => abort.path === path && abort.method === method && !claimed.has(abort) &&
+          timeOrigin + abort.atMs >= startAt - 5 && timeOrigin + abort.atMs <= endAt + endSlack)
+        if (!match) return false
+        claimed.add(match)
+        return true
+      }
       const exemptedResets = new Set<number>()
       for (const [request, entry] of entries) {
         if (!entry.failure) continue
@@ -148,15 +167,10 @@ export function observeStartupRequests(page: Page, cdp: CDPSession) {
         if (entry.failure === 'net::ERR_ABORTED' && request.isNavigationRequest() &&
             initialResponse?.status != null && (initialResponse.status === 204 || initialResponse.status === 205 ||
             initialResponse.status >= 400)) continue
-        if (isStartupRequest(path, request.method())) {
-          const aborted = fetches.find((probe) => probe.path === path && probe.signalAbortedAtMs !== null &&
-            !exempted.has(probe) && entry.end !== null &&
-            timeOrigin + probe.signalAbortedAtMs >= entry.start - 5 &&
-            timeOrigin + probe.signalAbortedAtMs <= entry.end)
-          if (aborted && entry.failure === 'net::ERR_ABORTED') {
-            exempted.add(aborted)
-            continue
-          }
+        const method = request.method()
+        if (entry.failure === 'net::ERR_ABORTED' && !request.isNavigationRequest() &&
+            claimAbort(path, method, entry.start, entry.end, browserAborts, 0)) continue
+        if (isStartupRequest(path, method)) {
           const reset = transport.proxyRequests.findIndex((item, index) => !exemptedResets.has(index) &&
             item.path === path && item.outcome === 'reset' && item.startAt >= entry.start - 5 &&
             item.endAt !== null && entry.end !== null && item.endAt <= entry.end)
@@ -176,12 +190,8 @@ export function observeStartupRequests(page: Page, cdp: CDPSession) {
       }
       for (const proxy of transport.proxyRequests) {
         if (proxy.outcome !== 'client-abort') continue
-        const clientAbortedStartup = isStartupRequest(proxy.path, proxy.method) && fetches.some((fetch) => {
-          if (fetch.path !== proxy.path || fetch.signalAbortedAtMs === null || proxy.endAt === null) return false
-          const abortedAt = timeOrigin + fetch.signalAbortedAtMs
-          return abortedAt >= proxy.startAt - 5 && abortedAt <= proxy.endAt + 5
-        })
-        if (!clientAbortedStartup) transport.transportErrors.push(`${proxy.path}: proxy saw a browser cancellation`)
+        if (!proxy.upgrade && claimAbort(proxy.path, proxy.method, proxy.startAt, proxy.endAt, proxyAborts, 5)) continue
+        transport.transportErrors.push(`${proxy.path}: proxy saw a browser cancellation`)
       }
       return {
         documentStatus,

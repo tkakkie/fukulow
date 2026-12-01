@@ -35,8 +35,8 @@ function inspectImage({ image, sha }: Config['images']['A']) {
   return id
 }
 
-async function main() {
-  const [configPath, mode, rehearsalDir, extra] = process.argv.slice(2)
+export async function runStartupMatrix(args: string[]) {
+  const [configPath, mode, rehearsalDir, extra] = args
   if (!configPath || extra || (mode === '--rehearsal' ? rehearsalDir !== undefined : mode !== '--formal' || !rehearsalDir)) {
     throw new Error('Usage: first-paint-startup-matrix.ts config.json --rehearsal | --formal <rehearsal-dir>')
   }
@@ -67,7 +67,7 @@ async function main() {
       if (load > 3) failures.push(`load1 ${load} > 3`)
       if (!command('pmset', ['-g', 'batt']).includes("'AC Power'")) failures.push('AC power missing')
       const containers = command('docker', ['ps', '--format', '{{.ID}} {{.Label "com.docker.compose.project"}} {{.Label "com.docker.compose.service"}}'])
-      const own = new RegExp(`^\\S+ ${project} (app|db|caddy)$`)
+      const own = new RegExp(`^\\S+ ${project} (app|db|caddy|migrate)$`)
       if (containers.split('\n').some((row) => row && !(duringCell && own.test(row)))) failures.push('Foreign container running')
     } catch (error) {
       failures.push(`Host guard check failed: ${String(error)}`)
@@ -97,6 +97,8 @@ async function main() {
   }
   record('RUNNING')
   try {
+    images.B = inspectImage(config.images.B)
+    images.A = inspectImage(config.images.A)
     if (!rehearsal) {
       const directory = resolve(rehearsalDir!)
       const manifest = JSON.parse(readFileSync(join(directory, 'matrix.json'), 'utf8'))
@@ -104,10 +106,9 @@ async function main() {
       checkGate(directory)
       for (const arm of ['A', 'B'] as const) {
         if (manifest.pins[arm].sha !== config.images[arm].sha) throw new Error(`Rehearsal source pin differs for arm ${arm}`)
+        if (manifest.images[arm] !== images[arm]) throw new Error(`Rehearsal image ID differs for arm ${arm}`)
       }
     }
-    images.B = inspectImage(config.images.B)
-    images.A = inspectImage(config.images.A)
     record('RUNNING')
     const harness = fileURLToPath(new URL('./first-paint.ts', import.meta.url))
     const cwd = fileURLToPath(new URL('../..', import.meta.url))
@@ -179,4 +180,4 @@ async function main() {
   }
 }
 
-if (import.meta.main) await main()
+if (import.meta.main) await runStartupMatrix(process.argv.slice(2))

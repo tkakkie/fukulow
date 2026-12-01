@@ -5,16 +5,19 @@ import { captureStartupNavigation } from './first-paint-startup-capture.ts'
 import { scoreStartupNavigation } from './first-paint-startup-outcome.ts'
 import type { StartupFetch } from './first-paint-startup-path.ts'
 import type { ProxyEvidence, ProxyRequest, StartupFault } from './first-paint-startup-fault.ts'
+import type { StartupReadAbort } from './first-paint-startup-requests.ts'
 import type { ScreenSample } from './first-paint-startup-screen.ts'
+import { withScenarioProbeGlobals } from './first-paint-scenarios-test-helpers.ts'
+import { installFirstPaintProbe } from './first-paint.ts'
 
 vi.mock('node:fs/promises', () => ({ writeFile: vi.fn(async () => {}) }))
 vi.mock('node:timers/promises', () => ({
   setTimeout: (ms: number, value: unknown) => new Promise((resolve) => setTimeout(() => resolve(value), ms)),
 }))
 
-function request(read: string, method = 'GET') {
+function request(read: string, method = 'GET', org = 'a') {
   return {
-    url: () => `https://example.test/api/v1/orgs/a/${read}`,
+    url: () => `https://example.test/api/v1/orgs/${org}/${read}`,
     method: () => method,
     timing: () => ({ responseEnd: -1 }),
     failure: () => ({ errorText: 'net::ERR_FAILED' }),
@@ -50,6 +53,7 @@ async function fixture(makeEvidence?: (timeOrigin: number) => ProxyEvidence) {
   return {
     page, cdp, result, beginTeardown,
     observeFetch: (fetch: StartupFetch) => bindings.get('__fpStartupRead')({ frame }, 0, fetch),
+    observeReadAbort: (abort: StartupReadAbort) => bindings.get('__fpStartupReadAbort')({ frame }, abort),
     paint: (ms: number) => bindings.get('__fpStartupFcp')({ frame }, ms),
     sample: (atMs: number, state: ScreenSample['state'], timelineVisibleMs: number | null = null) =>
       bindings.get('__fpStartupSample')({ frame }, { timeOrigin, atMs, state, timelineVisibleMs }),
@@ -255,4 +259,57 @@ it('exempts the observed Startup signal abort while active but keeps a pre-teard
   expect(evidence).toMatchObject({
     startupPath: 'fallback-after-deadline', transportErrors: ['/api/v1/ws: pre-teardown WebSocket error'],
   })
+})
+
+it.each([
+  { label: 'scores the deadline as a product outcome', aborts: true, error: 'net::ERR_ABORTED', browserError: false, proxyError: false },
+  { label: 'voids a cancellation without signal evidence', aborts: false, error: 'net::ERR_ABORTED', browserError: true, proxyError: true },
+  { label: 'voids a connection reset even with signal evidence', aborts: true, error: 'net::ERR_CONNECTION_RESET', browserError: true, proxyError: false },
+])('$label for the fallback Channel list', async ({ aborts, error, browserError, proxyError }) => {
+  const org = 'org-123'
+  const channels = { ...request('channels?archived=false', 'GET', org), failure: () => ({ errorText: error }) }
+  const url = new URL(channels.url())
+  const path = url.pathname + url.search
+  const { page, result, sample, observeReadAbort } = await fixture((timeOrigin) => ({
+    proxyRequests: [{ path, method: 'GET', upgrade: false, startAt: timeOrigin + 50, headersAt: null, bodyEndAt: null,
+      upstreamMs: null, endAt: timeOrigin + 10_050, proxyMs: 10_000, status: null, outcome: 'client-abort', error: null }],
+    injections: [], heldRequests: 0, transportErrors: [],
+  }))
+  const startup = request('startup', 'GET', org)
+  page.emit('request', startup)
+  await vi.advanceTimersByTimeAsync(50)
+  page.emit('response', { request: () => startup, status: () => 503 })
+  page.emit('requestfinished', startup)
+  sample(50, 'loading')
+  await withScenarioProbeGlobals('/', async ({ win }) => {
+    const controller = new AbortController()
+    let rejectFetch: (error: Error) => void = () => {}
+    win.fetch = () => new Promise<Response>((_, reject) => {
+      rejectFetch = reject
+      controller.signal.addEventListener('abort', () => reject(new Error(error)), { once: true })
+    })
+    win.__fpStartupReadAbort = async (abort: StartupReadAbort) => observeReadAbort(abort)
+    installFirstPaintProbe({ expectedOrg: org, expectedChannel: 'channel-123', notifyStartupTimeline: true })
+    const read = (win.fetch as typeof fetch)(path, { signal: controller.signal })
+    const failed = expect(read).rejects.toThrow(error)
+    page.emit('request', channels)
+    await vi.advanceTimersByTimeAsync(10_000)
+    if (aborts) controller.abort()
+    else rejectFetch(new Error(error))
+    page.emit('requestfailed', channels)
+    await failed
+  })
+  sample(10_050, 'error')
+  await vi.advanceTimersByTimeAsync(9_950)
+  const evidence = await result
+  expect(evidence.startupPath).toBe('fallback-after-error')
+  expect(evidence.transportErrors).toEqual([
+    ...(browserError ? [`${path}: ${error}`] : []),
+    ...(proxyError ? [`${path}: proxy saw a browser cancellation`] : []),
+  ])
+  expect(scoreStartupNavigation(evidence, { kind: 'none' }, 'unthrottled', 'A')).toEqual(
+    browserError || proxyError
+      ? { validityFailures: ['browser_proxy_transport'], productOutcomes: [] }
+      : { validityFailures: [], productOutcomes: ['never-reached', 'error'] },
+  )
 })

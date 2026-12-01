@@ -15,6 +15,7 @@ import { collectAccessSwitchBackCells, validateAccessSwitchBackConfig } from './
 import { collectStartupFaultCells, primeStartupCache, startupCaptureConfig } from './first-paint-startup-cells.ts'
 import { startStartupProxy } from './first-paint-startup-fault.ts'
 import type { StartupFetch } from './first-paint-startup-path.ts'
+import type { StartupReadAbort } from './first-paint-startup-requests.ts'
 import { PRIVATE_CHANNEL_ID, SEED_OWNER_EMAIL } from './first-paint-switch-back-fixture.ts'
 import {
   classifyChannelReads,
@@ -345,6 +346,7 @@ export function installFirstPaintProbe({
   }
   const startupEvidence = notifyStartupTimeline ? window as unknown as {
     __fpStartupRead?: (index: number, observed: StartupFetch) => Promise<void>
+    __fpStartupReadAbort?: (abort: StartupReadAbort) => Promise<void>
     __fpStartupSubscribed?: (ms: number) => Promise<void>
   } : undefined
   let startupReadIndex = 0
@@ -864,9 +866,9 @@ export function installFirstPaintProbe({
     state.apiCalls.push(record)
     let startup: StartupFetch | undefined
     let reportStartup = () => {}
-    let signal: AbortSignal | null | undefined
+    let stopReadAbortObservation: (() => void) | undefined
+    const signal = startupEvidence ? init?.signal ?? (input instanceof Request ? input.signal : undefined) : undefined
     if (startupEvidence && method === 'GET' && /^\/api\/v1\/orgs\/[^/]+\/startup$/.test(parsedUrl.pathname)) {
-      signal = init?.signal ?? (input instanceof Request ? input.signal : undefined)
       const observed: StartupFetch = {
         path: parsedUrl.pathname + parsedUrl.search, startMs: start, headersMs: null, status: null,
         bodyEndMs: null, bodyValid: null, signalAborted: false, signalAbortedAtMs: null, rejectedAtMs: null, rejectionPhase: null,
@@ -885,6 +887,14 @@ export function installFirstPaintProbe({
         signal?.addEventListener('abort', markAbort, { once: true })
         reportStartup()
       }
+    } else if (startupEvidence && signal && !signal.aborted) {
+      const markAbort = () => {
+        void startupEvidence.__fpStartupReadAbort?.({
+          path: parsedUrl.pathname + parsedUrl.search, method, atMs: performance.now(),
+        }).catch(() => {})
+      }
+      signal.addEventListener('abort', markAbort, { once: true })
+      stopReadAbortObservation = () => signal.removeEventListener('abort', markAbort)
     }
     function markStartupRejection(phase: NonNullable<StartupFetch['rejectionPhase']>) {
       if (!startup) return
@@ -910,6 +920,7 @@ export function installFirstPaintProbe({
       }
       const markEnd = () => {
         if (record.end === null) {
+          stopReadAbortObservation?.()
           record.end = performance.now()
           resolveDone()
           if (response.status >= 500) pendingAccessRefreshes.delete(record)
@@ -955,6 +966,7 @@ export function installFirstPaintProbe({
       return response
     } catch (err) {
       markStartupRejection('before-headers')
+      stopReadAbortObservation?.()
       record.end = performance.now()
       resolveDone()
       pendingAccessRefreshes.delete(record)
