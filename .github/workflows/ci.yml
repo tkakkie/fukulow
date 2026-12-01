@@ -130,7 +130,8 @@ jobs:
         shard: [1, 2, 3, 4]
     services:
       postgres:
-        image: postgres:18
+        # Search scalar-map regeneration verifies this digest against compose.yml.
+        image: postgres:18.7@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
         env:
           POSTGRES_PASSWORD: ci-test-only
         ports: ["5432:5432"]
@@ -147,6 +148,11 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with: { node-version-file: .node-version, cache: npm, cache-dependency-path: web/package-lock.json }
+      - name: Regenerate the Search scalar map
+        if: matrix.shard == 1
+        env:
+          SEARCH_ORACLE_POSTGRES: ${{ job.services.postgres.id }}
+        run: node scripts/generate-search-oracle.ts scalar --check "$SEARCH_ORACLE_POSTGRES"
       - run: rustup toolchain install --profile minimal  # version and components come from rust-toolchain.toml
       # Prebuilt, checksum-verified binary: `cargo install` compiled it for 60-90 s in every job.
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
@@ -209,6 +215,8 @@ jobs:
       - name: Script tests including nextest sharding, cache credential scope, backup publication and disposable restore guards
         env: { FUKULOW_REQUIRE_AGE: '1' }
         run: node --test scripts/*.test.ts
+      - name: Regenerate Unicode 16.0 NFC tables offline
+        run: node scripts/generate-search-oracle.ts nfc --check
       - name: Context settings are transaction-local
         run: |
           node scripts/check-local-context.ts

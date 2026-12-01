@@ -1,6 +1,6 @@
 # Invariants: messages
 
-Sending, delivery, Message bodies, drafts and search. [Index and writing rules](../invariants.md).
+[Index and writing rules](../invariants.md).
 
 | Rule | Test |
 |---|---|
@@ -28,9 +28,10 @@ Sending, delivery, Message bodies, drafts and search. [Index and writing rules](
 | Equal Channel IDs stay Organization-scoped. Foreign requests get 404. | `server/src/messages/tests/search/denials.rs::search_denies_foreign_organizations_even_with_the_same_channel_id` |
 | Search requires private grants, public grants for Guests and DM participation. Inaccessible Channel filters get 404. | `server/src/messages/tests/search/denials.rs::search_denies_private_nonmembers_and_ungranted_guests_with_grant_controls`, `server/src/messages/tests/search/denials.rs::search_requires_dm_participation_and_current_grant` |
 | d3r denies stale/inactive Memberships, honors Guest demotion and rechecks private grants on continuation. | `server/src/messages/tests/search/denials.rs::search_rechecks_deactivation_revision_and_demotion_after_authentication`, `server/src/messages/tests/search/denials.rs::search_rechecks_visibility_between_pages_and_binds_cursor_to_member_query_and_filter` |
-| Extract terms before writer lock. Search reflects Moves without reindexing and hides tombstones. | `server/src/messages/tests/search/maintenance.rs::search_terms_follow_send_and_move_and_never_return_deleted_messages` |
-| Generic d3r plans bound scopes via term and Message indexes. | `server/src/messages/tests/search/paging.rs::search_plan_limits_each_scope_and_uses_term_and_message_indexes` |
-| d3r admits one Search at a time per Organization/Member until completion or drop. Concurrency/rate refusals get 429 + Retry-After before checkout. | `server/src/messages/tests/search/limits.rs::search_rejects_concurrent_member_before_checkout_and_releases_on_completion_and_drop`, `server/src/messages/tests/search/limits.rs::search_accepts_the_burst_then_returns_retry_after` |
+| Extract before writer lock. Search reflects Moves without reindexing, hides tombstones. | `server/src/messages/tests/search/maintenance.rs::search_terms_follow_send_and_move_and_never_return_deleted_messages` |
+| Rust Search matches SQL bytes and terms. | `server/src/messages/search/oracle/tests.rs::corpus_parity` |
+| Generic d3r bounds scopes by term/Message indexes. | `server/src/messages/tests/search/paging.rs::search_plan_limits_each_scope_and_uses_term_and_message_indexes` |
+| One d3r Search per Organization/Member until exit. Concurrency/rate refusals get 429 + Retry-After pre-checkout. | `server/src/messages/tests/search/limits.rs::search_rejects_concurrent_member_before_checkout_and_releases_on_completion_and_drop`, `server/src/messages/tests/search/limits.rs::search_accepts_the_burst_then_returns_retry_after` |
 | Failure schedules wakes without inline polls or Tokio time advance. Coalesce 1,000 signals to one watch update and repeats to none. Waiters see subscription changes around registration. Register/cancel/resubscribe preserve epoch latches and spare prior unsubscribes/later subscriptions. Last unsubscribe frees state. | `server/src/messages/failure.rs::failure_wake_is_deferred_coalesced_and_timer_free`, `server/src/messages/failure.rs::subscription_changes_and_cancelled_waits_keep_failure_signals`, `server/src/messages/failure.rs::failure_between_subscription_change_and_wait_registration_is_latched`, `server/src/messages/failure.rs::coalesced_failures_latch_all_epochs_without_closing_later_subscribers` |
 | Frame/live/Ping traffic leaves epoch waits unpolled. The monitor preserves latches and frees receivers on owner return, cancellation or panic | `server/src/realtime/tests/lifecycle.rs::frame_live_and_ping_traffic_does_not_repoll_failure_waits`, `server/src/messages/failure.rs::spawned_wait_keeps_topology_and_epoch_races_latched`, `server/src/messages/failure.rs::spawned_wait_is_aborted_on_return_cancellation_and_panic` |
 | Delivery clones and Channels share pre-pool watermark admission, released on success, pool failure, 10 s deadline or cancellation | `server/src/messages/delivery.rs::watermark_capacity_covers_pool_wait_and_releases_on_every_exit` |
