@@ -6,9 +6,10 @@ import { join } from 'node:path';
 import { nearestRank } from '../harness-core/nearest-rank.ts';
 import { fixture } from './fixture.ts';
 import { cutoff, judge, sweep, type Boundary } from './judge.ts';
-import { purgeDurations, purgeEvent } from './logs.ts';
+import { events, purgeDurations, purgeEvent, type PurgeEvent } from './logs.ts';
 import { sample } from './sample.ts';
 import { stack } from './stack.ts';
+import { mergeStartupDiagnostics } from './startup-diagnostics.ts';
 import { pollInitial, waitUntil, writeLive, type Clock } from './workload.ts';
 import { expiringRowsPerOrganization, minimumSeedLeadMs, seedRowsPerSecond, type Cell } from './cells.ts';
 import type { CpuSets } from '../harness-core/cpusets.ts';
@@ -16,16 +17,19 @@ import type { CpuSets } from '../harness-core/cpusets.ts';
 type Stack = ReturnType<typeof stack>;
 type SqlClient = ReturnType<Stack['sql']>;
 type LogStream = ReturnType<Stack['appLogs']>;
-const events = (log: string) => log.trim().split('\n').filter(Boolean).map(purgeEvent)
-  .filter(event => event !== null);
 
 async function observe(log: LogStream, cell: Cell, f: ReturnType<typeof fixture>, sql: SqlClient, clock: Clock) {
   const boundaries: Boundary[] = [];
-  const warnings: NonNullable<ReturnType<typeof purgeEvent>>[] = [];
+  const warnings: PurgeEvent[] = [];
+  const nonJsonLines: string[] = [];
   let lastCompleteUs: number | undefined;
   let ready = false;
   for await (const line of createInterface({ input: log.stderr })) {
     const event = purgeEvent(line);
+    if (typeof event === 'string') {
+      nonJsonLines.push(event);
+      continue;
+    }
     if (!event || event.atUs >= clock.endUs) continue;
     if (event.kind === 'ready') ready = true;
     if (event.atUs < clock.startUs) continue;
@@ -42,7 +46,7 @@ async function observe(log: LogStream, cell: Cell, f: ReturnType<typeof fixture>
       lastCompleteUs = end.atUs;
     boundaries.push(end);
   }
-  return { boundaries, ready };
+  return { boundaries, ready, nonJsonLines };
 }
 
 export async function measure(cell: Cell, out: string, image: string, signal: AbortSignal, sets?: CpuSets,
@@ -112,10 +116,13 @@ export async function measure(cell: Cell, out: string, image: string, signal: Ab
     await waitUntil(startMs - 600, stop);
     await dbStack.start(app);
     let ready = false;
+    let startupNonJsonLines: string[] = [];
     const startupDeadline = performance.now() + 10_000;
     while (performance.now() < startupDeadline) {
       const startupLog = await dbStack.logs(app);
-      const listening = events(startupLog).find(event => event.kind === 'ready');
+      const pollNonJsonLines: string[] = [];
+      const listening = events(startupLog, pollNonJsonLines).find(event => event.kind === 'ready');
+      startupNonJsonLines = mergeStartupDiagnostics(startupNonJsonLines, pollNonJsonLines);
       if (listening) {
         if (listening.atUs >= startUs) throw new Error('Server did not start before planned cell start');
         ready = true;
@@ -152,7 +159,8 @@ export async function measure(cell: Cell, out: string, image: string, signal: Ab
     const [serverLog, dbLog] = await Promise.all([dbStack.logs(app), dbStack.logs(db)]);
     await writeFile(join(out, 'server.jsonl'), serverLog);
 
-    const inWindow = events(serverLog).filter(event => event.atUs >= clock.startUs && event.atUs < clock.endUs);
+    const finalNonJsonLines: string[] = [];
+    const inWindow = events(serverLog, finalNonJsonLines).filter(event => event.atUs >= clock.startUs && event.atUs < clock.endUs);
     const expectedBoundaries = inWindow.filter(event => event.kind === 'boundary');
     const warnings = inWindow.filter(event => event.kind === 'warning');
     const overruns = inWindow.filter(event => event.kind === 'overrun');
@@ -178,6 +186,7 @@ export async function measure(cell: Cell, out: string, image: string, signal: Ab
         warnings, tickBudgetOverruns: overruns.length,
         overrunTimestampsUs: overruns.map(event => event.atUs), purgeStatements: durations.length,
         purgeStatementP95Ms: nearestRank(durations, 0.95) ?? null,
+        nonJsonLines: { startup: startupNonJsonLines, live: observed.nonJsonLines, final: finalNonJsonLines },
       },
     };
   } finally {

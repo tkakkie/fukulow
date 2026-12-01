@@ -18,6 +18,8 @@ import { measure } from './measure.ts';
 import { provenance } from './provenance.ts';
 import { stack, workloadLabel } from './stack.ts';
 
+const summaryNonJsonLineLimit = 10;
+
 const usage = `node load/receipt-reclaim/run.ts --smoke --image IMAGE --out NEW_DIRECTORY
 Ubuntu launcher job (#883, workloadLabel "${workloadLabel}"):
   taskset -c CLIENT_CPUS node load/receipt-reclaim/run.ts (--rehearsal | --recorded)
@@ -90,7 +92,9 @@ export async function run({ mode, out, image, imageId, job, session, sets, host 
   const interrupt = () => controller.abort();
   process.once('SIGINT', interrupt);
   process.once('SIGTERM', interrupt);
-  const results: { cell: string; verdict: Verdict; reasons: string[]; diagnostics: string }[] = [];
+  const results: {
+    cell: string; verdict: Verdict; reasons: string[]; diagnostics: string; nonJsonLines?: Record<string, string[]>;
+  }[] = [];
   let failed = true;
   let error: string | null = null;
   let verdict: Verdict;
@@ -127,7 +131,10 @@ export async function run({ mode, out, image, imageId, job, session, sets, host 
       const reach = j.initialBacklog?.reachMs;
       const backlog = j.initialBacklog ? `, tagged reach ${reach == null ? 'unobserved' : (reach / 1000).toFixed(3) + ' s'}, completion ${completion == null ? 'unobserved' : (completion / 1000).toFixed(3) + ' s'}` : '';
       const diagnostics = `${j.sweeps.length - j.incomplete} complete sweeps, ${j.lateSweeps} late (+${j.lateExtraSeconds.toFixed(3)} s)${backlog}`;
-      results.push({ cell: cell.id, verdict: j.verdict, reasons: [...j.invalid, ...j.failures], diagnostics });
+      results.push({
+        cell: cell.id, verdict: j.verdict, reasons: [...j.invalid, ...j.failures], diagnostics,
+        nonJsonLines: 'diagnostics' in result ? result.diagnostics.nonJsonLines : undefined,
+      });
       if (j.verdict === 'INVALID' && !cellSampling)
         throw new Error(`${cell.id} setup failed: ${j.invalid.join(', ')}`);
       state.done(cell.id);
@@ -165,6 +172,11 @@ export async function run({ mode, out, image, imageId, job, session, sets, host 
       ...results.flatMap(result => [
         `${result.cell} ${result.verdict} — ${result.diagnostics}`,
         ...result.reasons.map(reason => `  ${reason}`),
+        ...Object.entries(result.nonJsonLines ?? {}).flatMap(([source, lines]) => lines.length ? [
+          `  Non-JSON lines (${source}): ${lines.length}`,
+          ...lines.slice(0, summaryNonJsonLineLimit).map(line => `    ${JSON.stringify(line)}`),
+          ...(lines.length > summaryNonJsonLineLimit ? [`    ... and ${lines.length - summaryNonJsonLineLimit} more`] : []),
+        ] : []),
       ]),
       ...(mode !== 'smoke' && results.find(result => result.cell === 'N0')?.verdict === 'PASS'
         ? ['The negative control did not detect backlog growth.'] : []),
