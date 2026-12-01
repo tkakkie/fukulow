@@ -383,6 +383,12 @@ export function createTimelineScrollController(options: TimelineScrollController
     listeners.forEach((l) => l())
   }
 
+  function updateScrollState(next: TimelineScrollState) {
+    state = next
+    options.setProjectionPinned?.(state.pinned)
+    notifyIfViewChanged()
+  }
+
   function clearLoadingTimer() {
     if (loadingTimer !== null) {
       cancel(loadingTimer)
@@ -425,9 +431,7 @@ export function createTimelineScrollController(options: TimelineScrollController
     onScroll(metrics: ScrollMetrics, items: readonly ItemRect[]): void {
       savedAnchor = findFirstVisibleAnchor(items, 0)
       const next = stepTimelineScroll(state, { type: 'scroll', metrics })
-      state = next.state
-      options.setProjectionPinned?.(state.pinned)
-      notifyIfViewChanged()
+      updateScrollState(next.state)
     },
     sync(input: Omit<Extract<TimelineScrollInput, { type: 'sync' }>, 'type'>): {
       action: ScrollAction
@@ -436,32 +440,27 @@ export function createTimelineScrollController(options: TimelineScrollController
       updateLoadingStatus(input.status)
       const anchor = savedAnchor
       const next = stepTimelineScroll(state, { type: 'sync', ...input })
-      state = next.state
-      options.setProjectionPinned?.(state.pinned)
-      notifyIfViewChanged()
+      updateScrollState(next.state)
       return { action: next.action, anchor }
     },
     jumpToBottom(): ScrollAction {
       const next = stepTimelineScroll(state, { type: 'jump_to_bottom' })
-      state = next.state
-      notifyIfViewChanged()
+      updateScrollState(next.state)
       return next.action
     },
     onUserSubmit(): ScrollAction {
       const next = stepTimelineScroll(state, { type: 'user_submit' })
-      state = next.state
-      notifyIfViewChanged()
+      updateScrollState(next.state)
       return next.action
     },
     resetInitialScroll(): void {
-      state = {
+      updateScrollState({
         ...state,
         initialized: false,
         pinned: true,
         belowCount: 0,
         firstUnreadScrolledId: null,
-      }
-      notifyIfViewChanged()
+      })
     },
     resetLoadingTimeout(): void {
       lastStatus = null
