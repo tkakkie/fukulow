@@ -6,12 +6,17 @@ RUN rustup target add wasm32-unknown-unknown \
 COPY Cargo.toml Cargo.lock ./
 COPY server/Cargo.toml server/Cargo.toml
 COPY server/test-macros/Cargo.toml server/test-macros/Cargo.toml
-COPY api-types/ api-types/
-COPY client-core/ client-core/
+COPY api-types/Cargo.toml api-types/Cargo.toml
+COPY client-core/Cargo.toml client-core/Cargo.toml
 COPY load/bot/Cargo.toml load/bot/Cargo.toml
-RUN mkdir -p load/bot/src server/src server/test-macros/src web/wasm \
- && touch load/bot/src/main.rs server/src/lib.rs server/src/main.rs server/test-macros/src/lib.rs \
+# Cache the compiled Wasm dependencies across edits to either workspace crate.
+RUN mkdir -p load/bot/src server/src server/test-macros/src api-types/src client-core/src \
+ && touch load/bot/src/main.rs server/src/lib.rs server/src/main.rs server/test-macros/src/lib.rs api-types/src/lib.rs client-core/src/lib.rs \
  && cargo build --locked --profile wasm-release -p fukulow-client-core --features wasm --target wasm32-unknown-unknown \
+ && cargo clean --locked --profile wasm-release --target wasm32-unknown-unknown -p fukulow-client-core -p fukulow-api
+COPY api-types/src/ api-types/src/
+COPY client-core/src/ client-core/src/
+RUN cargo build --locked --profile wasm-release -p fukulow-client-core --features wasm --target wasm32-unknown-unknown \
  && wasm-bindgen --target web --remove-name-section --remove-producers-section --out-dir web/wasm target/wasm32-unknown-unknown/wasm-release/fukulow_client_core.wasm
 
 # Third-party notices (#807): cargo-about lists the shipped crates' licenses; cargo tree names the crates the
@@ -67,14 +72,16 @@ RUN mkdir -p load/bot/src server/src server/test-macros/src api-types/src client
  && echo "" > api-types/src/lib.rs \
  && echo "" > client-core/src/lib.rs \
  && cargo build --locked --release -p fukulow-server && rm -rf server/src server/test-macros/src api-types/src client-core/src
-COPY server/ server/
-COPY api-types/ api-types/
-COPY client-core/ client-core/
+# Integration tests and examples do not contribute to the release binary.
+COPY server/src/ server/src/
+COPY server/migrations/ server/migrations/
+COPY api-types/src/ api-types/src/
 COPY contract/reactions/emoji.json contract/reactions/emoji.json
 COPY deploy/db-*.sql deploy/
-RUN find server/src api-types/src client-core/src -name "*.rs" -exec touch {} +
+RUN mkdir -p server/test-macros/src client-core/src && touch server/test-macros/src/lib.rs client-core/src/lib.rs
 COPY --from=web /app/web/dist web/dist
-RUN cargo build --locked --release -p fukulow-server
+RUN cargo clean --locked --release -p fukulow-server -p fukulow-api \
+ && cargo build --locked --release -p fukulow-server
 
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS production
 RUN groupadd --gid 10001 fukulow \
@@ -90,6 +97,8 @@ EXPOSE 8080
 ENTRYPOINT ["fukulow-server"]
 
 FROM server AS conn-setup-build
+COPY server/examples/ server/examples/
+COPY server/test-macros/src/ server/test-macros/src/
 RUN cargo build --locked --release -p fukulow-server --example measure_conn_setup
 
 FROM production AS conn-setup

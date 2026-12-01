@@ -143,6 +143,9 @@ jobs:
       DATABASE_URL: postgres://postgres:ci-test-only@127.0.0.1:5432/postgres
       # #800 PR 1: CI reads no debuginfo (no RUST_BACKTRACE; panics keep file:line). Release, wasm-release and Docker builds are unchanged. Part of the rust-cache key.
       CARGO_PROFILE_DEV_DEBUG: '0'
+      # rust-cache keys on CARGO_* env, including the exact mold package and host flags.
+      CARGO_CI_MOLD_VERSION: &ci-mold-version '2.30.0+dfsg-1build1'
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: &ci-mold-rustflags '-Clinker-features=-lld -Clink-arg=-fuse-ld=mold'
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -153,6 +156,17 @@ jobs:
         with: { tool: wasm-bindgen@0.2.130 }
       - run: npm --prefix web ci # also for the invariants check, which imports typescript
       - run: npm --prefix web run build
+      - &install-ci-mold
+        name: Install the pinned mold linker for native Cargo builds
+        run: |
+          archive="$RUNNER_TEMP/mold.deb"
+          install_dir="$RUNNER_TEMP/mold"
+          curl --fail --silent --show-error --retry 3 \
+            "https://archive.ubuntu.com/ubuntu/pool/universe/m/mold/mold_${CARGO_CI_MOLD_VERSION}_amd64.deb" -o "$archive"
+          echo "6427745eaedb5349a276a9d127cb697edf8c82140a93bd0f338e94dab27947e1  $archive" | sha256sum --check
+          dpkg-deb --extract "$archive" "$install_dir"
+          "$install_dir/usr/bin/mold" --version
+          echo "$install_dir/usr/bin" >> "$GITHUB_PATH"
       - uses: Swatinem/rust-cache@v2
         # Shards build the same target; one main save is enough (PR-ref saves would evict main's, 10 GB limit).
         with: { save-if: "${{ github.ref == 'refs/heads/main' && matrix.shard == 1 }}" }
@@ -186,6 +200,8 @@ jobs:
     env:
       # #800 PR 1: CI reads no debuginfo (no RUST_BACKTRACE; panics keep file:line). Release, wasm-release and Docker builds are unchanged. Part of the rust-cache key.
       CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_CI_MOLD_VERSION: *ci-mold-version
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: *ci-mold-rustflags
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -196,6 +212,7 @@ jobs:
         with: { tool: wasm-bindgen@0.2.130 }
       - run: npm --prefix web ci
       - run: npm --prefix web run build
+      - *install-ci-mold
       - uses: Swatinem/rust-cache@v2
         # PR-ref caches are readable only by that PR; saving them evicts main's (10 GB repository limit).
         with: { save-if: "${{ github.ref == 'refs/heads/main' }}" }
