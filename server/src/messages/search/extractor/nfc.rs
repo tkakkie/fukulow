@@ -54,21 +54,59 @@ fn compose(first: char, second: char) -> Option<char> {
         .map(|index| COMPOSITION[index].1)
 }
 
-pub(super) fn normalize(value: &str) -> String {
-    let mut decomposed = Vec::new();
-    for scalar in value.chars() {
+#[cfg(test)]
+pub(in crate::messages) fn normalize(value: &str) -> String {
+    normalize_bounded(value, value.chars().count() * 4, &|| false).unwrap()
+}
+
+#[cfg(test)]
+pub(in crate::messages) fn mapped_decomposition_bound() -> usize {
+    let mut scratch = Vec::new();
+    ('\0'..=char::MAX)
+        .map(|scalar| {
+            scratch.clear();
+            if let Some(mapped) = super::mapping(scalar) {
+                for part in mapped.chars() {
+                    decompose(part, &mut scratch);
+                }
+            } else {
+                decompose(scalar, &mut scratch);
+            }
+            scratch.len()
+        })
+        .max()
+        .unwrap()
+}
+
+pub(super) fn normalize_bounded(
+    value: &str,
+    bound: usize,
+    stopped: &impl Fn() -> bool,
+) -> Option<String> {
+    let mut decomposed = Vec::with_capacity(bound);
+    for (index, scalar) in value.chars().enumerate() {
+        if index % 256 == 0 && stopped() {
+            return None;
+        }
         decompose(scalar, &mut decomposed);
     }
 
     // Stable ordering preserves the order of marks in the same combining class.
+    // Even a single sort of a whole combining run is bounded by the input expansion.
     for marks in decomposed.split_mut(|&scalar| combining_class(scalar) == 0) {
+        if stopped() {
+            return None;
+        }
         marks.sort_by_key(|&mark| combining_class(mark));
     }
 
     let mut composed = Vec::with_capacity(decomposed.len());
     let mut starter = None;
     let mut last_class = 0;
-    for scalar in decomposed {
+    for (index, scalar) in decomposed.into_iter().enumerate() {
+        if index % 256 == 0 && stopped() {
+            return None;
+        }
         let class = combining_class(scalar);
         if (last_class == 0 || last_class < class)
             && let Some(index) = starter
@@ -83,5 +121,7 @@ pub(super) fn normalize(value: &str) -> String {
         last_class = class;
         composed.push(scalar);
     }
-    composed.into_iter().collect()
+    let mut normalized = String::with_capacity(4 * composed.len());
+    normalized.extend(composed);
+    (!stopped()).then_some(normalized)
 }

@@ -148,7 +148,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with: { node-version-file: .node-version, cache: npm, cache-dependency-path: web/package-lock.json }
-      - name: Verify the test-only Search scalar map
+      - name: Verify the Search writer scalar map
         if: matrix.shard == 1
         env:
           SEARCH_ORACLE_POSTGRES: ${{ job.services.postgres.id }}
@@ -215,7 +215,7 @@ jobs:
       - name: Script tests including nextest sharding, cache credential scope, backup publication and disposable restore guards
         env: { FUKULOW_REQUIRE_AGE: '1' }
         run: node --test scripts/*.test.ts
-      - name: Verify the test-only Unicode 16.0 NFC tables offline
+      - name: Verify the Search writer Unicode 16.0 NFC tables offline
         run: node scripts/generate-search-oracle.ts nfc --check
       - name: Context settings are transaction-local
         run: |

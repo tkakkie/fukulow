@@ -56,4 +56,6 @@ test('the rendered notice names the project license and every third-party text',
     'serde 1.0.0  (MIT OR Apache-2.0)', 'MIT serde text', 'ISC ring text', 'npm svelte 5.0.0 (MIT): LICENSE.md', 'svelte text'])
     assert.ok(notice.includes(part), part)
   assert.ok(!notice.includes('fukulow-api 0.1.0'))
+  assert.match(notice, /^Unicode Character Database 16\.0 \(Unicode-3\.0\)$/m)
+  assert.ok(notice.endsWith(read('server/src/messages/search/extractor/ucd16/NOTICE')))
 })

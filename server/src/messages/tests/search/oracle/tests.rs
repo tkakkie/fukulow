@@ -6,6 +6,16 @@ use sqlx::PgPool;
 
 use super::{nfc, normalize, terms};
 
+#[test]
+fn search_preparation_bound_covers_every_mapped_scalar() {
+    use crate::messages::search::extractor::MAX_DECOMPOSED_PER_SCALAR;
+
+    assert_eq!(nfc::mapped_decomposition_bound(), MAX_DECOMPOSED_PER_SCALAR);
+    let expanded = normalize(&"\u{fdfa}".repeat(4000));
+    assert_eq!(expanded.chars().count(), 72_000);
+    assert!(terms(&expanded).len() <= 143_997);
+}
+
 struct NormalizationCase {
     part: usize,
     line: usize,
@@ -14,7 +24,7 @@ struct NormalizationCase {
 
 fn normalization_cases() -> Vec<NormalizationCase> {
     let corpus = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("src/messages/tests/search/oracle/ucd16/NormalizationTest.txt.gz");
+        .join("src/messages/search/extractor/ucd16/NormalizationTest.txt.gz");
     let output = Command::new("gzip")
         .arg("-dc")
         .arg(corpus)

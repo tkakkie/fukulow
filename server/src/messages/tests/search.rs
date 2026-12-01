@@ -9,6 +9,8 @@ mod limits;
 mod maintenance;
 mod oracle;
 mod paging;
+mod preparation;
+mod transactions;
 
 static EXTRACTED_TERMS: Gates<Uuid> = Gates::new();
 
@@ -21,6 +23,7 @@ pub(in crate::messages) fn terms_extracted(client_message_id: Uuid) {
 struct Fixture {
     pools: TestPools,
     app: Router,
+    state: AppState,
     engine: SearchEngine,
     org: Uuid,
     author: Uuid,
@@ -41,8 +44,9 @@ impl Fixture {
         let token = member(&pools.admin, org, author).await;
         let public = Uuid::new_v4();
         channel(&pools.admin, org, public, author, false).await;
+        let state = AppState::with_test_pool(pools.app.clone());
         let app = crate::app(
-            AppState::with_test_pool(pools.app.clone()),
+            state.clone(),
             crate::ServeOptions {
                 search_engine: engine.clone(),
                 ..Default::default()
@@ -55,6 +59,7 @@ impl Fixture {
         Self {
             pools,
             app,
+            state,
             engine,
             org,
             author,
@@ -329,4 +334,9 @@ async fn search_disabled_by_default_returns_unavailable(pool: PgPool) {
         ids(&page(&f, &f.token, "searchable", None, None).await),
         [id(&message)]
     );
+}
+
+fn spawn_send(f: &Fixture, channel: Uuid, value: Value) -> tokio::task::JoinHandle<Response> {
+    let (app, token) = (f.app.clone(), f.token.clone());
+    tokio::spawn(async move { send(&app, &token, channel, value).await })
 }
