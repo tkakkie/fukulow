@@ -82,7 +82,7 @@ async function main() {
   const attemptRoot = join(output, 'attempts')
   mkdirSync(output)
   mkdirSync(attemptRoot)
-  const gate = fileURLToPath(new URL('../../runs/fp-gate.sh', import.meta.url))
+  const gate = fileURLToPath(new URL('./first-paint-startup-gate.sh', import.meta.url))
   function checkGate(directory: string) {
     execFileSync(gate, ['--reh', directory, '--expect', String(startupCells.length)], { stdio: 'inherit' })
   }

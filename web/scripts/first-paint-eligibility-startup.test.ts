@@ -96,7 +96,7 @@ it('validates controls, cache evidence, replacement accounting and the actual lo
 
 it('runs the shell gate on exactly the complete rehearsal matrix and rejects missing or swapped cells', () => {
   const dir = mkdtempSync(join(tmpdir(), 'fp1173-gate-test-'))
-  const gate = fileURLToPath(new URL('../../runs/fp-gate.sh', import.meta.url))
+  const gate = fileURLToPath(new URL('./first-paint-startup-gate.sh', import.meta.url))
   function runGate() {
     const result = spawnSync(gate, ['--reh', dir, '--expect', '44'], {
       encoding: 'utf8', env: { ...process.env, PATH: `${process.execPath.slice(0, process.execPath.lastIndexOf('/'))}:${process.env.PATH}` },
