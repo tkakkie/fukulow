@@ -7,6 +7,7 @@ mod concurrency;
 mod denials;
 mod limits;
 mod maintenance;
+mod oracle;
 mod paging;
 
 static EXTRACTED_TERMS: Gates<Uuid> = Gates::new();
