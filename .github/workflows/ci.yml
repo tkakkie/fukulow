@@ -126,7 +126,7 @@ jobs:
             exit 1
           fi
   # server-tests and checks build the real SPA themselves (a few seconds) instead of waiting for the whole `web` job.
-  # Four nextest shards run in parallel with long tests pinned and the remainder split by name.
+  # Six nextest shards run in parallel with long tests pinned and the remainder split by name.
   server-tests:
     runs-on: ubuntu-latest
     # Backstop above the 180s nextest bound plus a cold-cache Rust build (warm jobs: 4-6 min).
@@ -134,7 +134,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6]
     services:
       postgres:
         image: postgres:18

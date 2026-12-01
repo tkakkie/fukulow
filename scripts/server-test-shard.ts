@@ -20,6 +20,8 @@ export const pins = [
     ['fukulow-server', 'messages::tests::receipts::purge::purge_resumes_discovery_after_probe_timeout'],
     ['fukulow-server', 'messages::tests::unread::roles::unread_all_roles_visibility_grants_and_access_changes_match_positions'],
   ],
+  [],
+  [],
 ] as const
 
 export function escapeMatcher(value: string): string {
@@ -37,8 +39,9 @@ export type NextestList = {
 }
 
 // Split by the first character after the final colon (or the start of an unqualified name).
-// These disjoint letter sets balance the current suite. Shard 4 owns every other or empty suffix.
-const initials = ['abs', 'cdep', 'mor']
+// Local nextest timings with Postgres balance these buckets after accounting for the pins.
+// Shard 6 owns every other or empty suffix.
+const initials = ['dilv', 'cnu', 'agq', 'emow', 'bfs']
 
 export function shardFilters(shard: number): { listFilter: string; runFilter: string } {
   if (!Number.isInteger(shard) || shard < 1 || shard > pins.length) throw new Error(`Expected shard 1–${pins.length}`)
@@ -48,9 +51,10 @@ export function shardFilters(shard: number): { listFilter: string; runFilter: st
   const bucket = `test(/(?:^|:)${suffix}$/)`
   const allPins = pins.flat().map(pinFilter).join(' | ')
   const ownPins = pins[shard - 1].map(pinFilter).join(' | ')
+  const remainder = `(${bucket} - (${allPins}))`
   return {
     listFilter: `${bucket} | (${allPins})`,
-    runFilter: `(${bucket} - (${allPins})) | (${ownPins})`,
+    runFilter: ownPins ? `${remainder} | (${ownPins})` : remainder,
   }
 }
 

@@ -18,9 +18,21 @@ test('escapes filterset matcher delimiters and control characters', () => {
 })
 
 test('rejects shards outside the matrix or without an integer index', () => {
-  for (const shard of [0, 5, 1.5, NaN]) {
-    assert.throws(() => shardFilters(shard), /Expected shard 1–4/)
+  for (const shard of [0, 7, 1.5, NaN]) {
+    assert.throws(() => shardFilters(shard), /Expected shard 1–6/)
   }
+})
+
+test('keeps the nine long tests on their original four shards', () => {
+  assert.deepEqual(pins.map((shard) => shard.map(([, name]) => name.split('::').at(-1))), [
+    ['recorded_fixtures_and_seeded_sequences_match_every_step', 'topic_pages_equal_the_prefix_query_after_every_random_step_seed_2'],
+    ['topic_pages_equal_the_prefix_query_after_every_random_step', 'delivery_contract_scenarios',
+      'repeated_send_transaction_timeouts_clear_residue_and_preserve_other_organization_progress'],
+    ['topic_pages_bound_message_and_topic_buffers_in_both_plan_modes', 'topic_pages_equal_the_prefix_query_after_every_random_step_seed_1'],
+    ['purge_resumes_discovery_after_probe_timeout', 'unread_all_roles_visibility_grants_and_access_changes_match_positions'],
+    [],
+    [],
+  ])
 })
 
 test('rejects a listing with only pins and skipped tests', () => {
@@ -43,12 +55,12 @@ test('identifies a pin that is absent or no longer runnable', () => {
 
 // Evaluate the emitted run filter's regex bucket and exact binary/name selectors.
 function matchesFilter(filter: string, binary: string, name: string): boolean {
-  const parts = /^\(test\(\/(.+)\/\) - \((.+)\)\) \| \((\(binary_id.+)\)$/.exec(filter)
+  const parts = /^\(test\(\/(.+)\/\) - \((.+?)\)\)(?: \| \((\(binary_id.+)\))?$/.exec(filter)
   assert.ok(parts, filter)
   const [, regex, excluded, included] = parts
   const identity = `(binary_id(=${escapeMatcher(binary)}) & test(=${escapeMatcher(name)}))`
   return (new RegExp(regex, 'u').test(name) && !excluded.split(' | ').includes(identity))
-    || included.split(' | ').includes(identity)
+    || (included?.split(' | ').includes(identity) ?? false)
 }
 
 test('selects every runnable test exactly once and keeps pins on their shards', () => {
