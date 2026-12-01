@@ -133,7 +133,7 @@ fn check_mention_keys(root: &Value, case: &str, positions: i64, failures: &mut V
     }
 }
 
-fn check_identity_reads(root: &Value, case: &str, max_probes: i64, failures: &mut Vec<String>) {
+fn check_identity_reads(root: &Value, case: &str, expected_rows: i64, failures: &mut Vec<String>) {
     let mut nodes = Vec::new();
     relation_nodes(root, "users", &mut nodes);
     let mut probes = 0.0;
@@ -159,9 +159,9 @@ fn check_identity_reads(root: &Value, case: &str, max_probes: i64, failures: &mu
             failures.push(format!("{case}: Member read is not a keyed lookup: {node}"));
         }
     }
-    if rows < 2.0 || probes > max_probes as f64 {
+    if rows != expected_rows as f64 || probes > expected_rows as f64 {
         failures.push(format!(
-            "{case}: Member reads returned {rows} rows in {probes} probes (cap {max_probes})"
+            "{case}: Member reads returned {rows} rows in {probes} probes (expected {expected_rows} rows in at most {expected_rows} probes)"
         ));
     }
 }
@@ -209,7 +209,7 @@ async fn page_mention_reads_are_key_bounded_with_all_visible_mentions(pool: PgPo
 async fn check_page_mention_reads(pool: &PgPool, s: &Skewed) {
     let app = crate::test_app_pool(pool.clone()).await;
     let mut failures = Vec::new();
-    for (path, sql, scope, authorization_probes) in [
+    for (path, sql, scope, authorization_rows) in [
         (
             "authorized_page",
             log::authorized_page_sql(),
@@ -240,7 +240,7 @@ async fn check_page_mention_reads(pool: &PgPool, s: &Skewed) {
                 check_identity_reads(
                     root,
                     &case,
-                    2 * positions + authorization_probes,
+                    2 * positions + authorization_rows,
                     &mut failures,
                 );
                 // Two Mentions per Message, with room for the extra log candidates.
