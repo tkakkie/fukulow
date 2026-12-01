@@ -31,7 +31,7 @@
   let focusedBeforeReorder: HTMLElement | null = null
   const window = createRowWindow(next => { range = next }, () => onvisible(), () => onfocuslost(), () => {
     if (revealing || !untrack(() => followBottom)) return
-    void tick().then(() => { if (!revealing && container) container.scrollTop = container.scrollHeight }).catch(console.error)
+    void tick().then(() => { if (!revealing && untrack(() => followBottom) && container) container.scrollTop = container.scrollHeight }).catch(console.error)
   })
   const rowIds = $derived([...items.map(rowId), ...pendingItems.map(item => `pending:${pendingId(item)}`)])
   // Update the visible range before Svelte diffs the keyed {#each} so prepends do not transiently unmount focused rows,

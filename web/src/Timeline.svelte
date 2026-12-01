@@ -254,9 +254,9 @@
   })
 
   function handleScroll() {
-    if (awaitingInitialSenders) return
+    if (awaitingInitialSenders || pendingScrollAction?.action === 'scroll_bottom') return
     handleTimelineContainerScroll(scrollEl, scrollController)
-    topics?.setMainPinned(scrollController.get().pinned)
+    if (!search) topics?.setMainPinned(scrollController.get().pinned)
     reportPresented()
   }
 
@@ -414,6 +414,7 @@
       searchAnchorId: searchId,
       searchAsOfSeq: search?.view?.asOfSeq,
     })
+    if (!search) topics?.setMainPinned(scrollController.get().pinned)
     if (action !== 'none') {
       pendingScrollAction = { action, anchor }
     }
@@ -502,17 +503,36 @@
     afterUpdate: tick,
   })
 
+  $effect(() => {
+    if (!search) topics?.setMainPinned(scrollView.pinned)
+  })
+
   async function handleSubmit(): Promise<boolean> {
-    const ok = await channel.submit()
-    if (!ok) return false
-    if (search) { await jumpToBottom(); return true }
+    const beforePending = channel.timeline.pending
+    const submitting = channel.submit()
+    if (channel.timeline.pending === beforePending) return await submitting
+    if (search) { await jumpToBottom(); return await submitting }
     if (tState?.main.hasNewer) await topics?.loadMainLatest()
-    if (positioning) entryPositionAbandoned = true
-    const action = scrollController.onUserSubmit()
-    void tick().then(() => {
+    if (!positioning) {
+      const action = scrollController.onUserSubmit()
+      topics?.setMainPinned(true)
+      pendingScrollAction = { action, anchor: null }
       applyScrollAction(action, null)
-    }).catch(console.error)
-    return true
+      void tick().then(() => {
+        if (pendingScrollAction?.action === 'scroll_bottom') pendingScrollAction = null
+        applyScrollAction(action, null)
+      }).catch(console.error)
+    }
+    const ok = await submitting
+    if (ok && positioning) {
+      entryPositionAbandoned = true
+      const action = scrollController.onUserSubmit()
+      topics?.setMainPinned(true)
+      void tick().then(() => {
+        applyScrollAction(action, null)
+      }).catch(console.error)
+    }
+    return ok
   }
 </script>
 

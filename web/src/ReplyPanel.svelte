@@ -636,15 +636,16 @@
 
   async function handleSubmit(): Promise<boolean> {
     if (!canSendReply) return false
-    const ok = await rc.submit(anchorMessageId)
-    if (!ok) return false
+    const beforePending = channel.timeline.pending
+    const submitting = rc.submit(anchorMessageId)
+    if (channel.timeline.pending === beforePending) return await submitting
     if (rState.hasNewer) await replies.loadLatest()
     const action = scrollController.onUserSubmit()
     applyScrollAction(action, null)
     void tick().then(() => {
       applyScrollAction(action, null)
     }).catch(console.error)
-    return true
+    return await submitting
   }
 
 </script>

@@ -246,9 +246,9 @@
   })
 
   function handleScroll() {
-    if (awaitingInitialSenders) return
+    if (awaitingInitialSenders || pendingScrollAction?.action === 'scroll_bottom') return
     handleTimelineContainerScroll(scrollEl, scrollController)
-    topics.setTopicPinned(topicId, scrollController.get().pinned)
+    if (!search) topics.setTopicPinned(topicId, scrollController.get().pinned)
     reportPresented()
   }
 
@@ -418,6 +418,7 @@
       searchAnchorId: searchId,
       searchAsOfSeq: search?.view?.asOfSeq,
     })
+    if (!search) topics.setTopicPinned(topicId, scrollController.get().pinned)
     if (action !== 'none') {
       pendingScrollAction = { action, anchor }
     }
@@ -514,18 +515,37 @@
   )
   const showTopicBody = $derived(!topicUnavailableEmpty && !showInitialSkeleton)
 
+  $effect(() => {
+    if (!search) topics.setTopicPinned(topicId, scrollView.pinned)
+  })
+
   async function handleSubmit(): Promise<boolean> {
     if (!topicName) return false
-    const ok = await tc.submit(topicName)
-    if (!ok) return false
-    if (search) { await jumpToBottom(); return true }
+    const beforePending = channel.timeline.pending
+    const submitting = tc.submit(topicName)
+    if (channel.timeline.pending === beforePending) return await submitting
+    if (search) { await jumpToBottom(); return await submitting }
     if (view.hasNewer) await topics.loadTopicLatest(topicId)
-    if (positioning) entryPositionAbandoned = true
-    const action = scrollController.onUserSubmit()
-    void tick().then(() => {
+    if (!positioning) {
+      const action = scrollController.onUserSubmit()
+      topics.setTopicPinned(topicId, true)
+      pendingScrollAction = { action, anchor: null }
       applyScrollAction(action, null)
-    }).catch(console.error)
-    return true
+      void tick().then(() => {
+        if (pendingScrollAction?.action === 'scroll_bottom') pendingScrollAction = null
+        applyScrollAction(action, null)
+      }).catch(console.error)
+    }
+    const ok = await submitting
+    if (ok && positioning) {
+      entryPositionAbandoned = true
+      const action = scrollController.onUserSubmit()
+      topics.setTopicPinned(topicId, true)
+      void tick().then(() => {
+        applyScrollAction(action, null)
+      }).catch(console.error)
+    }
+    return ok
   }
 </script>
 

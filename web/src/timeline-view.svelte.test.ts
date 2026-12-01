@@ -5,7 +5,7 @@ import { channel, fakeNetwork, ok, record, settle } from './adapter-test-helpers
 import type { SearchPresentation } from './search-anchor.svelte'
 import { createSession } from './session'
 import { syncAdapter } from './sync.svelte'
-import { buttonsByText, installMiniDom } from './svelte-dom-test-helpers'
+import { buttonsByText, installMiniDom, MiniDomEvent } from './svelte-dom-test-helpers'
 import Timeline from './Timeline.svelte'
 import TopicView from './TopicView.svelte'
 import { topicsAdapter, type TopicsAdapter } from './topics.svelte'
@@ -335,6 +335,217 @@ describe('Timeline and TopicView controller regressions (#842)', () => {
         expect(session.topics.get('A').main.asOfSeq).toBe(5)
         expect(session.topics.get('A').lines.map((l) => (l.kind === 'message' ? l.message.created_seq : -1))).toEqual([1, 2, 3, 4, 5])
         expect(host.querySelectorAll('article')).toHaveLength(5)
+      } finally {
+        await unmount(instance)
+      }
+    } finally {
+      session.close()
+    }
+  })
+
+  it('re-pins Topics before own-send confirmation so sending while unpinned does not detach a full window (#1274)', async () => {
+    const net = fakeNetwork()
+    const seeded = Array.from({ length: MAIN_MESSAGE_LIMIT }, (_, i) => ({
+      ...record(i + 1, 'A'),
+      body: `m${i + 1}`,
+      topic_id: null,
+    }))
+    net.pages.A = ok({
+      history_generation: seeded[0].history_generation,
+      as_of_seq: MAIN_MESSAGE_LIMIT,
+      messages: seeded,
+      has_more: false,
+    })
+    const session = createSession({ selfId: 'me', onEnded: vi.fn(), ...net.options() })
+    net.lists[0].resolve(ok({ history_generation: seeded[0].history_generation, channels: [channel('A')] }))
+    const host = dom.doc.createElement('div')
+    dom.doc.body.appendChild(host)
+    try {
+      net.socket.onReady()
+      await settle()
+      await session.sync.watch('A')
+      net.subscribed('A', MAIN_MESSAGE_LIMIT)
+      await settle()
+      expect(session.topics.get('A').lines).toHaveLength(MAIN_MESSAGE_LIMIT)
+
+      const ch = syncAdapter(session.sync).channel('A')
+      const baseTopics = topicsAdapter(session.topics, 'A')
+      const setMainPinned = vi.fn((pinned: boolean) => baseTopics.setMainPinned(pinned))
+      const loadMainLatest = vi.fn(() => baseTopics.loadMainLatest())
+      const topics: TopicsAdapter = {
+        get state() {
+          return baseTopics.state
+        },
+        loadMain: baseTopics.loadMain,
+        loadMainLatest,
+        loadTopic: baseTopics.loadTopic,
+        loadTopicLatest: baseTopics.loadTopicLatest,
+        loadList: baseTopics.loadList,
+        loadSummary: baseTopics.loadSummary,
+        ensureSummary: baseTopics.ensureSummary,
+        retrySummary: baseTopics.retrySummary,
+        setMainPinned,
+        setTopicPinned: baseTopics.setTopicPinned,
+        releaseTopic: baseTopics.releaseTopic,
+      }
+
+      const instance = mount(Timeline, {
+        target: host as unknown as Element,
+        props: { channel: ch, topics, channelId: 'A', selfId: 'me' },
+      })
+      try {
+        flushSync()
+        await settle()
+        const scrollEl = host.querySelector('.timeline-scroll') as unknown as {
+          scrollTop: number
+          scrollHeight: number
+          clientHeight: number
+          dispatchEvent: (event: MiniDomEvent) => boolean
+        }
+        scrollEl.scrollHeight = 4000
+        scrollEl.clientHeight = 600
+        scrollEl.scrollTop = 1000
+        scrollEl.dispatchEvent(new MiniDomEvent('scroll'))
+        flushSync()
+        expect(setMainPinned).toHaveBeenLastCalledWith(false)
+        setMainPinned.mockClear()
+
+        // Submit while unpinned without firing a native scroll event before confirmation arrives.
+        ch.setDraft('窓を越えた送信')
+        flushSync()
+        const form = host.querySelector('form')!
+        form.dispatchEvent(new MiniDomEvent('submit', { bubbles: true, cancelable: true }))
+        flushSync()
+        await settle()
+        expect(setMainPinned).toHaveBeenLastCalledWith(true)
+
+        const sent = net.sends[0]
+        const confirmed = {
+          ...record(MAIN_MESSAGE_LIMIT + 1, 'A'),
+          body: '窓を越えた送信',
+          sender: 'me',
+          topic_id: null,
+          client_message_id: sent.body.client_message_id,
+        }
+        sent.resolve(ok(confirmed))
+        net.event({
+          type: 'message',
+          seq: confirmed.created_seq,
+          kind: 'create',
+          message: confirmed,
+        })
+        await settle()
+
+        expect(session.topics.get('A').main.hasNewer).toBe(false)
+        expect(loadMainLatest).not.toHaveBeenCalled()
+        expect(session.topics.get('A').lines.at(-1)).toMatchObject({
+          kind: 'message',
+          message: { id: confirmed.id },
+        })
+      } finally {
+        await unmount(instance)
+      }
+    } finally {
+      session.close()
+    }
+  })
+
+  it('does not re-pin or yank scroll to bottom when the HTTP send response resolves after WS confirmation and user scroll-up (#1274)', async () => {
+    const net = fakeNetwork()
+    const seeded = Array.from({ length: 5 }, (_, i) => ({
+      ...record(i + 1, 'A'),
+      body: `m${i + 1}`,
+      topic_id: null,
+    }))
+    net.pages.A = ok({
+      history_generation: seeded[0].history_generation,
+      as_of_seq: 5,
+      messages: seeded,
+      has_more: false,
+    })
+    const session = createSession({ selfId: 'me', onEnded: vi.fn(), ...net.options() })
+    net.lists[0].resolve(ok({ history_generation: seeded[0].history_generation, channels: [channel('A')] }))
+    const host = dom.doc.createElement('div')
+    dom.doc.body.appendChild(host)
+    try {
+      net.socket.onReady()
+      await settle()
+      await session.sync.watch('A')
+      net.subscribed('A', 5)
+      await settle()
+
+      const ch = syncAdapter(session.sync).channel('A')
+      const baseTopics = topicsAdapter(session.topics, 'A')
+      const setMainPinned = vi.fn((pinned: boolean) => baseTopics.setMainPinned(pinned))
+      const topics: TopicsAdapter = {
+        get state() {
+          return baseTopics.state
+        },
+        loadMain: baseTopics.loadMain,
+        loadMainLatest: baseTopics.loadMainLatest,
+        loadTopic: baseTopics.loadTopic,
+        loadTopicLatest: baseTopics.loadTopicLatest,
+        loadList: baseTopics.loadList,
+        loadSummary: baseTopics.loadSummary,
+        ensureSummary: baseTopics.ensureSummary,
+        retrySummary: baseTopics.retrySummary,
+        setMainPinned,
+        setTopicPinned: baseTopics.setTopicPinned,
+        releaseTopic: baseTopics.releaseTopic,
+      }
+
+      const instance = mount(Timeline, {
+        target: host as unknown as Element,
+        props: { channel: ch, topics, channelId: 'A', selfId: 'me' },
+      })
+      try {
+        flushSync()
+        await settle()
+        const scrollEl = host.querySelector('.timeline-scroll') as unknown as {
+          scrollTop: number
+          scrollHeight: number
+          clientHeight: number
+          dispatchEvent: (event: MiniDomEvent) => boolean
+        }
+        scrollEl.scrollHeight = 4000
+        scrollEl.clientHeight = 600
+        scrollEl.scrollTop = 3400
+
+        ch.setDraft('窓を越えた送信')
+        flushSync()
+        const form = host.querySelector('form')!
+        form.dispatchEvent(new MiniDomEvent('submit', { bubbles: true, cancelable: true }))
+        flushSync()
+        await settle()
+
+        // WebSocket confirms the send before the HTTP 201 response returns.
+        const sent = net.sends[0]
+        const confirmed = {
+          ...record(6, 'A'),
+          body: '窓を越えた送信',
+          sender: 'me',
+          topic_id: null,
+          client_message_id: sent.body.client_message_id,
+        }
+        net.event({
+          type: 'message',
+          seq: confirmed.created_seq,
+          kind: 'create',
+          message: confirmed,
+        })
+        await settle()
+
+        // User scrolls up to read earlier messages while the HTTP POST response is still in flight.
+        scrollEl.scrollTop = 1000
+        scrollEl.dispatchEvent(new MiniDomEvent('scroll'))
+        flushSync()
+        expect(setMainPinned).toHaveBeenLastCalledWith(false)
+
+        // When the HTTP POST response finally arrives, scroll must stay where the user put it.
+        sent.resolve(ok(confirmed))
+        await settle()
+        expect(scrollEl.scrollTop).toBe(1000)
+        expect(setMainPinned).toHaveBeenLastCalledWith(false)
       } finally {
         await unmount(instance)
       }

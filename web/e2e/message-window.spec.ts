@@ -55,7 +55,8 @@ test('bounded timelines keep keyboard navigation and anchors across refetch and 
   await cdp.send('Performance.enable')
   const beforeMetrics = await cdp.send('Performance.getMetrics')
   const started = performance.now()
-  await batch(2000, i => ({ body: `到着 ${i} ${i % 10 === 0 ? '長い本文\n'.repeat(10) : ''}` }))
+  await batch(1999, i => ({ body: `到着 ${i} ${i % 10 === 0 ? '長い本文\n'.repeat(10) : ''}` }))
+  await send(page.request, { body: '到着 1999 ' })
   await expect(main.getByText('到着 1999', { exact: false })).toBeAttached()
   const arrivalMs = performance.now() - started
   const afterMetrics = await cdp.send('Performance.getMetrics')
@@ -68,17 +69,35 @@ test('bounded timelines keep keyboard navigation and anchors across refetch and 
   await keyboardWindow(page, '#main-content', composer)
   await composer.fill('窓を越えた送信')
   await main.getByRole('button', { name: '送信', exact: true }).click()
-  await expect(main.getByText('窓を越えた送信', { exact: true })).toBeInViewport()
+  await expect(main.locator('[data-message-id]').filter({ hasText: '窓を越えた送信' })).toBeInViewport()
+  await expect(main.locator('[data-status]')).toHaveCount(0)
   await expect(composer).toBeFocused()
   await scroll.evaluate(el => { el.scrollTop = el.scrollHeight / 2; el.dispatchEvent(new Event('scroll')) })
-  const anchor = await main.locator('[data-message-id]').evaluateAll(nodes => {
-    const node = nodes.find(n => n.getBoundingClientRect().top >= 120)!
-    return { id: node.getAttribute('data-message-id')!, top: node.getBoundingClientRect().top }
-  })
+  let anchor: { id: string; top: number } | null = null
+  await expect.poll(async () => {
+    anchor = await scroll.evaluate(container => {
+      const view = container.getBoundingClientRect()
+      const minTop = Math.max(120, view.top)
+      const node = [...container.querySelectorAll<HTMLElement>('[data-message-id]')].find(n => {
+        const r = n.getBoundingClientRect()
+        return r.height > 0 && r.top >= minTop && r.bottom <= view.bottom
+      })
+      if (!node) return null
+      return { id: node.getAttribute('data-message-id')!, top: node.getBoundingClientRect().top }
+    })
+    return anchor !== null
+  }).toBe(true)
+  // Wait one paint cycle after newly mounted middle rows appear so ResizeObserver settles their heights.
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+  const settledAnchor = await main.locator(`[data-message-id="${anchor!.id}"]`).evaluate(el => ({
+    id: el.getAttribute('data-message-id')!,
+    top: el.getBoundingClientRect().top,
+  }))
   await batch(450, i => ({ body: `未ピン到着 ${i}` }))
-  const anchorAfter = main.locator(`[data-message-id="${anchor.id}"]`)
+  await expect(main.getByRole('button', { name: /新着 \d+件 ↓/ })).toBeVisible()
+  const anchorAfter = main.locator(`[data-message-id="${settledAnchor.id}"]`)
   await expect(anchorAfter).toBeAttached()
-  expect(Math.abs(await anchorAfter.evaluate(el => el.getBoundingClientRect().top) - anchor.top)).toBeLessThan(3)
+  expect(Math.abs(await anchorAfter.evaluate(el => el.getBoundingClientRect().top) - settledAnchor.top)).toBeLessThan(3)
 
   for (let i = 0; i < 6; i++) {
     await page.locator(`#channel-content button`).filter({ hasText: other.name }).first().click()
