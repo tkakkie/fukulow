@@ -1,6 +1,7 @@
 <script lang="ts">
-  import type { Snippet } from 'svelte'
+  import { untrack, type Snippet } from 'svelte'
   import type { FocusableTarget } from './focus-management'
+  import type { ViewportController } from './viewport-controller'
   import Button from './ui/Button.svelte'
   import ChannelUnavailableBanner from './ui/ChannelUnavailableBanner.svelte'
   import OrganizationUnavailableBanner from './ui/OrganizationUnavailableBanner.svelte'
@@ -40,6 +41,8 @@
     positioningLabel = 'メッセージを読み込み中',
     scrollEl = $bindable(null),
     onscroll,
+    viewport,
+    viewportDisplayed = true,
     showOlder = false,
     olderLabel = '以前のメッセージを読み込む',
     olderDisabled = false,
@@ -76,6 +79,8 @@
     positioningLabel?: string
     scrollEl?: HTMLElement | null
     onscroll?: () => void
+    viewport?: ViewportController
+    viewportDisplayed?: boolean
     showOlder?: boolean
     olderLabel?: string
     olderDisabled?: boolean
@@ -95,6 +100,17 @@
     composer: Snippet
     extraDialogs?: Snippet
   } = $props()
+
+  $effect(() => {
+    const controller = viewport
+    const element = scrollEl
+    if (controller && element) return untrack(() => controller.attach(element))
+  })
+  $effect(() => {
+    const controller = viewport
+    const displayed = viewportDisplayed
+    untrack(() => controller?.setDisplayed(displayed))
+  })
 </script>
 
 {#snippet stateBanners()}
