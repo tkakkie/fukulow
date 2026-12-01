@@ -31,27 +31,24 @@ pub(super) fn extract(body: &str) -> Vec<Uuid> {
     ids.into_iter().collect()
 }
 
-// Resolve only persisted ids, in one set-based query over the bounded page.
-// Keeping this inside the page statement also protects single-statement replay
-// and its authorization snapshot. The caller supplies the final page ordering.
-// OFFSET 0 keeps the lookups correlated. All-visible Mention pages can make
-// an index-only probe for every page Message and every Member look cheap.
+// Aggregate once per page row in the same statement snapshot. Joining a separate
+// aggregate back by Message id can make PostgreSQL rescan it for every page row.
+// OFFSET 0 keeps the Mention and Member probes correlated even on all-visible pages.
 pub(super) fn page_sql(page: &str, order: &str) -> String {
     format!(
-        "WITH mention_page AS MATERIALIZED ({page}), mention_sets AS (\
-         SELECT mm.message_id, jsonb_agg(jsonb_build_object('member_id',mm.member_id,'name',u.name) ORDER BY mm.member_id) AS mentions \
-         FROM mention_page p CROSS JOIN LATERAL (\
-             SELECT organization_id,message_id,member_id FROM message_mentions \
+        "WITH mention_page AS MATERIALIZED ({page}) \
+         SELECT p.*, ({}) AS history_generation, COALESCE(ms.mentions,'[]'::jsonb)::text AS mentions \
+         FROM mention_page p LEFT JOIN LATERAL (\
+         SELECT jsonb_agg(jsonb_build_object('member_id',mm.member_id,'name',u.name) ORDER BY mm.member_id) AS mentions \
+         FROM (\
+             SELECT organization_id,member_id FROM message_mentions \
              WHERE organization_id=$1 AND channel_id=p.channel_id AND message_id=p.id AND NOT p.deleted OFFSET 0\
          ) mm CROSS JOIN LATERAL (\
              SELECT name FROM ({}) identity \
              WHERE identity.organization_id=mm.organization_id AND identity.id=mm.member_id OFFSET 0\
-         ) u \
-         GROUP BY mm.message_id) \
-         SELECT p.*, ({}) AS history_generation, COALESCE(ms.mentions,'[]'::jsonb)::text AS mentions \
-         FROM mention_page p LEFT JOIN mention_sets ms ON ms.message_id=p.id ORDER BY {order}",
-        crate::auth::members::RETAINED_IDENTITIES_SQL,
-        crate::auth::history::GENERATION_SQL
+         ) u) ms ON true ORDER BY {order}",
+        crate::auth::history::GENERATION_SQL,
+        crate::auth::members::RETAINED_IDENTITIES_SQL
     )
 }
 

@@ -49,8 +49,47 @@ test('the leak manifest freezes this harness separately from the pinned migratio
     ['load/launcher/launcher.ts', 'load/search-engines/d3r-leak/manifest.ts']);
 });
 
-test('leak v31 records pre-lock send term extraction and reference backfill with v30 schema and conditions', () => {
+function pinnedV31(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('../manifest-d3r-leak-v31.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), 'a81b5c537818f1aa7d2a92ca3cc89a9e5b5d38a19bac8b47994ada44d81e3917');
+  const v31 = JSON.parse(text);
+  assert.equal(v31.sha256, hash(JSON.stringify(v31.frozen)));
+  return v31.frozen;
+}
+
+function pinnedV32(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('../manifest-d3r-leak-v32.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), 'e4231e77201ee8508881862912edeef086fc95c88f88021bdcb7d677e6e2c6c5');
+  const v32 = JSON.parse(text);
+  assert.equal(v32.sha256, hash(JSON.stringify(v32.frozen)));
+  return v32.frozen;
+}
+
+test('leak v33 records the Rust send term writer with v32 schema and conditions', () => {
   const {version, sourceHashes, ...conditions} = loadManifest().frozen;
+  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV32();
+  assert.equal(version, previousVersion + 1);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path), previousSources.map(source => source.path));
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r-leak/manifest.ts', 'load/search-engines/d3r/manifest.ts', sources.search, sources.engine]);
+});
+
+test('leak v32 records receipt discovery sources with v31 schema and conditions', () => {
+  const {version, sourceHashes, ...conditions} = pinnedV32();
+  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV31();
+  assert.equal(version, previousVersion + 1);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path), previousSources.map(source => source.path));
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['.gitattributes', 'deploy/db-grants.sql', 'load/search-engines/d3r-leak/manifest.ts', 'load/search-engines/d3r/manifest.ts',
+      'load/search-engines/manifest.ts', 'load/search-engines/summarize.ts', sources.context]);
+});
+
+test('leak v31 records pre-lock send term extraction and reference backfill with v30 schema and conditions', () => {
+  const {version, sourceHashes, ...conditions} = pinnedV31();
   const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV30();
   assert.equal(version, previousVersion + 1);
   assert.deepEqual(conditions, previousConditions);

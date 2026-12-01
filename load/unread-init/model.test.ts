@@ -44,8 +44,11 @@ test('production read extraction retains initial_seq fallback and Mention counts
   assert.ok(projection.includes('m.seq <= LEAST($5, $6 - 1)'));
   assert.ok(projection.includes('WHERE last_seq <= LEAST($5, $6 - 1)'));
   assert.match(projection,/^WITH mention_page AS MATERIALIZED \(\s*WITH access AS MATERIALIZED/);
-  assert.match(projection,/\), mention_sets AS \(/);
-  assert.match(projection,/FROM mention_page p LEFT JOIN mention_sets ms ON ms.message_id=p.id ORDER BY p\.last_seq DESC$/);
+  assert.match(projection,/SELECT p\.\*, \(SELECT history_generation FROM organizations WHERE organization_id=\$1\) AS history_generation/);
+  assert.match(projection,/FROM mention_page p LEFT JOIN LATERAL \(SELECT jsonb_agg/);
+  assert.match(projection,/WHERE organization_id=\$1 AND channel_id=p\.channel_id AND message_id=p\.id AND NOT p\.deleted OFFSET 0/);
+  assert.match(projection,/CROSS JOIN LATERAL \(SELECT name FROM \(SELECT organization_id,id,name FROM users WHERE organization_id=\$1\) identity/);
+  assert.match(projection,/\) u\) ms ON true ORDER BY p\.last_seq DESC$/);
   const join=fixture({operation:'join',topics:10,members:1},10);
   assert.match(join,/FROM generate_series\(0,0\) g/);assert.doesNotMatch(join,/@topics@|@members@/);
 });

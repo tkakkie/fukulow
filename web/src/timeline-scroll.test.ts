@@ -32,6 +32,28 @@ describe('timeline-scroll: follow-only-at-bottom and scroll anchoring (docs/ui.m
     expect(isPinnedToBottom({ scrollTop: 435, scrollHeight: 1000, clientHeight: 500 })).toBe(false)
   })
 
+  it.each(['onScroll', 'sync', 'jumpToBottom', 'onUserSubmit', 'resetInitialScroll'] as const)(
+    '%s immediately publishes the changed pin to the projection',
+    (method) => {
+      const setProjectionPinned = vi.fn()
+      const scroll = createTimelineScrollController({ channelId: 'c1', setProjectionPinned })
+      const input = { channelId: 'c1', status: 'ready' as const, messages: [msg(1)], selfId: 'me' }
+      const metrics = { scrollTop: 0, scrollHeight: 1000, clientHeight: 500 }
+      scroll.sync({ ...input, pendingIds: [] })
+      if (method !== 'onScroll') scroll.onScroll(metrics, [])
+      setProjectionPinned.mockClear()
+
+      if (method === 'onScroll') scroll.onScroll(metrics, [])
+      else if (method === 'sync') scroll.sync({ ...input, pendingIds: ['own-send'] })
+      else scroll[method]()
+
+      const pinned = method !== 'onScroll'
+      expect(scroll.get().pinned).toBe(pinned)
+      expect(setProjectionPinned).toHaveBeenCalledExactlyOnceWith(pinned)
+      scroll.destroy()
+    },
+  )
+
   it('returns the exact previous state reference when sync or scroll inputs are unchanged', () => {
     const s0 = initialTimelineScrollState('c1')
     // Repeated loading sync with no messages returns s0

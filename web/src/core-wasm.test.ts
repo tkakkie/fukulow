@@ -1,8 +1,9 @@
 import { expect, it, vi } from 'vitest'
 import type { Message } from './api'
+import type { Input } from './protocol-types'
 import { record } from './protocol-test-helpers'
 
-const queuedDeltas: unknown[] = []
+const queuedDeltas: object[] = []
 
 vi.mock('../wasm/fukulow_client_core', () => ({
   default: vi.fn().mockResolvedValue(undefined),
@@ -13,10 +14,11 @@ vi.mock('../wasm/fukulow_client_core', () => ({
     request() { return 'null' }
     timer() { return 'null' }
     hasPending() { return false }
-    step() {
+    step(input: string) {
       const next = queuedDeltas.shift()
       if (!next) throw new Error('unexpected WasmCore.step call')
-      return JSON.stringify(next)
+      const history = JSON.parse(input) as Extract<Input, { type: 'history_result' }>
+      return JSON.stringify({ ...next, bodies: history.page.messages.map(m => m.body) })
     }
   },
 }))
@@ -52,7 +54,6 @@ it.each([1, 7, 8])('preserves first-match prior identity for duplicate ids and r
         splices: [{ start: 0, delete: 0, insert: initialMessages.map((m, i) => interned(m, i)) }],
       },
     },
-    bodies: initialMessages.map(m => m.body ?? ''),
     stateChanged: true,
   })
   core.step({
@@ -87,7 +88,6 @@ it.each([1, 7, 8])('preserves first-match prior identity for duplicate ids and r
         ],
       },
     },
-    bodies: step2Messages.map(m => m.body ?? ''),
     stateChanged: true,
   })
   core.step({
@@ -120,7 +120,6 @@ it.each([1, 7, 8])('preserves first-match prior identity for duplicate ids and r
         ],
       },
     },
-    bodies: step3Messages.map(m => m.body ?? ''),
     stateChanged: true,
   })
   core.step({
@@ -150,7 +149,6 @@ it.each([1, 7, 8])('preserves first-match prior identity for duplicate ids and r
         ],
       },
     },
-    bodies: step4Messages.map(m => m.body ?? ''),
     stateChanged: true,
   })
   core.step({
@@ -178,7 +176,6 @@ it('uses find for 7 inserted Messages and a prior Map for 8 inserted Messages ac
         splices: [{ start: 0, delete: 0, insert: seed.map((m, i) => interned(m, i)) }],
       },
     },
-    bodies: seed.map(m => m.body ?? ''),
     stateChanged: true,
   })
   core.step({
@@ -204,7 +201,6 @@ it('uses find for 7 inserted Messages and a prior Map for 8 inserted Messages ac
         ],
       },
     },
-    bodies: sevenCopies.map(m => m.body ?? ''),
     stateChanged: true,
   })
   core.step({
@@ -231,7 +227,6 @@ it('uses find for 7 inserted Messages and a prior Map for 8 inserted Messages ac
         ],
       },
     },
-    bodies: eightCopies.map(m => m.body ?? ''),
     stateChanged: true,
   })
   core.step({

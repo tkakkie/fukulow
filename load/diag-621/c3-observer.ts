@@ -7,14 +7,14 @@ export const periodMs = 100;
 export const tmpfsBytes = 2 ** 31;
 export type Tick = { monoMs: number; wallMs: number; spanMs: number; db: number; app: number; used: number };
 
-function cpuFile(pid: string) {
+export function cpuFile(pid: string) {
   if (!/^[1-9]\d*$/.test(pid)) throw new Error('invalid container PID');
   const relative = /^0::(\/[^\n]+)$/m.exec(readFileSync(`/proc/${pid}/cgroup`, 'utf8'))?.[1];
   if (!relative || relative.split('/').includes('..')) throw new Error('container cgroup v2 unavailable');
   return `/sys/fs/cgroup${relative}/cpu.stat`;
 }
 
-function usage(file: string) {
+export function usage(file: string) {
   const value = /^usage_usec (\d+)$/m.exec(readFileSync(file, 'utf8'))?.[1];
   if (value === undefined) throw new Error('cgroup CPU counter unavailable');
   return Number(value);

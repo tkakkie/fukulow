@@ -1,4 +1,5 @@
 import init, { WasmActivityRouting, WasmCore } from '../wasm/fukulow_client_core'
+import { referenceMessageBodies, restoreMessageBody, type EncodedMessage } from './core-message-bodies'
 import { createValues } from './core-values'
 import { identityOrder, rememberIdentityResponse } from './identity-order'
 import type { Channel, Message } from './api'
@@ -80,7 +81,7 @@ export function createActivityRoutingCore() {
 
 type Interned<T> = Omit<T, 'body'> & { body?: number }
 type Send = Extract<CoreResult['effects'][number], { type: 'send' }>
-type Splice = { start: number; delete: number; insert: Interned<Message>[] }
+type Splice = { start: number; delete: number; insert: EncodedMessage[] }
 type ChannelPatch = {
   metadata: Omit<ChannelState, 'messages' | 'pending' | 'advancing'>
   splices?: Splice[]
@@ -90,7 +91,7 @@ type ChannelPatch = {
 type Session = Omit<State, 'channels' | 'requests' | 'timers'>
 type Delta = Omit<CoreResult, 'changedChannels' | 'records' | 'effects'> & {
   changedChannels: string[]
-  records: [string, Interned<Message>[]][]
+  records: [string, EncodedMessage[]][]
   effects: (Exclude<CoreResult['effects'][number], Send> | Interned<Send>)[]
   channels: Record<string, ChannelPatch | null>
   session?: Session
@@ -123,6 +124,7 @@ export function createCore(selfId: string): SyncCore {
   const read = <T>(json: string): T => coreOutput(JSON.parse(json)) as T
   const core = new WasmCore(coreId(selfId))
   let view: SyncView = { ...read<Session>(core.session()), channels: {} }
+  let nextBodyReference = 0
   return {
     get: () => view,
     request: id => read<ReturnType<SyncCore['request']>>(core.request(id)) ?? undefined,
@@ -133,14 +135,22 @@ export function createCore(selfId: string): SyncCore {
     historyIssue: () => core.historyIssue(),
     subscribeIssued: (connection, channel, id) => core.subscribeIssued(connection, coreId(channel), id),
     step(input: Input): CoreResult {
-      const out = read<Delta>(core.step(JSON.stringify(coreInput(input))))
+      const incomingBodies: string[] = []
+      const firstBodyReference = nextBodyReference
+      const encodedInput = referenceMessageBodies(input, firstBodyReference, incomingBodies)
+      nextBodyReference += incomingBodies.length
+      const out = read<Delta>(core.step(JSON.stringify(coreInput(encodedInput))))
       const { bodies } = out
+      const decodeMessage = (encoded: EncodedMessage) => restoreMessageBody(encoded, bodies, firstBodyReference, incomingBodies, view)
       const originals = new Map(inputMessages(input).map(m => [m.id, m]))
       const channelViews = out.changedChannels.length ? { ...view.channels } : view.channels
       const records = new Map(out.records.map(([id, messages]) => [id, messages.map(encoded => {
-        const m = expandBody<Message>(encoded, bodies)
+        const m = decodeMessage(encoded)
         const original = originals.get(m.id)
-        if (original && sameMessage(original, m)) return original
+        if (original && sameMessage(original, m)) {
+          if (input.type === 'ack' && !identityOrder(original)) rememberIdentityResponse(original)
+          return original
+        }
         rememberIdentityResponse(m, original ? identityOrder(original) : undefined)
         return m
       })]))
@@ -171,8 +181,8 @@ export function createCore(selfId: string): SyncCore {
               if (!priorById.has(old.id)) priorById.set(old.id, old)
             }
           }
-          const restore = (encoded: Interned<Message>) => {
-            const m = expandBody<Message>(encoded, bodies)
+          const restore = (encoded: EncodedMessage) => {
+            const m = decodeMessage(encoded)
             const prior = priorById ? priorById.get(m.id) : before?.messages.find(old => old.id === m.id)
             const record = observed.get(m.id)
             if (prior && sameMessage(prior, m) && !(input.refreshMentionNames && record)) return prior
@@ -195,6 +205,7 @@ export function createCore(selfId: string): SyncCore {
       const effects = out.effects.map(e => e.type === 'send' ? expandBody<Send>(e, bodies) : e)
       return { effects, changedChannels: new Set(out.changedChannels), records,
         ...(out.moves ? { moves: out.moves } : {}),
+        ...(out.sendTransitions ? { sendTransitions: out.sendTransitions } : {}),
         ...(out.socketDelivery ? { socketDelivery: out.socketDelivery } : {}),
         ...(out.historyObservation ? { historyObservation: out.historyObservation } : {}), stateChanged: out.stateChanged }
     },

@@ -38,6 +38,7 @@ pub struct Delivery {
     admission: Arc<OnceLock<Arc<Admission>>>,
     failures: Failures,
     pub(super) send_limiter: super::limiter::SendLimiter,
+    pub(super) send_preparation: super::send::preparation::Preparation,
     #[cfg(test)]
     pub(crate) live_refills: Arc<std::sync::atomic::AtomicUsize>,
     #[cfg(test)]
@@ -70,6 +71,7 @@ impl Default for Delivery {
             admission: Default::default(),
             failures: Default::default(),
             send_limiter: Default::default(),
+            send_preparation: Default::default(),
             #[cfg(test)]
             live_refills: Default::default(),
             #[cfg(test)]

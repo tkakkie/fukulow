@@ -5,7 +5,7 @@
 // fixture input type is handled (#545).
 import type { components } from '../src/api-schema.d.ts'
 import type { Input, SyncView } from '../src/protocol-types.ts'
-import { FIXTURE_GENERATION } from './client-core-ids.ts'
+import { FIXTURE_GENERATION, fixtureUuid } from './client-core-ids.ts'
 import { fixtureEvents, fixtureMove, type Effect as FixtureEffect, type Observed, type ResolvedInput } from './realtime-fixtures.ts'
 
 export { loadClientScenarios } from './realtime-fixtures.ts'
@@ -24,20 +24,27 @@ export const observe = (state: SyncView): Observed => ({
   }])),
 })
 
-export function makeProtocolClient(onInput: (input: Input) => void, { initialState, step }: Pick<typeof import('../src/protocol-driver-test-helpers.ts'), 'initialState' | 'step'>) {
-  let state = initialState('me')
+export function makeProtocolClient(onInput: (input: Input) => void, { initialState, step }: Pick<typeof import('../src/protocol-driver-test-helpers.ts'), 'initialState' | 'step'>, canonicalIds = false) {
+  const selfId = canonicalIds ? fixtureUuid('me') : 'me'
+  const fallbackChannel = canonicalIds ? fixtureUuid('A') : 'A'
+  const message = canonicalIds ? (m: ResolvedInput['message'], channel: string): Message => {
+    const { topic: _fixtureTopic, ...fields } = msgFromFixture(m, channel) as Message & { topic?: string }
+    return { ...fields, id: fixtureUuid(fields.id), sender: fixtureUuid(fields.sender), client_message_id: fixtureUuid(fields.client_message_id),
+      mentions: fields.mentions?.map((mention) => ({ ...mention, member_id: fixtureUuid(mention.member_id) })) ?? [] }
+  } : msgFromFixture
+  let state = initialState(selfId)
   return {
     get: () => state, observe: () => observe(state),
     feed(i: ResolvedInput): FixtureEffect[] {
       const e = i.respond_to
       const channel = (i.channel ?? e?.channel ?? Object.entries(state.channels)
-        .find(([, c]) => c.pending.some((p) => p.clientMessageId === i.client_message_id))?.[0] ?? 'A') as string
-      const msg = () => msgFromFixture(i.message, channel)
+        .find(([, c]) => c.pending.some((p) => p.clientMessageId === i.client_message_id))?.[0] ?? fallbackChannel) as string
+      const msg = () => message(i.message, channel)
       const generation = (i.history_generation as string | undefined) ?? FIXTURE_GENERATION
       let input: Input
       switch (i.type) {
         case 'organization_refused': input = { type: 'organization_unavailable' }; break
-        case 'session_start': case 'session_replaced': input = { type: i.type, selfId: 'me' }; break
+        case 'session_start': case 'session_replaced': input = { type: i.type, selfId }; break
         case 'connection_ready': input = { type: i.type, connection: state.connection! }; break
         case 'socket_closed': input = { type: i.type, connection: state.connection!, code: i.code as number }; break
         case 'message': input = { type: 'event', connection: state.connection!,
@@ -49,10 +56,10 @@ export function makeProtocolClient(onInput: (input: Input) => void, { initialSta
         case 'error_event': input = { type: 'event', connection: state.connection!, event: { type: 'error', channel_id: channel, code: i.code as string } }; break
         case 'events_result': input = { type: i.type, request: e!.id as number,
           page: { history_generation: generation, has_more: i.has_more as boolean,
-            events: fixtureEvents(i, channel, generation, msgFromFixture) } }; break
+            events: fixtureEvents(i, channel, generation, message) } }; break
         case 'history_result': input = { type: i.type, request: e!.id as number,
           page: { history_generation: generation, as_of_seq: (i.as_of_seq as number | undefined) ?? i.messages!.at(-1)?.created_seq ?? 0,
-            messages: i.messages!.map((m) => msgFromFixture(m, channel)), has_more: i.has_more as boolean } }; break
+            messages: i.messages!.map((m) => message(m, channel)), has_more: i.has_more as boolean } }; break
         case 'send_failed': input = { type: i.type, request: e!.id as number,
           status: i.status as number | 'network' | 'timeout', retryAfterMs: i.retry_after_ms as number | undefined }; break
         case 'history_failed': input = { type: i.type, request: e!.id as number,

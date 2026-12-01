@@ -8,8 +8,15 @@ export function timestampUs(timestamp: string): number {
   return micros;
 }
 
-export function purgeEvent(line: string): PurgeEvent | null {
-  const { timestamp, level, target, fields } = JSON.parse(line);
+export function purgeEvent(line: string): PurgeEvent | string | null {
+  let entry;
+  try {
+    entry = JSON.parse(line);
+  } catch {
+    return line;
+  }
+  if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) return line;
+  const { timestamp, level, target, fields } = entry;
   if (fields?.event === 'receipt_discovery_sweep' && target === 'fukulow_receipt_purge_measurement' && level === 'TRACE')
     return { kind: 'boundary', atUs: timestampUs(timestamp) };
   if (target !== 'fukulow') return null;
@@ -21,6 +28,18 @@ export function purgeEvent(line: string): PurgeEvent | null {
   if (fields?.event === 'receipt_purge_batch_timeout')
     return { kind: 'overrun', atUs: timestampUs(timestamp) };
   return null;
+}
+
+export function events(log: string, nonJsonLines: string[]): PurgeEvent[] {
+  const lines = log.split(/\r?\n/);
+  if (lines.at(-1) === '') lines.pop();
+  const events: PurgeEvent[] = [];
+  for (const line of lines) {
+    const event = purgeEvent(line);
+    if (typeof event === 'string') nonJsonLines.push(event);
+    else if (event) events.push(event);
+  }
+  return events;
 }
 
 export function purgeDurations(log: string, startUs: number, endUs: number): number[] {

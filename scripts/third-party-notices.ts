@@ -1,5 +1,5 @@
 // #807: render THIRD-PARTY-NOTICES.txt from cargo-about's JSON (Rust crates) and the web build's bundle-licenses.json
-// (npm packages in the bundle), after checking that it covers every shipped crate and bundled package.
+// (npm packages in the bundle), plus the notice for the embedded UCD tables.
 // Usage: node scripts/third-party-notices.ts <cargo-about.json> <bundle-licenses.json> <shipped-crates.txt> <out>
 import { readFileSync, writeFileSync } from 'node:fs'
 
@@ -11,6 +11,7 @@ export type NpmPackage = { name: string, version: string, license: string, texts
 
 const OWN_CRATE = /^fukulow(-|$)/
 const NOTICE_FILE = /^notice([.-].*)?$/i
+const UCD_NOTICE = new URL('../server/src/messages/search/extractor/ucd16/NOTICE', import.meta.url)
 const blank = (text: string) => text.trim() === ''
 
 // `cargo tree --prefix none -f '{p}'` lines: "name vX.Y.Z", optionally followed by "(...)" markers.
@@ -49,7 +50,8 @@ export function renderNotices(about: AboutJson, npm: readonly NpmPackage[]): str
   const out = [
     'fukulow third-party notices',
     'Generated at image build time by scripts/third-party-notices.ts from cargo-about (Rust crates of the server',
-    'binary and the browser wasm core) and the web bundle module graph (npm packages). Do not edit by hand.',
+    'binary and the browser wasm core), the web bundle module graph (npm packages) and the Unicode notice.',
+    'Do not edit by hand.',
     '',
     'fukulow itself: Copyright (c) 2026 tkakkie and the fukulow contributors.',
     'Licensed under the MIT License or the Apache License 2.0, at your option: LICENSE-MIT, LICENSE-APACHE.',
@@ -71,6 +73,9 @@ export function renderNotices(about: AboutJson, npm: readonly NpmPackage[]): str
       out.push('='.repeat(78), `npm ${pkg.name} ${pkg.version} (${pkg.license}): ${text.file}`, '-'.repeat(78), text.text.trimEnd(), '')
     }
   }
+  const unicode = readFileSync(UCD_NOTICE, 'utf8').trimEnd()
+  if (blank(unicode)) throw new Error('UCD 16.0 notice is blank')
+  out.push('='.repeat(78), 'Unicode Character Database 16.0 (Unicode-3.0)', '-'.repeat(78), unicode, '')
   return out.join('\n')
 }
 

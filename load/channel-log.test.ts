@@ -20,7 +20,7 @@ test('direct Message fixtures append Create rows only when supporting the legacy
     .map(path => relative(root, path)).filter(path => /INSERT INTO messages\s*\(/i.test(readFileSync(join(root, path), 'utf8')));
   const replayable = seeding.filter(path => !noReplay.some(prefix => path.startsWith(prefix)));
   assert.deepEqual(replayable.sort(), ['dms-formal-seed.ts', 'dms-history.ts', 'dms-seed.ts',
-    'move/fixture.ts', 'slice5/fixture.ts']);
+    'move/fixture.ts', 'slice5/fixture.ts', 'topic-send/fixture.ts']);
   for (const path of replayable) {
     const source = readFileSync(join(root, path), 'utf8');
     if (path === 'dms-formal-seed.ts') assert.doesNotMatch(source, /createLog\(|INSERT INTO channel_log/i, path);

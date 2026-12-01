@@ -66,6 +66,7 @@
     busy = false,
     authError = '',
     skipTargetId = $bindable<SkipLinkTargetId>('main-content'),
+    settingsButtonRef = $bindable<HTMLButtonElement | null>(null),
     resolveSenderName,
     onselectorganization,
     onsettings,
@@ -82,9 +83,10 @@
     busy?: boolean
     authError?: string
     skipTargetId?: SkipLinkTargetId
+    settingsButtonRef?: HTMLButtonElement | null
     resolveSenderName?: (senderId: string) => string
     onselectorganization?: (id: string) => void
-    onsettings?: () => void
+    onsettings?: (e: MouseEvent) => void
     onsignout?: () => void
     onannounce?: (message: string) => void
     searchSource?: SearchSource
@@ -724,6 +726,31 @@
     })
   }
 
+  export function focusSettingsFallback(): boolean {
+    if (!(isPhone && effectiveMobileLevel !== 'channels') && focusIfVisible(settingsButtonRef)) {
+      return true
+    }
+    if (isPhone && effectiveMobileLevel === 'panel') {
+      if (activeReplyMessageId) {
+        if (focusIfVisible(replyComposerRef ?? document.querySelector<HTMLElement>('#panel-content textarea'))) {
+          return true
+        }
+      }
+      return focusIfVisible(panelHeadingRef) || focusIfVisible(document.getElementById('panel-content'))
+    }
+    if (isPhone && effectiveMobileLevel === 'channels') {
+      return focusIfVisible(channelListHeadingRef) || focusIfVisible(document.getElementById('channel-content'))
+    }
+    if (searchOpen) {
+      if (focusIfVisible(searchInputRef) || focusIfVisible(searchResultsHeadingRef)) {
+        return true
+      }
+    } else if (focusIfVisible(mainComposerRef) || focusIfVisible(mainHeadingRef)) {
+      return true
+    }
+    return focusIfVisible(document.getElementById(currentSkipTargetId))
+  }
+
   function resolveSearchContext(hit: SearchHit): string {
     const channelId = hit.message.channel_id
     if (hit.channel_kind === 'dm') {
@@ -951,7 +978,7 @@
 
     <div class="rail__bottom">
       {#if onsettings}
-        <Button variant="icon" ariaLabel="設定" onclick={onsettings}>⚙</Button>
+        <Button bind:buttonRef={settingsButtonRef} variant="icon" ariaLabel="設定" onclick={onsettings}>⚙</Button>
       {/if}
       {#if onsignout}
         <Button variant="icon" ariaLabel="ログアウト" disabled={busy} onclick={onsignout}>⇥</Button>

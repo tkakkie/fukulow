@@ -28,8 +28,9 @@ pub use owner::{
     validate_server_version,
 };
 pub(crate) use ready::ready;
+pub(crate) use transaction::detached_query;
 pub use transaction::read_only;
-use transaction::{Access, Discard, TransactionConnection, transaction};
+use transaction::{Access, Discard, transaction};
 
 #[cfg(test)]
 pub(crate) mod test_support;

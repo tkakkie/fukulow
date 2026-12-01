@@ -1,44 +1,9 @@
-use super::super::{channel, member};
+use super::{organizations, seed};
 use crate::messages::receipts::{self, Purge, ReclaimOutcome};
 use sqlx::PgPool;
 use std::{collections::VecDeque, time::Duration};
 use tracing::instrument::WithSubscriber;
 use uuid::Uuid;
-
-async fn organizations(pool: &PgPool, count: u128) -> Vec<Uuid> {
-    let ids: Vec<_> = (1..=count).map(Uuid::from_u128).collect();
-    sqlx::query(
-        "INSERT INTO organizations (organization_id, name)
-         SELECT id, 'Organization' FROM unnest($1::uuid[]) AS org(id)",
-    )
-    .bind(&ids)
-    .execute(pool)
-    .await
-    .unwrap();
-    ids
-}
-
-async fn seed(pool: &PgPool, org: Uuid, expired: i32, fresh: i32) {
-    let actor = Uuid::new_v4();
-    let channel_id = Uuid::new_v4();
-    member(pool, org, actor).await;
-    channel(pool, org, channel_id, actor, false).await;
-    sqlx::query(
-        "INSERT INTO operation_receipts (organization_id, actor, operation_id, kind, channel_id,
-                                        target_id, intent_digest, outcome_version, outcome_deleted, created_at)
-         SELECT $1, $2, gen_random_uuid(), 'edit', $3, gen_random_uuid(), sha256('x'::bytea), 1, false,
-                CASE WHEN n <= $4 THEN now() - interval '8 days' ELSE now() END
-         FROM generate_series(1, $4 + $5) AS n",
-    )
-    .bind(org)
-    .bind(actor)
-    .bind(channel_id)
-    .bind(expired)
-    .bind(fresh)
-    .execute(pool)
-    .await
-    .unwrap();
-}
 
 async fn remaining(pool: &PgPool, org: Uuid) -> i64 {
     sqlx::query_scalar("SELECT count(*) FROM operation_receipts WHERE organization_id=$1")
@@ -53,6 +18,213 @@ async fn tick(purge: &mut Purge, pool: &PgPool) -> ReclaimOutcome {
     purge
         .tick(pool, Duration::from_secs(30), Duration::from_secs(60))
         .await
+}
+
+#[fukulow_test::test]
+async fn discovery_statement_count(pool: PgPool) {
+    organizations(&pool, 32).await;
+    let app = crate::test_app_pool(pool).await;
+    let output = crate::observability::tests::Capture::default();
+    let subscriber = tracing_subscriber::fmt()
+        .json()
+        .with_max_level(tracing::Level::DEBUG)
+        .with_writer(output.clone())
+        .finish();
+    assert_eq!(
+        tick(&mut Purge::default(), &app)
+            .with_subscriber(subscriber)
+            .await,
+        ReclaimOutcome::Complete
+    );
+
+    // SQLx emits one event per execution, including transaction control.
+    let events = output.events();
+    assert!(
+        !events.iter().any(|event| event["level"] == "WARN"),
+        "{}",
+        output.text()
+    );
+    let executions = events
+        .iter()
+        .filter(|event| event["target"] == "sqlx::query");
+    let statements: Vec<_> = executions
+        .clone()
+        .flat_map(|event| {
+            let fields = &event["fields"];
+            let sql = fields["db.statement"].as_str().unwrap();
+            let sql = if sql.is_empty() {
+                fields["summary"].as_str().unwrap()
+            } else {
+                sql
+            };
+            sql.split(';')
+                .map(str::trim)
+                .filter(|part| !part.is_empty())
+        })
+        .collect();
+    assert_eq!(statements.len(), 33);
+    assert_eq!(executions.count(), 33);
+    assert_eq!(
+        statements
+            .iter()
+            .filter(|sql| sql.contains("fukulow_receipt_discovery_organizations"))
+            .count(),
+        1
+    );
+    assert_eq!(
+        statements
+            .iter()
+            .filter(|sql| sql.contains("FROM operation_receipts"))
+            .count(),
+        32
+    );
+}
+
+fn assert_discovery_warning(output: &crate::observability::tests::Capture, reason: &str) {
+    let events = output.events();
+    assert_eq!(events.len(), 1, "{}", output.text());
+    assert_eq!(events[0]["level"], "WARN");
+    assert_eq!(
+        events[0]["fields"],
+        serde_json::json!({
+            "event": "database_failure",
+            "operation": "operation_receipts_discovery",
+            "reason": reason,
+        })
+    );
+}
+
+#[fukulow_test::test]
+async fn discovery_logs_timeout(pool: PgPool) {
+    let org = organizations(&pool, 1).await[0];
+    seed(&pool, org, 1, 0).await;
+    let app = crate::test_app_pool(pool.clone()).await;
+    // A table lock can block planning before the context CTE arms the timer.
+    sqlx::query(
+        "ALTER POLICY org_isolation ON operation_receipts
+         USING (organization_id = NULLIF(current_setting('fukulow.organization_id', true), '')::uuid
+                AND (SELECT pg_advisory_xact_lock(1278)) IS NOT NULL)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut lock = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(1278)")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+
+    let error = tokio::time::timeout(Duration::from_secs(5), receipts::has_expired(&app, org))
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(
+        error.as_database_error().unwrap().code().as_deref(),
+        Some("25P04")
+    );
+
+    // Exercise the scheduler deadline and the database transaction timeout.
+    for budget in [Duration::ZERO, Duration::from_secs(30)] {
+        let output = crate::observability::tests::Capture::default();
+        assert_eq!(
+            Purge::default()
+                .tick(&app, budget, Duration::from_secs(60))
+                .with_subscriber(output.subscriber())
+                .await,
+            ReclaimOutcome::Complete
+        );
+        assert_discovery_warning(&output, "timeout");
+    }
+    lock.rollback().await.unwrap();
+    assert!(receipts::has_expired(&app, org).await.unwrap());
+}
+
+#[fukulow_test::test]
+async fn discovery_logs_db_error(pool: PgPool) {
+    organizations(&pool, 1).await;
+    let app = crate::test_app_pool(pool.clone()).await;
+    sqlx::query("REVOKE SELECT ON operation_receipts FROM fukulow_sqlx_test_app")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let output = crate::observability::tests::Capture::default();
+    assert_eq!(
+        tick(&mut Purge::default(), &app)
+            .with_subscriber(output.subscriber())
+            .await,
+        ReclaimOutcome::Complete
+    );
+    assert_discovery_warning(&output, "error");
+}
+
+#[fukulow_test::test]
+async fn probe_scope_clears_on_reuse(pool: PgPool) {
+    let orgs = organizations(&pool, 3).await;
+    let (local, foreign, fresh) = (orgs[0], orgs[1], orgs[2]);
+    seed(&pool, local, 1, 1).await;
+    seed(&pool, foreign, 1, 0).await;
+    seed(&pool, fresh, 0, 1).await;
+    let app = crate::test_app_pool(pool.clone()).await;
+    // #314: each plan mode on one reused backend, past the generic-plan switch.
+    for mode in ["force_custom_plan", "force_generic_plan"] {
+        let single = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .after_connect(move |connection, _| {
+                Box::pin(async move {
+                    sqlx::query(&format!("SET plan_cache_mode={mode}"))
+                        .execute(connection)
+                        .await
+                        .map(|_| ())
+                })
+            })
+            .connect_with(app.connect_options().as_ref().clone())
+            .await
+            .unwrap();
+        let clean = async || -> (i32, Option<String>, String, String, i64) {
+            sqlx::query_as("SELECT pg_backend_pid(), NULLIF(current_setting('fukulow.organization_id', true), ''), current_setting('transaction_timeout'), current_setting('plan_cache_mode'), (SELECT count(*) FROM operation_receipts)")
+                .fetch_one(&single).await.unwrap()
+        };
+        let before = clean().await;
+        assert!(before.1.is_none(), "{mode}");
+        assert_eq!(before.3, mode);
+        assert_eq!(before.4, 0, "{mode}: unset scope denies");
+        for org in [foreign, local, fresh].into_iter().cycle().take(12) {
+            assert_eq!(
+                receipts::has_expired(&single, org).await.unwrap(),
+                org != fresh,
+                "{mode}: {org}"
+            );
+            assert_eq!(
+                clean().await,
+                before,
+                "{mode}: same backend with no leftover scope or deadline"
+            );
+        }
+        single.close().await;
+    }
+    sqlx::query("ALTER POLICY org_isolation ON operation_receipts USING (false)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    for mode in ["force_custom_plan", "force_generic_plan"] {
+        let single = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with(app.connect_options().as_ref().clone())
+            .await
+            .unwrap();
+        sqlx::query(&format!("SET plan_cache_mode={mode}"))
+            .execute(&single)
+            .await
+            .unwrap();
+        for _ in 0..6 {
+            assert!(
+                !receipts::has_expired(&single, foreign).await.unwrap(),
+                "{mode}: policy denial"
+            );
+        }
+        single.close().await;
+    }
 }
 
 async fn assert_reclamation(
@@ -187,7 +359,7 @@ async fn purge_keeps_timed_out_batch_queued(pool: PgPool) {
         seed(&pool, org, 1, 0).await;
     }
     let app = crate::test_app_pool(pool.clone()).await;
-    let lock = block_receipt_delete(&pool, blocked).await;
+    let lock = block_receipt_delete(&pool, blocked, None).await;
 
     let mut purge = Purge::default();
     tick(&mut purge, &app).await;
@@ -202,13 +374,25 @@ async fn purge_keeps_timed_out_batch_queued(pool: PgPool) {
     assert_eq!(remaining(&pool, blocked).await, 0);
 }
 
+/// With `arm_timeout`, the trigger arms a real database timeout only when the DELETE meets
+/// the held lock; without it, the production transaction timeout must end the wait.
 async fn block_receipt_delete(
     pool: &PgPool,
     blocked: Uuid,
+    arm_timeout: Option<u32>,
 ) -> sqlx::Transaction<'static, sqlx::Postgres> {
+    let arm = arm_timeout
+        .map(|timeout_ms| format!("SET LOCAL transaction_timeout = {timeout_ms};"))
+        .unwrap_or_default();
     sqlx::raw_sql(&format!(
         "CREATE FUNCTION block_receipt_delete() RETURNS trigger LANGUAGE plpgsql AS $$
-         BEGIN PERFORM pg_advisory_xact_lock(883); RETURN OLD; END $$;
+         BEGIN
+             IF NOT pg_try_advisory_xact_lock(883) THEN
+                 {arm}
+                 PERFORM pg_advisory_xact_lock(883);
+             END IF;
+             RETURN OLD;
+         END $$;
          CREATE TRIGGER block_receipt_delete BEFORE DELETE ON operation_receipts
          FOR EACH ROW WHEN (OLD.organization_id = '{blocked}')
          EXECUTE FUNCTION block_receipt_delete();"
@@ -233,9 +417,9 @@ async fn purge_reports_batch_timeout(pool: PgPool) {
         seed(&pool, org, 1, 0).await;
     }
     let app = crate::test_app_pool(pool.clone()).await;
-    let lock = block_receipt_delete(&pool, blocked).await;
+    let lock = block_receipt_delete(&pool, blocked, Some(receipts::PURGE_TX_TIMEOUT_MS)).await;
     let output = crate::observability::tests::Capture::default();
-    let mut purge = Purge::default();
+    let mut purge = Purge::without_transaction_timeout();
     assert_eq!(
         tick(&mut purge, &app)
             .with_subscriber(output.subscriber())

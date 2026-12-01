@@ -84,13 +84,15 @@ for(const failSeed of [false,true])test(failSeed?'local executor retains timing 
   t.after(()=>{for(const root of roots)rmSync(root,{recursive:true,force:true});});
   const patch=createHash('sha256').update(readFileSync(import.meta.dirname+'/pool-overhead-baseline.patch')).digest('hex');
   const timing='{"kind":"organization","organization":0,"durationMs":123}\n';
-  const running=run({target:'local',pilot:true,pilotSeconds:30,loadScale:'1/50',app:'app',db:'db',generator:'generator',sha:testImage.revision,imageId:testImage.imageId,output,scenario:'pool-overhead',mode:'formal',attempts:3,reviewedPatchSha256:patch},{on:()=>{},off:()=>{},transfer:async()=>{throw new Error('No image transfer on shared daemon');},exec:async command=>{
+  const running=run({target:'local',pilot:true,pilotSeconds:30,loadScale:'1/50',app:'app',db:'db',generator:'generator',sha:testImage.revision,imageId:testImage.imageId,output,scenario:'pool-overhead',mode:'formal',attempts:3,reviewedPatchSha256:patch},{vmLogDirectory:dir+'/vm',on:()=>{},off:()=>{},transfer:async()=>{throw new Error('No image transfer on shared daemon');},exec:async command=>{
     assert.ok(command.timeout);assert.ok(!['ssh','scp','timeout'].includes(command.program));
     events.push(command.program+' '+command.args.join(' '));
-    if(command.program==='docker') {
+    if(command.program==='docker' && command.args[0]==='image') {
       assert.deepEqual(command.args,['image','inspect',testImage.imageId]);
       return {code:0,stdout:JSON.stringify(inspectImage())};
     }
+    // The instrumentation suite exercises the collectors. This fixture only tests local orchestration.
+    if(['docker','iostat','vm_stat','log'].includes(command.program)||command.args[1]?.includes('docker logs --follow'))return {code:1,stdout:''};
     const invocation=command.program==='sh'?/NODE_EXTRA_CA_CERTS='([^']+)\/ca.crt'.*dms-formal-host.ts' '([^']+)'/.exec(command.args[1]!):undefined;
     if(!invocation)return execute(command);
     const [,root,op]=invocation;roots.add(root!.replace(/\/(app|db|generator)$/,''));

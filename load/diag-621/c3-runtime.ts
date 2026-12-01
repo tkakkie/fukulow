@@ -37,9 +37,9 @@ export function runtime(deadline: number, pg: string, label: string, signal: Abo
   }
   const sqlArgs = (db: string, role: string) => ['exec', '-i', pg, 'psql', '-X', '-qAt', '-v', 'ON_ERROR_STOP=1', '-U', role, '-d', db];
   const sql = (db: string, query: string, operation: string, role = 'fukulow') => docker(operation, sqlArgs(db, role), query);
-  const asyncSQL = async (db: string, query: string) => {
+  const asyncSQL = async (db: string, query: string, before?: string) => {
     try {
-      return (await exec('docker', [...sqlArgs(db, 'fukulow'), '-c', query], { timeout: Math.min(5000, active()), maxBuffer, signal })).stdout.trim();
+      return (await exec('docker', [...sqlArgs(db, 'fukulow'), ...(before === undefined ? [] : ['-c', before]), '-c', query], { timeout: Math.min(5000, active()), maxBuffer, signal })).stdout.trim();
     } catch { throw new Error('maintenance observation unavailable'); }
   };
   function task(args: string[], path: string) {

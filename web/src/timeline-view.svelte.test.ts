@@ -1,11 +1,13 @@
 import { flushSync, mount, tick, unmount } from 'svelte'
 import { describe, expect, it, vi } from 'vitest'
-import { MAIN_MESSAGE_LIMIT } from './protocol-types'
-import { channel, fakeNetwork, ok, record, settle } from './adapter-test-helpers.svelte'
+import { MAIN_MESSAGE_LIMIT, REPLY_MESSAGE_LIMIT } from './protocol-types'
+import { channel, fakeNetwork, ok, record, sentBy, settle } from './adapter-test-helpers.svelte'
+import { repliesAdapter } from './replies.svelte'
 import type { SearchPresentation } from './search-anchor.svelte'
 import { createSession } from './session'
 import { syncAdapter } from './sync.svelte'
-import { buttonsByText, installMiniDom } from './svelte-dom-test-helpers'
+import { buttonsByText, installMiniDom, MiniDomEvent } from './svelte-dom-test-helpers'
+import ReplyPanel from './ReplyPanel.svelte'
 import Timeline from './Timeline.svelte'
 import TopicView from './TopicView.svelte'
 import { topicsAdapter, type TopicsAdapter } from './topics.svelte'
@@ -13,6 +15,178 @@ import { unreadAdapter } from './unread.svelte'
 import { deferred } from './unread-test-helpers'
 
 const dom = installMiniDom()
+
+it('keeps a full Main projection attached when an own send re-pins before the next scroll event (#1274)', async () => {
+  const net = fakeNetwork()
+  const messages = Array.from({ length: MAIN_MESSAGE_LIMIT }, (_, i) => record(i + 1, 'A'))
+  const history_generation = messages[0].history_generation
+  net.pages.A = ok({ history_generation, as_of_seq: MAIN_MESSAGE_LIMIT, messages, has_more: false })
+  const session = createSession({ selfId: 'me', onEnded: vi.fn(), ...net.options() })
+  net.lists[0].resolve(ok({ history_generation, channels: [channel('A')] }))
+  const host = dom.doc.createElement('div')
+  dom.doc.body.appendChild(host)
+  try {
+    net.socket.onReady()
+    await settle()
+    await session.sync.watch('A')
+    net.subscribed('A', MAIN_MESSAGE_LIMIT)
+    await settle()
+    expect(session.topics.get('A').lines).toHaveLength(MAIN_MESSAGE_LIMIT)
+
+    const ch = syncAdapter(session.sync).channel('A')
+    const topics = topicsAdapter(session.topics, 'A')
+    const setMainPinned = vi.spyOn(topics, 'setMainPinned')
+    const instance = mount(Timeline, {
+      target: host as unknown as Element,
+      props: { channel: ch, topics, channelId: 'A', selfId: 'me' },
+    })
+    try {
+      await settle()
+      const scroll = host.querySelector('.timeline-scroll')!
+      scroll.scrollHeight = 4000
+      scroll.clientHeight = 600
+      scroll.scrollTop = 1000
+      scroll.dispatchEvent(new MiniDomEvent('scroll'))
+      expect(setMainPinned).toHaveBeenLastCalledWith(false)
+
+      ch.setDraft('own Message')
+      host.querySelector('form')!.dispatchEvent(new MiniDomEvent('submit', { bubbles: true, cancelable: true }))
+      await settle()
+      const send = net.sends[0]
+      const confirmed = sentBy('me', MAIN_MESSAGE_LIMIT + 1, send.body.client_message_id, send.body.body)
+      // Confirm after pending sync, before HTTP completion or another DOM scroll event.
+      net.event({ type: 'message', seq: confirmed.created_seq, kind: 'create', message: confirmed })
+      try {
+        expect(session.topics.get('A').main.hasNewer).toBe(false)
+        expect(session.topics.get('A').lines.at(-1)).toMatchObject({ kind: 'message', message: { id: confirmed.id } })
+      } finally {
+        send.resolve(ok(confirmed))
+        await settle()
+      }
+    } finally {
+      await unmount(instance)
+    }
+  } finally {
+    session.close()
+  }
+})
+
+it('keeps the active Topic pin in sync across Search and a Topic switch (#1274)', async () => {
+  const net = fakeNetwork()
+  const first = { ...record(1, 'A'), topic_id: 'T1' }
+  const second = { ...record(2, 'A'), topic_id: 'T2' }
+  const { history_generation } = first
+  net.pages.A = ok({ history_generation, as_of_seq: 2, messages: [first, second], has_more: false })
+  const session = createSession({ selfId: 'me', onEnded: vi.fn(), ...net.options() })
+  net.lists[0].resolve(ok({ history_generation, channels: [channel('A')] }))
+  const host = dom.doc.createElement('div')
+  dom.doc.body.appendChild(host)
+  try {
+    net.socket.onReady()
+    await settle()
+    await session.sync.watch('A')
+    net.subscribed('A', 2)
+    await settle()
+    const topics = topicsAdapter(session.topics, 'A')
+    const setTopicPinned = vi.spyOn(topics, 'setTopicPinned')
+    const props = $state({
+      channel: syncAdapter(session.sync).channel('A'), topics, channelId: 'A',
+      topicId: 'T1', topicName: 'T1', selfId: 'me', search: undefined as SearchPresentation | undefined,
+    })
+    const instance = mount(TopicView, { target: host as unknown as Element, props })
+    try {
+      await settle()
+      setTopicPinned.mockClear()
+      const target = { channelId: 'A', topicId: 'T1', messageId: first.id, createdSeq: 1 }
+      props.search = {
+        target,
+        view: {
+          target, visit: Symbol('search'), status: 'ready', lines: [], messages: [first], reply: undefined,
+          hasOlder: false, hasNewer: false, detached: false, paging: false, pageError: undefined, asOfSeq: 2,
+        },
+        loadOlder: async () => {}, loadNewer: async () => {}, retry: async () => {}, latest: () => {},
+      }
+      await settle()
+      const scroll = host.querySelector('.topic-view__scroll')!
+      scroll.scrollHeight = 4000
+      scroll.clientHeight = 600
+      scroll.scrollTop = 1000
+      scroll.dispatchEvent(new MiniDomEvent('scroll'))
+      expect(setTopicPinned).not.toHaveBeenCalled()
+
+      props.search = undefined
+      props.topicId = props.topicName = 'T2'
+      await settle()
+      expect(setTopicPinned).toHaveBeenLastCalledWith('T2', true)
+      expect(setTopicPinned.mock.calls.every(([topicId]) => topicId === 'T2')).toBe(true)
+    } finally {
+      await unmount(instance)
+    }
+  } finally {
+    session.close()
+  }
+})
+
+it('keeps a full Reply window attached when an own Reply is confirmed before the next scroll event (#1274)', async () => {
+  const net = fakeNetwork()
+  const root = record(1, 'A')
+  const replyToRoot = { reply_to: root.id, reply_root_id: root.id }
+  const messages = [root, ...Array.from({ length: REPLY_MESSAGE_LIMIT - 1 }, (_, i) => ({
+    ...record(i + 2, 'A'), ...replyToRoot,
+  }))]
+  const { history_generation } = root
+  net.pages.A = ok({ history_generation, as_of_seq: REPLY_MESSAGE_LIMIT, messages, has_more: false })
+  const session = createSession({ selfId: 'me', onEnded: vi.fn(), ...net.options() })
+  net.lists[0].resolve(ok({ history_generation, channels: [channel('A')] }))
+  const host = dom.doc.createElement('div')
+  dom.doc.body.appendChild(host)
+  try {
+    net.socket.onReady()
+    await settle()
+    await session.sync.watch('A')
+    net.subscribed('A', REPLY_MESSAGE_LIMIT)
+    const replies = repliesAdapter(session.replies, 'A')
+    await replies.open(root)
+    const ch = syncAdapter(session.sync).channel('A')
+    const setPinned = vi.spyOn(replies, 'setPinned')
+    const instance = mount(ReplyPanel, { target: host as unknown as Element, props: {
+      channel: ch, replies, channelId: 'A', anchorMessageId: root.id, resolvedAnchor: root, selfId: 'me',
+    } })
+    try {
+      await settle()
+      expect(session.replies.get('A').messages).toHaveLength(REPLY_MESSAGE_LIMIT)
+      const scroll = host.querySelector('.reply-panel__scroll')!
+      scroll.scrollHeight = 4000
+      scroll.clientHeight = 600
+      scroll.scrollTop = 1000
+      scroll.dispatchEvent(new MiniDomEvent('scroll'))
+      expect(setPinned).toHaveBeenLastCalledWith(false)
+
+      ch.reply(root.id).setDraft('own Reply')
+      host.querySelector('form')!.dispatchEvent(new MiniDomEvent('submit', { bubbles: true, cancelable: true }))
+      await settle()
+      const send = net.sends[0]
+      const confirmed = {
+        ...sentBy('me', REPLY_MESSAGE_LIMIT + 1, send.body.client_message_id, send.body.body), ...replyToRoot,
+      }
+      // Keep the HTTP send pending and deliver confirmation without another DOM scroll event.
+      net.event({ type: 'message', seq: confirmed.created_seq, kind: 'create', message: confirmed })
+      try {
+        const view = session.replies.get('A')
+        expect(view.hasNewer).toBe(false)
+        expect(view.messages).toHaveLength(REPLY_MESSAGE_LIMIT)
+        expect(view.messages.at(-1)?.id).toBe(confirmed.id)
+      } finally {
+        send.resolve(ok(confirmed))
+        await settle()
+      }
+    } finally {
+      await unmount(instance)
+    }
+  } finally {
+    session.close()
+  }
+})
 
 describe('Timeline and TopicView controller regressions (#842)', () => {
   it.each(['Timeline', 'TopicView'] as const)(

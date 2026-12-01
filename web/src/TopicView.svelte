@@ -169,7 +169,11 @@
     ),
   )
 
-  const scrollController = createTimelineScrollController()
+  const scrollController = createTimelineScrollController({
+    setProjectionPinned: (pinned) => {
+      if (!search) topics.setTopicPinned(topicId, pinned)
+    },
+  })
   const subscribeScroll = createSubscriber((update) => scrollController.subscribe(update))
   const scrollView = $derived.by(() => {
     subscribeScroll()
@@ -248,7 +252,6 @@
   function handleScroll() {
     if (awaitingInitialSenders) return
     handleTimelineContainerScroll(scrollEl, scrollController)
-    topics.setTopicPinned(topicId, scrollController.get().pinned)
     reportPresented()
   }
 

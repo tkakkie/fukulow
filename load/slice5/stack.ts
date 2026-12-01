@@ -79,7 +79,7 @@ async function post(base: string, path: string, body: unknown, expected: number,
 }
 
 // #196 B shape: 1 Organization, 4,000 Members with Sessions, 200 public Channels, a second-Organization reader.
-export async function seed(stack: Stack, shape: { members: number; channels: number } = fixture): Promise<Seeded & { owner: string }> {
+export async function seed(stack: Pick<Stack, 'base' | 'env' | 'sql'>, shape: { members: number; channels: number } = fixture): Promise<Seeded & { owner: string }> {
   const password = randomUUID();
   const setup: SetupRequest = { email: 'seed@example.invalid', password, name: 'Load Owner', organization_name: 'Organization A', setup_token: stack.env.LOAD_SETUP_TOKEN! };
   await post(stack.base, '/api/v1/setup', setup, 201);

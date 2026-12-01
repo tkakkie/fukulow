@@ -1,4 +1,4 @@
-.PHONY: api load load-record load-throughput load-image load-signin load-signin-owner load-proxy-compare
+.PHONY: api load load-record load-throughput load-subscriptions load-image load-signin load-signin-owner load-proxy-compare
 api:
 	cargo run --locked --quiet -p fukulow-server --bin openapi > openapi.json
 	npx --yes --package=openapi-typescript@7.13.0 openapi-typescript openapi.json --root-types --root-types-no-schema-prefix -o web/src/api-schema.d.ts
@@ -31,7 +31,9 @@ load:
 		-e LOAD_LEGACY -e LOAD_ALLOW_REJECTIONS -e LOAD_RECONNECT -e LOAD_RECONNECT_STORM -e CONNECT_BATCH \
 		-e CONNECT_INTERVAL_MS -e REQUEST_TIMEOUT_SECONDS -e PUBLISH_CHANNELS \
 		-e THROUGHPUT_SCENARIO -e THROUGHPUT_RATES -e THROUGHPUT_STEP_SECONDS -e THROUGHPUT_MEMBERS \
-		-e THROUGHPUT_VUS -e THROUGHPUT_MAX_VUS -e THROUGHPUT_BODIES $(call shell_quote,$(K6_IMAGE)) run $(call shell_quote,$(LOAD_SCRIPT))
+		-e THROUGHPUT_VUS -e THROUGHPUT_MAX_VUS -e THROUGHPUT_BODIES -e SUBSCRIPTION_SOCKETS -e POPULAR_CHANNELS \
+		-e CONCENTRATED_PERCENT -e HANDSHAKE_CONCURRENCY -e OUTCOME_TIMEOUT_SECONDS -e BARRIER_HOLD_SECONDS \
+		$(call shell_quote,$(K6_IMAGE)) run $(call shell_quote,$(LOAD_SCRIPT))
 
 # Isolated Docker baseline with resource/SQL snapshots; artifacts default to /private/tmp.
 load-record:
@@ -40,6 +42,12 @@ load-record:
 # Stepped open-model writes; THROUGHPUT_SCENARIO=many (default) or hot.
 load-throughput:
 	LOAD_SCRIPT=load/throughput.ts node load/record.ts
+
+# #530 manual subscription burst, outside CI: SUBSCRIPTION_SOCKETS=512 CHANNELS=32 POPULAR_CHANNELS=4
+# CONCENTRATED_PERCENT=50 HANDSHAKE_CONCURRENCY=32 OUTCOME_TIMEOUT_SECONDS=30 BARRIER_HOLD_SECONDS=65.
+# results.json `subscriptions`: outcomes, latency, attribution (refused unless server aggregates bracket the burst), pool, CPU.
+load-subscriptions:
+	LOAD_SCRIPT=load/subscriptions.ts node load/record.ts
 
 load-image:
 	@echo $(call shell_quote,$(K6_IMAGE))

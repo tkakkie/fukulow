@@ -1,7 +1,7 @@
-use super::{BATCH_ROWS, has_expired, purge};
+use super::{BATCH_ROWS, PURGE_TX_TIMEOUT_MS, has_expired_with_timeout, purge_with_timeout};
 use crate::{
-    auth::members::next_maintenance_organization, observability::RECEIPT_PURGE_MEASUREMENT_TARGET,
-    shutdown::Shutdown,
+    auth::members::receipt_discovery_organizations,
+    observability::RECEIPT_PURGE_MEASUREMENT_TARGET, shutdown::Shutdown,
 };
 use sqlx::PgPool;
 use std::{
@@ -11,10 +11,15 @@ use std::{
 use tokio::time::{Instant, timeout_at};
 use uuid::Uuid;
 
-const DISCOVERY_LIMIT: usize = 32;
 const BATCH_LIMIT: usize = 10;
 const DISCOVERY_BUDGET: Duration = Duration::from_millis(100);
 const TICK_BUDGET: Duration = Duration::from_millis(250);
+
+fn transaction_timed_out(error: &sqlx::Error) -> bool {
+    error
+        .as_database_error()
+        .is_some_and(|error| error.code().as_deref() == Some("25P04"))
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub(in crate::messages) enum ReclaimOutcome {
@@ -26,34 +31,47 @@ pub(in crate::messages) enum ReclaimOutcome {
     Failed,
 }
 
-#[derive(Default)]
 pub(in crate::messages) struct Purge {
     after: Option<Uuid>,
     queue: VecDeque<Uuid>,
     queued: HashSet<Uuid>,
+    transaction_timeout_ms: u32,
+}
+
+impl Default for Purge {
+    fn default() -> Self {
+        Self {
+            after: None,
+            queue: VecDeque::new(),
+            queued: HashSet::new(),
+            transaction_timeout_ms: PURGE_TX_TIMEOUT_MS,
+        }
+    }
 }
 
 impl Purge {
+    #[cfg(test)]
+    pub(in crate::messages) fn without_transaction_timeout() -> Self {
+        Self {
+            transaction_timeout_ms: 0,
+            ..Self::default()
+        }
+    }
+
     #[cfg(test)]
     pub(in crate::messages) fn is_queued(&self, organization: Uuid) -> bool {
         self.queue.contains(&organization) && self.queued.contains(&organization)
     }
 
     async fn discover(&mut self, pool: &PgPool) -> Result<bool, sqlx::Error> {
-        let mut first = None;
         let mut wrapped = false;
-        for _ in 0..DISCOVERY_LIMIT {
-            let Some(org) = next_maintenance_organization(pool, self.after).await? else {
-                break;
-            };
-            if first == Some(org) {
-                break;
-            }
-            first.get_or_insert(org);
+        for org in receipt_discovery_organizations(pool, self.after).await? {
             // Advance before I/O so a failed or timed-out probe still yields its turn.
             wrapped |= self.after.is_some_and(|after| org <= after);
             self.after = Some(org);
-            if !self.queued.contains(&org) && has_expired(pool, org).await? {
+            if !self.queued.contains(&org)
+                && has_expired_with_timeout(pool, org, self.transaction_timeout_ms).await?
+            {
                 self.queued.insert(org);
                 self.queue.push_back(org);
             }
@@ -68,13 +86,9 @@ impl Purge {
             };
             // Move to the tail before I/O so a timed-out batch still yields its turn.
             self.queue.rotate_left(1);
-            let deleted = match purge(pool, org).await {
+            let deleted = match purge_with_timeout(pool, org, self.transaction_timeout_ms).await {
                 Ok(deleted) => deleted,
-                Err(error)
-                    if error
-                        .as_database_error()
-                        .is_some_and(|error| error.code().as_deref() == Some("25P04")) =>
-                {
+                Err(error) if transaction_timed_out(&error) => {
                     return Ok(ReclaimOutcome::BatchTimedOut {
                         organization: org,
                         committed_batches,
@@ -99,8 +113,13 @@ impl Purge {
         let start = Instant::now();
         let wrapped = match timeout_at(start + discovery_budget, self.discover(pool)).await {
             Ok(Ok(wrapped)) => wrapped,
-            _ => {
-                tracing::warn!(target: "fukulow", event = "database_failure", operation = "operation_receipts_discovery");
+            failure => {
+                let reason = match failure {
+                    Err(_) | Ok(Err(sqlx::Error::PoolTimedOut)) => "timeout",
+                    Ok(Err(error)) if transaction_timed_out(&error) => "timeout",
+                    _ => "error",
+                };
+                tracing::warn!(target: "fukulow", event = "database_failure", operation = "operation_receipts_discovery", reason);
                 false
             }
         };
@@ -130,7 +149,7 @@ impl Purge {
     }
 }
 
-/// The runtime role calls the existing maintenance SECURITY DEFINER for
+/// The runtime role calls the maintenance page SECURITY DEFINER for
 /// Organization IDs only. Receipt probes and deletes run under scoped RLS.
 ///
 /// Each one-second tick allows 250 ms total, at most 100 ms for 32 discoveries

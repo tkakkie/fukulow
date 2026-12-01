@@ -29,6 +29,7 @@ pub enum MessageError {
     ChainTooLarge,
     Conflict,
     AdmissionRejected,
+    PreparationFailed,
     ProjectionAdmissionRejected,
     /// Over the per-Member send limit: seconds until the next token.
     Throttled(u64),
@@ -76,9 +77,10 @@ impl MessageError {
             Self::ProjectionAdmissionRejected => Self::ProjectionAdmissionRejected,
             Self::Throttled(seconds) => Self::Throttled(*seconds),
             Self::LimiterSaturated => Self::LimiterSaturated,
-            Self::Internal(_) | Self::DmDatabase(_) | Self::ReplayedFailure => {
-                Self::ReplayedFailure
-            }
+            Self::Internal(_)
+            | Self::DmDatabase(_)
+            | Self::PreparationFailed
+            | Self::ReplayedFailure => Self::ReplayedFailure,
         }
     }
 }
@@ -138,6 +140,10 @@ impl IntoResponse for MessageError {
             ),
             Self::Internal(error) => return ApiError::from(error).into_response(),
             Self::DmDatabase(error) => return ApiError::from(error).into_response(),
+            Self::PreparationFailed => {
+                crate::observability::internal_failure("other", "send_preparation");
+                (StatusCode::INTERNAL_SERVER_ERROR, "internal error")
+            }
             Self::ReplayedFailure => {
                 crate::observability::internal_failure("other", "send_replay");
                 (StatusCode::INTERNAL_SERVER_ERROR, "internal error")
