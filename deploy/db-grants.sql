@@ -27,6 +27,10 @@ BEGIN
         REVOKE ALL ON FUNCTION public.fukulow_next_maintenance_organization(uuid) FROM PUBLIC;
         GRANT EXECUTE ON FUNCTION public.fukulow_next_maintenance_organization(uuid) TO fukulow_app;
     END IF;
+    IF to_regprocedure('public.fukulow_receipt_discovery_organizations(uuid)') IS NOT NULL THEN
+        REVOKE ALL ON FUNCTION public.fukulow_receipt_discovery_organizations(uuid) FROM PUBLIC;
+        GRANT EXECUTE ON FUNCTION public.fukulow_receipt_discovery_organizations(uuid) TO fukulow_app;
+    END IF;
 END $$;
 -- SQLx creates its bookkeeping table after initdb; reapply after migrations.
 DO $$

@@ -7,9 +7,29 @@ import { boundedCommand } from './bench.ts';
 const frozen = snapshot();
 const document = {sha256:hash(JSON.stringify(frozen)),frozen};
 const recorded = (version: number) => JSON.parse(readFileSync(new URL(`./manifest-v${version}.json`,import.meta.url),'utf8'));
+const previousB1Manifest = 'manifest-b1-v14.json';
+function pinnedB1V14() {
+  const text = readFileSync(new URL(previousB1Manifest,import.meta.url),'utf8');
+  assert.equal(hash(text),'b07db612f78adede8866468342147f1e8c4303175357b7be4c0e37dcb5147851');
+  const v14 = JSON.parse(text);
+  assert.equal(v14.sha256,'e0d5523163abce12661b22a9590e61c80ee56b99bfcc6ac605621cef5093f288');
+  assert.equal(hash(JSON.stringify(v14.frozen)),v14.sha256);
+  return v14.frozen as typeof frozen;
+}
 test('checked-in current manifest matches the evaluation inputs',()=>{
-  assert.equal(manifestFile,'load/search-engines/manifest-b1-v14.json');
+  assert.equal(manifestFile,'load/search-engines/manifest-b1-v15.json');
   assert.equal(loadManifest().sha256,document.sha256);
+});
+test('B1 v15 records the receipt discovery grants with v14 schema and conditions',()=>{
+  const {version,date,sourceHashes,...conditions} = frozen;
+  const {version:previousVersion,date:previousDate,sourceHashes:previousSources,...previousConditions} = pinnedB1V14();
+  assert.equal(version,previousVersion+1);
+  assert.deepEqual([previousDate,date],['2026-11-27','2026-12-01']);
+  assert.deepEqual(conditions,previousConditions);
+  const before = new Map(previousSources.map(source=>[source.path,source.sha256]));
+  assert.deepEqual(sourceHashes.map(source=>source.path),[...before.keys()]);
+  assert.deepEqual(sourceHashes.filter(source=>before.get(source.path)!==source.sha256).map(source=>source.path),
+    ['.gitattributes','deploy/db-grants.sql','load/search-engines/manifest.ts','load/search-engines/summarize.ts']);
 });
 test('B1 v14 records the deploy grants with v13 conditions',()=>{
   const text = readFileSync(new URL('./manifest-v13.json',import.meta.url),'utf8');
@@ -17,7 +37,7 @@ test('B1 v14 records the deploy grants with v13 conditions',()=>{
   const v13 = JSON.parse(text);
   assert.equal(v13.sha256,'cc8c5649ad629649a24ed016524cafeac79b9de3238bef15a614714e53fe0b82');
   assert.equal(hash(JSON.stringify(v13.frozen)),v13.sha256);
-  const {version,date,sourceHashes,...conditions} = frozen;
+  const {version,date,sourceHashes,...conditions} = pinnedB1V14();
   const {version:previousVersion,date:previousDate,sourceHashes:previousSources,...previousConditions} = v13.frozen;
   assert.equal(version,previousVersion+1);
   assert.deepEqual([previousDate,date],['2026-11-20','2026-11-27']);
@@ -190,7 +210,7 @@ test('LF attributes cover exactly the frozen inputs and manifests',()=>{
   const attributes = readFileSync(new URL('../../.gitattributes',import.meta.url),'utf8')
     .split('\n').filter(line=>line && !line.startsWith('#'));
   assert.deepEqual(attributes,[...frozen.sourceHashes.map(source=>source.path),
-    'load/search-engines/manifest-v1.json','load/search-engines/manifest-v2.json','load/search-engines/manifest-v3.json','load/search-engines/manifest-v4.json','load/search-engines/manifest-v5.json','load/search-engines/manifest-v6.json','load/search-engines/manifest-v7.json','load/search-engines/manifest-v8.json','load/search-engines/manifest-v9.json','load/search-engines/manifest-v11.json','load/search-engines/manifest-v12.json','load/search-engines/manifest-v13.json',manifestFile]
+    'load/search-engines/manifest-v1.json','load/search-engines/manifest-v2.json','load/search-engines/manifest-v3.json','load/search-engines/manifest-v4.json','load/search-engines/manifest-v5.json','load/search-engines/manifest-v6.json','load/search-engines/manifest-v7.json','load/search-engines/manifest-v8.json','load/search-engines/manifest-v9.json','load/search-engines/manifest-v11.json','load/search-engines/manifest-v12.json','load/search-engines/manifest-v13.json',`load/search-engines/${previousB1Manifest}`,manifestFile]
     .sort().map(path=>`/${path} text eol=lf`));
 });
 test('manifest content tampering is refused',()=>{

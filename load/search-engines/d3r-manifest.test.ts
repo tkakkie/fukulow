@@ -49,8 +49,33 @@ test('the current d3r manifest freezes the approved settings and every productio
     ['load/search-engines/d3r/manifest.ts', sources.channels, sources.channelVisibility]);
 });
 
+function pinnedV27(): ReturnType<typeof loadManifest> {
+  const text = readFileSync(new URL('./manifest-v27.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '0d8d5cc951f0dbdc71fe6ecf60ce8aaf28f84587010f54a29ca4f6ef55f091dc');
+  const v27 = JSON.parse(text);
+  assert.equal(v27.sha256, '9739b647b3c285ba9afa19f820ea3bc0584da0fafd9850830355a12936465da5');
+  assert.equal(v27.sha256, hash(JSON.stringify(v27.frozen)));
+  return v27;
+}
+
+test('v28 records receipt discovery with v27 conditions', () => {
+  const {version, date, migrations, sourceHashes, ...conditions} = loadManifest().frozen;
+  const {version: previousVersion, date: previousDate, migrations: previousMigrations,
+    sourceHashes: previousSources, ...previousConditions} = pinnedV27().frozen;
+  assert.equal(version, previousVersion + 1);
+  assert.deepEqual([previousDate, date], ['2026-11-30', '2026-12-01']);
+  assert.deepEqual(conditions, previousConditions);
+  const added = 'server/migrations/202612010001_receipt_discovery_organizations.sql';
+  assert.deepEqual(migrations, [...previousMigrations, added].sort());
+  assert.deepEqual(sourceHashes.map(source => source.path), [...previousSources.map(source => source.path), added].sort());
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['.gitattributes', 'deploy/db-grants.sql', 'load/search-engines/d3r/manifest.ts', 'load/search-engines/manifest.ts',
+      'load/search-engines/summarize.ts', added, sources.context]);
+});
+
 test('v27 records pre-lock send term extraction and reference backfill with v26 conditions', () => {
-  const {version, date, sourceHashes, ...conditions} = loadManifest().frozen;
+  const {version, date, sourceHashes, ...conditions} = pinnedV27().frozen;
   const {version: previousVersion, date: previousDate, sourceHashes: previousSources, ...previousConditions} = pinnedV26().frozen;
   assert.equal(version, previousVersion + 1);
   assert.equal(previousDate, '2026-11-28');
