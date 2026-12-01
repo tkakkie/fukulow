@@ -81,7 +81,7 @@ export type Commit = { key: string; id: string; seq: number; termRows: number };
 
 export type RustCommit = Commit & { matchesTermBytes?: boolean; termHex?: string[] | null };
 
-export function rustCommittedRows(stack: Stack, seeded: Seeded, arm: 'S' | 'R', startSeq: number): RustCommit[] {
+export function rustCommittedRows(stack: Stack, seeded: Seeded, startSeq: number): RustCommit[] {
   const { where } = scope(seeded);
   // Compare bytea arrays inside PostgreSQL. Export the exact reference set once per window.
   return JSON.parse(stack.sql(`WITH committed AS MATERIALIZED (

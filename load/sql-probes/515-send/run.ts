@@ -123,6 +123,8 @@ async function runProbes(mode: Mode, p1Rust: boolean, out: string, chain: string
     if (p1Rust) saveComparison({ validity: 'INVALID', reason: `${active}: ${failure}` });
   } finally {
     const interrupted = Boolean(children.interruption());
+    // An interruption after the comparison was written still invalidates it.
+    if (p1Rust && interrupted && !failure) saveComparison({ validity: 'INVALID', reason: `${active}: interrupted` });
     save('status.json', { active, complete, sampling, failure, elapsedSeconds: (performance.now() - startedAt) / 1000,
       outcome: outcome({ failed: Boolean(failure), interrupted, sampling }),
       ...(p1Rust && { validity: interrupted || failure ? 'INVALID' : 'VALID' }) });

@@ -41,7 +41,7 @@ export async function runWindow(o: { arm: ProbeArm; p1Rust: boolean; body: Body;
   try {
     const seeded = await seed(stack);
     const readCommits = (seq: number): RustCommit[] => arm === 'S' || arm === 'R' ?
-      rustCommittedRows(stack, seeded, arm, seq) : committedRows(stack, seeded, arm, seq);
+      rustCommittedRows(stack, seeded, seq) : committedRows(stack, seeded, arm, seq);
     const { baseline, client } = await sampleAfterSetup(async () => {
       stack.sql('CREATE EXTENSION IF NOT EXISTS pg_stat_statements;');
       stack.sql(autovacuumSQL);
