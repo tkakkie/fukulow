@@ -1,53 +1,31 @@
 // Run under the Mac launcher after the applicable go.
 // node web/scripts/first-paint-startup-matrix.ts config.json --rehearsal
-// node web/scripts/first-paint-startup-matrix.ts config.json --formal <fp-gate.sh> <rehearsal-dir>
+// node web/scripts/first-paint-startup-matrix.ts config.json --formal <rehearsal-dir>
 // Config supplies out, seed (uint32), hostGuard (#955 runner with findForeign), and images.A/B (image, sha).
-import { execFileSync, spawnSync } from 'node:child_process'
-import { closeSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawn } from 'node:child_process'
+import { closeSync, mkdirSync, openSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { loadavg } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parseHostBusy } from '../../load/launcher/host-busy.ts'
-import { STARTUP_PATHS, STARTUP_PROFILES } from './first-paint-startup-cells.ts'
+import { checkStartupFaultReport } from './first-paint-eligibility.ts'
+import { SCORED_NAVIGATIONS, STARTUP_WARMUPS, type StartupAttempt } from './first-paint-startup-cells.ts'
+import { FORMAL_ROUNDS, MAX_VOID_ROUNDS, STARTUP_BASELINE_SHA, runStartupSchedule, startupCellId,
+  startupCellKey, startupCells, startupMatrix } from './first-paint-startup-schedule.ts'
+import { parseStartupFault } from './first-paint-startup-fault.ts'
+import { sameFault } from './first-paint-startup-treatment.ts'
+import { summarizeStartupMatrix } from './first-paint-startup-summary.ts'
 
-const conditions = {
-  F0: 'none', D1: 'delay:250', D2: 'delay:1000', D3: 'delay:3000', D4: 'delay:9000',
-  E1: 'status:500', E2: 'status:503', E3: 'abort', E4: 'invalid', T1: 'hang',
-} as const
-const arms = ['B', 'A'] as const
-const baselineSha = '6b425ae9821a1baa3745f5c42e1faa3520d5fd1a'
 const project = 'fukulow-fp1173'
-const scoredRuns = 5
-const warmupRuns = 12
-
 type Config = {
   out: string
   seed: number
   hostGuard: string
-  images: Record<typeof arms[number], { image: string; sha: string }>
-}
-
-export function startupMatrix(seed: number, rounds: number) {
-  const cells = arms.flatMap((arm) => Object.entries(conditions)
-    .filter(([condition]) => arm === 'A' || condition === 'F0')
-    .flatMap(([condition, fault]) => STARTUP_PATHS.flatMap((path) =>
-      STARTUP_PROFILES.map((profile) => ({ arm, condition, fault, path, profile })),
-    )),
-  )
-  let state = seed
-  return Array.from({ length: rounds }, () => {
-    const order = [...cells]
-    for (let i = order.length - 1; i > 0; i--) {
-      state = (Math.imul(1_664_525, state) + 1_013_904_223) >>> 0
-      const j = Math.floor(state / 2 ** 32 * (i + 1))
-      ;[order[i], order[j]] = [order[j], order[i]]
-    }
-    return order
-  })
+  images: Record<'A' | 'B', { image: string; sha: string }>
 }
 
 function command(file: string, args: string[]) {
-  return execFileSync(file, args, { encoding: 'utf8' }).trim()
+  return execFileSync(file, args, { encoding: 'utf8', timeout: 15_000, maxBuffer: 64 * 1024 * 1024 }).trim()
 }
 
 function inspectImage({ image, sha }: Config['images']['A']) {
@@ -58,86 +36,146 @@ function inspectImage({ image, sha }: Config['images']['A']) {
 }
 
 async function main() {
-  const [configPath, mode, gate, rehearsalDir] = process.argv.slice(2)
-  if (!configPath || (mode !== '--rehearsal' && mode !== '--formal') || (mode === '--formal' && (!gate || !rehearsalDir))) {
-    throw new Error('Usage: first-paint-startup-matrix.ts config.json --rehearsal | --formal <fp-gate.sh> <rehearsal-dir>')
+  const [configPath, mode, rehearsalDir, extra] = process.argv.slice(2)
+  if (!configPath || extra || (mode === '--rehearsal' ? rehearsalDir !== undefined : mode !== '--formal' || !rehearsalDir)) {
+    throw new Error('Usage: first-paint-startup-matrix.ts config.json --rehearsal | --formal <rehearsal-dir>')
   }
   if (process.platform !== 'darwin') throw new Error('The #1173 matrix requires the Mac launcher')
   const config: Config = JSON.parse(readFileSync(configPath, 'utf8'))
   if (!Number.isInteger(config.seed) || config.seed < 0 || config.seed > 0xffff_ffff) throw new Error('Expected a uint32 shuffle seed')
-  if (config.images.B.sha !== baselineSha || !/^[a-f0-9]{40}$/.test(config.images.A.sha)) throw new Error('Unexpected source pins')
+  if (config.images.B.sha !== STARTUP_BASELINE_SHA || !/^[a-f0-9]{40}$/.test(config.images.A.sha)) throw new Error('Unexpected source pins')
 
   const { FUKULOW_HOST_BUSY: busy, FUKULOW_LAUNCH_JOB: job, FUKULOW_LAUNCH_SESSION: session } = process.env
-  function assertClaim() {
-    const claim = busy ? parseHostBusy(readFileSync(busy, 'utf8')) : null
-    if (!claim || !job || !claim.jobs.includes(job) || claim.session !== session) throw new Error('Mac launcher HOST-BUSY claim required')
+  function claimHeld() {
+    try {
+      const claim = busy ? parseHostBusy(readFileSync(busy, 'utf8')) : null
+      return claim?.jobs.length === 1 && !!job && claim.jobs[0] === job && claim.session === session
+    } catch {
+      return false
+    }
   }
-  assertClaim()
+  if (!claimHeld()) throw new Error('Exclusive Mac launcher HOST-BUSY claim required')
   const { findForeign } = await import(pathToFileURL(resolve(config.hostGuard)).href) as {
     findForeign: (comm: string, args: string, self: number) => string[]
   }
-  function hostFailures() {
-    assertClaim()
-    const ps = (column: string) => command('ps', ['-ww', '-axo', `pid=,ppid=,${column}=`])
-    const failures = findForeign(ps('comm'), ps('args'), process.pid)
-    const load = loadavg()[0]
-    if (load > 3) failures.push(`load1 ${load} > 3`)
-    if (!command('pmset', ['-g', 'batt']).includes("'AC Power'")) failures.push('AC power missing')
-    if (command('docker', ['ps', '-q'])) failures.push('containers running between cells')
+  function hostFailures(duringCell = false) {
+    const failures = claimHeld() ? [] : ['Mac launcher HOST-BUSY claim lost']
+    try {
+      const ps = (column: string) => command('ps', ['-ww', '-axo', `pid=,ppid=,${column}=`])
+      failures.push(...findForeign(ps('comm'), ps('args'), process.pid))
+      const load = loadavg()[0]
+      if (load > 3) failures.push(`load1 ${load} > 3`)
+      if (!command('pmset', ['-g', 'batt']).includes("'AC Power'")) failures.push('AC power missing')
+      const containers = command('docker', ['ps', '--format', '{{.ID}} {{.Label "com.docker.compose.project"}} {{.Label "com.docker.compose.service"}}'])
+      const own = new RegExp(`^\\S+ ${project} (app|db|caddy)$`)
+      if (containers.split('\n').some((row) => row && !(duringCell && own.test(row)))) failures.push('Foreign container running')
+    } catch (error) {
+      failures.push(`Host guard check failed: ${String(error)}`)
+    }
     return failures
   }
 
   const rehearsal = mode === '--rehearsal'
-  const order = startupMatrix(config.seed, rehearsal ? 1 : 3)
-  if (!rehearsal) execFileSync(gate, ['--reh', rehearsalDir, '--expect', String(order[0].length)], { stdio: 'inherit' })
-  const images = { B: inspectImage(config.images.B), A: inspectImage(config.images.A) }
+  const rounds = rehearsal ? 1 : FORMAL_ROUNDS
+  const order = startupMatrix(config.seed, rounds + MAX_VOID_ROUNDS + 1).map((round) => round.map(startupCellId))
   const output = resolve(config.out)
+  const attemptRoot = join(output, 'attempts')
   mkdirSync(output)
-  const attempts: Array<{ round: number; attempt: number; hostFailures: string[] }> = []
-  function record() {
+  mkdirSync(attemptRoot)
+  const gate = fileURLToPath(new URL('../../runs/fp-gate.sh', import.meta.url))
+  function checkGate(directory: string) {
+    execFileSync(gate, ['--reh', directory, '--expect', String(startupCells.length)], { stdio: 'inherit' })
+  }
+  const images: Partial<Record<'A' | 'B', string>> = {}
+  const attempts: Parameters<Parameters<typeof runStartupSchedule>[0]['record']>[0][] = []
+  function record(outcome: 'RUNNING' | 'CHECKING_REHEARSAL' | 'COMPLETE' | 'INVALID', failure?: string) {
     writeFileSync(join(output, 'matrix.json'), JSON.stringify({
-      mode, seed: config.seed, order, attempts, images, pins: config.images, scoredRuns, warmupRuns,
+      mode, outcome, failure, startupFaultRevision: 3, seed: config.seed, order, attempts,
+      makeUpPlacement: 'End of run, without interleaved B/F0 controls',
+      images, pins: config.images, scoredRuns: SCORED_NAVIGATIONS, warmupRuns: STARTUP_WARMUPS,
     }, null, 2))
   }
-  record()
-
-  const harness = fileURLToPath(new URL('./first-paint.ts', import.meta.url))
-  const cwd = fileURLToPath(new URL('../..', import.meta.url))
-  let voids = 0
-  for (const [index, round] of order.entries()) {
-    for (let attempt = 1; ; attempt++) {
-      const result = { round: index + 1, attempt, hostFailures: hostFailures() }
-      attempts.push(result)
-      record()
-      for (const cell of round) {
-        if (result.hostFailures.length) break
-        const out = join(output, `r${index + 1}-${attempt}-${cell.arm}-${cell.condition}-${cell.path === '/' ? 'root' : 'channel'}-${cell.profile}`)
+  record('RUNNING')
+  try {
+    if (!rehearsal) {
+      const directory = resolve(rehearsalDir!)
+      const manifest = JSON.parse(readFileSync(join(directory, 'matrix.json'), 'utf8'))
+      if (manifest?.outcome !== 'COMPLETE') throw new Error('Formal run requires a completed rehearsal')
+      checkGate(directory)
+      for (const arm of ['A', 'B'] as const) {
+        if (manifest.pins[arm].sha !== config.images[arm].sha) throw new Error(`Rehearsal source pin differs for arm ${arm}`)
+      }
+    }
+    images.B = inspectImage(config.images.B)
+    images.A = inspectImage(config.images.A)
+    record('RUNNING')
+    const harness = fileURLToPath(new URL('./first-paint.ts', import.meta.url))
+    const cwd = fileURLToPath(new URL('../..', import.meta.url))
+    const selected = await runStartupSchedule({
+      seed: config.seed, rounds, guard: () => hostFailures(),
+      record(round) {
+        attempts.push(round)
+        record('RUNNING')
+      },
+      async runCell(cell, round, failures) {
+        const out = join(attemptRoot, `r${round}-${startupCellId(cell)}`)
         mkdirSync(out)
         const pin = config.images[cell.arm]
         if (inspectImage(pin) !== images[cell.arm]) throw new Error(`Image changed for arm ${cell.arm}`)
         const log = openSync(join(out, 'run.log'), 'wx')
+        const poll = setInterval(() => {
+          for (const failure of hostFailures(true)) if (!failures.includes(failure)) failures.push(failure)
+        }, 5_000)
+        let code: number | null
         try {
-          const child = spawnSync(process.execPath, [harness], { cwd, stdio: ['ignore', log, log], env: {
-            ...process.env, FIRST_PAINT_EXTERNAL: '0', FIRST_PAINT_DOMAIN: 'localhost', FIRST_PAINT_PROJECT: project,
-            FIRST_PAINT_OUT: out, FIRST_PAINT_IMAGE: pin.image, FIRST_PAINT_SOURCE_SHA: '', FIRST_PAINT_IMAGE_DIGEST: '',
-            FIRST_PAINT_RTT_MS: '', FIRST_PAINT_WARMUP: String(warmupRuns), FIRST_PAINT_RUNS: String(scoredRuns),
-            FIRST_PAINT_SCENARIO: cell.path, FIRST_PAINT_STARTUP_ARM: cell.arm,
-            FIRST_PAINT_STARTUP_PROFILE: cell.profile, FIRST_PAINT_STARTUP_FAULT: cell.fault,
-          } })
-          if (child.status !== 0) throw child.error ?? new Error(`Harness failed for ${cell.arm}/${cell.condition}`)
-          const report = JSON.parse(readFileSync(join(out, 'results.json'), 'utf8'))
-          if (report.sourceSha !== pin.sha || inspectImage(pin) !== images[cell.arm]) {
-            throw new Error(`Image provenance changed for arm ${cell.arm}`)
-          }
+          code = await new Promise<number | null>((resolveChild, reject) => {
+            const child = spawn(process.execPath, [harness], { cwd, stdio: ['ignore', log, log], env: {
+              ...process.env, FIRST_PAINT_EXTERNAL: '0', FIRST_PAINT_DOMAIN: 'localhost', FIRST_PAINT_PROJECT: project,
+              FIRST_PAINT_OUT: out, FIRST_PAINT_IMAGE: images[cell.arm], FIRST_PAINT_SOURCE_SHA: '', FIRST_PAINT_IMAGE_DIGEST: images[cell.arm],
+              FIRST_PAINT_RTT_MS: '', FIRST_PAINT_WARMUP: String(STARTUP_WARMUPS), FIRST_PAINT_RUNS: String(SCORED_NAVIGATIONS),
+              FIRST_PAINT_SCENARIO: cell.path, FIRST_PAINT_STARTUP_ARM: cell.arm,
+              FIRST_PAINT_STARTUP_PROFILE: cell.profile, FIRST_PAINT_STARTUP_FAULT: cell.fault,
+            } })
+            child.once('error', reject)
+            child.once('exit', resolveChild)
+          })
         } finally {
+          clearInterval(poll)
           closeSync(log)
         }
-        result.hostFailures = hostFailures()
-        record()
+        if (inspectImage(pin) !== images[cell.arm]) throw new Error(`Image changed for arm ${cell.arm}`)
+        if (code !== 0) return { runs: [], failure: `Round ${round}: cell harness exited ${code}; see run.log` }
+        const report = join(out, 'results.json')
+        const result = JSON.parse(readFileSync(report, 'utf8'))
+        if (result.sourceSha !== pin.sha || result.imageDigest !== images[cell.arm]) {
+          throw new Error(`Image provenance changed for arm ${cell.arm}`)
+        }
+        const reportFailures = checkStartupFaultReport(result, false)
+        if (reportFailures.length) throw new Error(reportFailures.join('\n'))
+        const runs: StartupAttempt[] | undefined = result.rawCells[startupCellKey(cell)]
+        if (!runs || result.arm !== cell.arm || !sameFault(result.startupFault, parseStartupFault(cell.fault)!)) {
+          throw new Error(`Report identifies a different startup cell from ${startupCellId(cell)}`)
+        }
+        return { runs, report }
+      },
+    })
+    if (rehearsal) {
+      for (const [id, { reports }] of Object.entries(selected)) {
+        if (reports.length !== 1) continue
+        const dir = join(output, id)
+        symlinkSync(relative(output, dirname(reports[0])), dir, 'dir')
       }
-      if (!result.hostFailures.length) break
-      if (rehearsal || ++voids > 1) throw new Error('Host guard voided the matrix')
+      record('CHECKING_REHEARSAL')
+      checkGate(output)
     }
+    const summary = summarizeStartupMatrix(selected, rehearsal).map((cell) => ({
+      ...cell, reports: selected[cell.id].reports.map((report) => relative(output, report)),
+    }))
+    writeFileSync(join(output, 'summary.json'), JSON.stringify(summary, null, 2))
+    record('COMPLETE')
+  } catch (error) {
+    record('INVALID', String(error))
+    throw error
   }
 }
 

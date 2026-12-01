@@ -1,5 +1,8 @@
+import type { AssetTiming } from './first-paint-startup-treatment.ts'
+
 export const STARTUP_REACH_CAP_MS = 20_000
 export const SCREEN_SAMPLE_MS = 50
+export type ObservedAsset = AssetTiming & { responseEndMs: number }
 
 export type ScreenState = 'blank' | 'loading' | 'channel-list' | 'timeline' | 'error' | 'signed-out'
 
@@ -45,6 +48,7 @@ function installStartupScreen(
     __fp345?: { timelineVisibleMs: number | null }
     __fpStartupSample: (sample: ScreenSample) => Promise<void>
     __fpStartupFcp: (ms: number) => Promise<void>
+    __fpStartupAssets: (assets: ObservedAsset[]) => Promise<void>
   }
   let previous: ScreenState | undefined
   const timer = setInterval(sample, intervalMs)
@@ -62,6 +66,17 @@ function installStartupScreen(
     }
     if (timelineVisibleMs !== null || atMs >= capMs) clearInterval(timer)
   }
+
+  // Send evidence as resources complete so a stalled page can still be scored at the cap.
+  new PerformanceObserver((list) => {
+    const assets = (list.getEntries() as PerformanceResourceTiming[]).flatMap((entry) => {
+      const url = new URL(entry.name)
+      if (url.origin !== location.origin || !url.pathname.startsWith('/assets/')) return []
+      return [{ path: url.pathname, transferSize: entry.transferSize, decodedBodySize: entry.decodedBodySize,
+        responseEndMs: entry.responseEnd }]
+    })
+    if (assets.length) void scope.__fpStartupAssets(assets).catch(() => {})
+  }).observe({ type: 'resource', buffered: true })
 
   new PerformanceObserver((list, observer) => {
     const entry = list.getEntriesByName('first-contentful-paint')[0]

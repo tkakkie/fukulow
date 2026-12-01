@@ -1,48 +1,14 @@
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { errors, type CDPSession, type Page, type Request } from '@playwright/test'
-import type { installStartupFault } from './first-paint-startup-fault.ts'
-import { screenSequence, STARTUP_REACH_CAP_MS, startupScreenScript, type ScreenSample } from './first-paint-startup-screen.ts'
+import { errors, type CDPSession, type Page } from '@playwright/test'
+import { startupNow as now, type ProxyEvidence } from './first-paint-startup-fault.ts'
+import type { StartupFetch } from './first-paint-startup-path.ts'
+import { observeStartupRequests } from './first-paint-startup-requests.ts'
+import type { AppliedProfile } from './first-paint-startup-treatment.ts'
+import { screenSequence, STARTUP_REACH_CAP_MS, startupScreenScript, type ObservedAsset, type ScreenSample } from './first-paint-startup-screen.ts'
 
-type FaultNavigation = ReturnType<Awaited<ReturnType<typeof installStartupFault>>['beginNavigation']>
 export type StartupArm = 'A' | 'B'
-
-function now() {
-  return performance.timeOrigin + performance.now()
-}
-
-function startupRead(url: string, method: string) {
-  const { pathname } = new URL(url)
-  const match = /^\/api\/v1\/orgs\/[^/]+\/(startup|me|channels|message-authors|channels\/[^/]+\/timeline)$/.exec(pathname)
-  if (!match) return null
-  const read = match[1].endsWith('/timeline') ? 'timeline' : match[1]
-  return method === (read === 'message-authors' ? 'POST' : 'GET') ? read : null
-}
-
-function observeRequests(page: Page) {
-  const entries = new Map<Request, { start: number; end: number | null; status: number | null; failure: string | null }>()
-  page.on('request', (request) => {
-    entries.set(request, { start: now(), end: null, status: null, failure: null })
-  })
-  page.on('response', (response) => {
-    const entry = entries.get(response.request())
-    if (entry) entry.status = response.status()
-  })
-  page.on('requestfinished', (request) => {
-    const entry = entries.get(request)
-    if (!entry) return
-    const timing = request.timing()
-    entry.end = timing.responseEnd >= 0 ? Math.max(entry.start, timing.startTime + timing.responseEnd) : now()
-  })
-  page.on('requestfailed', (request) => {
-    const entry = entries.get(request)
-    if (!entry) return
-    entry.end = now()
-    entry.failure = request.failure()?.errorText ?? 'requestfailed'
-  })
-  return entries
-}
 
 export async function captureStartupNavigation(options: {
   page: Page
@@ -51,26 +17,34 @@ export async function captureStartupNavigation(options: {
   run: number
   output: string
   screenshotPrefix: string
-  fault: Awaited<ReturnType<typeof installStartupFault>>
+  proxy: { beginNavigation(): { beginTeardown(): void; end(): ProxyEvidence } }
+  appliedProfile: AppliedProfile
 }) {
   const { page, cdp } = options
-  const entries = observeRequests(page)
-  const cachedRequestIds = new Set<string>()
-  const assets: Array<{ requestId: string; path: string; cached: boolean }> = []
-  cdp.on('Network.requestServedFromCache', ({ requestId }) => cachedRequestIds.add(requestId))
-  cdp.on('Network.responseReceived', ({ requestId, response }) => {
-    const path = new URL(response.url).pathname
-    if (path.startsWith('/assets/')) assets.push({ requestId, path, cached: response.fromDiskCache ?? false })
-  })
+  const requests = observeStartupRequests(page, cdp)
   const samples: ScreenSample[] = []
+  const assets: ObservedAsset[] = []
+  const fetches = new Map<number, StartupFetch>()
+  let wsSubscribedMs: number | null = null
   const shots: Array<ReturnType<typeof screenshot>> = []
   let complete = () => {}
   const completion = new Promise<void>((resolve) => { complete = resolve })
   let finished = false
-  let fcpMs: number | null = null
-  let timelineVisibleMs: number | null = null
-  let navigationError: string | null = null
+  let tearingDown = false
+  let disconnect: string | undefined
+  function disconnected(message: string) {
+    if (tearingDown) return
+    disconnect = message
+    complete()
+  }
+  page.once('crash', () => disconnected('Browser page crashed'))
+  page.once('close', () => disconnected('Browser page closed during navigation'))
+  cdp.once('close', () => disconnected('CDP disconnected during navigation'))
+  const metrics: { fcpMs: number | null; timelineVisibleMs: number | null; navigationError: string | null } = {
+    fcpMs: null, timelineVisibleMs: null, navigationError: null,
+  }
   let start = 0
+  let cap: ReturnType<typeof setTimeout>
   let errorFrames = 0
 
   async function screenshot(label: string) {
@@ -96,18 +70,31 @@ export async function captureStartupNavigation(options: {
   function finish(timeline: number | null) {
     if (finished) return
     finished = true
-    timelineVisibleMs = timeline
+    metrics.timelineVisibleMs = timeline
     shots.push(screenshot(timeline === null ? 'cap' : 'timeline'))
     complete()
   }
 
+  await page.exposeBinding('__fpStartupAssets', ({ frame }, entries: ObservedAsset[]) => {
+    if (frame === page.mainFrame() && !tearingDown) assets.push(...entries)
+  })
+  await page.exposeBinding('__fpStartupRead', ({ frame }, index: number, fetch: StartupFetch) => {
+    if (frame === page.mainFrame() && !tearingDown) fetches.set(index, fetch)
+  })
+  await page.exposeBinding('__fpStartupSubscribed', ({ frame }, ms: number) => {
+    if (frame === page.mainFrame() && !tearingDown) wsSubscribedMs = ms
+  })
   await page.exposeBinding('__fpStartupFcp', ({ frame }, ms: number) => {
-    if (frame === page.mainFrame() && fcpMs === null) fcpMs = ms
+    if (frame === page.mainFrame() && !tearingDown && metrics.fcpMs === null) metrics.fcpMs = ms
   })
   await page.exposeBinding('__fpStartupSample', ({ frame }, frameSample: ScreenSample) => {
     if (frame !== page.mainFrame() || finished) return
-    const cutoff = start + STARTUP_REACH_CAP_MS - frameSample.timeOrigin
-    if (frameSample.atMs > cutoff && (frameSample.timelineVisibleMs === null || frameSample.timelineVisibleMs > cutoff)) {
+    if (!samples.length) {
+      clearTimeout(cap)
+      cap = setTimeout(() => finish(null), Math.max(0, frameSample.timeOrigin + STARTUP_REACH_CAP_MS - now()))
+    }
+    if (frameSample.atMs > STARTUP_REACH_CAP_MS &&
+        (frameSample.timelineVisibleMs === null || frameSample.timelineVisibleMs > STARTUP_REACH_CAP_MS)) {
       finish(null)
       return
     }
@@ -118,61 +105,53 @@ export async function captureStartupNavigation(options: {
   })
   await page.addInitScript(startupScreenScript())
 
-  const navigation = options.fault.beginNavigation()
+  const navigation = options.proxy.beginNavigation()
   start = now()
-  const cap = setTimeout(() => finish(null), STARTUP_REACH_CAP_MS)
+  cap = setTimeout(() => finish(null), STARTUP_REACH_CAP_MS)
   shots.push(delay(1_000).then(() => screenshot('1s')), delay(5_000).then(() => screenshot('5s')))
   void page.goto(options.url, { waitUntil: 'commit', timeout: STARTUP_REACH_CAP_MS }).catch((error) => {
-    if (!finished && !(error instanceof errors.TimeoutError)) navigationError = String(error)
+    if (!finished && !(error instanceof errors.TimeoutError)) metrics.navigationError = String(error)
   })
+  let transport: ProxyEvidence
+  let screenshots: Awaited<typeof shots[number]>[]
+  let timeOrigin: number
+  let endMs: number
   try {
     await completion
+    clearTimeout(cap)
+    if (disconnect) throw new Error(disconnect)
+    timeOrigin = samples[0]?.timeOrigin ?? start
+    endMs = metrics.timelineVisibleMs ?? STARTUP_REACH_CAP_MS
+    screenshots = await Promise.all(shots)
+    if (disconnect) throw new Error(disconnect)
   } finally {
     clearTimeout(cap)
-    await navigation.end()
+    tearingDown = true
+    requests.beginTeardown()
+    navigation.beginTeardown()
+    try {
+      await page.close()
+    } finally {
+      transport = navigation.end()
+    }
   }
-
-  const screenshots = await Promise.all(shots)
-  const timeOrigin = samples[0]?.timeOrigin ?? start
-  // The wall-clock guard also covers time spent waiting for the document to commit.
-  const endMs = timelineVisibleMs ?? Math.min(STARTUP_REACH_CAP_MS, Math.max(0, start + STARTUP_REACH_CAP_MS - timeOrigin))
-  const cutoff = timeOrigin + endMs
+  const { timelineVisibleMs, fcpMs, navigationError } = metrics
   const states = screenSequence(samples, endMs)
-  const beforeEnd = [...entries].filter(([, entry]) => entry.start < cutoff)
-  const requests = beforeEnd.flatMap(([request, entry]) => {
-    const read = startupRead(request.url(), request.method())
-    return read ? [{
-      read, url: request.url(), method: request.method(),
-      startMs: entry.start - timeOrigin, endMs: entry.end === null ? null : entry.end - timeOrigin,
-      status: entry.status, failure: entry.failure,
-      outcome: entry.failure ? 'failed' : entry.end === null ? 'pending' : 'response',
-    }] : []
-  })
-  const unrelatedNetworkFailures = beforeEnd.flatMap(([request, entry]) =>
-    entry.failure && entry.end !== null && entry.end <= cutoff && !navigation.injectedRequests.has(request)
-      ? [{ url: request.url(), failure: entry.failure, endMs: entry.end - timeOrigin }]
-      : [],
-  )
-  const injections = summarizeInjections(navigation, timeOrigin)
-  const delayEnd = injections[0]?.delayEndMs ?? null
+  const allFetches = [...fetches.values()]
+  const requestEvidence = requests.finish(transport, allFetches, options.url, timeOrigin, endMs, timelineVisibleMs !== null)
+  if (requestEvidence.documentStatus === 200 && !samples.length) throw new Error('Missing first-paint page probe')
+  const delayEnd = transport.injections[0]?.delayEndAt ?? null
   return {
-    run: options.run, fcpMs, timelineVisibleMs, reachedTimeline: timelineVisibleMs !== null,
-    delayEndToTimelineMs: timelineVisibleMs !== null && delayEnd !== null ? timelineVisibleMs - delayEnd : null,
+    run: options.run, timeOrigin, fcpMs: fcpMs !== null && fcpMs <= STARTUP_REACH_CAP_MS ? fcpMs : null,
+    timelineVisibleMs, reachedTimeline: timelineVisibleMs !== null,
+    delayEndToTimelineMs: timelineVisibleMs !== null && delayEnd !== null ? timelineVisibleMs - (delayEnd - timeOrigin) : null,
     capMs: STARTUP_REACH_CAP_MS, observationEndMs: endMs,
     lastScreenState: states.at(-1)?.state ?? 'blank', screenStates: states,
     screenshots: screenshots.sort((a, b) => a.requestedAt - b.requestedAt)
-      .map(({ requestedAt, ...shot }) => ({ ...shot, requestedAtMs: requestedAt - timeOrigin })),
-    assets: assets.map(({ requestId, path, cached }) => ({ path, cached: cached || cachedRequestIds.has(requestId) })),
-    requests, requestCountBeforeTimelineOrCap: beforeEnd.length,
-    apiRequestCountBeforeTimelineOrCap: beforeEnd.filter(([request]) => new URL(request.url()).pathname.startsWith('/api/v1/')).length,
-    injections, unrelatedNetworkFailures, navigationError,
+      .map(({ requestedAt, ...shot }) => ({ ...shot, requestedAtMs: requestedAt - start })),
+    assets: assets.filter(({ responseEndMs }) => responseEndMs <= STARTUP_REACH_CAP_MS)
+      .map(({ responseEndMs: _, ...asset }) => asset),
+    wsSubscribedMs, appliedProfile: options.appliedProfile,
+    ...requestEvidence, ...transport, navigationError,
   }
-}
-
-function summarizeInjections(navigation: FaultNavigation, timeOrigin: number) {
-  const relative = (time: number | null) => time === null ? null : time - timeOrigin
-  return navigation.injections.map(({ start, upstreamEnd, delayEnd, end, ...injection }) => ({
-    ...injection, startMs: relative(start), upstreamEndMs: relative(upstreamEnd),
-    delayEndMs: relative(delayEnd), endMs: relative(end),
-  }))
 }

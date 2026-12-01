@@ -12,14 +12,16 @@ import { fileURLToPath } from 'node:url'
 import { chromium, request as pwRequest } from '@playwright/test'
 import { applyChannelFirstVisitSetup, verifyChannelFirstVisitSetup } from './first-paint-channel-first-visit-setup.ts'
 import { collectAccessSwitchBackCells, validateAccessSwitchBackConfig } from './first-paint-switch-back-cells.ts'
-import { collectStartupFaultCells, startupCaptureConfig } from './first-paint-startup-cells.ts'
+import { collectStartupFaultCells, primeStartupCache, startupCaptureConfig } from './first-paint-startup-cells.ts'
+import { startStartupProxy } from './first-paint-startup-fault.ts'
+import type { StartupFetch } from './first-paint-startup-path.ts'
 import { PRIVATE_CHANNEL_ID, SEED_OWNER_EMAIL } from './first-paint-switch-back-fixture.ts'
 import {
   classifyChannelReads,
-  summarizeReportChannelReads,
   type CapturedReadMark,
 } from './read-reasons.ts'
 import {
+  buildLoadReport,
   summarizeCell,
   type ApiTiming,
   type CellSummary,
@@ -341,6 +343,11 @@ export function installFirstPaintProbe({
       accessRefreshesBeforeHold = []
     },
   }
+  const startupEvidence = notifyStartupTimeline ? window as unknown as {
+    __fpStartupRead?: (index: number, observed: StartupFetch) => Promise<void>
+    __fpStartupSubscribed?: (ms: number) => Promise<void>
+  } : undefined
+  let startupReadIndex = 0
   Object.assign(window, { __fp345: state })
 
   new PerformanceObserver((list) => {
@@ -797,6 +804,17 @@ export function installFirstPaintProbe({
     return p
   }
 
+  // Match the Startup read's count validation without sending the body to the runner.
+  function validStartupCounts(value: unknown): boolean {
+    if (!value || typeof value !== 'object') return true
+    if (Array.isArray(value)) return value.every(validStartupCounts)
+    const fields = value as Record<string, unknown>
+    const valid = (key: string) => Number.isSafeInteger(fields[key]) && Number(fields[key]) >= 0
+    if ('unread_count' in fields && !(valid('unread_count') && valid('mention_unread_count'))) return false
+    if ('main_unread_count' in fields && !(valid('main_unread_count') && (fields.kind === 'dm' || valid('main_mention_unread_count')))) return false
+    return Object.values(fields).every(validStartupCounts)
+  }
+
   const origFetch = window.fetch.bind(window)
   window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     const rawUrl = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
@@ -844,6 +862,37 @@ export function installFirstPaintProbe({
       done,
     }
     state.apiCalls.push(record)
+    let startup: StartupFetch | undefined
+    let reportStartup = () => {}
+    let signal: AbortSignal | null | undefined
+    if (startupEvidence && method === 'GET' && /^\/api\/v1\/orgs\/[^/]+\/startup$/.test(parsedUrl.pathname)) {
+      signal = init?.signal ?? (input instanceof Request ? input.signal : undefined)
+      const observed: StartupFetch = {
+        path: parsedUrl.pathname + parsedUrl.search, startMs: start, headersMs: null, status: null,
+        bodyEndMs: null, bodyValid: null, signalAborted: false, signalAbortedAtMs: null, rejectedAtMs: null, rejectionPhase: null,
+        signalAbortedOnRejection: null,
+      }
+      startup = observed
+      const index = startupReadIndex++
+      reportStartup = () => { void startupEvidence.__fpStartupRead?.(index, observed).catch(() => {}) }
+      const markAbort = () => {
+        observed.signalAborted = true
+        observed.signalAbortedAtMs = performance.now()
+        reportStartup()
+      }
+      if (signal?.aborted) markAbort()
+      else {
+        signal?.addEventListener('abort', markAbort, { once: true })
+        reportStartup()
+      }
+    }
+    function markStartupRejection(phase: NonNullable<StartupFetch['rejectionPhase']>) {
+      if (!startup) return
+      startup.rejectedAtMs = performance.now()
+      startup.rejectionPhase = phase
+      startup.signalAbortedOnRejection = signal?.aborted ?? false
+      reportStartup()
+    }
     const accessRefresh = trackAccessRefresh && method === 'GET' && parsedUrl.origin === window.location.origin &&
       (parsedUrl.pathname === `/api/v1/orgs/${expectedOrg}/me` || parsedUrl.pathname === `/api/v1/orgs/${expectedOrg}/channels`)
     if (accessRefresh) pendingAccessRefreshes.add(record)
@@ -854,6 +903,11 @@ export function installFirstPaintProbe({
       const response = await origFetch(input, init)
       record.headersEnd = performance.now()
       record.status = response.status
+      if (startup) {
+        startup.headersMs = record.headersEnd
+        startup.status = response.status
+        reportStartup()
+      }
       const markEnd = () => {
         if (record.end === null) {
           record.end = performance.now()
@@ -869,7 +923,17 @@ export function installFirstPaintProbe({
         try {
           const body = await origJson()
           if (trackAccessRefresh) record.bodyReadEnd = performance.now()
+          if (startup) {
+            startup.bodyEndMs = performance.now()
+            startup.bodyValid = Array.isArray(body?.channel_list?.channels) && validStartupCounts(body) &&
+              (!body.timeline || (Array.isArray(body.timeline.page?.items) && Array.isArray(body.timeline.authors?.identities) &&
+                body.timeline.page.history_generation === body.channel_list.history_generation))
+            reportStartup()
+          }
           return body
+        } catch (error) {
+          markStartupRejection('after-headers')
+          throw error
         } finally {
           markEnd()
           pendingAccessRefreshes.delete(record)
@@ -890,6 +954,7 @@ export function installFirstPaintProbe({
         .then(markEnd, markEnd)
       return response
     } catch (err) {
+      markStartupRejection('before-headers')
       record.end = performance.now()
       resolveDone()
       pendingAccessRefreshes.delete(record)
@@ -919,6 +984,7 @@ export function installFirstPaintProbe({
               (currentExpectedChannel === null || parsed.channel_id === currentExpectedChannel)
             ) {
               state.wsSubscribedMs = performance.now()
+              void startupEvidence?.__fpStartupSubscribed?.(state.wsSubscribedMs).catch(() => {})
             }
           } catch {
             // ignore non-JSON
@@ -1222,6 +1288,7 @@ async function measurePageLoad(
   network: NetworkProfile,
   runNumber: number,
   expectedChannel = hotChannelId,
+  startupWarmup = false,
 ): Promise<RunMetrics> {
   const page = await context.newPage()
   try {
@@ -1229,11 +1296,12 @@ async function measurePageLoad(
 
     await configurePageNetwork(context, page, cache, network)
 
-    await page.goto(`${baseUrl}${targetPath}`, { waitUntil: 'commit', timeout: 60_000 })
+    await page.goto(`${baseUrl}${targetPath}`, { waitUntil: 'commit', timeout: startupWarmup ? 20_000 : 60_000 })
     return await collectRunMetrics(page, {
       runNumber,
       expectedOrg: orgId,
       expectedChannel,
+      ...(startupWarmup ? { primaryTimeoutMs: 20_000, diagnosticTimeoutMs: 1 } : {}),
     })
   } finally {
     await page.close()
@@ -1407,7 +1475,7 @@ async function main(): Promise<void> {
           imageDigest = null
         }
       }
-      const spkiHashes = await getServerSpkiHashes(Number(port))
+      const spkiHashes = startupCapture ? [] : await getServerSpkiHashes(Number(port))
 
       const switchBackReadiness =
         scenario === 'switch-back'
@@ -1421,13 +1489,18 @@ async function main(): Promise<void> {
 
       // Trust Caddy's ephemeral SPKI at the CertVerifier layer so Chromium's HTTP disk cache
       // stores immutable static assets just like a production CA-signed deployment.
+      const startupProxy = startupCapture ? await startStartupProxy(new URL(baseUrl), startupCapture.fault) : undefined
       const browser = await chromium.launch({
         headless: true,
-        args: [`--ignore-certificate-errors-spki-list=${spkiHashes.join(',')}`,
-          ...(accessSwitchBack ? ['--disable-quic'] : []),
+        args: [`--ignore-certificate-errors-spki-list=${startupProxy?.spkiHash ?? spkiHashes.join(',')}`,
+          ...(accessSwitchBack || startupProxy ? ['--disable-quic'] : []),
           ...(external ? [`--host-resolver-rules=MAP ${targetDomain} 127.0.0.1`] : [])],
+      }).catch(async (error) => {
+        await startupProxy?.close()
+        throw error
       })
       try {
+        const navigationOrigin = startupProxy?.origin ?? baseUrl
         const directChannelPath = `/o/${orgId}/c/${hotChannelId}`
         const paths: Array<{ label: '/' | '/o/:org/c/:channel'; path: string }> = [
           { label: '/', path: '/' },
@@ -1441,7 +1514,12 @@ async function main(): Promise<void> {
           const warmupCtx = await browser.newContext({ viewport, storageState })
           try {
             for (let w = 1; w <= warmupRuns; w++) {
-              warmupMetrics.push(await measurePageLoad(warmupCtx, baseUrl, '/', 'warm', unthrottledProfile, w))
+              try {
+                warmupMetrics.push(await measurePageLoad(warmupCtx, navigationOrigin, '/', 'warm', unthrottledProfile, w, hotChannelId, !!startupCapture))
+              } catch (error) {
+                if (!startupCapture) throw error
+                console.warn(`Unscored startup warm-up ${w}: ${String(error)}`)
+              }
             }
           } finally {
             await warmupCtx.close()
@@ -1493,11 +1571,12 @@ async function main(): Promise<void> {
         }
 
         const resultsPath = join(outDir, 'results.json')
-        if (startupCapture) {
+        if (startupCapture && startupProxy) {
           const results = await collectStartupFaultCells({
             config: startupCapture, paths, profiles: networkProfiles, browser,
-            contextOptions: { viewport, storageState }, baseUrl, output: outDir, runsPerCell,
-            prime: (context, path, network) => measurePageLoad(context, baseUrl, path, 'cold', network, 0),
+            contextOptions: { viewport, storageState }, proxy: startupProxy, output: outDir, runsPerCell,
+            prime: (context, path, network) => primeStartupCache(context, `${navigationOrigin}${path}`,
+              (page) => configurePageNetwork(context, page, 'cold', network)),
             preparePage: async (page, network) => {
               await page.addInitScript(installFirstPaintProbe, {
                 expectedOrg: orgId, expectedChannel: hotChannelId, notifyStartupTimeline: true,
@@ -1505,7 +1584,7 @@ async function main(): Promise<void> {
               return configurePageNetwork(page.context(), page, 'warm', network)
             },
           })
-          writeFileSync(resultsPath, JSON.stringify({ ...reportEnvelope, ...results }, null, 2))
+          writeFileSync(resultsPath, JSON.stringify({ ...reportEnvelope, baseUrl: navigationOrigin, ...results }, null, 2))
           console.log(`Saved full measurement results to ${resultsPath}`)
           return
         }
@@ -1567,19 +1646,8 @@ async function main(): Promise<void> {
             }
           }
 
-          const channelReads = summarizeReportChannelReads(
-            summaries.map((s) => ({ cell: `${s.pathLabel}|${s.network}|${s.cache}`, channelReads: s.channelReads })),
-          )
-          const report = {
-            ...reportEnvelope,
-            warmupTimelineDurationsMs: warmupMetrics.map(
-              (m) => m.apiCalls.find((c) => c.path.endsWith('/timeline'))?.duration ?? null,
-            ),
-            channelReads,
-            summaries,
-            rawCells,
-          }
-
+          const report = buildLoadReport(reportEnvelope, warmupMetrics, summaries, rawCells)
+          const { channelReads } = report
           writeFileSync(resultsPath, JSON.stringify(report, null, 2))
           if (channelReads.status === 'invalid') {
             console.warn(`Target 1 channelReads status: invalid (${channelReads.invalidCells.length} invalid cell(s))`)
@@ -1736,7 +1804,7 @@ async function main(): Promise<void> {
         }
         console.log(`Saved full measurement results to ${resultsPath}`)
       } finally {
-        await browser.close()
+        await browser.close().finally(() => startupProxy?.close())
       }
     } finally {
       await ownerContext?.dispose()
