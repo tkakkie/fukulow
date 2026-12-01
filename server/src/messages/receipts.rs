@@ -146,32 +146,36 @@ pub(crate) async fn record(
 }
 
 const BATCH_ROWS: u64 = 1_000;
-const EXPIRED: &str = "organization_id=$1 AND created_at <= now() - $2::interval";
-const PURGE_TX_TIMEOUT: &str = "SET LOCAL transaction_timeout = '100ms'";
+const PURGE_TX_TIMEOUT_MS: u32 = 100;
+
+fn expired(organization: &str, lifetime: &str) -> String {
+    format!("organization_id={organization} AND created_at <= now() - {lifetime}::interval")
+}
 
 pub(super) async fn has_expired(pool: &PgPool, organization: Uuid) -> Result<bool, sqlx::Error> {
-    crate::database::organization_detached(pool, organization, async |tx: &mut PgConnection| {
-        sqlx::query(PURGE_TX_TIMEOUT).execute(&mut *tx).await?;
-        sqlx::query_scalar(&format!(
-            "SELECT EXISTS (SELECT 1 FROM operation_receipts WHERE {EXPIRED})"
-        ))
-        .bind(organization)
-        .bind(LIFETIME)
-        .fetch_one(tx)
-        .await
-    })
-    .await
+    crate::database::organization_statement_with_timeout(
+        pool,
+        organization,
+        PURGE_TX_TIMEOUT_MS,
+        |id| {
+            let expired = expired(id, &format!("'{LIFETIME}'"));
+            format!("SELECT EXISTS (SELECT 1 FROM operation_receipts WHERE {expired})")
+        },
+    )
+    .await?
+    .try_get(0)
 }
 
 pub(super) async fn purge(pool: &PgPool, organization: Uuid) -> Result<u64, sqlx::Error> {
     crate::database::organization_detached(pool, organization, async |tx: &mut PgConnection| {
-        sqlx::query(PURGE_TX_TIMEOUT)
+        sqlx::query(&format!("SET LOCAL transaction_timeout = {PURGE_TX_TIMEOUT_MS}"))
             .execute(&mut *tx)
             .await?;
+        let expired = expired("$1", "$2");
         let deleted = sqlx::query(&format!(
             "WITH expired AS MATERIALIZED (\
                 SELECT actor, operation_id FROM operation_receipts \
-                WHERE {EXPIRED} \
+                WHERE {expired} \
                 ORDER BY created_at, actor, operation_id LIMIT {BATCH_ROWS} FOR UPDATE SKIP LOCKED) \
              DELETE FROM operation_receipts r USING expired e \
              WHERE r.organization_id=$1 AND r.actor=e.actor AND r.operation_id=e.operation_id",

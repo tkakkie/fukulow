@@ -1,5 +1,5 @@
 use super::Access;
-use sqlx::{PgConnection, PgPool};
+use sqlx::{PgConnection, PgPool, postgres::PgRow};
 use uuid::Uuid;
 
 enum Context {
@@ -21,13 +21,10 @@ pub(crate) async fn organization_statement<T>(
     body: impl AsyncFnOnce(&mut PgConnection, &str) -> Result<T, sqlx::Error>,
 ) -> Result<T, sqlx::Error> {
     let sql = organization_statement_sql(sql);
-    let mut guard = super::TransactionConnection::new(super::Discard::Detach);
-    let connection = guard
-        .connection
-        .insert(crate::database::acquire(pool).await?);
-    let result = body(connection, &sql).await?;
-    guard.finished = true;
-    Ok(result)
+    super::detached_query(pool, async |connection: &mut PgConnection| {
+        body(connection, &sql).await
+    })
+    .await
 }
 
 /// Also usable inside an owned explicit transaction (e.g. the COMMIT barrier).
@@ -39,6 +36,32 @@ pub(crate) fn organization_statement_sql(sql: &str) -> String {
          SELECT data.* FROM fukulow_context CROSS JOIN LATERAL (\
          SELECT * FROM ({sql}) scoped WHERE fukulow_context.id IS NOT NULL OFFSET 0) data"
     )
+}
+
+/// Set transaction-local scope and timeout before issuing a scalar SELECT in
+/// the same simple-query message. The implicit transaction owns both settings.
+/// Use only the formatted UUID literal and static SQL in the builder.
+pub(crate) async fn organization_statement_with_timeout(
+    pool: &PgPool,
+    organization: Uuid,
+    timeout_ms: u32,
+    select: impl FnOnce(&str) -> String,
+) -> Result<PgRow, sqlx::Error> {
+    let id = format!("'{organization}'");
+    let statement = select(&id);
+    let sql = format!(
+        "SELECT set_config('fukulow.organization_id', {id}, true), \
+                set_config('transaction_timeout', '{timeout_ms}', true); {statement}"
+    );
+    super::detached_query(pool, async |connection: &mut PgConnection| {
+        // The settings SELECT returns the first row.
+        sqlx::Executor::fetch_all(connection, sql.as_str())
+            .await?
+            .into_iter()
+            .nth(1)
+            .ok_or(sqlx::Error::RowNotFound)
+    })
+    .await
 }
 
 /// Commit successful work; roll back body errors. Context never outlives the transaction.

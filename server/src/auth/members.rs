@@ -3,6 +3,9 @@ use super::{
     *,
 };
 
+#[cfg(test)]
+mod tests;
+
 #[derive(Serialize, Deserialize, ToSchema)]
 pub struct MemberList {
     pub members: Vec<Member>,
@@ -282,6 +285,20 @@ pub(crate) async fn next_maintenance_organization(
         sqlx::query_scalar("SELECT public.fukulow_next_maintenance_organization($1)")
             .bind(after)
             .fetch_one(tx)
+            .await
+    })
+    .await
+}
+
+/// The restricted maintenance page returns up to 32 Organization ids in turn order.
+pub(crate) async fn receipt_discovery_organizations(
+    pool: &sqlx::PgPool,
+    after: Option<Uuid>,
+) -> Result<Vec<Uuid>, sqlx::Error> {
+    crate::database::detached_query(pool, async |connection: &mut sqlx::PgConnection| {
+        sqlx::query_scalar("SELECT public.fukulow_receipt_discovery_organizations($1)")
+            .bind(after)
+            .fetch_one(connection)
             .await
     })
     .await
