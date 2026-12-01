@@ -95,10 +95,17 @@ jobs:
       - uses: actions/setup-node@v7
         with: { node-version-file: .node-version }
       - run: rustup toolchain install --profile minimal
+      # #1295: release dependencies only (rust-cache drops workspace crates), about 0.9 GB. Both arms build the same
+      # target and share the key, so only one main run saves it; PRs restore and never save (10 GB repository limit).
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            load/harness-core/stall-helper -> target
+          save-if: "${{ github.ref == 'refs/heads/main' && matrix.arm == 'capped' }}"
       - name: Build the release stall helper for the transport regression
         working-directory: load/harness-core/stall-helper
         run: cargo build --release --locked
-      # A release cache would compete with existing caches at the 10 GB repository limit.
       - name: Build the release server for the transport regression
         run: mkdir -p web/dist && cargo build --release --locked -p fukulow-server
       - name: Revocation transport regression at k60 Hcap
