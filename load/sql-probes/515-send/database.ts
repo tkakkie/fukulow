@@ -6,6 +6,7 @@ import { dbSettings } from '../../slice5/config.ts';
 import { snapshot, sleep, walWindow, type Seeded, type Stack } from '../../slice5/stack.ts';
 import { appliedSettingsSQL, watchedRelationsSQL } from '../../slice5/fixture.ts';
 import { uuidPattern } from './client.ts';
+import type { ProbeArm } from './config.ts';
 
 const pgOptions = {
   shared_preload_libraries: 'pg_stat_statements,auto_explain',
@@ -78,6 +79,28 @@ export function channelSequence(stack: Stack, seeded: Seeded) {
 
 export type Commit = { key: string; id: string; seq: number; termRows: number };
 
+export type RustCommit = Commit & { matchesTermBytes?: boolean; termHex?: string[] | null };
+
+export function rustCommittedRows(stack: Stack, seeded: Seeded, arm: 'S' | 'R', startSeq: number): RustCommit[] {
+  const { where } = scope(seeded);
+  // Compare bytea arrays inside PostgreSQL. Export the exact reference set once per window.
+  return JSON.parse(stack.sql(`WITH committed AS MATERIALIZED (
+    SELECT m.organization_id, m.channel_id, m.client_message_id AS key, m.id, m.seq,
+      ARRAY(SELECT convert_to(t.term, 'UTF8') FROM message_search_terms t
+        WHERE t.organization_id=m.organization_id AND t.message_id=m.id AND t.channel_id=m.channel_id
+        ORDER BY convert_to(t.term, 'UTF8')) AS terms
+    FROM messages m WHERE ${where} AND seq>${startSeq}
+  ), reference AS (
+    SELECT seq, terms FROM committed ORDER BY seq LIMIT 1
+  )
+  SELECT coalesce(json_agg(s ORDER BY s.seq), '[]') FROM (
+    SELECT c.key, c.id, c.seq, cardinality(c.terms) AS "termRows", c.terms = r.terms AS "matchesTermBytes",
+      CASE WHEN c.seq = r.seq THEN ARRAY(SELECT encode(term, 'hex') FROM unnest(c.terms) WITH ORDINALITY AS x(term, n)
+        ORDER BY n) END AS "termHex"
+    FROM committed c CROSS JOIN reference r
+  ) s;`));
+}
+
 export function committedRows(stack: Stack, seeded: Seeded, arm: Arm, startSeq: number): Commit[] {
   const { where } = scope(seeded);
   const terms = arm === 'A' ? `(SELECT count(*) FROM message_search_terms t
@@ -85,6 +108,20 @@ export function committedRows(stack: Stack, seeded: Seeded, arm: Arm, startSeq: 
   return JSON.parse(stack.sql(`SELECT coalesce(json_agg(s ORDER BY s.seq), '[]') FROM (
     SELECT m.client_message_id AS key, m.id, m.seq, ${terms} AS "termRows"
     FROM messages m WHERE ${where} AND seq>${startSeq}) s;`));
+}
+
+export function rustWatchedRelations(stack: Stack, arm: ProbeArm) {
+  const extra: number[] = JSON.parse(stack.sql(`SELECT coalesce(json_agg(r.oid::bigint), '[]')
+    FROM pg_class t JOIN pg_class r ON r.oid IN (t.oid, t.reltoastrelid)
+    WHERE t.oid = to_regclass('public.message_search_terms');`));
+  if (!Array.isArray(extra) || !extra.every(n => Number.isSafeInteger(n) && n > 0) ||
+    (arm === 'B' ? extra.length !== 0 : extra.length < 1))
+    throw new Error('Search term relation does not match the pinned arm');
+  return extra;
+}
+
+export function databaseStatsReset(stack: Stack) {
+  return stack.sql("SELECT coalesce(stats_reset::text, 'never') FROM pg_stat_database WHERE datname=current_database();");
 }
 
 type StatementWindow = { statements: Statement[]; evictions: number; reset: string };
