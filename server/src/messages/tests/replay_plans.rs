@@ -88,15 +88,16 @@ async fn replay_hydration_work_is_bounded_by_page_positions(pool: PgPool) {
 
 pub(super) async fn explain_replay(app: &PgPool, mode: &str, sql: &str, args: &str) -> Value {
     let mut conn = app.acquire().await.unwrap();
-    let context: (bool, bool, bool, bool, bool) = sqlx::query_as(
+    let context: (bool, bool, bool, bool, bool, bool, bool) = sqlx::query_as(
         "SELECT rolsuper, rolbypassrls, row_security_active('messages'), \
-                row_security_active('channel_log'), current_setting('fukulow.organization_id', true) IS NULL \
+                row_security_active('channel_log'), row_security_active('message_mentions'), \
+                row_security_active('users'), current_setting('fukulow.organization_id', true) IS NULL \
          FROM pg_roles WHERE rolname = current_user",
     )
     .fetch_one(&mut *conn)
     .await
     .unwrap();
-    assert_eq!(context, (false, false, true, true, true));
+    assert_eq!(context, (false, false, true, true, true, true, true));
     sqlx::raw_sql(&format!("SET jit=off; SET plan_cache_mode={mode}"))
         .execute(&mut *conn)
         .await
@@ -106,7 +107,7 @@ pub(super) async fn explain_replay(app: &PgPool, mode: &str, sql: &str, args: &s
         .await
         .unwrap();
     let plan = sqlx::query_scalar(&format!(
-        "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE replay_page({args})"
+        "EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, SUMMARY OFF, FORMAT JSON) EXECUTE replay_page({args})"
     ))
     .fetch_one(&mut *conn)
     .await

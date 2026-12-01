@@ -27,6 +27,11 @@ async fn skewed(pool: &PgPool) -> Skewed {
     for id in [sender, mentioned, foreign] {
         member(pool, hot, id).await;
     }
+    sqlx::query("UPDATE users SET name = 'Foreign Member' WHERE organization_id = $1")
+        .bind(hot)
+        .execute(pool)
+        .await
+        .unwrap();
     // Members who are never mentioned, so the Member directory is not tiny.
     for (scope, count) in [(organization, 2_000), (hot, 5_000)] {
         sqlx::query(
@@ -105,8 +110,10 @@ fn check_mention_keys(root: &Value, case: &str, positions: i64, failures: &mut V
                 format!("Mention read is a {kind}"),
             ),
             (
-                index.contains("organization_id = ") && index.contains("message_id = "),
-                format!("Mention Index Cond lacks the Organization and Message keys: {index}"),
+                ["organization_id", "channel_id", "message_id"]
+                    .iter()
+                    .all(|key| index.contains(&format!("({key} = "))),
+                format!("Mention Index Cond lacks the scoped Message key: {index}"),
             ),
             (
                 removed == [0.0, 0.0],
@@ -126,26 +133,59 @@ fn check_mention_keys(root: &Value, case: &str, positions: i64, failures: &mut V
     }
 }
 
-// The production page plans generically (#515), and there every executed Member
-// read is an index lookup bounded by the page's Mentions. The custom plan may
-// read the whole Organization directory instead (recorded on PR #797).
-fn check_identity_reads(root: &Value, case: &str, positions: i64, failures: &mut Vec<String>) {
+fn check_identity_reads(root: &Value, case: &str, max_probes: i64, failures: &mut Vec<String>) {
     let mut nodes = Vec::new();
     relation_nodes(root, "users", &mut nodes);
+    let mut probes = 0.0;
+    let mut rows = 0.0;
     for node in nodes {
         let loops = node["Actual Loops"].as_f64().unwrap();
-        let read = node["Actual Rows"].as_f64().unwrap() * loops;
-        let kind = node["Node Type"].as_str().unwrap_or_default();
-        let removed = node["Rows Removed by Filter"].as_f64().unwrap_or(0.0);
-        if loops > 0.0
-            && (!matches!(kind, "Index Scan" | "Index Only Scan")
-                || removed > 0.0
-                || read > 2.0 * positions as f64)
-        {
-            failures.push(format!(
-                "{case}: Member read {kind} of {read} rows removing {removed}"
-            ));
+        if loops == 0.0 {
+            continue;
         }
+        let per_loop = node["Actual Rows"].as_f64().unwrap();
+        probes += loops;
+        rows += per_loop * loops;
+        let kind = node["Node Type"].as_str().unwrap_or_default();
+        let index = node["Index Cond"].as_str().unwrap_or_default();
+        if !matches!(kind, "Index Scan" | "Index Only Scan")
+            || !index.contains("(organization_id = ")
+            || !index.contains("(id = ")
+            || per_loop > 1.0
+            || ["Rows Removed by Filter", "Rows Removed by Index Recheck"]
+                .iter()
+                .any(|key| node[*key].as_f64().unwrap_or(0.0) > 0.0)
+        {
+            failures.push(format!("{case}: Member read is not a keyed lookup: {node}"));
+        }
+    }
+    if rows < 2.0 || probes > max_probes as f64 {
+        failures.push(format!(
+            "{case}: Member reads returned {rows} rows in {probes} probes (cap {max_probes})"
+        ));
+    }
+}
+
+fn check_join_work(node: &Value, case: &str, cap: f64, failures: &mut Vec<String>) {
+    let loops = node["Actual Loops"].as_f64().unwrap();
+    let examined: f64 = [
+        "Actual Rows",
+        "Rows Removed by Filter",
+        "Rows Removed by Index Recheck",
+        "Rows Removed by Join Filter",
+    ]
+    .iter()
+    .map(|key| node[*key].as_f64().unwrap_or(0.0) * loops)
+    .sum();
+    // Child row counts include rescans, even if a join accepts only one row per position.
+    if loops > cap || examined > cap {
+        failures.push(format!(
+            "{case}: {} processed {examined} rows in {loops} loops (cap {cap})",
+            node["Node Type"]
+        ));
+    }
+    for child in node["Plans"].as_array().into_iter().flatten() {
+        check_join_work(child, case, cap, failures);
     }
 }
 
@@ -168,22 +208,43 @@ async fn page_mention_reads_are_key_bounded_with_all_visible_mentions(pool: PgPo
 
 async fn check_page_mention_reads(pool: &PgPool, s: &Skewed) {
     let app = crate::test_app_pool(pool.clone()).await;
-    let sql = crate::database::organization_statement_sql(&log::authorized_page_sql());
-    // The REST page reads its 200-row limit plus one lookahead row.
-    let limit = 201;
     let mut failures = Vec::new();
-    for after in [2, 1, 0] {
-        let positions = (TIP - after).min(limit);
-        for mode in ["force_generic_plan", "force_custom_plan"] {
-            let args = format!(
-                "'{}','{}',0,'{}',{after},{TIP},{limit}",
-                s.organization, s.sender, s.channel
-            );
-            let plan = explain_replay(&app, mode, &sql, &args).await;
-            let case = format!("{} remaining {mode}", TIP - after);
-            check_mention_keys(&plan[0]["Plan"], &case, positions, &mut failures);
-            if mode == "force_generic_plan" {
-                check_identity_reads(&plan[0]["Plan"], &case, positions, &mut failures);
+    for (path, sql, scope, authorization_probes) in [
+        (
+            "authorized_page",
+            log::authorized_page_sql(),
+            format!("'{}','{}',0,'{}'", s.organization, s.sender, s.channel),
+            1,
+        ),
+        (
+            "replay_page",
+            log::replay_page_sql(),
+            format!("'{}','{}'", s.organization, s.channel),
+            0,
+        ),
+    ] {
+        let sql = crate::database::organization_statement_sql(&sql);
+        // The 201 limit includes REST's lookahead row. Exercise gap-fill SQL at
+        // the larger limits directly, beyond its production limit of 50.
+        for (after, limit) in [(0, 50), (0, 101), (2, 201), (1, 201), (0, 201)] {
+            let positions = (TIP - after).min(limit);
+            for mode in ["force_generic_plan", "force_custom_plan"] {
+                let args = format!("{scope},{after},{TIP},{limit}");
+                let plan = explain_replay(&app, mode, &sql, &args).await;
+                let root = &plan[0]["Plan"];
+                let case = format!(
+                    "{path} {mode}, {positions} positions, {} remaining",
+                    TIP - after
+                );
+                check_mention_keys(root, &case, positions, &mut failures);
+                check_identity_reads(
+                    root,
+                    &case,
+                    2 * positions + authorization_probes,
+                    &mut failures,
+                );
+                // Two Mentions per Message, with room for the extra log candidates.
+                check_join_work(root, &case, (2 * positions + 2) as f64, &mut failures);
             }
         }
     }
@@ -195,8 +256,7 @@ async fn check_page_mention_reads(pool: &PgPool, s: &Skewed) {
 async fn rest_events_at_the_lookahead_boundary_keep_mentions_in_scope(pool: PgPool) {
     let s = skewed(&pool).await;
     let app = router(&pool).await;
-    let mut expected = vec![s.sender, s.mentioned];
-    expected.sort();
+    let expected = serde_json::to_value(expected_mentions(&s)).unwrap();
     // 200, 201 and 202 events remain after the cursor.
     for (after, more) in [(2, false), (1, true), (0, true)] {
         let path = format!(
@@ -217,14 +277,56 @@ async fn rest_events_at_the_lookahead_boundary_keep_mentions_in_scope(pool: PgPo
         );
         assert_eq!(page["has_more"], more, "{path}");
         for event in events {
-            let mut ids = event["message"]["mentions"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|mention| mention["member_id"].as_str().unwrap().parse().unwrap())
-                .collect::<Vec<Uuid>>();
-            ids.sort();
-            assert_eq!(ids, expected, "{path} seq {}", event["seq"]);
+            assert_eq!(
+                event["message"]["mentions"], expected,
+                "{path} seq {}",
+                event["seq"]
+            );
         }
     }
+}
+
+#[fukulow_test::test]
+async fn gap_fill_pages_at_the_lookahead_boundary_keep_mentions_in_scope(pool: PgPool) {
+    let s = skewed(&pool).await;
+    let app = crate::test_app_pool(pool).await;
+    let sql = log::replay_page_sql();
+    let expected = expected_mentions(&s);
+    let limit = 201;
+    for after in [2, 1, 0] {
+        let rows = crate::database::organization_statement(&app, &sql, async |conn, sql| {
+            sqlx::query(&format!("{sql} ORDER BY event_seq"))
+                .bind(s.organization)
+                .bind(s.channel)
+                .bind(after)
+                .bind(TIP)
+                .bind(limit)
+                .fetch_all(conn)
+                .await
+        })
+        .await
+        .unwrap();
+        let events = log::hydrate(rows, after, TIP, limit).unwrap();
+        assert_eq!(events.len() as i64, (TIP - after).min(limit));
+        for event in events {
+            let log::Payload::Create(message) = event.payload else {
+                panic!("expected Create at position {}", event.seq);
+            };
+            assert_eq!(
+                message.mentions.as_deref(),
+                Some(expected.as_slice()),
+                "position {}",
+                event.seq
+            );
+        }
+    }
+}
+
+fn expected_mentions(s: &Skewed) -> [Mention; 2] {
+    let mut ids = [s.sender, s.mentioned];
+    ids.sort_unstable();
+    ids.map(|member_id| Mention {
+        member_id,
+        name: "Member".to_owned(),
+    })
 }

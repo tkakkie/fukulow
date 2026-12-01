@@ -27,18 +27,19 @@
 - #223 separates the Owner-Role Invite quota because Admins cannot see Owner-Role counts. Admin creation outcomes depend only on the shared non-Owner-Role pool. Within caps the live sort covers at most 110 Owner or 100 Admin candidates; above-cap rollout stock is not bounded ([cost](../measurements.md#invite-list-expiry-range-303)).
 - #303 retains random UUID cursor anchors scoped by Organization/Invite/Role to prevent foreign reuse without keys/tables. #223 moves anchors and keyset boundaries to tombstones atomically so deletions cannot cause paging skips. Bounding tombstone growth by expiring cursors requires a separately approved spec change.
 - #144 uses seven-day Invites and stores only SHA-256 of the 256-bit token. Authenticate Accounts instead of trusting email equality. Recheck issuer under Organization lock so old Invites cannot bypass lost authority.
-- #293/#314 App RLS USING/WITH CHECK require transaction-local Organization, SQL scope and authorization. Unset denies. Exempt global credentials/Sessions, own-Member SELECT, setup boolean (#334, direct EXISTS misses hidden Organizations) and owner jobs (ENABLE without FORCE). Verify app-role isolation and hot-path cost.
-- #314 Helpers own BEGIN/context/cleanup. Discard unconfirmed connections from BEGIN onward. Regrant restricted definer EXECUTE after no-ACL restore. Transact writes and multi-read snapshots.
-- #314 Materialized context before non-flattened LATERAL saves three round trips for Channel visibility, member_access, single-batch access_rows, replay pages and the send barrier (fresh watermark). Receipt probes bind a local transaction timeout in the CTE (#1278). Revert to transactions unless isolation holds for plans, scope, reuse, unset and cancellation (#334).
-- #151 DM maintenance pages one Organization UUID/minute with wraparound. Bounded local-RLS cleanup needs no traffic or global tenant data access.
+- #293/#314 App RLS USING/WITH CHECK require transaction-local Organization, SQL scope and authorization. Unset denies. Exempt global credentials/Sessions, own-Member SELECT, setup boolean (#334, EXISTS misses hidden Organizations) and owner jobs (ENABLE without FORCE). Verify app-role isolation and hot-path cost.
+- #314 Helpers own BEGIN/context/cleanup. Discard unconfirmed connections from BEGIN. Regrant restricted definer EXECUTE after no-ACL restore. Transact writes and multi-read snapshots.
+- #314 Materialized context before non-flattened LATERAL saves three trips for Channel visibility, member_access, batched access_rows and the send barrier (fresh watermark). Receipt probes set local transaction timeout there (#1278). Revert unless isolation survives plans, scope, reuse, unset and cancellation (#334).
+- #797 REST/subscribe replay runs READ COMMITTED READ ONLY with SET LOCAL plan_cache_mode=force_generic_plan, one access/data snapshot, then ROLLBACK. Gap fill uses one autocommit SELECT with statement-local Organization and session plan mode (normally auto). Fan-out authorizes separately.
+- #151 DM cleanup pages one Organization UUID/minute with wraparound under local RLS. Needs no traffic or global tenant access.
 - #1278 batches only Organization UUIDs for discovery. Local RLS scopes probes/purges.
 - #151 DM access needs participation and current grant to preclude third-party access and Role bypass.
-- #151 explicit non-Guest open resolves already accessible DMs before peer eligibility for safe lost-response retries. The renewal branch replaces lapsed grants atomically and preserves current ones; reactivation restores nothing.
+- #151 explicit non-Guest open resolves accessible DMs before peer eligibility for lost-response retries. Renewal atomically replaces lapsed grants and preserves current grants. Reactivation restores nothing.
 - #151 peer eligibility belongs to new sends and create/renew, preserving active peer history/mark-read at offboarding.
-- #294 A (#315) limits Guest discovery to shared grantees and uses readable authors (#301) to resolve past names without widening access.
-- #305 Owner may deactivate another active Member and Admin only non-Owners. Authorize before disclosure and check target before guards to prevent leaks/self-lockout.
-- #305 owns the deactivation transaction and post-COMMIT signal in a detached task so cancellation cannot lose 4003.
-- #891 Compose table-owned `*_sql`/`*_SQL` for one authorization/data snapshot. Keep aliases `u` Member, `c` Channel, `cm` grant. Reuse Organization `$1` in the context wrapper. `current_member_sql` reserves `$2` Member, `$3` revision. `member_visibility_sql` adds `$4` Channel. `candidate_members_sql` binds IDs at `$3`, leaving `$2` Channel and `$4` revisions to its callers. Correlated candidates take caller columns. Role lists take no binds. Append binds after reserved slots.
+- #294 A (#315) limits Guest discovery to shared grantees. Readable author names (#301) preserve that scope.
+- #305 Owner may deactivate another active Member, Admin only non-Owners. Authorize before disclosure. Check target before guards to avoid leaks/self-lockout.
+- #305 owns the deactivation transaction through post-COMMIT signaling in a detached task to preserve 4003 on cancellation.
+- #891 Compose table-owned `*_sql`/`*_SQL` in one authorization/data snapshot. Aliases `u` Member, `c` Channel, `cm` grant. Share wrapper's Organization `$1`. `current_member_sql` takes Member `$2`, revision `$3`. `member_visibility_sql` adds Channel `$4`. `candidate_members_sql` takes IDs `$3`. Callers use Channel `$2`, revisions `$4`. Correlate with caller columns. Role lists take no binds. Append after reserved slots.
 
 ## Password and other Sessions (#304)
 
@@ -49,15 +50,15 @@
 
 ## Sessions and revocation
 
-- #149 channel_access_lost carries only channel_id, keeps the socket open and retires the subscription without retained notice state. [Fallback grant checks](../spec/realtime.md#real-time-sync-contract)
+- #149 channel_access_lost carries only channel_id, keeps the socket open and drops subscription/notice state. [Fallback grant checks](../spec/realtime.md#real-time-sync-contract)
 - #149 observed loss fences queued/replay frames and subscribed at first poll under the status guard.
-- Two independent revocations: ending an Account Session signals token hash globally (4001). Membership loss signals Organization/Account plus revision (4003) (#146).
-- Revocation boundary: history/replay deny once revocation commits. Earlier snapshots may finish without later Messages. Live observation serializes with handoff. In-flight frames may finish (#146, #149).
-- #57 PR C/#157 bounded process-local fallback deduplicates Organization/token hash with no Session-count cap. Whole pass must succeed to apply revocations. Failure closes snapshot.
+- #146 Account Session end signals token hash globally (4001). Membership loss signals Organization/Account plus revision (4003).
+- #146/#149 Post-revocation history/replay snapshots deny. Earlier snapshots may finish without later Messages. Live observation serializes with handoff. In-flight frames may finish.
+- #57 PR C/#157 bounded process-local fallback deduplicates Organization/token hash with no Session cap. Apply revocations after a complete pass. Failure closes snapshot.
 - Classification precedence: known Account Session end (4001), Membership loss (4003), then DB/worker failure (1011), including admission latches (#146).
 - Open sockets use the database expiry clock and immediate signals. Lagging receivers fail closed 4001 (#18).
 - The initial WebSocket session check is capped at 5 s. DB failure is 1011 to distinguish ended Sessions (#57 PR C).
 - #157 supervises the worker: any unexpected exit latches unavailable, signals 1011 and refuses admission. Fresh SQL can recover failed unrevoked epochs.
 - #163: after an unexpected worker exit exit(1) after 2 s so Compose restarts it. Healthcheck alone cannot. HTTP outcome may be unknown. Recover via same client_message_id and #135 replay. No automatic retry or Close delivery guarantee.
 - #163/#195: successful return after registry drop or explicit pool close is normal. Drain HTTP/sends/notices/sockets first. Panic/cancel stays fatal.
-- #163 manual check: node scripts/check-compose-restart.ts verifies Compose restarts the actual main process.
+- #163 manual check: node scripts/check-compose-restart.ts verifies Compose restarts the main process.
