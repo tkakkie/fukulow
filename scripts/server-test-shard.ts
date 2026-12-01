@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 
 // #1275: Tests with CI medians of at least 20 seconds at bdf77824.
 // Each of the four longest tests has its own shard.
-const pins = [
+export const pins = [
   [
     ['fukulow-client-core::differential', 'recorded_fixtures_and_seeded_sequences_match_every_step'],
     ['fukulow-server', 'messages::tests::unread::a3_oracle::projection::topic_pages_equal_the_prefix_query_after_every_random_step_seed_2'],
@@ -20,38 +20,58 @@ const pins = [
     ['fukulow-server', 'messages::tests::receipts::purge::purge_resumes_discovery_after_probe_timeout'],
     ['fukulow-server', 'messages::tests::unread::roles::unread_all_roles_visibility_grants_and_access_changes_match_positions'],
   ],
-].map((tests) => tests.map(([binary, name]) => `(${binaryFilter(binary)} & ${testFilter(name)})`))
+] as const
 
-function binaryFilter(binary: string): string {
-  return `binary_id(=${escapeMatcher(binary)})`
-}
-
-function testFilter(name: string): string {
-  return `test(=${escapeMatcher(name)})`
-}
-
-function escapeMatcher(value: string): string {
+export function escapeMatcher(value: string): string {
   return value.replace(/[\\),]/g, '\\$&').replace(/\n/g, '\\n').replace(/\r/g, '\\r').replace(/\t/g, '\\t')
 }
 
-type NextestList = {
+type Pin = (typeof pins)[number][number]
+
+function pinFilter([binary, name]: Pin): string {
+  return `(binary_id(=${escapeMatcher(binary)}) & test(=${escapeMatcher(name)}))`
+}
+
+export type NextestList = {
   'rust-suites': Record<string, { testcases: Record<string, { 'filter-match': { status: string } }> }>
 }
 
-const shard = Number(process.argv[2])
-if (!Number.isInteger(shard) || shard < 1 || shard > pins.length) throw new Error(`Expected shard 1–${pins.length}`)
+// Split by the first character after the final colon (or the start of an unqualified name).
+// These disjoint letter sets balance the current suite. Shard 4 owns every other or empty suffix.
+const initials = ['abs', 'cdep', 'mor']
 
-// Slice only the remainder, then join it with the pins so nextest schedules both in one pool.
-const listing = execFileSync('cargo', [
-  'nextest', 'list', '--locked', '--features', 'fukulow-client-core/wasm', '--message-format', 'json',
-  '--partition', `slice:${shard}/${pins.length}`, '-E', `all() - (${pins.flat().join(' | ')})`,
-], { encoding: 'utf8', maxBuffer: 64 << 20, stdio: ['ignore', 'pipe', 'inherit'] })
-const { 'rust-suites': suites } = JSON.parse(listing) as NextestList
-const remainder = Object.entries(suites).flatMap(([binary, suite]) => {
-  const tests = Object.entries(suite.testcases)
-    .filter(([, test]) => test['filter-match'].status === 'matches')
-    .map(([name]) => testFilter(name))
-  return tests.length ? [`(${binaryFilter(binary)} & (${tests.join(' | ')}))`] : []
-})
-if (!remainder.length) throw new Error(`Nextest listed no remainder tests for shard ${shard}`)
-process.stdout.write([...pins[shard - 1], ...remainder].join(' | '))
+export function shardFilters(shard: number): { listFilter: string; runFilter: string } {
+  if (!Number.isInteger(shard) || shard < 1 || shard > pins.length) throw new Error(`Expected shard 1–${pins.length}`)
+
+  const letters = initials[shard - 1]
+  const suffix = letters ? `[${letters}][^:]*` : `(?:[^${initials.join('')}:][^:]*)?`
+  const bucket = `test(/(?:^|:)${suffix}$/)`
+  const allPins = pins.flat().map(pinFilter).join(' | ')
+  const ownPins = pins[shard - 1].map(pinFilter).join(' | ')
+  return {
+    listFilter: `${bucket} | (${allPins})`,
+    runFilter: `(${bucket} - (${allPins})) | (${ownPins})`,
+  }
+}
+
+export function validateListing(shard: number, { 'rust-suites': suites }: NextestList): void {
+  const allPins = pins.flat()
+  for (const [binary, name] of allPins) {
+    if (suites[binary]?.testcases[name]?.['filter-match'].status !== 'matches')
+      throw new Error(`Pinned test is missing or not runnable: ${binary}::${name}`)
+  }
+  // The list filter includes the shard bucket and all pins, so any extra match is a remainder test.
+  const matched = Object.values(suites).flatMap((suite) => Object.values(suite.testcases))
+    .filter((test) => test['filter-match'].status === 'matches').length
+  if (matched === allPins.length) throw new Error(`Nextest listed no remainder tests for shard ${shard}`)
+}
+
+if (import.meta.main) {
+  const shard = Number(process.argv[2])
+  const { listFilter, runFilter } = shardFilters(shard)
+  const listing = execFileSync('cargo', [
+    'nextest', 'list', '--locked', '--features', 'fukulow-client-core/wasm', '--message-format', 'json', '-E', listFilter,
+  ], { encoding: 'utf8', maxBuffer: 64 << 20, stdio: ['ignore', 'pipe', 'inherit'] })
+  validateListing(shard, JSON.parse(listing) as NextestList)
+  process.stdout.write(runFilter)
+}
