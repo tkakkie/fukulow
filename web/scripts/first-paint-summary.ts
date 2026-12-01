@@ -1,6 +1,6 @@
-// Summarize captured first-paint runs for one measurement cell.
+// Summarize captured first-paint runs.
 import { firstPaintPercentile, nearestRank } from './measure-stats.ts'
-import { summarizeCellChannelReads, type CellChannelReadSummary, type ChannelReadSummary } from './read-reasons.ts'
+import { summarizeCellChannelReads, summarizeReportChannelReads, type CellChannelReadSummary, type ChannelReadSummary } from './read-reasons.ts'
 
 export type NetworkProfileLabel = 'unthrottled' | 'throttled' | `rtt-${number}ms`
 
@@ -164,5 +164,25 @@ export function summarizeCell(
     apiByLabel,
     channelReads: summarizeCellChannelReads(runs),
     timingChain: runs[0]?.timingChain ?? [],
+  }
+}
+
+export function buildLoadReport(
+  reportEnvelope: object,
+  warmupMetrics: RunMetrics[],
+  summaries: CellSummary[],
+  rawCells: Record<string, RunMetrics[]>,
+) {
+  const channelReads = summarizeReportChannelReads(
+    summaries.map((s) => ({ cell: `${s.pathLabel}|${s.network}|${s.cache}`, channelReads: s.channelReads })),
+  )
+  return {
+    ...reportEnvelope,
+    warmupTimelineDurationsMs: warmupMetrics.map(
+      (m) => m.apiCalls.find((c) => c.path.endsWith('/timeline'))?.duration ?? null,
+    ),
+    channelReads,
+    summaries,
+    rawCells,
   }
 }

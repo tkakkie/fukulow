@@ -1,0 +1,263 @@
+import { once } from 'node:events'
+import { createServer, type IncomingMessage } from 'node:http'
+import { connect, constants, type IncomingHttpHeaders, type OutgoingHttpHeaders } from 'node:http2'
+import { request } from 'node:https'
+import { brotliCompressSync } from 'node:zlib'
+import type { Socket } from 'node:net'
+import { expect, it, vi } from 'vitest'
+import { startupCaptureConfig } from './first-paint-startup-cells.ts'
+import { parseStartupFault, startStartupProxy } from './first-paint-startup-fault.ts'
+import { treatmentFailures } from './first-paint-startup-treatment.ts'
+
+const compressed = brotliCompressSync(Buffer.from('original Brotli bytes'))
+const path = '/api/v1/orgs/a/startup?channel_id=b'
+
+async function fixture(raw: string) {
+  const calls: string[] = []
+  const requests: IncomingMessage[] = []
+  let releaseHold = () => {}
+  const server = createServer(async (req, res) => {
+    calls.push(req.url ?? '')
+    requests.push(req)
+    if (req.url === '/hold') {
+      res.writeHead(200).flushHeaders()
+      releaseHold = () => res.end('still open')
+      return
+    }
+    if (req.url === '/compressed') {
+      res.writeHead(200, { 'Cache-Control': 'public, max-age=123', ETag: '"untouched-Tag"', 'Content-Encoding': 'br',
+        'Set-Cookie': ['one=a; Secure; HttpOnly', 'two=b; SameSite=Strict'] })
+      res.end(compressed)
+      return
+    }
+    const chunks = []
+    for await (const chunk of req) chunks.push(chunk)
+    res.writeHead(req.url === '/missing' ? 404 : 200, { 'Cache-Control': 'max-age=600' })
+    res.end(chunks.length ? Buffer.concat(chunks) : 'upstream')
+  })
+  const peers = new Set<Socket>()
+  server.on('upgrade', (req, socket, head) => {
+    const peer = socket as Socket
+    peers.add(peer)
+    peer.once('close', () => peers.delete(peer))
+    calls.push(`upgrade ${req.url} ${req.headers.origin}`)
+    requests.push(req)
+    if (req.headers.origin !== `https://${req.headers.host}` || req.headers.cookie !== 'session=fixture') {
+      peer.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n')
+      return
+    }
+    peer.write('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n')
+    if (head.length) peer.write(head)
+    peer.pipe(peer)
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const address = server.address()
+  if (!address || typeof address === 'string') throw new Error('Missing upstream address')
+  const upstream = new URL(`http://127.0.0.1:${address.port}`)
+  const fault = parseStartupFault(raw)!
+  const proxy = await startStartupProxy(upstream, fault)
+  const client = connect(proxy.origin, { rejectUnauthorized: false })
+  const open = (path: string, headers: OutgoingHttpHeaders = {}) => client.request({ ':path': path, ...headers })
+  async function fetch(path: string, options: { method?: string; body?: string; headers?: OutgoingHttpHeaders } = {}) {
+    const stream = open(path, { ':method': options.method ?? 'GET', ...options.headers })
+    const response = new Promise<IncomingHttpHeaders>((resolve, reject) => {
+      stream.once('response', resolve)
+      stream.once('error', reject)
+      stream.once('close', () => reject(new Error('Stream closed before response headers')))
+    })
+    stream.end(options.body)
+    const [headers, raw] = await Promise.all([
+      response, (async () => {
+        const chunks: Buffer[] = []
+        for await (const chunk of stream) chunks.push(chunk)
+        return Buffer.concat(chunks)
+      })(),
+    ])
+    return { status: headers[':status'], headers, raw, text: () => raw.toString(), json: () => JSON.parse(raw.toString()) }
+  }
+  return {
+    calls, requests, fault, proxy, open, fetch, releaseHold: () => releaseHold(),
+    async close() {
+      client.destroy()
+      await proxy.close()
+      for (const peer of peers) peer.destroy()
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()))
+    },
+  }
+}
+
+it('leaves the legacy measurement and report branch selected when unset', () => {
+  expect(startupCaptureConfig({ FIRST_PAINT_SCENARIO: 'switch-back' })).toBeUndefined()
+})
+
+it.each(['delay:-5', 'delay:1.2', 'delay:99999999999', 'status:404', 'abort', ''])('rejects %j', (fault) => {
+  expect(() => parseStartupFault(fault)).toThrow('FIRST_PAINT_STARTUP_FAULT')
+})
+
+it('opts into capture without intercepting requests for an explicit none control', async () => {
+  const test = await fixture('none')
+  try {
+    const nav = test.proxy.beginNavigation()
+    expect(await (await test.fetch(path)).text()).toBe('upstream')
+    const evidence = nav.end()
+    expect(evidence.injections).toEqual([])
+    expect(evidence.proxyRequests[0]).toMatchObject({
+      path, status: 200, outcome: 'response', upstreamMs: expect.any(Number), proxyMs: expect.any(Number),
+    })
+    expect(treatmentFailures(evidence, test.fault)).toEqual([])
+  } finally {
+    await test.close()
+  }
+})
+
+it('delays the real response by the selected duration after it arrives', async () => {
+  const test = await fixture('delay:20')
+  try {
+    const nav = test.proxy.beginNavigation()
+    const response = await test.fetch(path)
+    expect(await response.text()).toBe('upstream')
+    expect(response.headers['cache-control']).toBe('max-age=600')
+    const evidence = nav.end()
+    expect(evidence.injections[0]).toMatchObject({
+      fault: { kind: 'delay', ms: 20 }, outcome: 'applied', heldMs: expect.any(Number),
+    })
+    expect(evidence.injections[0].heldMs).toBeGreaterThanOrEqual(19)
+    expect(evidence.proxyRequests[0].upstreamMs).toBeGreaterThan(0)
+    expect(treatmentFailures(evidence, test.fault)).toEqual([])
+  } finally {
+    await test.close()
+  }
+})
+
+it.each([
+  ['status:500', 500, { error: 'internal_error' }, null],
+  ['status:503', 503, { error: 'service_unavailable' }, '1'],
+  ['invalid', 200, { channel_list: {} }, null],
+] as const)('injects %s only on the first startup request', async (fault, status, body, retryAfter) => {
+  const test = await fixture(fault)
+  try {
+    expect(await (await test.fetch(path)).text()).toBe('upstream')
+    const nav = test.proxy.beginNavigation()
+    const other = await test.fetch('/missing', { method: 'POST', body: 'payload' })
+    expect(other.status).toBe(404)
+    expect(await other.text()).toBe('payload')
+    const first = await test.fetch(path)
+    expect(first.status).toBe(status)
+    expect(first.headers['retry-after'] ?? null).toBe(retryAfter)
+    expect(await first.json()).toEqual(body)
+    expect(await (await test.fetch(path)).text()).toBe('upstream')
+    const evidence = nav.end()
+    expect(evidence.injections).toHaveLength(1)
+    expect(evidence.injections[0].requestIndex).toBe(1)
+    expect(test.calls).toEqual([path, '/missing', path])
+    expect(treatmentFailures(evidence, test.fault)).toEqual([])
+  } finally {
+    await test.close()
+  }
+})
+
+it('resets only the startup HTTP/2 stream and leaves a concurrent stream on the same connection intact', async () => {
+  const test = await fixture('reset')
+  try {
+    const nav = test.proxy.beginNavigation()
+    const held = test.open('/hold')
+    const headers = once(held, 'response')
+    held.end()
+    await headers
+    const reset = test.open(path)
+    const resetError = once(reset, 'error')
+    reset.end()
+    const [error] = await resetError
+    expect(error.code).toBe('ERR_HTTP2_STREAM_ERROR')
+    expect(reset.rstCode).toBe(constants.NGHTTP2_INTERNAL_ERROR)
+    expect(held.closed).toBe(false)
+    test.releaseHold()
+    const chunks = []
+    for await (const chunk of held) chunks.push(chunk)
+    expect(Buffer.concat(chunks).toString()).toBe('still open')
+    expect((await test.fetch(path)).text()).toBe('upstream')
+    const evidence = nav.end()
+    expect(evidence.proxyRequests[1]).toMatchObject({
+      outcome: 'reset', upstreamMs: null, headersAt: null, bodyEndAt: null,
+    })
+    expect(treatmentFailures(evidence, test.fault)).toEqual([])
+  } finally {
+    await test.close()
+  }
+})
+
+it('keeps the browser headers, repeated cookies and Brotli wire bytes', async () => {
+  const test = await fixture('none')
+  try {
+    const nav = test.proxy.beginNavigation()
+    const response = await test.fetch('/compressed', { headers: {
+      ':authority': 'localhost:1234', origin: 'https://localhost:1234', cookie: 'one=a; two=b', 'accept-encoding': 'br, gzip;q=0.5',
+    } })
+    expect(test.requests[0].headers).toMatchObject({
+      host: 'localhost:1234', origin: 'https://localhost:1234', cookie: 'one=a; two=b', 'accept-encoding': 'br, gzip;q=0.5',
+    })
+    expect(response.headers).toMatchObject({
+      'cache-control': 'public, max-age=123', etag: '"untouched-Tag"', 'content-encoding': 'br',
+      'set-cookie': ['one=a; Secure; HttpOnly', 'two=b; SameSite=Strict'],
+    })
+    expect(response.raw).toEqual(compressed)
+    const [record] = nav.end().proxyRequests
+    expect(record.headersAt).toBeGreaterThanOrEqual(record.startAt)
+    expect(record.bodyEndAt).toBeGreaterThanOrEqual(record.headersAt!)
+  } finally {
+    await test.close()
+  }
+})
+
+it('releases a hang at the end of the navigation', async () => {
+  const test = await fixture('hang')
+  try {
+    const nav = test.proxy.beginNavigation()
+    const reply = test.fetch(path).catch((error) => error)
+    await vi.waitFor(() => expect(nav.injections).toHaveLength(1))
+    expect(nav.injections[0].outcome).toBe('pending')
+    const evidence = nav.end()
+    expect(await reply).toBeInstanceOf(Error)
+    expect(evidence).toMatchObject({ heldRequests: 0, injections: [{ outcome: 'released' }] })
+    expect(treatmentFailures(evidence, test.fault)).toEqual([])
+  } finally {
+    await test.close()
+  }
+})
+
+it('forwards a WebSocket upgrade and traffic in both directions', async () => {
+  const test = await fixture('hang')
+  try {
+    const nav = test.proxy.beginNavigation()
+    const client = request(new URL('/ws', test.proxy.origin), { rejectUnauthorized: false, headers: {
+      Connection: 'Upgrade', Upgrade: 'websocket', Origin: test.proxy.origin, Cookie: 'session=fixture',
+    } })
+    client.end()
+    const [response, socket] = await once(client, 'upgrade')
+    expect(response.statusCode).toBe(101)
+    socket.write('bytes')
+    expect(String((await once(socket, 'data'))[0])).toBe('bytes')
+    expect(test.calls).toEqual([`upgrade /ws ${test.proxy.origin}`])
+    expect(test.requests[0].headers.host).toBe(new URL(test.proxy.origin).host)
+    expect(nav.end()).toMatchObject({ injections: [], proxyRequests: [{ upgrade: true, status: 101 }] })
+    socket.destroy()
+  } finally {
+    await test.close()
+  }
+})
+
+it('releases an unfinished delay when the observation ends with no Timeline', async () => {
+  const test = await fixture('delay:9000')
+  try {
+    const nav = test.proxy.beginNavigation()
+    const reply = test.fetch(path).catch((error) => error)
+    await vi.waitFor(() => expect(nav.proxyRequests[0]?.upstreamMs).toBeGreaterThan(0))
+    const evidence = nav.end()
+    expect(await reply).toBeInstanceOf(Error)
+    expect(evidence).toMatchObject({ heldRequests: 0, injections: [{ outcome: 'applied', delayEndAt: null }] })
+    expect(treatmentFailures(evidence, test.fault)).toEqual([])
+  } finally {
+    await test.close()
+  }
+})

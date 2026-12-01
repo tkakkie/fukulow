@@ -1,8 +1,10 @@
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
 import { MiniDocument, MiniElement } from '../src/svelte-dom-test-helpers.ts'
+import { buildLoadReport } from './first-paint-summary.ts'
 import * as firstPaintModule from './first-paint.ts'
 import {
   AUTHOR_LOOKUP_API_PATH,
@@ -923,6 +925,11 @@ describe('first-paint measurement diagnostics (#954 R1)', () => {
       timingChain: [],
     }
     const summary = summarizeCell('/', '/', 'unthrottled', 'warm', [run])
+    const envelope = { proxy: 'caddy', baseUrl: 'https://localhost:8080', runsPerCell: 1, warmupRuns: 1 }
+    const report = buildLoadReport(envelope, [run], [summary], { '/|unthrottled|warm': [run] })
+    // Golden bytes from the default writer before the rev 2 startup harness.
+    expect(createHash('sha256').update(JSON.stringify(report, null, 2)).digest('hex'))
+      .toBe('1172ef50fbd4402074d9f52fa7525c17a52c1024d4fb75fd704b09e7703d3da8')
     expect(Object.keys(summary)).toEqual([
       'pathLabel',
       'path',

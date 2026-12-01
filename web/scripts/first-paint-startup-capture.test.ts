@@ -1,0 +1,315 @@
+import { EventEmitter } from 'node:events'
+import type { CDPSession, Page } from '@playwright/test'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { captureStartupNavigation } from './first-paint-startup-capture.ts'
+import { scoreStartupNavigation } from './first-paint-startup-outcome.ts'
+import type { StartupFetch } from './first-paint-startup-path.ts'
+import type { ProxyEvidence, ProxyRequest, StartupFault } from './first-paint-startup-fault.ts'
+import type { StartupReadAbort } from './first-paint-startup-requests.ts'
+import type { ScreenSample } from './first-paint-startup-screen.ts'
+import { withScenarioProbeGlobals } from './first-paint-scenarios-test-helpers.ts'
+import { installFirstPaintProbe } from './first-paint.ts'
+
+vi.mock('node:fs/promises', () => ({ writeFile: vi.fn(async () => {}) }))
+vi.mock('node:timers/promises', () => ({
+  setTimeout: (ms: number, value: unknown) => new Promise((resolve) => setTimeout(() => resolve(value), ms)),
+}))
+
+function request(read: string, method = 'GET', org = 'a') {
+  return {
+    url: () => `https://example.test/api/v1/orgs/${org}/${read}`,
+    method: () => method,
+    timing: () => ({ responseEnd: -1 }),
+    failure: () => ({ errorText: 'net::ERR_FAILED' }),
+    isNavigationRequest: () => false,
+  }
+}
+
+async function fixture(makeEvidence?: (timeOrigin: number) => ProxyEvidence) {
+  vi.useFakeTimers()
+  const frame = {}
+  const bindings = new Map()
+  let timeOrigin = 0
+  const assets = ['js', 'css', 'wasm'].map((ext) => ({ path: `/assets/app.${ext}`, transferSize: 0, decodedBodySize: 1, responseEndMs: 0 }))
+  const page = Object.assign(new EventEmitter(), {
+    addInitScript: vi.fn(async () => {}),
+    close: vi.fn(async () => { page.emit('close') }),
+    exposeBinding: async (name: string, callback: unknown) => { bindings.set(name, callback) },
+    mainFrame: () => frame,
+    goto: vi.fn(async () => { timeOrigin = performance.timeOrigin + performance.now() }),
+  })
+  const cdp = Object.assign(new EventEmitter(), { send: vi.fn(async () => ({ data: '' })) })
+  const beginTeardown = vi.fn()
+  const proxy = { beginNavigation: () => ({
+    beginTeardown,
+    end: () => makeEvidence?.(timeOrigin) ?? { proxyRequests: [], injections: [], heldRequests: 0, transportErrors: [] },
+  }) }
+  const result = captureStartupNavigation({
+    page: page as unknown as Page, cdp: cdp as unknown as CDPSession, url: 'https://example.test/',
+    output: '', screenshotPrefix: 'nav', run: 1, proxy, appliedProfile: null,
+  })
+  await vi.advanceTimersByTimeAsync(0)
+  bindings.get('__fpStartupAssets')({ frame }, assets)
+  return {
+    page, cdp, result, beginTeardown,
+    observeFetch: (fetch: StartupFetch) => bindings.get('__fpStartupRead')({ frame }, 0, fetch),
+    observeReadAbort: (abort: StartupReadAbort) => bindings.get('__fpStartupReadAbort')({ frame }, abort),
+    paint: (ms: number) => bindings.get('__fpStartupFcp')({ frame }, ms),
+    sample: (atMs: number, state: ScreenSample['state'], timelineVisibleMs: number | null = null) =>
+      bindings.get('__fpStartupSample')({ frame }, { timeOrigin, atMs, state, timelineVisibleMs }),
+  }
+}
+
+afterEach(() => vi.useRealTimers())
+
+describe('first-paint startup capture', () => {
+  it('records screen transitions, timed screenshots and outcomes for startup and fallback requests', async () => {
+    const { page, cdp, result, paint, sample } = await fixture()
+    const startup = request('startup')
+    page.emit('request', startup)
+    await vi.advanceTimersByTimeAsync(50)
+    page.emit('response', { request: () => startup, status: () => 503 })
+    page.emit('requestfinished', startup)
+    paint(40)
+    sample(50, 'loading')
+    const channels = request('channels')
+    page.emit('request', channels)
+    await vi.advanceTimersByTimeAsync(50)
+    sample(100, 'error')
+    sample(100, 'error')
+    page.emit('response', { request: () => channels, status: () => 200 })
+    page.emit('requestfinished', channels)
+    const authors = request('message-authors', 'POST')
+    page.emit('request', authors)
+    page.emit('requestfailed', authors)
+    await vi.advanceTimersByTimeAsync(50)
+    sample(150, 'channel-list')
+    await vi.advanceTimersByTimeAsync(50)
+    sample(200, 'timeline', 200)
+    page.emit('request', request('me'))
+    await vi.advanceTimersByTimeAsync(4_800)
+    const evidence = await result
+    expect(evidence).toMatchObject({
+      fcpMs: 40, reachedTimeline: true, timelineVisibleMs: 200, lastScreenState: 'timeline',
+      requestCountBeforeTimelineOrCap: 3, apiRequestCountBeforeTimelineOrCap: 3,
+    })
+    expect(evidence.screenStates.map(({ state, durationMs }) => [state, durationMs])).toEqual([
+      ['blank', 50], ['loading', 50], ['error', 50], ['channel-list', 50], ['timeline', 0],
+    ])
+    expect(evidence.screenshots.map((shot) => shot.label)).toEqual(['error-1', 'timeline', '1s', '5s'])
+    expect(cdp.send).toHaveBeenCalledTimes(4)
+    expect(evidence.requests).toMatchObject([
+      { read: 'startup', status: 503, outcome: 'response', startMs: 0, endMs: 50 },
+      { read: 'channels', status: 200, outcome: 'response', startMs: 50, endMs: 100 },
+      { read: 'message-authors', status: null, outcome: 'failed', startMs: 100, endMs: 100 },
+    ])
+    expect(evidence.transportErrors).toHaveLength(1)
+  })
+
+  it('records a nonreach at the 20 second cap', async () => {
+    const { result, sample } = await fixture()
+    await vi.advanceTimersByTimeAsync(50)
+    sample(50, 'loading')
+    await vi.advanceTimersByTimeAsync(19_950)
+    const evidence = await result
+    expect(evidence).toMatchObject({
+      fcpMs: null, timelineVisibleMs: null, reachedTimeline: false, lastScreenState: 'loading', observationEndMs: 20_000,
+    })
+    expect(evidence.screenshots.map((shot) => shot.label)).toEqual(['1s', '5s', 'cap'])
+  })
+  it('records a browser retry after an injected reset without inferring a fallback', async () => {
+    const { page, result, sample, observeFetch } = await fixture((timeOrigin) => {
+      const proxyRequest = {
+        path: '/api/v1/orgs/a/startup', method: 'GET', upgrade: false, error: null, headersAt: null, bodyEndAt: null,
+        startAt: timeOrigin + 15, endAt: timeOrigin + 20, proxyMs: 5,
+      }
+      return {
+        proxyRequests: [
+          { ...proxyRequest, status: null, upstreamMs: null, outcome: 'reset' },
+          { ...proxyRequest, startAt: timeOrigin + 30, endAt: timeOrigin + 40,
+            proxyMs: 10, status: 200, upstreamMs: 9, outcome: 'response' },
+        ],
+        injections: [{ requestIndex: 0, fault: { kind: 'reset' }, outcome: 'applied', delayEndAt: null, heldMs: null }],
+        heldRequests: 0, transportErrors: [],
+      }
+    })
+    const startup = request('startup')
+    await vi.advanceTimersByTimeAsync(10)
+    page.emit('request', startup)
+    await vi.advanceTimersByTimeAsync(40)
+    page.emit('response', { request: () => startup, status: () => 200 })
+    page.emit('requestfinished', startup)
+    observeFetch({ path: '/api/v1/orgs/a/startup', startMs: 10, headersMs: 45, status: 200,
+      bodyEndMs: 50, bodyValid: true, signalAborted: false, signalAbortedAtMs: null, rejectedAtMs: null, rejectionPhase: null,
+      signalAbortedOnRejection: null })
+    sample(50, 'timeline', 50)
+    await vi.advanceTimersByTimeAsync(4_950)
+    const evidence = await result
+    expect(evidence.fallbackReads).toBe(0)
+    expect(evidence.startupRequests).toMatchObject([
+      { proxyRequestIndex: 0, abortedMs: 20, receivedMs: null, path: 'startup', browserRetried: true },
+      { proxyRequestIndex: 1, abortedMs: null, receivedMs: 50, path: 'startup', browserRetried: false },
+    ])
+  })
+
+})
+
+it.each([true, false])('ignores HTTP/2 cancellation and WebSocket errors during page.close (reached=%s)', async (reached) => {
+  const open = request(reached ? 'members' : 'channels')
+  const { page, cdp, result, sample, beginTeardown } = await fixture((timeOrigin) => {
+    const stream = { path: new URL(open.url()).pathname, method: 'GET', upgrade: false, startAt: timeOrigin + 1,
+      headersAt: timeOrigin + 1, bodyEndAt: null, upstreamMs: null, status: 200, error: null }
+    return {
+      proxyRequests: [
+        { ...stream, endAt: null, proxyMs: null, outcome: 'pending' },
+        { ...stream, path: '/api/v1/ws', upgrade: true, upstreamMs: 1, endAt: timeOrigin + 2,
+          proxyMs: 1, status: 101, outcome: 'response' },
+      ],
+      injections: [], transportErrors: [], heldRequests: 0,
+    }
+  })
+  await vi.advanceTimersByTimeAsync(1)
+  page.emit('request', open)
+  page.emit('response', { request: () => open, status: () => 200 })
+  cdp.emit('Network.webSocketCreated', { requestId: 'ws', url: 'wss://example.test/api/v1/ws' })
+  page.close.mockImplementation(async () => {
+    expect(beginTeardown).toHaveBeenCalledOnce()
+    page.emit('requestfailed', open)
+    cdp.emit('Network.webSocketFrameError', { requestId: 'ws', errorMessage: 'connection closed' })
+    cdp.emit('close')
+    page.emit('close')
+  })
+  await vi.advanceTimersByTimeAsync(9)
+  if (reached) sample(10, 'timeline', 10)
+  await vi.advanceTimersByTimeAsync(reached ? 5_000 : 19_990)
+  const evidence = await result
+  expect(evidence.reachedTimeline).toBe(reached)
+  expect(evidence.proxyRequests).toMatchObject([
+    { status: 200, outcome: 'pending', bodyEndAt: null },
+    { status: 101, upgrade: true },
+  ])
+  expect(evidence.transportErrors).toEqual([])
+  expect(scoreStartupNavigation(evidence, { kind: 'none' }, 'unthrottled', 'A').validityFailures).toEqual([])
+})
+
+it.each(['crash', 'close', 'CDP close'])('rejects a capture on %s before teardown', async (event) => {
+  const { page, cdp, result } = await fixture()
+  if (event === 'CDP close') cdp.emit('close')
+  else page.emit(event)
+  await expect(result).rejects.toThrow(/crashed|closed|disconnected/)
+  await vi.advanceTimersByTimeAsync(5_000)
+})
+
+it.each([{ kind: 'hang' }, { kind: 'none' }] as const)(
+  'counts a $kind Startup still pending without abort or reset at the cap as a product failure',
+  async (fault: StartupFault) => {
+    const startupPath = '/api/v1/orgs/a/startup'
+    const { page, result, sample, observeFetch } = await fixture((timeOrigin) => {
+      const held = fault.kind === 'hang'
+      const proxy: ProxyRequest = {
+        path: startupPath, method: 'GET', upgrade: false, error: null, startAt: timeOrigin + 50,
+        headersAt: null, bodyEndAt: null, upstreamMs: null, status: null,
+        endAt: held ? timeOrigin + 20_001 : null, proxyMs: held ? 19_951 : null, outcome: held ? 'released' : 'pending',
+      }
+      return {
+        proxyRequests: [proxy], transportErrors: [], heldRequests: 0,
+        injections: held ? [{ requestIndex: 0, fault, outcome: 'released', delayEndAt: null, heldMs: 19_951 }] : [],
+      }
+    })
+    const startup = request('startup')
+    await vi.advanceTimersByTimeAsync(50)
+    sample(50, 'loading')
+    page.emit('request', startup)
+    observeFetch({ path: startupPath, startMs: 50, headersMs: null, status: null, bodyEndMs: null,
+      bodyValid: null, signalAborted: false, signalAbortedAtMs: null, rejectedAtMs: null, rejectionPhase: null, signalAbortedOnRejection: null })
+    await vi.advanceTimersByTimeAsync(19_950)
+    const evidence = await result
+    expect(evidence).toMatchObject({
+      reachedTimeline: false, observationEndMs: 20_000, startupPath: 'startup-pending-at-cap',
+      startupRequests: [{ receivedMs: null, abortedMs: null, path: 'startup-pending-at-cap' }],
+    })
+    expect(scoreStartupNavigation(evidence, fault, 'unthrottled', 'A')).toEqual({
+      validityFailures: [], productOutcomes: ['startup-pending-at-cap', 'never-reached'],
+    })
+  },
+)
+
+it('exempts the observed Startup signal abort while active but keeps a pre-teardown WebSocket error', async () => {
+  const path = '/api/v1/orgs/a/startup'
+  const { page, cdp, result, sample, observeFetch } = await fixture((timeOrigin) => ({
+    proxyRequests: [{ path, method: 'GET', upgrade: false, startAt: timeOrigin + 50, headersAt: null, bodyEndAt: null,
+      upstreamMs: null, endAt: timeOrigin + 10_050, proxyMs: 10_000, status: null, outcome: 'client-abort', error: null }],
+    injections: [{ requestIndex: 0, fault: { kind: 'hang' }, outcome: 'released', delayEndAt: null, heldMs: 10_000 }],
+    heldRequests: 0, transportErrors: [],
+  }))
+  const startup = { ...request('startup'), failure: () => ({ errorText: 'net::ERR_ABORTED' }) }
+  await vi.advanceTimersByTimeAsync(50)
+  page.emit('request', startup)
+  sample(50, 'loading')
+  await vi.advanceTimersByTimeAsync(10_000)
+  observeFetch({ path, startMs: 50, headersMs: null, status: null, bodyEndMs: null, bodyValid: null,
+    signalAborted: true, signalAbortedAtMs: 10_050, rejectedAtMs: 10_050, rejectionPhase: 'before-headers', signalAbortedOnRejection: true })
+  page.emit('requestfailed', startup)
+  page.emit('request', request('channels'))
+  cdp.emit('Network.webSocketCreated', { requestId: 'ws', url: 'wss://example.test/api/v1/ws' })
+  cdp.emit('Network.webSocketFrameError', { requestId: 'ws', errorMessage: 'pre-teardown WebSocket error' })
+  await vi.advanceTimersByTimeAsync(50)
+  sample(10_100, 'timeline', 10_100)
+  const evidence = await result
+  expect(evidence).toMatchObject({
+    startupPath: 'fallback-after-deadline', transportErrors: ['/api/v1/ws: pre-teardown WebSocket error'],
+  })
+})
+
+it.each([
+  { label: 'scores the deadline as a product outcome', aborts: true, error: 'net::ERR_ABORTED', browserError: false, proxyError: false },
+  { label: 'voids a cancellation without signal evidence', aborts: false, error: 'net::ERR_ABORTED', browserError: true, proxyError: true },
+  { label: 'voids a connection reset even with signal evidence', aborts: true, error: 'net::ERR_CONNECTION_RESET', browserError: true, proxyError: false },
+])('$label for the fallback Channel list', async ({ aborts, error, browserError, proxyError }) => {
+  const org = 'org-123'
+  const channels = { ...request('channels?archived=false', 'GET', org), failure: () => ({ errorText: error }) }
+  const url = new URL(channels.url())
+  const path = url.pathname + url.search
+  const { page, result, sample, observeReadAbort } = await fixture((timeOrigin) => ({
+    proxyRequests: [{ path, method: 'GET', upgrade: false, startAt: timeOrigin + 50, headersAt: null, bodyEndAt: null,
+      upstreamMs: null, endAt: timeOrigin + 10_050, proxyMs: 10_000, status: null, outcome: 'client-abort', error: null }],
+    injections: [], heldRequests: 0, transportErrors: [],
+  }))
+  const startup = request('startup', 'GET', org)
+  page.emit('request', startup)
+  await vi.advanceTimersByTimeAsync(50)
+  page.emit('response', { request: () => startup, status: () => 503 })
+  page.emit('requestfinished', startup)
+  sample(50, 'loading')
+  await withScenarioProbeGlobals('/', async ({ win }) => {
+    const controller = new AbortController()
+    let rejectFetch: (error: Error) => void = () => {}
+    win.fetch = () => new Promise<Response>((_, reject) => {
+      rejectFetch = reject
+      controller.signal.addEventListener('abort', () => reject(new Error(error)), { once: true })
+    })
+    win.__fpStartupReadAbort = async (abort: StartupReadAbort) => observeReadAbort(abort)
+    installFirstPaintProbe({ expectedOrg: org, expectedChannel: 'channel-123', notifyStartupTimeline: true })
+    const read = (win.fetch as typeof fetch)(path, { signal: controller.signal })
+    const failed = expect(read).rejects.toThrow(error)
+    page.emit('request', channels)
+    await vi.advanceTimersByTimeAsync(10_000)
+    if (aborts) controller.abort()
+    else rejectFetch(new Error(error))
+    page.emit('requestfailed', channels)
+    await failed
+  })
+  sample(10_050, 'error')
+  await vi.advanceTimersByTimeAsync(9_950)
+  const evidence = await result
+  expect(evidence.startupPath).toBe('fallback-after-error')
+  expect(evidence.transportErrors).toEqual([
+    ...(browserError ? [`${path}: ${error}`] : []),
+    ...(proxyError ? [`${path}: proxy saw a browser cancellation`] : []),
+  ])
+  expect(scoreStartupNavigation(evidence, { kind: 'none' }, 'unthrottled', 'A')).toEqual(
+    browserError || proxyError
+      ? { validityFailures: ['browser_proxy_transport'], productOutcomes: [] }
+      : { validityFailures: [], productOutcomes: ['never-reached', 'error'] },
+  )
+})

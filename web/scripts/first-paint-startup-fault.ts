@@ -1,0 +1,360 @@
+import { once } from 'node:events'
+import type { IncomingMessage } from 'node:http'
+import { constants, createSecureServer, type Http2ServerRequest, type Http2ServerResponse, type OutgoingHttpHeaders } from 'node:http2'
+import type { TLSSocket } from 'node:tls'
+import { startupProxyTls } from './first-paint-startup-tls.ts'
+import { responseHeaders, startupUpstream, writeUpgradeHead } from './first-paint-startup-upstream.ts'
+import type { Socket } from 'node:net'
+import { setTimeout as delay } from 'node:timers/promises'
+import type { components } from '../src/api-schema.d.ts'
+
+export type StartupFault =
+  | { kind: 'none' | 'reset' | 'invalid' | 'hang' }
+  | { kind: 'delay'; ms: number }
+  | { kind: 'status'; status: 500 | 503 }
+
+export function parseStartupFault(raw: string | undefined): StartupFault | undefined {
+  if (raw === undefined) return undefined
+  if (raw === 'none' || raw === 'reset' || raw === 'invalid' || raw === 'hang') return { kind: raw }
+  if (raw === 'status:500' || raw === 'status:503') return { kind: 'status', status: raw === 'status:500' ? 500 : 503 }
+  const match = /^delay:(\d+)$/.exec(raw)
+  if (match && Number(match[1]) <= 2_147_483_647) return { kind: 'delay', ms: Number(match[1]) }
+  throw new Error('FIRST_PAINT_STARTUP_FAULT must be none, delay:<ms>, status:500, status:503, reset, invalid, or hang')
+}
+
+export const startupNow = () => performance.timeOrigin + performance.now()
+export const isStartupRequest = (path: string, method: string) =>
+  method === 'GET' && /^\/api\/v1\/orgs\/[^/]+\/startup(?:\?|$)/.test(path)
+
+export type ProxyRequest = {
+  path: string
+  method: string
+  upgrade: boolean
+  startAt: number
+  headersAt: number | null
+  bodyEndAt: number | null
+  upstreamMs: number | null
+  endAt: number | null
+  proxyMs: number | null
+  status: number | null
+  outcome: 'pending' | 'response' | 'client-abort' | 'reset' | 'released' | 'error'
+  error: string | null
+}
+
+export type StartupInjection = {
+  requestIndex: number
+  fault: StartupFault
+  outcome: 'pending' | 'applied' | 'released' | 'failed'
+  delayEndAt: number | null
+  heldMs: number | null
+}
+
+export type ProxyEvidence = {
+  proxyRequests: ProxyRequest[]
+  injections: StartupInjection[]
+  transportErrors: string[]
+  heldRequests: number
+}
+
+export async function startStartupProxy(upstream: URL, fault: StartupFault) {
+  let active: ReturnType<typeof beginNavigation> | undefined
+  const { key, cert, spkiHash } = startupProxyTls()
+  const upstreamPool = startupUpstream(upstream)
+  const sockets = new Set<Socket>()
+  const owner = new WeakMap<Socket, NonNullable<typeof active>>()
+  const server = createSecureServer({ key, cert, allowHTTP1: true }, (req, res) => {
+    if (req.httpVersionMajor === 2) {
+      void forward(req, res)
+    } else {
+      // HTTP/1.1 is enabled for Chromium's WebSocket upgrade.
+      reportTransport(active, 'Expected HTTP/2 for a browser request')
+      res.writeHead(505).end()
+    }
+  })
+  server.on('secureConnection', (socket: TLSSocket) => {
+    sockets.add(socket)
+    socket.once('close', () => sockets.delete(socket))
+  })
+  server.on('session', (session) => {
+    const socket = session.socket
+    session.on('error', (error) => reportTransport(owner.get(socket), error.message))
+  })
+  server.on('tlsClientError', (error) => reportTransport(active, error.message))
+  server.on('clientError', (error, socket) => {
+    reportTransport(owner.get(socket) ?? active, error.message)
+    socket.destroy()
+  })
+
+  function reportTransport(record: typeof active, error: string) {
+    if (record && !record.tearingDown) record.transportErrors.push(error)
+  }
+
+  server.on('upgrade', (req, socket: Socket, head: Buffer) => {
+    const { record, entry, finish } = track(req, true)
+    const target = upstreamPool.request(req)
+    let peer: Socket | undefined
+    socket.on('error', (error) => reportTransport(record, error.message))
+    function release() {
+      target.destroy()
+      peer?.destroy()
+      socket.destroy()
+      record?.stops.delete(release)
+    }
+    record?.stops.add(release)
+    socket.once('close', () => {
+      if (entry.outcome === 'pending') finish('client-abort')
+      release()
+    })
+    target.on('error', (error) => {
+      failUpstream(record, entry, finish, error)
+      socket.destroy()
+    })
+    target.on('response', (response) => {
+      if (record?.tearingDown) {
+        response.destroy()
+        return
+      }
+      entry.upstreamMs = startupNow() - entry.startAt
+      entry.headersAt = startupNow()
+      entry.status = response.statusCode ?? null
+      writeUpgradeHead(socket, response, false)
+      response.once('end', () => {
+        entry.bodyEndAt = startupNow()
+        finish('response')
+      })
+      response.on('error', (error) => {
+        failUpstream(record, entry, finish, error)
+        socket.destroy()
+      })
+      response.pipe(socket)
+    })
+    target.on('upgrade', (response, upstreamSocket, upstreamHead) => {
+      peer = upstreamSocket
+      if (record?.tearingDown) {
+        peer.destroy()
+        return
+      }
+      entry.upstreamMs = startupNow() - entry.startAt
+      entry.headersAt = startupNow()
+      finish('response', undefined, response.statusCode)
+      peer.on('error', (error) => {
+        failUpstream(record, entry, finish, error)
+        socket.destroy()
+      })
+      peer.once('close', () => socket.destroy())
+      writeUpgradeHead(socket, response, true)
+      if (upstreamHead.length) socket.write(upstreamHead)
+      if (head.length) peer.write(head)
+      peer.pipe(socket).pipe(peer)
+    })
+    target.end()
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const address = server.address()
+  if (!address || typeof address === 'string') throw new Error('Missing startup proxy address')
+  const origin = `https://${upstream.hostname}:${address.port}`
+
+  function beginNavigation() {
+    if (active) throw new Error('Startup proxy already has an active navigation')
+    const navigation = {
+      proxyRequests: [] as ProxyRequest[],
+      injections: [] as StartupInjection[],
+      transportErrors: [] as string[],
+      stops: new Set<() => void>(),
+      tearingDown: false,
+      beginTeardown() {
+        navigation.tearingDown = true
+      },
+      end(): ProxyEvidence {
+        if (active !== navigation) throw new Error('Startup proxy navigation is not active')
+        navigation.beginTeardown()
+        // Release open streams, including an intentional hang the product never aborted.
+        for (const stop of navigation.stops) {
+          try {
+            stop()
+          } catch {
+            // A failed release stays registered for the leak check.
+          }
+        }
+        const heldRequests = navigation.stops.size
+        active = undefined
+        return {
+          proxyRequests: structuredClone(navigation.proxyRequests),
+          injections: structuredClone(navigation.injections),
+          transportErrors: [...navigation.transportErrors],
+          heldRequests,
+        }
+      },
+    }
+    active = navigation
+    return navigation
+  }
+
+  function track(req: IncomingMessage | Http2ServerRequest, upgrade = false) {
+    const record = active?.tearingDown ? undefined : active
+    if (record) owner.set(req.socket, record)
+    const entry: ProxyRequest = {
+      path: req.url ?? '/', method: req.method ?? 'GET', upgrade, startAt: startupNow(),
+      upstreamMs: null, headersAt: null, bodyEndAt: null, endAt: null, proxyMs: null, status: null, outcome: 'pending', error: null,
+    }
+    const index = record ? record.proxyRequests.push(entry) - 1 : -1
+    function finish(outcome: ProxyRequest['outcome'], error?: unknown, status?: number) {
+      if (entry.outcome !== 'pending' || (record?.tearingDown && outcome !== 'released')) return
+      entry.outcome = outcome
+      entry.endAt = startupNow()
+      entry.proxyMs = entry.endAt - entry.startAt
+      entry.status = status ?? entry.status
+      entry.error = error === undefined ? null : String(error)
+    }
+    return { record, entry, index, finish }
+  }
+
+  function failUpstream(record: typeof active, entry: ProxyRequest, finish: ReturnType<typeof track>['finish'], error: unknown) {
+    if (record?.tearingDown || entry.outcome === 'client-abort') return
+    if (entry.outcome === 'response') {
+      entry.outcome = 'error'
+      entry.error = String(error)
+    } else {
+      finish('error', error)
+    }
+  }
+
+  async function forward(req: Http2ServerRequest, res: Http2ServerResponse) {
+    const { record, entry, index, finish } = track(req)
+    const controller = new AbortController()
+    const { signal } = controller
+    const injection: StartupInjection | undefined = record && fault.kind !== 'none' &&
+      !record.injections.length && isStartupRequest(entry.path, entry.method)
+      ? { requestIndex: index, fault, outcome: 'pending', delayEndAt: null, heldMs: null }
+      : undefined
+    if (injection) record?.injections.push(injection)
+    let target: ReturnType<typeof upstreamPool.request> | undefined
+    let holdStart: number | undefined
+
+    function stop(outcome: 'client-abort' | 'released') {
+      if (injection?.outcome === 'pending') {
+        // A canceled delayed request was still under treatment, even when its upstream had not replied.
+        injection.outcome = fault.kind === 'hang' ? 'released' : fault.kind === 'delay' ? 'applied' : 'failed'
+        if (holdStart !== undefined) injection.heldMs = startupNow() - holdStart
+      }
+      if (injection || outcome !== 'released') finish(outcome)
+      controller.abort()
+      target?.destroy()
+      if (!res.stream.destroyed) res.stream.close(constants.NGHTTP2_CANCEL)
+      record?.stops.delete(release)
+    }
+    function release() {
+      stop('released')
+    }
+    record?.stops.add(release)
+    res.once('close', () => {
+      if (res.writableFinished || signal.aborted) return
+      if (record?.tearingDown && injection) return
+      stop('client-abort')
+    })
+    res.once('finish', () => {
+      if (!record?.tearingDown && entry.outcome === 'pending' && entry.headersAt !== null) entry.bodyEndAt = startupNow()
+      finish('response', undefined, res.statusCode)
+      record?.stops.delete(release)
+    })
+    res.stream.on('error', (error) => {
+      if (!signal.aborted && entry.outcome !== 'reset') reportTransport(record, error.message)
+    })
+    const writeHeaders = (status: number, headers: OutgoingHttpHeaders) => {
+      res.writeHead(status, headers)
+      if (!record?.tearingDown) {
+        entry.headersAt = startupNow()
+        entry.status = status
+      }
+    }
+    const writeJson = (status: number, body: unknown, headers: Record<string, string> = {}) => {
+      writeHeaders(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...headers })
+      res.end(JSON.stringify(body))
+    }
+    try {
+      if (injection) {
+        req.resume()
+        switch (fault.kind) {
+          case 'reset': {
+            injection.outcome = 'applied'
+            finish('reset')
+            res.stream.close(constants.NGHTTP2_INTERNAL_ERROR)
+            record?.stops.delete(release)
+            return
+          }
+          case 'hang':
+            holdStart = startupNow()
+            return
+          case 'status': {
+            const body: components['schemas']['ErrorBody'] = {
+              error: fault.status === 500 ? 'internal_error' : 'service_unavailable',
+            }
+            writeJson(fault.status, body, fault.status === 503 ? { 'Retry-After': '1' } : {})
+            injection.outcome = 'applied'
+            return
+          }
+          case 'invalid':
+            writeJson(200, { channel_list: {} })
+            injection.outcome = 'applied'
+            return
+        }
+      }
+      const requestAt = startupNow()
+      target = upstreamPool.request(req)
+      const response = new Promise<IncomingMessage>((resolve, reject) => {
+        target!.once('response', resolve)
+        target!.on('error', reject)
+      })
+      if (injection) target.end()
+      else req.pipe(target)
+      const reply = await response
+      if (!record?.tearingDown) entry.status = reply.statusCode ?? null
+      // Attach before streaming so upstream cancellations are recorded too.
+      const complete = new Promise<void>((resolve, reject) => {
+        reply.once('end', resolve)
+        reply.once('error', reject)
+      })
+      const chunks: Buffer[] = []
+      if (injection && fault.kind === 'delay') {
+        reply.on('data', (chunk: Buffer) => chunks.push(chunk))
+        await complete
+        if (!record?.tearingDown) entry.upstreamMs = startupNow() - requestAt
+        holdStart = startupNow()
+        await delay(fault.ms, undefined, { signal })
+        if (record?.tearingDown) return
+        injection.delayEndAt = startupNow()
+        injection.heldMs = injection.delayEndAt - holdStart
+        injection.outcome = 'applied'
+        writeHeaders(reply.statusCode!, responseHeaders(reply))
+        for (const chunk of chunks) res.write(chunk)
+        res.end()
+      } else {
+        writeHeaders(reply.statusCode!, responseHeaders(reply))
+        reply.pipe(res)
+        await complete
+        if (!record?.tearingDown) entry.upstreamMs = startupNow() - requestAt
+      }
+    } catch (error) {
+      if (signal.aborted || record?.tearingDown) return
+      if (injection) injection.outcome = 'failed'
+      failUpstream(record, entry, finish, error)
+      if (!res.headersSent) {
+        writeHeaders(502, {})
+        res.end()
+      } else if (!res.stream.destroyed) {
+        res.stream.close(constants.NGHTTP2_INTERNAL_ERROR)
+      }
+      record?.stops.delete(release)
+    }
+  }
+
+  return {
+    origin, spkiHash, beginNavigation,
+    async close() {
+      for (const socket of sockets) socket.destroy()
+      upstreamPool.close()
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()))
+    },
+  }
+}
