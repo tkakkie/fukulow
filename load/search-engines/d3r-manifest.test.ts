@@ -66,8 +66,27 @@ function pinnedV28(): ReturnType<typeof loadManifest> {
   return v28;
 }
 
+function pinnedV29(): ReturnType<typeof loadManifest> {
+  const text = readFileSync(new URL('./manifest-v29.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '578bf07af560233b7688a4699f8e045ea4a22b9cd550f6ad77b17c8499726f27');
+  const v29 = JSON.parse(text);
+  assert.equal(v29.sha256, hash(JSON.stringify(v29.frozen)));
+  return v29;
+}
+
+test('v30 records measured sign-in scope with v29 conditions', () => {
+  const {version, sourceHashes, ...conditions} = loadManifest().frozen;
+  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV29().frozen;
+  assert.equal(version, previousVersion + 1);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path), previousSources.map(source => source.path));
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r/manifest.ts', sources.auth]);
+});
+
 test('v29 records the Rust send term writer with v28 conditions', () => {
-  const {version, date, sourceHashes, ...conditions} = loadManifest().frozen;
+  const {version, date, sourceHashes, ...conditions} = pinnedV29().frozen;
   const {version: previousVersion, date: previousDate, sourceHashes: previousSources, ...previousConditions} = pinnedV28().frozen;
   assert.equal(version, previousVersion + 1);
   assert.deepEqual([previousDate, date], ['2026-12-01', '2026-12-02']);

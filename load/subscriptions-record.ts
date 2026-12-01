@@ -1,6 +1,7 @@
 // #530: the subscription-burst section of load/record.ts results.json: parses the generator's report and combines
 // it with server aggregates, pool samples and CPU into one evidence object. No pass/fail claim is made here.
 import { appEvidence } from './app-evidence.ts';
+import { subscriptionTiming, type PoolCapture } from './subscriptions-timing.ts';
 import { attribute, parseAggregates, type Aggregate, type AggregateParse } from './subscriptions-attribution.ts';
 import { client1011, summarizeOutcomes, type SocketRecord } from './subscriptions-outcomes.ts';
 import type { SubscriptionConfig } from './subscriptions-plan.ts';
@@ -81,7 +82,7 @@ export type CompetingLoad = { at: string; loadAverage: number[]; otherContainers
 
 export function subscriptionReport(run: SubscriptionRun, appLog: string, cpu: ReturnType<typeof cpuBetween>,
   sampledCpu: ReturnType<typeof sampledCpuInWindow>, competingLoad: CompetingLoad[], serverConfig: Record<string, string | null>,
-  readError?: string) {
+  readError?: string, poolCapture?: PoolCapture) {
   const summary = summarizeOutcomes(run.records);
   const window = { barrierAt: run.barrierAt, burstStartAt: run.burstStartAt, settledAt: run.settledAt };
   return {
@@ -92,6 +93,7 @@ export function subscriptionReport(run: SubscriptionRun, appLog: string, cpu: Re
       { client1011: client1011(summary), incomplete: summary.incomplete }),
     // Pool samples every second (server/src/database/stats.rs) bracketing burst start to settle.
     app: appEvidence(appLog, run.burstStartAt, run.settledAt, readError),
+    ...subscriptionTiming(appLog, window, poolCapture, readError),
     cpu, sampledCpu, competingLoad,
     clock: 'window and aggregate times share the kernel clock of the generator and app containers',
   };

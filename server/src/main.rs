@@ -96,6 +96,7 @@ async fn server_main(command: Vec<String>) -> Result<(), Box<dyn std::error::Err
     PoolConfig::validate_app_role(&pool).await?;
     let pool_metrics = tokio::spawn(fukulow_server::database::report_pool_periodically(
         pool.clone(),
+        fukulow_server::observability::watermark_timing_snapshot,
     ));
     fukulow_server::database::validate_migrations(&pool).await?;
     fukulow_server::messages::search::validate_writer_parity(&pool).await?;

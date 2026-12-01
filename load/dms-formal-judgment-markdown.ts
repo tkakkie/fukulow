@@ -24,7 +24,7 @@ ${judgment.rows.map(row=>`| ${row.budget} | ${row.limit} | ${row.value ?? 'missi
   if (!details) return `${heading}\n\n${acceptance}\n\n${budgets}\n`;
 
   const { pool, latencyJudgment } = details;
-  const poolSummary = `Pool evidence: ${pool.reasons.length?pool.reasons.join('; '):'evaluated from production pool_stats v1'}
+  const poolSummary = `Pool evidence: ${pool.reasons.length?pool.reasons.join('; '):`evaluated from production pool_stats v${pool.version ?? 1}`}
 
 Pool outcome deltas: ${Object.entries(pool.evidence).filter(([key])=>key.startsWith('pool.acquire_')).map(([key,value])=>key+'='+value).join(', ') || 'NOT EVALUATED'}`;
   const latencyTables = `| Organization | Class | Percentile | Samples | Minimum | Limit | Observed | Judgment | Additional measurement |

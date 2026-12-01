@@ -1,22 +1,55 @@
-// Exact reviewed instrumentation hunks. Pool configuration and all callers are excluded.
-export const baselinePaths = ['server/src/database/stats.rs','server/src/database.rs','server/src/main.rs'] as const;
-export function baselineSource(path:string, source:string):string {
-  const replace=(before:string,after:string)=>{
-    if(source.split(before).length!==2)throw new Error('Baseline hunk no longer matches: '+path);
-    source=source.replace(before,after);
+// Exact instrumentation hunks. Pool configuration and callers are excluded.
+export const baselinePaths = [
+  'server/src/database/stats.rs',
+  'server/src/database/stats/checkout.rs',
+  'server/src/database.rs',
+  'server/src/main.rs',
+] as const;
+
+export function baselineSource(path: string, source: string): string {
+  const replace = (before: string, after: string) => {
+    if (source.split(before).length !== 2) throw new Error('Baseline hunk no longer matches: ' + path);
+    source = source.replace(before, after);
   };
-  if(path===baselinePaths[0]) {
-    replace('use std::{','#[cfg(test)]\nuse std::{');
-    for(const item of ['const INTERVAL:', 'const WAIT_US:', 'const ACTIVE:', 'static STATS:', 'struct Histogram(', 'impl Histogram {', 'struct Stats {', 'impl Stats {', "struct Wait<'a> {", "impl Drop for Wait<'_> {", 'async fn report(', 'fn wait_us(']) {
-      const start=source.indexOf(item);if(start<0)throw new Error('Missing instrumentation item');
-      source=source.slice(0,start)+'#[cfg(test)]\n'+source.slice(start);
-    }
-    replace('pub async fn report_pool_periodically(pool: PgPool) {\n    #[cfg(test)]\n    if let Ok(stats) = TEST_STATS.try_with(std::sync::Arc::clone) {\n        return report(&stats, &pool).await;\n    }\n    report(&STATS, &pool).await;\n}\n\n','');
-    replace('    STATS.acquire(pool).await','    #[cfg(test)]\n    return STATS.acquire(pool).await;\n    #[cfg(not(test))]\n    pool.acquire().await');
-  } else if(path===baselinePaths[1]) replace('pub use stats::report_pool_periodically;\n','');
-  else if(path===baselinePaths[2]) {
-    replace('    let pool_metrics = tokio::spawn(fukulow_server::database::report_pool_periodically(\n        pool.clone(),\n    ));\n','');
-    replace('        (Some(pool_metrics), false),\n','');
+  const gate = (attribute: string, items: string[]) => {
+    for (const item of items) replace(`\n${item}`, `\n${attribute}\n${item}`);
+  };
+  const tests = '#[cfg(test)]';
+  const instrumentation = '#[cfg(any(test, feature = "internal-bench"))]';
+  if (path === baselinePaths[0]) {
+    gate(instrumentation, [
+      'mod peaks;', 'use peaks::Peaks;', 'use std::{',
+      'const INTERVAL:', 'const WAIT_US:', 'const ACTIVE:',
+      'struct Histogram(', 'impl Histogram {', 'struct Stats {', 'impl Stats {',
+      'struct Wait<', 'impl Wait<', 'struct InFlight<', 'impl InFlight<',
+      'impl Drop for InFlight<', 'impl Drop for Wait<', 'fn wait_us(',
+    ]);
+    gate(tests, [
+      'use checkout::StatsHandle;', 'static STATS:', 'async fn acquire_with(',
+      'pub async fn report_pool_periodically(', 'async fn report(',
+    ]);
+    replace('        LazyLock,\n', '');
+    replace('atomic::{AtomicBool, AtomicU64, Ordering::Relaxed}', 'atomic::{AtomicU64, Ordering::Relaxed}');
+    replace('use sqlx::PgPool;\n', 'use sqlx::PgPool;\n#[cfg(test)]\nuse std::sync::{LazyLock, atomic::AtomicBool};\n');
+    replace('    reporting: AtomicBool,', '    #[cfg(test)]\n    reporting: AtomicBool,');
+    replace('            reporting: AtomicBool::new(false),', '            #[cfg(test)]\n            reporting: AtomicBool::new(false),');
+    replace('    acquire_with(StatsHandle::Process, pool).await',
+      '    #[cfg(test)]\n    return acquire_with(StatsHandle::Process, pool).await;\n    #[cfg(not(test))]\n    pool.acquire().await.map(Checkout::unmeasured)');
+  } else if (path === baselinePaths[1]) {
+    replace('use super::{STATS, Stats};', '#[cfg(test)]\nuse super::{STATS, Stats};');
+    gate(tests, ['pub(super) enum StatsHandle {',
+      'impl Deref for StatsHandle {', 'struct Lease {', 'impl Drop for Lease {']);
+    replace('    lease: Lease,', '    #[cfg(test)]\n    lease: Lease,');
+    replace('    pub(super) fn new(', '    #[cfg(test)]\n    pub(super) fn new(');
+    replace('    pub(crate) fn detach(', '    #[cfg(not(test))]\n    pub(super) fn unmeasured(connection: PoolConnection<Postgres>) -> Self {\n        Self { connection }\n    }\n\n    pub(crate) fn detach(');
+    replace('    pub(crate) fn detach(self) -> PgConnection {\n        drop(self.lease);',
+      '    pub(crate) fn detach(self) -> PgConnection {\n        #[cfg(test)]\n        drop(self.lease);');
+    replace('        drop(self.lease);\n        let mut connection', '        #[cfg(test)]\n        drop(self.lease);\n        let mut connection');
+  } else if (path === baselinePaths[2]) {
+    replace('pub use stats::report_pool_periodically;', '#[cfg(test)]\npub use stats::report_pool_periodically;');
+  } else if (path === baselinePaths[3]) {
+    replace('    let pool_metrics = tokio::spawn(fukulow_server::database::report_pool_periodically(\n        pool.clone(),\n        fukulow_server::observability::watermark_timing_snapshot,\n    ));\n', '');
+    replace('        (Some(pool_metrics), false),\n', '');
   } else throw new Error('Path outside instrumentation allowlist');
   return source;
 }

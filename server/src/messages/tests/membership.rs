@@ -125,7 +125,7 @@ async fn queued_send_rechecks_member_revision_and_private_grant_after_begin(pool
         let delivery = Delivery::default();
         let held = delivery
             .admission(&pool)
-            .acquire(organization, channel, true)
+            .acquire(organization, channel, None)
             .await
             .unwrap();
         require_visible(&pool, organization, (sender, 0), channel)

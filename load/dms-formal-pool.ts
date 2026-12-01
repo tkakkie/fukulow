@@ -1,30 +1,17 @@
 import type { Evidence } from './dms-formal-judgment.ts';
 
-export const waitEdges = [100,500,1000,5000,10000,25000,50000,100000,500000,1000000,5000000];
-export const occupancyEdges = [0,1,2,4,8,16,24,32,48,64,100];
-const waits = waitEdges.map(edge=>`wait_le_${edge}_us`);
-const occupancy = occupancyEdges.map(edge=>`occupancy_le_${edge}`);
-const outcomes = ['success','timeout','closed','io','database','other','cancelled'].map(name=>`acquire_${name}`);
-const counters = [...waits,'wait_count',...occupancy,'occupancy_count',...outcomes];
-const numeric = ['version','interval_ms','sample_sequence','sample_elapsed_ms','in_use','idle','waiting',...counters];
-const fields = ['event','coverage','uncovered_paths',...numeric].sort();
-export type PoolSample = { at:number; fields:Record<string,number|string> };
+import { counters, occupancy, occupancyEdges, outcomes, parseProductionPoolLine, waits, waitEdges,
+  type PoolSample } from './pool-stats-schema.ts';
+
+export { occupancyEdges, parseProductionPoolLine, waitEdges, type PoolSample } from './pool-stats-schema.ts';
 export type PoolRetention = { complete:boolean; startedAt:number; endedAt:number; reason?:string };
-// Docker --timestamps adds an RFC3339 prefix. The JSON timestamp is the app's
-// wall clock; elapsed_ms and sequence independently guard cadence and restarts.
-export function parseProductionPoolLine(line:string):PoolSample|undefined {
-  try {
-    const row=JSON.parse(line.replace(/^\S+\s+(?=\{)/,''));
-    const f=row.fields;
-    if(!f || Object.keys(f).sort().join(',')!==fields.join(',') || f.event!=='pool_stats' || f.version!==1) return;
-    if(!numeric.every(key=>Number.isSafeInteger(f[key]) && f[key]>=0) || !['coverage','uncovered_paths'].every(key=>typeof f[key]==='string'))return;
-    if(typeof row.timestamp!=='string' || !/^\d{4}-\d\d-\d\dT.*(?:Z|[+-]\d\d:\d\d)$/.test(row.timestamp))return;
-    const at=Date.parse(row.timestamp);
-    if(!Number.isFinite(at) || f.interval_ms!==1000 || f.sample_sequence<1)return;
-    return {at,fields:f};
-  } catch { return; }
-}
-export function productionPoolEvidence(lines:string[],from:number,to:number,retention?:PoolRetention) {
+type PoolEvidence = {
+  evidence: Evidence;
+  reasons: string[];
+  version?: number;
+  window?: { baseline: number; end: number; samples: number; acquisitions: number };
+};
+export function productionPoolEvidence(lines:string[],from:number,to:number,retention?:PoolRetention): PoolEvidence {
   const reasons:string[]=[];
   const evidence:Evidence={};
   const fail=(reason:string)=>{for(const key of Object.keys(evidence))delete evidence[key];reasons.push(reason);return {evidence,reasons};};
@@ -47,6 +34,7 @@ export function productionPoolEvidence(lines:string[],from:number,to:number,rete
   // from one uninterrupted process, even if it precedes the selected baseline.
   for(let i=1;i<samples.length;i++) {
     const f=samples[i].fields,p=samples[i-1].fields;
+    if(f.version!==p.version)return fail('Mixed pool_stats versions');
     if(Number(f.sample_sequence)<=Number(p.sample_sequence))return fail('Non-monotonic sample_sequence (process restart)');
     if(Number(f.sample_sequence)!==Number(p.sample_sequence)+1)return fail('sample_sequence gap (missing line or rotation loss)');
     if(counters.some(key=>Number(f[key])<Number(p[key])))return fail('Cumulative counter decrease (process restart)');
@@ -85,5 +73,5 @@ export function productionPoolEvidence(lines:string[],from:number,to:number,rete
   evidence['pool.peak']=Math.max(...raw.map(row=>Number(row.fields.in_use)));
   evidence['pool.timeouts']=delta('acquire_timeout');
   for(const key of outcomes)evidence[`pool.${key}`]=delta(key);
-  return {evidence,reasons,window:{baseline:first.at,end:last.at,samples:rows.length,acquisitions:delta('wait_count')}};
+  return {evidence,reasons,version:Number(first.fields.version),window:{baseline:first.at,end:last.at,samples:rows.length,acquisitions:delta('wait_count')}};
 }

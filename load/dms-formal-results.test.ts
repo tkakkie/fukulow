@@ -154,6 +154,9 @@ ${failed.rows.map(row=>`| ${row.budget} | ${row.limit} | ${row.value ?? 'missing
     latencies:{ 'dm_latency_ms:first':sample }, window, core:window, fullMixedLoad:true, reasons:[],
   });
   const judgment = judge({ errors:0 },'formal',scenario,latencyJudgment);
+  assert.match(renderJudgment(judgment, scenario, {
+    pool: { evidence: {}, reasons: [], version: 2 }, latencyJudgment,
+  }), /evaluated from production pool_stats v2/);
   for (const pool of [
     { evidence:{}, reasons:['No baseline','No outcome counters'] },
     { evidence:{ 'pool.p95':10, 'pool.acquire_success':12, 'pool.acquire_timeout':0 }, reasons:[] },

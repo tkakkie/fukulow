@@ -616,29 +616,33 @@ async fn sign_in_with_entropy(
         .map_err(ApiError::throttled)?;
     // Admission covers lookup too, so overload does not turn into a DB flood.
     let permit = workers.acquire().await?;
-    let mut tx = crate::database::begin(&state.pool).await?;
-    let stored = sqlx::query_as::<_, (Uuid, String)>(
-        "SELECT id, password_hash FROM accounts WHERE email = $1 FOR UPDATE",
-    )
-    .bind(email)
-    .fetch_optional(&mut *tx)
-    .await?;
-    let (user_id, password_hash) = stored.unzip();
-    if !check_password(input.password, password_hash, attempt, permit).await? {
-        return Err(ApiError::unauthorized());
-    }
-    let user_id = user_id.ok_or_else(ApiError::unauthorized)?;
-    let mut random = [0u8; 32];
-    entropy(&mut random)?;
-    let secret: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
-    let token = secret;
-    let token_hash = Sha256::digest(token.as_bytes()).to_vec();
-    sqlx::query("INSERT INTO account_sessions (token_hash, account_id) VALUES ($1, $2)")
-        .bind(&token_hash)
-        .bind(user_id)
-        .execute(&mut *tx)
+    let (user_id, token) = {
+        let mut checkout = crate::database::acquire(&state.pool).await?;
+        let mut tx = sqlx::Connection::begin(&mut *checkout).await?;
+        let stored = sqlx::query_as::<_, (Uuid, String)>(
+            "SELECT id, password_hash FROM accounts WHERE email = $1 FOR UPDATE",
+        )
+        .bind(email)
+        .fetch_optional(&mut *tx)
         .await?;
-    tx.commit().await?;
+        let (user_id, password_hash) = stored.unzip();
+        if !check_password(input.password, password_hash, attempt, permit).await? {
+            return Err(ApiError::unauthorized());
+        }
+        let user_id = user_id.ok_or_else(ApiError::unauthorized)?;
+        let mut random = [0u8; 32];
+        entropy(&mut random)?;
+        let secret: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
+        let token = secret;
+        let token_hash = Sha256::digest(token.as_bytes()).to_vec();
+        sqlx::query("INSERT INTO account_sessions (token_hash, account_id) VALUES ($1, $2)")
+            .bind(&token_hash)
+            .bind(user_id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        (user_id, token)
+    };
     let identity = account_identity(&state.pool, user_id).await?;
     state.session_cleanup.trigger(&state.pool);
     Ok(NativeSessionResponse {

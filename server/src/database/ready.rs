@@ -1,4 +1,4 @@
-use sqlx::{PgPool, Postgres, pool::PoolConnection};
+use sqlx::PgPool;
 
 const READY_ACQUIRE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(200);
 const READY_QUERY_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(200);
@@ -22,7 +22,7 @@ pub(crate) async fn ready(pool: &PgPool) -> bool {
     ) {
         return false;
     }
-    let Some(mut connection) = guard.0.take() else {
+    let Some(connection) = guard.0.take() else {
         return false;
     };
     // SQLx moves the socket and pool permit into this future synchronously.
@@ -33,7 +33,7 @@ pub(crate) async fn ready(pool: &PgPool) -> bool {
         .is_ok()
 }
 
-struct ReadyConnection(Option<PoolConnection<Postgres>>);
+struct ReadyConnection(Option<super::Checkout>);
 
 impl Drop for ReadyConnection {
     fn drop(&mut self) {

@@ -1,12 +1,18 @@
 //! All application pool entry points route here, including formerly implicit
 //! executors. Owner commands and SQLx's initial connect are deliberately separate.
-use sqlx::{PgPool, Postgres, Transaction, pool::PoolConnection};
+use sqlx::PgPool;
+
+mod checkout;
+mod peaks;
+pub(crate) use checkout::Checkout;
+use checkout::StatsHandle;
+use peaks::Peaks;
 use std::{
     sync::{
         LazyLock,
-        atomic::{AtomicU64, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 const INTERVAL: Duration = Duration::from_secs(1);
@@ -28,17 +34,24 @@ const WAIT_US: &[u64; 12] = &[
 const ACTIVE: &[u64; 12] = &[0, 1, 2, 4, 8, 16, 24, 32, 48, 64, 100, u64::MAX];
 static STATS: LazyLock<Stats> = LazyLock::new(Stats::new);
 
-pub(crate) async fn acquire(pool: &PgPool) -> Result<PoolConnection<Postgres>, sqlx::Error> {
+pub(crate) async fn acquire(pool: &PgPool) -> Result<Checkout, sqlx::Error> {
     #[cfg(test)]
     if let Ok(stats) = TEST_STATS.try_with(std::sync::Arc::clone) {
-        return stats.acquire(pool).await;
+        return acquire_with(StatsHandle::Test(stats), pool).await;
     }
-    STATS.acquire(pool).await
+    acquire_with(StatsHandle::Process, pool).await
 }
 
-pub(crate) async fn begin(pool: &PgPool) -> Result<Transaction<'static, Postgres>, sqlx::Error> {
-    // Transfer ownership to SQLx so its normal transaction rollback-on-drop stays intact.
-    Transaction::begin(acquire(pool).await?, None).await
+async fn acquire_with(stats: StatsHandle, pool: &PgPool) -> Result<Checkout, sqlx::Error> {
+    let mut in_flight = stats.enter();
+    let mut wait = stats.wait();
+    let result = pool.acquire().await;
+    wait.complete(result.as_ref().err());
+    let connection = result?;
+    drop(wait);
+    let armed = in_flight.convert();
+    drop(in_flight);
+    Ok(Checkout::new(stats, armed, connection))
 }
 
 struct Histogram(Box<[AtomicU64]>);
@@ -73,6 +86,8 @@ struct Stats {
     other: AtomicU64,
     cancelled: AtomicU64,
     waiting: AtomicU64,
+    peaks: Peaks,
+    reporting: AtomicBool,
 }
 impl Stats {
     fn new() -> Self {
@@ -87,27 +102,24 @@ impl Stats {
             other: AtomicU64::new(0),
             cancelled: AtomicU64::new(0),
             waiting: AtomicU64::new(0),
+            peaks: Peaks::default(),
+            reporting: AtomicBool::new(false),
         }
     }
-    async fn acquire(&self, pool: &PgPool) -> Result<PoolConnection<Postgres>, sqlx::Error> {
+    fn enter(&self) -> InFlight<'_> {
+        InFlight {
+            peaks: &self.peaks,
+            armed: self.peaks.enter(),
+        }
+    }
+
+    fn wait(&self) -> Wait<'_> {
         self.waiting.fetch_add(1, Relaxed);
-        let mut guard = Wait {
+        Wait {
             stats: self,
             start: Instant::now(),
             completed: false,
-        };
-        let result = pool.acquire().await;
-        let counter = match &result {
-            Ok(_) => &self.success,
-            Err(sqlx::Error::PoolTimedOut) => &self.timeout,
-            Err(sqlx::Error::PoolClosed) => &self.closed,
-            Err(sqlx::Error::Io(_)) => &self.io,
-            Err(sqlx::Error::Database(_)) => &self.database,
-            Err(_) => &self.other,
-        };
-        counter.fetch_add(1, Relaxed);
-        guard.completed = true;
-        result
+        }
     }
     fn sample(&self, pool: &PgPool) -> (u64, u64) {
         // SQLx exposes these independently; returning connections and maintenance
@@ -118,17 +130,34 @@ impl Stats {
         self.occupancy.record(ACTIVE, active);
         (active, idle)
     }
-    fn report(&self, active: u64, idle: u64, sequence: u64, elapsed: Duration) {
+    fn report(
+        &self,
+        pool: &PgPool,
+        sequence: u64,
+        elapsed: Duration,
+        snapshot: impl FnOnce() -> String,
+    ) {
+        let sample_started_unix_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .ok()
+            .and_then(|elapsed| u64::try_from(elapsed.as_millis()).ok())
+            .unwrap_or(0);
+        let peaks = self.peaks.cut();
+        let bins = snapshot();
+        let (active, idle) = self.sample(pool);
         let w = self.wait.cumulative();
         let o = self.occupancy.cumulative();
         // A root span prevents request context from being attached to aggregate logs.
         let span = tracing::info_span!(target: "fukulow", parent: None, "aggregates");
         let _entered = span.enter();
         tracing::info!(target: "fukulow", parent: None,
-            event = "pool_stats", version = 1, coverage = "application_after_connect",
+            event = "pool_stats", version = 2, coverage = "application_after_connect",
             uncovered_paths = "startup_connect,migration_commands", interval_ms = 1000,
             sample_sequence = sequence, sample_elapsed_ms = elapsed.as_millis() as u64,
             in_use = active, idle, waiting = self.waiting.load(Relaxed),
+            checkout_in_use = peaks.checkout(), checkout_in_use_peak = peaks.checkout_peak(),
+            acquire_in_flight_peak = peaks.waiting_peak(), peak_counts_valid = peaks.valid(),
+            sample_started_unix_ms, watermark_bins_json = bins.as_str(),
             acquire_success = self.success.load(Relaxed), acquire_timeout = self.timeout.load(Relaxed),
             acquire_closed = self.closed.load(Relaxed), acquire_io = self.io.load(Relaxed),
             acquire_database = self.database.load(Relaxed), acquire_other = self.other.load(Relaxed),
@@ -149,6 +178,40 @@ struct Wait<'a> {
     start: Instant,
     completed: bool,
 }
+impl Wait<'_> {
+    fn complete(&mut self, error: Option<&sqlx::Error>) {
+        let counter = match error {
+            None => &self.stats.success,
+            Some(sqlx::Error::PoolTimedOut) => &self.stats.timeout,
+            Some(sqlx::Error::PoolClosed) => &self.stats.closed,
+            Some(sqlx::Error::Io(_)) => &self.stats.io,
+            Some(sqlx::Error::Database(_)) => &self.stats.database,
+            Some(_) => &self.stats.other,
+        };
+        counter.fetch_add(1, Relaxed);
+        self.completed = true;
+    }
+}
+
+struct InFlight<'a> {
+    peaks: &'a Peaks,
+    armed: bool,
+}
+
+impl InFlight<'_> {
+    fn convert(&mut self) -> bool {
+        std::mem::take(&mut self.armed) && self.peaks.convert()
+    }
+}
+
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.peaks.leave_wait();
+        }
+    }
+}
+
 impl Drop for Wait<'_> {
     fn drop(&mut self) {
         self.stats
@@ -161,25 +224,27 @@ impl Drop for Wait<'_> {
     }
 }
 
-pub async fn report_pool_periodically(pool: PgPool) {
+pub async fn report_pool_periodically(pool: PgPool, snapshot: impl Fn() -> String) {
     #[cfg(test)]
     if let Ok(stats) = TEST_STATS.try_with(std::sync::Arc::clone) {
-        return report(&stats, &pool).await;
+        return report(&stats, &pool, snapshot).await;
     }
-    report(&STATS, &pool).await;
+    report(&STATS, &pool, snapshot).await;
 }
 
-async fn report(stats: &Stats, pool: &PgPool) {
-    let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + INTERVAL, INTERVAL);
-    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+async fn report(stats: &Stats, pool: &PgPool, snapshot: impl Fn() -> String) {
+    if stats.reporting.swap(true, Relaxed) {
+        return;
+    }
     let mut last = tokio::time::Instant::now();
+    let mut ticks = tokio::time::interval_at(last + INTERVAL, INTERVAL);
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut sequence = 0;
     loop {
         ticks.tick().await;
         let now = tokio::time::Instant::now();
-        let (active, idle) = stats.sample(pool);
         sequence += 1;
-        stats.report(active, idle, sequence, now - last);
+        stats.report(pool, sequence, now - last, &snapshot);
         last = now;
     }
 }
@@ -201,6 +266,7 @@ pub(crate) async fn test_acquisitions<T>(body: impl std::future::Future<Output =
     let stats = std::sync::Arc::new(Stats::new());
     let result = TEST_STATS.scope(stats.clone(), body).await;
     assert_eq!(stats.waiting.load(Relaxed), 0);
+    assert_eq!(stats.peaks.current().checkout(), 0);
     (result, stats.success.load(Relaxed))
 }
 
@@ -215,5 +281,90 @@ pub(crate) fn test_inherit_acquisitions<T>(
             Some(stats) => TEST_STATS.scope(stats, body).await,
             None => body.await,
         }
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn test_checkout_peak() -> u64 {
+    TEST_STATS.with(|stats| stats.peaks.current().checkout_peak())
+}
+
+#[cfg(test)]
+pub(crate) fn test_pool_row(pool: &PgPool, max: bool, snapshot: impl FnOnce() -> String) {
+    let stats = Stats::new();
+    let (seq, elapsed) = if max {
+        stats.peaks.force_maximum_row();
+        for counter in [
+            &stats.waiting,
+            &stats.success,
+            &stats.timeout,
+            &stats.closed,
+            &stats.io,
+            &stats.database,
+            &stats.other,
+            &stats.cancelled,
+            &stats.wait.0[0],
+        ] {
+            counter.store(u64::MAX, Relaxed);
+        }
+        // Sampling increments bucket zero for the empty lazy pool.
+        stats.occupancy.0[0].store(u64::MAX - 1, Relaxed);
+        (u64::MAX, Duration::from_millis(u64::MAX))
+    } else {
+        stats.success.store(4098, Relaxed);
+        stats.wait.0[0].store(4098, Relaxed);
+        stats.occupancy.0[0].store(108, Relaxed);
+        (109, INTERVAL)
+    };
+    stats.report(pool, seq, elapsed, snapshot);
+}
+
+#[cfg(feature = "internal-bench")]
+pub struct PoolBenchmark(Stats);
+
+#[cfg(feature = "internal-bench")]
+impl PoolBenchmark {
+    pub fn new() -> Self {
+        Self(Stats::new())
+    }
+
+    #[inline]
+    pub fn cycle(&self, measured: bool, outcome: usize) {
+        let mut in_flight = measured.then(|| self.0.enter());
+        let mut wait = self.0.wait();
+        std::hint::black_box(outcome);
+        match outcome {
+            0 | 1 => wait.complete(None),
+            2 => wait.complete(Some(&sqlx::Error::PoolTimedOut)),
+            _ => {}
+        }
+        drop(wait);
+        if outcome < 2 && in_flight.as_mut().is_some_and(InFlight::convert) {
+            self.0.peaks.leave_checkout();
+        }
+    }
+
+    #[inline]
+    pub fn count_retries(&self) -> u64 {
+        let mut retries = 0;
+        if self.0.peaks.enter_with(|| retries += 1) && self.0.peaks.convert_with(|| retries += 1) {
+            self.0.peaks.leave_checkout();
+        }
+        retries
+    }
+
+    pub fn cut(&self) {
+        std::hint::black_box(self.0.peaks.cut());
+    }
+
+    pub fn report(&self, pool: &PgPool, sequence: u64, snapshot: impl FnOnce() -> String) {
+        self.0.report(pool, sequence, INTERVAL, snapshot);
+    }
+}
+
+#[cfg(feature = "internal-bench")]
+impl Default for PoolBenchmark {
+    fn default() -> Self {
+        Self::new()
     }
 }

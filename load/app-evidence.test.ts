@@ -119,3 +119,16 @@ test('only error lines naming a proxy-internal limit become capacity markers', (
   assert.deepEqual([c.errorLines, c.capacityMarkers], [2, { 'open file limit': 1 }]);
   assert.doesNotMatch(JSON.stringify(c), /accept4|443|deadline/);
 });
+
+test('v1 and v2 pool rows feed the same legacy app evidence', () => {
+  const legacy = pools(6);
+  const v2 = legacy.map(row => {
+    const event = JSON.parse(row);
+    Object.assign(event.fields, { version: 2, checkout_in_use: 0, checkout_in_use_peak: 20,
+      acquire_in_flight_peak: 512, sample_started_unix_ms: Date.parse(event.timestamp), peak_counts_valid: true,
+      watermark_bins_json: '[0,512]' });
+    return JSON.stringify(event);
+  });
+  assert.deepEqual(appEvidence(legacy.join('\n'), t0 + 1000, t0 + 4000),
+    appEvidence(v2.join('\n'), t0 + 1000, t0 + 4000));
+});

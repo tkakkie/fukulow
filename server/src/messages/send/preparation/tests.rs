@@ -132,7 +132,14 @@ async fn send_preparation_limits_running_retained_and_admitted_sets() {
     // A set waiting for the global permit still holds its memory ticket.
     assert_eq!(prep.retained.available_permits(), 7);
     // The distinct watermark quota still admits a read while every writer is held.
-    let watermark = admission.acquire(org, Uuid::new_v4(), false).await.unwrap();
+    let watermark = admission
+        .acquire(
+            org,
+            Uuid::new_v4(),
+            Some(crate::messages::WatermarkCaller::Projection),
+        )
+        .await
+        .unwrap();
     assert_eq!(admission.available_permits(), 7);
     drop(watermark);
     drop(admitted.pop());
@@ -218,7 +225,7 @@ async fn preparation_and_global_wait_share_remaining_channel_deadline() {
     let org = Uuid::new_v4();
     let channel = Uuid::new_v4();
     let key = Uuid::new_v4();
-    let active = admission.acquire(org, channel, true).await.unwrap();
+    let active = admission.acquire(org, channel, None).await.unwrap();
     let mut lane = std::pin::pin!(
         admission
             .reserve_send(org, channel)
@@ -241,7 +248,7 @@ async fn preparation_and_global_wait_share_remaining_channel_deadline() {
     after.entered().await;
     let mut permits = Vec::new();
     for _ in 0..8 {
-        permits.push(admission.acquire(org, Uuid::new_v4(), true).await.unwrap());
+        permits.push(admission.acquire(org, Uuid::new_v4(), None).await.unwrap());
     }
     tokio::time::pause();
     tokio::time::advance(Duration::from_secs(12)).await;

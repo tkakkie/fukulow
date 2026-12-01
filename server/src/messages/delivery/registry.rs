@@ -115,6 +115,16 @@ impl Delivery {
     }
 
     #[cfg(test)]
+    pub(crate) fn inject_live(&self, organization: Uuid, message: Arc<LiveMessage>) {
+        let channel = self.channel((organization, message.channel_id));
+        let recipients = lock_ignoring_poison(&channel.fanout.recipients);
+        assert!(!recipients.is_empty());
+        for recipient in recipients.values() {
+            recipient.send(message.clone());
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn with_recipients_locked(&self, run: impl FnOnce()) {
         let channels: Vec<_> = self
             .recipients

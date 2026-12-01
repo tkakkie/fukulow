@@ -106,7 +106,11 @@ async fn denial(pool: PgPool, case: &str) {
         permits.push(
             delivery
                 .admission(&state.pool)
-                .acquire(org, channel, false)
+                .acquire(
+                    org,
+                    channel,
+                    Some(crate::messages::WatermarkCaller::Projection),
+                )
                 .await
                 .unwrap(),
         );

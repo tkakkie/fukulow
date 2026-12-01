@@ -2,6 +2,7 @@
 // The release build enables measurement tracing; failures are simulated outside the server.
 // Run: ulimit -n 65536; node load/revocation-burst.ts --out /absolute/new/dir [--smoke] [--sizes 256,1024] [--kinds recheck,outage] [--repeats 3]
 // Recheck only: ulimit -n 65536; node load/revocation-burst.ts --out /absolute/new/dir --kinds recheck --sizes 4096 --repeats 3
+import { numericLogFields } from './pool-stats-schema.ts';
 import { execFile, type ChildProcess } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, writeFileSync, createWriteStream } from 'node:fs';
@@ -125,7 +126,7 @@ async function measure(kind: Kind | 'control', size: number, repeat: number): Pr
         }
         return;
       }
-      const numeric = Object.fromEntries(Object.entries(f).filter(([, v]) => typeof v === 'number')) as Record<string, number>;
+      const numeric = numericLogFields(f);
       if (f.event === 'pool_stats') poolSamples.push({ at: now(), fields: numeric });
       if (f.event === 'metrics') metrics.push({ at: now(), fields: numeric });
     } catch { /* non-JSON line */ }

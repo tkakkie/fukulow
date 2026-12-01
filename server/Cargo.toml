@@ -11,6 +11,7 @@ workspace = true
 
 [features]
 hold-heap-measure = []
+internal-bench = []
 
 [dependencies]
 fukulow-api = { path = "../api-types", features = ["openapi"] }
@@ -39,3 +40,7 @@ tokio = { version = "=1.54.1", features = ["test-util"] }
 tokio-tungstenite = { version = "=0.30.0", default-features = false, features = ["connect", "handshake"] }
 futures-util = { version = "=0.3.34", default-features = false, features = ["std", "sink"] }
 tower = { version = "0.5", features = ["util"] }
+
+[[bin]]
+name = "telemetry-overhead"
+required-features = ["internal-bench"]

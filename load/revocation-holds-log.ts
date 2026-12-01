@@ -1,4 +1,5 @@
 // #668 server log reader: measurement-target events and the 60 s metrics and pool events.
+import { numericLogFields } from './pool-stats-schema.ts';
 import type { PoolSample, SendRecord } from './revocation-burst-judgment.ts';
 import { parsePermitSample, type NoticePermitSample } from './revocation-holds-permits.ts';
 import type { HoldsSample } from './revocation-holds-judgment.ts';
@@ -44,7 +45,7 @@ export function readLogLine(log: ServerLog, line: string, at: number) {
     }
     return;
   }
-  const numeric = Object.fromEntries(Object.entries(f).filter(([, v]) => typeof v === 'number')) as Record<string, number>;
+  const numeric = numericLogFields(f);
   if (event.target === 'fukulow' && f.event === 'measurement_send_buffer') {
     const { peer_port: peerPort, effective } = numeric;
     if (Number.isInteger(peerPort) && peerPort > 0 && peerPort <= 65_535 && Number.isSafeInteger(effective) && effective > 0) {
