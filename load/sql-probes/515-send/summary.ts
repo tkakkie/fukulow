@@ -1,13 +1,15 @@
 import { nearestRankIndex } from '../../harness-core/nearest-rank.ts';
-import type { Arm } from '../../slice5/config.ts';
 import type { Statement } from '../../diag-621/validity.ts';
 import type { Attempt } from './client.ts';
+import type { ProbeArm } from './config.ts';
 import type { Commit, MessagePlan } from './database.ts';
 
 const sharedPhases = ['preflight', 'channel_wait', 'global_wait', 'channel_slot_hold', 'writer_slot_hold',
   'advisory_lock_wait', 'message_insert', 'commit'] as const;
 const candidatePhases = ['generation_check', 'd3r_index'] as const;
-type Phase = typeof sharedPhases[number] | typeof candidatePhases[number];
+const sqlPhases = ['preparation', 'term_insert'] as const;
+const rustPhases = ['preparation_wait', 'normalization', 'gram_dedup'] as const;
+type Phase = typeof sharedPhases[number] | typeof candidatePhases[number] | typeof sqlPhases[number] | typeof rustPhases[number];
 type Interval = [phase: Phase, offsetNs: number, elapsedNs: number];
 export type Trace = { key: string; ok: boolean; phases: Interval[] };
 
@@ -44,8 +46,11 @@ export function walPerCommit(lsnBytes: number, verifiedCommits: number) {
   return lsnBytes / verifiedCommits;
 }
 
-export function phaseDistributions(arm: Arm, verified: Commit[], traces: Trace[]) {
-  const names = [...sharedPhases, ...(arm === 'A' ? candidatePhases : [])];
+export function phaseDistributions(arm: ProbeArm, verified: Commit[], traces: Trace[]) {
+  const names: Phase[] = [...sharedPhases];
+  if (arm === 'A') names.push(...candidatePhases);
+  if (arm === 'S' || arm === 'R') names.push(...sqlPhases);
+  if (arm === 'R') names.push(...rustPhases);
   const used = new Set(verified.map(row => row.key));
   const matching = traces.filter(row => used.has(row.key));
   const times: Record<string, number[]> = Object.fromEntries([...names, 'lock_to_commit'].map(name => [name, []]));
@@ -55,33 +60,56 @@ export function phaseDistributions(arm: Arm, verified: Commit[], traces: Trace[]
     const byName = new Map(trace.phases.map(interval => [interval[0], interval]));
     for (const name of names) {
       const interval = byName.get(name);
-      if (!interval || !interval.slice(1).every(n => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0))
+      if (!interval || ((arm === 'S' || arm === 'R') && interval.length !== 3) ||
+        !interval.slice(1).every(n => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0))
         throw new Error(`Malformed send phase ${name} for ${trace.key}`);
       times[name].push(interval[2] / 1e6);
     }
     const [, lockAt, lockDuration] = byName.get('advisory_lock_wait')!;
     const [, commitAt, commitDuration] = byName.get('commit')!;
     if (commitAt < lockAt + lockDuration) throw new Error('COMMIT started before advisory lock acquisition');
+    if (arm === 'S' || arm === 'R') verifyPreparationOrder(arm, byName, trace.key);
     times.lock_to_commit.push((commitAt + commitDuration - lockAt - lockDuration) / 1e6);
   }
   if (used.size) throw new Error(`Send traces missing for ${used.size} verified commits`);
   return Object.fromEntries(Object.entries(times).map(([name, values]) => [name, distribution(values)]));
 }
 
-export function termSummary(arm: Arm, rows: Commit[]) {
-  if (rows.some(r => !Number.isSafeInteger(r.termRows) || (arm === 'A' ? r.termRows <= 0 : r.termRows !== 0)))
+function verifyPreparationOrder(arm: 'S' | 'R', phases: Map<Phase, Interval>, key: string) {
+  const start = (phase: Phase) => phases.get(phase)![1];
+  const end = (phase: Phase) => start(phase) + phases.get(phase)![2];
+  const before = (left: Phase, right: Phase) => end(left) <= start(right);
+  const inside = (phase: Phase, span: Phase) => start(span) <= start(phase) && end(phase) <= end(span);
+  const placement = arm === 'S' ? inside('preparation', 'writer_slot_hold') && before('preparation', 'advisory_lock_wait') :
+    before('channel_wait', 'preparation_wait') && end('preparation_wait') === start('preparation') &&
+    inside('preparation', 'channel_slot_hold') && before('preparation', 'global_wait') &&
+    inside('normalization', 'preparation') && inside('gram_dedup', 'preparation') && before('normalization', 'gram_dedup');
+  if (!placement || end('channel_wait') !== start('channel_slot_hold') ||
+    end('global_wait') !== start('writer_slot_hold') ||
+    !inside('global_wait', 'channel_slot_hold') || !inside('writer_slot_hold', 'channel_slot_hold') ||
+    !inside('advisory_lock_wait', 'writer_slot_hold') || !inside('commit', 'writer_slot_hold') ||
+    !before('advisory_lock_wait', 'message_insert') || !before('message_insert', 'term_insert') ||
+    !before('term_insert', 'commit'))
+    throw new Error(`Send phase outside its expected permit or lock boundary for ${key}`);
+}
+
+export function termSummary(arm: ProbeArm, rows: Commit[]) {
+  if (rows.some(r => !Number.isSafeInteger(r.termRows) || (arm === 'B' ? r.termRows !== 0 : r.termRows <= 0)))
     throw new Error('Committed term counts differ from the arm schema');
   const values = rows.map(r => r.termRows);
   return { total: values.reduce((sum, value) => sum + value, 0), perCommit: distribution(values) };
 }
 
-export function statementSummary(arm: Arm, rows: Statement[], commits: number) {
+export function statementSummary(arm: ProbeArm, rows: Statement[], commits: number) {
+  const paired = arm === 'S' || arm === 'R';
   const statements = rows.map(row => {
     const query = row.query.trim().replace(/\s+/g, ' ').toLowerCase();
     // #620 A fuses Create storage into messages; the former channel_log CTE is absent.
     const family = !row.toplevel ? 'nested' :
       /^insert into (?:public\.)?messages\b.*on conflict.*do nothing returning/.test(query) ? 'message_insert' :
       /^insert into (?:public\.)?message_search_terms\b.*fukulow_search_terms\(/.test(query) ? 'd3r_index' :
+      paired && /^insert into (?:public\.)?message_search_terms\b/.test(query) && /\bfrom unnest\(/.test(query) ? 'term_insert' :
+      paired && /^select array\s*\(\s*select (?:public\.)?fukulow_search_terms\(/.test(query) ? 'sql_extraction' :
       /\binsert into (?:public\.)?channel_log\b/.test(query) ? 'create_log' :
       /^commit\b/.test(query) ? 'commit' : 'other';
     return { ...row, family, meanExecMs: row.total_exec_time / row.calls, execMsPerCommit: row.total_exec_time / commits,
@@ -89,6 +117,7 @@ export function statementSummary(arm: Arm, rows: Statement[], commits: number) {
   });
   const calls = (family: string) => statements.filter(s => s.family === family).reduce((sum, s) => sum + s.calls, 0);
   if (calls('message_insert') !== commits || calls('d3r_index') !== (arm === 'A' ? commits : 0) ||
+    (paired && (calls('term_insert') !== commits || calls('sql_extraction') !== (arm === 'S' ? commits : 0))) ||
     calls('create_log') !== 0 || calls('commit') < commits)
     throw new Error('Statement call counts differ from the pinned send path');
   return statements.sort((a, b) => b.total_exec_time - a.total_exec_time);
