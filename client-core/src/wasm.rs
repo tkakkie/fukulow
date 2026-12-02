@@ -34,6 +34,7 @@ impl WasmActivityRouting {
     }
 }
 
+#[cold]
 fn error(error: impl std::fmt::Display) -> JsValue {
     JsValue::from_str(&error.to_string())
 }
