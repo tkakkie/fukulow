@@ -248,6 +248,40 @@ it('the fenced-open re-read falls back to list recovery and never leaves open() 
   expect(c.dms.get()).toMatchObject({ busy: false, rows: [] }); expect(c.dms.get().recoveryPeer).toBeUndefined(); c.close()
 })
 
+it.each<[string, Dm[]]>([
+  ['null dms', null as unknown as Dm[]],
+  ['oversized page', Array.from({ length: 51 }, (_, i) => dm(i === 0 ? 'A' : String(i)))],
+  ['null peer', [{ ...dm('A'), peer: null as unknown as Dm['peer'] }]],
+])('a fenced-open re-read with %s recovers the confirmed DM and lets a later open apply', async (_case, dms) => {
+  const c = client(); await c.ready()
+  const reply = held<Result<Dm>>()
+  c.api.open.mockReturnValueOnce(reply.promise)
+  c.api.list.mockResolvedValueOnce(ok({ history_generation: '00000000-0000-4000-8000-000000000515', dms, next_cursor: null }))
+  const opening = c.dms.open('peer-A')
+  c.activity.notice({ type: 'dm_list_changed' })
+  reply.resolve(ok(dm('A')))
+  await opening
+  expect(c.api.list).toHaveBeenCalledWith({ channel_id: ['A'] }, expect.any(AbortSignal))
+  expect(c.dms.get()).toMatchObject({ busy: false, recoveryPeer: 'peer-A' })
+  expect(c.select).not.toHaveBeenCalled()
+
+  c.api.open.mockResolvedValueOnce(ok(dm('B')))
+  await c.dms.open('peer-B')
+  expect(c.select.mock.calls).toEqual([['B']])
+  expect(c.dms.get().selected).toBe('B')
+  c.close()
+})
+
+it('a null open response enters recovery and lets a later open apply', async () => {
+  const c = client(); await c.ready()
+  c.api.open.mockResolvedValueOnce(ok(null as unknown as Dm))
+  await c.dms.open('peer-A')
+  expect(c.dms.get()).toMatchObject({ busy: false, recoveryPeer: 'peer-A' })
+  c.api.open.mockResolvedValueOnce(ok(dm('B')))
+  await c.dms.open('peer-B')
+  expect(c.select.mock.calls).toEqual([['B']]); c.close()
+})
+
 it('peer refusal never automatically resends or renews and only explicit renewal clears its send block', async () => {
   const c = client(); c.rows = [dm('A')]; await c.ready()
   c.dms.peerRefusal('A', { ok: false, kind: 'http', status: 409, error: 'dm_peer_access_lapsed' })
