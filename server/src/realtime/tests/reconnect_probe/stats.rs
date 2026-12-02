@@ -97,7 +97,9 @@ impl Stats {
         summary["admission_rejections_1011"] = json!(rejections);
         summary["elapsed_s"] = json!(elapsed.as_secs_f64());
         summary["successes"] = json!(self.latencies.len());
-        summary["successes_per_s"] = json!(self.latencies.len() as f64 / elapsed.as_secs_f64());
+        let rate =
+            (!elapsed.is_zero()).then(|| self.latencies.len() as f64 / elapsed.as_secs_f64());
+        summary["successes_per_s"] = json!(rate);
         summary["subscribe_p50_ms"] = json!(percentile(0.50));
         summary["subscribe_p95_ms"] = json!(percentile(0.95));
         summary["subscribe_p99_ms"] = json!(percentile(0.99));

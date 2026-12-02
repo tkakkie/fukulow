@@ -78,26 +78,67 @@ fn historical_reconciliation_moves_only_matched_1011_outcomes() {
     }
 }
 
-#[test]
-fn handshake_uses_refusal_evidence_over_the_503_body() {
-    for (evidence, opposite_body, expected) in [
-        (
-            "socket_limit",
-            r#"{"error":"shutting_down"}"#,
-            (Class::IntendedRefusal, "http_503_socket_limit"),
-        ),
-        (
-            "shutting_down",
-            r#"{"error":"socket_limit"}"#,
-            (Class::KnownOverload, "http_503_shutting_down"),
-        ),
-    ] {
-        for body in [None, Some(opposite_body.as_bytes().to_vec())] {
-            let response = Response::builder().status(503).body(body).unwrap();
-            let handshake = Handshake::from_error(Error::Http(Box::new(response)), Some(evidence));
-            assert_eq!(classify(&Failure::Handshake(handshake)), expected);
-        }
+#[tokio::test]
+async fn handshake_requires_a_decoded_socket_limit_body_even_with_evidence() {
+    use super::super::{super::Server, correlation, wire::connect};
+    use axum::{
+        Router,
+        http::{HeaderMap, StatusCode},
+    };
+    use tokio::time::Instant;
+
+    for body in ["", r#"{"error":"socket_limit""#, "not json"] {
+        let server = Server::start(
+            Router::new().fallback(move |headers: HeaderMap| async move {
+                let id = headers[correlation::HEADER]
+                    .to_str()
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                correlation::take(id).unwrap().set("socket_limit").unwrap();
+                (StatusCode::SERVICE_UNAVAILABLE, body)
+            }),
+        )
+        .await;
+        let token = format!("{}.probe", uuid::Uuid::nil());
+        let outcome = connect(
+            server.address,
+            &token,
+            Instant::now() + Duration::from_secs(5),
+        )
+        .await
+        .map(|_| 0.0);
+        let mut stats = Stats::default();
+        stats.record(outcome);
+        let mut summary = json!({});
+        stats.write(Duration::from_secs(1), [1], None, &mut summary);
+        assert_eq!(
+            summary["handshake_errors_by_class"],
+            json!({"http_5xx": 1}),
+            "body {body:?}"
+        );
+        assert_eq!(summary["unintended_handshake_errors"], 1);
     }
+}
+
+#[test]
+fn zero_elapsed_preserves_the_invalid_setup_summary() {
+    let mut stats = Stats::default();
+    stats.failure(Failure::Handshake(Handshake::Transport(Transport::Timeout)));
+    let reason = "sampler upgrade 0 failed: Handshake(Transport(Timeout))";
+    let mut summary = json!({
+        "invalid": true,
+        "status": "INVALID setup",
+        "invalid_reason": reason,
+    });
+    stats.write(Duration::ZERO, [1], None, &mut summary);
+    assert_eq!(summary["invalid"], true);
+    assert_eq!(summary["status"], "INVALID setup");
+    assert_eq!(summary["invalid_reason"], reason);
+    assert_eq!(summary["elapsed_s"], 0.0);
+    assert_eq!(summary["successes"], 0);
+    assert_eq!(summary.get("successes_per_s"), Some(&Value::Null));
+    assert_eq!(summary["unintended_handshake_errors"], 1);
 }
 
 #[test]
@@ -126,20 +167,18 @@ fn reconnect_failures_distinguish_socket_limits_http_and_transport() {
             .status(status)
             .body(Some(body.as_bytes().to_vec()))
             .unwrap();
-        stats.failure(Failure::Handshake(Handshake::from_error(
-            Error::Http(Box::new(response)),
-            None,
-        )));
+        stats.failure(Failure::Handshake(Handshake::from_error(Error::Http(
+            Box::new(response),
+        ))));
     }
     for kind in [
         io::ErrorKind::ConnectionRefused,
         io::ErrorKind::ConnectionReset,
         io::ErrorKind::TimedOut,
     ] {
-        stats.failure(Failure::Handshake(Handshake::from_error(
-            Error::Io(kind.into()),
-            None,
-        )));
+        stats.failure(Failure::Handshake(Handshake::from_error(Error::Io(
+            kind.into(),
+        ))));
     }
     for code in [Some(4029), Some(1011), Some(4008), None] {
         stats.failure(Failure::Close {

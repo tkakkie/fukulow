@@ -70,7 +70,7 @@ pub(super) enum Handshake {
 }
 
 impl Handshake {
-    pub(super) fn from_error(error: Error, evidence: Option<&str>) -> Self {
+    pub(super) fn from_error(error: Error) -> Self {
         if let Error::Http(response) = &error {
             let status = response.status().as_u16();
             let mut refusal = Http503::Unknown;
@@ -79,7 +79,7 @@ impl Handshake {
                     .body()
                     .as_deref()
                     .and_then(|body| serde_json::from_slice::<Value>(body).ok());
-                match evidence.or_else(|| body.as_ref()?.get("error")?.as_str()) {
+                match body.as_ref().and_then(|body| body.get("error")?.as_str()) {
                     Some("socket_limit") => refusal = Http503::SocketLimit,
                     Some("shutting_down") => refusal = Http503::ShuttingDown,
                     _ => {}
@@ -129,12 +129,7 @@ pub(super) async fn connect(
     )
     .await
     .map_err(|_| Failure::Handshake(Handshake::Transport(Transport::Timeout)))?
-    .map_err(|error| {
-        Failure::Handshake(Handshake::from_error(
-            error,
-            pending.evidence.get().copied(),
-        ))
-    })?;
+    .map_err(|error| Failure::Handshake(Handshake::from_error(error)))?;
     Ok(Socket {
         client,
         evidence: pending.evidence.clone(),
@@ -205,7 +200,6 @@ pub(super) async fn check_denied(
                 {
                     return Ok(());
                 }
-                Some("subscribed") if event["channel_id"] == denied => return Ok(()),
                 _ if is_notice(&event) || is_delivery(&event) => {}
                 _ => return Err(Failure::Unexpected),
             }
@@ -233,4 +227,49 @@ pub(super) async fn read_event(socket: &mut Socket) -> Result<Value, Failure> {
         None => Err(Failure::Transport(Transport::Eof)),
         _ => Err(Failure::Unexpected),
     }
+}
+
+#[tokio::test]
+async fn denied_channel_check_rejects_a_subscribed_reply() {
+    use futures_util::StreamExt;
+    use serde_json::json;
+    use tokio::net::TcpListener;
+
+    let audience = Audience {
+        channel: Uuid::new_v4(),
+        receives_channel_activity: true,
+    };
+    let denied = Uuid::new_v4();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+        for reply in [
+            json!({"type": "error", "channel_id": denied, "code": "channel_not_found"}),
+            json!({"type": "subscribed", "channel_id": denied, "caught_up_seq": 0}),
+        ] {
+            let request = socket.next().await.unwrap().unwrap().into_text().unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&request).unwrap(),
+                serde_json::to_value(subscribe_command(denied)).unwrap()
+            );
+            socket.send(Message::text(reply.to_string())).await.unwrap();
+        }
+    });
+    let token = format!("{}.probe", Uuid::nil());
+    let mut socket = connect(address, &token, Instant::now() + Duration::from_secs(5))
+        .await
+        .unwrap();
+    let mut audit = Audit::default();
+    check_denied(&mut socket, audience, denied, &mut audit)
+        .await
+        .unwrap();
+    assert_eq!(audit.authorization_violations, 0);
+    assert!(matches!(
+        check_denied(&mut socket, audience, denied, &mut audit).await,
+        Err(Failure::Unexpected)
+    ));
+    assert_eq!(audit.authorization_violations, 1);
+    server.await.unwrap();
 }

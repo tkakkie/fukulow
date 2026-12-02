@@ -25,6 +25,8 @@ pub(super) fn evaluate(summary: &Value) -> Value {
         }
     }
     if production {
+        checks["unintended_handshake_errors"] =
+            check(summary["unintended_handshake_errors"].clone(), json!(0));
         let distribution = &summary["account_distribution"];
         checks["fixed_account_distribution"] = check(
             json!({
@@ -93,7 +95,7 @@ fn formal_production_checks_allow_known_overload_and_require_fixed_assignment() 
     let mut summary = json!({
         "phase": "production", "invalid": false, "recovered_clients": 10_000,
         "live_deliveries": 10_000, "subscription_errors": 0, "unexplained_abnormal": 0,
-        "delivery_loss": 0, "authorization_violations": 0,
+        "delivery_loss": 0, "authorization_violations": 0, "unintended_handshake_errors": 0,
         "failed_outcomes": 5,
         "outcome_classes": {"known_overload": {"total": 4}, "intended_refusal": {"total": 1}},
         "account_distribution": {
@@ -103,6 +105,13 @@ fn formal_production_checks_allow_known_overload_and_require_fixed_assignment() 
         },
     });
     assert_eq!(evaluate(&summary)["pass"], true);
+    summary["unintended_handshake_errors"] = json!(1);
+    assert_eq!(
+        evaluate(&summary)["pass"],
+        false,
+        "unintended handshake error"
+    );
+    summary["unintended_handshake_errors"] = json!(0);
     summary["failed_outcomes"] = json!(6);
     assert_eq!(
         evaluate(&summary)["checks"]["every_refusal_attributed"]["pass"],
