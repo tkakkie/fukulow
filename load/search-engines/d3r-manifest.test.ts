@@ -74,8 +74,27 @@ function pinnedV29(): ReturnType<typeof loadManifest> {
   return v29;
 }
 
-test('v30 records measured sign-in scope with v29 conditions', () => {
+function pinnedV30(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('./manifest-v30.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '9e85297ad4906a7d1092bc213f83a1dfa935cc4835071a6d67e355804ba91e07');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+test('v31 records the bounded Search merge with v30 conditions', () => {
   const {version, sourceHashes, ...conditions} = loadManifest().frozen;
+  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV30();
+  assert.equal(version, previousVersion + 1);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path), previousSources.map(source => source.path));
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r/manifest.ts', sources.page]);
+});
+
+test('v30 records measured sign-in scope with v29 conditions', () => {
+  const {version, sourceHashes, ...conditions} = pinnedV30();
   const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV29().frozen;
   assert.equal(version, previousVersion + 1);
   assert.deepEqual(conditions, previousConditions);

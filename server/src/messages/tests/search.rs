@@ -3,6 +3,7 @@ use super::*;
 use crate::test_support::{Gates, TestPools};
 use axum::Extension;
 
+mod bounded_merge;
 mod concurrency;
 mod denials;
 mod limits;

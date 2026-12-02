@@ -73,8 +73,27 @@ function pinnedV33(): ReturnType<typeof loadManifest>['frozen'] {
   return v33.frozen;
 }
 
-test('leak v34 records measured sign-in scope with v33 schema and conditions', () => {
+function pinnedV34(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('../manifest-d3r-leak-v34.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '8b29600c1b4fe37be2936e080bfe4c670fe5e587f2a2c115c537454ac84043f1');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+test('leak v35 records the bounded Search merge with v34 conditions', () => {
   const {version, sourceHashes, ...conditions} = loadManifest().frozen;
+  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV34();
+  assert.equal(version, previousVersion + 1);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path), previousSources.map(source => source.path));
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r-leak/manifest.ts', 'load/search-engines/d3r/manifest.ts', sources.page]);
+});
+
+test('leak v34 records measured sign-in scope with v33 schema and conditions', () => {
+  const {version, sourceHashes, ...conditions} = pinnedV34();
   const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV33();
   assert.equal(version, previousVersion + 1);
   assert.deepEqual(conditions, previousConditions);
