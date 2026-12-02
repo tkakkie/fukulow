@@ -47,10 +47,20 @@ function isolatedCheckout(t: TestContext) {
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const repo = join(directory, 'repo');
   const hooks = join(directory, 'hooks');
-  const source = fileURLToPath(new URL('../', import.meta.url));
-  git(directory, 'clone', '--shared', '--no-checkout', source, repo);
+  git(directory, 'init', '--template=', repo);
   mkdirSync(hooks);
   git(repo, 'config', 'core.hooksPath', hooks);
+  mkdirSync(join(repo, 'server/src/realtime'), { recursive: true });
+  mkdirSync(join(repo, 'server/src/messages'));
+  writeFileSync(join(repo, 'server/Cargo.toml'), '[dependencies]\nrand = "=0.9.5"\n');
+  writeFileSync(join(repo, 'server/src/realtime/tests.rs'), '');
+  writeFileSync(join(repo, 'server/src/messages/admission.rs'), 'const CHANNEL_WATERMARK_CAP: usize = 2;\n');
+  git(repo, 'add', 'server');
+  const revision = git(repo, '-c', 'user.name=Probe Test', '-c', 'user.email=probe@example.invalid',
+    '-c', 'commit.gpgSign=false', 'commit-tree', git(repo, 'write-tree'), '-m', 'Synthetic probe fixture');
+  git(repo, 'update-ref', 'HEAD', revision);
+  // Resolve the backport's default revision within the fixture repository.
+  git(repo, 'update-ref', `refs/tags/${oldProbe}`, revision);
   return { directory, repo, hooks };
 }
 
