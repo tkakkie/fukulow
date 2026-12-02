@@ -205,13 +205,25 @@ async fn search_plan_limits_each_scope_and_uses_term_and_message_indexes(pool: P
             .any(|node| node["Relation Name"] == "messages" && node["Node Type"] == "Index Scan"),
         "{plan}"
     );
-    let term_scan = nodes
+    // B+Cv (#1303) drives the term index twice: the bounded LIMIT + 1 stream per
+    // Channel, then the exact per-Channel fallback when the bounded page lacks its
+    // lookahead (here 25 newer "needle checking" rows are rejected by the probe).
+    let driving_scans: Vec<_> = nodes
         .iter()
-        .find(|node| node["Index Name"] == "message_search_terms_lookup")
-        .unwrap();
-    assert_eq!(term_scan["Actual Rows"].as_f64(), Some(46.0), "{plan}");
+        .filter(|node| {
+            node["Index Name"] == "message_search_terms_lookup"
+                && node["Index Cond"]
+                    .as_str()
+                    .is_some_and(|cond| cond.contains("$3"))
+        })
+        .map(|node| node["Actual Rows"].as_f64())
+        .collect();
+    assert!(driving_scans.contains(&Some(21.0)), "{plan}");
+    assert!(driving_scans.contains(&Some(46.0)), "{plan}");
     assert!(
-        term_scan["Index Cond"].as_str().unwrap().contains("$3"),
+        driving_scans
+            .iter()
+            .all(|rows| rows.is_some_and(|rows| rows <= 46.0)),
         "{plan}"
     );
 }
