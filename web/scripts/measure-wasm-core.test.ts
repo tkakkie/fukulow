@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { expect, it } from 'vitest'
+import { summarizeSamples } from './measure-stats.ts'
 
 it('feeds only canonical UUIDs to production values throughout a harness smoke run', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'wasm-core-prod-'))
@@ -51,6 +52,17 @@ it('feeds only canonical UUIDs to production values throughout a harness smoke r
     expect(records[0]).toMatchObject({ type: 'meta', smoke: true })
     expect(records.at(-1)).toMatchObject({ type: 'g3_integrity', passed: true })
     expect(new Set(records.map((record) => record.values))).toEqual(new Set(['prod']))
+    const teardown = records.filter(record => record.type === 'teardown')
+    expect(teardown.map(({ subCase, channelsCount }) => [subCase, channelsCount])).toEqual([
+      ['stop', 1], ['stop', 8], ['stop', 16],
+      ['organization_unavailable', 1], ['organization_unavailable', 8], ['organization_unavailable', 16],
+    ])
+    for (const cell of teardown) {
+      expect(cell).toMatchObject({ arm: 'W', round: 1, core: 'wasm', unit: 'us', warmups: 30, repetitions: 100 })
+      expect(cell.samples).toHaveLength(100)
+      expect(cell.samples.every((sample: number) => Number.isFinite(sample) && sample > 0)).toBe(true)
+      expect(cell).toMatchObject(summarizeSamples(cell.samples))
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

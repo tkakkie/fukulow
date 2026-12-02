@@ -9,6 +9,58 @@ fn message(seq: usize, version: usize) -> Rc<Message> {
 }
 
 #[test]
+fn channel_patch_insertion_matches_bulk_build_including_duplicate_ids() -> serde_json::Result<()> {
+    let low = Uuid::from_u128(1);
+    let high = Uuid::from_u128(2);
+    let mut boundary = Boundary::new(Uuid::nil());
+    for (id, body) in [(low, "low body"), (high, "high body")] {
+        let mut m = message(1, 1).as_ref().clone();
+        m.channel_id = id;
+        m.body = Some(body.into());
+        boundary.core.channels.insert(
+            id,
+            ChannelView {
+                messages: Rc::new(vec![Rc::new(m)]),
+                ..ChannelView::default()
+            },
+        );
+    }
+    // Repeated IDs read the same view, so the last patch has the same payload as the first.
+    let result = StepResult {
+        changed_channels: vec![high, low, high],
+        ..StepResult::default()
+    };
+    let mut bodies = Bodies::default();
+    let collected: BTreeMap<_, _> = result
+        .changed_channels
+        .iter()
+        .map(|&id| {
+            (
+                id,
+                boundary
+                    .core
+                    .channel(id)
+                    .map(|new| ChannelPatch::new(None, new, &mut bodies)),
+            )
+        })
+        .collect();
+
+    let delta = boundary.delta(&result, false);
+    assert_eq!(delta.changed_channels, [high, low, high]);
+    assert_eq!(
+        delta.channels.keys().copied().collect::<Vec<_>>(),
+        [low, high]
+    );
+    assert_eq!(delta.bodies, ["high body", "low body"]);
+    assert_eq!(delta.bodies, bodies.text);
+    assert_eq!(
+        serde_json::to_string(&delta.channels)?,
+        serde_json::to_string(&collected)?
+    );
+    Ok(())
+}
+
+#[test]
 fn message_splices_trim_append_and_replace_at_each_window_size() {
     for limit in [
         MAIN_MESSAGE_LIMIT,
