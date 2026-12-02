@@ -63,11 +63,23 @@ test('launcher STOP invalidates a complete run and a cooldown STOP before the fi
   assert.equal(f.report().reading, undefined);
 });
 
+test('finalizing a launcher STOP preserves the original window failure in both reports', t => {
+  const f = fixture(t);
+  f.initialize(4);
+  f.writeJSON(f.chain, 'session.json', { ...f.session, outcome: 'stop', reason: 'job failed' });
+  const active = p2Order[0].id;
+  f.writeJSON(f.out, 'status.json', { ...f.status, active, outcome: 'failed', failure: 'client startup failed' });
+  assert.equal(finalizeRepeat(f.out, f.chain, 'probe'), false);
+  assert.equal(f.report().reason, `Launcher stop: job failed\n${active}: client startup failed`);
+  assert.ok(readFileSync(join(f.out, 'comparison.md'), 'utf8').includes(`${active}: client startup failed`));
+});
+
 test('a placement failure or mismatched session cannot publish a reading', t => {
   const f = fixture(t);
   f.initialize(4);
   f.writeJSON(f.out, 'status.json', { ...f.status, validity: 'INVALID', failure: 'INVALID placement' });
   assert.equal(finalizeRepeat(f.out, f.chain, 'probe'), false);
+  assert.match(f.report().reason, /INVALID placement/);
   f.initialize(4);
   f.writeJSON(f.chain, 'session.json', { ...f.session, id: 'other-session' });
   assert.equal(finalizeRepeat(f.out, f.chain, 'probe'), false);

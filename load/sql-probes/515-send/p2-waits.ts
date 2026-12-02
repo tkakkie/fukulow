@@ -4,6 +4,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import type { Stack } from '../../slice5/stack.ts';
 
 const periodMs = 10;
+const stderrLimit = 4096;
 const query = `SELECT json_build_object('at',extract(epoch FROM clock_timestamp())*1000,
   'backends',coalesce(json_agg(json_build_object('pid',pid,'commit',coalesce(query ~* '^COMMIT;?$',false),
   'queryStart',query_start,'backendXid',backend_xid::text,'type',wait_event_type,'event',wait_event) ORDER BY pid),'[]'))
@@ -38,8 +39,12 @@ export async function startWaitSampler(stack: Stack) {
   const child = spawn('docker', ['exec', '-i', '-e', 'PGAPPNAME=515_wait_sampler', '-e',
     'PGOPTIONS=-c auto_explain.log_min_duration=-1 -c log_min_duration_statement=-1 -c statement_timeout=2s',
     stack.db, 'stdbuf', '-oL', 'psql', '-XqAt', '-v', 'ON_ERROR_STOP=1', '-U', 'fukulow', '-d', 'fukulow'],
-  { stdio: ['pipe', 'pipe', 'ignore'] });
+  { stdio: ['pipe', 'pipe', 'pipe'] });
   let error: Error | undefined, closed = false, pending = false, requestedAt = 0;
+  let stderr = '';
+  child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
+    stderr = (stderr + chunk).slice(-stderrLimit);
+  });
   const samples: Sample[] = [];
   child.once('error', e => { error = e; });
   child.stdin.on('error', e => { error = e; });
@@ -73,7 +78,10 @@ export async function startWaitSampler(stack: Stack) {
       child.kill('SIGKILL');
     }, 3_000);
     try { await done; } finally { clearTimeout(timeout); }
-    if (error) throw new Error(`P2 wait-event sampler failed: ${error.message}`);
+    if (error) {
+      const detail = stderr.trim();
+      throw new Error(`P2 wait-event sampler failed: ${error.message}${detail ? '\n' + detail : ''}`);
+    }
     if (samples.length < 2) throw new Error('P2 wait-event sampler did not collect a series');
     return { samples, summary: waitSummary(samples) };
   };

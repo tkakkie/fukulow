@@ -42,8 +42,9 @@ export async function checkCommitLogging(stack: Stack) {
       DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION probe_515_commit_delay();`);
   try {
     const start = logOffset(stack);
-    // psql sends each semicolon-terminated statement separately via the simple protocol.
-    const stats = JSON.parse(stack.sql(`SET application_name = '${checkApplication}';
+    // Suppress command tags from the separate simple-protocol statements.
+    const stats = JSON.parse(stack.sql(`\\set QUIET on
+      SET application_name = '${checkApplication}';
       SET synchronous_commit = on;
       BEGIN;
       INSERT INTO probe_515_commit_check VALUES (1);

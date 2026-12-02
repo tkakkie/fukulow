@@ -25,19 +25,25 @@ function tasks(cgroup: string, postgresOnly: boolean) {
 export function schedSnapshot(groups: { app: string; postgres: string }) {
   const at = new Date().toISOString();
   const app = tasks(groups.app, false), postgres = tasks(groups.postgres, true);
-  if (!Object.keys(app).length || !Object.keys(postgres).length) throw new Error('P2 schedstat task membership unavailable');
+  if (!Object.keys(app).length || !Object.keys(postgres).length)
+    throw new Error('P2 schedstat needs readable app and PostgreSQL task counters (CONFIG_SCHED_INFO)');
   const enabled = '/proc/sys/kernel/sched_schedstats';
   return { at, schedSchedstats: existsSync(enabled) ? readFileSync(enabled, 'utf8').trim() : null, app, postgres };
 }
 
 export function schedDeltas(before: ReturnType<typeof schedSnapshot>, after: typeof before) {
-  const diff = (a: typeof before.app, b: typeof after.app) => ({
-    exited: Object.keys(a).filter(id => !b[id]), started: Object.keys(b).filter(id => !a[id]),
-    surviving: Object.keys(b).filter(id => a[id]).map(id => {
+  const diff = (group: 'app' | 'postgres') => {
+    const a = before[group], b = after[group];
+    const surviving = Object.keys(b).filter(id => a[id]).map(id => {
+      const runtimeNs = b[id].runtimeNs - a[id].runtimeNs;
       const runDelayNs = b[id].runDelayNs - a[id].runDelayNs;
-      if (runDelayNs < 0) throw new Error('P2 schedstat run delay went backwards');
-      return { id, hostTid: b[id].tid, containerTid: b[id].containerTid, comm: b[id].comm, runDelayNs };
-    }),
-  });
-  return { app: diff(before.app, after.app), postgres: diff(before.postgres, after.postgres) };
+      const slices = b[id].slices - a[id].slices;
+      if (runtimeNs < 0 || runDelayNs < 0 || slices < 0) throw new Error(`P2 schedstat ${group} counters went backwards`);
+      return { id, hostTid: b[id].tid, containerTid: b[id].containerTid, comm: b[id].comm, runtimeNs, runDelayNs, slices };
+    });
+    if (!surviving.some(thread => thread.runtimeNs > 0 || thread.slices > 0))
+      throw new Error(`P2 schedstat ${group} has no CPU runtime or slice progress among surviving threads`);
+    return { exited: Object.keys(a).filter(id => !b[id]), started: Object.keys(b).filter(id => !a[id]), surviving };
+  };
+  return { app: diff('app'), postgres: diff('postgres') };
 }

@@ -34,7 +34,13 @@ export function finalizeRepeat(out: string, chain: string, mode: string) {
     const windows = p2Order.map(w => read(join(out, w.id, 'summary.json')) as Window);
     value = repeatComparison(windows);
   } catch (error) {
-    value = { validity: 'INVALID', reason: error instanceof Error ? error.message : String(error) };
+    let reason = error instanceof Error ? error.message : String(error);
+    try {
+      const { active, failure } = read(join(out, 'status.json')) ?? {};
+      if (typeof failure === 'string' && failure)
+        reason += `\n${typeof active === 'string' && active ? active + ': ' : ''}${failure}`;
+    } catch { /* The launcher can stop before the job writes status. */ }
+    value = { validity: 'INVALID', reason };
   }
   try { mkdirSync(out, { mode: 0o700 }); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }

@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { parseProcStat } from '../../harness-core/thermal.ts';
+import type { Stack } from '../../slice5/stack.ts';
 import { dbOptions } from './database.ts';
 import { repeatDbOptions, verifyRepeatSettings, ioSnapshot, checkIoResets } from './p2-db.ts';
-import { commitLog, verifyCommitLog } from './p2-db-log.ts';
+import { checkCommitLogging, commitLog, verifyCommitLog } from './p2-db-log.ts';
 import { diskDeltas, ioWait, parseDiskstats, parseSchedstat } from './p2-proc.ts';
+import { schedDeltas } from './p2-schedstat.ts';
 import { parseWaitSample, waitSummary } from './p2-waits.ts';
 import { commitShape } from './p2-commit-shape.ts';
 import type { Trace } from './summary.ts';
@@ -51,6 +53,19 @@ test('server CPU iowait uses only selected CPUs and detects invalid ticks', () =
   assert.throws(() => parseSchedstat('1000 -5 3'), /Malformed/);
 });
 
+test('schedstat rejects an empty thread group and accepts active counters with sched_schedstats off', () => {
+  const task = { tid: 11, containerTid: 1, comm: 'task', ...parseSchedstat('0 0 0') };
+  const empty = { '11/1': task };
+  const active = { '11/1': { ...task, ...parseSchedstat('1000 0 3') } };
+  const before = { at: 'before', schedSchedstats: '0', app: empty, postgres: empty };
+  assert.throws(() => schedDeltas(before, before), /app has no CPU runtime or slice progress/);
+  assert.throws(() => schedDeltas(before, { ...before, app: active }), /postgres has no CPU runtime or slice progress/);
+  const after = { ...before, at: 'after', app: active, postgres: active };
+  assert.deepEqual(schedDeltas(before, after).app.surviving, [
+    { id: '11/1', hostTid: 11, containerTid: 1, comm: 'task', runtimeNs: 1000, runDelayNs: 0, slices: 3 },
+  ]);
+});
+
 test('companion samples count IO:WalSync and Lock waits independently', () => {
   const backends = [
     { pid: 1, commit: true, queryStart: 't', backendXid: '1', type: 'IO', event: 'WalSync' },
@@ -73,6 +88,30 @@ test('rehearsal requires the matched COMMIT log to account for a timed WAL sync'
   assert.throws(() => verifyCommitLog(log('duration: 10.701 ms  statement: COMMIT;'), { ...stats, fsyncs: 0 }), /timed WAL fsync/);
   assert.equal(commitLog(log('process 11 still waiting for ExclusiveLock on advisory lock after 5.002 ms'), { user: 'fukulow' }).lockWaits.length, 1);
   assert.equal(commitLog(log('duration: 12.301 ms  statement: COMMIT;'), { user: 'fukulow_app' }).commits.length, 0);
+});
+
+test('the rehearsal COMMIT check suppresses psql command tags from its multi-statement script', async () => {
+  const stats = { pid: 11, fsyncs: 1, fsyncMs: 0.5, sleepMs: 10 };
+  const row = JSON.stringify(stats);
+  const commit = { timestamp: 't', pid: 11, application_name: '515_commit_logging_check',
+    message: 'duration: 10.701 ms  statement: COMMIT;' };
+  let marker: string | undefined, dropped = false;
+  const stack = { sql(query: string) {
+    if (query.startsWith('CREATE TABLE')) return 'CREATE TABLE\nCREATE FUNCTION\nCREATE TRIGGER';
+    if (query.includes('pg_current_logfile')) return '{"file":"log/postgres.json","size":10}';
+    if (query.includes('pg_stat_get_backend_io'))
+      return query.startsWith('\\set QUIET on\n') ? row : `SET\nSET\nBEGIN\nINSERT 0 1\nCOMMIT\nDO\n${row}`;
+    if (query.startsWith('DO')) {
+      marker = /RAISE LOG '([^']+)'/.exec(query)?.[1];
+      assert.ok(marker);
+      return 'DO';
+    }
+    if (query.startsWith('SELECT pg_read_file')) return `${JSON.stringify(commit)}\n${JSON.stringify({ message: marker })}`;
+    if (query.startsWith('DROP TABLE')) { dropped = true; return 'DROP TABLE\nDROP FUNCTION'; }
+    return assert.fail(`Unexpected SQL: ${query}`);
+  } } as Stack;
+  assert.deepEqual(await checkCommitLogging(stack), { ...stats, loggedCommit: { at: 't', pid: 11, ms: 10.701 } });
+  assert.equal(dropped, true);
 });
 
 test('idle gap and Channel queue groups report the share of app COMMITs at or above 3 ms', () => {

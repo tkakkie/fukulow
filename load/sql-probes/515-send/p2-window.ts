@@ -40,14 +40,21 @@ export function repeatWindow(id: string, stack: Stack, save: Save, groups: Param
       beforeSampleGate(drainCpu, save, maxIoWaitPercent);
       const sampler = await startWaitSampler(stack);
       let result: T;
-      try { result = await run(); }
-      finally {
+      let completed = false;
+      try {
+        result = await run();
+        completed = true;
+      } finally {
         const clientExit = Date.now();
-        const waits = await sampler.stop();
-        mark('waitSamplerStopped');
-        save('wait-events.json', { ...waits, clientExit, clientStart: Date.parse(boundaries.measuredStart) });
-        if (!boundaries.measuredStart) throw new Error('P2 measured client start marker missing');
+        try {
+          const waits = await sampler.stop();
+          mark('waitSamplerStopped');
+          save('wait-events.json', { ...waits, clientExit, clientStart: Date.parse(boundaries.measuredStart) });
+        } catch (error) {
+          if (completed) throw error;
+        }
       }
+      if (!boundaries.measuredStart) throw new Error('P2 measured client start marker missing');
       const schedAfter = schedSnapshot(groups);
       const postgresAfter = ioSnapshot(stack);
       save('instrument-after.json', { postgres: postgresAfter, sched: schedAfter, runDelay: schedDeltas(schedBefore, schedAfter) });
