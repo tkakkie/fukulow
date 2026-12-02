@@ -2,7 +2,8 @@ import { diagnosticScope, requiredReadPhases, sendTimingProblems, type Statement
 import { diagnosticIntegrity, expectedDiagnosticLanes, laneScenarios, laneSeconds, usablePhase,
   type DiagnosticLane, type DiagnosticSelection, type DiagnosticSummary } from './diagnostic-integrity.ts';
 import type { captureDiagnostic } from './diagnostic.ts';
-import type { Plan, Step } from './plan.ts';
+import { stepId, type Plan, type Step } from './plan.ts';
+import { reconcileRequests, requestLane, requestScenario, type ClientOutcome, type Dispatch, type ServerOutcome } from './diagnostic-requests.ts';
 import { channelUtilisation, sendTimeoutState } from './diagnostic-timeouts.ts';
 
 type Capture = Awaited<ReturnType<Awaited<ReturnType<typeof captureDiagnostic>>['finish']>>;
@@ -35,13 +36,43 @@ export function statementProblems(groups: string[], statements: Statement[]) {
     row.calls > 0 && Number.isFinite(row.execMs) && row.execMs >= 0));
 }
 
-function addStatuses(target: Record<string, number>, source: Record<string, number>) {
-  for (const [status, n] of Object.entries(source)) target[status] = (target[status] ?? 0) + n;
-}
-
 const clockAllowanceMs = 100;
 const inside = (at: number, window: Window) => Number.isFinite(at) &&
   at >= window.start - clockAllowanceMs && at <= window.end + clockAllowanceMs;
+
+function clientRequestProblems(name: string, http: Record<string, number>, clients: ClientOutcome[],
+  dispatches: Dispatch[], byId: ReadonlyMap<string, Dispatch>, drained: Window, window: Window) {
+  const observed: Record<string, number> = {};
+  const scenarioClients = clients.filter(client => client.scenario === name);
+  for (const client of scenarioClients) observed[client.status] = (observed[client.status] ?? 0) + 1;
+  const problems: string[] = [];
+  if ([...new Set([...Object.keys(http), ...Object.keys(observed)])].some(status => http[status] !== observed[status]))
+    problems.push(`${name}: request IDs and HTTP status counts disagree`);
+  const inScope = (at: number) => inside(at, drained) && inside(at, window);
+  if (scenarioClients.some(client => {
+    const dispatch = byId.get(client.id);
+    return !dispatch || client.at < dispatch.at || !inScope(client.at);
+  }) || dispatches.some(dispatch => dispatch.scenario === name && !inScope(dispatch.at)))
+    problems.push(`${name}: missing request dispatch or client request outside its window`);
+  return problems;
+}
+
+function serverRequestProblems(servers: ServerOutcome[], lanes: readonly DiagnosticLane[],
+  scenarioWindow: (id: string) => { scenario: NonNullable<ReturnType<typeof requestScenario>>; drained: Window } | undefined) {
+  let unexpectedServer = false;
+  const misplacedLanes = new Set<DiagnosticLane>();
+  const lateLanes = new Set<DiagnosticLane>();
+  for (const server of servers) {
+    const scope = scenarioWindow(server.id);
+    if (!scope || !lanes.includes(server.lane)) {
+      unexpectedServer = true;
+      continue;
+    }
+    if (requestLane(scope.scenario) !== server.lane) misplacedLanes.add(server.lane);
+    if (!inside(server.at, scope.drained)) lateLanes.add(server.lane);
+  }
+  return { unexpectedServer, misplacedLanes, lateLanes };
+}
 
 export function reconcileDiagnostic(p: Plan, step: Step, selection: DiagnosticSelection, summary?: DiagnosticSummary, capture?: Capture, generatorProblem?: string) {
   const checks: DiagnosticCheck[] = [];
@@ -67,13 +98,19 @@ export function reconcileDiagnostic(p: Plan, step: Step, selection: DiagnosticSe
   const streamProblems = [
     ...(generatorProblem ? [generatorProblem] : []),
     ...(!k6 ? ['missing k6 stream'] : k6.stream.invalidPoints ? ['invalid k6 stream points'] : []),
+    ...(k6?.invalidRequests ? ['invalid k6 request records'] : []),
   ];
   const appProblems = !app ? ['missing Docker app logs'] : [
     ...(!app.anchorRetained ? ['pre-window Docker log anchor missing (possible rotation)'] : []),
     ...(app.truncationSigns || app.invalidLines ? ['truncated, malformed or unreadable Docker log records'] : []),
     ...(app.outsideWindow ? ['app events outside the arm window'] : []),
   ];
-  const requests: Partial<Record<DiagnosticLane, Record<string, number>>> = {};
+  const dispatches = k6?.requestDispatches ?? [];
+  const clients = k6?.requestOutcomes ?? [];
+  const servers = app?.requests ?? [];
+  const reconciliation = reconcileRequests(dispatches, clients, servers);
+  const prefix = `${stepId(step)}-`;
+  const dispatchById = new Map(dispatches.map(record => [record.id, record]));
   const failures: Partial<Record<DiagnosticLane, string[]>> = {};
   const legacyReads = selection.readTimingSampleEvery === null;
   for (const lane of lanes) {
@@ -105,7 +142,8 @@ export function reconcileDiagnostic(p: Plan, step: Step, selection: DiagnosticSe
           series.iteration_duration?.count !== series.iterations?.sum ||
           (lane === 'topics' && series.move_topic_reads?.sum !== series.iterations?.sum))
         problems.push(`${name}: HTTP requests, completed iterations, durations or Topic reads disagree`);
-      addStatuses(statuses, http);
+      for (const [status, n] of Object.entries(http)) statuses[status] = (statuses[status] ?? 0) + n;
+      problems.push(...clientRequestProblems(name, http, clients, dispatches, dispatchById, drained, window));
     }
     const scenarioWindow = { start: first, end: last };
     laneWindows[lane] = scenarioWindow;
@@ -123,47 +161,44 @@ export function reconcileDiagnostic(p: Plan, step: Step, selection: DiagnosticSe
     if (!row || !clientLatency || (['p95', 'p99'] as const).some(rank =>
       row[rank] === null || Math.abs(row[rank] - clientLatency[rank]) > 4 * Number.EPSILON * Math.max(1, clientLatency[rank])))
       problems.push('summary and stream latency percentiles disagree');
-    const server = app?.unavailable.filter(event => event.lane === lane) ?? [];
-    const seen503 = statuses[503] ?? 0;
-    const appCoversLane = !(legacyReads && lane !== 'send' && lane !== 'move');
-    if (app && appCoversLane && (server.length !== seen503 || server.some(event => !inside(event.at, scenarioWindow))))
-      problems.push(`app HTTP 503 count or window disagrees (app ${server.length}, k6 ${seen503})`);
-    if (app && appCoversLane && server.length === seen503 && server.every(event =>
-      event.reason === 'channel_queue_full' && inside(event.at, scenarioWindow))) explainedRead503[lane] = seen503;
+    if (app && !legacyReads && !problems.length)
+      explainedRead503[lane] = reconciliation.queueFullByLane[lane] ?? 0;
     if (app?.timing.some(point => point.lane === lane && !inside(point.at, scenarioWindow))) problems.push('app timings outside the lane window');
-    requests[lane] = statuses;
     failures[lane] = problems;
   }
 
   const unexpectedScenarios = Object.keys(k6?.stream.series ?? {}).filter(name => !Object.hasOwn(windows, name) &&
     !(name === 'topics' && lanes.includes('topics')));
   if (unexpectedScenarios.length) streamProblems.push(`unexpected or unbounded k6 scenarios (${unexpectedScenarios.join(', ')})`);
-  let sendCompletionProblem: string | undefined;
-  let sendNonTimeoutCompletionMismatch = false;
-  for (const lane of ['send', 'move', 'topics', 'channelLists'] as const) {
-    const group = lane === 'channelLists' ? lanes.filter(name => name === 'channels' || name === 'reader') : lanes.filter(name => name === lane);
-    const combined: Record<string, number> = {};
-    for (const name of group) addStatuses(combined, requests[name] ?? {});
-    const completed = app?.completed[lane] ?? {};
-    const statuses = new Set([...Object.keys(combined), ...Object.keys(completed)]);
-    const span = app?.completionWindows[lane];
-    const traceWindow = { start: Math.min(...group.map(name => laneWindows[name]!.start)),
-      end: Math.max(...group.map(name => laneWindows[name]!.end)) };
-    if ([...statuses].some(status => (combined[status] ?? 0) !== (completed[status] ?? 0)) ||
-        (span && (!inside(span.start, traceWindow) || !inside(span.end, traceWindow)))) {
-      const problem = `app completion trace disagrees with k6 for ${lane === 'channelLists' ? 'the shared Channel-list route' : diagnosticLaneLabels[lane]}`;
-      if (group.length) for (const name of group) failures[name]?.push(problem);
-      else appProblems.push(problem);
-      if (lane === 'send') {
-        sendCompletionProblem = problem;
-        const onlyTimeoutsMissing = k6?.sendTimeouts.length && (completed['0'] ?? 0) === 0 &&
-          combined['0'] === k6.sendTimeouts.length && combined['0'] === summary?.lanes.send?.clientTimeouts &&
-          [...statuses].every(status => status === '0' || (combined[status] ?? 0) === (completed[status] ?? 0)) &&
-          (!span || (inside(span.start, traceWindow) && inside(span.end, traceWindow)));
-        sendNonTimeoutCompletionMismatch = !onlyTimeoutsMissing;
-      }
+  const scenarioWindow = (id: string) => {
+    const scenario = requestScenario(id);
+    return id.startsWith(prefix) && scenario && Object.hasOwn(windows, scenario)
+      ? { scenario, drained: windows[scenario].drained } : undefined;
+  };
+  if ([...dispatches, ...clients].some(record => !scenarioWindow(record.id)))
+    streamProblems.push('request ID belongs to an unexpected arm or scenario');
+  const { unexpectedServer, misplacedLanes, lateLanes } = serverRequestProblems(servers, lanes, scenarioWindow);
+  if (unexpectedServer) appProblems.push('server request ID belongs to an unexpected arm or lane');
+
+  const completionProblem = (lane: DiagnosticLane) => `app request outcomes disagree with k6 for ${diagnosticLaneLabels[lane]}`;
+  for (const lane of lanes) {
+    if (lateLanes.has(lane)) {
+      failures[lane]?.push('app request outcomes outside the lane window');
+      delete explainedRead503[lane];
+    }
+    if (misplacedLanes.has(lane)) failures[lane]?.push('app request IDs for another lane');
+    if (reconciliation.exceptions.some(row => row.lane === lane) || misplacedLanes.has(lane) ||
+        clients.some(client => client.status === 0 && requestLane(client.scenario) === lane)) {
+      failures[lane]?.push(completionProblem(lane));
+      delete explainedRead503[lane];
     }
   }
+  const timeouts = clients.filter(client => client.scenario === 'send' && client.terminal === 'timeout');
+  const duplicateIds = new Set(reconciliation.exceptions.filter(row => row.classification === 'duplicate ID').map(row => row.id));
+  const sendNonTimeoutCompletionMismatch = timeouts.length !== summary?.lanes.send?.clientTimeouts ||
+    reconciliation.exceptions.some(row => row.lane === 'send' &&
+      !(row.client?.terminal === 'timeout' && (row.classification === 'client-only' || row.classification === 'server-only'))) ||
+    clients.some(client => client.scenario === 'send' && client.status === 0 && client.terminal !== 'timeout');
 
   if (app && summary?.lanes) {
     const checkSampleCoverage = (group: DiagnosticLane[], phase: string, every: number, failuresAfterHook = 0) => {
@@ -224,16 +259,16 @@ export function reconcileDiagnostic(p: Plan, step: Step, selection: DiagnosticSe
   const reportedTimeouts = summary?.lanes.send?.clientTimeouts;
   const sendTimeout = sendTimeoutState({
     clientTimeouts: reportedTimeouts !== undefined && Number.isSafeInteger(reportedTimeouts) && reportedTimeouts >= 0 ? reportedTimeouts : null,
-    timeoutTimes: k6?.sendTimeouts ?? [],
+    timeouts: timeouts.filter(row => !duplicateIds.has(row.id)),
     waits: app?.timing.filter(point => point.lane === 'send' && point.phase === 'channel_admission_wait') ?? [],
     window: laneWindows.send,
     collectorFault: Boolean(capture && (sendNonTimeoutCompletionMismatch || appProblems.length > 0 || streamProblems.length > 0 ||
-      failures.send?.some(problem => problem !== sendCompletionProblem))),
+      failures.send?.some(problem => problem !== completionProblem('send')))),
     comparableClocks: clockProblems.length === 0 && appProblems.length === 0 && streamProblems.length === 0,
     clockAllowanceMs,
   });
   const utilisation = channelUtilisation(p.sendRate, app?.byLane.send.phasesUs.admitted_work?.p50 ?? null);
-  return { windows, clock, checks, problems: [...new Set(checks.flatMap(row => row.reasons))], sendTimeout, utilisation };
+  return { windows, clock, checks, problems: [...new Set(checks.flatMap(row => row.reasons))], sendTimeout, utilisation, requestOutcomes: reconciliation };
 }
 
 export function diagnosticRunComplete(finished: boolean, expectedArms: number, arms: { problem?: string; checks: DiagnosticCheck[] }[]) {

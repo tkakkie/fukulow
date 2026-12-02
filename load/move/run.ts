@@ -348,10 +348,11 @@ async function main() {
           }
           if (selection) {
             const capture = captured?.extra;
-            const { checks, windows, clock, problems, sendTimeout, utilisation } =
+            const { checks, windows, clock, problems, sendTimeout, utilisation, requestOutcomes } =
               reconciliation ?? reconcileDiagnostic(p, step, selection, captured?.summary, capture, attempt.problem);
             const { postgres, host } = captured?.prevention ?? {};
-            const diagnostics = { sendTimeout, utilisation, committedMessages: postgres?.committed,
+            const diagnostics = { sendTimeout, utilisation, requestOutcomes: { counts: requestOutcomes.counts },
+              committedMessages: postgres?.committed,
               postgres: postgres && { tableSnapshots: Number(postgres.before !== null) + Number(postgres.after !== null),
                 logAutovacuumMinDurationMs: postgres.before?.logAutovacuumMinDurationMs ?? null,
                 activitySamples: postgres.samples.filter(Boolean).length, sampleSeconds: postgres.sampleSeconds,
@@ -365,7 +366,9 @@ async function main() {
               workload: captured?.summary && { ...captured.summary, mode: diagnosticMode },
               server: capture?.app?.byLane, diagnostics };
             diagnosticArms.push(arm);
-            save(join(output, `DIAGNOSTIC-${id}.json`), { ...arm, capture, prevention: captured?.prevention });
+            save(join(output, `DIAGNOSTIC-${id}.json`), {
+              ...arm, requestExceptions: requestOutcomes.exceptions, capture, prevention: captured?.prevention,
+            });
           } else {
             save(join(output, `${id}.json`), { step, ...artifacts, ...attempt });
           }

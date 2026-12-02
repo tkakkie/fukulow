@@ -10,7 +10,7 @@ import { httpOutcome, params, publish, uuid } from '../seed.ts';
 import type { Fixture } from './fixture.ts';
 import type { LaneName } from './judge.ts';
 import { outcomes, type Outcome } from './metrics.ts';
-import { plan, rehearsalPlan, type Step } from './plan.ts';
+import { plan, rehearsalPlan, stepId, type Step } from './plan.ts';
 import { moveAcknowledged } from './wire.ts';
 import { partDReads } from './read-lanes-k6.ts';
 import { counts, workloadOptions } from './workload-options.ts';
@@ -34,6 +34,8 @@ const topicItems = new Counter('move_topic_reads');
 const diagnostic = __ENV.MOVE_DIAGNOSTIC === '1';
 const scenarioStart = new Counter('move_scenario_start_ms');
 const dispatch = diagnostic ? new Counter('move_request_dispatch') : undefined;
+const requestOutcome = diagnostic ? new Counter('move_request_outcome_ms') : undefined;
+const armId = stepId(step);
 export const options: Options = workload;
 
 function observe(lane: LaneName, outcome: Outcome, ms: number) {
@@ -51,11 +53,30 @@ function recordScenarioStart() {
   if (diagnostic && execution.scenario.iterationInTest === 0) scenarioStart.add(execution.scenario.startTime);
 }
 
+function dispatchRequest() {
+  if (!dispatch) return undefined;
+  const id = `${armId}-${execution.scenario.name}-${execution.scenario.iterationInTest}`;
+  dispatch.add(1, { diagnostic_id: id });
+  return id;
+}
+
+function diagnosticHeaders(id: string | undefined) {
+  return id === undefined ? undefined : { 'X-Move-Diagnostic-Id': id };
+}
+
+function recordRequest(id: string | undefined, response: Response) {
+  if (id === undefined) return;
+  const terminal = response.status ? 'response' : response.error_code === 1050 ? 'timeout'
+    : response.error?.endsWith('context canceled') ? 'cancelled' : 'transport_error';
+  requestOutcome?.add(response.timings.duration, { diagnostic_id: id, status: String(response.status), terminal });
+}
+
 export function reader() {
   recordScenarioStart();
   if (execution.scenario.iterationInTest === 0) start.add(execution.scenario.startTime);
-  dispatch?.add(1);
-  const { response, outcome } = reads.reader();
+  const id = dispatchRequest();
+  const { response, outcome } = reads.reader(diagnosticHeaders(id));
+  recordRequest(id, response);
   observe('reader', outcome, response.timings.duration);
 }
 
@@ -64,8 +85,10 @@ export function send() {
   const i = execution.scenario.iterationInTest;
   const member = i % tokens.length;
   const target = step.part === 'C' ? otherChannels[i % otherChannels.length] : data.chain.channel;
-  dispatch?.add(1);
-  const r = publish(base, data.organization, target, tokens[member], member, { client_message_id: uuid(), body: 'Load test message' }, 'send');
+  const id = dispatchRequest();
+  const r = publish(base, data.organization, target, tokens[member], member, { client_message_id: uuid(), body: 'Load test message' }, 'send',
+    diagnosticHeaders(id));
+  recordRequest(id, r);
   observe('send', httpOutcome(r, 201), r.timings.duration);
 }
 
@@ -74,9 +97,10 @@ export function move() {
   recordScenarioStart();
   const topic = data.chain.topics[destination];
   const input: MoveChainRequest = { operation_id: uuid(), expected_version: version, history_generation: data.generation, topic_id: topic };
-  dispatch?.add(1);
+  const id = dispatchRequest();
   const r = http.post(`${channel}/messages/${data.chain.root}/move`, JSON.stringify(input),
-    { ...params('move', data.owner), responseType: 'text' });
+    { ...params('move', data.owner, diagnosticHeaders(id)), responseType: 'text' });
+  recordRequest(id, r);
   const ack = r.status === 200 ? json<MoveChainResponse>(r) : undefined;
   const valid = moveAcknowledged(ack, input.operation_id, data.chain.root, topic, version, data.generation);
   if (valid && ack) {
@@ -88,15 +112,17 @@ export function move() {
 
 export function channels() {
   recordScenarioStart();
-  dispatch?.add(1);
-  const { response, outcome } = reads.channels();
+  const id = dispatchRequest();
+  const { response, outcome } = reads.channels(diagnosticHeaders(id));
+  recordRequest(id, response);
   observe('channels', outcome, response.timings.duration);
 }
 
 export function topics() {
   recordScenarioStart();
-  dispatch?.add(1);
-  const { response, outcome } = reads.topics();
+  const id = dispatchRequest();
+  const { response, outcome } = reads.topics(diagnosticHeaders(id));
+  recordRequest(id, response);
   topicItems.add(1);
   observe('topics', outcome, response.timings.duration);
 }
