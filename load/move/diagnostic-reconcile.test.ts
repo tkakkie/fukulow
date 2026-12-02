@@ -463,7 +463,7 @@ test('only a read 503 linked to channel_queue_full by ID can be explained', asyn
     const client = capture.k6.requestOutcomes.find(row => row.scenario === 'channels')!;
     const server = capture.app.requests.find(row => row.id === client.id)!;
     client.status = status;
-    client.terminal = status === 500 ? 'response' : 'timeout';
+    client.terminal = status === 0 ? 'timeout' : 'response';
     server.status = status;
     server.reason = status === 503 ? 'channel_queue_full' : status === 500 ? 'response' : 'handler_dropped';
     const outcome = status === 503 ? 'rejected503' : status === 500 ? 'otherErrors' : 'clientTimeouts';
@@ -484,6 +484,23 @@ test('only a read 503 linked to channel_queue_full by ID can be explained', asyn
     assert.ok(check().problems.includes('channels: unexplained read failures'));
     assert.equal(diagnosticRunComplete(true, 1, [check()]), false);
   }
+});
+
+test('a positive HTTP status with a non-response terminal is a mismatch', async () => {
+  const { capture, check } = await fixture();
+  const client = capture.k6.requestOutcomes.find(row => row.scenario === 'send' && row.status === 503)!;
+  const server = capture.app.requests.find(row => row.id === client.id)!;
+  for (const terminal of ['timeout', 'cancelled', 'transport_error'] as const) {
+    client.terminal = terminal;
+    const { requestOutcomes } = check();
+    assert.deepEqual(requestOutcomes.exceptions.map(row => [row.id, row.classification]), [[client.id, 'mismatched status']]);
+    assert.equal(requestOutcomes.queueFullByLane.send, 1);
+  }
+
+  client.terminal = 'cancelled';
+  server.status = 0;
+  server.reason = 'handler_dropped';
+  assert.equal(check().requestOutcomes.exceptions.find(row => row.id === client.id)?.classification, 'mismatched status');
 });
 
 test('a dispatch with no client terminal event retains the observed server cancellation', async () => {

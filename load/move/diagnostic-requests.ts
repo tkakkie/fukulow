@@ -38,7 +38,10 @@ function classify(client?: ClientOutcome, server?: ServerOutcome): Exclude<Reque
   if (!server) return 'client-only';
   if (!client) return 'server-only';
   if (requestLane(client.scenario) !== server.lane) return 'mismatched status';
-  if (client.status > 0) return client.status === server.status ? 'matched' : 'mismatched status';
+  if (client.terminal === 'response' && client.status > 0) {
+    return client.status === server.status ? 'matched' : 'mismatched status';
+  }
+  if (client.status > 0) return 'mismatched status';
   if (client.terminal === 'cancelled' && server.status === 0) return 'matched';
   return 'server-only';
 }
