@@ -15,6 +15,7 @@ export type DmRowEffect =
   | { type: 'recovered'; id: string }
 
 const lanes = ['delta', 'coverage', 'held', 'browse', 'recovery'] as const
+const drawScale = 2 ** 52
 export type DmLane = typeof lanes[number]
 export type DmRequest = { id: number; lane: DmLane; cursor?: string; ids?: string[]; recoveryPeer?: string }
 type LaneView = { cursor?: string; retryAt: number; attempt: number; pending: boolean; done: boolean; stopped: boolean; error: boolean }
@@ -47,7 +48,6 @@ export function createDmList(paused = false) {
   const core = new WasmDmFence(paused)
   const slots = new Map<string, number>(), ids = new Map<number, string>()
   const free: number[] = []
-  let cursorKey = 0
   let cursors = new Map<number, string>()
   let state: DmListState
 
@@ -205,15 +205,22 @@ export function createDmList(paused = false) {
       case 'wake': return apply(Input.Wake, call(Input.Wake, [input.now]))
       case 'result': {
         const { dms, next_cursor: cursor } = input.data
-        const key = cursor === null ? 0 : ++cursorKey
+        // At most four continuations are live. Use a spare key for the incoming cursor.
+        let key = cursor === null ? 0 : 1
+        if (key !== 0) {
+          while (cursors.has(key)) key++
+        }
         const done = 'caught_up' in input.data ? input.data.caught_up : cursor === null
         const fields = [input.request.id, key, Number(done), ...dms.flatMap(dm => encode(dm, slots.get(dm.peer.id)))]
         return apply(Input.Page, call(Input.Page, fields), dms, cursor === null ? undefined : [key, cursor])
       }
-      case 'failure':
+      case 'failure': {
+        const draw = Math.round(input.draw * drawScale)
+        if (!Number.isSafeInteger(draw) || input.draw < 0 || input.draw > 1) throw new RangeError('Invalid DM retry draw')
         return apply(Input.ListFailed, call(Input.ListFailed, [
-          input.request.id, Number(input.stop === true), Number(input.terminal), input.now, input.after, input.draw,
+          input.request.id, Number(input.stop === true), Number(input.terminal), input.now, input.after, draw,
         ]))
+      }
       case 'open_failure': return apply(Input.OpenFailed, call(Input.OpenFailed, [input.id, Number(input.stop)]))
     }
   }

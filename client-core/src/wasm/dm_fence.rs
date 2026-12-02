@@ -1,8 +1,8 @@
 //! Bounded numeric bridge for DM discovery transitions.
 
 use crate::dm_fence::{
-    Baseline, BaselineChange, Block, Decision, DmFence, Effect, HELD, Input, RequestKind, Retry,
-    Slot, Token,
+    Baseline, BaselineChange, Block, Decision, DmFence, Effect, HELD, Input, MAX_TOKEN,
+    RequestKind, Retry, Slot, Token,
 };
 use wasm_bindgen::prelude::*;
 
@@ -59,17 +59,19 @@ pub enum DmBaselineChange {
 #[derive(Debug, PartialEq, Eq)]
 struct InvalidFenceInput;
 
+const DRAW_SCALE: f64 = (1_u64 << 52) as f64;
+
 #[cold]
 fn invalid_input(_: InvalidFenceInput) -> JsValue {
     JsValue::from_str("Invalid DM fence input")
 }
 
 fn token(value: Token) -> bool {
-    (0.0..=9_007_199_254_740_991.0).contains(&value) && value.trunc() == value
+    (0.0..=MAX_TOKEN).contains(&value) && value.trunc() == value
 }
 
 fn slot(value: f64) -> Result<Slot, InvalidFenceInput> {
-    if (1.0..=f64::from(Slot::MAX)).contains(&value) && value.trunc() == value {
+    if value > 0.0 && value <= f64::from(Slot::MAX) && token(value) {
         Ok(value as Slot)
     } else {
         Err(InvalidFenceInput)
@@ -155,7 +157,7 @@ fn decode<'a>(
         (Code::Resume, []) => Input::Resume,
         (Code::Close, []) => Input::Close,
         (Code::Reset, []) => Input::Reset,
-        (Code::StartOpen, []) => Input::Start(RequestKind::Open),
+        (Code::StartOpen, []) => Input::StartOpen,
         (Code::Page, &[id, cursor, done, ref rows @ ..])
             if request_id(id) && token(cursor) && rows.len() <= 50 * 8 =>
         {
@@ -191,7 +193,11 @@ fn decode<'a>(
             retry: None,
         },
         (Code::ListFailed, &[id, terminal, refused, now, after, draw])
-            if request_id(id) && token(now) && token(after) && (0.0..=1.0).contains(&draw) =>
+            if request_id(id)
+                && token(now)
+                && token(after)
+                && token(draw)
+                && draw <= DRAW_SCALE =>
         {
             Input::Failed {
                 kind: RequestKind::List,
@@ -200,7 +206,7 @@ fn decode<'a>(
                 retry: Some(Retry {
                     now,
                     after,
-                    draw,
+                    draw: draw / DRAW_SCALE,
                     refused: flag(refused)?,
                 }),
             }
@@ -232,7 +238,7 @@ impl WasmDmFence {
         let effects = self
             .0
             .step(decode(code, fields, &mut entries, &mut slots).map_err(invalid_input)?);
-        let schedule = &self.0.schedule;
+        let schedule = self.0.schedule();
         let batch =
             if matches!(code, DmFenceInput::Wake) && effects.ticket != 0.0 && schedule.lane == HELD
             {

@@ -21,7 +21,11 @@ const hasDmBaseline = (dm: Partial<api.Dm>) =>
   [dm.as_of_seq, dm.read_seq, dm.unread_count, dm.main_unread_count, dm.mention_unread_count]
     .every(value => value !== undefined && Number.isSafeInteger(value) && value >= 0)
 const validDmPage = (page: api.DmList | api.DmChanges, baselines: boolean) =>
-  Array.isArray(page?.dms) && page.dms.length <= 50 && page.dms.every(dm =>
+  Array.isArray(page?.dms) &&
+  (baselines
+    ? page.next_cursor === null || typeof page.next_cursor === 'string'
+    : typeof page.next_cursor === 'string' && 'caught_up' in page && typeof page.caught_up === 'boolean') &&
+  page.dms.length <= 50 && page.dms.every(dm =>
     hasDmIdentity(dm) && ((!baselines && !('as_of_seq' in dm)) || hasDmBaseline(dm))) && completeCountFields(page)
 export function dmError(r: Exclude<api.Result<unknown>, { ok: true }>): string {
   if (r.kind === 'http' && r.error === 'member_not_found') return 'このメンバーとのダイレクトメッセージは開けません。'
@@ -88,7 +92,9 @@ export function createDms(options: {
     error(result) {
       if (!active) return
       const now = Date.now()
-      const after = Math.min(result.retryAfterMs ?? 0, Number.MAX_SAFE_INTEGER - now)
+      // Round retry hints up to the bridge's millisecond unit, and bound the resulting deadline.
+      const hint = Math.ceil(result.retryAfterMs ?? 0)
+      const after = Math.min(Math.max(0, hint || 0), Number.MAX_SAFE_INTEGER - now)
       dispatch({ type: 'failure', request: active, now, after, draw: random(),
         terminal: !retryable(result), stop: terminal(result) })
     },

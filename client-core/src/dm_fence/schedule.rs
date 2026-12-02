@@ -1,6 +1,6 @@
 //! Bounded discovery work for one DM list.
 
-use super::{BaselineChange, Effect, Slot, Token};
+use super::{BaselineChange, Effect, MAX_TOKEN, Slot, Token};
 
 pub const DELTA: usize = 0;
 pub const COVERAGE: usize = 1;
@@ -269,8 +269,8 @@ impl Schedule {
     pub fn fail(&mut self, retry: Retry) {
         let lane = &mut self.lanes[self.lane];
         let cap = f64::from((1000 << lane.attempt.min(5)).min(30_000));
-        lane.retry_at = (retry.now + retry.after.max(cap / 2.0 + retry.draw * cap / 2.0))
-            .min(9_007_199_254_740_991.0);
+        lane.retry_at =
+            (retry.now + retry.after.max(cap / 2.0 + retry.draw * cap / 2.0)).min(MAX_TOKEN);
         lane.attempt = lane.attempt.saturating_add(1);
         let flags = if retry.refused {
             ERROR | STOPPED

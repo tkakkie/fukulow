@@ -10,6 +10,7 @@ use schedule::Schedule;
 pub use schedule::{HELD, RECOVERY, Retry};
 
 pub type Token = f64;
+pub(crate) const MAX_TOKEN: Token = 9_007_199_254_740_991.0;
 
 #[derive(Clone, Copy)]
 pub enum RequestKind {
@@ -43,7 +44,7 @@ pub enum Input<'a> {
     Resume,
     Close,
     Reset,
-    Start(RequestKind),
+    StartOpen,
     Page {
         id: Token,
         entries: &'a [Entry],
@@ -111,7 +112,7 @@ pub struct DmFence {
     paused: bool,
     closed: bool,
     rows: Rows,
-    pub schedule: Schedule,
+    schedule: Schedule,
 }
 
 impl DmFence {
@@ -163,17 +164,14 @@ impl DmFence {
         self.paused
     }
 
+    pub fn schedule(&self) -> &Schedule {
+        &self.schedule
+    }
+
     fn close(&mut self) {
         self.closed = true;
         self.list = None;
         self.open = None;
-    }
-
-    fn start(&mut self, kind: RequestKind) -> Effects {
-        if (matches!(kind, RequestKind::List) && self.paused) || self.request(kind).is_some() {
-            return Effects::new(Decision::Ignore);
-        }
-        self.issue_request(kind)
     }
 
     fn issue_request(&mut self, kind: RequestKind) -> Effects {
@@ -276,7 +274,12 @@ impl DmFence {
                 self.rows.reset(&mut effects.changes);
                 effects
             }
-            Input::Start(kind) => self.start(kind),
+            Input::StartOpen => {
+                if self.open.is_some() {
+                    return Effects::new(Ignore);
+                }
+                self.issue_request(RequestKind::Open)
+            }
             Input::Page {
                 id,
                 entries,

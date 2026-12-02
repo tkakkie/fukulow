@@ -129,6 +129,29 @@ it('rejects an oversized discovery page and applies a valid retry in the next de
   c.close()
 })
 
+it.each([
+  { next_cursor: 'bad', caught_up: undefined as unknown as boolean },
+  { next_cursor: 42 as unknown as string, caught_up: true },
+])('retires a discovery attempt with malformed continuation fields %j without applying its rows', async continuation => {
+  const c = client()
+  c.api.changes.mockResolvedValueOnce(ok({ ...continuation, dms: [dm('bad')] }))
+  await c.ready()
+  expect(c.dms.get()).toMatchObject({ rows: [], request: undefined, lanes: {
+    delta: { cursor: undefined, attempt: 1, error: true }, coverage: { cursor: 'coverage-cursor' },
+  } })
+  expect(c.processed).not.toHaveBeenCalled()
+  c.close()
+})
+
+it('rounds a fractional Retry-After up before passing it to the DM scheduler', async () => {
+  const c = client()
+  c.api.changes.mockResolvedValueOnce({ ok: false, kind: 'network', retryAfterMs: 2_000.5 })
+  await c.ready()
+  expect(c.dms.get().request).toBeUndefined()
+  expect(c.dms.get().lanes.delta.retryAt).toBe(2_201)
+  c.close()
+})
+
 it('unknown open outcome traverses authorized pages while definitive refusals never retry POST', async () => {
   const c = client(); await c.ready()
   c.api.open.mockResolvedValueOnce({ ok: false, kind: 'network' })

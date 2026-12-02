@@ -1,7 +1,11 @@
 use super::*;
 
 fn start(fence: &mut DmFence, kind: RequestKind) -> Token {
-    let effects = fence.step(Input::Start(kind));
+    // These fencing and row tests control list issuance independently of lane eligibility.
+    let effects = match kind {
+        RequestKind::List => fence.issue_request(kind),
+        RequestKind::Open => fence.step(Input::StartOpen),
+    };
     assert_eq!(effects.decision, Decision::Apply);
     effects.ticket
 }
@@ -158,10 +162,7 @@ fn disconnect_retires_list_work_but_preserves_a_confirmed_open_for_reread() {
         opened(&mut fence, open, row(1), false).decision,
         Decision::Stale
     );
-    assert_eq!(
-        fence.step(Input::Start(RequestKind::List)).decision,
-        Decision::Ignore
-    );
+    assert_eq!(fence.step(Input::Wake(0.0)).decision, Decision::Ignore);
     fence.step(Input::Resume);
     let reread = start(&mut fence, RequestKind::Open);
     assert_eq!(
