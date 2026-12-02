@@ -2151,13 +2151,13 @@ From the INVALID full run for the [Channel log decision](../docs/spec/realtime.m
 
 ## Receipt reclaim (#883, 2026-12-03 Mac)
 
-**Result: PASS** (PREREG-883 rev 2; maintainer approved the result, chat, 2026-12-03). R1 PASS, R2 PASS, and the N0 negative control FAIL, as required.
+**Result: PASS** (PREREG-883; maintainer approved the result, chat, 2026-12-03). R1 PASS, R2 PASS, and the N0 negative control FAIL, as required.
 
 | Cell | N / active k | Rate | Result |
 |---|---|---|---|
-| R1 few busy | 2,000 / 4, 20,000-row initial backlog in one | 500/s | PASS: 8 complete sweeps, 0 late; R1-D reach 7.007 s, completion 8.006 s (bound 272 s) |
+| R1 few busy | 2,000 / 4, 20,000-row initial backlog in one | 500/s | PASS: 8 complete sweeps, 0 late; R1-D reach 7.007 s, completion 8.006 s (threshold 272 s) |
 | R2 many active | 2,000 / 200 | 500/s | PASS: 8 complete sweeps, 0 late |
-| N0 negative control | 50 / 1 | 15,000/s | FAIL as required: 114 complete sweeps; total and tagged-Organization backlog grew from sweep 6 |
+| N0 negative control | 50 / 1 | 15,000/s | FAIL as required: 114 complete sweeps, 0 late; total and tagged-Organization backlog grew from sweep 6 |
 
 **Criteria (fixed before the run).**
 - The D6 rule from #629 applies to the phase-aligned sample, with margin M = 2 s.
@@ -2232,7 +2232,7 @@ The current Rust/Wasm design stays. No extra memory optimisation Issue is opened
 - 5 rounds in a cyclic Latin square, all 15 arm-rounds exit 0, no retries.
 
 **Command.**
-1. Per arm: `node web/scripts/measure-wasm-core.ts` (B and W with `--values prod`; R with `--core ts`).
+1. Per arm and round: `node --expose-gc web/scripts/measure-wasm-core.ts --core wasm --out <run> --round <n> --values prod` (B, W); R runs `--core ts` from the `117e75a1` checkout.
 2. Then, from W's checkout: `node web/scripts/measure-wasm-core.ts --aggregate --memory-baseline R --out <run>`.
 
 Raw output stayed outside Git. [Issue result](https://github.com/tkakkie/fukulow/issues/489#issuecomment-7361923522)
