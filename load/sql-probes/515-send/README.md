@@ -53,6 +53,18 @@ The artifact set below is supplemented by `comparison.json` and `comparison.md`.
 
 Each sample requires HTTP 201 responses matched to committed Messages and successful phase traces, zero drops, matching fixtures and settings, and zero checkpoint, autovacuum, watched autoanalyze or statistics-reset activity. The collector compares every S or R commit with its window's first commit using byte-sorted UTF-8 terms. It saves that exact reference set and the per-commit checks in `commits.json`, then requires S/R equality for each of the three bodies. Any failure marks the comparison INVALID. DIAGNOSTIC results carry no formal performance verdict.
 
+## Stage 1 P2 repeat
+
+`--p2-repeat` uses the same B/S/R images, U2 fixture and #796 launcher setup. The P2 short order is B · S R · R S · S R · R S · B on fresh stacks. Each probe window uses 5 s warmup and 20 s at 100 sends/s. The rehearsal uses 1 s warmup, 2 s sampling and 25 prefilled Messages per Channel, as in `--p1-rust`.
+
+After independent review, obtain separate maintainer goes for rehearsal and probe. Use the Ubuntu commands above with `--p2-repeat` in place of `--p1-rust`. Keep a fresh queue, chain and output for each run. After the launcher exits, including on STOP, invoke the same harness arguments with `--finalize` to write `comparison.json` and `comparison.md` from the completed launcher session. A failed gate, invalid window or launcher STOP ends the run. There is no automatic rerun.
+
+Stage 1 requires readable per-thread `/proc/<tid>/schedstat` counters from a kernel built with `CONFIG_SCHED_INFO=y`. A window fails if either the app or PostgreSQL has no CPU runtime or slice progress among surviving threads. With Linux 6.8 scheduler accounting, leave `kernel.sched_schedstats` at its existing value. The per-thread counters also work at `0`. [Linux 6.8 scheduler source](https://kernel.googlesource.com/pub/scm/linux/kernel/git/torvalds/linux/+/refs/tags/v6.8/include/linux/sched/stat.h#25)
+
+The report is **DIAGNOSTIC / NOT EVIDENCE**. It uses the four adjacent S/R pairs. A pair qualifies if R's app COMMIT p95 is ≥3 ms and ≥2× S's. Three or four qualifying pairs read reproduced, zero or one read not reproduced, and two read inconclusive. The B windows show host drift.
+
+`host-io.jsonl` records one-second device deltas and server-CPU I/O wait through stack setup and teardown. Use each window's `devices.json` and `boundaries.json` to identify the data and WAL series. `pre-window.json` records I/O wait with Tctl. I/O wait is report-only unless the approved job sets `--max-io-wait-percent` up front. Other window artifacts include PostgreSQL I/O and WAL snapshots, schedstat run delay, 10 ms target wait samples with backend PID and transaction ID, and ≥2 ms server COMMIT and lock-wait logs. App-role activity can include other transactions. The rehearsal checks the COMMIT logging boundary against a timed WAL fsync on a disposable transaction. The report estimates idle gaps and Channel queue overlap from the existing send traces.
+
 ## Artifacts
 
 - `metadata.json`, `placement.json`, host records and `status.json` bind the run to its images, #796 placement and launcher session. Check completion before comparing the window summaries.
