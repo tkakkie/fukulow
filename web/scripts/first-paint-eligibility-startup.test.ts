@@ -115,6 +115,13 @@ it('runs the shell gate on exactly the complete rehearsal matrix and rejects mis
       writeFileSync(join(path, 'results.json'), JSON.stringify(report(cell)))
     }
     expect(runGate()).toEqual({ status: 0, error: '' })
+    const instrumented = report(startupCells[0])
+    for (const runs of Object.values(instrumented.rawCells)) {
+      for (const run of runs) Object.assign(run, { wasmInitMs: 3.25 })
+    }
+    Object.assign(instrumented.summaries[0], { wasmInitMs: { observed: 5, p50: 3.25, p95: 3.25 } })
+    writeFileSync(join(dir, startupCellId(startupCells[0]), 'results.json'), JSON.stringify(instrumented))
+    expect(runGate()).toEqual({ status: 0, error: '' })
     writeFileSync(join(dir, startupCellId(startupCells[0]), 'results.json'), JSON.stringify(report(startupCells[1])))
     expect(runGate()).toMatchObject({ status: 1, error: expect.stringContaining('cell identity differs') })
   } finally {

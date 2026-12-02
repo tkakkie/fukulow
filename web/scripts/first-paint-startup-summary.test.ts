@@ -4,7 +4,7 @@ import { summarizeStartupMatrix } from './first-paint-startup-summary.ts'
 
 function run(timeline: number | null, fields: Record<string, unknown> = {}) {
   return {
-    timelineVisibleMs: timeline, reachedTimeline: timeline !== null, fcpMs: 50, screenStates: [],
+    wasmInitMs: null, timelineVisibleMs: timeline, reachedTimeline: timeline !== null, fcpMs: 50, screenStates: [],
     delayEndToTimelineMs: null, requestCountBeforeTimelineOrCap: 5, apiRequestCountBeforeTimelineOrCap: 3,
     requests: [], proxyRequests: [], startupRequests: [], screenshots: [], fallbackReads: 0, ...fields,
   } as unknown as ScheduleResult[string]['runs'][number]
@@ -19,7 +19,7 @@ it('uses exact C1–C5 thresholds and adds never-reached fast/slow navigations a
   const result = matrix()
   result['A-E1-root-unthrottled'].runs = [...reference.slice(0, 14), run(null)]
   result['A-D1-root-unthrottled'].runs = [...reference.slice(0, 7), ...reference.slice(0, 8).map(() => run(null))]
-  result['A-F0-root-unthrottled'].runs = reference.map(() => run(110, { screenStates: [
+  result['A-F0-root-unthrottled'].runs = reference.map(() => run(110, { wasmInitMs: 6, screenStates: [
     { state: 'blank', startMs: 25, durationMs: 525 },
   ] }))
   result['A-D2-root-unthrottled'].runs = reference.map(() => run(111, { screenStates: [
@@ -33,7 +33,10 @@ it('uses exact C1–C5 thresholds and adds never-reached fast/slow navigations a
   })
   expect(summaries['A-D1-root-unthrottled']).toMatchObject({ criteria: { C3: 'NOT MET' }, timelineVisibleMs: { p50: 20_000 } })
   expect(summaries['A-D2-root-unthrottled'].criteria).toEqual({ C1: 'MET', C4: 'NOT MET', C3: 'NOT MET' })
-  expect(summaries['A-F0-root-unthrottled'].criteria).toEqual({ C1: 'MET', C4: 'MET', C5: 'MET' })
+  expect(summaries['A-F0-root-unthrottled']).toMatchObject({
+    criteria: { C1: 'MET', C4: 'MET', C5: 'MET' },
+    wasmInitMs: { observed: 15, p50: 6, p95: 6 },
+  })
   expect(summaries['A-E2-root-unthrottled'].criteria).toEqual({ C1: 'MET', C4: 'MET', C2: 'MET' })
   expect(summaries['A-E1-root-unthrottled'].againstF0).toMatchObject({
     timeline: { p50: { ratio: 100 / 110, differenceMs: -10 }, p95: { ratio: 20_000 / 110, differenceMs: 19_890 } },
