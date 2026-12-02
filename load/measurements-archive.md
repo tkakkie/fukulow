@@ -2112,3 +2112,39 @@ FCP p50, ms. Only the cells that matter for T2 are listed; all other FCP cells a
 
 ### Maintainer decision (chat, 2026-11-30), added after the verbatim record above
 Quoted from [#955 comment 7264659608](https://github.com/tkakkie/fukulow/issues/955#issuecomment-7264659608): "正式計測結果を承認します。正式判定は INCONCLUSIVE のまま記録し、判定基準は変更しないでください。FCP の残存リスクは、タイムラインの大幅な高速化を踏まえ、メンテナー判断として受容します。追加計測およびロールバックは不要です。現行の `/startup` 実装を維持してください。計測結果と例外受容の理由を所定のドキュメントに記録してください。遅延・失敗時の検証は #1173 で継続してください。Option B には着手しないでください。以上を記録したうえで #955 をクローズしてください。" This supersedes the "#955 stays OPEN" note in the record above, which is kept verbatim.
+
+## Lazy Topic read positions (#403, 2026-11-28, Mac)
+
+Report-only: #403 set no threshold. The formal run was started once on the maintainer's go ("go", chat, 2026-11-28), after a clean full-size rehearsal at the same commit. Harness: #445, with #723 and #1108 (lazy reads inherit grant-time Topic ordinals at read time, maintainer option a).
+
+**Run.** `node load/unread-init/run.ts --full` at `0d6ce046` (`main` with #1108, clean worktree), Node v26.13.1, exit 0. All 24 matrix points ran: 144 runs, eager and lazy, 3 repeats each. One throwaway PostgreSQL container per run, with a fresh database for each repeat and variant. Run under the idle-host rule.
+
+**Correctness.** All equality checks passed: Channel baselines, Unread/Mention counts and Topic projections, before and after sparse Topic marks. The lock-file check covered 288 files (144 oracle, 144 locks) with no problems.
+
+**Write side, median ms (lazy vs eager):**
+
+| Operation | Topics × Members | Eager | Lazy | Position writes E/L |
+|---|---|---:|---:|---:|
+| private-grant | 10 × 1 | 3.5 | 2.3 | 11 / 1 |
+| public | 10 × 1,000 | 226.1 | 23.1 | 11,000 / 1,000 |
+| public | 1,000 × 100 | 2,176 | 4.8 | 100,100 / 100 |
+| public | 10,000 × 1,000 | 248,664 | 22.9 | 10,001,000 / 1,000 |
+| reactivate / join | 10,000 × 1 | 2,225 / 2,170 | 3.9 / 4.0 | 100,010 / 10 |
+| regrant | 10,000 × 1 | 229.9 | 5.3 | 20,002 / 10,002 |
+
+**Read side.** Unread/Mention counts got much slower with lazy rows. At 10,000 Topics after reactivate, sparse counts took 534 → 12,085 ms with custom plans and 494 → 1,754 ms with generic plans. Projection reads grew from 0.7–0.9 ms to 1.4–5.3 ms. One eager outlier: join/10,000/baseline/counts/custom had a median of 505 ms but a p95 of 33,367 ms. With 3 repeats, p95 is the maximum, so this is one slow repeat.
+
+**Conditions and limits.**
+- DB only: no HTTP, auth or fan-out cost, and no production capacity claim. Mac results are not production evidence (#431).
+- Warm caches. The p95 from 3 repeats is coarse.
+- The lazy overlay is measurement-only.
+- Revoke → regrant was measured inside one transaction. A concurrent revoke and regrant committed separately is not covered.
+- Full tables were in the run's `summary.md` and `results.json`, outside Git. R2 is not set up.
+
+**Decision (maintainer, chat, 2026-12-02).** Eager stays, and lazy is not adopted. The write savings are real, but a regression in everyday Unread/Mention counts is not acceptable. The grant-time Channel `initial_seq` rule stays, and the production persistence method does not change. Reducing eager write amplification without slowing reads is #1330.
+
+## Channel log full run reference (#160, moved 2026-12-02)
+
+Moved verbatim from `docs/measurements.md` (#403 record PR, doc budget).
+
+From the INVALID full run for the [Channel log decision](../docs/spec/realtime.md#measurement-status). A cold recent 50-entry deleted-range page at 1M positions used 235/34,126/209 shared buffers across baseline/events-ids/log-ids. At 1M Messages, log-ids cutover blocked for about 3.7 s (455 MiB WAL, +153 MiB storage). Run `load/log-compare/run.ts --full` at `1662d5d`. Timing spread exceeded the rule. [Full command](#160-log-comparison-smoke-validation-2026-11-15) · [Settled WAL](#160-log-comparison-wal-variance-diagnose-2026-11-17-jst) · [Replay and migration](#160-log-comparison-replay-and-migration-reference-2026-11-17)
