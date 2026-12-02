@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { TimelineSearchVisit } from './timeline-send'
   import type { Channel, DmDiscovery, Member, Message } from './api'
   import type { channelMembersAdapter } from './channel-members.svelte'
   import ChannelMembers from './ChannelMembers.svelte'
@@ -32,6 +33,7 @@
     replyTargetStatus = 'idle',
     searchReply = false,
     searchVisit,
+    searchRoute,
     selfId,
     organizationUnavailable = false,
     currentTimelineUnavailable = false,
@@ -71,6 +73,7 @@
     replyTargetStatus?: 'idle' | 'loading' | 'ready' | 'unavailable' | 'error'
     searchReply?: boolean
     searchVisit?: symbol
+    searchRoute?: TimelineSearchVisit
     selfId?: string
     organizationUnavailable?: boolean
     currentTimelineUnavailable?: boolean
@@ -113,6 +116,7 @@
       {replyTargetStatus}
       {searchReply}
       {searchVisit}
+      {searchRoute}
       selfId={selfId ?? ''}
       {organizationUnavailable}
       {sendDisabled}

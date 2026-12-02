@@ -253,7 +253,7 @@ it('reveals without stealing focus or scrolling to focus', async () => {
   expect(node.focus).not.toHaveBeenCalled()
   await vi.advanceTimersByTimeAsync(16)
   await move
-  expect(mount).toHaveBeenCalledTimes(2)
+  expect(mount).toHaveBeenCalledTimes(1)
   expect(node.focus).toHaveBeenCalledWith({ preventScroll: true })
   expect(root.scrollTo).not.toHaveBeenCalled()
 
@@ -263,7 +263,7 @@ it('reveals without stealing focus or scrolling to focus', async () => {
   doc.activeElement = composer
   await vi.advanceTimersByTimeAsync(16)
   await nextMove
-  expect(mount).toHaveBeenCalledTimes(3)
+  expect(mount).toHaveBeenCalledTimes(2)
   expect(doc.activeElement).toBe(composer)
   expect(node.focus).not.toHaveBeenCalled()
 })

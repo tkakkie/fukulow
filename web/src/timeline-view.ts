@@ -18,7 +18,7 @@ export type TimelineRowWindow = {
 
 export type TimelineSearchControl = {
   isActive: () => boolean
-  jumpToLatest: () => void
+  jumpToLatest?: () => void
   loadOlder: () => void
 }
 
@@ -154,7 +154,7 @@ export function createTimelineViewController(options: TimelineViewControllerOpti
       return
     }
     if (options.search?.isActive()) {
-      options.search.jumpToLatest()
+      options.search.jumpToLatest?.()
       await options.afterUpdate()
       if (options.search.isActive()) return
       await options.loadLatest?.()

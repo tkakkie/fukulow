@@ -167,10 +167,11 @@ export function createSearchAnchor(sync: ReturnType<typeof createSync>, reads: R
       after = messages.at(-1)?.created_seq ?? bounds.after
       refreshWatermark = forwardWatermark = watermark
       topicRecovery = undefined
+      void sync.settleHistory(channel, [...held, ...(page?.data.messages ?? [])])
+      if (!request.isCurrent()) return
       publish({ ...w, status: 'ready', paging: false, pageError: undefined, asOfSeq: watermark, messages,
         detached: bounds.detached, hasOlder: (mode === 'older' ? page?.data.has_more ?? false : bounds.hasOlder) || (trimmed && !keepStart),
         hasNewer: (mode === 'newer' ? page?.data.has_more ?? false : bounds.hasNewer || range.data.has_more) || (trimmed && keepStart) })
-      void sync.settleHistory(channel, [...held, ...(page?.data.messages ?? [])])
       return
     }
     if (target.replyRootId) {
@@ -256,8 +257,8 @@ export function createSearchAnchor(sync: ReturnType<typeof createSync>, reads: R
       if (combined.length > SEARCH_WINDOW_LIMIT) next.detached = true
       else next.messages = combined
     }
-    publish(next)
     void sync.settleHistory(channel, pageMessages)
+    if (request.isCurrent()) publish(next)
   }
 
   const stop = sync.subscribe((changed, records, moves) => {
@@ -370,11 +371,11 @@ export function createSearchAnchor(sync: ReturnType<typeof createSync>, reads: R
   return {
     get: () => view,
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener) } },
-    open(target: SearchResultTarget | undefined) {
-      if (view?.target === target) return
+    open(target: SearchResultTarget | undefined, visit?: symbol) {
+      if (view?.target === target && (visit === undefined || view?.visit === visit)) return
       requests.cancel()
       clearWindow()
-      publish(target ? initial(target) : undefined)
+      publish(target ? initial(target, visit) : undefined)
       const channel = target && channelFor(target)
       if (view && (channel?.state === 'unavailable' || (target && channelAccess.isRevoked(target.channelId)))) missing(view)
       else if (target && channel?.watched) void read()

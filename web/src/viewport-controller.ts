@@ -29,6 +29,8 @@ type RowReveal = {
   mount: () => void
   find: () => HTMLElement | null | undefined
   afterUpdate: () => Promise<void>
+  finish?: () => void
+  align?: 'start' | 'end'
 }
 type ViewportOptions = {
   requestFrame?: (callback: FrameRequestCallback) => number
@@ -54,6 +56,7 @@ export function createViewportController(options: ViewportOptions = {}) {
   let writeToken: ViewportTicket | null = null
   let deferredLayout: { ticket: ViewportTicket; commit: () => void } | null = null
   let frame: { id: number } | undefined
+  let revealing: ViewportTicket | null = null
   const revealFrames = new Map<number, { ticket: ViewportTicket; resolve: () => void }>()
   let pinned = true
   const listeners = new Set<() => void>()
@@ -183,7 +186,8 @@ export function createViewportController(options: ViewportOptions = {}) {
         if (writeToken === token) writeToken = null
       }
       const placement = jump
-      if (!placement?.ready || !root?.clientHeight || !canWrite(placement.ticket)) return
+      if (!placement?.ready || !root || !canWrite(placement.ticket)) return
+      if (!root.clientHeight && root.scrollHeight > 0) return
       if (placement.follows && !placement.follows()) {
         jump = null
         observe('program')
@@ -263,7 +267,9 @@ export function createViewportController(options: ViewportOptions = {}) {
     beginLayout,
     write,
     get pinned() { return pinned },
+    get displayed() { return displayed },
     get placingBottom() { return jump?.ready === true },
+    get revealing() { return revealing !== null && isCurrent(revealing) },
     subscribe(listener: () => void) {
       listeners.add(listener)
       return () => { listeners.delete(listener) }
@@ -319,6 +325,21 @@ export function createViewportController(options: ViewportOptions = {}) {
       retireSendScope()
       restoreGeometricPin()
     },
+    transferVisit(ticket: ViewportTicket, nextVisit: symbol): ViewportTicket | null {
+      if (!isCurrent(ticket)) return null
+      const admission = jump?.ticket === ticket && jump.admission
+      visit = nextVisit
+      const next = { ...advanceIntent(false), [sendOwner]: ticket[sendOwner] }
+      if (admission) jump = { ticket: next, ready: false, admission: true }
+      publishPin()
+      return next
+    },
+    reserveBottom(ticket: ViewportTicket) {
+      if (!isCurrent(ticket)) return
+      jump = { ticket, ready: false, admission: false }
+      publishPin()
+    },
+    ownsPlacement(send: ViewportSend) { return jump?.ticket[sendOwner] === send },
     placeBottom,
     followsBatch,
     planBatchFollow(causes: readonly ViewportRowCause[]): ((ticket: ViewportTicket) => boolean) | undefined {
@@ -349,22 +370,36 @@ export function createViewportController(options: ViewportOptions = {}) {
           return
         }
       }
-      row.mount()
-      if (!takeFocus) { await row.afterUpdate(); return }
-      await row.afterUpdate()
-      if (!canWrite(ticket)) return
-      await new Promise<void>(resolve => {
-        const id = requestFrame(() => {
-          revealFrames.delete(id)
-          resolve()
-        })
-        revealFrames.set(id, { ticket, resolve })
-      })
-      if (!canWrite(ticket) || !keepsFocus(doc, previous)) return
-      row.mount()
-      await row.afterUpdate()
-      const destination = row.find()
-      if (destination) focus(ticket, destination, previous)
+      revealing = ticket
+      try {
+        row.mount()
+        await row.afterUpdate()
+        if (!canWrite(ticket)) return
+        let destination: HTMLElement | null | undefined
+        // Mounting and measuring the range can change spacer heights around
+        // the destination. Keep the same ticket through the correction frames.
+        for (let pass = 0; pass < 3; pass++) {
+          await new Promise<void>(resolve => {
+            const id = requestFrame(() => {
+              revealFrames.delete(id)
+              resolve()
+            })
+            revealFrames.set(id, { ticket, resolve })
+          })
+          if (!root || !canWrite(ticket) || (takeFocus && !keepsFocus(doc, previous))) return
+          destination = row.find()
+          if (!destination) return
+          const bounds = destination.getBoundingClientRect(), owner = root.getBoundingClientRect()
+          const offset = row.align === 'end' ? bounds.bottom - owner.bottom : bounds.top - owner.top
+          const top = Math.max(0, Math.min(root.scrollHeight - root.clientHeight, root.scrollTop + offset))
+          if (Math.abs(top - root.scrollTop) <= 1) break
+          write(ticket, top)
+        }
+        if (takeFocus && destination) focus(ticket, destination, previous)
+      } finally {
+        if (revealing === ticket) revealing = null
+        row.finish?.()
+      }
     },
   }
 }

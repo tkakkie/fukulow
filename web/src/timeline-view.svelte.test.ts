@@ -35,7 +35,7 @@ it('keeps a full Main projection attached when an own send re-pins before the ne
 
     const ch = syncAdapter(session.sync).channel('A')
     const topics = topicsAdapter(session.topics, 'A')
-    const setMainPinned = vi.spyOn(topics, 'setMainPinned')
+    const bindMainPin = vi.spyOn(topics, 'bindMainPin')
     const instance = mount(Timeline, {
       target: host as unknown as Element,
       props: { channel: ch, topics, channelId: 'A', selfId: 'me' },
@@ -47,7 +47,7 @@ it('keeps a full Main projection attached when an own send re-pins before the ne
       scroll.clientHeight = 600
       scroll.scrollTop = 1000
       scroll.dispatchEvent(new MiniDomEvent('scroll'))
-      expect(setMainPinned).toHaveBeenLastCalledWith(false)
+      expect(bindMainPin.mock.lastCall?.[0]()).toBe(false)
 
       ch.setDraft('own Message')
       host.querySelector('form')!.dispatchEvent(new MiniDomEvent('submit', { bubbles: true, cancelable: true }))
@@ -88,7 +88,7 @@ it('keeps the active Topic pin in sync across Search and a Topic switch (#1274)'
     net.subscribed('A', 2)
     await settle()
     const topics = topicsAdapter(session.topics, 'A')
-    const setTopicPinned = vi.spyOn(topics, 'setTopicPinned')
+    const bindTopicPin = vi.spyOn(topics, 'bindTopicPin')
     const props = $state({
       channel: syncAdapter(session.sync).channel('A'), topics, channelId: 'A',
       topicId: 'T1', topicName: 'T1', selfId: 'me', search: undefined as SearchPresentation | undefined,
@@ -96,7 +96,7 @@ it('keeps the active Topic pin in sync across Search and a Topic switch (#1274)'
     const instance = mount(TopicView, { target: host as unknown as Element, props })
     try {
       await settle()
-      setTopicPinned.mockClear()
+      bindTopicPin.mockClear()
       const target = { channelId: 'A', topicId: 'T1', messageId: first.id, createdSeq: 1 }
       props.search = {
         target,
@@ -112,13 +112,13 @@ it('keeps the active Topic pin in sync across Search and a Topic switch (#1274)'
       scroll.clientHeight = 600
       scroll.scrollTop = 1000
       scroll.dispatchEvent(new MiniDomEvent('scroll'))
-      expect(setTopicPinned).not.toHaveBeenCalled()
+      expect(bindTopicPin).not.toHaveBeenCalled()
 
       props.search = undefined
       props.topicId = props.topicName = 'T2'
       await settle()
-      expect(setTopicPinned).toHaveBeenLastCalledWith('T2', true)
-      expect(setTopicPinned.mock.calls.every(([topicId]) => topicId === 'T2')).toBe(true)
+      expect(bindTopicPin.mock.calls.map(([topicId]) => topicId)).toEqual(['T2'])
+      expect(bindTopicPin.mock.lastCall?.[1]()).toBe(true)
     } finally {
       await unmount(instance)
     }
@@ -128,6 +128,12 @@ it('keeps the active Topic pin in sync across Search and a Topic switch (#1274)'
 })
 
 it('keeps a full Reply window attached when an own Reply is confirmed before the next scroll event (#1274)', async () => {
+  await replyAtCap('echo', false)
+  await replyAtCap('ack', false)
+  await replyAtCap('echo', true)
+})
+
+async function replyAtCap(proof: 'echo' | 'ack', userScroll: boolean) {
   const net = fakeNetwork()
   const root = record(1, 'A')
   const replyToRoot = { reply_to: root.id, reply_root_id: root.id }
@@ -148,7 +154,7 @@ it('keeps a full Reply window attached when an own Reply is confirmed before the
     const replies = repliesAdapter(session.replies, 'A')
     await replies.open(root)
     const ch = syncAdapter(session.sync).channel('A')
-    const setPinned = vi.spyOn(replies, 'setPinned')
+    const bindPin = vi.spyOn(replies, 'bindPin')
     const instance = mount(ReplyPanel, { target: host as unknown as Element, props: {
       channel: ch, replies, channelId: 'A', anchorMessageId: root.id, resolvedAnchor: root, selfId: 'me',
     } })
@@ -160,7 +166,8 @@ it('keeps a full Reply window attached when an own Reply is confirmed before the
       scroll.clientHeight = 600
       scroll.scrollTop = 1000
       scroll.dispatchEvent(new MiniDomEvent('scroll'))
-      expect(setPinned).toHaveBeenLastCalledWith(false)
+      expect(bindPin.mock.lastCall?.[1]()).toBe(false)
+      replies.setPinned(false)
 
       ch.reply(root.id).setDraft('own Reply')
       host.querySelector('form')!.dispatchEvent(new MiniDomEvent('submit', { bubbles: true, cancelable: true }))
@@ -169,16 +176,28 @@ it('keeps a full Reply window attached when an own Reply is confirmed before the
       const confirmed = {
         ...sentBy('me', REPLY_MESSAGE_LIMIT + 1, send.body.client_message_id, send.body.body), ...replyToRoot,
       }
-      // Keep the HTTP send pending and deliver confirmation without another DOM scroll event.
-      net.event({ type: 'message', seq: confirmed.created_seq, kind: 'create', message: confirmed })
+      if (userScroll) {
+        scroll.dispatchEvent(new MiniDomEvent('wheel', { deltaY: -1 }))
+        scroll.scrollTop = 999
+        scroll.dispatchEvent(new MiniDomEvent('scroll'))
+      }
+      if (proof === 'ack') {
+        send.resolve(ok(confirmed))
+        await settle()
+      } else {
+        net.event({ type: 'message', seq: confirmed.created_seq, kind: 'create', message: confirmed })
+      }
       try {
         const view = session.replies.get('A')
-        expect(view.hasNewer).toBe(false)
+        expect(view.pending).toHaveLength(0)
         expect(view.messages).toHaveLength(REPLY_MESSAGE_LIMIT)
-        expect(view.messages.at(-1)?.id).toBe(confirmed.id)
+        expect(view.hasNewer).toBe(userScroll)
+        expect(view.messages.at(-1)?.id).toBe(userScroll ? messages.at(-1)?.id : confirmed.id)
+        expect(view.messages[0]?.id).toBe(messages[userScroll ? 0 : 1].id)
       } finally {
         send.resolve(ok(confirmed))
         await settle()
+        if (userScroll) expect(scroll.scrollTop).toBe(999)
       }
     } finally {
       await unmount(instance)
@@ -186,7 +205,7 @@ it('keeps a full Reply window attached when an own Reply is confirmed before the
   } finally {
     session.close()
   }
-})
+}
 
 describe('Timeline and TopicView controller regressions (#842)', () => {
   it.each(['Timeline', 'TopicView'] as const)(
@@ -289,6 +308,8 @@ describe('Timeline and TopicView controller regressions (#842)', () => {
         loadSummary: baseTopics.loadSummary,
         ensureSummary: baseTopics.ensureSummary,
         retrySummary: baseTopics.retrySummary,
+        bindMainPin: baseTopics.bindMainPin,
+        bindTopicPin: baseTopics.bindTopicPin,
         setMainPinned: baseTopics.setMainPinned,
         setTopicPinned: baseTopics.setTopicPinned,
         releaseTopic: baseTopics.releaseTopic,
@@ -296,11 +317,13 @@ describe('Timeline and TopicView controller regressions (#842)', () => {
 
       const makeSearch = (latest: () => void): SearchPresentation => {
         const target = { channelId: 'A', topicId: null, messageId: message.id, createdSeq: message.created_seq }
+        const visit = Symbol('search')
         return {
           target,
+          route: { visit, isCurrent: () => props.search?.route?.visit === visit, exit: () => { latest(); return true } },
           view: {
             target,
-            visit: Symbol('search'),
+            visit,
             status: 'ready',
             lines: [{ kind: 'message', message }],
             messages: [message],
@@ -348,9 +371,7 @@ describe('Timeline and TopicView controller regressions (#842)', () => {
         scrollEl.scrollTop = 0
         scrollEl.scrollHeight = 800
 
-        // Resolve loadMainLatest and reopen Search on a tick() chained directly on loadMainLatest.
-        // Without an extra async wrapper, Timeline schedules its tick() before ours, so
-        // jumpToBottom finishes scrolling before Search reopens.
+        // The reopened Search owns the viewport before the previous Latest reaches its write.
         const reopened = makeSearch(() => {})
         void loadDeferred.promise.then(() => {
           void tick().then(() => {
@@ -361,7 +382,8 @@ describe('Timeline and TopicView controller regressions (#842)', () => {
         loadDeferred.resolve(undefined)
         await settle()
 
-        expect(scrollEl.scrollTop).toBe(800)
+        expect(scrollEl.scrollTop).toBe(0)
+        expect(props.search?.route?.visit).toBe(reopened.route?.visit)
       } finally {
         await unmount(instance)
       }

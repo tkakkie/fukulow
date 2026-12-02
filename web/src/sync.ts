@@ -108,6 +108,10 @@ export function createSync(options: SyncOptions) {
   const noticeListeners = new Set<(notice: ActivityNotice, connection: number) => void>()
   const inputListeners = new Set<(input: Input, result: ReturnType<SyncCore['step']>, previous: ReturnType<SyncCore['get']>) => void>()
   const listeners = new Set<SyncListener>()
+  const viewports = new Map<string, Set<{ retire(): void; records(messages: Message[]): void }>>()
+  function retireViewports(channel: string) {
+    viewports.get(channel)?.forEach(viewport => viewport.retire())
+  }
   const channelListeners = new Map<string, Set<() => void>>()
   const timelines = new Map<string, ReturnType<typeof timeline>>()
   const olderErrors = new Set<string>()
@@ -146,7 +150,10 @@ export function createSync(options: SyncOptions) {
       input = { ...input, refreshMentionNames: true }
     const previous = state
     if (input.type === 'session_start' || input.type === 'session_replaced') sessionEpoch++
-    if (input.type === 'unwatch') sendObservers.closeChannel(input.channel)
+    if (input.type === 'unwatch') {
+      retireViewports(input.channel)
+      sendObservers.closeChannel(input.channel)
+    }
     if (input.type === 'stop') {
       composerDrafts.detachSubmitted((channel, id) => {
         const request = previous.channels[channel]?.pending.find(p => p.clientMessageId === id)?.request
@@ -213,6 +220,18 @@ export function createSync(options: SyncOptions) {
         if (clearOlderError(channel, previous.channels[channel], state.channels[channel])) {
           extraChanged.add(channel)
         }
+      }
+    }
+    for (const [channel, listeners] of viewports) {
+      const before = previous.channels[channel], after = state.channels[channel]
+      if (state.historyEpoch !== previous.historyEpoch || input.type === 'session_replaced' || state.running !== previous.running ||
+          state.organization !== previous.organization || after?.state === 'unavailable' ||
+          (before?.cursor != null && after?.cursor === null)) retireViewports(channel)
+      const records = result.records.get(channel)
+      if (records) {
+        const arrivals = records.filter(message => message.version === message.created_seq &&
+          message.created_seq > (before?.cursor ?? Infinity))
+        listeners.forEach(listener => listener.records(arrivals))
       }
     }
     if (result.sendTransitions) sendObservers.publish(result.sendTransitions, channelAccess.isBlocked)
@@ -537,6 +556,16 @@ export function createSync(options: SyncOptions) {
         get: (): ChannelComposerState => composerDrafts.getChannel(channel),
         subscribe: (listener: () => void) => composerDrafts.subscribe(channelTarget, listener),
       },
+      observeViewport(retire: () => void, records: (messages: Message[]) => void) {
+        let listeners = viewports.get(channel)
+        if (!listeners) viewports.set(channel, listeners = new Set())
+        const viewport = { retire, records }
+        listeners.add(viewport)
+        return () => {
+          listeners.delete(viewport)
+          if (listeners.size === 0) viewports.delete(channel)
+        }
+      },
       loadLatest: () => channelAccess.isRevoked(channel) ? Promise.resolve() : dispatch({ type: 'refresh', channel }),
       loadOlder: () => channelAccess.isRevoked(channel) ? Promise.resolve() : dispatch({ type: 'load_older', channel }),
       setDraft: (draft: string) => composerDrafts.setDraft(channelTarget, draft),
@@ -568,7 +597,10 @@ export function createSync(options: SyncOptions) {
   }
 
   const stopAccess = channelAccess.subscribe(change => {
-    if (change.kind === 'revoke') sendObservers.closeChannel(change.channelId)
+    if (change.kind === 'revoke') {
+      retireViewports(change.channelId)
+      sendObservers.closeChannel(change.channelId)
+    }
     if (change.kind === 'grant' && change.wasRevoked && state.running && state.channels[change.channelId]) {
       void dispatch({ type: 'channel_reset', channel: change.channelId })
       return

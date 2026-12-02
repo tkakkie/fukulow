@@ -1,5 +1,6 @@
 import { createSubscriber } from 'svelte/reactivity'
 import type { createSearchAnchor } from './search-anchor'
+import type { TimelineSearchVisit } from './timeline-send'
 import type { SearchResultTarget } from './navigation'
 
 export function searchAnchorAdapter(controller: ReturnType<typeof createSearchAnchor>) {
@@ -17,4 +18,5 @@ export type SearchPresentation = Pick<SearchAnchorAdapter, 'retry' | 'loadOlder'
   target: SearchResultTarget
   view: SearchAnchorAdapter['state']
   latest(): void
+  route?: TimelineSearchVisit
 }

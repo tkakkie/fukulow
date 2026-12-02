@@ -1221,7 +1221,7 @@ describe('ReplyPanel states, paging, focus and scroll', () => {
     })
     await settle()
     flushSync()
-    expect(scrollEl.scrollTop).toBe(1300)
+    expect(scrollEl.scrollTop).toBe(1000)
     expect(buttonsByText(panel, '新着 1件 ↓')).toHaveLength(0)
 
     // 2. Scroll up (unpinned): live arrival from another user does not move scrollTop and shows 新着 1件 ↓
@@ -1241,8 +1241,8 @@ describe('ReplyPanel states, paging, focus and scroll', () => {
 
     // Clicking 新着 1件 ↓ scrolls to bottom and hides the button
     buttonsByText(panel, '新着 1件 ↓')[0].click()
-    flushSync()
-    expect(scrollEl.scrollTop).toBe(1400)
+    await settle()
+    expect(scrollEl.scrollTop).toBe(1100)
     expect(buttonsByText(panel, '新着 1件 ↓')).toHaveLength(0)
 
     // 3. Scroll up again and send own reply -> scrolls to bottom
@@ -1258,7 +1258,12 @@ describe('ReplyPanel states, paging, focus and scroll', () => {
     buttonsByText(panel, '送信')[0].click()
     flushSync()
     await settle()
-    expect(scrollEl.scrollTop).toBe(1500)
+    expect(scrollEl.scrollTop).toBe(50)
+    const request = net.sends.at(-1)!
+    request.resolve(ok({ ...record(5, 'c1'), sender: 'me', client_message_id: request.body.client_message_id,
+      reply_to: m1.id, reply_root_id: m1.id, body: request.body.body }))
+    await settle()
+    expect(scrollEl.scrollTop).toBe(1200)
 
     navigation.destroy()
     await unmount(instance)

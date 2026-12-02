@@ -82,8 +82,14 @@ export function createReplies(sync: Sync, options: { api: RepliesApi; requestTim
     w.moveBaseline = { ...baseline, chain_version: version }
     return true
   }
+  const pins = new Map<string, { root: string; pinned(): boolean }>()
+  function applyPin(channel: string, w: Chain) {
+    const binding = pins.get(channel)
+    if (binding?.root === w.rootId) w.following = binding.pinned()
+  }
   const mergeStream = (channel: string, w: Chain, incoming?: Message[]) => {
     if (w.restart && !w.anchorCurrent) return false
+    applyPin(channel, w)
     let changed = false
     for (const m of incoming ?? sync.get().channels[channel]?.messages ?? []) {
       if (w.anchor.id === m.id) {
@@ -94,7 +100,7 @@ export function createReplies(sync: Sync, options: { api: RepliesApi; requestTim
         const isNew = m.created_seq > w.liveFloor && countSequencesAfter(w.liveSequences, m.created_seq - 1) === countSequencesAfter(w.liveSequences, m.created_seq)
         if (m.created_seq > w.liveFloor) rememberSequence(w.liveSequences, m.created_seq)
         while (w.liveSequences.length > EVIDENCE_LIMIT) w.liveFloor = Math.max(w.liveFloor, w.liveSequences.shift()!.end)
-        if ((incoming === undefined && w.hasMore && m.created_seq > w.after && !w.messages.has(m.id)) || (!w.following && w.messages.size >= REPLY_MESSAGE_LIMIT && !w.messages.has(m.id))) {
+        if ((w.hasMore && (incoming === undefined || w.messages.size >= REPLY_MESSAGE_LIMIT) && m.created_seq > w.after && !w.messages.has(m.id)) || (!w.following && w.messages.size >= REPLY_MESSAGE_LIMIT && !w.messages.has(m.id))) {
           if (isNew) { w.hasNewer = w.hasMore = true; w.newerCount++; changed = true }
           continue
         }
@@ -165,7 +171,7 @@ export function createReplies(sync: Sync, options: { api: RepliesApi; requestTim
     w.moveInvalidated = true
   }
 
-  async function readMore(channel: string, restarted = false) {
+  async function readMore(channel: string, restarted = false, place?: () => boolean) {
     const w = chains.get(channel)
     if (!w || !current(channel, w) || w.loading || (!w.hasMore && !w.restart)) return
     const requestedAfter = w.restart ? w.restartAfter : w.after
@@ -197,6 +203,14 @@ export function createReplies(sync: Sync, options: { api: RepliesApi; requestTim
       if (result.ok && isBelowMutationFloor(result.data.as_of_seq, startedMutationSeq, state)) {
         result = { ok: false, kind: 'http', status: 409, error: 'snapshot_expired' }
       }
+      if (result.ok && result.data.root_id === w.rootId) {
+        const messages = result.data.messages.filter(m => m.channel_id === channel && belongs(w, m))
+        void sync.settleHistory(channel, messages)
+      }
+      if (!isCurrent() || place?.() === false) {
+        notify(new Set([channel]))
+        return
+      }
       if (!result.ok && result.kind === 'http' && result.error === 'snapshot_expired' && !restarted) {
         const mutationSeq = state?.mutationSeq ?? 0
         w.messages.clear(); w.asOfSeq = undefined; w.moveBaseline = undefined; w.after = 0; w.hasMore = true
@@ -205,7 +219,7 @@ export function createReplies(sync: Sync, options: { api: RepliesApi; requestTim
         if (w.anchorCurrent) for (const m of state?.messages ?? []) {
           if (belongs(w, m) && (m.version >= mutationSeq || m.id === w.rootId)) w.messages.set(m.id, m)
         }
-        return readMore(channel, true)
+        return readMore(channel, true, place)
       }
       if (!result.ok) {
         w.error = true
@@ -249,7 +263,6 @@ export function createReplies(sync: Sync, options: { api: RepliesApi; requestTim
           w.hasNewer = true
         }
         if (trimMessages(w.messages, REPLY_MESSAGE_LIMIT)) w.hasOlder = true
-        void sync.settleHistory(channel, messages)
         mergeStream(channel, w)
         if (!w.hasMore) { w.hasNewer = false; w.newerCount = 0 }
         advanceMoveBaseline(w, sync.get().channels[channel])
@@ -266,12 +279,12 @@ export function createReplies(sync: Sync, options: { api: RepliesApi; requestTim
     try { await Promise.race([apply, deadline.until]) }
     finally { deadline.clear() }
   }
-  function loadMore(channel: string): Promise<void> {
+  function loadMore(channel: string, place?: () => boolean): Promise<void> {
     const w = chains.get(channel)
     if (!w) return Promise.resolve()
     const active = inFlight.get(w)
     if (active) return active
-    const promise = readMore(channel)
+    const promise = readMore(channel, false, place)
     inFlight.set(w, promise)
     const releaseRead = () => { if (inFlight.get(w) === promise) inFlight.delete(w) }
     void promise.then(releaseRead, releaseRead)
@@ -332,16 +345,22 @@ export function createReplies(sync: Sync, options: { api: RepliesApi; requestTim
         return current(channel, w) && !w.restart && !w.error && w.moveBaseline !== undefined
       } }
     },
+    bindPin(channel: string, root: string, pinned: () => boolean) {
+      const binding = { root, pinned }
+      pins.set(channel, binding)
+      return () => { if (pins.get(channel) === binding) pins.delete(channel) }
+    },
     setPinned(channel: string, pinned: boolean) { const w = chains.get(channel); if (w) w.following = pinned },
-    async loadLatest(channel: string) {
+    async loadLatest(channel: string, place?: () => boolean) {
       const w = chains.get(channel)
       if (!w || !current(channel, w)) return
+      if (place?.() === false) return
       w.following = true
-      while (current(channel, w) && w.hasMore) {
-        await loadMore(channel)
+      while (current(channel, w) && w.hasMore && place?.() !== false) {
+        await loadMore(channel, place)
         if (w.error) break
       }
-      if (current(channel, w) && !w.error) { w.hasNewer = false; w.newerCount = 0; notify(new Set([channel])) }
+      if (current(channel, w) && !w.error && place?.() !== false) { w.hasNewer = false; w.newerCount = 0; notify(new Set([channel])) }
     },
     async loadOlder(channel: string) {
       const w = chains.get(channel)
