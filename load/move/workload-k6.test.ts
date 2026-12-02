@@ -42,7 +42,7 @@ function mockK6(t: TestContext) {
   });
   t.after(() => hooks.deregister());
   const step: Step = { part: 'D', size: 100, round: 1, arm: 'move' };
-  const environment = { MOVE_STEP: JSON.stringify(step), MOVE_DIAGNOSTIC: '1', MOVE_REHEARSAL: '1' };
+  const environment: Record<string, string> = { MOVE_STEP: JSON.stringify(step), MOVE_DIAGNOSTIC: '1', MOVE_REHEARSAL: '1' };
   Object.assign(globalThis, {
     __ENV: environment,
     open: (path: string) => path === '/fixture/tokens.json' ? '["send-token"]' : JSON.stringify({
@@ -56,6 +56,42 @@ function mockK6(t: TestContext) {
   });
   return environment;
 }
+
+test('diagnostic MOVE_SEND_RATE changes only the send scenario rate', async t => {
+  const environment = mockK6(t);
+  delete environment.MOVE_REHEARSAL;
+  const recorded: typeof import('./workload-k6.ts') = await import(new URL('./workload-k6.ts?default-rate', import.meta.url).href);
+  environment.MOVE_SEND_RATE = '160';
+  const calibrated: typeof import('./workload-k6.ts') = await import(new URL('./workload-k6.ts?calibrated-rate', import.meta.url).href);
+  const defaults = recorded.options.scenarios!;
+  assert.deepEqual(Object.keys(defaults).sort(), ['channels', 'move', 'reader', 'send', 'topic0', 'topic1', 'topic2', 'topic3']);
+  assert.equal(defaults.send.executor, 'constant-arrival-rate');
+  assert.equal(defaults.send.rate, 250);
+  assert.equal(defaults.send.preAllocatedVUs, 250);
+  assert.equal(defaults.send.maxVUs, 2000);
+  assert.deepEqual(calibrated.options.scenarios, { ...defaults, send: { ...defaults.send, rate: 160 } });
+});
+
+test('k6 validates the diagnostic send rate and ignores the override in smoke and formal runs', async t => {
+  const environment = mockK6(t);
+  delete environment.MOVE_REHEARSAL;
+  environment.MOVE_SEND_RATE = '251';
+  await assert.rejects(import(new URL('./workload-k6.ts?invalid-rate', import.meta.url).href), /Use --send-rate 50\.\.250/);
+
+  environment.MOVE_SEND_RATE = '160';
+  environment.MOVE_SMOKE = '1';
+  const smoke: typeof import('./workload-k6.ts') = await import(new URL('./workload-k6.ts?smoke-rate', import.meta.url).href);
+  const smokeSend = smoke.options.scenarios?.send;
+  assert.equal(smokeSend?.executor, 'constant-arrival-rate');
+  assert.equal(smokeSend.rate, 4);
+
+  delete environment.MOVE_SMOKE;
+  environment.MOVE_DIAGNOSTIC = '0';
+  const formal: typeof import('./workload-k6.ts') = await import(new URL('./workload-k6.ts?formal-rate', import.meta.url).href);
+  const formalSend = formal.options.scenarios?.send;
+  assert.equal(formalSend?.executor, 'constant-arrival-rate');
+  assert.equal(formalSend.rate, 250);
+});
 
 test('diagnostic summary uses the configured scenario names after k6 replaces scenarios', async (t) => {
   mockK6(t);

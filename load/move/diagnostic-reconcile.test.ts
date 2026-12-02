@@ -372,6 +372,14 @@ test('diagnostic report claims the Topic-list change only when Topic reads run',
   assert.doesNotMatch(renderDiagnostic([], [], false, 'channels'), /and the Topic-list change/);
 });
 
+test('diagnostic report shows the calibrated send rate before any arm capture', () => {
+  const attribution = 'CALIBRATED SEND RATE (160/s, target 250/s); not the Part D Done-when load';
+  const defaultReport = renderDiagnostic([], [], false, 'all', undefined);
+  assert.doesNotMatch(defaultReport, /CALIBRATED SEND RATE|Part D Done-when load/);
+  const calibratedReport = renderDiagnostic([], [], false, 'all', attribution);
+  assert.equal(calibratedReport, defaultReport.replace('# Part D diagnostic\n\n', `# Part D diagnostic\n\n**${attribution}**\n\n`));
+});
+
 test('a failed baseline stops before Move and an incomplete diagnostic arm cannot produce success or retry', async () => {
   const head = await fixture(baseline);
   const tail = await fixture(step);

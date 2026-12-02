@@ -43,17 +43,23 @@ export function parseSendRate(value: string | undefined) {
   return rate;
 }
 
-export function attributionLabel(readLanes: ReadLanes, sendRate: number = targetSendRate) {
+type SendPlan = { smoke: boolean; sendRate: number };
+
+export function isCalibratedSendRate(p: SendPlan) {
+  return !p.smoke && p.sendRate !== targetSendRate;
+}
+
+export function attributionLabel(readLanes: ReadLanes, p?: SendPlan) {
   const parts = [
     ...(readLanes === 'all' ? [] : [`ATTRIBUTION RUN (Part D read lanes: ${readLanes} only)`]),
-    ...(sendRate === targetSendRate ? [] : [`CALIBRATED SEND RATE (${sendRate}/s, target ${targetSendRate}/s)`]),
+    ...(p && isCalibratedSendRate(p) ? [`CALIBRATED SEND RATE (${p.sendRate}/s, target ${targetSendRate}/s)`] : []),
   ];
   return parts.length === 0 ? undefined : `${parts.join('; ')}; not the Part D Done-when load`;
 }
 
 // k6 rebuilds the plan from the environment, so a lowered rate travels with the step.
-export function sendRateEnvironment(p: { smoke: boolean; sendRate: number }) {
-  return p.smoke || p.sendRate === targetSendRate ? [] : ['-e', `MOVE_SEND_RATE=${p.sendRate}`];
+export function sendRateEnvironment(p: SendPlan) {
+  return isCalibratedSendRate(p) ? ['-e', `MOVE_SEND_RATE=${p.sendRate}`] : [];
 }
 
 export function diagnosticSelection(values: { diagnostic?: boolean; smoke?: boolean; rehearsal?: boolean; sizes?: string; round?: string;

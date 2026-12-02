@@ -17,6 +17,8 @@ test('diagnostic selection retains the formal Part D fixture and order for the c
     [[100, 1, 'baseline'], [100, 1, 'move']]);
   const smoke = diagnosticSelection({ diagnostic: true, smoke: true })!;
   assert.equal(smoke.plan.seconds, 3);
+  assert.equal(attributionLabel(smoke.readLanes, smoke.plan), undefined);
+  assert.deepEqual(sendRateEnvironment(smoke.plan), []);
   assert.deepEqual(smoke.steps.map(s => [s.part, s.size, s.arm]), [['D', 2, 'baseline'], ['D', 2, 'move']]);
 });
 
@@ -381,12 +383,17 @@ test('#758 plan v3.2: a calibrated DIAGNOSTIC send rate is bounded, labelled and
   assert.equal(calibrated.plan.channelRate, recorded.plan.channelRate);
   assert.deepEqual(calibrated.steps, recorded.steps);
   assert.deepEqual(sendRateEnvironment(calibrated.plan), ['-e', 'MOVE_SEND_RATE=160']);
-  assert.match(attributionLabel('all', 160)!, /^CALIBRATED SEND RATE \(160\/s, target 250\/s\); not the Part D Done-when load$/);
-  assert.match(attributionLabel('topics', 160)!, /topics only.*CALIBRATED SEND RATE/);
-  assert.equal(attributionLabel('all', targetSendRate), undefined);
+  assert.match(attributionLabel(calibrated.readLanes, calibrated.plan)!, /^CALIBRATED SEND RATE \(160\/s, target 250\/s\); not the Part D Done-when load$/);
+  assert.match(attributionLabel('topics', calibrated.plan)!, /topics only.*CALIBRATED SEND RATE/);
+  const minimum = diagnosticSelection({ diagnostic: true, 'send-rate': '50' })!;
+  assert.equal(minimum.plan.sendRate, 50);
+  assert.deepEqual(sendRateEnvironment(minimum.plan), ['-e', 'MOVE_SEND_RATE=50']);
+  const target = diagnosticSelection({ diagnostic: true, 'send-rate': '250' })!;
+  assert.equal(target.plan.sendRate, 250);
+  assert.deepEqual(sendRateEnvironment(target.plan), []);
+  assert.equal(attributionLabel(target.readLanes, target.plan), undefined);
   for (const bad of ['49', '251', '0', '160.5', '1e2', '', 'abc'])
     assert.throws(() => diagnosticSelection({ diagnostic: true, 'send-rate': bad }), /Use --send-rate 50\.\.250/, bad);
   assert.throws(() => diagnosticSelection({ 'send-rate': '160' }), /require --diagnostic/);
   assert.throws(() => diagnosticSelection({ diagnostic: true, smoke: true, 'send-rate': '160' }), /fixed small fixture/);
-  assert.deepEqual(sendRateEnvironment({ smoke: true, sendRate: 4 }), []);
 });
