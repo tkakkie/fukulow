@@ -474,7 +474,11 @@
         }
         if (deferred.action === 'scroll_first_unread') {
           await applyScrollAction(deferred.action, deferred.anchor, targetFirstUnreadId, deferred.ticket)
-          if (entryId !== currentEntryId || !viewport.canWrite(deferred.ticket)) return
+          if (entryId !== currentEntryId) return
+          if (!viewport.canWrite(deferred.ticket)) {
+            if (!initialScrollApplied) scrollController.resetInitialScroll()
+            return
+          }
         } else {
           applyScrollAction(deferred.action, deferred.anchor, targetFirstUnreadId, deferred.ticket)
         }

@@ -7,6 +7,7 @@ import { channelsAdapter } from './channels.svelte'
 import { createNavigation, type NavigationBrowser } from './navigation'
 import { navigationTargetsAdapter } from './navigation-targets.svelte'
 import { repliesAdapter } from './replies.svelte'
+import { ROW_ESTIMATE } from './row-window'
 import { createSession } from './session'
 import { syncAdapter } from './sync.svelte'
 import { topicsAdapter } from './topics.svelte'
@@ -44,7 +45,7 @@ const views = {
 // `emptyMain` opens a main timeline with no Messages and nothing Unread; `unreadRow` is what later boundary reads return.
 async function openWithHeldBoundary(
   scope: Scope,
-  opts: { phonePanel?: boolean; holdHistory?: boolean | 'reopen-main'; olderUnread?: boolean; latestOnly?: boolean; emptyMain?: boolean; returnFromTopic?: boolean } = {},
+  opts: { phonePanel?: boolean; holdHistory?: boolean | 'reopen-main'; olderUnread?: boolean; latestOnly?: boolean; emptyMain?: boolean; returnFromTopic?: boolean; offscreenUnread?: boolean } = {},
 ) {
   const net = fakeNetwork()
   const options = net.options('me')
@@ -81,8 +82,13 @@ async function openWithHeldBoundary(
   }
   net.socket.onReady()
 
-  const mainMsgs = [1, 2, 9].map((seq) => ({ ...record(seq, 'c1'), sender: 'other', body: `メインメッセージ${seq}` }))
-  const topicMsgs = [3, 4, 5, 6, 7, 8].map((seq) => ({
+  const mainSeqs = opts.offscreenUnread ? [...Array.from({ length: 20 }, (_, i) => i + 1), 41] : [1, 2, 9]
+  const topicSeqs = opts.offscreenUnread ? Array.from({ length: 20 }, (_, i) => i + 21) : [3, 4, 5, 6, 7, 8]
+  const mainBoundary = opts.offscreenUnread ? 14 : 2
+  const topicBoundary = opts.offscreenUnread ? 34 : 4
+  const asOfSeq = mainSeqs.at(-1)!
+  const mainMsgs = mainSeqs.map((seq) => ({ ...record(seq, 'c1'), sender: 'other', body: `メインメッセージ${seq}` }))
+  const topicMsgs = topicSeqs.map((seq) => ({
     ...record(seq, 'c1'),
     sender: 'other',
     topic_id: 't1',
@@ -92,27 +98,27 @@ async function openWithHeldBoundary(
     mention_unread_count: 0,
     id: 't1',
     name: 'トピックA',
-    first_seq: 3,
-    last_seq: 8,
-    message_count: 6,
-    latest_message: topicMsgs[5],
-    read_seq: 4,
-    unread_count: 4,
+    first_seq: topicSeqs[0],
+    last_seq: topicSeqs.at(-1)!,
+    message_count: topicMsgs.length,
+    latest_message: topicMsgs.at(-1)!,
+    read_seq: topicBoundary,
+    unread_count: topicSeqs.filter((seq) => seq > topicBoundary).length,
   }
-  net.pages.c1 = ok({ history_generation: generation, as_of_seq: 9, messages: mainMsgs, has_more: false })
+  net.pages.c1 = ok({ history_generation: generation, as_of_seq: asOfSeq, messages: mainMsgs, has_more: false })
   const shownMain = opts.emptyMain ? [] : opts.olderUnread || opts.latestOnly ? mainMsgs.slice(2) : mainMsgs
   const shownTopic = opts.olderUnread ? topicMsgs.slice(4) : opts.latestOnly ? topicMsgs.slice(5) : topicMsgs
   const mainItems = shownMain.map((message) => ({ kind: 'message' as const, message }))
   const mainPage = ok<TimelinePage>({
     history_generation: generation,
-    as_of_seq: 9,
+    as_of_seq: asOfSeq,
     has_more: Boolean(opts.olderUnread || opts.latestOnly),
     items: opts.returnFromTopic ? [...mainItems, { kind: 'topic', topic: t1Summary }] : mainItems,
   })
-  const topicPage = ok({ history_generation: generation, as_of_seq: 9, messages: shownTopic, has_more: Boolean(opts.olderUnread || opts.latestOnly) })
+  const topicPage = ok({ history_generation: generation, as_of_seq: asOfSeq, messages: shownTopic, has_more: Boolean(opts.olderUnread || opts.latestOnly) })
   net.timelines.c1 = mainPage
   // No projection carries t1, so its entry boundary can come only from the held summary.
-  net.topicLists.c1 = ok({ history_generation: generation, as_of_seq: 9, has_more: false, topics: [] })
+  net.topicLists.c1 = ok({ history_generation: generation, as_of_seq: asOfSeq, has_more: false, topics: [] })
   net.topicMessages['c1:t1'] = topicPage
   let releaseHistory = () => {}
   let failHistory = () => {}
@@ -135,15 +141,16 @@ async function openWithHeldBoundary(
         : heldMainPage
     }
   }
+  const mainUnreadCount = mainSeqs.filter((seq) => seq > mainBoundary).length
   const unreadRow = {
     history_generation: generation,
     mention_unread_count: 0,
     main_mention_unread_count: 0,
     ...channel('c1', 'general'),
-    as_of_seq: 9,
-    read_seq: 2,
-    unread_count: 5,
-    main_unread_count: 1,
+    as_of_seq: asOfSeq,
+    read_seq: mainBoundary,
+    unread_count: mainUnreadCount + t1Summary.unread_count,
+    main_unread_count: mainUnreadCount,
   }
   net.unreadChannels.c1 = unreadRow
   if (opts.emptyMain) Object.assign(unreadRow, { read_seq: 9, unread_count: 0, main_unread_count: 0 })
@@ -153,16 +160,16 @@ async function openWithHeldBoundary(
   const failure = { ok: false as const, kind: 'http' as const, status: 500, error: 'internal_error' }
   // Later reads of the boundary (the unread controller's retries) succeed at once.
   const succeedRetries = () => {
-    if (scope === 'topic') net.topicSummaries['c1:t1'] = ok({ history_generation: generation, as_of_seq: 9, topic: t1Summary })
+    if (scope === 'topic') net.topicSummaries['c1:t1'] = ok({ history_generation: generation, as_of_seq: asOfSeq, topic: t1Summary })
     else net.unreadListResult = ok({ history_generation: generation, channels: [unreadRow] })
   }
   if (scope === 'topic') {
     net.topicSummaries['c1:t1'] = new Promise<Result<TopicSummaryResponse>>((resolve) => {
-      releaseBoundary = () => resolve(ok({ history_generation: generation, as_of_seq: 9, topic: t1Summary }))
+      releaseBoundary = () => resolve(ok({ history_generation: generation, as_of_seq: asOfSeq, topic: t1Summary }))
       failBoundary = () => resolve(failure)
     }) as unknown as Result<TopicSummaryResponse>
   } else {
-    net.topicSummaries['c1:t1'] = ok({ history_generation: generation, as_of_seq: 9, topic: t1Summary })
+    net.topicSummaries['c1:t1'] = ok({ history_generation: generation, as_of_seq: asOfSeq, topic: t1Summary })
     net.unreadListResult = new Promise<Result<{ history_generation: string; channels: UnreadChannel[] }>>((resolve) => {
       releaseBoundary = () => resolve(ok({ history_generation: generation, channels: [unreadRow] }))
       failBoundary = () => resolve(failure)
@@ -173,7 +180,7 @@ async function openWithHeldBoundary(
   if (reopenMain) channelRows.push(channel('c2', 'other'))
   net.lists[0].resolve(ok({ history_generation: generation, channels: channelRows }))
   await settle()
-  net.subscribed('c1', reopenMain ? 2 : 9)
+  net.subscribed('c1', reopenMain ? 2 : asOfSeq)
   await settle()
   if (reopenMain) {
     rawSession.channels.select('c2')
@@ -248,8 +255,10 @@ async function openWithHeldBoundary(
   const skeletons = () => host.querySelectorAll(`#main-content [aria-label="${scope === 'topic' ? 'トピックを読み込み中' : 'メッセージを読み込み中'}"]`).length
   const composer = () => [...host.querySelectorAll('#main-content textarea')].find((el) => el.getAttribute('aria-label') === 'メッセージ')!
   const retry = () => [...host.querySelectorAll('#main-content button')].find((b) => b.textContent.trim() === '再試行')
-  const firstUnread = scope === 'topic' ? topicMsgs[2] : mainMsgs[2]
-  const latest = scope === 'topic' ? topicMsgs[5] : mainMsgs[2]
+  const messages = scope === 'topic' ? topicMsgs : mainMsgs
+  const wantBoundary = scope === 'topic' ? topicBoundary : mainBoundary
+  const firstUnread = messages.find((message) => message.created_seq > wantBoundary)!
+  const latest = messages.at(-1)!
   const marker = () => host.querySelector(`#main-content [data-message-id="${firstUnread.id}"] [data-read-marker="true"]`)
   const boundary = () => {
     const entry = sessionModel.unread('c1').state.entry
@@ -267,7 +276,7 @@ async function openWithHeldBoundary(
     : net.history.filter((h) => h.channel === 'c1' && h.query?.before_seq !== undefined).length
   return {
     host, net, navigation, sync: sessionModel.sync, latest, releaseBoundary, failBoundary, succeedRetries, releaseHistory, failHistory, olderReads, olderReadCount, unreadRow,
-    scroll, positioning, skeletons, composer, retry, marker, boundary, cleanup, wantBoundary: scope === 'topic' ? 4 : 2, latestSeq: latest.created_seq,
+    scroll, positioning, skeletons, composer, retry, marker, boundary, cleanup, wantBoundary, firstUnread, latestSeq: latest.created_seq,
   }
 }
 
@@ -288,6 +297,44 @@ describe('Entry position before the first-Unread boundary resolves (#968)', () =
       expect(v.boundary()).toBe(v.wantBoundary)
       expect(v.marker()).not.toBeNull()
       expect(v.positioning()).toEqual({ busy: false, inert: false, skeleton: false })
+    } finally {
+      await v.cleanup()
+    }
+  })
+
+  it.each<Scope>(['topic', 'main'])('retries the %s first-Unread reveal when a phone panel hides the view mid-reveal', async (scope) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame'] })
+    const v = await openWithHeldBoundary(scope, { phonePanel: true, offscreenUnread: true })
+    try {
+      v.navigation.navigate({ type: 'close' })
+      await step()
+      const scroll = v.scroll()
+      const rowStride = ROW_ESTIMATE + 4 // The row window includes the 4px gap.
+      scroll.clientHeight = 4 * rowStride
+      scroll.scrollHeight = Number(scroll.querySelector('[aria-setsize]')!.getAttribute('aria-setsize')) * rowStride
+      const unreadRow = () => scroll.querySelector(`[data-message-id="${v.firstUnread.id}"]`)
+      expect(unreadRow()).toBeNull()
+
+      v.releaseBoundary()
+      await step()
+      // The reveal mounted the offscreen row, but its correction frame is still held.
+      expect(unreadRow()).not.toBeNull()
+      expect(v.positioning()).toEqual({ busy: true, inert: true, skeleton: true })
+
+      v.navigation.navigate({ type: 'tab', tab: 'topics' })
+      await step()
+      vi.advanceTimersToNextFrame()
+      await step()
+      expect(v.positioning().busy).toBe(true)
+
+      v.navigation.navigate({ type: 'close' })
+      await step()
+      vi.advanceTimersToNextFrame()
+      await step()
+
+      expect(v.positioning()).toEqual({ busy: false, inert: false, skeleton: false })
+      expect(v.marker()?.textContent.trim()).toBe('未読')
+      expect(scroll.scrollTop).toBe((Number(unreadRow()!.getAttribute('aria-posinset')) - 1) * rowStride)
     } finally {
       await v.cleanup()
     }
