@@ -2,10 +2,12 @@
 // own compose.yml and deploy/, a fresh database, the #196 B setup shape.
 import { execFile, execFileSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { parseProcStat, validCounters, type ProcStat } from '../harness-core/thermal.ts';
 import { serverBusyPercent } from './server-cpu.ts';
+import { placementGateCommand, placementGateFile, placementGateMount } from './placement-gate.ts';
 import { workloadLabel } from './ubuntu-options.ts';
 import type { VerifyPlacement } from './ubuntu-placement.ts';
 import { promisify } from 'node:util';
@@ -30,40 +32,68 @@ export function dbCommand(logAutovacuum = false) {
     ...(logAutovacuum ? ['-c', 'log_autovacuum_min_duration=0'] : [])];
 }
 
+async function startVerifiedMigration(dc: (...args: string[]) => string, gate: string, verify: VerifyPlacement) {
+  dc('up', '-d', '--no-build', '--no-deps', '--pull', 'never', 'migrate');
+  const migrate = dc('ps', '--all', '-q', 'migrate');
+  verify(migrate, 'server');
+  writeFileSync(join(gate, placementGateFile), '', { flag: 'wx' });
+  const { stdout } = await exec('docker', ['wait', migrate], { timeout: 90_000 });
+  if (stdout.trim() !== '0') throw new Error('Migration failed');
+}
+
 export async function startStack(o: { arm?: Arm; id: string; project: string; source: string; image: string; privateDir: string;
   burst: number; refill: number; labels?: Record<string, string>; port?: string; diagnostic?: boolean;
   appEnvironment?: Record<string, string>; dbOptions?: string[];
-  ubuntu?: { placement: { cgroup_parent: string; cpuset: string }; verify: VerifyPlacement }; }) {
+  ubuntu?: { placement: { cgroup_parent: string; cpuset: string }; verify: VerifyPlacement; verifyMigration?: boolean }; }) {
   const env: NodeJS.ProcessEnv = { PATH: process.env.PATH, HOME: process.env.HOME, DOCKER_HOST: process.env.DOCKER_HOST, DOCKER_CONTEXT: process.env.DOCKER_CONTEXT,
     LOAD_PROJECT: `${o.project}-${o.id}`.toLowerCase(), LOAD_PORT: o.port ?? port, LOAD_DB_PASSWORD: randomUUID(), LOAD_APP_PASSWORD: randomUUID(),
     LOAD_SETUP_TOKEN: randomUUID(), LOAD_APP_IMAGE: o.image, LOAD_SERVER_SOURCE: o.source,
     LOAD_SEND_BURST: String(o.burst), LOAD_SEND_REFILL_PER_SECOND: String(o.refill) };
   const override = `${o.privateDir}/compose.json`;
   const placement = o.ubuntu?.placement;
-  const labels = o.ubuntu ? workloadLabel : o.labels;
+  const labels = o.ubuntu ? { ...workloadLabel, ...o.labels } : o.labels;
+  const migrationGate = o.ubuntu?.verifyMigration ? join(o.privateDir, 'migration-gate') : undefined;
+  // The migration image runs as a different UID and sees only the bind-mounted gate directory.
+  if (migrationGate) {
+    mkdirSync(migrationGate);
+    chmodSync(migrationGate, 0o755);
+  }
   writeFileSync(override, JSON.stringify({ services: {
     app: { labels, ...placement, ...(o.diagnostic && { logging: { options: { 'max-size': '40m' } } }), environment: { FUKULOW_CLIENT_IP_HEADER: 'x-load-client-ip', FUKULOW_TRUSTED_PROXIES: '0.0.0.0/0,::/0', ...o.appEnvironment } },
-    migrate: { labels, ...placement },
+    migrate: { labels, ...placement, ...(migrationGate && { volumes: [`${migrationGate}:${placementGateMount}:ro`],
+      entrypoint: ['/bin/sh', '-c', placementGateCommand.replaceAll('$', () => '$$'), 'migrate', 'fukulow-server', 'migrate'] }) },
     db: { labels, ...placement, command: [...dbCommand(o.diagnostic), ...(o.dbOptions ?? [])], ...(o.labels && { volumes: ['db-data:/var/lib/postgresql'] }) },
   }, ...(o.labels && { networks: { default: { labels: o.labels } }, volumes: { 'db-data': { labels: o.labels } } }) }), { mode: 0o600 });
   // The arm's own load/compose.yml, so ../deploy is that arm's deploy/.
   const compose = ['compose', '--env-file', '/dev/null', '-p', env.LOAD_PROJECT!, '-f', `${o.source}/load/compose.yml`, '-f', override];
   const dc = (...args: string[]) => command('docker', [...compose, ...args], undefined, env);
   const down = () => dc('down', '--volumes', '--remove-orphans');
-  try {
-    dc('up', '-d', '--no-build', '--wait', ...(o.labels || o.ubuntu ? ['--pull', 'never', '--wait-timeout', '90'] : []));
-  } catch (error) {
-    if (!o.labels) try { down(); } catch { /* reported by the caller's cleanup */ }
-    throw error;
-  }
+  const up = ['up', '-d', '--no-build', '--wait', ...(o.labels || o.ubuntu ? ['--pull', 'never', '--wait-timeout', '90'] : [])];
   let app: string, db: string;
-  try {
-    app = dc('ps', '-q', 'app'); db = dc('ps', '-q', 'db');
-    o.ubuntu?.verify(app, 'server');
-    o.ubuntu?.verify(db, 'server');
-  } catch (error) {
-    if (o.ubuntu) down();
-    throw error;
+  if (migrationGate && o.ubuntu) {
+    // Compose normally waits for migrate to exit, which would lose its live cgroup readback.
+    dc(...up, 'db');
+    db = dc('ps', '-q', 'db');
+    o.ubuntu.verify(db, 'server');
+    await startVerifiedMigration(dc, migrationGate, o.ubuntu.verify);
+    dc(...up, '--no-deps', 'app');
+    app = dc('ps', '-q', 'app');
+    o.ubuntu.verify(app, 'server');
+  } else {
+    try {
+      dc(...up);
+    } catch (error) {
+      if (!o.labels) try { down(); } catch { /* reported by the caller's cleanup */ }
+      throw error;
+    }
+    try {
+      app = dc('ps', '-q', 'app'); db = dc('ps', '-q', 'db');
+      o.ubuntu?.verify(app, 'server');
+      o.ubuntu?.verify(db, 'server');
+    } catch (error) {
+      if (o.ubuntu) down();
+      throw error;
+    }
   }
   const sql = (query: string) => command('docker', [...compose, 'exec', '-T', 'db', 'psql', '-X', '-v', 'ON_ERROR_STOP=1', '-U', 'fukulow', '-d', 'fukulow', '-At'], query, env);
   const address = o.port === '0' ? dc('port', 'app', '8080') : `127.0.0.1:${env.LOAD_PORT}`;

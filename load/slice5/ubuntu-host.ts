@@ -10,9 +10,9 @@ import type { LauncherArtifacts } from './ubuntu-options.ts';
 
 export const hostRequirements = { boost: '0', policyBoost: '0', platformProfile: 'performance' };
 
-export function bootSnapshot() {
+export function bootSnapshot(cwd?: string) {
   const check = spawnSync(process.execPath, ['load/harness-core/boot-796.ts', 'check', '--measurement-user', userInfo().username],
-    { encoding: 'utf8', timeout: 30_000, killSignal: 'SIGKILL' });
+    { cwd, encoding: 'utf8', timeout: 30_000, killSignal: 'SIGKILL' });
   return { bootId: readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim(),
     check: { exit: check.status, stdout: check.stdout ?? '', stderr: check.stderr ?? '' } };
 }

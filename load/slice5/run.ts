@@ -50,7 +50,8 @@ export const artifacts = {
 
 const rehearsalTimingSource = 'load/slice5/rehearsal-time.ts';
 export const harness = ['config.ts', 'judge.ts', 'fixture.ts', 'stack.ts', 'send-k6.ts', 'replay-k6.ts', 'replay-ws-k6.ts', 'run.ts', 'report.ts',
-  'child.ts', 'part-d.ts', 'ubuntu-options.ts', 'ubuntu-host.ts', 'ubuntu-placement.ts', 'ubuntu-part-d.ts', 'ubuntu-judgment.ts', 'ubuntu-launch-record.ts', 'server-cpu.ts'].map(f => `load/slice5/${f}`).concat([
+  'child.ts', 'part-d.ts', 'ubuntu-options.ts', 'ubuntu-host.ts', 'ubuntu-placement.ts', 'placement-gate.ts', 'ubuntu-part-d.ts', 'ubuntu-judgment.ts',
+  'ubuntu-launch-record.ts', 'server-cpu.ts'].map(f => `load/slice5/${f}`).concat([
   'load/harness-core/stages.ts', 'load/harness-core/cpusets.ts', 'load/harness-core/frequency-layout.ts', 'load/harness-core/frequency-container-args.ts',
   'load/harness-core/host-record.ts', 'load/harness-core/host.ts', 'load/harness-core/thermal.ts', 'load/launcher/host-busy.ts',
   'load/harness-core/boot-796.ts', 'load/harness-core/boot-796-files.ts',
