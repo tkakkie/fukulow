@@ -1,4 +1,5 @@
-import type { Dm, DmChanges, DmDiscovery, DmList } from './api-schema'
+// Pre-slice L1 DM list reducer for the k6 harness and parity tests.
+import type { Dm, DmChanges, DmDiscovery, DmList } from '../web/src/api-schema.d.ts'
 
 export type DmLane = 'delta' | 'coverage' | 'held' | 'browse' | 'recovery'
 export type DmRow = { identity: DmDiscovery; baseline?: Dm; access: number; used: number }

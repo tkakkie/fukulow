@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
 import type { Dm } from './api-schema'
 import { createDmList, type DmEffect, type DmInput, type DmListState, type DmRequest } from './dm-list'
-import * as reference from './dm-list-reference.test-helper'
+import * as reference from '../../load/dms-list-reference'
 import { dm } from './dm-test-helpers'
 
 const requestView = (request?: DmRequest) => request && {

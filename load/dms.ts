@@ -9,7 +9,7 @@ import type { Options } from 'k6/options';
 import type { DmChanges, DmList, Message, ServerEvent, SendMessageRequest } from '../web/src/api-schema.d.ts';
 import { createActivityTarget } from './dms-activity-target-reference.ts';
 import { createActivityReference as createActivity } from './dms-activity-reference.ts';
-import { dmListState, stepDmList } from '../web/src/dm-list.ts';
+import { dmListState, stepDmList } from './dms-list-reference.ts';
 import { arrivalRate, scaledSocketMember, formalCreatePair, type MixedScenario } from './dms-formal-scenarios.ts';
 import { retainedAssignment, demandFormalMix, retainFormalCohort, assertFormalCohort } from './dms-formal-mix.ts';
 import { senderFor, senderIndex, socketStop, peerWatched } from './dms-workload.ts';
