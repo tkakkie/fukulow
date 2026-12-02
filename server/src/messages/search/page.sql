@@ -56,7 +56,7 @@ bounded_page AS MATERIALIZED (
             )
         OFFSET 0
     ) matched
-    -- Sort explicitly: the newest K hits must not depend on the join keeping c's order.
+    -- Sort explicitly: the newest K hits must not depend on the join keeping the candidate order.
     ORDER BY c.created_at DESC, c.message_id DESC
     LIMIT $7 + 1
 ),

@@ -1,5 +1,5 @@
 {
-  "sha256": "c14cb0dedcaadd8a0ea1d65503332f34458e3abe88f97db8cbdf76b335ae2170",
+  "sha256": "c4bd6c39df20587d2dd3a1ca4da5e785c26908d513986f024d5fea7f0797d23a",
   "frozen": {
     "version": 35,
     "schemaCommit": "66e6e266477b1a860358b1d735ad271e7d4f6489",
@@ -601,7 +601,7 @@
       },
       {
         "path": "server/src/messages/search/page.sql",
-        "sha256": "3db81000398c9ddf27bc8068ed388f8719b3efbe38c3611f2dfb5911c77f9cc5"
+        "sha256": "067b779b115400e6236d1e6e0b88f467cf3186a16360b52ec4ce6fe4d28c5ee9"
       }
     ]
   }

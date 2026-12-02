@@ -1,5 +1,5 @@
 {
-  "sha256": "4f12b08f7afffb7a58a65a31d59b437fac535e7f61504163544dc3a81bf31d5e",
+  "sha256": "80d3a4a09d51a3f523a335186ef793f445652b279098f6287d8f08c35d9a54c7",
   "frozen": {
     "version": 31,
     "date": "2026-12-02",
@@ -432,7 +432,7 @@
       },
       {
         "path": "server/src/messages/search/page.sql",
-        "sha256": "3db81000398c9ddf27bc8068ed388f8719b3efbe38c3611f2dfb5911c77f9cc5"
+        "sha256": "067b779b115400e6236d1e6e0b88f467cf3186a16360b52ec4ce6fe4d28c5ee9"
       }
     ],
     "migrations": [
