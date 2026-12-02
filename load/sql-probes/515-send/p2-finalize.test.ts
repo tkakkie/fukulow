@@ -6,6 +6,7 @@ import { test, type TestContext } from 'node:test';
 import { thresholds } from '../../slice5/config.ts';
 import { finalizeRepeat } from './p2-finalize.ts';
 import { p2Label, p2Order } from './p2-repeat.ts';
+import { waitSummary } from './p2-waits.ts';
 
 function fixture(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), '515-repeat-finalize-test-'));
@@ -84,4 +85,38 @@ test('a placement failure or mismatched session cannot publish a reading', t => 
   f.writeJSON(f.chain, 'session.json', { ...f.session, id: 'other-session' });
   assert.equal(finalizeRepeat(f.out, f.chain, 'probe'), false);
   assert.match(f.report().reason, /does not match/);
+});
+
+test('both reports publish per-window sampler cadence and CPU as report-only, including after STOP', t => {
+  const f = fixture(t);
+  f.initialize(3);
+  const [first, second] = p2Order;
+  const firstDir = join(f.out, first.id);
+  const summary = waitSummary([{ at: 0, backends: [] }, { at: 25, backends: [] }], 1);
+  const expectedInterval = {
+    periodMs: 10, samples: 2, spanMs: 25, samplesPerSecond: 40, meanGapMs: 25,
+    p50GapMs: 25, p95GapMs: 25, p99GapMs: 25, maxGapMs: 25, skippedTicks: 1,
+  };
+  f.writeJSON(firstDir, 'wait-events.json', { summary, cpu: { status: 'available', psqlCpuMs: 1, backendCpuMs: 4 } });
+  f.writeJSON(firstDir, 'instrument-after.json', { runDelay: { postgres: { surviving: [{ runtimeNs: 30e6 }, { runtimeNs: 20e6 }] } } });
+  const unavailable = { status: 'unavailable', reason: 'After sampling: proc read failed' };
+  f.writeJSON(join(f.out, second.id), 'wait-events.json', { summary, cpu: unavailable });
+  for (const stopped of [false, true]) {
+    if (stopped) f.writeJSON(f.chain, 'session.json', { ...f.session, outcome: 'stop' });
+    assert.equal(finalizeRepeat(f.out, f.chain, 'probe'), !stopped);
+    const report = f.report();
+    assert.equal(report.evidence, false);
+    assert.equal(report.instrumentOverhead.reportOnly, true);
+    assert.equal(report.instrumentOverhead.windows.length, stopped ? 2 : p2Order.length);
+    assert.deepEqual(report.instrumentOverhead.windows.slice(0, 2), [
+      { id: first.id, interval: expectedInterval, cpu: { status: 'available', psqlCpuMs: 1, backendCpuMs: 4, oneCpuShare: 0.2, postgresRelativeLoad: 0.1 } },
+      { id: second.id, interval: expectedInterval, cpu: unavailable },
+    ]);
+    const md = readFileSync(join(f.out, 'comparison.md'), 'utf8');
+    assert.ok(md.includes('Wait sampler instrument overhead (report-only)'));
+    assert.ok(md.includes('| Share of one CPU | Relative load vs surviving PostgreSQL runtime |'));
+    assert.ok(md.includes('not a share of total PostgreSQL CPU'));
+    assert.ok(md.includes(`| ${first.id} | 4.000 | 1.000 | 20.00% | 10.00% |`));
+    assert.ok(md.includes(`- ${second.id} CPU unavailable. After sampling: proc read failed`));
+  }
 });
