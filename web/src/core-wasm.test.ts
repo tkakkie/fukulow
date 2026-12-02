@@ -23,7 +23,26 @@ vi.mock('../wasm/fukulow_client_core', () => ({
   },
 }))
 
-import { createCore } from './core-wasm'
+import init from '../wasm/fukulow_client_core'
+import { createCore, initCore } from './core-wasm'
+
+it('marks Wasm init once, only after the shared init resolves', async () => {
+  let resolveInit!: (value: Awaited<ReturnType<typeof init>>) => void
+  const pending = new Promise<Awaited<ReturnType<typeof init>>>(resolve => { resolveInit = resolve })
+  vi.mocked(init).mockReturnValueOnce(pending)
+  const mark = vi.spyOn(performance, 'mark').mockImplementation(() => { throw new Error('mark unavailable') })
+  try {
+    const ready = initCore()
+    expect(initCore()).toBe(ready)
+    expect(mark).not.toHaveBeenCalled()
+    resolveInit({} as Awaited<ReturnType<typeof init>>)
+    await expect(ready).resolves.toBeUndefined()
+    expect(init).toHaveBeenCalledTimes(1)
+    expect(mark).toHaveBeenCalledExactlyOnceWith('fukulow:wasm:init-resolved')
+  } finally {
+    mark.mockRestore()
+  }
+})
 
 const channelMeta = {
   watched: true, cursor: 2, hasOlder: false, exhausted: false,

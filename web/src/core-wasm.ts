@@ -13,7 +13,13 @@ const PRIOR_MAP_MIN_INSERTS = 8
 let ready: Promise<void> | undefined
 /** Starts loading once; every caller shares the same outcome, so a failed load is never retried behind the error. */
 export function initCore(): Promise<void> {
-  return ready ??= init().then(() => undefined)
+  return ready ??= init().then(() => {
+    try {
+      globalThis.performance?.mark?.('fukulow:wasm:init-resolved')
+    } catch {
+      // Measurement must not affect startup.
+    }
+  })
 }
 
 export function syncDelay(purpose: Purpose, attempt: number, drawOrMs = 0): number {

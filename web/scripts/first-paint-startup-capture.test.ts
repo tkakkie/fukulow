@@ -30,7 +30,7 @@ async function fixture(makeEvidence?: (timeOrigin: number) => ProxyEvidence) {
   const frame = {}
   const bindings = new Map()
   let timeOrigin = 0
-  const assets = ['js', 'css', 'wasm'].map((ext) => ({ path: `/assets/app.${ext}`, transferSize: 0, decodedBodySize: 1, responseEndMs: 0 }))
+  const assets = ['js', 'css', 'wasm'].map((ext) => ({ path: `/assets/app.${ext}`, transferSize: 0, decodedBodySize: 1, responseEndMs: 20 }))
   const page = Object.assign(new EventEmitter(), {
     addInitScript: vi.fn(async () => {}),
     close: vi.fn(async () => { page.emit('close') }),
@@ -54,6 +54,7 @@ async function fixture(makeEvidence?: (timeOrigin: number) => ProxyEvidence) {
     page, cdp, result, beginTeardown,
     observeFetch: (fetch: StartupFetch) => bindings.get('__fpStartupRead')({ frame }, 0, fetch),
     observeReadAbort: (abort: StartupReadAbort) => bindings.get('__fpStartupReadAbort')({ frame }, abort),
+    markWasmInit: (ms: number) => bindings.get('__fpStartupWasmInit')({ frame }, ms),
     paint: (ms: number) => bindings.get('__fpStartupFcp')({ frame }, ms),
     sample: (atMs: number, state: ScreenSample['state'], timelineVisibleMs: number | null = null) =>
       bindings.get('__fpStartupSample')({ frame }, { timeOrigin, atMs, state, timelineVisibleMs }),
@@ -64,12 +65,13 @@ afterEach(() => vi.useRealTimers())
 
 describe('first-paint startup capture', () => {
   it('records screen transitions, timed screenshots and outcomes for startup and fallback requests', async () => {
-    const { page, cdp, result, paint, sample } = await fixture()
+    const { page, cdp, result, markWasmInit, paint, sample } = await fixture()
     const startup = request('startup')
     page.emit('request', startup)
     await vi.advanceTimersByTimeAsync(50)
     page.emit('response', { request: () => startup, status: () => 503 })
     page.emit('requestfinished', startup)
+    markWasmInit(25.25)
     paint(40)
     sample(50, 'loading')
     const channels = request('channels')
@@ -90,7 +92,7 @@ describe('first-paint startup capture', () => {
     await vi.advanceTimersByTimeAsync(4_800)
     const evidence = await result
     expect(evidence).toMatchObject({
-      fcpMs: 40, reachedTimeline: true, timelineVisibleMs: 200, lastScreenState: 'timeline',
+      wasmInitMs: 5.25, fcpMs: 40, reachedTimeline: true, timelineVisibleMs: 200, lastScreenState: 'timeline',
       requestCountBeforeTimelineOrCap: 3, apiRequestCountBeforeTimelineOrCap: 3,
     })
     expect(evidence.screenStates.map(({ state, durationMs }) => [state, durationMs])).toEqual([
@@ -113,7 +115,7 @@ describe('first-paint startup capture', () => {
     await vi.advanceTimersByTimeAsync(19_950)
     const evidence = await result
     expect(evidence).toMatchObject({
-      fcpMs: null, timelineVisibleMs: null, reachedTimeline: false, lastScreenState: 'loading', observationEndMs: 20_000,
+      wasmInitMs: null, fcpMs: null, timelineVisibleMs: null, reachedTimeline: false, lastScreenState: 'loading', observationEndMs: 20_000,
     })
     expect(evidence.screenshots.map((shot) => shot.label)).toEqual(['1s', '5s', 'cap'])
   })
