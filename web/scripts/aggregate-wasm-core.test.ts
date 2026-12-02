@@ -244,4 +244,83 @@ describe('aggregateDirectory input checks', () => {
     files['round-1-R.jsonl'] = round('R', 1, 'memory_summary')
     withDir(files, (dir) => expect(() => aggregateDirectory(dir, { rehearsal: true })).toThrow(/missing memory_summary/))
   })
+
+  const twoArms = (rounds = 5) => Object.fromEntries(Array.from({ length: rounds }, (_, i) =>
+    (['B', 'W'] as const).map(arm => {
+      const records = round(arm, i % 5 + 1).split('\n').map(line => JSON.parse(line))
+      Object.assign(records.find(l => l.type === 'meta'), { round: i + 1 })
+      Object.assign(records.find(l => l.type === 'sustained'), { totalEvents: 6000, completedEvents: 6000, maxQueue: i + 2 })
+      for (const subCase of ['stop', 'organization_unavailable']) for (const channelsCount of [1, 8, 16]) {
+        let value = arm === 'W' ? 110 : 100
+        if (subCase === 'stop' && channelsCount === 8 && arm === 'W') value = 125
+        if (subCase === 'stop' && channelsCount === 16 && arm === 'B') value = [90, 95, 100, 105, 110][i % 5]
+        if (subCase === 'organization_unavailable' && channelsCount === 16 && arm === 'W') value = [103, 105, 108, 113, 116][i % 5]
+        records.push({ type: 'teardown', subCase, channelsCount, unit: 'us', warmups: 30, repetitions: 100,
+          samples: Array(100).fill(value), p50: value, p95: value })
+      }
+      return [`round-${i + 1}-${arm}.jsonl`, tag(records.map(l => JSON.stringify(l)).join('\n'), 'prod')]
+    })).flat())
+
+  it('scores every teardown percentile on paired B/W rounds with the step floors', () => {
+    const options = parseAggregateOptions(['dir', '--two-arm'])
+    expect(options.twoArm).toBe(true)
+    withDir(twoArms(), dir => {
+      const result = aggregateDirectory(dir, options)
+      expect(result.roundsCount).toEqual({ B: 5, W: 5 })
+      expect(result.values).toEqual({ B: 'prod', W: 'prod' })
+      expect(result.step).not.toHaveProperty('R')
+      expect(result.step.status).toBe('MET')
+      expect(result.sustained).toMatchObject({ peakQueue: { B: 6, W: 6 } })
+      const cells = result.teardown!.W
+      expect(Object.keys(cells)).toEqual(['stop/1', 'stop/8', 'stop/16', 'organization_unavailable/1', 'organization_unavailable/8', 'organization_unavailable/16'])
+      expect(cells['stop/1'].p50.status).toBe('MET')
+      expect(cells['stop/8'].p95.status).toBe('MISSED')
+      expect(cells['stop/16'].p50).toMatchObject({ status: 'INCONCLUSIVE', baselineNoisy: true })
+      const straddles = cells['organization_unavailable/16'].p95
+      expect(straddles).toMatchObject({ status: 'INCONCLUSIVE', baselineNoisy: false, straddlesThreshold: true })
+      expect(straddles.pairedDeltasPct.map(p => Math.round(p))).toEqual([3, 5, 8, 13, 16])
+      expect(result.teardown!.status).toBe('MISSED')
+      expect(result.markdownTable.match(/\| Teardown \(µs\)/g)).toHaveLength(12)
+      expect(result.markdownTable).toContain('W (candidate)')
+      expect(result.markdownTable).not.toContain('R (`ts`)')
+    })
+  })
+
+  it('accepts the single extension to nine paired rounds', () => {
+    withDir(twoArms(9), dir => {
+      const result = aggregateDirectory(dir, { twoArm: true })
+      expect(result.roundsCount).toEqual({ B: 9, W: 9 })
+      expect(result.teardown!.W['stop/1'].p95.pairedDeltasPct).toHaveLength(9)
+    })
+    withDir(twoArms(10), dir => expect(() => aggregateDirectory(dir, { twoArm: true })).toThrow(/the plan needs 5 or 9/))
+  })
+
+  it('rejects unmatched arms and missing or duplicate teardown cells', () => {
+    const files = twoArms()
+    const key = 'round-5-W.jsonl'
+    const original = files[key]
+    files[key] = original.replace('"round":5', '"round":6')
+    withDir(files, dir => expect(() => aggregateDirectory(dir, { twoArm: true })).toThrow(/W rounds/))
+    const lines = original.split('\n')
+    files[key] = lines.slice(0, -1).join('\n')
+    withDir(files, dir => expect(() => aggregateDirectory(dir, { twoArm: true })).toThrow(/expected one teardown organization_unavailable\/16, got 0/))
+    files[key] = [...lines, lines.at(-1)].join('\n')
+    withDir(files, dir => expect(() => aggregateDirectory(dir, { twoArm: true })).toThrow(/expected one teardown organization_unavailable\/16, got 2/))
+    files[key] = original
+    files['round-5-R.jsonl'] = round('R', 5)
+    withDir(files, dir => expect(() => aggregateDirectory(dir, { twoArm: true })).toThrow(/only accepts B \(parent\) and W \(candidate\)/))
+  })
+
+  it('holds inherited growth and fails incomplete sustained receipt in two-arm mode', () => {
+    const files = twoArms()
+    for (const key of Object.keys(files)) if (key.endsWith('-B.jsonl')) {
+      files[key] = files[key].replace('"olsSlopeBytesPerMessage":1', '"olsSlopeBytesPerMessage":65')
+    }
+    files['round-1-W.jsonl'] = files['round-1-W.jsonl'].replace('"completedEvents":6000', '"completedEvents":5999')
+    withDir(files, dir => {
+      const result = aggregateDirectory(dir, { twoArm: true })
+      expect(result.sustained.status).toBe('MISSED')
+      expect(result.memory).toMatchObject({ slopeStatus: 'HOLD', inheritedSlopeHold: true })
+    })
+  })
 })

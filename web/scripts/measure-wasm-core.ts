@@ -1,7 +1,7 @@
 // Rust/wasm measurement harness; historical #466 TS arms run from their original checkout.
 // Usage:
 //   node --expose-gc web/scripts/measure-wasm-core.ts --core wasm --out <dir> [--round <n>] [--values prod|test] [--smoke]
-//   node web/scripts/measure-wasm-core.ts --aggregate --out <dir> [--memory-baseline R|B] [--rehearsal]
+//   node web/scripts/measure-wasm-core.ts --aggregate --out <dir> [--two-arm] [--memory-baseline R|B] [--rehearsal]
 //   node web/scripts/aggregate-receive-path.ts <dir>   (#727 A1/A2 split and start criteria)
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { registerHooks } from 'node:module'
@@ -18,6 +18,7 @@ import { aggregateDirectory, parseAggregateOptions, type Arm } from './aggregate
 import { FIXTURE_GENERATION, fixtureUuid } from './client-core-ids.ts'
 import { measureReceivePath, type BulkTimer, type ReplayRuntime } from './measure-receive-path.ts'
 import { nearestRank, olsSlope, summarizeSamples } from './measure-stats.ts'
+import { measureTeardown } from './measure-wasm-teardown.ts'
 import { buildMixedTraces } from './mixed-traces.ts'
 import { BULK_CASES, type BulkCase } from './receive-cases.ts'
 
@@ -679,6 +680,8 @@ async function main() {
     },
     assertReplay(view) { assertG3Step(view); g3CompletionAssertions++ },
   })
+
+  await measureTeardown(createSelectedCore, makeMessage, releaseCores, record => emit({ ...record, arm, core: coreKind, round }))
 
   {
     emit({ type: 'g3_integrity', arm, core: coreKind, round, passed: true, totalStepAssertions: g3StepAssertions, totalRunCompletionAssertions: g3CompletionAssertions })
