@@ -1,12 +1,12 @@
-import type { Dm, DmChanges, DmDiscovery, DmList } from './api-schema'
-import { createDmFence, DmFenceDecision as Decision } from './dm-fence-wasm'
+import type { Dm, DmChanges, DmList } from './api-schema'
+import { createDmFence, DmFenceDecision as Decision, type DmPeerBlock, type DmRowEffect, type DmRowsView } from './dm-fence-wasm'
+
+export type { DmRow } from './dm-fence-wasm'
 
 export type DmLane = 'delta' | 'coverage' | 'held' | 'browse' | 'recovery'
-export type DmRow = { identity: DmDiscovery; baseline?: Dm; access: number; used: number }
 type Lane = { cursor?: string; pending: boolean; done: boolean; retryAt: number; attempt: number; stopped: boolean; error: boolean }
 export type DmRequest = { id: number; lane: DmLane; cursor?: string; ids?: string[]; recoveryPeer?: string }
-export type DmListState = {
-  rows: DmRow[]; selected: string | null; clock: number
+export type DmListState = DmRowsView & {
   lanes: Record<DmLane, Lane>; round: string[][]; needsRound: boolean
   budget: number; discoveryUsed: DmLane[]; sharedUsed: DmLane[]; rotation: number
   request?: DmRequest; queued: boolean; paused: boolean; closed: boolean
@@ -14,10 +14,9 @@ export type DmListState = {
   status: 'loading' | 'ready' | 'error'; error: boolean
   // One notice-driven delta beyond the run allowance once the run's delta slot is spent (P-D5, #956).
   noticeDelta: 'idle' | 'armed' | 'spent'
-  sendBlocks: Record<string, 'dm_peer_deactivated' | 'dm_peer_access_lapsed'>
 }
 const lane = (pending = false): Lane => ({ pending, done: false, retryAt: 0, attempt: 0, stopped: false, error: false })
-const dmListState = (paused: boolean): DmListState => ({ rows: [], selected: null, clock: 0,
+const dmListState = (paused: boolean): DmListState => ({ rows: [], selected: null,
   lanes: { delta: lane(true), coverage: lane(true), held: lane(), browse: lane(), recovery: lane() },
   round: [], needsRound: true, budget: 5, discoveryUsed: [], sharedUsed: [], rotation: 0,
   queued: false, paused, closed: false, recoveryAbsent: false, recoveryRenewed: false, status: 'loading', error: false, noticeDelta: 'idle', sendBlocks: {} })
@@ -28,7 +27,7 @@ export type DmInput =
   | { type: 'browse' }
   | { type: 'recover'; peer: string; renewed?: boolean }
   | { type: 'opened'; id: number; dm: Dm; renewed?: boolean }
-  | { type: 'peer_refusal'; id: string; error: 'dm_peer_deactivated' | 'dm_peer_access_lapsed' }
+  | { type: 'peer_refusal'; id: string; error: DmPeerBlock }
   | { type: 'access'; id: string; revoked: boolean }
   | { type: 'pause' | 'resume' | 'close' | 'history_reset' }
   | { type: 'wake'; now: number }
@@ -36,16 +35,7 @@ export type DmInput =
   | { type: 'failure'; request: DmRequest; retryAt: number; terminal: boolean; stop?: boolean }
   | { type: 'open_failure'; id: number; stop: boolean }
 
-export type DmEffect = { type: 'request'; request: DmRequest } | { type: 'baseline'; dm: Dm; replace: boolean } |
-  { type: 'drop'; id: string } | { type: 'processed'; identity: DmDiscovery } | { type: 'recovered'; id: string } | { type: 'close' }
-
-/** One indivisible P8 tuple; a contradictory equal-position snapshot never supplies partial fields. */
-export function chooseDmBaseline(old: Dm | undefined, next: Dm): Dm | undefined {
-  if (!old || next.as_of_seq > old.as_of_seq || (next.as_of_seq === old.as_of_seq && next.read_seq > old.read_seq)) return next
-  if (next.as_of_seq === old.as_of_seq && next.read_seq === old.read_seq &&
-    next.unread_count <= old.unread_count && next.main_unread_count <= old.main_unread_count && next.mention_unread_count <= old.mention_unread_count) return next
-  return old
-}
+export type DmEffect = DmRowEffect | { type: 'request'; request: DmRequest } | { type: 'close' }
 
 const shared: DmLane[] = ['held', 'browse', 'recovery']
 const discovery: DmLane[] = ['delta', 'coverage']
@@ -95,11 +85,11 @@ export function createDmList(paused = false) {
   }
 }
 
-/** Bounded rows and scheduling. Admission and invalidation come from the DM fence. */
+/** Schedule discovery work using the retained view from the DM core. */
 function stepDmList(fence: ReturnType<typeof createDmFence>, state: DmListState, input: DmInput):
   { state: DmListState; effects: DmEffect[]; decision?: Decision } {
-  // Copy mutable containers; identities, baselines, requests and frozen id batches are immutable.
-  const s: DmListState = { ...state, rows: state.rows.map(row => ({ ...row })),
+  // Copy mutable scheduling state and the peer-block view.
+  const s: DmListState = { ...state,
     lanes: { delta: { ...state.lanes.delta }, coverage: { ...state.lanes.coverage }, held: { ...state.lanes.held },
       browse: { ...state.lanes.browse }, recovery: { ...state.lanes.recovery } },
     round: [...state.round], discoveryUsed: [...state.discoveryUsed], sharedUsed: [...state.sharedUsed], sendBlocks: { ...state.sendBlocks } }
@@ -111,34 +101,21 @@ function stepDmList(fence: ReturnType<typeof createDmFence>, state: DmListState,
     s.lanes.delta.pending = true; s.lanes.coverage.pending = true; s.needsRound = true
     if (s.request) s.queued = true
   }
-  const remove = (id: string) => {
-    s.rows = s.rows.filter(r => r.identity.id !== id)
-    delete s.sendBlocks[id]
-    effects.push({ type: 'drop', id })
-  }
-  const replace = (row: DmRow, access: number) => {
-    row.access = access
-    row.baseline = undefined
-    effects.push({ type: 'drop', id: row.identity.id })
-  }
   const close = () => {
     s.closed = true
     s.request = undefined
     effects.push({ type: 'close' })
   }
   switch (input.type) {
-    case 'history_reset':
-      if (fence.reset() === Decision.Reset) {
-        return { state: { ...dmListState(true), selected: s.selected },
-          effects: s.rows.map(row => ({ type: 'drop', id: row.identity.id })) }
+    case 'history_reset': {
+      const reset = fence.reset(s)
+      if (reset.decision === Decision.Reset) {
+        return { state: { ...dmListState(true), selected: s.selected }, effects: reset.effects }
       }
       break
+    }
     case 'demand':
-      if (input.boundary) {
-        const rows = s.rows.filter(row => input.replace.includes(row.identity.id))
-        const tokens = fence.replace(rows.length)
-        rows.forEach((row, index) => replace(row, tokens[index]))
-      }
+      if (input.boundary) effects.push(...fence.replace(s, input.replace).effects)
       if (input.periodic) {
         s.budget = 5; s.discoveryUsed = []; s.sharedUsed = []; s.rotation = (s.rotation + 1) % 3; s.noticeDelta = 'idle'
       }
@@ -155,47 +132,34 @@ function stepDmList(fence: ReturnType<typeof createDmFence>, state: DmListState,
       if (fence.close() === Decision.Close) close()
       break
     case 'select':
-      s.selected = input.id
-      for (const row of s.rows) if (row.identity.id === input.id) row.used = ++s.clock
+      fence.select(s, input.id)
       break
     case 'browse':
       s.lanes.browse.stopped = false
       if (!s.lanes.browse.done) s.lanes.browse.pending = true
       break
     case 'recover':
-      if (s.recoveryPeer !== input.peer || s.recovered || s.recoveryAbsent) { fence.replace(0); s.lanes.recovery = lane(true) }
+      if (s.recoveryPeer !== input.peer || s.recovered || s.recoveryAbsent) { fence.boundary(); s.lanes.recovery = lane(true) }
       s.recoveryPeer = input.peer; s.recovered = undefined; s.recoveryAbsent = false
       s.recoveryRenewed = input.renewed === true
       s.lanes.recovery.stopped = false
       s.lanes.recovery.pending = true
       break
     case 'opened': {
-      const dm = input.dm
-      let row = s.rows.find(r => r.identity.id === dm.id)
-      const result = fence.opened(input.id, row?.access ?? 0)
+      const result = fence.opened(s, input.id, input.dm, input.renewed === true)
       decision = result.decision
-      if (decision !== Decision.Apply) break
-      if (!row) { row = { identity: dm, access: result.access, used: ++s.clock }; s.rows.push(row) }
-      row.identity = { id: dm.id, kind: dm.kind, peer: dm.peer }
-      const previous = row.baseline
-      row.baseline = chooseDmBaseline(previous, dm)
-      if (row.baseline === dm) effects.push({ type: 'baseline', dm, replace: previous === undefined })
-      s.selected = dm.id; s.needsRound = true
-      if (input.renewed) delete s.sendBlocks[dm.id]
-      effects.push({ type: 'processed', identity: row.identity })
-      trim()
+      if (decision === Decision.Apply) {
+        s.needsRound = true
+        effects.push(...result.effects)
+      }
       break
     }
     case 'peer_refusal':
-      if (s.rows.some(row => row.identity.id === input.id) || s.selected === input.id) s.sendBlocks[input.id] = input.error
+      fence.refuse(s, input.id, input.error)
       break
-    case 'access': {
-      const row = s.rows.find(r => r.identity.id === input.id)
-      const result = fence.access(!!row, input.revoked)
-      if (result.decision === Decision.Drop) remove(input.id)
-      else if (result.decision === Decision.Apply && row) replace(row, result.access)
+    case 'access':
+      effects.push(...fence.access(s, input.id, input.revoked).effects)
       demand(); break
-    }
     case 'wake': {
       const next = nextLane(s, input.now)
       if (!next) break
@@ -234,46 +198,21 @@ function stepDmList(fence: ReturnType<typeof createDmFence>, state: DmListState,
       break
     case 'result': {
       const q = input.request
-      const rowsById = new Map(s.rows.map(row => [row.identity.id, row]))
-      const returned = new Set<string>()
-      const access = input.data.dms.map(dm => {
-        // A duplicate of a newly added row does not belong to the request's grant lifetime.
-        const token = rowsById.get(dm.id)?.access ?? (returned.has(dm.id) ? q.id : 0)
-        returned.add(dm.id)
-        return token
-      })
-      const omitted = q.ids?.filter(id => !returned.has(id)) ?? []
-      const page = fence.page(q.id, access, omitted.map(id => rowsById.get(id)?.access ?? 0))
+      const recoveryPeer = q.lane === 'recovery' && q.recoveryPeer === s.recoveryPeer ? s.recoveryPeer : undefined
+      const page = fence.page(s, q.id, input.data.dms, q.lane === 'held' ? q.ids ?? [] : [], recoveryPeer, s.recoveryRenewed)
       if (page.decision === Decision.Ignore) break
       s.request = undefined
       if (page.decision === Decision.Stale) { s.queued = true; break }
       const l = s.lanes[q.lane]
-      l.attempt = 0; l.retryAt = 0; l.error = false
-      // Match recovery before LRU eviction, even when the match is well beyond retained rows.
-      let index = 0
-      for (const dm of input.data.dms) {
-        if (q.lane === 'recovery' && q.recoveryPeer === s.recoveryPeer && dm.peer.id === s.recoveryPeer) {
-          s.recovered = dm.id; l.done = true; l.pending = false
-          s.selected = dm.id
-          if (s.recoveryRenewed && dm.peer.active) delete s.sendBlocks[dm.id]
-          effects.push({ type: 'recovered', id: dm.id })
+      l.attempt = 0; l.retryAt = 0; l.error = page.rejected
+      if (page.inserted || page.rejected) s.needsRound = true
+      for (const effect of page.effects) {
+        if (effect.type === 'recovered') {
+          s.recovered = effect.id; l.done = true; l.pending = false
         }
-        const access = page.rows[index++]
-        if (!access) continue
-        let row = rowsById.get(dm.id)
-        effects.push({ type: 'processed', identity: dm })
-        if (!row) { row = { identity: dm, access, used: ++s.clock }; s.rows.push(row); rowsById.set(dm.id, row); s.needsRound = true }
-        row.identity = { id: dm.id, kind: dm.kind, peer: dm.peer }
-        if (dm.peer.active && s.sendBlocks[dm.id] === 'dm_peer_deactivated') delete s.sendBlocks[dm.id]
-        if ('as_of_seq' in dm) {
-          const previous = row.baseline
-          row.baseline = chooseDmBaseline(previous, dm)
-          if (row.baseline === dm) effects.push({ type: 'baseline', dm, replace: previous === undefined })
-          else { s.needsRound = true; l.error = true }
-        }
+        effects.push(effect)
       }
       if (q.lane === 'held') {
-        omitted.forEach((id, index) => { if (page.drops[index]) remove(id) })
         s.round.shift(); l.pending = s.round.length > 0
       } else {
         if ((q.lane === 'browse' || q.lane === 'recovery') && l.cursor !== q.cursor) break
@@ -284,23 +223,10 @@ function stepDmList(fence: ReturnType<typeof createDmFence>, state: DmListState,
         if (q.lane === 'recovery' && l.done && !s.recovered) s.recoveryAbsent = true
       }
       s.status = 'ready'
-      // Keep a selected conversation even when it is the oldest retained identity.
-      trim()
       break
     }
   }
   s.error = Object.values(s.lanes).some(l => l.error)
   if (s.error) s.status = 'error'
   return { state: s, effects, decision }
-
-  function trim() {
-    if (s.rows.length <= 200) return
-    const victims = s.rows.filter(r => r.identity.id !== s.selected).sort((a, b) => a.used - b.used).slice(0, s.rows.length - 200)
-    const removed = new Set(victims.map(row => row.identity.id))
-    s.rows = s.rows.filter(row => !removed.has(row.identity.id))
-    for (const row of victims) {
-      delete s.sendBlocks[row.identity.id]
-      effects.push({ type: 'drop', id: row.identity.id })
-    }
-  }
 }
