@@ -102,7 +102,7 @@ async function check() {
   const source = join(directory, 'main')
   const oldImage = process.env.CHECK_UPGRADE_OLD_IMAGE || `${project}-main`
   // Override only for rehearsing a post-merge source locally; CI upgrades origin/main.
-  const oldRevision = process.env.CHECK_UPGRADE_REVISION || 'origin/main'
+  const oldRevision = process.env.CHECK_UPGRADE_REVISION || 'refs/remotes/origin/main'
   const configOnly = process.argv.includes('--check-config')
   const image = process.env.CHECK_COMPOSE_IMAGE || `${project}-app`
   const env = { PATH: process.env.PATH, COMPOSE_PROJECT_NAME: project, COMPOSE_DISABLE_ENV_FILE: '1',
@@ -116,14 +116,14 @@ async function check() {
   const previous = [...compose, '-f', join(source, 'compose.yml'), '-f', mainOverride]
   const commands = upgradeCommands(current, env)
   const { docker, dc, sql } = commands
-  // Compare original fields here. Check #515 Message state/receipts and epochs
-  // and the #141 deletion marker separately below.
+  // Compare original fields here. Check #515 Message state/receipts and epochs,
+  // the #141 deletion marker and the #519 F2 append marker separately below.
   const snapshot = () => JSON.parse(sql(`SELECT json_build_object(
-  'organizations', (SELECT json_agg(to_jsonb(t) - 'history_generation' ORDER BY organization_id) FROM organizations t),
-  'accounts', (SELECT json_agg(t ORDER BY id) FROM accounts t),
-  'members', (SELECT json_agg(t ORDER BY organization_id, id) FROM users t),
-  'messages', (SELECT json_agg(to_jsonb(t) - 'version' - 'send_digest' - 'deleted' ORDER BY organization_id, id) FROM messages t),
-  'sessions', (SELECT json_agg(t ORDER BY token_hash) FROM account_sessions t))`))
+    'organizations', (SELECT json_agg(to_jsonb(t) - 'history_generation' ORDER BY organization_id) FROM organizations t),
+    'accounts', (SELECT json_agg(t ORDER BY id) FROM accounts t),
+    'members', (SELECT json_agg(t ORDER BY organization_id, id) FROM users t),
+    'messages', (SELECT json_agg(to_jsonb(t) - 'version' - 'send_digest' - 'deleted' - 'scope_append_recorded' ORDER BY organization_id, id) FROM messages t),
+    'sessions', (SELECT json_agg(t ORDER BY token_hash) FROM account_sessions t))`))
 
   const archiveEnv = { PATH: env.PATH }
   try {
@@ -208,6 +208,8 @@ ${hasMigrate ? `  migrate:\n    image: ${oldImage}\n` : ''}volumes:
     dc('exec', '-T', 'app', 'fukulow-server', 'probe')
     assert.deepEqual(snapshot(), before)
     assert.equal(sql("SELECT count(*) FROM messages WHERE version = seq AND octet_length(send_digest) = 32 AND deleted IS FALSE"), '1')
+    // Rows written before F2 keep the unmarked two-key accounting (#519).
+    assert.equal(sql('SELECT count(*) FROM messages WHERE scope_append_recorded'), '0')
     await request(url, `/orgs/${organization}/me`, undefined, session.token)
     // An older/newer binary must fail before listening, even with the same row count.
     sql('UPDATE _sqlx_migrations SET version = version + 1 WHERE version = (SELECT max(version) FROM _sqlx_migrations)')
