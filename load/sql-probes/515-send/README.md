@@ -55,7 +55,7 @@ Each sample requires HTTP 201 responses matched to committed Messages and succes
 
 ## Stage 1 P2 repeat
 
-`--p2-repeat` uses the same B/S/R images, U2 fixture and #796 launcher setup. The P2 short order is B · S R · R S · S R · R S · B on fresh stacks. Each probe window uses 5 s warmup and 20 s at 100 sends/s. The rehearsal uses 1 s warmup, 2 s sampling and 25 prefilled Messages per Channel, as in `--p1-rust`.
+`--p2-repeat` uses the same B/S/R images, U2 fixture and #796 launcher setup. The P2 short order is B · S R · R S · S R · R S · B on fresh stacks. Each probe window uses 5 s warmup and 20 s at 100 sends/s. The rehearsal uses 1 s warmup, 2 s sampling and 25 prefilled Messages per Channel, as in `--p1-rust`. Each window reports the wait sampler's effective interval and CPU cost as diagnostic instrument overhead. Unavailable sampler CPU counters fail rehearsal and are recorded in probe mode.
 
 After independent review, obtain separate maintainer goes for rehearsal and probe. Use the Ubuntu commands above with `--p2-repeat` in place of `--p1-rust`. Keep a fresh queue, chain and output for each run. After the launcher exits, including on STOP, invoke the same harness arguments with `--finalize` to write `comparison.json` and `comparison.md` from the completed launcher session. A failed gate, invalid window or launcher STOP ends the run. There is no automatic rerun.
 

@@ -72,10 +72,30 @@ test('companion samples count IO:WalSync and Lock waits independently', () => {
     { pid: 2, commit: false, queryStart: 't', backendXid: null, type: 'Lock', event: 'advisory' },
   ];
   const samples = [parseWaitSample(JSON.stringify({ at: 100, backends })), parseWaitSample('{"at":111,"backends":[]}')];
-  assert.deepEqual(waitSummary(samples), { periodMs: 10, samples: 2, maxGapMs: 11, events: {
+  assert.deepEqual(waitSummary(samples), { periodMs: 10, samples: 2, spanMs: 11, samplesPerSecond: 1000 / 11,
+    meanGapMs: 11, p50GapMs: 11, p95GapMs: 11, p99GapMs: 11, maxGapMs: 11, skippedTicks: 0, events: {
     'COMMIT/IO:WalSync': 1, 'other active statement/Lock:advisory': 1,
   }, commitWithXid: { 'IO:WalSync': 1 } });
   assert.throws(() => parseWaitSample('{"at":100,"backends":[{"pid":-3}]}'), /Malformed/);
+});
+
+test('wait interval statistics use nearest ranks and preserve small series', () => {
+  const sample = (at: number) => ({ at, backends: [] });
+  let at = 100;
+  const series = [sample(at), ...Array.from({ length: 20 }, (_, i) => sample(at += 20 - i))];
+  assert.deepEqual(waitSummary(series, 3), {
+    periodMs: 10, samples: 21, spanMs: 210, samplesPerSecond: 20_000 / 210,
+    meanGapMs: 10.5, p50GapMs: 10, p95GapMs: 19, p99GapMs: 20, maxGapMs: 20, skippedTicks: 3,
+    events: {}, commitWithXid: {},
+  });
+  for (const samples of [[], [sample(100)]]) {
+    assert.deepEqual(waitSummary(samples), {
+      periodMs: 10, samples: samples.length, spanMs: 0, samplesPerSecond: null,
+      meanGapMs: null, p50GapMs: null, p95GapMs: null, p99GapMs: null, maxGapMs: 0, skippedTicks: 0,
+      events: {}, commitWithXid: {},
+    });
+  }
+  assert.equal(waitSummary([sample(100), sample(100)]).samplesPerSecond, null);
 });
 
 test('rehearsal requires the matched COMMIT log to account for a timed WAL sync', () => {

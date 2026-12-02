@@ -40,6 +40,7 @@ export function repeatWindow(id: string, stack: Stack, save: Save, groups: Param
       beforeSampleGate(drainCpu, save, maxIoWaitPercent);
       const sampler = await startWaitSampler(stack);
       let result: T;
+      let waits: Awaited<ReturnType<typeof sampler.stop>> | undefined;
       let completed = false;
       try {
         result = await run();
@@ -47,7 +48,7 @@ export function repeatWindow(id: string, stack: Stack, save: Save, groups: Param
       } finally {
         const clientExit = Date.now();
         try {
-          const waits = await sampler.stop();
+          waits = await sampler.stop();
           mark('waitSamplerStopped');
           save('wait-events.json', { ...waits, clientExit, clientStart: Date.parse(boundaries.measuredStart) });
         } catch (error) {
@@ -59,6 +60,8 @@ export function repeatWindow(id: string, stack: Stack, save: Save, groups: Param
       const postgresAfter = ioSnapshot(stack);
       save('instrument-after.json', { postgres: postgresAfter, sched: schedAfter, runDelay: schedDeltas(schedBefore, schedAfter) });
       checkIoResets(postgresBefore, postgresAfter);
+      if (rehearsal && waits?.cpu.status === 'unavailable')
+        throw new Error(`P2 rehearsal wait-sampler CPU unavailable: ${waits.cpu.reason}`);
       return result;
     },
     onLog(log: string) {

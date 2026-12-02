@@ -1,6 +1,9 @@
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { p2Label, p2Order, p2Reading } from './p2-repeat.ts';
+import { samplerCpuShares, type samplerCpuCost } from './p2-sampler-cpu.ts';
+import type { schedDeltas } from './p2-schedstat.ts';
+import type { waitSummary } from './p2-waits.ts';
 import type { runWindow } from './window.ts';
 
 type Window = Awaited<ReturnType<typeof runWindow>>;
@@ -15,9 +18,53 @@ export function repeatComparison(windows: readonly Window[]) {
       commitMs: w.appPhasesMs.commit, lockToCommitMs: w.appPhasesMs.lock_to_commit, shape: w.repeat })) };
 }
 
-function markdown(result: Comparison, mode: string) {
+type Waits = { summary: ReturnType<typeof waitSummary>; cpu: ReturnType<typeof samplerCpuCost> };
+type InstrumentOverhead = ReturnType<typeof instrumentOverhead>;
+
+function instrumentOverhead(out: string, includeMissing: boolean) {
+  const read = <T>(id: string, name: string): T | undefined => {
+    try { return JSON.parse(readFileSync(join(out, id, name), 'utf8')); } catch { return undefined; }
+  };
+  const windows = p2Order.flatMap(({ id }) => {
+    const waits = read<Waits>(id, 'wait-events.json');
+    if (!waits?.summary && !includeMissing) return [];
+    const { periodMs, samples, spanMs, samplesPerSecond, meanGapMs, p50GapMs, p95GapMs, p99GapMs, maxGapMs, skippedTicks } = waits?.summary ?? {};
+    const interval = spanMs === undefined ? null :
+      { periodMs, samples, spanMs, samplesPerSecond, meanGapMs, p50GapMs, p95GapMs, p99GapMs, maxGapMs, skippedTicks };
+    const after = read<{ runDelay: ReturnType<typeof schedDeltas> }>(id, 'instrument-after.json');
+    const surviving = after?.runDelay?.postgres?.surviving;
+    const postgresRuntimeNs = Array.isArray(surviving) ? surviving.reduce((sum, thread) => sum + thread?.runtimeNs, 0) : undefined;
+    const cpu = samplerCpuShares(waits?.cpu ?? { status: 'unavailable', reason: 'Sampler CPU counters were not recorded' },
+      spanMs, postgresRuntimeNs);
+    return [{ id, interval, cpu }];
+  });
+  return { reportOnly: true, windows };
+}
+
+function overheadMarkdown({ windows }: InstrumentOverhead) {
+  if (!windows.length) return [];
+  const ms = (value?: number | null) => typeof value === 'number' ? value.toFixed(3) : '—';
+  const percent = (fraction: number | null) => fraction === null ? '—' : (fraction * 100).toFixed(2) + '%';
+  return [
+    '## Wait sampler instrument overhead (report-only)', '',
+    '| Window | Nominal (ms) | Samples | Span (ms) | Samples/s | Mean gap (ms) | p50 gap (ms) | p95 gap (ms) | p99 gap (ms) | Max gap (ms) | Skipped ticks |',
+    '|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|',
+    ...windows.map(({ id, interval: v }) => v ?
+      `| ${id} | ${v.periodMs} | ${v.samples} | ${ms(v.spanMs)} | ${ms(v.samplesPerSecond)} | ${ms(v.meanGapMs)} | ${ms(v.p50GapMs)} | ${ms(v.p95GapMs)} | ${ms(v.p99GapMs)} | ${ms(v.maxGapMs)} | ${v.skippedTicks} |` :
+      `| ${id} | unavailable | — | — | — | — | — | — | — | — | — |`), '',
+    'Samples/s counts inter-sample gaps over the first-to-last sample span. The PostgreSQL share compares the combined sampler CPU with the schedstat runtime of PostgreSQL tasks that survived the existing window boundaries. A dash indicates an unavailable share.', '',
+    '| Window | Sampler backend CPU (ms) | psql CPU (ms) | Share of one CPU | Share of PostgreSQL runtime |',
+    '|---|---:|---:|---:|---:|',
+    ...windows.map(({ id, cpu }) => cpu.status === 'unavailable' ? `| ${id} | unavailable | unavailable | — | — |` :
+      `| ${id} | ${ms(cpu.backendCpuMs)} | ${ms(cpu.psqlCpuMs)} | ${percent(cpu.oneCpuShare)} | ${percent(cpu.postgresRuntimeShare)} |`), '',
+    ...windows.flatMap(({ id, cpu }) => cpu.status === 'unavailable' ? [`- ${id} CPU unavailable. ${String(cpu.reason).replace(/\s+/g, ' ')}`] : []),
+    '',
+  ];
+}
+
+function markdown(result: Comparison, mode: string, overhead: InstrumentOverhead) {
   const lines = [`# ${p2Label} · #515 P2 repeat`, '', `Mode **${mode}** · Validity **${result.validity}**`, ''];
-  if (result.validity === 'INVALID') return [...lines, result.reason, ''].join('\n');
+  if (result.validity === 'INVALID') return [...lines, result.reason, '', ...overheadMarkdown(overhead)].join('\n');
   lines.push(`Reading **${result.reading}** · ${result.matchingPairs}/4 adjacent S/R pairs met the rule.`, '');
   if (result.interpretation) lines.push(result.interpretation, '');
   lines.push(
@@ -37,11 +84,14 @@ function markdown(result: Comparison, mode: string) {
     lines.push(...w.shape.idleGap.map(v => row(v.bin, v)),
       ...Object.entries(w.shape.queue).map(([key, value]) => row(key, value)));
   }
-  return [...lines, ''].join('\n');
+  return [...lines, '', ...overheadMarkdown(overhead)].join('\n');
 }
 
 export function writeRepeatReport(out: string, mode: string, value: Comparison) {
-  writeFileSync(join(out, 'comparison.json'), JSON.stringify({ ...value, mode, classification: p2Label, evidence: false }, null, 2) + '\n');
-  writeFileSync(join(out, 'comparison.md'), markdown(value, mode));
+  const overhead = instrumentOverhead(out, value.validity === 'VALID');
+  writeFileSync(join(out, 'comparison.json'), JSON.stringify({
+    ...value, mode, classification: p2Label, evidence: false, instrumentOverhead: overhead,
+  }, null, 2) + '\n');
+  writeFileSync(join(out, 'comparison.md'), markdown(value, mode, overhead));
 }
 
