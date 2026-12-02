@@ -8,6 +8,7 @@ import {
   holdPageSockets,
   installSocketCloseHook,
   inviteAndSignInPeerViaUi,
+  panelOpener,
   type Message,
   releasePageSockets,
   secretSafe,
@@ -98,7 +99,7 @@ test('Invite and Guest visibility', async ({ browser, baseURL }) => {
     // Owner grants one initial Channel via the UI Member panel; Guest reloads and sees only that granted Channel.
     await ownerPage.reload()
     await ownerPage.getByRole('button', { name: `# ${initialGranted.name}`, exact: true }).click()
-    await ownerPage.getByRole('button', { name: 'パネルを開く(⌘.)', exact: true }).click()
+    await panelOpener(ownerPage).click()
     await ownerPage.getByRole('tab', { name: 'メンバー', exact: true }).click()
     const memberPanel = ownerPage.getByRole('region', { name: 'チャンネルのメンバー', exact: true })
     await memberPanel.getByRole('button', { name: `${guest.name}を追加`, exact: true }).click()
@@ -703,7 +704,7 @@ test('Unread (P8)', async ({ browser, baseURL }) => {
 
     await ownerPage.reload()
     await ownerPage.getByRole('button', { name: `# ${lobbyChannel.name}`, exact: true }).click()
-    await ownerPage.getByRole('button', { name: 'パネルを開く(⌘.)', exact: true }).click()
+    await panelOpener(ownerPage).click()
     await ownerPage.getByRole('tab', { name: 'メンバー', exact: true }).click()
     const memberPanel = ownerPage.getByRole('region', { name: 'チャンネルのメンバー', exact: true })
     await memberPanel.getByRole('button', { name: `${guest.name}を追加`, exact: true }).click()
