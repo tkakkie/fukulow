@@ -1,4 +1,5 @@
-import { diagnosticScope, type appEvidence, type k6CeilingWarnings, type steadyRequestRates } from './diagnostic-evidence.ts';
+import { diagnosticScope, type appEvidence, type k6CeilingWarnings, type steadyChannelListTimings,
+  type steadyRequestRates } from './diagnostic-evidence.ts';
 import type { DiagnosticSummary } from './diagnostic-integrity.ts';
 import type { ReadLanes } from './diagnostic-mode.ts';
 import { diagnosticLaneLabels, type DiagnosticCheck, type reconcileDiagnostic } from './diagnostic-reconcile.ts';
@@ -48,6 +49,7 @@ type ArmDiagnostics = Pick<DiagnosticReconciliation, 'sendTimeout' | 'utilisatio
   committedMessages?: { at: number; count: number } | null;
   steadyCpu?: SteadyCpu;
   steadyRates?: ReturnType<typeof steadyRequestRates> | null;
+  steadyChannelList?: ReturnType<typeof steadyChannelListTimings> | null;
   k6CeilingWarnings?: ReturnType<typeof k6CeilingWarnings>;
   postgres?: { tableSnapshots: number; logAutovacuumMinDurationMs: number | null; activitySamples: number;
     sampleSeconds: number; countsIntervals: number; log: { file: string; vacuumEvents: number } | null; failures: string[] };
@@ -69,14 +71,18 @@ function renderRequestCounts(counts: DiagnosticReconciliation['requestOutcomes']
 
 type ServerPhases = ReturnType<typeof appEvidence>['byLane'];
 
-function renderChannelListTimings(server?: ServerPhases) {
+function renderChannelListTimings(server?: ServerPhases, steady?: ArmDiagnostics['steadyChannelList']) {
+  const row = (lane: 'channels' | 'reader', scope: string, phases: ServerPhases[string]['phasesUs']) => {
+    const auth = phases.channel_list_auth_hold, data = phases.channel_list_data_hold, counts = phases.channel_counts_sql;
+    const hold = (phase: typeof auth) => phase?.mean == null ? 'unavailable' : `${(phase.mean / 1000).toFixed(3)} ms (n=${phase.count})`;
+    return `- ${diagnosticLaneLabels[lane]} (${scope}) · Auth checkout mean ${hold(auth)}, data checkout mean ${hold(data)}. ` +
+      `Sampled count SQL p50/p95 ${counts?.p50?.toFixed(1) ?? 'unavailable'}/${counts?.p95?.toFixed(1) ?? 'unavailable'} µs (n=${counts?.count ?? 0}).`;
+  };
   return (['channels', 'reader'] as const).flatMap(lane => {
     const phases = server?.[lane]?.phasesUs;
-    const auth = phases?.channel_list_auth_hold, data = phases?.channel_list_data_hold, counts = phases?.channel_counts_sql;
-    if (!auth && !data && !counts) return [];
-    const hold = (phase: typeof auth) => phase?.mean == null ? 'unavailable' : `${(phase.mean / 1000).toFixed(3)} ms (n=${phase.count})`;
-    return [`- ${diagnosticLaneLabels[lane]} · Auth checkout mean ${hold(auth)}, data checkout mean ${hold(data)}. ` +
-      `Sampled count SQL p50/p95 ${counts?.p50?.toFixed(1) ?? 'unavailable'}/${counts?.p95?.toFixed(1) ?? 'unavailable'} µs (n=${counts?.count ?? 0}).`];
+    if (!phases || !(phases.channel_list_auth_hold || phases.channel_list_data_hold || phases.channel_counts_sql)) return [];
+    const full = row(lane, 'full arm window, including drain', phases);
+    return steady ? [full, row(lane, 'steady interval used for CPU and request rates', steady[lane])] : [full];
   });
 }
 
@@ -89,7 +95,7 @@ function renderArmDiagnostics(id: string, diagnostics: ArmDiagnostics, server?: 
     `- Main-timeline send lane · ${sendTimeout.state}. Client timeouts ${clientTimeouts ?? 'unavailable'}, sampled admission waits over 10 s ${longWaits}, request ID matches ${matches.length}.` +
       (collectorFault && sendTimeout.state !== 'collector fault' ? ' A separate collector fault was observed.' : ''),
     `- Committed Messages in the hot Channel observed after the arm · ${committedMessages?.count ?? 'unavailable'}.`,
-    ...renderChannelListTimings(server),
+    ...renderChannelListTimings(server, diagnostics.steadyChannelList),
     ...(steadyCpu ? [
       `- Steady CPU · app ${steadyCpu.app?.meanCores.toFixed(3) ?? 'unavailable'}, PostgreSQL ${steadyCpu.postgres?.meanCores.toFixed(3) ?? 'unavailable'} mean cores over ${(steadyCpu.window.end - steadyCpu.window.start) / 1000} s.`,
       ...Object.entries(steadyRates ?? {}).map(([lane, rate]) => `- ${lane} in the same interval · ${rate.dispatched} dispatches (${rate.dispatchPerSecond.toFixed(2)}/s), ${rate.completed} client outcomes (${rate.completionPerSecond.toFixed(2)}/s).`),

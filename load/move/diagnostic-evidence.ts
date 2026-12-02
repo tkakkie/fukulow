@@ -63,11 +63,12 @@ const sendChildren = [
   'send_topic_record', 'send_notification_arm', 'commit_sql', 'send_commit_connection_return',
   'send_activity_schedule', 'send_notification_schedule',
 ] as const;
+const channelListTimingPhases = ['channel_list_auth_hold', 'channel_list_data_hold', 'channel_counts_sql'] as const;
 const phases = ['before_admission', 'channel_admission_wait', 'global_admission_wait', 'admitted_work', 'pool_acquire',
   ...sendChildren, 'move_access_sql', 'move_chain_lookup', 'move_apply',
   'topic_visible_scoped', 'topic_dm_check', 'topic_barrier', 'topic_page_tx', 'topic_page_sql',
-  'channel_list_total', 'channel_visible_sql', 'channel_history_sql', 'channel_counts_sql',
-  'channel_list_auth_hold', 'channel_list_data_hold', 'send_preparation_mention_extract'] as const;
+  'channel_list_total', 'channel_visible_sql', 'channel_history_sql', ...channelListTimingPhases,
+  'send_preparation_mention_extract'] as const;
 const reasons = ['global_queue_full', 'channel_queue_full', 'channel_admission_timeout', 'global_admission_timeout',
   'channel_admission_closed', 'global_admission_closed', 'watermark_channel_timeout', 'watermark_global_timeout',
   'watermark_channel_closed', 'watermark_global_closed',
@@ -89,17 +90,34 @@ function serverLane(lane: unknown, organization: unknown, organizations?: Organi
 
 export type Window = { start: number; end: number };
 const inside = (at: number, window?: Window) => !window || (at >= window.start && at <= window.end);
+const insideSteady = (at: number, window: Window) => at >= window.start && at < window.end;
 
 export function steadyRequestRates(window: Window, dispatches: Dispatch[], outcomes: ClientOutcome[]) {
   const seconds = (window.end - window.start) / 1000;
   return Object.fromEntries(['send', 'channels', 'topics', 'reader', 'move'].flatMap(lane => {
     const inLane = (record: Dispatch | ClientOutcome) => requestLane(record.scenario) === lane;
-    const inSteady = (record: Dispatch | ClientOutcome) => record.at >= window.start && record.at < window.end;
+    const inSteady = (record: Dispatch | ClientOutcome) => insideSteady(record.at, window);
     const sent = dispatches.filter(inLane), finished = outcomes.filter(inLane);
     if (!sent.length && !finished.length) return [];
     const dispatched = sent.filter(inSteady).length, completed = finished.filter(inSteady).length;
     return [[lane, { dispatched, completed, dispatchPerSecond: dispatched / seconds, completionPerSecond: completed / seconds }]];
   }));
+}
+
+function phaseSummaries(timing: Timing[], lane: ServerLane, selectedPhases: readonly Timing['phase'][]) {
+  return Object.fromEntries<PhaseSummary>(selectedPhases.flatMap(phase => {
+    const points = timing.filter(sample => sample.lane === lane && sample.phase === phase);
+    if (!points.length) return [];
+    const finished = points.filter(sample => !sample.interrupted).map(sample => sample.us);
+    return [[phase, { ...distributions(finished), interrupted: points.length - finished.length,
+      ...(reportOnlyPhases.includes(phase) && { mean: finished.length ? finished.reduce((sum, us) => sum + us, 0) / finished.length : null }) }]];
+  }));
+}
+
+export function steadyChannelListTimings(window: Window, timing: Timing[]) {
+  const steady = timing.filter(sample => insideSteady(sample.at, window));
+  return { channels: phaseSummaries(steady, 'channels', channelListTimingPhases),
+    reader: phaseSummaries(steady, 'reader', channelListTimingPhases) };
 }
 
 const routes = {
@@ -154,13 +172,7 @@ export function appEvidence(log: string, organizations?: Organizations, window?:
   }
   const byLane = Object.fromEntries(serverLanes.map(lane => [lane, {
     reasons: Object.fromEntries(reasons.map(reason => [reason, unavailable.filter(sample => sample.lane === lane && sample.reason === reason).length])),
-    phasesUs: Object.fromEntries<PhaseSummary>(phases.flatMap(phase => {
-      const points = timing.filter(sample => sample.lane === lane && sample.phase === phase);
-      if (!points.length) return [];
-      const finished = points.filter(sample => !sample.interrupted).map(sample => sample.us);
-      return [[phase, { ...distributions(finished), interrupted: points.length - finished.length,
-        ...(reportOnlyPhases.includes(phase) && { mean: finished.length ? finished.reduce((sum, us) => sum + us, 0) / finished.length : null }) }]];
-    })),
+    phasesUs: phaseSummaries(timing, lane, phases),
   }]));
   const send = sendBreakdown(timing);
   if (send) byLane.send.phasesUs.send_unattributed = send;

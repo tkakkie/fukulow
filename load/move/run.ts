@@ -5,7 +5,7 @@ import { arch, cpus, loadavg, platform, release, tmpdir, totalmem } from 'node:o
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { diagnosticScope, k6CeilingWarnings, steadyRequestRates } from './diagnostic-evidence.ts';
+import { diagnosticScope, k6CeilingWarnings, steadyChannelListTimings, steadyRequestRates } from './diagnostic-evidence.ts';
 import { captureUbuntuHost } from './diagnostic-host.ts';
 import type { DiagnosticSummary } from './diagnostic-integrity.ts';
 import { diagnosticLaneLabels, diagnosticRunComplete, reconcileDiagnostic, type DiagnosticCheck } from './diagnostic-reconcile.ts';
@@ -379,8 +379,9 @@ export async function main(args?: string[]) {
             const steadyCpu = capture?.containers.steadyCpu;
             const steadyRates = steadyCpu && capture?.k6 && steadyRequestRates(steadyCpu.window,
               capture.k6.requestDispatches, capture.k6.requestOutcomes);
+            const steadyChannelList = steadyCpu && capture?.app && steadyChannelListTimings(steadyCpu.window, capture.app.timing);
             const diagnostics = { sendTimeout, utilisation, requestOutcomes: { counts: requestOutcomes.counts },
-              committedMessages: postgres?.committed, steadyCpu, steadyRates,
+              committedMessages: postgres?.committed, steadyCpu, steadyRates, steadyChannelList,
               k6CeilingWarnings: capture?.k6CeilingWarnings,
               postgres: postgres && { tableSnapshots: Number(postgres.before !== null) + Number(postgres.after !== null),
                 logAutovacuumMinDurationMs: postgres.before?.logAutovacuumMinDurationMs ?? null,

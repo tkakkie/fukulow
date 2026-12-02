@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { appEvidence, cgroupSample, dbEvidence, k6CeilingWarnings, k6Evidence, parseDbSample, parseStatements,
-  readTimingProblems, requiredReadPhases, sendTimingProblems, statementGroup, statementGroupSql, steadyCpuUsage, steadyRequestRates } from './diagnostic-evidence.ts';
+  readTimingProblems, requiredReadPhases, sendTimingProblems, statementGroup, statementGroupSql,
+  steadyChannelListTimings, steadyCpuUsage, steadyRequestRates } from './diagnostic-evidence.ts';
 import { attributionLabel, diagnosticCommit, diagnosticSelection, diagnosticTargets, f2PairArm, f2PairBaseline, readSampleEnvironment, remainingArmsSkipped,
   rejectDiagnosticImage, sendRateEnvironment, targetSendRate } from './diagnostic-mode.ts';
 import { judge } from './judge.ts';
@@ -295,7 +296,8 @@ test('steady CPU interpolates usage at the request-rate window boundaries', () =
 test('the main patch ports every hook of the pinned patch and adds the read-lane phases', () => {
   const hooks = (file: string) => new Set([...readFileSync(new URL('../../' + file, import.meta.url), 'utf8')
     .split('\n').filter(line => line.startsWith('+')).map(line => line.slice(1)).join('\n')
-    .matchAll(/(?:timed|rejection)\(\s*"(\w+)"|Some\("(\w+)"\)|"(before_admission)"/g)].map(match => match[1] ?? match[2] ?? match[3]));
+    .matchAll(/(?:timed|send_sync|rejection|channel_checkout)\(\s*"(\w+)"|Some\("(\w+)"\)|"(before_admission)"|phase:\s*"(\w+)"/g)]
+    .map(match => match[1] ?? match[2] ?? match[3] ?? match[4]));
   const pinned = hooks(diagnosticTargets[diagnosticCommit].patch);
   const main = hooks(diagnosticTargets[mainCommit].patch);
   assert.ok(pinned.size >= 20);
@@ -303,6 +305,14 @@ test('the main patch ports every hook of the pinned patch and adds the read-lane
   for (const phase of ['topic_visible_scoped', 'topic_dm_check', 'topic_barrier', 'topic_page_tx', 'topic_page_sql',
     'channel_list_total', 'channel_visible_sql', 'channel_history_sql', 'channel_counts_sql', 'watermark_channel_timeout'])
     assert.ok(main.has(phase), phase);
+  const pair = hooks(diagnosticTargets[f2PairBaseline].patch);
+  // The F2 target uses pre-admission Mention extraction, omits DM member preparation timing, and has no send-time Channel log write.
+  const legacy = new Set(['send_mention_extract', 'send_dm_prepare_members', 'send_channel_log_sql']);
+  for (const hook of main) {
+    if (!legacy.has(hook)) assert.ok(pair.has(hook), hook);
+  }
+  for (const phase of ['channel_list_auth_hold', 'channel_list_data_hold', 'send_preparation_mention_extract'])
+    assert.ok(pair.has(phase), phase);
 });
 
 const organizations = { partD: '00000000-0000-4000-8000-00000000000d', reader: '00000000-0000-4000-8000-00000000000e' };
@@ -323,6 +333,27 @@ test('checkout hold means use separate samples for Auth, data and the second Org
   assert.equal(app.byLane.channels.phasesUs.channel_counts_sql.p50, 80);
   assert.equal(app.byLane.reader.phasesUs.channel_list_auth_hold.mean, 30);
   assert.equal(app.invalidLines, 0);
+});
+
+test('steady Channel-list timings exclude startup and drain for both Organizations', () => {
+  const start = Date.parse('2026-11-20T00:00:01Z'), end = start + 60_000;
+  const phases = ['channel_list_auth_hold', 'channel_list_data_hold', 'channel_counts_sql'];
+  const log = Object.values(organizations).flatMap((organization, lane) => phases.flatMap((phase, i) => {
+    const us = 10 * (i + 1) + 100 * lane;
+    return [[start - 1, 1], [start, us], [end - 1, us + 2], [end, 1], [end + 1, 1]]
+      .map(([at, duration]) => JSON.stringify({ timestamp: new Date(at).toISOString(),
+        fields: { event: 'move_diag_timing', lane: 'channels', phase, organization, us: duration, interrupted: false } }));
+  }));
+  const app = appEvidence(log.join('\n'), organizations, { start: start - 1, end: end + 1000 });
+  const steady = steadyChannelListTimings({ start, end }, app.timing);
+  for (const [i, lane] of (['channels', 'reader'] as const).entries()) {
+    assert.deepEqual(phases.map(phase => app.byLane[lane].phasesUs[phase].count), [5, 5, 5]);
+    assert.deepEqual(phases.map(phase => steady[lane][phase].count), [2, 2, 2]);
+    assert.equal(steady[lane].channel_list_auth_hold.mean, 11 + 100 * i);
+    assert.equal(steady[lane].channel_list_data_hold.mean, 21 + 100 * i);
+    assert.equal(steady[lane].channel_counts_sql.p50, 30 + 100 * i);
+    assert.equal(steady[lane].channel_counts_sql.p95, 32 + 100 * i);
+  }
 });
 
 test('server parsing keeps Part D read lanes apart from the write-lane 503 accounting', () => {
