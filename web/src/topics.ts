@@ -982,7 +982,7 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
     },
     async loadTopicLatest(channel: string, topicId: string, place?: () => boolean) {
       const w = getWindow(channel)
-      if (!current(channel, w)) return
+      if (!current(channel, w) || place?.() === false) return
       return this.loadTopic(channel, topicId, true, true, place)
     },
     bindMainPin(channel: string, pinned: () => boolean) {

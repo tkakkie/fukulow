@@ -107,7 +107,7 @@ export function createTimelineViewController(options: TimelineViewControllerOpti
     anchor: ScrollAnchor | null,
     targetId?: string | null,
     ticket = options.viewport?.snapshot(),
-  ): void {
+  ): void | Promise<void> {
     const viewport = options.viewport
     if (ticket && viewport && action === 'scroll_bottom') {
       viewport.placeBottom(ticket)
@@ -131,7 +131,7 @@ export function createTimelineViewController(options: TimelineViewControllerOpti
       id &&
       !scrollEl?.querySelector(`[data-message-id="${CSS.escape(id)}"]`)
     ) {
-      void revealScrollTarget(action, anchor, targetId, ticket)
+      return revealScrollTarget(action, anchor, targetId, ticket)
         .then(() => { if (apply()) reportPresented() })
         .catch(console.error)
     } else {

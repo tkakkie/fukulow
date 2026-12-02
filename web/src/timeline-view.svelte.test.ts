@@ -2,6 +2,7 @@ import { flushSync, mount, tick, unmount } from 'svelte'
 import { describe, expect, it, vi } from 'vitest'
 import { MAIN_MESSAGE_LIMIT, REPLY_MESSAGE_LIMIT } from './protocol-types'
 import { channel, fakeNetwork, ok, record, sentBy, settle } from './adapter-test-helpers.svelte'
+import { dm } from './dm-test-helpers'
 import { repliesAdapter } from './replies.svelte'
 import type { SearchPresentation } from './search-anchor.svelte'
 import { createSession } from './session'
@@ -63,6 +64,94 @@ it('keeps a full Main projection attached when an own send re-pins before the ne
         send.resolve(ok(confirmed))
         await settle()
       }
+    } finally {
+      await unmount(instance)
+    }
+  } finally {
+    session.close()
+  }
+})
+
+it.each(['send', 'new Messages button'])('reloads a full, unpinned DM projection via %s', async (action) => {
+  vi.useFakeTimers()
+  const net = fakeNetwork()
+  const messages = Array.from({ length: MAIN_MESSAGE_LIMIT }, (_, i) => record(i + 1, 'D'))
+  const { history_generation } = messages[0]
+  net.pages.D = ok({ history_generation, as_of_seq: MAIN_MESSAGE_LIMIT, messages, has_more: false })
+  const direct = dm('D', {
+    history_generation,
+    as_of_seq: MAIN_MESSAGE_LIMIT, read_seq: MAIN_MESSAGE_LIMIT,
+    unread_count: 0, main_unread_count: 0,
+  })
+  const { id, kind, peer } = direct
+  const session = createSession({
+    selfId: 'me', onEnded: vi.fn(), ...net.options(),
+    dmsApi: {
+      list: async () => ok({ history_generation, dms: [direct], next_cursor: null }),
+      changes: async ({ lane }) => ok({ dms: [{ id, kind, peer }], caught_up: true, next_cursor: lane }),
+      open: async () => ok(direct),
+    },
+  })
+  net.lists[0].resolve(ok({ history_generation, channels: [] }))
+  const host = dom.doc.createElement('div')
+  dom.doc.body.appendChild(host)
+  try {
+    net.socket.onReady()
+    net.event({ type: 'activity_ready' })
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(session.dms.get().rows[0]?.identity).toMatchObject({ id: 'D', kind: 'dm' })
+    session.dms.select('D')
+    await settle()
+    net.subscribed('D', MAIN_MESSAGE_LIMIT)
+    await settle()
+    await session.topics.loadMainLatest('D')
+    expect(session.topics.get('D').lines).toHaveLength(MAIN_MESSAGE_LIMIT)
+
+    const ch = syncAdapter(session.sync).channel('D')
+    const projection = topicsAdapter(session.topics, 'D')
+    const loadLatest = vi.spyOn(projection, 'loadMainLatest')
+    const bindMainPin = vi.spyOn(projection, 'bindMainPin')
+    const instance = mount(Timeline, {
+      target: host as unknown as Element,
+      props: { channel: ch, topics: null, projection, channelId: 'D', selfId: 'me' },
+    })
+    try {
+      await settle()
+      const scroll = host.querySelector('.timeline-scroll')!
+      scroll.scrollHeight = 4000
+      scroll.clientHeight = 600
+      scroll.scrollTop = 3400
+      scroll.dispatchEvent(new MiniDomEvent('wheel', { deltaY: -1 }))
+      scroll.scrollTop = 1000
+      scroll.dispatchEvent(new MiniDomEvent('scroll'))
+      expect(bindMainPin.mock.lastCall?.[0]()).toBe(false)
+      const arrival = { ...record(MAIN_MESSAGE_LIMIT + 1, 'D'), sender: direct.peer.id }
+      net.event({ type: 'message', seq: arrival.created_seq, kind: 'create', message: arrival })
+      await settle()
+      expect(session.topics.get('D').main).toMatchObject({ hasNewer: true, newerCount: 1 })
+
+      let latest = arrival
+      if (action === 'send') {
+        ch.setDraft('own DM')
+        host.querySelector('form')!.dispatchEvent(new MiniDomEvent('submit', { bubbles: true, cancelable: true }))
+        await settle()
+        const send = net.sends[0]
+        latest = sentBy('me', arrival.created_seq + 1, send.body.client_message_id, send.body.body, 'D')
+        send.resolve(ok(latest))
+      }
+      net.pages.D = ok({
+        history_generation, as_of_seq: latest.created_seq, messages: [...messages, arrival, ...(latest === arrival ? [] : [latest])],
+        has_more: false,
+      })
+      if (action === 'new Messages button') {
+        const [button] = buttonsByText(host, '新着 1件 ↓')
+        expect(button).toBeDefined()
+        button.click()
+      }
+      await settle()
+      expect(loadLatest).toHaveBeenCalledOnce()
+      expect(session.topics.get('D').main.hasNewer).toBe(false)
+      expect(session.topics.get('D').lines.at(-1)).toMatchObject({ kind: 'message', message: { id: latest.id } })
     } finally {
       await unmount(instance)
     }

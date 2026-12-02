@@ -445,7 +445,7 @@
       pendingScrollAction = { action, anchor, ticket: viewport.snapshot() }
     }
     const revealVisit = searchVisit
-    void tick().then(() => {
+    void tick().then(async () => {
       if (searchVisit !== revealVisit) return
       if (awaitingInitialSenders || !isTimelineDisplayed(scrollEl, viewSelected)) {
         if (
@@ -472,7 +472,12 @@
           }).catch(console.error)
           return
         }
-        applyScrollAction(deferred.action, deferred.anchor, targetFirstUnreadId, deferred.ticket)
+        if (deferred.action === 'scroll_first_unread') {
+          await applyScrollAction(deferred.action, deferred.anchor, targetFirstUnreadId, deferred.ticket)
+          if (entryId !== currentEntryId || !viewport.canWrite(deferred.ticket)) return
+        } else {
+          applyScrollAction(deferred.action, deferred.anchor, targetFirstUnreadId, deferred.ticket)
+        }
         if (deferred.action === 'scroll_first_unread' && targetFirstUnreadId) {
           scrolledFirstUnreadId = targetFirstUnreadId
         }

@@ -224,7 +224,7 @@
       initialScrollApplied = true
       pendingScrollAction = null
     },
-    hasNewer: () => Boolean(tState?.main.hasNewer),
+    hasNewer: () => Boolean(pState?.main.hasNewer),
     loadLatest: isCurrent => (projection ?? topics)?.loadMainLatest(isCurrent),
     getVisit: () => searchVisit,
     bindPin: pinned => (projection ?? topics)?.bindMainPin(pinned),
@@ -443,7 +443,7 @@
       pendingScrollAction = { action, anchor, ticket: viewport.snapshot() }
     }
     const revealVisit = searchVisit
-    void tick().then(() => {
+    void tick().then(async () => {
       if (searchVisit !== revealVisit) return
       if (awaitingInitialSenders || !isTimelineDisplayed(scrollEl, viewSelected)) {
         if (
@@ -470,7 +470,12 @@
           }).catch(console.error)
           return
         }
-        applyScrollAction(deferred.action, deferred.anchor, targetFirstUnreadId, deferred.ticket)
+        if (deferred.action === 'scroll_first_unread') {
+          await applyScrollAction(deferred.action, deferred.anchor, targetFirstUnreadId, deferred.ticket)
+          if (entryId !== currentEntryId || !viewport.canWrite(deferred.ticket)) return
+        } else {
+          applyScrollAction(deferred.action, deferred.anchor, targetFirstUnreadId, deferred.ticket)
+        }
         if (deferred.action === 'scroll_first_unread' && targetFirstUnreadId) {
           scrolledFirstUnreadId = targetFirstUnreadId
         }
@@ -564,7 +569,7 @@
   olderError={Boolean(olderError)}
   onloadolder={loadOlderWithAnchor}
   pinned={pin.pinned}
-  newerCount={Math.max(scrollView.belowCount, search ? 0 : tState?.main.newerCount ?? 0)}
+  newerCount={Math.max(scrollView.belowCount, search ? 0 : pState?.main.newerCount ?? 0)}
   onjumptobottom={() => void jumpToBottom().catch(console.error)}
   {confirmReplaceId}
   returnFocusFallback={composerRef}

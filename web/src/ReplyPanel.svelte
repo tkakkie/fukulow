@@ -562,7 +562,7 @@
     const pendingIds = chainInitialLoading ? [] : pending.map((p) => p.clientMessageId)
     const { action, anchor } = scrollController.sync({
       channelId: viewportTarget,
-      visitId: searchVisit,
+      visitId: searchVisitToken,
       displayed: scrollEl !== null,
       searchAnchorId: searchReply ? anchorMessageId : undefined,
       status: effectiveScrollStatus,
@@ -600,7 +600,7 @@
   let previousSearchVisit: symbol | undefined
   let revealAnchorKey = $state('')
   $effect(() => {
-    const key = currentKey, root = targetRootId, visit = searchVisit
+    const key = currentKey, root = targetRootId, visit = searchVisitToken
     if (!root) return
     if (previousAnchorKey !== key || previousSearchVisit !== visit) {
       const exitSameAnchor = previousAnchorKey === key && previousSearchVisit !== undefined && visit === undefined
@@ -611,13 +611,13 @@
     previousSearchVisit = visit
   })
   $effect(() => {
-    const key = currentKey, id = anchorMessageId, visit = searchVisit
+    const key = currentKey, id = anchorMessageId, visit = searchVisitToken
     if (revealAnchorKey !== key || !isCurrentAnchor || chainInitialLoading || !rowWindow ||
       !visibleMessages.some(m => m.id === id)) return
     revealAnchorKey = ''
     const ticket = viewport.beginNavigation()
     void tick().then(async () => {
-      if (currentKey !== key || searchVisit !== visit || !viewport.canWrite(ticket)) return
+      if (currentKey !== key || searchVisitToken !== visit || !viewport.canWrite(ticket)) return
       const row = scrollEl?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(id)}"]`)
       const rect = row?.getBoundingClientRect(), bounds = scrollEl?.getBoundingClientRect()
       if (!rect || !bounds || rect.top < bounds.top || rect.bottom > bounds.bottom) await rowWindow?.reveal(id, false, 'start', ticket)
