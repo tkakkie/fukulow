@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { appEvidence, cgroupSample, dbEvidence, k6CeilingWarnings, k6Evidence, parseDbSample, parseStatements,
   readTimingProblems, requiredReadPhases, sendTimingProblems, statementGroup, statementGroupSql } from './diagnostic-evidence.ts';
 import { attributionLabel, diagnosticCommit, diagnosticSelection, diagnosticTargets, readSampleEnvironment, remainingArmsSkipped,
-  rejectDiagnosticImage } from './diagnostic-mode.ts';
+  rejectDiagnosticImage, sendRateEnvironment, targetSendRate } from './diagnostic-mode.ts';
 import { judge } from './judge.ts';
 import { plan, type Step } from './plan.ts';
 
@@ -369,4 +369,24 @@ test('#769: a DIAGNOSTIC arm with missing evidence skips the remaining arms; for
   assert.equal(remainingArmsSkipped(true, undefined), false);
   assert.equal(remainingArmsSkipped(true, ''), false);
   assert.equal(remainingArmsSkipped(false, 'stack launch failed (Error)'), false);
+});
+
+test('#758 plan v3.2: a calibrated DIAGNOSTIC send rate is bounded, labelled and passed to k6', () => {
+  const recorded = diagnosticSelection({ diagnostic: true, rehearsal: true })!;
+  assert.equal(recorded.sendRate, targetSendRate);
+  assert.equal(recorded.plan.sendRate, plan(false).sendRate);
+  assert.deepEqual(sendRateEnvironment(recorded.plan), []);
+  const calibrated = diagnosticSelection({ diagnostic: true, rehearsal: true, 'send-rate': '160' })!;
+  assert.equal(calibrated.plan.sendRate, 160);
+  assert.equal(calibrated.plan.channelRate, recorded.plan.channelRate);
+  assert.deepEqual(calibrated.steps, recorded.steps);
+  assert.deepEqual(sendRateEnvironment(calibrated.plan), ['-e', 'MOVE_SEND_RATE=160']);
+  assert.match(attributionLabel('all', 160)!, /^CALIBRATED SEND RATE \(160\/s, target 250\/s\); not the Part D Done-when load$/);
+  assert.match(attributionLabel('topics', 160)!, /topics only.*CALIBRATED SEND RATE/);
+  assert.equal(attributionLabel('all', targetSendRate), undefined);
+  for (const bad of ['49', '251', '0', '160.5', '1e2', '', 'abc'])
+    assert.throws(() => diagnosticSelection({ diagnostic: true, 'send-rate': bad }), /Use --send-rate 50\.\.250/, bad);
+  assert.throws(() => diagnosticSelection({ 'send-rate': '160' }), /require --diagnostic/);
+  assert.throws(() => diagnosticSelection({ diagnostic: true, smoke: true, 'send-rate': '160' }), /fixed small fixture/);
+  assert.deepEqual(sendRateEnvironment({ smoke: true, sendRate: 4 }), []);
 });

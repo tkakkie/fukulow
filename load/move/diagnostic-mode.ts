@@ -30,16 +30,37 @@ export function remainingArmsSkipped(diagnostic: boolean, problem: string | unde
   return diagnostic && Boolean(problem);
 }
 
-export function attributionLabel(readLanes: ReadLanes) {
-  return readLanes === 'all' ? undefined
-    : `ATTRIBUTION RUN (Part D read lanes: ${readLanes} only); not the Part D Done-when load`;
+// #758 plan v3.2: the Part D send rate stays 250/s (the performance target). A DIAGNOSTIC run may lower it
+// to a host-calibrated rate; such a run is labelled and never stands in for the 250/s target.
+export const targetSendRate = 250;
+export const minimumSendRate = 50;
+
+export function parseSendRate(value: string | undefined) {
+  if (value === undefined) return undefined;
+  const rate = /^[1-9][0-9]*$/.test(value) ? Number(value) : NaN;
+  if (!(rate >= minimumSendRate && rate <= targetSendRate))
+    throw new Error(`Use --send-rate ${minimumSendRate}..${targetSendRate}`);
+  return rate;
+}
+
+export function attributionLabel(readLanes: ReadLanes, sendRate: number = targetSendRate) {
+  const parts = [
+    ...(readLanes === 'all' ? [] : [`ATTRIBUTION RUN (Part D read lanes: ${readLanes} only)`]),
+    ...(sendRate === targetSendRate ? [] : [`CALIBRATED SEND RATE (${sendRate}/s, target ${targetSendRate}/s)`]),
+  ];
+  return parts.length === 0 ? undefined : `${parts.join('; ')}; not the Part D Done-when load`;
+}
+
+// k6 rebuilds the plan from the environment, so a lowered rate travels with the step.
+export function sendRateEnvironment(p: { smoke: boolean; sendRate: number }) {
+  return p.smoke || p.sendRate === targetSendRate ? [] : ['-e', `MOVE_SEND_RATE=${p.sendRate}`];
 }
 
 export function diagnosticSelection(values: { diagnostic?: boolean; smoke?: boolean; rehearsal?: boolean; sizes?: string; round?: string;
-  image?: string; commit?: string; 'read-lanes'?: string }) {
+  image?: string; commit?: string; 'read-lanes'?: string; 'send-rate'?: string }) {
   if (!values.diagnostic) {
-    if (values.sizes !== undefined || values.round !== undefined || values['read-lanes'] !== undefined)
-      throw new Error('--sizes, --round and --read-lanes require --diagnostic');
+    if (values.sizes !== undefined || values.round !== undefined || values['read-lanes'] !== undefined || values['send-rate'] !== undefined)
+      throw new Error('--sizes, --round, --read-lanes and --send-rate require --diagnostic');
     return undefined;
   }
   if (values.image !== undefined) throw new Error('--diagnostic builds its own instrumented image');
@@ -47,7 +68,7 @@ export function diagnosticSelection(values: { diagnostic?: boolean; smoke?: bool
   if (!Object.hasOwn(diagnosticTargets, commit)) throw new Error('DIAGNOSTIC requires a pinned Part D commit');
   const readLanes = values['read-lanes'] ?? 'all';
   if (!(readLaneChoices as readonly string[]).includes(readLanes)) throw new Error('Use --read-lanes all, channels or topics');
-  if (values.smoke && (values.sizes !== undefined || values.round !== undefined))
+  if (values.smoke && (values.sizes !== undefined || values.round !== undefined || values['send-rate'] !== undefined))
     throw new Error('Diagnostic smoke uses the fixed small fixture');
   const sizes = values.sizes ?? '100';
   const round = values.round ?? '1';
@@ -55,10 +76,12 @@ export function diagnosticSelection(values: { diagnostic?: boolean; smoke?: bool
     throw new Error('Use --sizes 100, 1000 or 100,1000 and --round 1, 2 or 3');
   if (values.smoke && values.rehearsal) throw new Error('Pass at most one of --smoke and --rehearsal');
   // A rehearsal keeps the job's commit, read lanes and round, and runs its first selected size only, in a short window.
-  const p = { ...(values.rehearsal ? rehearsalPlan() : plan(values.smoke ?? false)), mode: diagnosticMode };
+  const sendRate = parseSendRate(values['send-rate']);
+  const base = values.rehearsal ? rehearsalPlan() : plan(values.smoke ?? false);
+  const p = { ...base, ...(sendRate !== undefined && { sendRate }), mode: diagnosticMode };
   const selected: readonly number[] = p.smoke ? p.sizes : sizes.split(',').map(Number).slice(0, values.rehearsal ? 1 : undefined);
   const target = diagnosticTargets[commit];
-  return { plan: p, commit, patch: target.patch, readLanes: readLanes as ReadLanes,
+  return { plan: p, commit, patch: target.patch, readLanes: readLanes as ReadLanes, sendRate: p.sendRate,
     readTimingSampleEvery: target.readTimingSampleEvery && (p.smoke ? 1 : target.readTimingSampleEvery),
     sendBreakdown: target.sendBreakdown,
     steps: steps(p).filter(step => step.part === 'D' && selected.includes(step.size) && step.round === Number(round)) };

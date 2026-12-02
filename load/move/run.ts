@@ -10,7 +10,7 @@ import { captureUbuntuHost } from './diagnostic-host.ts';
 import type { DiagnosticSummary } from './diagnostic-integrity.ts';
 import { diagnosticLaneLabels, diagnosticRunComplete, reconcileDiagnostic, type DiagnosticCheck } from './diagnostic-reconcile.ts';
 import { buildDiagnosticK6, captureDiagnostic, diagnosticImage, diagnosticK6Sources, diagnosticOutput } from './diagnostic.ts';
-import { attributionLabel, diagnosticLabel, diagnosticMode, readSampleEnvironment, rejectDiagnosticImage, remainingArmsSkipped,
+import { attributionLabel, diagnosticLabel, sendRateEnvironment, diagnosticMode, readSampleEnvironment, rejectDiagnosticImage, remainingArmsSkipped,
   type ReadLanes } from './diagnostic-mode.ts';
 import { capturePostgresArm } from './diagnostic-postgres.ts';
 import { buildFixture, committedMessagesSql, committedMoves, head, type Seeded } from './fixture.ts';
@@ -83,7 +83,7 @@ export async function generator(stack: Stack, seeded: Seeded, p: Plan, step: Ste
     ...Object.entries(labels).flatMap(([key, value]) => ['--label', `${key}=${value}`]),
     '-v', `${repo}:/work:ro`, '-v', `${dir}:/fixture:ro`, '-w', '/work',
     '-e', 'BASE_URL=http://app:8080', '-e', 'REQUEST_TIMEOUT_SECONDS=10', '-e', `MOVE_STEP=${JSON.stringify(step)}`,
-    '-e', `MOVE_SMOKE=${Number(p.smoke)}`, ...(p.rehearsal ? ['-e', 'MOVE_REHEARSAL=1'] : []), ...(readLanes === 'all' ? [] : ['-e', `MOVE_READ_LANES=${readLanes}`]),
+    '-e', `MOVE_SMOKE=${Number(p.smoke)}`, ...(p.rehearsal ? ['-e', 'MOVE_REHEARSAL=1'] : []), ...(readLanes === 'all' ? [] : ['-e', `MOVE_READ_LANES=${readLanes}`]), ...sendRateEnvironment(p),
     ...(output ? ['-e', 'MOVE_DIAGNOSTIC=1', ...output.dockerArgs] : [])];
   const argv = ['run', '--quiet', ...(output?.k6Args ?? []), 'load/move/workload-k6.ts'];
   const prior = head(stack, seeded.data);
@@ -167,7 +167,7 @@ export async function generator(stack: Stack, seeded: Seeded, p: Plan, step: Ste
     summary: diagnosticRun ? { ...raw, moveVerified: measurement.moveVerified } : undefined, prevention: await finishPrevention() };
 }
 
-const usage = 'Usage: node load/move/run.ts --out NEW_DIRECTORY [--commit FULL_SHA --image IMAGE | --diagnostic [--commit PINNED_SHA] [--sizes 100,1000] [--round 1] [--read-lanes all|channels|topics]] [--smoke | --rehearsal]';
+const usage = 'Usage: node load/move/run.ts --out NEW_DIRECTORY [--commit FULL_SHA --image IMAGE | --diagnostic [--commit PINNED_SHA] [--sizes 100,1000] [--round 1] [--read-lanes all|channels|topics] [--send-rate 50..250]] [--smoke | --rehearsal]';
 // #758 D0 waiter value: Docker VM free space before the image builds, stacks and k6 output.
 export const headroomBytes = 20 * 1024 ** 3;
 
@@ -235,7 +235,7 @@ export async function main(args?: string[]) {
   const { mode, selection, p, orderedSteps } = selectRun(values);
   if (!values.out || (!selection && (!values.commit || !values.image))) throw new Error(usage);
   const commit = selection ? selection.commit : values.commit!;
-  const attribution = selection && attributionLabel(selection.readLanes);
+  const attribution = selection && attributionLabel(selection.readLanes, selection.sendRate);
   const diagnosticExclusions = `NOT EVALUATED — ${diagnosticScope.notEvaluated.map(row => row.metric).join(' and ')}`;
   const output = resolve(values.out);
   mkdirSync(output, { mode: 0o700 });

@@ -18,7 +18,9 @@ import { counts, workloadOptions } from './workload-options.ts';
 const data = JSON.parse(open('/fixture/data.json')) as Fixture;
 const tokens = new SharedArray<string>('members', () => JSON.parse(open('/fixture/tokens.json')));
 const step = JSON.parse(__ENV.MOVE_STEP) as Step;
-const p = __ENV.MOVE_REHEARSAL === '1' ? rehearsalPlan() : plan(__ENV.MOVE_SMOKE === '1');
+const basePlan = __ENV.MOVE_REHEARSAL === '1' ? rehearsalPlan() : plan(__ENV.MOVE_SMOKE === '1');
+// #758 plan v3.2: run.ts passes a calibrated DIAGNOSTIC send rate; absent, the recorded 250/s stays.
+const p = __ENV.MOVE_SEND_RATE ? { ...basePlan, sendRate: Number(__ENV.MOVE_SEND_RATE) } : basePlan;
 const base = __ENV.BASE_URL;
 const org = `${base}/api/v1/orgs/${data.organization}`;
 const channel = `${org}/channels/${data.chain.channel}`;
