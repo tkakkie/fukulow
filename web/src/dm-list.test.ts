@@ -1,18 +1,18 @@
 import { expect, it } from 'vitest'
 import type { Dm, DmChanges, DmDiscovery, DmList } from './api-schema'
-import { chooseDmBaseline, dmListState, dmNextWake, stepDmList, type DmInput, type DmLane, type DmRequest } from './dm-list'
+import { chooseDmBaseline, createDmList, dmNextWake, type DmInput, type DmLane, type DmRequest } from './dm-list'
 
 import { dm } from './dm-test-helpers'
 
 const changes = (dms: DmDiscovery[] = [], next_cursor = 'next', caught_up = true): DmChanges => ({ dms: dms.map(({ id, kind, peer }) => ({ id, kind, peer })), next_cursor, caught_up })
 function client() {
-  let state = dmListState()
-  const feed = (input: DmInput) => { const result = stepDmList(state, input); state = result.state; return result.effects }
-  const wake = () => { feed({ type: 'wake', now: 1000 }); return state.request! }
+  const list = createDmList()
+  const feed = (input: DmInput) => list.step(input).effects
+  const wake = () => { feed({ type: 'wake', now: 1000 }); return list.get().request! }
   const result = (request: DmRequest, data: DmChanges | DmList) => feed({ type: 'result', request, data })
   const run = () => feed({ type: 'demand', boundary: true, periodic: true, replace: [] })
   const discovery = (rows: DmDiscovery[] = []) => { result(wake(), changes(rows)); result(wake(), changes()) }
-  return { get state() { return state }, feed, wake, result, run, discovery }
+  return { get state() { return list.get() }, startOpen: list.startOpen, feed, wake, result, run, discovery }
 }
 
 it('stale list pages cannot add identities advance continuations or exhaust a traversal', () => {
@@ -34,9 +34,10 @@ it('stale list pages cannot add identities advance continuations or exhaust a tr
 it('access loss and gain fence old identities counts and mutation snapshots without borrowing a grant lifetime', () => {
   const c = client(); c.discovery([dm('A')]); const old = c.wake()
   const oldAccess = c.state.rows[0]!.access
+  const opening = c.startOpen()!
   c.feed({ type: 'access', id: 'A', revoked: true }); c.feed({ type: 'access', id: 'A', revoked: false })
   c.result(old, { history_generation: '00000000-0000-4000-8000-000000000515', dms: [dm('A', { as_of_seq: 100 })], next_cursor: null })
-  c.feed({ type: 'opened', generation: old.generation, dm: dm('A') })
+  c.feed({ type: 'opened', id: opening, dm: dm('A') })
   expect(c.state.rows).toEqual([])
   c.run(); c.discovery([dm('A')]); const q = c.wake()
   c.result(q, { history_generation: '00000000-0000-4000-8000-000000000515', dms: [dm('A', { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 1, read_seq: 1, unread_count: 0, main_unread_count: 0 })], next_cursor: null })
@@ -85,7 +86,7 @@ it('five attempts include failures retries and user demands while every eligible
 
 it('frozen held-id rounds finish within four runs despite newly discovered rows and both traversals', () => {
   const c = client()
-  for (let i = 0; i < 200; i++) c.feed({ type: 'opened', generation: c.state.generation, dm: dm(String(i)) })
+  for (let i = 0; i < 200; i++) c.feed({ type: 'opened', id: c.startOpen()!, dm: dm(String(i)) })
   c.feed({ type: 'browse' }); c.feed({ type: 'recover', peer: 'absent' })
   const batches: string[][] = []
   for (let run = 0; run < 4; run++) {
@@ -209,7 +210,7 @@ function freeze(value: unknown) {
 
 it('a frozen recovery result retains the selected oldest row and evicts exactly the excess in LRU order', () => {
   const c = client(); c.discovery()
-  for (let i = 0; i < 200; i++) c.feed({ type: 'opened', generation: c.state.generation, dm: dm(String(i)) })
+  for (let i = 0; i < 200; i++) c.feed({ type: 'opened', id: c.startOpen()!, dm: dm(String(i)) })
   c.feed({ type: 'select', id: '1' })
   c.feed({ type: 'recover', peer: 'peer-0' })
   const held = c.wake(); expect(held.lane).toBe('held')
@@ -222,7 +223,8 @@ it('a frozen recovery result retains the selected oldest row and evicts exactly 
   const before = structuredClone({ prior, input })
   freeze(prior); freeze(input)
 
-  const { state, effects } = stepDmList(prior, input)
+  const effects = c.feed(input)
+  const state = c.state
 
   expect({ prior, input }).toEqual(before)
   expect(state.selected).toBe('0')
@@ -238,12 +240,13 @@ it('a frozen recovery result retains the selected oldest row and evicts exactly 
 })
 
 it('transitions preserve frozen prior state and input across retained rows requests and eviction', () => {
-  let state = dmListState()
+  const list = createDmList()
+  let state = list.get()
   const feed = (input: DmInput) => {
     freeze(state); freeze(input)
-    state = stepDmList(state, input).state
+    state = list.step(input).state
   }
-  for (let i = 0; i < 201; i++) feed({ type: 'opened', generation: state.generation, dm: dm(String(i)) })
+  for (let i = 0; i < 201; i++) feed({ type: 'opened', id: list.startOpen()!, dm: dm(String(i)) })
   expect(state.rows).toHaveLength(200)
   feed({ type: 'peer_refusal', id: '200', error: 'dm_peer_deactivated' })
   feed({ type: 'select', id: '200' })

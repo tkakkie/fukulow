@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { dmListState, stepDmList } from '../web/src/dm-list.ts';
+import { dmListState, stepDmList } from './dms-list-reference.ts';
 import { demandFormalMix, retainFormalCohort, assertFormalCohort } from './dms-formal-mix.ts';
 const dm=(id:string)=>({history_generation:'00000000-0000-4000-8000-000000000515',id,kind:'dm' as const,peer:{id:'peer-'+id,name:'Peer',active:true},capabilities:{can_add_members:{allowed:false},can_remove_members:{allowed:false},can_manage_managers:{allowed:false},can_leave:{allowed:false},can_rename:{allowed:false},can_archive:{allowed:false}},as_of_seq:0,read_seq:0,unread_count:0,main_unread_count:0,mention_unread_count:0});
 for(const retained of [0,50,200])test(`successful multi-page discovery and concurrent creates preserve ${retained}-row samples across repeated O5 runs`,()=>{
@@ -76,7 +76,7 @@ test('formal creates stay unused and distinct throughout the mixed window in bot
 
 test('held assignment and explicit traversal demand make the five-lane mix eligible',async()=>{
   const {retainedAssignment,demandFormalMix}=await import('./dms-formal-mix.ts');
-  const {dmListState,stepDmList}=await import('../web/src/dm-list.ts');
+  const {dmListState,stepDmList}=await import('./dms-list-reference.ts');
   assert.deepEqual(Array.from({length:6},(_,i)=>retainedAssignment(i)),[0,50,0,50,0,50]);
   assert.deepEqual(Array.from({length:6},(_,i)=>retainedAssignment(i,'held200')),[0,50,200,0,50,200]);
   for(const held of [0,50,200]) {

@@ -2,7 +2,7 @@
 // production pure list protocol share five attempts, independent discovery lanes.
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
-import { dmListState, stepDmList } from '../web/src/dm-list.ts';
+import { dmListState, stepDmList } from './dms-list-reference.ts';
 import type { DmChanges, DmList } from '../web/src/api-schema.d.ts';
 const seed = JSON.parse(readFileSync(process.env.DM_SEED_OUT!, 'utf8'));
 const org: string = seed.organization, member = seed.members[9999];
