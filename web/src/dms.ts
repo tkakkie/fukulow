@@ -15,6 +15,8 @@ export const dmsApi = (org: string): DmsApi => ({
 })
 const terminal = (r: api.Result<unknown>) => !r.ok && r.kind === 'http' && (api.isSessionEnded(r) || api.isOrganizationUnavailable(r))
 const retryable = (r: Exclude<api.Result<unknown>, { ok: true }>) => r.kind === 'network' || r.status === 429 || r.status >= 500
+// Fake clocks can fire fractional timer delays without rounding Date.now() to milliseconds.
+const nowMs = () => Math.floor(Date.now())
 const hasDmIdentity = (dm: api.DmDiscovery) =>
   typeof dm?.id === 'string' && typeof dm.peer?.id === 'string' && typeof dm.peer.active === 'boolean'
 const hasDmBaseline = (dm: Partial<api.Dm>) =>
@@ -71,13 +73,14 @@ export function createDms(options: {
     return decision
   }
   function plan(delay = 200) {
-    const next = list.nextWake(Date.now())
-    if (next !== undefined) target.invalidate('notice', Math.max(delay, next - Date.now()))
+    const now = nowMs()
+    const next = list.nextWake(now)
+    if (next !== undefined) target.invalidate('notice', Math.max(delay, next - now))
   }
   const target = createActivityTarget<{ request: DmRequest; data: api.DmList | api.DmChanges } | null>({
     manualRetry: true, random, timeoutMs: options.timeoutMs,
     async load(signal) {
-      const [effect] = dispatch({ type: 'wake', now: Date.now() }).effects
+      const [effect] = dispatch({ type: 'wake', now: nowMs() }).effects
       active = effect?.type === 'request' ? effect.request : undefined
       if (!active) return { ok: true, data: null }
       const request = active
@@ -91,7 +94,7 @@ export function createDms(options: {
     accept(value) { if (value) dispatch({ type: 'result', ...value }) },
     error(result) {
       if (!active) return
-      const now = Date.now()
+      const now = nowMs()
       // Round retry hints up to the bridge's millisecond unit, and bound the resulting deadline.
       const hint = Math.ceil(result.retryAfterMs ?? 0)
       const after = Math.min(Math.max(0, hint || 0), Number.MAX_SAFE_INTEGER - now)

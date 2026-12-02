@@ -152,6 +152,23 @@ it('rounds a fractional Retry-After up before passing it to the DM scheduler', a
   c.close()
 })
 
+it('plans, wakes and records a DM retry when a fake clock reports fractional milliseconds', async () => {
+  const start = 1_700_000_001_000
+  vi.setSystemTime(start)
+  const now = Date.now.bind(Date)
+  const clock = vi.spyOn(Date, 'now').mockImplementation(() => now() + 0.5)
+  try {
+    const c = client()
+    c.api.changes.mockResolvedValueOnce({ ok: false, kind: 'network', retryAfterMs: 2_000 })
+    await c.ready()
+    expect(c.api.changes.mock.calls.map(([query]) => query.lane)).toEqual(['delta', 'coverage'])
+    expect(c.dms.get().lanes.delta.retryAt).toBe(start + 2_200)
+    c.close()
+  } finally {
+    clock.mockRestore()
+  }
+})
+
 it('unknown open outcome traverses authorized pages while definitive refusals never retry POST', async () => {
   const c = client(); await c.ready()
   c.api.open.mockResolvedValueOnce({ ok: false, kind: 'network' })

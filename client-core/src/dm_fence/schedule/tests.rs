@@ -123,6 +123,81 @@ fn retries_preserve_retry_after_and_cap_exponential_jitter() {
     }
 }
 
+#[test]
+fn retry_jitter_ranges_from_half_cap_to_three_quarters_at_the_midpoint() {
+    for (draw, fraction) in [(0.0, 0.5), (0.5, 0.75)] {
+        let mut fence = DmFence::new(false);
+        let mut now = 1_000.0;
+        for (attempt, cap) in [
+            1_000.0, 2_000.0, 4_000.0, 8_000.0, 16_000.0, 30_000.0, 30_000.0,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            demand(&mut fence, true, false);
+            let id = wake(&mut fence, now, DELTA);
+            let result = fence.step(Input::Failed {
+                kind: RequestKind::List,
+                id,
+                terminal: false,
+                retry: Some(Retry {
+                    now,
+                    after: 0.0,
+                    draw,
+                    refused: false,
+                }),
+            });
+            assert_eq!(result.decision, Decision::Apply);
+            let expected = now + fraction * cap;
+            assert_eq!(
+                fence.schedule.lanes[DELTA].retry_at, expected,
+                "attempt {attempt}, draw {draw}"
+            );
+            now = expected;
+        }
+    }
+}
+
+#[test]
+fn held_round_wakes_only_with_retained_rows_and_an_eligible_lane() {
+    let now = 1_000.0;
+    for entries in [&[][..], &[row(1)][..]] {
+        let mut fence = DmFence::new(false);
+        for (lane, entries) in [(DELTA, entries), (COVERAGE, &[][..])] {
+            let id = wake(&mut fence, now, lane);
+            let page = fence.step(Input::Page {
+                id,
+                entries,
+                cursor: 1.0,
+                done: true,
+            });
+            assert_eq!(page.decision, Decision::Apply);
+        }
+        if entries.is_empty() {
+            assert_eq!(fence.next_wake(now), f64::INFINITY);
+            continue;
+        }
+
+        assert_eq!(fence.next_wake(now), now);
+        let id = wake(&mut fence, now, HELD);
+        assert_eq!(fence.schedule.batch, [1]);
+        let refusal = fence.step(Input::Failed {
+            kind: RequestKind::List,
+            id,
+            terminal: false,
+            retry: Some(Retry {
+                now,
+                after: 0.0,
+                draw: 0.0,
+                refused: true,
+            }),
+        });
+        assert_eq!(refusal.decision, Decision::Apply);
+        assert_ne!(fence.schedule.flags() & (STOPPED << HELD), 0);
+        assert_eq!(fence.next_wake(now), f64::INFINITY);
+    }
+}
+
 fn open(fence: &mut DmFence, slot: Slot) {
     let id = fence.step(Input::StartOpen).ticket;
     fence.step(Input::Opened {
