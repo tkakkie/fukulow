@@ -9,7 +9,11 @@ permissions:
   contents: read
 jobs:
   stress:
-    if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'e2e-stress')
+    # Other label changes must not start a duplicate run.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.action == 'labeled' && github.event.label.name == 'e2e-stress') ||
+      (github.event.action == 'synchronize' && contains(github.event.pull_request.labels.*.name, 'e2e-stress'))
     strategy:
       fail-fast: false
       matrix:
