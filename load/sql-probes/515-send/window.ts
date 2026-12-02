@@ -9,6 +9,9 @@ import { checkClient, configureClient, runClient, uuidPattern, type ClientResult
 import { bodies, classification, rate, workload, type Body, type Mode, type ProbeArm } from './config.ts';
 import { afterWindow, beforeWindow, channelSequence, committedRows, databaseStatsReset, prepareCollector,
   rustCommittedRows, rustWatchedRelations, statementDelta, statementSnapshot, type RustCommit } from './database.ts';
+import { commitShape } from './p2-commit-shape.ts';
+import { verifyRepeatSettings } from './p2-db.ts';
+import type { repeatWindow } from './p2-window.ts';
 import { requireCleanWindow, verifiedTermBytes } from './rust-validity.ts';
 import { distribution, phaseDistributions, statementSummary, termSummary, tracesFromLogs, triggerSummary, verifyCommits, walPerCommit } from './summary.ts';
 
@@ -31,14 +34,17 @@ export async function sampleAfterSetup<T>(setup: () => Promise<void>, warmup: ()
 
 export async function runWindow(o: { arm: ProbeArm; p1Rust: boolean; body: Body; mode: Mode; names: { warm: string; measured: string }; save: Save;
   client: Pick<Parameters<typeof runClient>[0], 'out' | 'dir' | 'image' | 'run' | 'verify' | 'stack'>;
+  repeat?: ReturnType<typeof repeatWindow>;
   checkFixture: (identity: FixtureIdentity) => void; onStart: () => void; checkActive: () => void }) {
   const { stack, dir, out } = o.client;
-  const { arm, body, p1Rust, save } = o;
+  const { arm, body, p1Rust, save, repeat } = o;
+  const rustValidity = p1Rust || Boolean(repeat);
   const schemaArm = arm === 'B' ? 'B' : 'A';
   const plan = workload(o.mode), measuredRate = body === 'short' ? rate : 0;
   const appLogs = () => stack.dc('logs', '--no-color', '--no-log-prefix', 'app');
   let watched: number[] = [];
   try {
+    await repeat?.setup();
     const seeded = await seed(stack);
     const readCommits = (seq: number): RustCommit[] => arm === 'S' || arm === 'R' ?
       rustCommittedRows(stack, seeded, seq) : committedRows(stack, seeded, arm, seq);
@@ -50,11 +56,12 @@ export async function runWindow(o: { arm: ProbeArm; p1Rust: boolean; body: Body;
       stack.sql(channelLogSQL(schemaArm, seeded.organization, seeded.channels));
       const checksum = stack.sql(checksumSQL);
       stack.sql(settleSQL);
-      const collector = await prepareCollector(stack, seeded);
-      watched = p1Rust ? [...collector.watched, ...rustWatchedRelations(stack, arm)] : collector.watched;
+      const collector = await prepareCollector(stack, seeded, Boolean(repeat));
+      if (repeat) verifyRepeatSettings(collector.role.repeat);
+      watched = rustValidity ? [...collector.watched, ...rustWatchedRelations(stack, arm)] : collector.watched;
       save('fixture.json', { arm, body, members: fixture.members, channels: fixture.channels, plan, checksum,
         role: collector.role, settings: collector.settings, watched });
-      o.checkFixture({ checksum, settings: p1Rust ? { db: collector.settings, role: collector.role } : collector.settings });
+      o.checkFixture({ checksum, settings: rustValidity ? { db: collector.settings, role: collector.role } : collector.settings });
       configureClient(dir, seeded, body);
       const seq = channelSequence(stack, seeded);
       if (seq !== plan.perChannel) throw new Error('Initial Channel sequence differs from the fixture');
@@ -72,6 +79,7 @@ export async function runWindow(o: { arm: ProbeArm; p1Rust: boolean; body: Body;
       statementSummary(arm, statementDelta(sanityBefore, statementSnapshot(stack)), 1);
       o.checkActive();
     }, async () => {
+      repeat?.mark('warmupStart');
       let warmupCount = 0;
       if (measuredRate) {
         const seq = channelSequence(stack, seeded);
@@ -82,6 +90,7 @@ export async function runWindow(o: { arm: ProbeArm; p1Rust: boolean; body: Body;
         warmupCount = warmup.iterations;
       }
       o.checkActive();
+      repeat?.startDrain();
       await sleep(1000);
       return warmupCount;
     }, warmupCount => {
@@ -90,39 +99,48 @@ export async function runWindow(o: { arm: ProbeArm; p1Rust: boolean; body: Body;
       const expected = plan.perChannel + 1 + warmupCount;
       if (startSeq !== expected) throw new Error('Pre-sample sends did not drain to the expected Channel sequence');
       const counters = beforeWindow(stack, watched);
-      const statsReset = p1Rust ? databaseStatsReset(stack) : '';
-      save('before.json', { ...counters, startSeq, ...(p1Rust && { databaseStatsReset: statsReset }) });
+      const statsReset = rustValidity ? databaseStatsReset(stack) : '';
+      save('before.json', { ...counters, startSeq, ...(rustValidity && { databaseStatsReset: statsReset }) });
       return { counters, startSeq, statsReset };
-    }, () => runClient({ ...o.client, name: o.names.measured, seconds: plan.seconds, rate: measuredRate, onStart: o.onStart }));
+    }, () => {
+      const sample = () => runClient({ ...o.client, name: o.names.measured, seconds: plan.seconds, rate: measuredRate, onStart: () => {
+        o.onStart();
+        repeat?.mark('measuredStart', false);
+      } });
+      return repeat ? repeat.sample(sample) : sample();
+    });
 
     save('client.json', client);
-    const after = await afterWindow(stack, watched, baseline.counters);
-    const statsReset = p1Rust ? databaseStatsReset(stack) : '';
-    save('after.json', { ...after, ...(p1Rust && { databaseStatsReset: statsReset }) });
+    const after = await afterWindow(stack, watched, baseline.counters, repeat?.onLog);
+    const statsReset = rustValidity ? databaseStatsReset(stack) : '';
+    save('after.json', { ...after, ...(rustValidity && { databaseStatsReset: statsReset }) });
     const commits = readCommits(baseline.startSeq);
     save('commits.json', { rows: commits });
-    const traces = tracesFromLogs(appLogs());
+    const traces = tracesFromLogs(appLogs(), Boolean(repeat));
     const keys = new Set(client.attempts.map(a => a.key));
-    save('phases.json', { rows: traces.filter(row => keys.has(row.key)) });
+    const measuredTraces = traces.filter(row => keys.has(row.key));
+    save('phases.json', { rows: measuredTraces });
     o.checkActive();
     checkClient(client, measuredRate ? measuredRate * plan.seconds : undefined);
     verifyCommits(client.attempts, commits, baseline.startSeq);
     const statements = statementDelta(baseline.counters, after);
     const finalWal = after.walDelta;
     if (finalWal.statsReset) throw new Error('WAL or checkpointer statistics reset during the sample');
-    if (p1Rust) requireCleanWindow(finalWal, baseline.statsReset, statsReset);
+    if (rustValidity) requireCleanWindow(finalWal, baseline.statsReset, statsReset);
     const summary = { arm, body, seconds: plan.seconds, offeredRate: measuredRate || null,
       actualRate: commits.length / plan.seconds,
       bodyBytes: Buffer.byteLength(bodies[body]), bodyScalars: [...bodies[body]].length,
       attempts: client.attempts.length, verifiedCommits: commits.length, httpMs: distribution(client.attempts.map(a => a.elapsedMs)),
       appPhasesMs: phaseDistributions(arm, commits, traces),
+      ...(repeat && { windowId: repeat.id, repeat: { ...repeat.logCounts(), ...commitShape(commits, measuredTraces) } }),
       terms: termSummary(arm, commits),
-      ...(p1Rust && { termHex: arm === 'A' ? null : verifiedTermBytes(arm, commits) }),
+      ...(rustValidity && { termHex: arm === 'A' ? null : verifiedTermBytes(arm, commits) }),
       runWal: { ...finalWal,
         maintenanceClean: finalWal.autovacuumInside.length === 0 && finalWal.autovacuumAllTables === 0 && finalWal.checkpointsInside === 0,
         lsnBytesPerVerifiedCommit: walPerCommit(finalWal.lsnBytes, commits.length) },
       statements: statementSummary(arm, statements, commits.length),
       sampledTriggerMs: triggerSummary(after.plans) };
+    repeat?.mark('validationComplete');
     save('summary.json', summary);
     return summary;
   } finally {

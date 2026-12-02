@@ -7,6 +7,7 @@ import { snapshot, sleep, walWindow, type Seeded, type Stack } from '../../slice
 import { appliedSettingsSQL, watchedRelationsSQL } from '../../slice5/fixture.ts';
 import { uuidPattern } from './client.ts';
 import type { ProbeArm } from './config.ts';
+import { repeatSettingsSQL } from './p2-db.ts';
 
 const pgOptions = {
   shared_preload_libraries: 'pg_stat_statements,auto_explain',
@@ -39,7 +40,7 @@ async function enablePlanSampling(stack: Stack) {
   throw new Error('PostgreSQL plan sampling did not activate');
 }
 
-export async function prepareCollector(stack: Stack, seeded: Seeded) {
+export async function prepareCollector(stack: Stack, seeded: Seeded, repeat = false) {
   await enablePlanSampling(stack);
   const { organization, where } = scope(seeded);
   // This connection uses the actual app role. Its prepared statements are session-local.
@@ -51,7 +52,8 @@ export async function prepareCollector(stack: Stack, seeded: Seeded) {
     'statementTrack',current_setting('pg_stat_statements.track'),'statementUtility',current_setting('pg_stat_statements.track_utility'),
     'statementPlanning',current_setting('pg_stat_statements.track_planning'),
     'synchronousCommit',current_setting('synchronous_commit'),'planSampleRate',current_setting('auto_explain.sample_rate'),
-    'planMinDuration',current_setting('auto_explain.log_min_duration')); `));
+    'planMinDuration',current_setting('auto_explain.log_min_duration')
+    ${repeat ? `, 'repeat', ${repeatSettingsSQL}` : ''}); `));
   const scoped = readRole(`BEGIN; SET LOCAL "fukulow.organization_id" = '${organization}';
     SELECT EXISTS(SELECT 1 FROM messages WHERE ${where}); ROLLBACK;`);
   if (role.role !== 'fukulow_app' || role.rls !== true || role.withoutScope !== false || scoped !== 't' ||
@@ -156,7 +158,7 @@ export function statementDelta(before: StatementWindow, after: StatementWindow) 
 }
 
 type LogOffset = { file: string; size: number };
-function logOffset(stack: Stack): LogOffset {
+export function logOffset(stack: Stack): LogOffset {
   const offset = JSON.parse(stack.sql(`SELECT json_build_object('file', pg_current_logfile('jsonlog'),
     'size',(pg_stat_file(pg_current_logfile('jsonlog'))).size);`));
   if (!/^log\/[a-zA-Z0-9_.-]+\.json$/.test(offset.file) || !Number.isSafeInteger(offset.size) || offset.size < 0)
@@ -179,7 +181,7 @@ export function messagePlans(log: string): MessagePlan[] {
   });
 }
 
-async function collectPlans(stack: Stack, start: LogOffset) {
+export async function collectLog(stack: Stack, start: LogOffset) {
   const marker = `DIAGNOSTIC_515_SEND_END_${randomUUID()}`;
   stack.sql(`DO $$ BEGIN RAISE LOG '${marker}'; END $$;`);
   for (let i = 0; i < 20; i++) {
@@ -187,7 +189,7 @@ async function collectPlans(stack: Stack, start: LogOffset) {
     if (end.file !== start.file || end.size < start.size) throw new Error('PostgreSQL plan log rotated');
     const log = stack.sql(`SELECT pg_read_file('${end.file}', ${start.size}, ${end.size - start.size});`);
     const boundary = log.indexOf(marker);
-    if (boundary !== -1) return messagePlans(log.slice(0, Math.max(0, log.lastIndexOf('\n', boundary))));
+    if (boundary !== -1) return log.slice(0, Math.max(0, log.lastIndexOf('\n', boundary)));
     await sleep(50);
   }
   throw new Error('PostgreSQL log collector did not flush the sample boundary');
@@ -197,9 +199,11 @@ export function beforeWindow(stack: Stack, watched: number[]) {
   return { log: logOffset(stack), ...statementSnapshot(stack), wal: snapshot(stack, watched) };
 }
 
-export async function afterWindow(stack: Stack, watched: number[], before: ReturnType<typeof beforeWindow>) {
+export async function afterWindow(stack: Stack, watched: number[], before: ReturnType<typeof beforeWindow>, onLog?: (log: string) => void) {
   const wal = snapshot(stack, watched);
   const statements = statementSnapshot(stack);
-  const plans = await collectPlans(stack, before.log);
+  const log = await collectLog(stack, before.log);
+  const plans = messagePlans(log);
+  onLog?.(log);
   return { ...statements, wal, walDelta: walWindow(stack, before.wal, wal), plans };
 }

@@ -1,0 +1,86 @@
+import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import { setTimeout as sleep } from 'node:timers/promises';
+import type { Stack } from '../../slice5/stack.ts';
+
+const periodMs = 10;
+const query = `SELECT json_build_object('at',extract(epoch FROM clock_timestamp())*1000,
+  'backends',coalesce(json_agg(json_build_object('pid',pid,'commit',coalesce(query ~* '^COMMIT;?$',false),
+  'queryStart',query_start,'backendXid',backend_xid::text,'type',wait_event_type,'event',wait_event) ORDER BY pid),'[]'))
+  FROM pg_stat_activity WHERE datname=current_database() AND usename='fukulow_app' AND state='active';\n`;
+
+type Backend = { pid: number; commit: boolean; queryStart: string; backendXid: string | null; type: string | null; event: string | null };
+type Sample = { at: number; backends: Backend[] };
+
+export function parseWaitSample(line: string): Sample {
+  const sample: Sample = JSON.parse(line);
+  if (!Number.isFinite(sample.at) || !Array.isArray(sample.backends) || sample.backends.some(b =>
+    !Number.isSafeInteger(b.pid) || b.pid <= 0 || typeof b.commit !== 'boolean' || typeof b.queryStart !== 'string' || !(b.backendXid === null || /^\d+$/.test(b.backendXid)) ||
+    !((b.type === null && b.event === null) || (typeof b.type === 'string' && typeof b.event === 'string'))))
+    throw new Error('Malformed PostgreSQL wait sample');
+  return sample;
+}
+
+export function waitSummary(samples: Sample[]) {
+  const counts = new Map<string, number>(), commitWithXid = new Map<string, number>();
+  for (const sample of samples) for (const { commit, type, event, backendXid } of sample.backends) {
+    const wait = `${type ?? 'running'}${event ? ':' + event : ''}`;
+    const key = `${commit ? 'COMMIT' : 'other active statement'}/${wait}`;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+    if (commit && backendXid) commitWithXid.set(wait, (commitWithXid.get(wait) ?? 0) + 1);
+  }
+  return { periodMs, samples: samples.length, maxGapMs: samples.slice(1).reduce(
+    (max, next, i) => Math.max(max, next.at - samples[i].at), 0), events: Object.fromEntries(counts), commitWithXid: Object.fromEntries(commitWithXid) };
+}
+
+export async function startWaitSampler(stack: Stack) {
+  // A persistent, read-only companion connection. Each simple query has a fresh activity snapshot.
+  const child = spawn('docker', ['exec', '-i', '-e', 'PGAPPNAME=515_wait_sampler', '-e',
+    'PGOPTIONS=-c auto_explain.log_min_duration=-1 -c log_min_duration_statement=-1 -c statement_timeout=2s',
+    stack.db, 'stdbuf', '-oL', 'psql', '-XqAt', '-v', 'ON_ERROR_STOP=1', '-U', 'fukulow', '-d', 'fukulow'],
+  { stdio: ['pipe', 'pipe', 'ignore'] });
+  let error: Error | undefined, closed = false, pending = false, requestedAt = 0;
+  const samples: Sample[] = [];
+  child.once('error', e => { error = e; });
+  child.stdin.on('error', e => { error = e; });
+  const done = new Promise<void>(resolve => child.once('close', code => {
+    closed = true;
+    if (code !== 0) error ??= new Error(`companion psql exited ${code}`);
+    resolve();
+  }));
+  const lines = createInterface({ input: child.stdout });
+  lines.on('line', line => {
+    try { samples.push(parseWaitSample(line)); } catch (e) { error = e as Error; }
+    pending = false;
+  });
+  const tick = () => {
+    if (closed || error) return;
+    if (pending) {
+      if (performance.now() - requestedAt >= 2_500) error = new Error('companion psql did not return a sample');
+      return;
+    }
+    pending = true;
+    requestedAt = performance.now();
+    child.stdin.write(query);
+  };
+  tick();
+  const timer = setInterval(tick, periodMs);
+  const stop = async () => {
+    clearInterval(timer);
+    child.stdin.end();
+    const timeout = setTimeout(() => {
+      error ??= new Error('companion psql did not stop');
+      child.kill('SIGKILL');
+    }, 3_000);
+    try { await done; } finally { clearTimeout(timeout); }
+    if (error) throw new Error(`P2 wait-event sampler failed: ${error.message}`);
+    if (samples.length < 2) throw new Error('P2 wait-event sampler did not collect a series');
+    return { samples, summary: waitSummary(samples) };
+  };
+  for (let i = 0; i < 250 && !error && !closed && !samples.length; i++) await sleep(periodMs);
+  if (!samples.length) {
+    error ??= new Error('companion psql produced no startup sample');
+    await stop();
+  }
+  return { stop };
+}
