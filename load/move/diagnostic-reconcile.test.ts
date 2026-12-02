@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { appEvidence, k6Evidence, parseStatements, requiredReadPhases } from './diagnostic-evidence.ts';
+import { appEvidence, k6Evidence, parseStatements, requiredReadPhases, steadyChannelListTimings } from './diagnostic-evidence.ts';
 import { diagnosticCounters } from './diagnostic-stream.ts';
 import { diagnosticRunComplete, reconcileDiagnostic, statementProblems } from './diagnostic-reconcile.ts';
 import { appLogAnchor, retainedAppLog, selectVmClockReading } from './diagnostic.ts';
@@ -345,8 +345,18 @@ test('diagnostic report labels main-timeline sends and excludes Topic sends and 
   assert.deepEqual(checks.find(row => row.metric.includes('send_topic_record')), {
     metric: 'Main-timeline sends send_topic_record no-op hook on the main timeline', status: 'EVALUATED', reasons: [],
   });
-  const markdown = renderDiagnostic([{ step, checks, clock, diagnostics: { sendTimeout, utilisation, requestOutcomes,
+  const window = { start: at, end: at + 60_000 };
+  const app = appEvidence([
+    phase('channels', 'channel_list_auth_hold', { organization: organizations.partD }),
+    phase('channels', 'channel_list_data_hold', { organization: organizations.reader, us: 200 }),
+    phase('channels', 'channel_counts_sql', { organization: organizations.reader, us: 500 }),
+    event({ event: 'move_diag_timing', lane: 'channels', organization: organizations.reader,
+      phase: 'channel_counts_sql', us: 10, interrupted: false }, { timestamp: iso(window.end + 100) }),
+  ].join('\n'), organizations, { start: at, end: window.end + 11_000 });
+  const markdown = renderDiagnostic([{ step, checks, clock, server: app.byLane, diagnostics: { sendTimeout, utilisation, requestOutcomes,
     committedMessages: { at, count: 0 },
+    steadyCpu: { window, app: null, postgres: null },
+    steadyChannelList: steadyChannelListTimings(window, app.timing),
     postgres: { tableSnapshots: 2, logAutovacuumMinDurationMs: 0, activitySamples: 5, sampleSeconds: 5,
       countsIntervals: 4, log: { file: 'diag-postgres.log', vacuumEvents: 2 }, failures: ['pg_stat_activity / pg_stat_statements'] },
     host: { records: 2, thermalSamples: 6, sampleSeconds: 5 },
@@ -358,6 +368,10 @@ test('diagnostic report labels main-timeline sends and excludes Topic sends and 
   assert.match(markdown, /NOT EVALUATED\*\* — send-time topics_last_seq update/);
   assert.match(markdown, /Topic record operation is a no-op/);
   assert.match(markdown, /\*\*Report only\*\*/);
+  assert.match(markdown, /Channel list \(full arm window, including drain\) · Auth checkout mean 0\.010 ms \(n=1\)/);
+  assert.match(markdown, /Channel list \(steady interval used for CPU and request rates\) · Auth checkout mean 0\.010 ms \(n=1\)/);
+  assert.match(markdown, /Second-Organization Channel list \(full arm window, including drain\).*Sampled count SQL p50\/p95 10\.0\/500\.0 µs \(n=2\)/);
+  assert.match(markdown, /Second-Organization Channel list \(steady interval used for CPU and request rates\).*data checkout mean 0\.200 ms \(n=1\).*Sampled count SQL p50\/p95 500\.0\/500\.0 µs \(n=1\)/);
   assert.match(markdown, /Committed Messages in the hot Channel observed after the arm · 0/);
   assert.match(markdown, /Per-Channel utilisation .*with admitted_work p50 20 µs and one permit/);
   assert.match(markdown, /2\/2 table snapshots.*5 all-backend activity samples, 4 usable Channel-list counts statement intervals/);

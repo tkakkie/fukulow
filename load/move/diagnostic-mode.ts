@@ -3,8 +3,11 @@ import { plan, rehearsalPlan, steps } from './plan.ts';
 export const diagnosticMode = 'DIAGNOSTIC';
 export const diagnosticLabel = 'io.fukulow.move.diagnostic';
 export const diagnosticCommit = '3d86c8945e316fc4ef993fc9e5db6736e9e7c067';
-// Each pinned app commit has exactly one instrumentation patch; only the d655a3a patch times Part D reads.
+// Each pinned app commit has exactly one instrumentation patch.
 const readLaneTarget = { patch: 'load/move/diagnostic-d655a3a.patch', readTimingSampleEvery: 8, sendBreakdown: true } as const;
+export const f2PairBaseline = 'c9eb42a7997632f707bd7a127bcdc5d1ec12eafe';
+export const f2PairArm = '9c61a2daee19f00c9ab79f432b3714a42a645a3c';
+const f2PairTarget = { ...readLaneTarget, patch: 'load/move/diagnostic-c9eb42a7.patch' } as const;
 export const diagnosticTargets: Record<string, { patch: string; readTimingSampleEvery: number | null; sendBreakdown?: true }> = {
   [diagnosticCommit]: { patch: 'load/move/diagnostic.patch', readTimingSampleEvery: null },
   d655a3ad2795530c4a18587b7c589e58180d6ffb: readLaneTarget,
@@ -12,6 +15,8 @@ export const diagnosticTargets: Record<string, { patch: string; readTimingSample
   // The d655a3a patch applies to both unchanged, so both arms carry the same hooks.
   '9cb1f78c938b72657fe91177f43ca34f65015857': readLaneTarget,
   '4e4b4b8b4d6c65446231c9e439950d2dde7d604e': readLaneTarget,
+  [f2PairBaseline]: f2PairTarget,
+  [f2PairArm]: f2PairTarget,
 };
 export const readLaneChoices = ['all', 'channels', 'topics'] as const;
 export type ReadLanes = typeof readLaneChoices[number];
@@ -63,12 +68,15 @@ export function sendRateEnvironment(p: SendPlan) {
 }
 
 export function diagnosticSelection(values: { diagnostic?: boolean; smoke?: boolean; rehearsal?: boolean; sizes?: string; round?: string;
-  image?: string; commit?: string; 'read-lanes'?: string; 'send-rate'?: string }) {
+  image?: string; commit?: string; 'read-lanes'?: string; 'send-rate'?: string; 'arm-ref'?: string }) {
+  const armRef = values['arm-ref'];
   if (!values.diagnostic) {
+    if (armRef !== undefined) throw new Error('--arm-ref requires --diagnostic');
     if (values.sizes !== undefined || values.round !== undefined || values['read-lanes'] !== undefined || values['send-rate'] !== undefined)
       throw new Error('--sizes, --round, --read-lanes and --send-rate require --diagnostic');
     return undefined;
   }
+  if (armRef !== undefined && !values.commit) throw new Error('--arm-ref requires an explicit --commit');
   if (values.image !== undefined) throw new Error('--diagnostic builds its own instrumented image');
   const commit = values.commit ?? diagnosticCommit;
   if (!Object.hasOwn(diagnosticTargets, commit)) throw new Error('DIAGNOSTIC requires a pinned Part D commit');
@@ -87,7 +95,7 @@ export function diagnosticSelection(values: { diagnostic?: boolean; smoke?: bool
   const p = { ...base, ...(sendRate !== undefined && { sendRate }), mode: diagnosticMode };
   const selected: readonly number[] = p.smoke ? p.sizes : sizes.split(',').map(Number).slice(0, values.rehearsal ? 1 : undefined);
   const target = diagnosticTargets[commit];
-  return { plan: p, commit, patch: target.patch, readLanes: readLanes as ReadLanes, sendRate: p.sendRate,
+  return { plan: p, commit, ...(armRef !== undefined && { armRef }), patch: target.patch, readLanes: readLanes as ReadLanes, sendRate: p.sendRate,
     readTimingSampleEvery: target.readTimingSampleEvery && (p.smoke ? 1 : target.readTimingSampleEvery),
     sendBreakdown: target.sendBreakdown,
     steps: steps(p).filter(step => step.part === 'D' && selected.includes(step.size) && step.round === Number(round)) };

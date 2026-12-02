@@ -6,7 +6,8 @@ import { plan, rehearsalPlan, rehearsalSteps, steps, type Plan } from './plan.ts
 export function parseRunArgs(args?: string[]) {
   return parseArgs({ args, tokens: true, options: { commit: { type: 'string' }, image: { type: 'string' },
     out: { type: 'string' }, smoke: { type: 'boolean' }, rehearsal: { type: 'boolean' }, diagnostic: { type: 'boolean' },
-    sizes: { type: 'string' }, round: { type: 'string' }, 'read-lanes': { type: 'string' }, 'send-rate': { type: 'string' } } });
+    sizes: { type: 'string' }, round: { type: 'string' }, 'read-lanes': { type: 'string' }, 'send-rate': { type: 'string' },
+    'arm-ref': { type: 'string' } } });
 }
 
 // Without --smoke or --rehearsal, select every recorded step, or the DIAGNOSTIC selection.
