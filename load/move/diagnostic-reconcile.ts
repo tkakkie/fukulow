@@ -1,4 +1,4 @@
-import { diagnosticScope, requiredReadPhases, sendTimingProblems, type Statement, type Window } from './diagnostic-evidence.ts';
+import { diagnosticScope, reportOnlyPhases, requiredReadPhases, sendTimingProblems, type Statement, type Window } from './diagnostic-evidence.ts';
 import { diagnosticIntegrity, expectedDiagnosticLanes, laneScenarios, laneSeconds, usablePhase,
   type DiagnosticLane, type DiagnosticSelection, type DiagnosticSummary } from './diagnostic-integrity.ts';
 import type { captureDiagnostic } from './diagnostic.ts';
@@ -234,7 +234,7 @@ export function reconcileDiagnostic(p: Plan, step: Step, selection: DiagnosticSe
     check(`${label} client latency, outcomes, offers and drops`, laneProblems);
     const phases = app?.byLane[lane].phasesUs ?? {};
     const required = requiredPhases(lane, selection);
-    for (const phase of new Set([...required, ...Object.keys(phases)])) {
+    for (const phase of new Set([...required, ...Object.keys(phases).filter(phase => !reportOnlyPhases.includes(phase))])) {
       const missing = !usablePhase(phases[phase]) ||
         (phase === 'send_unattributed' && sendTimingProblems(app).length > 0);
       const metric = phase === 'send_topic_record' ? 'send_topic_record no-op hook on the main timeline' : phase;

@@ -5,7 +5,7 @@ import { arch, cpus, loadavg, platform, release, tmpdir, totalmem } from 'node:o
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { diagnosticScope, k6CeilingWarnings } from './diagnostic-evidence.ts';
+import { diagnosticScope, k6CeilingWarnings, steadyRequestRates } from './diagnostic-evidence.ts';
 import { captureUbuntuHost } from './diagnostic-host.ts';
 import type { DiagnosticSummary } from './diagnostic-integrity.ts';
 import { diagnosticLaneLabels, diagnosticRunComplete, reconcileDiagnostic, type DiagnosticCheck } from './diagnostic-reconcile.ts';
@@ -20,6 +20,7 @@ import { movePlacement, runMoveClient } from './placement.ts';
 import { moveLimits, stepId, thresholds, type Plan, type Step } from './plan.ts';
 import { render, renderDiagnostic } from './report.ts';
 import { parseRunArgs, selectRun } from './run-selection.ts';
+import { verifyAppSource } from './app-source.ts';
 import { command, docker, sampler, sleep, startStack, type Stack } from '../slice5/stack.ts';
 import { bootSnapshot } from '../slice5/ubuntu-host.ts';
 import { PlacementError, type VerifyPlacement } from '../slice5/ubuntu-placement.ts';
@@ -167,7 +168,7 @@ export async function generator(stack: Stack, seeded: Seeded, p: Plan, step: Ste
     summary: diagnosticRun ? { ...raw, moveVerified: measurement.moveVerified } : undefined, prevention: await finishPrevention() };
 }
 
-const usage = 'Usage: node load/move/run.ts --out NEW_DIRECTORY [--commit FULL_SHA --image IMAGE | --diagnostic [--commit PINNED_SHA] [--sizes 100,1000] [--round 1] [--read-lanes all|channels|topics] [--send-rate 50..250]] [--smoke | --rehearsal]';
+const usage = 'Usage: node load/move/run.ts --out NEW_DIRECTORY [--commit FULL_SHA --image IMAGE | --diagnostic [--commit PINNED_SHA] [--arm-ref BRANCH] [--sizes 100,1000] [--round 1] [--read-lanes all|channels|topics] [--send-rate 50..250]] [--smoke | --rehearsal]';
 // #758 D0 waiter value: Docker VM free space before the image builds, stacks and k6 output.
 export const headroomBytes = 20 * 1024 ** 3;
 
@@ -256,9 +257,13 @@ export async function main(args?: string[]) {
   let stoppedEarly: string | undefined;
   const cleanupIssues: string[] = [];
   let image: { id: string; revision: string; patchSha256?: string } | undefined;
+  let armSource: ReturnType<typeof verifyAppSource>;
+  let armLabel: string | undefined;
   let diagnosticK6Built = false;
   try {
     run.enter('source');
+    armSource = verifyAppSource(repo, commit, selection, p.smoke);
+    armLabel = armSource && `DIAGNOSTIC / NOT EVIDENCE · ${armSource.ref.replace('refs/remotes/', '')} @ ${armSource.commit}`;
     if (!selection) {
       const inspected = JSON.parse(docker('image', 'inspect', '--format',
         `{"id":{{json .Id}},"revision":{{json (index .Config.Labels "${revisionLabel}")}},"diagnostic":{{json (index .Config.Labels "${diagnosticLabel}")}}}`,
@@ -267,11 +272,7 @@ export async function main(args?: string[]) {
       checkImageRevision(commit, inspected.revision);
       image = { id: inspected.id, revision: inspected.revision };
     }
-    if (command('git', ['-C', repo, 'rev-parse', '--verify', commit + '^{commit}']) !== commit) throw new Error('Commit is unavailable locally');
-    if (!p.smoke) {
-      if (!selection && platform() !== 'darwin') throw new Error('Formal Move measurement requires a Mac');
-      command('git', ['-C', repo, 'merge-base', '--is-ancestor', commit, 'origin/main']);
-    }
+    if (!p.smoke && !selection && platform() !== 'darwin') throw new Error('Formal Move measurement requires a Mac');
     if (ubuntu) {
       run.enter('boot-796 check');
       if (bootSnapshot(repo).check.exit !== 0) throw new Error('Linux preflight failed: boot-796.ts check must exit 0');
@@ -286,6 +287,7 @@ export async function main(args?: string[]) {
     const k6 = selection ? k6Tag : k6Base;
     if (selection) {
       console.log(`DIAGNOSTIC ${diagnosticScope.sendLane} · ${diagnosticExclusions}`);
+      if (armLabel) console.log(armLabel);
       console.log('DIAGNOSTIC: building k6 with the finite arrival schedule');
       await buildDiagnosticK6(repo, k6Base, k6Tag, abort.signal);
       diagnosticK6Built = true;
@@ -307,7 +309,7 @@ export async function main(args?: string[]) {
     save(join(output, selection ? 'DIAGNOSTIC-metadata.json' : 'metadata.json'), {
       // Formal metadata keeps its pre-diagnostic key order; a rehearsal says so first.
       ...(selection ? { mode: diagnosticMode, evidence: false, ...(p.rehearsal && { rehearsal: true }),
-        scope: diagnosticScope, laneLabels: diagnosticLaneLabels, sendTimingSampleEvery: 32, readTimingSampleEvery: selection.readTimingSampleEvery, readLanes: selection.readLanes, attribution, commit, image, k6, k6Base, k6Id, project, plan: p }
+        scope: diagnosticScope, laneLabels: diagnosticLaneLabels, sendTimingSampleEvery: 32, readTimingSampleEvery: selection.readTimingSampleEvery, readLanes: selection.readLanes, attribution, commit, armSource, armLabel, image, k6, k6Base, k6Id, project, plan: p }
         : { ...(p.rehearsal && { mode, evidence: false }), commit, image, k6, k6Id, project, plan: p,
           thresholds: { ...thresholds, moveP95Ms: moveLimits } }),
       orderedSteps,
@@ -374,8 +376,12 @@ export async function main(args?: string[]) {
             const { checks, windows, clock, problems, sendTimeout, utilisation, requestOutcomes } =
               reconciliation ?? reconcileDiagnostic(p, step, selection, captured?.summary, capture, attempt.problem);
             const { postgres, host } = captured?.prevention ?? {};
+            const steadyCpu = capture?.containers.steadyCpu;
+            const steadyRates = steadyCpu && capture?.k6 && steadyRequestRates(steadyCpu.window,
+              capture.k6.requestDispatches, capture.k6.requestOutcomes);
             const diagnostics = { sendTimeout, utilisation, requestOutcomes: { counts: requestOutcomes.counts },
-              committedMessages: postgres?.committed,
+              committedMessages: postgres?.committed, steadyCpu, steadyRates,
+              k6CeilingWarnings: capture?.k6CeilingWarnings,
               postgres: postgres && { tableSnapshots: Number(postgres.before !== null) + Number(postgres.after !== null),
                 logAutovacuumMinDurationMs: postgres.before?.logAutovacuumMinDurationMs ?? null,
                 activitySamples: postgres.samples.filter(Boolean).length, sampleSeconds: postgres.sampleSeconds,
@@ -384,7 +390,7 @@ export async function main(args?: string[]) {
               host: host && { records: Number(host.before !== null) + Number(host.after !== null),
                 thermalSamples: host.samples.filter(sample => !('error' in sample)).length, sampleSeconds: host.sampleSeconds } };
             const arm = { mode: diagnosticMode, evidence: false, scope: diagnosticScope, laneLabels: diagnosticLaneLabels,
-              readLanes: selection.readLanes, attribution, step, problem: attempt.problem,
+              readLanes: selection.readLanes, attribution, armSource, armLabel, step, problem: attempt.problem,
               started: captured?.started, windows, clock, checks, problems,
               workload: captured?.summary && { ...captured.summary, mode: diagnosticMode },
               server: capture?.app?.byLane, diagnostics };
@@ -467,10 +473,10 @@ export async function main(args?: string[]) {
         const skipped = orderedSteps.slice(diagnosticArms.length).map(stepId);
         save(join(output, 'DIAGNOSTIC-results.json'), { mode: diagnosticMode, evidence: false, scope: diagnosticScope,
           ...(p.rehearsal && { rehearsal: true }), readLanes: selection.readLanes, attribution, complete: captured,
-          cleanupIssues, arms: diagnosticArms, skipped });
+          cleanupIssues, armSource, armLabel, arms: diagnosticArms, skipped });
         const reportAttribution = isCalibratedSendRate(p) ? attribution : undefined;
         writeFileSync(join(output, 'DIAGNOSTIC-report.md'),
-          renderDiagnostic(diagnosticArms, skipped, captured, selection.readLanes, reportAttribution), { mode: 0o600 });
+          renderDiagnostic(diagnosticArms, skipped, captured, selection.readLanes, reportAttribution, armLabel), { mode: 0o600 });
         line = `DIAGNOSTIC ${p.rehearsal ? 'REHEARSAL ' : ''}capture ${captured ? 'complete' : 'incomplete'}` + (attribution ? ` · ${attribution}` : '')
           + (p.rehearsal ? ' (never evidence)' : '') + ` · ${diagnosticExclusions}`;
       } else {

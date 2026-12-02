@@ -7,12 +7,13 @@ import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import { createGunzip } from 'node:zlib';
 import { command, docker, type Stack } from '../slice5/stack.ts';
-import { appEvidence, cgroupSample, dbEvidence, dbSampleIntervalMs, k6Evidence, parseDbSample, parseStatements,
+import { appEvidence, cgroupSample, dbEvidence, dbSampleIntervalMs, k6Evidence, parseDbSample, parseStatements, steadyCpuUsage,
   statementGroupSql, type DbSample, type Organizations, type Window } from './diagnostic-evidence.ts';
 import { timestamp } from './diagnostic-stream.ts';
 import { diagnosticLabel } from './diagnostic-mode.ts';
 
 const exec = promisify(execFile);
+export type SteadyCpu = { window: Window; app: ReturnType<typeof steadyCpuUsage>; postgres: ReturnType<typeof steadyCpuUsage> };
 
 export const diagnosticK6Sources = ['load/move/k6-diagnostic.Dockerfile', 'load/move/k6-exact-arrivals.patch'];
 
@@ -117,7 +118,7 @@ function sampleContainers(stack: Stack, k6: string) {
     clearInterval(timer);
     await pending;
   };
-  return { pause, async stop(window: Window) {
+  return { pause, async stop(window: Window, steady?: Window) {
     await pause();
     const scoped = samples.filter(sample => sample.at >= window.start && sample.at <= window.end);
     const summary = Object.fromEntries(names.map(name => {
@@ -128,7 +129,12 @@ function sampleContainers(stack: Stack, k6: string) {
         nrThrottledDelta: first && last && present.length > 1 ? last.nr_throttled - first.nr_throttled : null,
         throttledUsecDelta: first && last && present.length > 1 ? last.throttled_usec - first.throttled_usec : null }];
     }));
-    return { samples, summary };
+    const cpu = (name: 'app' | 'postgres') => steady ? steadyCpuUsage(samples.flatMap(({ at, containers }) => {
+      const value = containers[name];
+      return value ? [{ at, usageUsec: value.usage_usec }] : [];
+    }), steady) : null;
+    const steadyCpu: SteadyCpu | undefined = steady && { window: steady, app: cpu('app'), postgres: cpu('postgres') };
+    return { samples, summary, ...(steadyCpu && { steadyCpu }) };
   } };
 }
 
@@ -228,7 +234,7 @@ export async function captureDiagnostic(stack: Stack, name: string, metricsFile:
     // Let any in-flight cgroup docker exec finish before timing the clock commands.
     await resources.pause();
     const end = await sampleVmClock(stack.app, 'end', failures);
-    const [postgres, containers] = await Promise.all([db.stop(), resources.stop(window)]);
+    const [postgres, containers] = await Promise.all([db.stop(), resources.stop(window, steady)]);
     const since = new Date((anchor?.at ?? window.start) - 1000).toISOString();
     const [app, generator, statements] = await Promise.allSettled([
       exec('docker', ['logs', '--timestamps', '--since', since, stack.app], { timeout: 15000, maxBuffer: 128 * 1024 * 1024 })

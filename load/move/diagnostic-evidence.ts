@@ -1,5 +1,5 @@
 import { diagnosticScenarios as scenarios, diagnosticStream, timestamp as time } from './diagnostic-stream.ts';
-import { requestScenario, type ClientOutcome, type Dispatch, type ServerOutcome } from './diagnostic-requests.ts';
+import { requestLane, requestScenario, type ClientOutcome, type Dispatch, type ServerOutcome } from './diagnostic-requests.ts';
 
 export const diagnosticScope = {
   sendLane: 'Main-timeline sends',
@@ -19,6 +19,20 @@ export function cgroupSample(raw: string) {
   const sample = { usage_usec: value('usage_usec'), nr_throttled: value('nr_throttled'),
     throttled_usec: value('throttled_usec'), memoryBytes: value('memory.current') };
   return Object.values(sample).every(integer) ? sample : null;
+}
+
+export function steadyCpuUsage(samples: { at: number; usageUsec: number }[], window: Window) {
+  const begin = samples.findLastIndex(sample => sample.at <= window.start);
+  const end = samples.findIndex(sample => sample.at >= window.end);
+  if (!(window.end > window.start) || begin < 0 || end <= begin) return null;
+  const span = samples.slice(begin, end + 1);
+  if (span.some((point, i) => i > 0 && (point.at <= span[i - 1].at || point.usageUsec < span[i - 1].usageUsec))) return null;
+  const first = span[0], last = span[span.length - 1];
+  const interpolate = (a: typeof first, b: typeof first, at: number) =>
+    a.usageUsec + (b.usageUsec - a.usageUsec) * (at - a.at) / (b.at - a.at);
+  const usageUsec = interpolate(span[span.length - 2], last, window.end) - interpolate(first, span[1], window.start);
+  return { usageUsec, meanCores: usageUsec / ((window.end - window.start) * 1000), samples: span.length,
+    startBracketMs: [first.at, span[1].at], endBracketMs: [span[span.length - 2].at, last.at] };
 }
 
 export function distributions(numbers: number[]) {
@@ -52,7 +66,8 @@ const sendChildren = [
 const phases = ['before_admission', 'channel_admission_wait', 'global_admission_wait', 'admitted_work', 'pool_acquire',
   ...sendChildren, 'move_access_sql', 'move_chain_lookup', 'move_apply',
   'topic_visible_scoped', 'topic_dm_check', 'topic_barrier', 'topic_page_tx', 'topic_page_sql',
-  'channel_list_total', 'channel_visible_sql', 'channel_history_sql', 'channel_counts_sql'] as const;
+  'channel_list_total', 'channel_visible_sql', 'channel_history_sql', 'channel_counts_sql',
+  'channel_list_auth_hold', 'channel_list_data_hold', 'send_preparation_mention_extract'] as const;
 const reasons = ['global_queue_full', 'channel_queue_full', 'channel_admission_timeout', 'global_admission_timeout',
   'channel_admission_closed', 'global_admission_closed', 'watermark_channel_timeout', 'watermark_global_timeout',
   'watermark_channel_closed', 'watermark_global_closed',
@@ -62,7 +77,8 @@ const member = <T extends string>(list: readonly T[], input: unknown): input is 
 export type Organizations = { partD: string; reader: string };
 type Timing = { at: number; lane: ServerLane; phase: typeof phases[number]; us: number; interrupted: boolean;
   requestId?: number; diagnosticId?: string; sendChildren?: number };
-type PhaseSummary = ReturnType<typeof distributions> & { interrupted: number; incomplete?: number };
+type PhaseSummary = ReturnType<typeof distributions> & { interrupted: number; incomplete?: number; mean?: number | null };
+export const reportOnlyPhases = ['channel_list_auth_hold', 'channel_list_data_hold', 'send_preparation_mention_extract'];
 
 function serverLane(lane: unknown, organization: unknown, organizations?: Organizations): ServerLane | undefined {
   if (lane !== 'channels') return member(serverLanes, lane) && lane !== 'reader' ? lane : undefined;
@@ -73,6 +89,18 @@ function serverLane(lane: unknown, organization: unknown, organizations?: Organi
 
 export type Window = { start: number; end: number };
 const inside = (at: number, window?: Window) => !window || (at >= window.start && at <= window.end);
+
+export function steadyRequestRates(window: Window, dispatches: Dispatch[], outcomes: ClientOutcome[]) {
+  const seconds = (window.end - window.start) / 1000;
+  return Object.fromEntries(['send', 'channels', 'topics', 'reader', 'move'].flatMap(lane => {
+    const inLane = (record: Dispatch | ClientOutcome) => requestLane(record.scenario) === lane;
+    const inSteady = (record: Dispatch | ClientOutcome) => record.at >= window.start && record.at < window.end;
+    const sent = dispatches.filter(inLane), finished = outcomes.filter(inLane);
+    if (!sent.length && !finished.length) return [];
+    const dispatched = sent.filter(inSteady).length, completed = finished.filter(inSteady).length;
+    return [[lane, { dispatched, completed, dispatchPerSecond: dispatched / seconds, completionPerSecond: completed / seconds }]];
+  }));
+}
 
 const routes = {
   'POST /api/v1/orgs/{org}/channels/{id}/messages': 'send',
@@ -128,8 +156,10 @@ export function appEvidence(log: string, organizations?: Organizations, window?:
     reasons: Object.fromEntries(reasons.map(reason => [reason, unavailable.filter(sample => sample.lane === lane && sample.reason === reason).length])),
     phasesUs: Object.fromEntries<PhaseSummary>(phases.flatMap(phase => {
       const points = timing.filter(sample => sample.lane === lane && sample.phase === phase);
-      return points.length ? [[phase, { ...distributions(points.filter(sample => !sample.interrupted).map(sample => sample.us)),
-        interrupted: points.filter(sample => sample.interrupted).length }]] : [];
+      if (!points.length) return [];
+      const finished = points.filter(sample => !sample.interrupted).map(sample => sample.us);
+      return [[phase, { ...distributions(finished), interrupted: points.length - finished.length,
+        ...(reportOnlyPhases.includes(phase) && { mean: finished.length ? finished.reduce((sum, us) => sum + us, 0) / finished.length : null }) }]];
     })),
   }]));
   const send = sendBreakdown(timing);
