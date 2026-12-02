@@ -1,7 +1,7 @@
 import { check, fail } from 'k6';
 import { randomBytes } from 'k6/crypto';
 import http, { type Params, type Response } from 'k6/http';
-import type { AcceptInviteRequest, Channel, CreateChannelRequest, CreateInviteRequest, InviteResponse, NativeSessionResponse, SendMessageRequest, SetupRequest, SignInRequest } from '../web/src/api-schema.d.ts';
+import type { AcceptInviteRequest, Channel, ChannelList, CreateChannelRequest, CreateInviteRequest, InviteResponse, NativeSessionResponse, SendMessageRequest, SetupRequest, SignInRequest } from '../web/src/api-schema.d.ts';
 import { positiveInteger } from './delivery.ts';
 import { revokeSessions } from './sessions.ts';
 import { legacyOrganization, organizationPath, signInPath } from './compat.ts';
@@ -10,6 +10,7 @@ export const baseUrl = (__ENV.BASE_URL || 'http://127.0.0.1:8080').replace(/\/$/
 const requestTimeout = positiveInteger(__ENV.REQUEST_TIMEOUT_SECONDS, 45);
 export type Setup = { token: string; tokens: string[]; publisherTokens: string[]; channelIds: string[]; organizationId: string };
 type SeedConfig = { channels: number; subscribers: number; socketsPerSession: number; visibility: Channel['visibility']; legacy: boolean;
+  existingChannelIds?: string[];
   /** 0 keeps every socket on the Owner's Account (pre-#196 baselines). */
   socketsPerAccount?: number; publishMembers?: number };
 
@@ -54,9 +55,25 @@ export function requireStatus(response: Response, status: number, operation: str
   }
 }
 
+function existingChannels(ids: string[], channels: number, organizationId: string, token: string) {
+  if (!Array.isArray(ids) || ids.length !== channels || new Set(ids).size !== channels) {
+    fail('Existing Channel IDs must match the configured Channel count');
+  }
+  const response = http.get(`${baseUrl}${organizationPath(organizationId, false)}/channels`, params('list_channels', token));
+  requireStatus(response, 200, 'list_channels');
+  const publicIds = new Set((response.json() as ChannelList).channels
+    .filter(channel => channel.kind === 'channel' && channel.visibility === 'public' && !channel.archived)
+    .map(channel => channel.id));
+  if (!ids.every(id => publicIds.has(id))) fail('Existing Channel IDs must name active public Channels in the load Organization');
+  return ids;
+}
+
 export function seed(config: SeedConfig): Setup {
-  const { channels, subscribers, socketsPerSession, visibility, legacy } = config;
+  const { channels, subscribers, socketsPerSession, visibility, legacy, existingChannelIds } = config;
   const { socketsPerAccount = 0, publishMembers = 1 } = config;
+  if (existingChannelIds !== undefined && (legacy || visibility !== 'public' || !__ENV.LOAD_ORGANIZATION_ID)) {
+    fail('Existing Channel IDs require the current API, public Channels and LOAD_ORGANIZATION_ID');
+  }
   if (socketsPerAccount && (legacy || socketsPerSession !== socketsPerAccount || visibility !== 'public')) {
     fail('SOCKETS_PER_ACCOUNT needs the current API, public Channels and SOCKETS_PER_SESSION equal to it');
   }
@@ -95,12 +112,13 @@ export function seed(config: SeedConfig): Setup {
       for (let i = 1; i < layout.accounts; i++) member(organizationId, token, run, i, tokens);
     }
     const publisherTokens = Array.from({ length: publishMembers }, (_, i) => tokens[layout.publisherTokenIndex(i)]);
-    const channelIds = Array.from({ length: channels }, (_, index) => {
-      const body: CreateChannelRequest = { name: `load-${Date.now()}-${index}`, visibility };
-      const response = http.post(`${baseUrl}${organizationPath(organizationId, legacy)}/channels`, JSON.stringify(body), params('create_channel', token));
-      requireStatus(response, 201, 'create_channel');
-      return (response.json() as Channel).id;
-    });
+    const channelIds = existingChannelIds !== undefined ? existingChannels(existingChannelIds, channels, organizationId, token)
+      : Array.from({ length: channels }, (_, index) => {
+        const body: CreateChannelRequest = { name: `load-${Date.now()}-${index}`, visibility };
+        const response = http.post(`${baseUrl}${organizationPath(organizationId, legacy)}/channels`, JSON.stringify(body), params('create_channel', token));
+        requireStatus(response, 201, 'create_channel');
+        return (response.json() as Channel).id;
+      });
     // Prove before measuring that every Account may read each Channel its sockets subscribe to.
     if (socketsPerAccount) tokens.slice(0, layout.socketAccounts).forEach((accountToken, account) => {
       const first = account * socketsPerAccount;
