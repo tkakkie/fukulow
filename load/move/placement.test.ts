@@ -140,6 +140,10 @@ async function run(t: TestContext, host: NodeJS.Platform, failure?: Failure, boo
         }
         if (op === 'ps') return ids[service];
         if (op === 'port') return '127.0.0.1:12345';
+        if (op === 'down') {
+          for (const member of ['app', 'db', 'migrate'] as const) active.delete(ids[member]);
+          return '';
+        }
         break;
       }
       case 'wait': {
@@ -181,6 +185,7 @@ async function run(t: TestContext, host: NodeJS.Platform, failure?: Failure, boo
   const load = (file: string) => JSON.parse(readFileSync(join(out, file), 'utf8'));
   assert.deepEqual([...active], []);
   return { calls, checked, bootCalls, builds, launches, override: override!, status: load('status.json'),
+    harnessHashes: existsSync(join(out, 'metadata.json')) ? load('metadata.json').harnessHashes : undefined,
     results: load('results.json'), placement: existsSync(join(out, 'placement.json')) ? load('placement.json').containers as Placement[] : undefined };
 }
 
@@ -189,6 +194,10 @@ test('Linux Move checks the boot setup and saves a live readback for every job c
   assert.equal(r.bootCalls.length, 1);
   assert.deepEqual(r.bootCalls[0].slice(0, 3), ['load/harness-core/boot-796.ts', 'check', '--measurement-user']);
   assert.deepEqual(r.checked, ['db', 'migrate', 'app', 'k6']);
+  for (const file of ['load/harness-core/cpusets.ts', 'load/slice5/ubuntu-options.ts', 'load/harness-core/host-record.ts',
+    'load/harness-core/thermal.ts', 'load/launcher/host-busy.ts']) {
+    assert.match(r.harnessHashes[file], /^[a-f0-9]{64}$/, file);
+  }
   assert.deepEqual(r.placement?.map(row => [row.role, row.configured, row.effective, row.process, row.parent, row.problem]),
     ['server', 'server', 'server', 'client'].map(role => {
       const cpus = (role === 'server' ? server : client).split(',').map(Number);
@@ -222,8 +231,12 @@ for (const failure of ['system.slice', 'wrong cpuset', 'unreadable'] as const) {
     assert.equal(r.status.evidence, false);
     assert.match(r.results.results[0].attempts[0].problem, /^INVALID placement/);
     assert.ok(r.placement?.at(-1)?.problem);
-    assert.ok(r.calls.some(args => args[0] === 'container' && args[1] === 'rm'));
-    if (failure === 'unreadable') assert.ok(r.calls.some(args => args[0] === 'rm' && args[2].endsWith('-k6')));
+    if (failure === 'unreadable') {
+      assert.ok(r.calls.some(args => args[0] === 'container' && args[1] === 'rm'));
+      assert.ok(r.calls.some(args => args[0] === 'rm' && args[2].endsWith('-k6')));
+    } else {
+      assert.ok(r.calls.some(args => args[0] === 'compose' && args[9] === 'down'));
+    }
   });
 }
 

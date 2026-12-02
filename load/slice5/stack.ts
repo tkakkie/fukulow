@@ -72,13 +72,18 @@ export async function startStack(o: { arm?: Arm; id: string; project: string; so
   let app: string, db: string;
   if (migrationGate && o.ubuntu) {
     // Compose normally waits for migrate to exit, which would lose its live cgroup readback.
-    dc(...up, 'db');
-    db = dc('ps', '-q', 'db');
-    o.ubuntu.verify(db, 'server');
-    await startVerifiedMigration(dc, migrationGate, o.ubuntu.verify);
-    dc(...up, '--no-deps', 'app');
-    app = dc('ps', '-q', 'app');
-    o.ubuntu.verify(app, 'server');
+    try {
+      dc(...up, 'db');
+      db = dc('ps', '-q', 'db');
+      o.ubuntu.verify(db, 'server');
+      await startVerifiedMigration(dc, migrationGate, o.ubuntu.verify);
+      dc(...up, '--no-deps', 'app');
+      app = dc('ps', '-q', 'app');
+      o.ubuntu.verify(app, 'server');
+    } catch (error) {
+      try { down(); } catch { /* reported by the caller's cleanup */ }
+      throw error;
+    }
   } else {
     try {
       dc(...up);

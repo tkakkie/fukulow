@@ -299,10 +299,11 @@ export async function main(args?: string[]) {
     const tracked = ['load/seed.ts', 'load/events.ts', 'load/compose.yml', 'load/channel-log.sql', 'load/slice5/stack.ts',
       'load/slice5/fixture.ts', 'load/slice5/judge.ts', 'load/pool-before-after-summary.ts',
       'load/harness-core/stages.ts', 'load/harness-core/host.ts',
-      ...(ubuntu ? ['load/slice5/ubuntu-placement.ts', 'load/slice5/placement-gate.ts', 'load/slice5/child.ts',
+      ...(ubuntu ? ['load/slice5/ubuntu-placement.ts', 'load/slice5/ubuntu-options.ts', 'load/slice5/placement-gate.ts', 'load/slice5/child.ts',
         'load/slice5/ubuntu-host.ts', 'load/harness-core/boot-796.ts', 'load/harness-core/boot-796-files.ts',
-        'load/harness-core/frequency-container-args.ts', 'load/harness-core/frequency-layout.ts'] : []),
-      ...(selection ? ['load/harness-core/host-record.ts', 'load/harness-core/thermal.ts'] : []), ...harnessFiles];
+        'load/harness-core/cpusets.ts', 'load/harness-core/frequency-container-args.ts', 'load/harness-core/frequency-layout.ts',
+        'load/launcher/host-busy.ts'] : []),
+      ...(ubuntu || selection ? ['load/harness-core/host-record.ts', 'load/harness-core/thermal.ts'] : []), ...harnessFiles];
     save(join(output, selection ? 'DIAGNOSTIC-metadata.json' : 'metadata.json'), {
       // Formal metadata keeps its pre-diagnostic key order; a rehearsal says so first.
       ...(selection ? { mode: diagnosticMode, evidence: false, ...(p.rehearsal && { rehearsal: true }),
