@@ -39,3 +39,15 @@ export function checkAssetCompression(fetch: AssetFetch) {
   assert.ok(rows.some(row => row.path.endsWith('.css')), 'bundle includes CSS')
   return rows
 }
+
+export function bundleTransfer(html: string, rows: ReturnType<typeof checkAssetCompression>) {
+  const entry = html.match(/<script\b[^>]*\bsrc="([^"]+\.js)"/)?.[1]
+  const js = rows.find(row => row.path === entry)
+  const wasm = rows.filter(row => row.path.endsWith('.wasm'))
+  assert.ok(js, 'the HTML entry must be present in the measured bundle')
+  assert.equal(wasm.length, 1, 'expected one Wasm asset')
+  return {
+    jsEntry: js, wasm: wasm[0],
+    total: { identity: js.raw + wasm[0].raw, brotli: js.br + wasm[0].br },
+  }
+}

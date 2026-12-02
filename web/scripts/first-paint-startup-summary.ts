@@ -1,3 +1,4 @@
+import { summarizeWasmInit } from './first-paint-startup-init.ts'
 import type { ScheduleResult } from './first-paint-startup-schedule.ts'
 import { FORMAL_ROUNDS, startupCellId, startupCells } from './first-paint-startup-schedule.ts'
 import { SCORED_NAVIGATIONS } from './first-paint-startup-cells.ts'
@@ -117,6 +118,7 @@ export function summarizeStartupMatrix(result: ScheduleResult, rehearsal: boolea
       ...cell, id, validNavigations: runs.length, reachedNavigations: reached.length,
       status: rehearsal ? 'REHEARSAL' : complete ? 'EVALUATED' : 'NOT EVALUATED',
       shortfall: complete ? null : failures, comparisonReason: cell.arm === 'A' ? comparisonReason : null,
+      wasmInitMs: summarizeWasmInit(runs.map((run) => run.wasmInitMs)),
       criteria, timelineVisibleMs: timeline, fcpMs: fcp,
       againstB: cell.arm === 'A' ? {
         reachedNavigations: timelineB.observed, neverReachedNavigations: timelineB.censoredCount,

@@ -1,3 +1,4 @@
+import { summarizeWasmInit } from './first-paint-startup-init.ts'
 import { mkdir } from 'node:fs/promises'
 import { errors, type Browser, type BrowserContext, type Page } from '@playwright/test'
 import type { NetworkProfile } from './first-paint.ts'
@@ -56,6 +57,7 @@ export function summarizeStartupCell(pathLabel: Path['label'], path: string, net
   return {
     pathLabel, path, network, cache: 'warm', runs: runs.length,
     validRuns: valid.length, reachedRuns: valid.filter((run) => run.reachedTimeline).length,
+    wasmInitMs: summarizeWasmInit(valid.map((run) => run.wasmInitMs)),
     fcpMs: cappedStartupTimes(valid.map((run) => run.fcpMs)),
     timelineVisibleMs: cappedStartupTimes(valid.map((run) => run.timelineVisibleMs)),
   }
