@@ -49,6 +49,58 @@ fn matched_1011_is_known_overload() {
 }
 
 #[test]
+fn historical_reconciliation_moves_only_matched_1011_outcomes() {
+    for (events, matched, unmatched) in [
+        (
+            1,
+            1,
+            json!({"close_1011_unmatched": 1, "subscribe_error_reply": 1}),
+        ),
+        (3, 2, json!({"subscribe_error_reply": 1})),
+    ] {
+        let mut outcomes = Outcomes::default();
+        for _ in 0..2 {
+            outcomes.record(&Failure::Close {
+                code: Some(1011),
+                admission: None,
+            });
+        }
+        outcomes.record(&Failure::SubscriptionError);
+        outcomes.reconcile(events);
+        let mut summary = json!({});
+        outcomes.write(&mut summary);
+        assert_eq!(summary["failed_outcomes"], 3);
+        assert_eq!(summary["abnormal_disconnects_by_class"], unmatched);
+        assert_eq!(
+            summary["outcome_classes"]["known_overload"],
+            json!({"total": matched, "by_subclass": {"close_1011_reconciled": matched}})
+        );
+    }
+}
+
+#[test]
+fn handshake_uses_refusal_evidence_over_the_503_body() {
+    for (evidence, opposite_body, expected) in [
+        (
+            "socket_limit",
+            r#"{"error":"shutting_down"}"#,
+            (Class::IntendedRefusal, "http_503_socket_limit"),
+        ),
+        (
+            "shutting_down",
+            r#"{"error":"socket_limit"}"#,
+            (Class::KnownOverload, "http_503_shutting_down"),
+        ),
+    ] {
+        for body in [None, Some(opposite_body.as_bytes().to_vec())] {
+            let response = Response::builder().status(503).body(body).unwrap();
+            let handshake = Handshake::from_error(Error::Http(Box::new(response)), Some(evidence));
+            assert_eq!(classify(&Failure::Handshake(handshake)), expected);
+        }
+    }
+}
+
+#[test]
 fn close_4029_is_intended() {
     assert_eq!(
         classify(&Failure::Close {

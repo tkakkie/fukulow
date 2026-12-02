@@ -25,6 +25,7 @@ export function throughputRate(text: string, workers: number, rounds: number): n
     row.workers !== workers || row.rounds !== rounds || row.successes !== workers * rounds ||
     row.subscription_errors !== 0 || row.handshake_errors !== 0 || row.abnormal_disconnects !== 0 ||
     row.intended_refusals?.total !== 0 || (row.admission_rejections_1011 ?? 0) !== 0 ||
+    (row.delivery_loss ?? 0) !== 0 || (row.authorization_violations ?? 0) !== 0 ||
     !Number.isFinite(row.successes_per_s) || row.successes_per_s <= 0) {
     throw new Error('incomplete or failed throughput sample');
   }

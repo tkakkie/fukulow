@@ -1,6 +1,7 @@
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { appendFileSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { constants, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { git, installProbe, oldProbe, portedTest, prepareOldProbe } from './reconnect-212/backport.ts';
@@ -37,7 +38,20 @@ if (values.backport) {
   if (values.run) {
     const out = resolve(values.out);
     if (!process.env.DATABASE_URL) throw new Error('set DATABASE_URL to disposable PostgreSQL');
-    run(commits, out);
+    const stop = new AbortController();
+    for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+      process.on(signal, () => {
+        if (stop.signal.aborted) return;
+        process.exitCode = 128 + constants.signals[signal];
+        stop.abort();
+      });
+    }
+    try {
+      await run(commits, out, stop.signal);
+    } catch (error) {
+      if (!stop.signal.aborted) throw error;
+      if (error !== stop.signal.reason) console.error(error);
+    }
   } else {
     console.log(JSON.stringify({ dry_run: true, mode: 'throughput', from, to, runs_per_commit: 3,
       commits: commits.length, drop_threshold: 0.05, out: values.out }));
@@ -50,7 +64,7 @@ function size(name: string, fallback: number): number {
   return value;
 }
 
-function run(commits: string[], out: string): void {
+async function run(commits: string[], out: string, signal: AbortSignal): Promise<void> {
   const workers = size('WORKERS', 128);
   const rounds = size('ATTEMPTS', 40);
   const env = {
@@ -74,10 +88,13 @@ function run(commits: string[], out: string): void {
     try {
       for (const commit of commits) {
         const worktree = join(scratch, 'checkout');
-        git(root, 'worktree', 'add', '--detach', worktree, commit);
         try {
+          git(root, 'worktree', 'add', '--detach', worktree, commit);
           installProbe(worktree);
-          const samples = [1, 2, 3].map(index => measure(worktree, join(out, `${commit}-${index}.log`), env, workers, rounds));
+          const samples: number[] = [];
+          for (const index of [1, 2, 3]) {
+            samples.push(await measure(worktree, join(out, `${commit}-${index}.log`), env, workers, rounds, signal));
+          }
           const median = medianOfThree(samples);
           const row = JSON.stringify({ commit, workers, rounds, samples, median_successes_per_s: median,
             previous_median_successes_per_s: previous, ...comparison(previous, median) });
@@ -85,26 +102,50 @@ function run(commits: string[], out: string): void {
           console.log(row);
           previous = median;
         } finally {
-          git(root, 'worktree', 'remove', '--force', worktree);
+          if (existsSync(join(worktree, '.git'))) git(root, 'worktree', 'remove', '--force', worktree);
         }
       }
     } finally {
       rmSync(scratch, { recursive: true, force: true });
     }
   } finally {
-    closeSync(lock);
-    rmSync(primaryBusy);
+    try {
+      closeSync(lock);
+    } finally {
+      rmSync(primaryBusy, { force: true });
+    }
   }
 }
 
-function measure(worktree: string, log: string, env: NodeJS.ProcessEnv, workers: number, rounds: number): number {
+async function measure(worktree: string, log: string, env: NodeJS.ProcessEnv, workers: number, rounds: number,
+  signal: AbortSignal): Promise<number> {
+  signal.throwIfAborted();
   const fd = openSync(log, 'wx');
   try {
-    const result = spawnSync('cargo', ['test', '--release', '--locked', '-p', 'fukulow-server', '--lib',
+    const cargo = spawn('cargo', ['test', '--release', '--locked', '-p', 'fukulow-server', '--lib',
       portedTest, '--', '--ignored', '--exact', '--nocapture'], {
-      cwd: worktree, env, stdio: ['ignore', fd, fd],
+      cwd: worktree, env, detached: true, stdio: ['ignore', fd, fd],
     });
-    if (result.status !== 0) throw new Error(`probe failed, see ${log}`, { cause: result.error ?? result.signal });
+    const stopCargo = () => {
+      if (!cargo.pid) return;
+      // Cargo can have compiler or test children using the checkout and the database.
+      try {
+        process.kill(-cargo.pid, 'SIGKILL');
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') console.error(error);
+      }
+    };
+    signal.addEventListener('abort', stopCargo, { once: true });
+    try {
+      const [status, terminatedBy] = await once(cargo, 'exit');
+      signal.throwIfAborted();
+      if (status !== 0) throw new Error(`cargo exited with ${status ?? terminatedBy}`);
+    } catch (error) {
+      signal.throwIfAborted();
+      throw new Error(`probe failed, see ${log}`, { cause: error });
+    } finally {
+      signal.removeEventListener('abort', stopCargo);
+    }
   } finally {
     closeSync(fd);
   }

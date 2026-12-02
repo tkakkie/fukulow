@@ -15,6 +15,10 @@ pub(super) fn evaluate(summary: &Value) -> Value {
         checks[key] = check(summary[key].clone(), json!(0));
     }
     checks["invalid"] = check(summary["invalid"].clone(), json!(false));
+    if summary["phase"] == "throughput" {
+        checks["completed"] = check(summary["completed"].clone(), json!(true));
+        checks["failed_outcomes"] = check(summary["failed_outcomes"].clone(), json!(0));
+    }
     if recovery {
         for key in ["recovered_clients", "live_deliveries"] {
             checks[key] = check(summary[key].clone(), json!(FORMAL_CLIENTS));
@@ -63,6 +67,25 @@ pub(super) fn evaluate(summary: &Value) -> Value {
 
 fn check(actual: Value, expected: Value) -> Value {
     json!({"pass": actual == expected, "actual": actual, "expected": expected})
+}
+
+#[test]
+fn throughput_requires_completion_without_failed_outcomes() {
+    let mut summary = json!({
+        "phase": "throughput", "invalid": false, "completed": true, "failed_outcomes": 0,
+        "subscription_errors": 0, "unexplained_abnormal": 0, "delivery_loss": 0,
+        "authorization_violations": 0,
+    });
+    assert_eq!(evaluate(&summary)["pass"], true);
+    summary["completed"] = json!(false);
+    assert_eq!(evaluate(&summary)["pass"], false, "incomplete throughput");
+    summary["completed"] = json!(true);
+    summary["failed_outcomes"] = json!(1);
+    assert_eq!(
+        evaluate(&summary)["pass"],
+        false,
+        "failed throughput outcome"
+    );
 }
 
 #[test]

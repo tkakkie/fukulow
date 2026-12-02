@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,7 +11,13 @@ export const portedTest = 'realtime::tests::reconnect_probe::measure_popular_cha
 export const legacyTest = 'realtime::tests::watermark_measurement::measure_popular_channel_watermark_reconnects';
 
 export function git(root: string, ...args: string[]): string {
-  return execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
+  // Let synchronous worktree operations finish before the driver handles a terminal signal.
+  const options = { cwd: root, encoding: 'utf8' as const, detached: true };
+  const result = spawnSync('git', args, options);
+  if (result.status !== 0) {
+    throw new Error(result.stderr?.trim() || `git ${args[0]} failed`, { cause: result.error ?? result.signal });
+  }
+  return result.stdout.trim();
 }
 
 function has(worktree: string, text: string, ...paths: string[]): boolean {
@@ -113,15 +119,16 @@ export function installProbe(worktree: string): void {
 
 export function prepareOldProbe(root: string, worktree: string): void {
   git(root, 'worktree', 'add', '--detach', worktree, oldProbe);
-  installProbe(worktree);
-  replace(join(worktree, 'server/src/messages/admission.rs'),
-    'const CHANNEL_WATERMARK_CAP: usize = 2;', 'const CHANNEL_WATERMARK_CAP: usize = 4;');
-  const legacy = join(worktree, tests, 'watermark_measurement.rs');
-  replace(legacy, 'use super::*;', `use super::*;
+  try {
+    installProbe(worktree);
+    replace(join(worktree, 'server/src/messages/admission.rs'),
+      'const CHANNEL_WATERMARK_CAP: usize = 2;', 'const CHANNEL_WATERMARK_CAP: usize = 4;');
+    const legacy = join(worktree, tests, 'watermark_measurement.rs');
+    replace(legacy, 'use super::*;', `use super::*;
 
 #[path = "reconnect_probe/pg_statements.rs"]
 mod pg_statements;`);
-  replace(legacy, 'let workers = 128;\n        let rounds = 40;', `let workers = std::env::var("WORKERS").map_or(128, |value| value.parse().unwrap());
+    replace(legacy, 'let workers = 128;\n        let rounds = 40;', `let workers = std::env::var("WORKERS").map_or(128, |value| value.parse().unwrap());
         let rounds = std::env::var("ATTEMPTS").map_or(40, |value| value.parse().unwrap());
         assert!(workers > 0 && rounds > 0);
         let capture = if std::env::var("RECONNECT_PG_STAT_STATEMENTS").as_deref() == Ok("1") {
@@ -129,8 +136,8 @@ mod pg_statements;`);
         } else {
             None
         };`);
-  replace(legacy, 'stats.report("throughput", start.elapsed());',
-    `let elapsed = start.elapsed();
+    replace(legacy, 'stats.report("throughput", start.elapsed());',
+      `let elapsed = start.elapsed();
         let capture = match capture {
             Some(capture) => capture.finish(stats.latencies.len()).await,
             None => serde_json::Value::Null,
@@ -141,4 +148,8 @@ mod pg_statements;`);
             "phase": "throughput",
             "pg_stat_statements": capture,
         }));`);
+  } catch (error) {
+    git(root, 'worktree', 'remove', '--force', worktree);
+    throw error;
+  }
 }
