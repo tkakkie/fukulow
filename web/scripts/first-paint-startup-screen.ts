@@ -1,3 +1,4 @@
+import { WASM_INIT_MARK } from './first-paint-startup-init.ts'
 import type { AssetTiming } from './first-paint-startup-treatment.ts'
 
 export const STARTUP_REACH_CAP_MS = 20_000
@@ -35,18 +36,20 @@ export function classifyStartupScreen(doc: Document, timelineVisible: boolean): 
 }
 
 export function startupScreenScript() {
-  return `(${installStartupScreen.toString()})(${classifyStartupScreen.toString()}, ${SCREEN_SAMPLE_MS}, ${STARTUP_REACH_CAP_MS})`
+  return `(${installStartupScreen.toString()})(${classifyStartupScreen.toString()}, ${SCREEN_SAMPLE_MS}, ${STARTUP_REACH_CAP_MS}, ${JSON.stringify(WASM_INIT_MARK)})`
 }
 
 function installStartupScreen(
   classify: typeof classifyStartupScreen,
   intervalMs: number,
   capMs: number,
+  wasmInitMark: string,
 ) {
   if (window !== window.top) return
   const scope = window as unknown as {
     __fp345?: { timelineVisibleMs: number | null }
     __fpStartupSample: (sample: ScreenSample) => Promise<void>
+    __fpStartupWasmInit: (ms: number) => Promise<void>
     __fpStartupFcp: (ms: number) => Promise<void>
     __fpStartupAssets: (assets: ObservedAsset[]) => Promise<void>
   }
@@ -77,6 +80,13 @@ function installStartupScreen(
     })
     if (assets.length) void scope.__fpStartupAssets(assets).catch(() => {})
   }).observe({ type: 'resource', buffered: true })
+
+  new PerformanceObserver((list, observer) => {
+    const entry = list.getEntriesByName(wasmInitMark)[0]
+    if (!entry) return
+    void scope.__fpStartupWasmInit(entry.startTime).catch(() => {})
+    observer.disconnect()
+  }).observe({ type: 'mark', buffered: true })
 
   new PerformanceObserver((list, observer) => {
     const entry = list.getEntriesByName('first-contentful-paint')[0]

@@ -22,7 +22,7 @@ const gzipBytes = 73_743
 function fixture(t: TestContext, headBudget: object = { gzipCapBytes: gzipBytes }) {
   const root = mkdtempSync(join(tmpdir(), 'fukulow-wasm-budget-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  for (const script of ['check-wasm-budget.ts', 'check-wasm-budget-raise.ts']) {
+  for (const script of ['check-wasm-budget.ts', 'check-wasm-budget-raise.ts', 'wasm-build-asset.mts']) {
     copyFileSync(join(import.meta.dirname, script), join(root, script))
   }
   writeFileSync(join(root, 'wasm-budget.json'), JSON.stringify(headBudget))

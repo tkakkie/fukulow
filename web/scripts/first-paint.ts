@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url'
 import { chromium, request as pwRequest } from '@playwright/test'
 import { applyChannelFirstVisitSetup, verifyChannelFirstVisitSetup } from './first-paint-channel-first-visit-setup.ts'
 import { collectAccessSwitchBackCells, validateAccessSwitchBackConfig } from './first-paint-switch-back-cells.ts'
+import { WASM_INIT_MARK, wasmInitDuration } from './first-paint-startup-init.ts'
 import { collectStartupFaultCells, primeStartupCache, startupCaptureConfig } from './first-paint-startup-cells.ts'
 import { startStartupProxy } from './first-paint-startup-fault.ts'
 import type { StartupFetch } from './first-paint-startup-path.ts'
@@ -1019,9 +1020,12 @@ export async function extractRunMetricsInPage(args: {
   expectedOrg: string
   expectedChannel: string
   settleTimeoutMs: number
+  wasmInitMark?: string
 }): Promise<
   Omit<RunMetrics, 'directoryStartMs' | 'authorLookupStartMs' | 'channelReads'> & {
     channelReadMarks: CapturedReadMark[] | null
+    wasmResponseEnd?: number
+    wasmInitResolved?: number
   }
 > {
   type RawApiCall = {
@@ -1064,8 +1068,12 @@ export async function extractRunMetricsInPage(args: {
   // so labelled reads issued during the settle wait never become orphan marks.
   const trackedCalls = [...s.apiCalls]
   let channelReadMarks: CapturedReadMark[] | null = null
+  let wasmInitResolved: number | undefined
   try {
     if (typeof performance !== 'undefined' && typeof performance.getEntriesByName === 'function') {
+      if (args.wasmInitMark !== undefined) {
+        wasmInitResolved = performance.getEntriesByName(args.wasmInitMark, 'mark')[0]?.startTime
+      }
       channelReadMarks = performance.getEntriesByName('fukulow:read:channels', 'mark').map((entry) => {
         const detail = (entry as PerformanceMark).detail as { id?: unknown; reasons?: unknown } | null | undefined
         return {
@@ -1181,6 +1189,8 @@ export async function extractRunMetricsInPage(args: {
     jsEndMs: Number(jsEndMs.toFixed(2)),
     cssEndMs: Number(cssEndMs.toFixed(2)),
     wasmEndMs: Number(wasmEndMs.toFixed(2)),
+    wasmResponseEnd: wasmResources.length === 1 ? wasmResources[0].responseEnd : undefined,
+    wasmInitResolved,
     assetsEndMs: Number(assetsEndMs.toFixed(2)),
     assetsTransferBytes,
     appMountMs: Number(s.appMountMs.toFixed(2)),
@@ -1218,16 +1228,18 @@ export async function collectRunMetrics(
     primaryTimeoutMs: options.primaryTimeoutMs,
     diagnosticTimeoutMs: options.diagnosticTimeoutMs,
   })
-  const { channelReadMarks, ...rawMetrics } = await page.evaluate(extractRunMetricsInPage, {
+  const { channelReadMarks, wasmResponseEnd, wasmInitResolved, ...rawMetrics } = await page.evaluate(extractRunMetricsInPage, {
     run: options.runNumber,
     expectedOrg: options.expectedOrg ?? orgId,
     expectedChannel: options.expectedChannel ?? hotChannelId,
     settleTimeoutMs: remainingDiagnosticMs,
+    wasmInitMark: WASM_INIT_MARK,
   })
   const { directoryStartMs, authorLookupStartMs } = findDiagnosticStarts(rawMetrics.apiCalls)
   const channelReads = classifyChannelReads(rawMetrics.apiCalls, channelReadMarks)
   return {
     ...rawMetrics,
+    ...(wasmInitResolved === undefined ? {} : { wasmInitMs: wasmInitDuration(wasmInitResolved, wasmResponseEnd) }),
     directoryStartMs,
     authorLookupStartMs,
     channelReads,
