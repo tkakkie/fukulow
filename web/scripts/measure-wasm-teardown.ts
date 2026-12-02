@@ -99,15 +99,17 @@ export async function measureTeardown(
     const samples: number[] = []
     const input: Input = { type }
     for (let trial = 0; trial < TEARDOWN_WARMUPS + TEARDOWN_REPETITIONS; trial++) {
-      const setup = seedTeardownCore(createCore, channelsCount, makeMessage)
-      const before = setup.core.get()
-      const start = performance.now()
-      const result = setup.core.step(input)
-      const elapsedUs = (performance.now() - start) * 1000
-      assertTeardown(setup, type, result, before)
-      if (trial >= TEARDOWN_WARMUPS) samples.push(elapsedUs)
+      {
+        const setup = seedTeardownCore(createCore, channelsCount, makeMessage)
+        const before = setup.core.get()
+        const start = performance.now()
+        const result = setup.core.step(input)
+        const elapsedUs = (performance.now() - start) * 1000
+        assertTeardown(setup, type, result, before)
+        if (trial >= TEARDOWN_WARMUPS) samples.push(elapsedUs)
+      }
+      await releaseCores()
     }
-    await releaseCores()
     emit({ type: 'teardown', subCase: type, channelsCount, warmups: TEARDOWN_WARMUPS,
       repetitions: TEARDOWN_REPETITIONS, unit: 'us', samples, ...summarizeSamples(samples) })
   }
