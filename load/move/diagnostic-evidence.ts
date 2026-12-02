@@ -1,4 +1,5 @@
 import { diagnosticScenarios as scenarios, diagnosticStream, timestamp as time } from './diagnostic-stream.ts';
+import { requestScenario, type ClientOutcome, type Dispatch, type ServerOutcome } from './diagnostic-requests.ts';
 
 export const diagnosticScope = {
   sendLane: 'Main-timeline sends',
@@ -60,7 +61,7 @@ const member = <T extends string>(list: readonly T[], input: unknown): input is 
 
 export type Organizations = { partD: string; reader: string };
 type Timing = { at: number; lane: ServerLane; phase: typeof phases[number]; us: number; interrupted: boolean;
-  requestId?: number; sendChildren?: number };
+  requestId?: number; diagnosticId?: string; sendChildren?: number };
 type PhaseSummary = ReturnType<typeof distributions> & { interrupted: number; incomplete?: number };
 
 function serverLane(lane: unknown, organization: unknown, organizations?: Organizations): ServerLane | undefined {
@@ -77,34 +78,39 @@ const routes = {
   'POST /api/v1/orgs/{org}/channels/{id}/messages': 'send',
   'POST /api/v1/orgs/{org}/channels/{id}/messages/{message_id}/move': 'move',
   'GET /api/v1/orgs/{org}/channels/{id}/topics': 'topics',
-  'GET /api/v1/orgs/{org}/channels': 'channelLists',
+  'GET /api/v1/orgs/{org}/channels': 'channels',
 } as const;
 
-// The completion log has no Organization. Its two Channel-list workloads share one route;
-// the diagnostic 503 and sampled phase records carry the lane's Organization.
 export function appEvidence(log: string, organizations?: Organizations, window?: Window) {
   const timing: Timing[] = [];
   const unavailable: { at: number; lane: ServerLane; reason: typeof reasons[number] }[] = [];
-  const completed: Record<string, Record<string, number>> = {};
-  const completionWindows: Record<string, Window> = {};
+  const requests: ServerOutcome[] = [];
   let invalidLines = 0, outsideWindow = 0;
   for (const line of log.split('\n')) {
     if (!line.includes('move_diag_') && !line.includes('http_completed')) continue;
     let entry: Record<string, unknown>;
     try { entry = parseLine(line); } catch { invalidLines++; continue; }
     const at = time(entry.timestamp);
-    const { event, lane: tagged, organization, phase, us, interrupted, reason, request_id, send_children } = object(entry.fields);
-    if (event === 'http_completed') {
-      const { method, route, status } = object(entry.span);
-      const lane = routes[`${method} ${route}` as keyof typeof routes];
-      if (!lane) continue;
-      if (!Number.isFinite(at) || !integer(status)) { invalidLines++; continue; }
-      if (!inside(at, window)) { outsideWindow++; continue; }
-      const observed = completionWindows[lane] ??= { start: at, end: at };
-      observed.start = Math.min(observed.start, at);
-      observed.end = Math.max(observed.end, at);
-      const statuses = completed[lane] ??= {};
-      statuses[status] = (statuses[status] ?? 0) + 1;
+    const { event, lane: tagged, organization, phase, us, interrupted, reason, request_id, diagnostic_id, send_children } = object(entry.fields);
+    if (event === 'http_completed' || event === 'move_diag_cancelled') {
+      const span = object(entry.span);
+      const { method, route, diagnostic_id: id, diagnostic_organization: org } = span;
+      const routeLane = routes[`${method} ${route}` as keyof typeof routes];
+      if (!routeLane) continue;
+      const lane = serverLane(routeLane, org, organizations);
+      const cancelled = event === 'move_diag_cancelled';
+      const status = cancelled ? 0 : span.status;
+      const terminalReason = cancelled ? reason : span.diagnostic_reason;
+      const validReason = cancelled ? terminalReason === 'handler_dropped'
+        : (status !== 503 && terminalReason === 'response') || member(reasons, terminalReason);
+      if (typeof id !== 'string' || !requestScenario(id) || !lane || !Number.isFinite(at) ||
+          !integer(status) || (!cancelled && (status < 100 || status > 599)) || !validReason) {
+        invalidLines++;
+        continue;
+      }
+      if (!inside(at, window)) outsideWindow++;
+      requests.push({ id, lane, at, status, reason: terminalReason as string });
+      if (status === 503 && member(reasons, terminalReason)) unavailable.push({ at, lane, reason: terminalReason });
       continue;
     }
     const lane = serverLane(tagged, organization, organizations);
@@ -112,9 +118,8 @@ export function appEvidence(log: string, organizations?: Organizations, window?:
     if (!inside(at, window)) { outsideWindow++; continue; }
     if (event === 'move_diag_timing' && member(phases, phase) && nonnegative(us) && typeof interrupted === 'boolean') {
       timing.push({ at, lane, phase, us, interrupted, requestId: integer(request_id) ? request_id : undefined,
+        diagnosticId: typeof diagnostic_id === 'string' && requestScenario(diagnostic_id) ? diagnostic_id : undefined,
         sendChildren: integer(send_children) ? send_children : undefined });
-    } else if (event === 'move_diag_503' && member(reasons, reason)) {
-      unavailable.push({ at, lane, reason });
     } else {
       invalidLines++;
     }
@@ -130,7 +135,7 @@ export function appEvidence(log: string, organizations?: Organizations, window?:
   const send = sendBreakdown(timing);
   if (send) byLane.send.phasesUs.send_unattributed = send;
   return {
-    timing, unavailable, byLane, completed, completionWindows, invalidLines, outsideWindow,
+    timing, unavailable, byLane, requests, invalidLines, outsideWindow,
     writeUnavailable: unavailable.filter(sample => member(lanes, sample.lane)).length,
   };
 }
@@ -213,30 +218,46 @@ export async function k6Evidence(lines: AsyncIterable<string>, fusedRank = false
   const busy: Record<Lane, { at: number; change: number }[]> = { send: [], move: [] };
   const completed503: Record<Scenario, number> = Object.fromEntries(scenarios.map(s => [s, 0])) as Record<Scenario, number>;
   const stream = diagnosticStream(fusedRank);
-  const sendTimeouts: number[] = [];
+  const requestDispatches: Dispatch[] = [];
+  const requestOutcomes: ClientOutcome[] = [];
+  let invalidRequests = 0;
   for await (const line of lines) {
     stream.add(line);
-    const match = /"metric"\s*:\s*"(vus|vus_max|dropped_iterations|iteration_duration|http_reqs|move_request_dispatch|move_clientTimeouts)"/.exec(line);
+    const match = /"metric"\s*:\s*"(vus|vus_max|dropped_iterations|iteration_duration|http_reqs|move_request_dispatch|move_request_outcome_ms)"/.exec(line);
     if (!match) continue;
     let point;
     try { point = parseLine(line); } catch (error) {
-      if (match[1] !== 'move_request_dispatch') throw error;
+      if (!match[1].startsWith('move_request_')) throw error;
+      invalidRequests++;
       continue;
     }
     const { type, metric, data } = point;
-    if (type !== 'Point') continue;
+    if (type === 'Metric') continue;
     const { time: timestamp, value, tags } = object(data);
     const at = time(timestamp);
-    const { scenario, status } = object(tags);
+    const { scenario, status, diagnostic_id: id, terminal } = object(tags);
+    if (metric === 'move_request_dispatch' || metric === 'move_request_outcome_ms') {
+      const valid = type === 'Point' && Number.isFinite(at) && member(scenarios, scenario) &&
+        typeof id === 'string' && requestScenario(id) === scenario;
+      if (!valid) { invalidRequests++; continue; }
+      if (metric === 'move_request_dispatch' && value === 1) {
+        requestDispatches.push({ id, scenario, at });
+        const group = dispatches[scenario] ??= { count: 0, firstMs: at, lastMs: at };
+        group.count++;
+        group.firstMs = Math.min(group.firstMs, at);
+        group.lastMs = Math.max(group.lastMs, at);
+      } else if (metric === 'move_request_outcome_ms' && nonnegative(value) && typeof status === 'string' &&
+          (/^[1-5]\d\d$/.test(status) && terminal === 'response' || status === '0' &&
+            (terminal === 'timeout' || terminal === 'cancelled' || terminal === 'transport_error'))) {
+        requestOutcomes.push({ id, scenario, at, status: Number(status), terminal, durationMs: value });
+      } else {
+        invalidRequests++;
+      }
+      continue;
+    }
+    if (type !== 'Point') continue;
     if (!Number.isFinite(at) || !nonnegative(value)) continue;
-    if (metric === 'move_clientTimeouts' && scenario === 'send' && value === 1) {
-      sendTimeouts.push(at);
-    } else if (metric === 'move_request_dispatch' && value === 1 && member(scenarios, scenario)) {
-      const group = dispatches[scenario] ??= { count: 0, firstMs: at, lastMs: at };
-      group.count++;
-      group.firstMs = Math.min(group.firstMs, at);
-      group.lastMs = Math.max(group.lastMs, at);
-    } else if ((metric === 'vus' || metric === 'vus_max') && integer(value)) {
+    if ((metric === 'vus' || metric === 'vus_max') && integer(value)) {
       const sample = vus.get(at) ?? { at };
       sample[metric === 'vus' ? 'active' : 'allocated'] = value;
       vus.set(at, sample);
@@ -258,7 +279,8 @@ export async function k6Evidence(lines: AsyncIterable<string>, fusedRank = false
       activeAtDrop.set(drop, inFlight);
     }
   }
-  return { stream: stream.finish(), dispatches, vus: [...vus.values()].sort((a, b) => a.at - b.at), completed503, sendTimeouts,
+  return { stream: stream.finish(), dispatches, vus: [...vus.values()].sort((a, b) => a.at - b.at), completed503,
+    requestDispatches, requestOutcomes, invalidRequests,
     drops: drops.map(drop => ({ ...drop, reconstructedWriteIterationsInFlight: activeAtDrop.get(drop) ?? null })) };
 }
 

@@ -4,7 +4,7 @@ import { appEvidence, k6Evidence, parseStatements, requiredReadPhases } from './
 import { diagnosticCounters } from './diagnostic-stream.ts';
 import { diagnosticRunComplete, reconcileDiagnostic, statementProblems } from './diagnostic-reconcile.ts';
 import { appLogAnchor, retainedAppLog, selectVmClockReading } from './diagnostic.ts';
-import { rehearsalPlan, type Step } from './plan.ts';
+import { rehearsalPlan, stepId, type Step } from './plan.ts';
 import { remainingArmsSkipped } from './diagnostic-mode.ts';
 import { canRerun, statusFlags } from './run.ts';
 import { renderDiagnostic } from './report.ts';
@@ -20,13 +20,16 @@ const organizations = { partD: 'a', reader: 'b' };
 const phase = (lane: string, name: string, fields = {}) => event({ event: 'move_diag_timing', lane,
   phase: name, us: 10, interrupted: false, ...fields });
 const event = (fields: object, more = {}) => JSON.stringify({ timestamp: iso(at + 100), fields, ...more });
-const reject = (lane: string, reason = 'channel_queue_full') => event({ event: 'move_diag_503', lane, reason });
 const route = { send: ['POST', '/api/v1/orgs/{org}/channels/{id}/messages'],
   move: ['POST', '/api/v1/orgs/{org}/channels/{id}/messages/{message_id}/move'],
   topics: ['GET', '/api/v1/orgs/{org}/channels/{id}/topics'],
   reader: ['GET', '/api/v1/orgs/{org}/channels'], channels: ['GET', '/api/v1/orgs/{org}/channels'] } as const;
-const complete = (lane: keyof typeof route, status: number) =>
-  event({ event: 'http_completed' }, { span: { method: route[lane][0], route: route[lane][1], status } });
+const complete = (lane: keyof typeof route, status: number, id: string, reason = 'response') =>
+  event({ event: 'http_completed' }, { span: {
+    method: route[lane][0], route: route[lane][1], status, diagnostic_id: id, diagnostic_reason: reason,
+    diagnostic_organization: lane === 'reader' ? organizations.reader : organizations.partD,
+  } });
+const requestId = (arm: Step, scenario: string, iteration: number) => `${stepId(arm)}-${scenario}-${iteration}`;
 
 async function fixture(arm = step, send: { attempted: number; rejected503: number; dropped: number; samples: number; early503?: number; clientTimeouts?: number } =
   { attempted: 19, rejected503: 2, dropped: 1, samples: 1 }) {
@@ -49,15 +52,26 @@ async function fixture(arm = step, send: { attempted: number; rejected503: numbe
   const timeoutAt = at + 11_000;
   const points: string[] = [];
   const log: string[] = [];
-  const point = (metric: string, value: number, scenario?: string, status?: string, when = at + 100) => {
-    points.push(JSON.stringify({ type: 'Point', metric, data: { time: iso(when), value, tags: { scenario, status } } }));
+  const point = (metric: string, value: number, scenario?: string, status?: string, when = at + 100, tags = {}) => {
+    points.push(JSON.stringify({ type: 'Point', metric, data: { time: iso(when), value, tags: { scenario, status, ...tags } } }));
   };
+  const nextIteration: Record<string, number> = {};
   const attempts = (scenario: string, n: number, code: string, when?: number) => {
     for (let i = 0; i < n; i++) {
       point('iterations', 1, scenario, undefined, when);
       point('iteration_duration', 1, scenario, undefined, when);
       point('http_reqs', 1, scenario, code, when);
-      if (scenario.startsWith('topic')) point('move_topic_reads', 1, scenario);
+      const lane = scenario.startsWith('topic') ? 'topics' : scenario as keyof typeof route;
+      if (lane === 'topics') point('move_topic_reads', 1, scenario);
+      const iteration = nextIteration[scenario] ?? 0;
+      nextIteration[scenario] = iteration + 1;
+      const id = requestId(arm, scenario, iteration);
+      point('move_request_dispatch', 1, scenario, undefined, undefined, { diagnostic_id: id });
+      point('move_request_outcome_ms', 1, scenario, code, when, { diagnostic_id: id, terminal: code === '0' ? 'timeout' : 'response' });
+      if (code !== '0') {
+        const reason = code !== '503' ? 'response' : lane === 'send' && i < (send.early503 ?? 0) ? 'limiter_pending_cap' : 'channel_queue_full';
+        log.push(complete(lane, Number(code), id, reason));
+      }
     }
   };
   for (const [name, row] of Object.entries(summary.lanes)) {
@@ -74,14 +88,7 @@ async function fixture(arm = step, send: { attempted: number; rejected503: numbe
       for (let i = 0; i < row.attempted; i++)
         point(`move_${counter}`, Number(i < row[counter]), label, undefined, counter === 'clientTimeouts' && i < row[counter] ? timeoutAt : undefined);
     }
-    for (let i = 0; i < row.accepted; i++) {
-      point('move_success_ms', 1, label);
-      log.push(complete(label, Number(code)));
-    }
-    for (let i = 0; i < row.rejected503; i++) {
-      const reason = label === 'send' && i < (send.early503 ?? 0) ? 'limiter_pending_cap' : 'channel_queue_full';
-      log.push(reject(label, reason), complete(label, 503));
-    }
+    for (let i = 0; i < row.accepted; i++) point('move_success_ms', 1, label);
   }
   for (let i = 0; i < 4; i++) {
     point('move_scenario_start_ms', at, `topic${i}`, undefined, at);
@@ -100,7 +107,8 @@ async function fixture(arm = step, send: { attempted: number; rejected503: numbe
   if (arm.arm === 'move') log.push(phase('move', 'move_access_sql'), phase('move', 'move_chain_lookup'),
     ...Array.from({ length: 18 }, () => phase('move', 'move_apply')));
   if (sendLane.clientTimeouts) log.push(event({ event: 'move_diag_timing', lane: 'send', phase: 'channel_admission_wait',
-    us: 12_000_000, interrupted: false }, { timestamp: iso(at + 14_000) }));
+    us: 12_000_000, interrupted: false, diagnostic_id: requestId(arm, 'send', send.attempted - 1) },
+  { timestamp: iso(at + 14_000) }));
   const app = { ...appEvidence(log.join('\n'), organizations), anchorRetained: true, truncationSigns: 0 };
   async function* lines() { yield* points; }
   const groups = ['send_insert', 'channel_advisory_write', 'move_update', 'move_chain_lookup',
@@ -131,23 +139,22 @@ test('matched send timeout gets its own report state and still fails the origina
   const { capture, check } = await fixture(baseline, { attempted: 19, rejected503: 2, dropped: 1, samples: 1, clientTimeouts: 1 });
   const result = check();
   assert.deepEqual(result.sendTimeout, { state: 'client timeout, server work continued', clientTimeouts: 1,
-    longWaits: 1, matches: [{ timeoutAtMs: at + 11_000, waitStartMs: at + 2_000, waitEndMs: at + 14_000 }], collectorFault: false });
-  const mismatch = 'app completion trace disagrees with k6 for Main-timeline sends';
+    longWaits: 1, matches: [{ id: requestId(baseline, 'send', 18), timeoutAtMs: at + 11_000, waitStartMs: at + 2_000, waitEndMs: at + 14_000 }], collectorFault: false });
+  const mismatch = 'app request outcomes disagree with k6 for Main-timeline sends';
   assert.deepEqual(result.problems, [mismatch]);
   assert.equal(diagnosticRunComplete(true, 1, [result]), false);
   assert.equal(remainingArmsSkipped(true, mismatch), true);
-  capture.app.completed.send[201]--;
+  capture.app.requests.splice(capture.app.requests.findIndex(request => request.lane === 'send' && request.status === 201), 1);
   const withCollectorFault = check();
   assert.equal(withCollectorFault.sendTimeout.matches.length, 1);
   assert.equal(withCollectorFault.sendTimeout.collectorFault, true);
 });
 
-test('per-lane 503 reconciliation rejects equal aggregate totals that hide a missing write-lane event', async () => {
+test('an equal-status 503 on the wrong lane is a mismatch', async () => {
   const { capture, check } = await fixture();
-  capture.app.unavailable.find(sample => sample.lane === 'move')!.lane = 'send';
-  assert.match(check().problems.join(), /app HTTP 503 count or window disagrees \(app 3, k6 2\)/);
-  assert.match(check().problems.join(), /app HTTP 503 count or window disagrees \(app 0, k6 1\)/);
-  assert.ok(check().checks.some(row => row.metric.startsWith('Main-timeline sends client') && row.status === 'NOT EVALUATED'));
+  capture.app.requests.find(request => request.lane === 'move' && request.status === 503)!.lane = 'send';
+  assert.match(check().problems.join(), /app request outcomes disagree with k6 for Move/);
+  assert.equal(check().requestOutcomes.exceptions.at(0)?.classification, 'mismatched status');
 });
 
 test('send sample coverage rejects short traces despite many queue-full 503s', async () => {
@@ -167,12 +174,12 @@ test('collector reconciliation rejects out-of-window points and incomplete app c
   const { capture, check } = await fixture();
   capture.k6.stream.series.move.iteration_duration.count--;
   capture.k6.stream.series.send.dropped_iterations.last = at + (p.seconds + 1) * 1000;
-  capture.app.unavailable[0].at = at + 45_000;
-  capture.app.completed.channelLists['200']--;
+  capture.app.requests.find(request => request.status === 503)!.at = at + 45_000;
+  capture.app.requests.splice(capture.app.requests.findIndex(request => request.lane === 'reader'), 1);
   assert.match(check().problems.join(), /dropped_iterations outside its window/);
   assert.match(check().problems.join(), /move: HTTP requests, completed iterations, durations or Topic reads disagree/);
-  assert.match(check().problems.join(), /app HTTP 503 count or window disagrees/);
-  assert.match(check().problems.join(), /app completion trace disagrees with k6 for the shared Channel-list route/);
+  assert.match(check().problems.join(), /app request outcomes outside the lane window/);
+  assert.match(check().problems.join(), /app request outcomes disagree with k6 for Second-Organization Channel list/);
 });
 
 test('Topic list aggregate points must stay inside the outer arm window', async () => {
@@ -275,7 +282,7 @@ test('missing Docker anchors, malformed log output, collector errors and clock d
   assert.equal(retainedAppLog(line, anchor, window, organizations).anchorRetained, true);
   const damaged = retainedAppLog('Error grabbing logs: truncated', anchor, window, organizations);
   assert.deepEqual([damaged.anchorRetained, damaged.truncationSigns], [false, 1]);
-  assert.equal(retainedAppLog(line + '\n' + complete('send', 201), anchor, window, organizations).truncationSigns, 1);
+  assert.equal(retainedAppLog(line + '\n' + complete('send', 201, requestId(step, 'send', 0)), anchor, window, organizations).truncationSigns, 1);
   const { capture, check } = await fixture();
   capture.app = damaged;
   capture.failures.push('k6 stream: output buffer limit');
@@ -334,11 +341,11 @@ test('diagnostic rejects a 2 s Docker VM clock offset at either arm boundary', a
 
 test('diagnostic report labels main-timeline sends and excludes Topic sends and topics_last_seq maintenance', async () => {
   const { check } = await fixture();
-  const { checks, clock, sendTimeout, utilisation } = check();
+  const { checks, clock, sendTimeout, utilisation, requestOutcomes } = check();
   assert.deepEqual(checks.find(row => row.metric.includes('send_topic_record')), {
     metric: 'Main-timeline sends send_topic_record no-op hook on the main timeline', status: 'EVALUATED', reasons: [],
   });
-  const markdown = renderDiagnostic([{ step, checks, clock, diagnostics: { sendTimeout, utilisation,
+  const markdown = renderDiagnostic([{ step, checks, clock, diagnostics: { sendTimeout, utilisation, requestOutcomes,
     committedMessages: { at, count: 0 },
     postgres: { tableSnapshots: 2, logAutovacuumMinDurationMs: 0, activitySamples: 5, sampleSeconds: 5,
       countsIntervals: 4, log: { file: 'diag-postgres.log', vacuumEvents: 2 }, failures: ['pg_stat_activity / pg_stat_statements'] },
@@ -381,4 +388,129 @@ test('a failed baseline stops before Move and an incomplete diagnostic arm canno
   assert.equal(diagnosticRunComplete(true, 2, [{ checks: [{ metric: 'test', status: 'EVALUATED', reasons: [] }] }, tail.check()]), false);
   assert.deepEqual(statusFlags({ passed: complete, finished: true, cleanupIssues: 0, stoppedEarly: true, armProblem: true,
     diagnostic: true, diagnosticIncomplete: !complete }), { failed: true, invalidEvidence: true });
+});
+
+// The former join compared HTTP status histograms within a lane's window.
+function aggregateStatusesAgree(clients: { status: number }[], servers: { status: number }[]) {
+  const statuses = (rows: { status: number }[]) => rows.map(row => row.status).sort((a, b) => a - b).join(',');
+  return statuses(clients) === statuses(servers);
+}
+
+test('exact matches are counted by lane and status, and equal totals cannot substitute a different ID', async () => {
+  const { capture, check } = await fixture();
+  assert.equal(check().requestOutcomes.exceptions.length, 0);
+  assert.equal(check().requestOutcomes.counts.find(row => row.lane === 'send' && row.server === '503')?.count, 2);
+
+  const client = capture.k6.requestOutcomes.find(row => row.scenario === 'send' && row.status === 503)!;
+  const unrelated = requestId(step, 'send', 999);
+  capture.app.requests.find(row => row.id === client.id)!.id = unrelated;
+  assert.equal(aggregateStatusesAgree(capture.k6.requestOutcomes, capture.app.requests), true);
+  assert.deepEqual(check().requestOutcomes.exceptions.map(row => [row.id, row.classification]), [
+    [client.id, 'client-only'], [unrelated, 'server-only'],
+  ]);
+  assert.equal(diagnosticRunComplete(true, 1, [check()]), false);
+});
+
+test('duplicate server IDs are rejected even when the status totals agree', async () => {
+  const { capture, check } = await fixture();
+  const [first, second] = capture.app.requests.filter(row => row.lane === 'send' && row.status === 503);
+  const missingId = second.id;
+  second.id = first.id;
+  assert.equal(aggregateStatusesAgree(capture.k6.requestOutcomes, capture.app.requests), true);
+  assert.deepEqual(check().requestOutcomes.exceptions.map(row => [row.id, row.classification]), [
+    [first.id, 'duplicate ID'], [missingId, 'client-only'],
+  ]);
+  assert.equal(diagnosticRunComplete(true, 1, [check()]), false);
+});
+
+test('exchanged HTTP statuses are mismatches even when the status totals agree', async () => {
+  const { capture, check } = await fixture();
+  const sent = capture.app.requests.find(row => row.lane === 'send' && row.status === 201)!;
+  const rejected = capture.app.requests.find(row => row.lane === 'send' && row.status === 503)!;
+  [sent.id, rejected.id] = [rejected.id, sent.id];
+  assert.equal(aggregateStatusesAgree(capture.k6.requestOutcomes, capture.app.requests), true);
+  assert.deepEqual(check().requestOutcomes.exceptions.map(row => row.classification), ['mismatched status', 'mismatched status']);
+  assert.equal(diagnosticRunComplete(true, 1, [check()]), false);
+});
+
+test('warm-a shape identifies five app 503s that k6 observed as timeouts', async () => {
+  const { capture, check } = await fixture(baseline,
+    { attempted: 1600, rejected503: 338, dropped: 0, samples: 50, clientTimeouts: 964 });
+  const timeouts = capture.k6.requestOutcomes.filter(row => row.scenario === 'send' && row.terminal === 'timeout');
+  const ids = timeouts.slice(0, 5).map(row => row.id);
+  // Some handlers produce a response after k6's timer fires.
+  capture.app.requests.push(...ids.map(id => ({ id, lane: 'send' as const, at: at + 11_100, status: 503, reason: 'channel_queue_full' })));
+  const client503 = capture.k6.requestOutcomes.filter(row => row.scenario === 'send' && row.status === 503).length;
+  const server503 = capture.app.requests.filter(row => row.lane === 'send' && row.status === 503).length;
+  assert.deepEqual([server503, client503, timeouts.length], [343, 338, 964]);
+
+  const { checks, sendTimeout, utilisation, requestOutcomes } = check();
+  assert.deepEqual(requestOutcomes.exceptions.filter(row => row.classification === 'server-only').map(row => row.id), ids);
+  assert.equal(requestOutcomes.exceptions.filter(row => row.classification === 'client-only').length, 959);
+  const markdown = renderDiagnostic([{ step: baseline, checks, diagnostics: { sendTimeout, utilisation, requestOutcomes } }], [], false, 'all');
+  assert.ok(markdown.includes(`| Main-timeline sends | server-only | timeout | 503 | channel_queue_full | 5 | ${ids.join(', ')} |`));
+  assert.equal(diagnosticRunComplete(true, 1, [check()]), false);
+
+  // Pairing those same five responses with unseen client IDs preserves the old aggregate gap.
+  for (const [i, request] of capture.app.requests.slice(-5).entries()) request.id = requestId(baseline, 'send', 2000 + i);
+  assert.equal(capture.app.requests.filter(row => row.lane === 'send' && row.status === 503).length - client503, 5);
+  assert.equal(check().requestOutcomes.exceptions.filter(row => row.classification === 'server-only' && row.client !== undefined).length, 0);
+});
+
+test('only a read 503 linked to channel_queue_full by ID can be explained', async () => {
+  for (const status of [503, 500, 0]) {
+    const { capture, summary, check } = await fixture();
+    const client = capture.k6.requestOutcomes.find(row => row.scenario === 'channels')!;
+    const server = capture.app.requests.find(row => row.id === client.id)!;
+    client.status = status;
+    client.terminal = status === 0 ? 'timeout' : 'response';
+    server.status = status;
+    server.reason = status === 503 ? 'channel_queue_full' : status === 500 ? 'response' : 'handler_dropped';
+    const outcome = status === 503 ? 'rejected503' : status === 500 ? 'otherErrors' : 'clientTimeouts';
+    const row = summary.lanes.channels!;
+    row.accepted--;
+    row[outcome]++;
+    const series = capture.k6.stream.series.channels;
+    series.move_accepted.sum--;
+    series.move_success_ms.count--;
+    series[`move_${outcome}`].sum++;
+    series.http_200.sum--;
+    series[`http_${status}`] = { ...series.http_200, count: 1, sum: 1 };
+    if (status === 503) {
+      assert.deepEqual(check().problems, []);
+      server.id = requestId(step, 'channels', 999);
+      assert.equal(aggregateStatusesAgree(capture.k6.requestOutcomes, capture.app.requests), true);
+    }
+    assert.ok(check().problems.includes('channels: unexplained read failures'));
+    assert.equal(diagnosticRunComplete(true, 1, [check()]), false);
+  }
+});
+
+test('a positive HTTP status with a non-response terminal is a mismatch', async () => {
+  const { capture, check } = await fixture();
+  const client = capture.k6.requestOutcomes.find(row => row.scenario === 'send' && row.status === 503)!;
+  const server = capture.app.requests.find(row => row.id === client.id)!;
+  for (const terminal of ['timeout', 'cancelled', 'transport_error'] as const) {
+    client.terminal = terminal;
+    const { requestOutcomes } = check();
+    assert.deepEqual(requestOutcomes.exceptions.map(row => [row.id, row.classification]), [[client.id, 'mismatched status']]);
+    assert.equal(requestOutcomes.queueFullByLane.send, 1);
+  }
+
+  client.terminal = 'cancelled';
+  server.status = 0;
+  server.reason = 'handler_dropped';
+  assert.equal(check().requestOutcomes.exceptions.find(row => row.id === client.id)?.classification, 'mismatched status');
+});
+
+test('a dispatch with no client terminal event retains the observed server cancellation', async () => {
+  const { capture, check } = await fixture();
+  const i = capture.k6.requestOutcomes.findIndex(row => row.scenario === 'send');
+  const [client] = capture.k6.requestOutcomes.splice(i, 1);
+  const server = capture.app.requests.find(row => row.id === client.id)!;
+  server.status = 0;
+  server.reason = 'handler_dropped';
+  assert.deepEqual(check().requestOutcomes.exceptions.map(row => [row.id, row.classification, row.server?.reason]),
+    [[client.id, 'server-only', 'handler_dropped']]);
+  assert.equal(check().requestOutcomes.counts.find(row => row.classification === 'server-only')?.client, 'no terminal outcome');
 });

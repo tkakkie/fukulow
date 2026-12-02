@@ -13,15 +13,17 @@ type SeedConfig = { channels: number; subscribers: number; socketsPerSession: nu
   /** 0 keeps every socket on the Owner's Account (pre-#196 baselines). */
   socketsPerAccount?: number; publishMembers?: number };
 
-export function params(operation: string, token?: string): Params {
+export function params(operation: string, token?: string, extraHeaders?: Record<string, string>): Params {
   return { timeout: `${requestTimeout}s`, redirects: 0, tags: { name: operation, operation },
-    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) } };
+    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}), ...extraHeaders } };
 }
 
-export function publish(base: string, organization: string, channel: string, token: string, member: number, body: SendMessageRequest, lane: string) {
+export function publish(base: string, organization: string, channel: string, token: string, member: number, body: SendMessageRequest,
+  lane: string, extraHeaders?: Record<string, string>) {
   const ip = member % 10000;
   return http.post(`${base}/api/v1/orgs/${organization}/channels/${channel}/messages`, JSON.stringify(body), {
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, 'X-Load-Client-IP': `10.${(ip >>> 16) & 255}.${(ip >>> 8) & 255}.${ip & 255}` },
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, 'X-Load-Client-IP': `10.${(ip >>> 16) & 255}.${(ip >>> 8) & 255}.${ip & 255}`,
+      ...extraHeaders },
     timeout: '10s', redirects: 0, tags: { name: lane },
   });
 }

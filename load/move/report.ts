@@ -1,6 +1,6 @@
 import { diagnosticScope } from './diagnostic-evidence.ts';
 import type { ReadLanes } from './diagnostic-mode.ts';
-import type { DiagnosticCheck, reconcileDiagnostic } from './diagnostic-reconcile.ts';
+import { diagnosticLaneLabels, type DiagnosticCheck, type reconcileDiagnostic } from './diagnostic-reconcile.ts';
 import { judge, type Result } from './judge.ts';
 import { moveLimits, stepId, thresholds, type Plan, type Step } from './plan.ts';
 
@@ -42,11 +42,25 @@ export function render(p: Plan, results: Result[], complete: boolean) {
 
 type DiagnosticReconciliation = ReturnType<typeof reconcileDiagnostic>;
 type ArmDiagnostics = Pick<DiagnosticReconciliation, 'sendTimeout' | 'utilisation'> & {
+  requestOutcomes?: Pick<DiagnosticReconciliation['requestOutcomes'], 'counts'>;
   committedMessages?: { at: number; count: number } | null;
   postgres?: { tableSnapshots: number; logAutovacuumMinDurationMs: number | null; activitySamples: number;
     sampleSeconds: number; countsIntervals: number; log: { file: string; vacuumEvents: number } | null; failures: string[] };
   host?: { records: number; thermalSamples: number; sampleSeconds: number };
 };
+
+function renderRequestCounts(counts: DiagnosticReconciliation['requestOutcomes']['counts']) {
+  if (!counts.length) return [];
+  return [
+    '',
+    '| Lane | Classification | Client outcome | Server outcome | Server reason | Count | Request IDs |',
+    '| --- | --- | --- | --- | --- | ---: | --- |',
+    ...counts.map(row => `| ${diagnosticLaneLabels[row.lane]} | ${row.classification} | ${row.client} | ${row.server} | ${row.reason ?? '—'} | ${row.count} | ${row.exampleIds.join(', ') || '—'} |`),
+    '',
+    'The per-arm capture lists every request exception.',
+    '',
+  ];
+}
 
 function renderArmDiagnostics(id: string, diagnostics: ArmDiagnostics) {
   const { sendTimeout, utilisation, committedMessages, postgres, host } = diagnostics;
@@ -54,9 +68,8 @@ function renderArmDiagnostics(id: string, diagnostics: ArmDiagnostics) {
   return [
     '**Report only**',
     '',
-    `- Main-timeline send lane · ${sendTimeout.state}. Client timeouts ${clientTimeouts ?? 'unavailable'}, sampled admission waits over 10 s ${longWaits}, temporal matches ${matches.length}.` +
+    `- Main-timeline send lane · ${sendTimeout.state}. Client timeouts ${clientTimeouts ?? 'unavailable'}, sampled admission waits over 10 s ${longWaits}, request ID matches ${matches.length}.` +
       (collectorFault && sendTimeout.state !== 'collector fault' ? ' A separate collector fault was observed.' : ''),
-    '- Temporal matches use overlapping client timeout and sampled wait timestamps as evidence for the send lane.',
     `- Committed Messages in the hot Channel observed after the arm · ${committedMessages?.count ?? 'unavailable'}.`,
     `- Per-Channel utilisation · ${utilisation.fraction === null ? 'unavailable' : (100 * utilisation.fraction).toFixed(1) + '%'}` +
       ` at ${utilisation.offeredPerSecond}/s with admitted_work p50 ${utilisation.admittedWorkP50Us ?? 'unavailable'} µs and one permit.`,
@@ -68,6 +81,7 @@ function renderArmDiagnostics(id: string, diagnostics: ArmDiagnostics) {
     ] : ['- Supplemental PostgreSQL capture unavailable.']),
     ...(host ? [`- Ubuntu host · ${host.records}/2 host records and ${host.thermalSamples} thermal samples (sample period ${host.sampleSeconds} s).`] : []),
     `- [Per-arm capture](DIAGNOSTIC-${id}.json)`, '',
+    ...renderRequestCounts(diagnostics.requestOutcomes?.counts ?? []),
   ];
 }
 
