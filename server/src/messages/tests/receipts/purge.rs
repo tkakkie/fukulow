@@ -359,19 +359,54 @@ async fn purge_keeps_timed_out_batch_queued(pool: PgPool) {
         seed(&pool, org, 1, 0).await;
     }
     let app = crate::test_app_pool(pool.clone()).await;
-    let lock = block_receipt_delete(&pool, blocked, None).await;
+    let lock = block_receipt_delete(&pool, blocked, Some(receipts::PURGE_TX_TIMEOUT_MS)).await;
 
-    let mut purge = Purge::default();
-    tick(&mut purge, &app).await;
+    // Only the DELETE waiting on the test lock should have a transaction deadline.
+    let mut purge = Purge::without_transaction_timeout();
+    assert_eq!(
+        tick(&mut purge, &app).await,
+        ReclaimOutcome::BatchTimedOut {
+            organization: blocked,
+            committed_batches: 0,
+        }
+    );
     assert_eq!(remaining(&pool, queued).await, 1);
-    tick(&mut purge, &app).await;
+    assert!(purge.is_queued(queued));
+
+    assert_eq!(
+        tick(&mut purge, &app).await,
+        ReclaimOutcome::BatchTimedOut {
+            organization: blocked,
+            committed_batches: 1,
+        }
+    );
     assert_eq!(remaining(&pool, blocked).await, 1);
+    assert!(purge.is_queued(blocked));
     assert_eq!(remaining(&pool, queued).await, 0);
 
     lock.rollback().await.unwrap();
-    tick(&mut purge, &app).await;
+    assert_eq!(tick(&mut purge, &app).await, ReclaimOutcome::Complete);
     assert_eq!(remaining(&pool, later).await, 0);
     assert_eq!(remaining(&pool, blocked).await, 0);
+}
+
+#[fukulow_test::test]
+async fn purge_uses_production_batch_timeout(pool: PgPool) {
+    let blocked = organizations(&pool, 1).await[0];
+    seed(&pool, blocked, 1, 0).await;
+    let app = crate::test_app_pool(pool.clone()).await;
+    let lock = block_receipt_delete(&pool, blocked, None).await;
+
+    let error = tokio::time::timeout(Duration::from_secs(5), receipts::purge(&app, blocked))
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(
+        error.as_database_error().unwrap().code().as_deref(),
+        Some("25P04")
+    );
+    assert_eq!(remaining(&pool, blocked).await, 1);
+    lock.rollback().await.unwrap();
 }
 
 /// With `arm_timeout`, the trigger arms a real database timeout only when the DELETE meets
