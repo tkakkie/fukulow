@@ -293,6 +293,7 @@ impl Permit {
         .await;
         #[cfg(test)]
         if !send && acquired.is_err() {
+            probe::refused("channel_rejection");
             self.admission
                 .record_watermark_event(self.key.0, self.key.1, "channel_rejection");
         }
@@ -319,6 +320,7 @@ impl Permit {
         let acquired = acquire(global, deadline, rejection, caller, Scope::Global).await;
         #[cfg(test)]
         if !send && acquired.is_err() {
+            probe::refused("global_rejection");
             self.admission
                 .record_watermark_event(self.key.0, self.key.1, "global_rejection");
         }
@@ -754,5 +756,7 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+pub(crate) mod probe;
 #[cfg(test)]
 mod timing;
