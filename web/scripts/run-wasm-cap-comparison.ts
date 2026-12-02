@@ -141,7 +141,7 @@ function formal(rehearsal: string, out: string) {
 }
 
 if (import.meta.main) {
-  const [mode, ...args] = process.argv.slice(2)
+  const [mode = '--dry-run', ...args] = process.argv.slice(2)
   const busy = join(root, 'runs/HOST-BUSY')
   const busyPaths = [busy, ...(process.env.FUKULOW_HOST_BUSY ? [resolve(process.env.FUKULOW_HOST_BUSY)] : [])]
   if (mode === '--dry-run' && (args.length === 0 || args.length === 2)) {

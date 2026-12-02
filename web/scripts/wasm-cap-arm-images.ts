@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { delimiter, dirname, join } from 'node:path'
+import { delimiter, dirname, join, resolve } from 'node:path'
 import { readWasmBuildAsset } from '../../scripts/wasm-build-asset.mts'
 import { verifyPadding } from './wasm-cap-padding.ts'
 
@@ -19,7 +19,7 @@ export function buildArmImages(root: string, output: string, pins: Pins): Images
   const sourceDir = join(output, 'source')
   const uBuild = join(output, 'u-build')
   mkdirSync(sourceDir)
-  const patch = execFileSync('git', ['diff', pins.P, '--', core], { cwd: root })
+  const patch = execFileSync('git', ['diff', pins.P, 'HEAD', '--', core], { cwd: root })
   for (const arm of ['P', 'C'] as const) {
     const source = join(sourceDir, arm)
     mkdirSync(source)
@@ -27,7 +27,9 @@ export function buildArmImages(root: string, output: string, pins: Pins): Images
     execFileSync('tar', ['-xf', '-', '-C', source], { input: archive })
     const bridge = join(source, core)
     if (!readFileSync(bridge, 'utf8').includes('fukulow:wasm:init-resolved')) {
-      execFileSync('git', ['apply'], { cwd: source, input: patch })
+      execFileSync('git', ['apply'], {
+        cwd: source, input: patch, env: { ...process.env, GIT_CEILING_DIRECTORIES: resolve(sourceDir) },
+      })
     }
     if (!readFileSync(bridge, 'utf8').includes('fukulow:wasm:init-resolved')) throw new Error(`Missing init mark for ${arm}`)
     const env = {

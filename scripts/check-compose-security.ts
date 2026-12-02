@@ -240,7 +240,7 @@ async function check(profile: string) {
     assert.equal(state.HostConfig.PortBindings['8080/tcp'][0].HostIp, '127.0.0.1')
     assert.deepEqual(request('/api/v1/setup'), { status: 200, body: '{"setup_required":true}' })
     const setup = { ...owner, organization_name: 'Acme', name: 'Alice' }
-    if (!transferOut) for (const token of [undefined, 'wrong-token-test-only']) {
+    for (const token of [undefined, 'wrong-token-test-only']) {
       assert.equal(request('/api/v1/setup', { ...setup, setup_token: token }).status, 401)
     }
     if (process.env.CHECK_COMPOSE_ACCEPTANCE === '1') {

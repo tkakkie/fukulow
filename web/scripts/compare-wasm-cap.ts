@@ -121,10 +121,12 @@ export function compareDirectory(directory: string) {
   if (receive && receive.roundsCount.B !== initialRounds) throw new Error('Receive path requires exactly five rounds')
   const memory = receive?.memory
   const inheritedSlopeHold = memory && 'inheritedSlopeHold' in memory && memory.inheritedSlopeHold
+  const candidateSlopeMiss = memory && (memory.slopeW.median > 64 || memory.wasmPagesAddedMax > 0)
   const receiveStatus = receive
     ? combine([receive.step.status, receive.sustained.status, receive.maxSustainableRate.status, receive.bulk.status,
       receive.teardown?.status, receive.memory.steadyW.status, receive.memory.peakW.status,
-      inheritedSlopeHold ? 'INCONCLUSIVE' : receive.memory.slopeStatus === 'PASS' ? 'MET' : 'MISSED', receive.g3AllPassed ? 'MET' : 'MISSED']
+      candidateSlopeMiss ? 'MISSED' : inheritedSlopeHold ? 'INCONCLUSIVE' : receive.memory.slopeStatus === 'PASS' ? 'MET' : 'MISSED',
+      receive.g3AllPassed ? 'MET' : 'MISSED']
       .map(status => status === 'MET' || status === 'MISSED' ? status : 'INCONCLUSIVE'))
     : 'INCONCLUSIVE'
   const displayStatus = (arm: 'C' | 'U') => combine(firstPaint.filter(row => row.arm === arm).map(row => row.status))
