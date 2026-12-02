@@ -86,9 +86,11 @@ function renderArmDiagnostics(id: string, diagnostics: ArmDiagnostics) {
 }
 
 export function renderDiagnostic(arms: { step: Step; problem?: string; checks: DiagnosticCheck[];
-  clock?: DiagnosticReconciliation['clock']; diagnostics?: ArmDiagnostics }[], skipped: string[], complete: boolean, readLanes: ReadLanes) {
+  clock?: DiagnosticReconciliation['clock']; diagnostics?: ArmDiagnostics }[], skipped: string[], complete: boolean, readLanes: ReadLanes,
+  attribution?: string) {
   return [
     '# Part D diagnostic', '',
+    ...(attribution === undefined ? [] : [`**${attribution}**`, '']),
     `Main-timeline send performance under mixed read load${readLanes === 'channels' ? '' : ' and the Topic-list change'}. DIAGNOSTIC evidence: false.`,
     '', ...diagnosticScope.notEvaluated.map(row => `- **${row.status}** — ${row.metric}`),
     '', diagnosticScope.sendTopicRecord, '',
