@@ -105,7 +105,7 @@ At the pinned source, run `node load/search-engines/d3r/run.ts --from-backfill=<
 
 2026-11-17 JST (PR #499). Settled Mac WAL at 250 ops/s, baseline/events-ids/log-ids: 5,190/5,197/5,434 B/op for create-1-17, 42,511/42,703/43,051 B/op for mixed90-200-4000. Run `load/log-compare/run.ts --diagnose --settle-fixture`. Both workloads at 50/250 ops/s include host-to-psql transport.
 
-From the INVALID full run for the [Channel log decision](spec/realtime.md#measurement-status). A cold recent 50-entry deleted-range page at 1M positions used 235/34,126/209 shared buffers across baseline/events-ids/log-ids. At 1M Messages, log-ids cutover blocked for about 3.7 s (455 MiB WAL, +153 MiB storage). Run `load/log-compare/run.ts --full` at `1662d5d`. Timing spread exceeded the rule. [Full command](../load/measurements-archive.md#160-log-comparison-smoke-validation-2026-11-15) · [Settled WAL](../load/measurements-archive.md#160-log-comparison-wal-variance-diagnose-2026-11-17-jst) · [Replay and migration](../load/measurements-archive.md#160-log-comparison-replay-and-migration-reference-2026-11-17)
+INVALID full run, reference only: [record](../load/measurements-archive.md#channel-log-full-run-reference-160-moved-2026-12-02)
 
 ## Channel log send and replay (#515 slice 5)
 
@@ -124,6 +124,10 @@ Use `load/hot-plans/seed.sql` and `EXPLAIN (ANALYZE, BUFFERS)` on the before/aft
 ## Unread counts probe (#519 A3, Mac, diagnostic)
 
 2026-11-23 JST. Stop rule only (no gate). Step 1 read p95 (current → final, ms) was 5.701 → 2.104 at cut 75, 9.155 → 2.439 at 150, 18.453 → 2.818 at 575 and 58.435 → 5.130 at 2150. Sends STOP. Median tps ratios were 0.898 send-only and 0.806 with the #820 UPDATE-first migration (limit 0.90). Median WAL/send ratios were 1.190 and 1.125 (limit 1.20). [Harness steps](../load/sql-probes/519-unread-counts/README.md#10-step-1-final-design-finalts) · [§14 record](https://github.com/tkakkie/fukulow/issues/519#issuecomment-7196020998) · [Ubuntu continuation](https://github.com/tkakkie/fukulow/issues/519#issuecomment-7117805873)
+
+## Lazy Topic read positions (#403, Mac)
+
+2026-11-28, `0d6ce046`, DB only, warm, 3 repeats. Lazy cut write time 28–36 % to over 99 % (public 10,000 × 1,000: 248,664 → 22.9 ms) but slowed counts (10,000 Topics, reactivate: 534 → 12,085 ms). Equality held. **Not adopted (2026-12-02):** eager and grant-time `initial_seq` stay. Write growth: #1330. [Record](../load/measurements-archive.md#lazy-topic-read-positions-403-2026-11-28-mac)
 
 ## Bounded fan-out candidates (#354)
 
