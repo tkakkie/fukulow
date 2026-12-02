@@ -63,7 +63,11 @@ async function supervise(args: Options, argv: string[], resources: Names, lock?:
     } catch (error) {
       errors.push(error instanceof Error ? error.message : String(error));
     }
-    if (args.mode !== 'smoke') removeRawSendPoints(args.out);
+    if (args.mode !== 'smoke') {
+      removeRawSendPoints(args.out);
+      try { rmSync(join(args.out, 'send-bodies.json'), {force: true}); }
+      catch { errors.push('Could not remove the temporary W1 Send body input'); }
+    }
     await new Promise<void>(resolve => setImmediate(resolve));
     if (lock) check([]);
     let evidence: Evidence;

@@ -90,7 +90,7 @@ async function ready(service: string, check: () => string) {
   }
 }
 
-export async function waitForBackfillExtraction(server: string, run = boundedCommand,
+export async function waitForBackfillExtraction(server: string, smoke: boolean, run = boundedCommand,
   now = () => performance.now(), pause: (ms: number) => Promise<void> = sleep) {
   // Match the separate archive extraction budget used by formal d3r restores.
   const deadline = now() + timeouts.psql;
@@ -117,6 +117,8 @@ export async function waitForBackfillExtraction(server: string, run = boundedCom
     if (now() >= deadline) throw unfinished;
     if (marker === 'extracted') return;
     if (probe(['inspect', '--format', '{{.State.Running}}', server]) === 'false') {
+      const message = `Backfill extraction did not finish: container ${server} exited during extraction`;
+      if (!smoke) throw new Error(message);
       let logs: string;
       try {
         // Docker sends container stderr to the caller's stderr, which boundedCommand does not return.
@@ -124,7 +126,7 @@ export async function waitForBackfillExtraction(server: string, run = boundedCom
       } catch (error) {
         logs = `Could not read container logs: ${String(error)}`;
       }
-      throw new Error(`Backfill extraction did not finish: container ${server} exited during extraction\n${logs || '(no container logs)'}`);
+      throw new Error(`${message}\n${logs || '(no container logs)'}`);
     }
     if (markerError) throw markerError;
     await pause(Math.max(0, Math.min(1_000, deadline - now())));
@@ -147,7 +149,7 @@ export async function start(resources: Names, images: Images, session?: string, 
     '-e', 'POSTGRES_USER=fukulow', '-e', `POSTGRES_DB=${db}`, '-e', 'POSTGRES_PASSWORD', '-e', 'POSTGRES_APP_PASSWORD',
     ...launch.options, images.pg, ...launch.args, 'postgres', ...postgresArgs], undefined,
   {...process.env, POSTGRES_PASSWORD: pgPassword, POSTGRES_APP_PASSWORD: appPassword});
-  if (from) await waitForBackfillExtraction(server);
+  if (from) await waitForBackfillExtraction(server, !session);
   docker('run', '-d', ...isolatedArgs(client, 'client', !!session), '--network=none', '--tmpfs', dataDir,
     '--mount', `${mount},readonly,volume-nocopy`, '-e', `PGHOST=${socket}`, '-e', 'LC_ALL=C',
     '--entrypoint', 'sleep', images.pg, 'infinity');

@@ -7,7 +7,7 @@ import { cleanup, names, waitForBackfillExtraction } from './cluster.ts';
 test('restored startup waits for the extraction marker', async () => {
   let elapsed = 0;
   const steps: string[] = [];
-  await waitForBackfillExtraction('server', (program, args, timeout) => {
+  await waitForBackfillExtraction('server', false, (program, args, timeout) => {
     assert.equal(program, 'docker');
     assert.equal(timeout, timeouts.psql - elapsed);
     steps.push(args[0]);
@@ -22,7 +22,7 @@ test('restored startup waits for the extraction marker', async () => {
 test('extraction past its deadline fails before another probe', async () => {
   let elapsed = 0;
   const probes: string[] = [];
-  await assert.rejects(waitForBackfillExtraction('server', (_program, args) => {
+  await assert.rejects(waitForBackfillExtraction('server', false, (_program, args) => {
     assert.ok(elapsed < timeouts.psql);
     probes.push(args[0]);
     return args[0] === 'inspect' ? 'true' : '';
@@ -32,7 +32,7 @@ test('extraction past its deadline fails before another probe', async () => {
 });
 
 test('a stalled Docker probe reports the extraction deadline', async () => {
-  await assert.rejects(waitForBackfillExtraction('server', () => {
+  await assert.rejects(waitForBackfillExtraction('server', false, () => {
     throw new CommandTimeoutError('docker exec timed out');
   }, () => 0, async () => assert.fail('must not retry a timed-out probe')),
   /Backfill extraction did not finish within 900000 ms/);
@@ -40,7 +40,7 @@ test('a stalled Docker probe reports the extraction deadline', async () => {
 
 test('a container exit during extraction fails immediately with the last log lines', async () => {
   const calls: string[][] = [];
-  await assert.rejects(waitForBackfillExtraction('server', (program, args) => {
+  await assert.rejects(waitForBackfillExtraction('server', true, (program, args) => {
     calls.push([program, ...args]);
     if (args[0] === 'exec') throw new Error('docker exec failed');
     if (args[0] === 'inspect') return 'false';
@@ -52,6 +52,16 @@ test('a container exit during extraction fails immediately with the last log lin
     ['docker', 'inspect', '--format', '{{.State.Running}}', 'server'],
     ['sh', '-c', 'docker logs --tail 20 "$1" 2>&1', 'sh', 'server'],
   ]);
+});
+
+test('a full-size extraction failure omits container output from the error', async () => {
+  await assert.rejects(waitForBackfillExtraction('server', false, (_program, [action]) => {
+    if (action === 'exec') return '';
+    assert.equal(action, 'inspect');
+    return 'false';
+  }, () => 0, async () => assert.fail('must not poll again after exit')), {
+    message: 'Backfill extraction did not finish: container server exited during extraction',
+  });
 });
 
 test('Phase A cleanup gives removal more time and verifies the owned resources are gone', () => {

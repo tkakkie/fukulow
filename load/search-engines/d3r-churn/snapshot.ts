@@ -77,7 +77,7 @@ const measure: typeof benchmark = async (container, database, script, dest, tran
   }
 };
 
-type WarmupSqlError = {sweep: number; query: string; statement: string; group: string | undefined;
+type WarmupSqlError = {sweep: number; query: string; group: string | undefined;
   sqlstate: string | null; elapsedMs: number; reason: SessionError['diagnostic']['reason']};
 
 export async function warmSearch(container: string, dir: string, stage: string, page: string, session = withSession) {
@@ -90,7 +90,7 @@ export async function warmSearch(container: string, dir: string, stage: string, 
             try { return await app(statement, group); }
             catch (error) {
               if (error instanceof SessionError) {
-                errors.push({sweep, query, statement, group, sqlstate: error.diagnostic.sqlstate ?? null,
+                errors.push({sweep, query, group, sqlstate: error.diagnostic.sqlstate ?? null,
                   elapsedMs: error.elapsedMs, reason: error.diagnostic.reason});
               }
               throw error;

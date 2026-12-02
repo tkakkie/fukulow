@@ -11,7 +11,7 @@ import { appSettings, base, full, k6Reference, queries, sampleSeconds, sessionOv
 import { fixtureSourceFiles, roleFiles } from './fixture-inputs.ts';
 import { postgres } from './postgres-settings.ts';
 
-export const manifestFile = 'load/search-engines/manifest-d3r-churn-v29.json';
+export const manifestFile = 'load/search-engines/manifest-d3r-churn-v30.json';
 const directory = 'load/search-engines/d3r-churn';
 const buildInputs = ['Dockerfile', '.dockerignore', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml',
   'about.toml', 'deny.toml', 'LICENSE-MIT', 'LICENSE-APACHE', 'scripts/third-party-notices.ts',
@@ -37,7 +37,7 @@ function sourceFiles() {
 }
 
 export function snapshot() {
-  return {version: 29, experiment: '#689 item 4c Phase A', sourceCommit, node: base.node,
+  return {version: 30, experiment: '#689 item 4c Phase A', sourceCommit, node: base.node,
     postgres: {image: base.image, ...postgres}, sessionOverrides, appSettings, k6: k6Reference,
     generator: base.generator, phases: full, sampleSeconds, queries,
     migrations: base.migrations, sourceHashes: sourceFiles().map(path => ({path, sha256: hash(readSource(path))}))};
