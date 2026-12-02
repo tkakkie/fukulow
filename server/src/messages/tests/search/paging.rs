@@ -127,7 +127,7 @@ async fn search_statement_timeout_returns_retryable_error_and_recovers(pool: PgP
     assert_eq!(ids(&page(&f, &f.token, "needle", None, None).await), [id]);
 }
 
-fn plan_nodes(node: &Value) -> Vec<&Value> {
+pub(super) fn plan_nodes(node: &Value) -> Vec<&Value> {
     let mut nodes = vec![node];
     if let Some(children) = node["Plans"].as_array() {
         nodes.extend(children.iter().flat_map(plan_nodes));

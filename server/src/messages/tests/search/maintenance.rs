@@ -295,3 +295,47 @@ async fn search_migration_backfills_live_messages_in_each_organization_and_force
         assert_eq!(indexed, [live]);
     }
 }
+
+#[fukulow_test::test]
+async fn search_probe_terms_are_complete_for_each_normalized_query_token(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    let message = id(&f.post(f.public, "ＡＢＣＤＥ・確認 Straße").await);
+    let rows = terms(&f, message).await;
+    let indexed = grams(&rows);
+    for term in [
+        "abc", "bcd", "cde", "確認", "str", "tra", "ras", "ass", "sse",
+    ] {
+        assert!(indexed.contains(&term), "missing {term} in {indexed:?}");
+    }
+
+    for prefix in ["abcde STRASSE", "STRASSE abcde"] {
+        let query = format!("{prefix} 確認 e");
+        assert_eq!(
+            ids(&page(&f, &f.token, &query, Some(f.public), None).await),
+            [message]
+        );
+    }
+}
+
+#[fukulow_test::test]
+async fn search_keeps_message_in_its_original_channel_after_cross_channel_move_is_denied(
+    pool: PgPool,
+) {
+    let f = Fixture::new(pool).await;
+    let other = f.channel(false).await;
+    let message = id(&f.post(f.public, "needle move").await);
+    let response = request(
+        &f.app,
+        "POST",
+        &format!("/api/v1/channels/{other}/messages/{message}/move"),
+        &f.token,
+        json!({"operation_id":Uuid::new_v4(),"topic_name":"Planning","expected_version":1}),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert!(ids(&page(&f, &f.token, "needle move", Some(other), None).await).is_empty());
+    assert_eq!(
+        ids(&page(&f, &f.token, "needle move", Some(f.public), None).await),
+        [message]
+    );
+}
