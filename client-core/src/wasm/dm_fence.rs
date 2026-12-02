@@ -119,3 +119,50 @@ impl WasmDmFence {
         Ok(encoded)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{DmFenceInput as Code, decode};
+
+    #[test]
+    fn rejects_out_of_range_counts_and_mismatched_lengths() {
+        assert!(decode(Code::Boundary, &[201.0]).is_err());
+        let mut page = [0.0; 103];
+        page[0] = 1.0;
+        page[1] = 51.0;
+        assert!(decode(Code::Page, &page[..53]).is_err());
+        page[1] = 50.0;
+        assert!(decode(Code::Page, &page[..102]).is_ok());
+        assert!(decode(Code::Page, &page).is_err());
+        page[1] = 49.0;
+        assert!(decode(Code::Page, &page[..102]).is_err());
+        assert!(decode(Code::Page, &[1.0, 2.0, 0.0]).is_err());
+        assert!(decode(Code::Boundary, &[]).is_err());
+        assert!(decode(Code::Opened, &[1.0, 0.0, 0.0]).is_err());
+    }
+
+    #[test]
+    fn rejects_invalid_tokens_and_zero_request_ids() {
+        for invalid in [f64::NAN, 0.5, -1.0, 9_007_199_254_740_992.0] {
+            assert!(decode(Code::Page, &[invalid, 0.0]).is_err());
+            assert!(decode(Code::Page, &[1.0, invalid]).is_err());
+            assert!(decode(Code::Page, &[1.0, 1.0, invalid]).is_err());
+            assert!(decode(Code::Page, &[1.0, 0.0, invalid]).is_err());
+            assert!(decode(Code::Opened, &[1.0, invalid]).is_err());
+        }
+        assert!(decode(Code::Page, &[0.0, 0.0]).is_err());
+        assert!(decode(Code::Opened, &[0.0, 0.0]).is_err());
+        assert!(decode(Code::ListFailed, &[0.0, 0.0]).is_err());
+        assert!(decode(Code::OpenFailed, &[0.0, 0.0]).is_err());
+    }
+
+    #[test]
+    fn rejects_invalid_flags() {
+        for invalid in [f64::NAN, 0.5, -1.0, 2.0] {
+            assert!(decode(Code::Access, &[invalid, 0.0]).is_err());
+            assert!(decode(Code::Access, &[0.0, invalid]).is_err());
+            assert!(decode(Code::ListFailed, &[1.0, invalid]).is_err());
+            assert!(decode(Code::OpenFailed, &[1.0, invalid]).is_err());
+        }
+    }
+}

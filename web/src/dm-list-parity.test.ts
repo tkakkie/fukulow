@@ -25,7 +25,7 @@ function effectView(effects: DmEffect[]) {
     ? { type: 'request', request: requestView(effect.request) } : effect)
 }
 
-it('matches the DM reference through boundaries, renewal, held omissions and history reset', () => {
+it('matches the DM reference through boundaries, recovery, renewal, duplicate rows, held omissions and history reset', () => {
   const list = createDmList()
   let prior = reference.dmListState()
   function step(input: DmInput, old: reference.DmInput) {
@@ -55,7 +55,8 @@ it('matches the DM reference through boundaries, renewal, held omissions and his
     return (dm: Dm, renewed = false) => step({ type: 'opened', id, dm, renewed }, { type: 'opened', generation, dm, renewed })
   }
 
-  page(wake(), [dm('A'), dm('B')])
+  const firstA = dm('A')
+  page(wake(), [firstA, dm('A', { peer: { ...firstA.peer, active: false } }), dm('B')])
   page(wake(), [])
   const held = wake()
   expect(held.current.ids).toEqual(['A', 'B'])
@@ -63,6 +64,14 @@ it('matches the DM reference through boundaries, renewal, held omissions and his
   page(held, [dm('A'), dm('new', { as_of_seq: 999 })])
   expect(list.get().rows.map(row => row.identity.id)).toEqual(['A', 'new'])
   expect(list.get().rows[1]?.baseline?.as_of_seq).toBe(10)
+  opening()(dm('new', { as_of_seq: 11 }))
+  const beforeRecovery = opening()
+  feed({ type: 'recover', peer: 'peer-new', renewed: true })
+  beforeRecovery(dm('fenced-by-recovery'))
+  const recovery = wake()
+  expect(recovery.current.lane).toBe('recovery')
+  page(recovery, [dm('new', { as_of_seq: 12 })])
+  expect(list.get().recovered).toBe('new')
   feed({ type: 'peer_refusal', id: 'A', error: 'dm_peer_access_lapsed' })
   const staleOpen = opening()
   feed({ type: 'demand', boundary: true, periodic: true, replace: ['A'] })

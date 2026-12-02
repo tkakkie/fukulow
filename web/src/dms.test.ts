@@ -113,6 +113,22 @@ it('O5 coalesces with Retry-After and does not restart the independent schedule 
   c.close()
 })
 
+it('rejects an oversized discovery page and applies a valid retry in the next delta slot', async () => {
+  const c = client()
+  const dms = Array.from({ length: 51 }, (_, i) => dm(`oversized-${i}`))
+  c.api.changes.mockResolvedValueOnce(ok({ dms, next_cursor: 'oversized', caught_up: true }))
+  await c.ready()
+  expect(c.dms.get()).toMatchObject({ rows: [], request: undefined, lanes: { delta: { attempt: 1, error: true, stopped: false } } })
+  expect(c.processed).not.toHaveBeenCalled()
+
+  c.rows = [dm('valid')]
+  await vi.advanceTimersByTimeAsync(15_000)
+  expect(c.api.changes.mock.calls.filter(([q]) => q.lane === 'delta').map(([q]) => q)).toEqual([{ lane: 'delta' }, { lane: 'delta' }])
+  expect(c.dms.get()).toMatchObject({ request: undefined, lanes: { delta: { attempt: 0, cursor: 'delta-cursor', error: false } } })
+  expect(c.dms.get().rows.map(row => row.identity.id)).toEqual(['valid'])
+  c.close()
+})
+
 it('unknown open outcome traverses authorized pages while definitive refusals never retry POST', async () => {
   const c = client(); await c.ready()
   c.api.open.mockResolvedValueOnce({ ok: false, kind: 'network' })

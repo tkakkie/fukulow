@@ -73,7 +73,8 @@ export function createDms(options: {
       const result = request.lane === 'delta' || request.lane === 'coverage'
         ? await options.api.changes({ lane: request.lane, ...(request.cursor === undefined ? {} : { cursor: request.cursor }) }, signal)
         : await options.api.list(request.lane === 'held' ? { channel_id: request.ids } : request.cursor === undefined ? {} : { cursor: request.cursor }, signal)
-      if (result.ok && !completeCountFields(result.data)) return { ok: false, kind: 'network' }
+      if (result.ok && (!Array.isArray(result.data?.dms) || result.data.dms.length > 50 || !completeCountFields(result.data)))
+        return { ok: false, kind: 'network' }
       return result.ok ? { ok: true, data: { request, data: result.data } } : result
     },
     accept(value) { if (value) dispatch({ type: 'result', ...value }) },
