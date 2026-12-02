@@ -1,4 +1,9 @@
-//! Request authority for one Organization's DM discovery controller.
+//! Discovery authority for one Organization's DM list.
+
+mod rows;
+
+use rows::Rows;
+pub use rows::{Baseline, BaselineChange, Block, Entry, Recovery, Slot};
 
 pub type Token = f64;
 
@@ -15,9 +20,11 @@ struct Request {
 }
 
 pub enum Input<'a> {
-    Boundary(usize),
+    Boundary(&'a [Slot]),
+    Select(Slot),
+    PeerRefusal(Slot, Block),
     Access {
-        retained: bool,
+        slot: Slot,
         revoked: bool,
     },
     Pause,
@@ -27,12 +34,13 @@ pub enum Input<'a> {
     Start(RequestKind),
     Page {
         id: Token,
-        rows: &'a [Token],
-        omitted: &'a [Token],
+        entries: &'a [Entry],
+        held: &'a [Slot],
     },
     Opened {
         id: Token,
-        access: Token,
+        entry: Entry,
+        renewed: bool,
     },
     Failed {
         kind: RequestKind,
@@ -51,23 +59,32 @@ pub enum Decision {
     Reset,
 }
 
+#[derive(Debug, PartialEq)]
+pub enum Effect {
+    Row {
+        offset: usize,
+        baseline: BaselineChange,
+        inserted: bool,
+    },
+    Select(Slot),
+    Invalidate(Slot),
+    Drop(Slot),
+    Block(Slot, Option<Block>),
+    Recovered(Slot),
+}
+
 pub struct Effects {
     pub decision: Decision,
-    pub tokens: Vec<Token>,
+    pub ticket: Token,
+    pub changes: Vec<Effect>,
 }
 
 impl Effects {
     fn new(decision: Decision) -> Self {
         Self {
             decision,
-            tokens: Vec::new(),
-        }
-    }
-
-    fn one(decision: Decision, token: Token) -> Self {
-        Self {
-            decision,
-            tokens: vec![token],
+            ticket: 0.0,
+            changes: Vec::new(),
         }
     }
 }
@@ -79,6 +96,7 @@ pub struct DmFence {
     open: Option<Request>,
     paused: bool,
     closed: bool,
+    rows: Rows,
 }
 
 impl DmFence {
@@ -90,6 +108,7 @@ impl DmFence {
             open: None,
             paused,
             closed: false,
+            rows: Rows::default(),
         }
     }
 
@@ -129,22 +148,34 @@ impl DmFence {
             return Effects::new(Ignore);
         }
         match input {
-            Input::Boundary(replace) => {
+            Input::Boundary(slots) => {
                 self.generation += 1.0;
                 let mut effects = Effects::new(Apply);
-                for _ in 0..replace {
-                    effects.tokens.push(self.next_token());
-                }
+                self.rows
+                    .invalidate(slots, &mut self.serial, &mut effects.changes);
                 effects
             }
-            Input::Access { retained, revoked } => {
+            Input::Select(slot) => {
+                let mut effects = Effects::new(Apply);
+                effects.changes.push(self.rows.select(slot));
+                effects
+            }
+            Input::PeerRefusal(slot, block) => {
+                let mut effects = Effects::new(Apply);
+                self.rows.refuse(slot, block, &mut effects.changes);
+                effects
+            }
+            Input::Access { slot, revoked } => {
                 self.generation += 1.0;
                 if revoked {
-                    Effects::new(Drop)
-                } else if retained {
-                    Effects::one(Apply, self.next_token())
+                    let mut effects = Effects::new(Drop);
+                    self.rows.drop(slot, &mut effects.changes);
+                    effects
                 } else {
-                    Effects::new(Ignore)
+                    let mut effects = Effects::new(Apply);
+                    self.rows
+                        .invalidate(&[slot], &mut self.serial, &mut effects.changes);
+                    effects
                 }
             }
             Input::Pause => {
@@ -167,7 +198,9 @@ impl DmFence {
                 self.generation += 1.0;
                 self.list = None;
                 self.open = None;
-                Effects::new(Reset)
+                let mut effects = Effects::new(Reset);
+                self.rows.reset(&mut effects.changes);
+                effects
             }
             Input::Start(kind) => {
                 if (matches!(kind, RequestKind::List) && self.paused)
@@ -180,9 +213,12 @@ impl DmFence {
                     id,
                     generation: self.generation,
                 });
-                Effects::one(Apply, id)
+                Effects {
+                    ticket: id,
+                    ..Effects::new(Apply)
+                }
             }
-            Input::Page { id, rows, omitted } => {
+            Input::Page { id, entries, held } => {
                 let Some(request) = self.take(RequestKind::List, id) else {
                     return Effects::new(Ignore);
                 };
@@ -190,39 +226,21 @@ impl DmFence {
                     return Effects::new(Stale);
                 }
                 let mut effects = Effects::new(Apply);
-                // A retained row is covered only if its grant lifetime predates the request.
-                for &access in rows {
-                    let token = if access == 0.0 {
-                        self.next_token()
-                    } else if access < id {
-                        access
-                    } else {
-                        0.0
-                    };
-                    effects.tokens.push(token);
-                }
-                for &access in omitted {
-                    effects.tokens.push(if access > 0.0 && access < id {
-                        1.0
-                    } else {
-                        0.0
-                    });
-                }
+                self.rows
+                    .page(id, entries, held, &mut self.serial, &mut effects.changes);
                 effects
             }
-            Input::Opened { id, access } => {
+            Input::Opened { id, entry, renewed } => {
                 let Some(request) = self.take(RequestKind::Open, id) else {
                     return Effects::new(Ignore);
                 };
                 if !self.current(request) {
                     return Effects::new(Stale);
                 }
-                let access = if access == 0.0 {
-                    self.next_token()
-                } else {
-                    access
-                };
-                Effects::one(Apply, access)
+                let mut effects = Effects::new(Apply);
+                self.rows
+                    .opened(entry, renewed, &mut self.serial, &mut effects.changes);
+                effects
             }
             Input::Failed { kind, id, terminal } => {
                 // A boundary can stale the data while leaving its attempt live. Retirement clears

@@ -252,6 +252,8 @@ it.each<[string, Dm[]]>([
   ['null dms', null as unknown as Dm[]],
   ['oversized page', Array.from({ length: 51 }, (_, i) => dm(i === 0 ? 'A' : String(i)))],
   ['null peer', [{ ...dm('A'), peer: null as unknown as Dm['peer'] }]],
+  ['malformed baseline position', [dm('A', { as_of_seq: 1.5 })]],
+  ['missing baseline count', [dm('A', { main_unread_count: undefined })]],
 ])('a fenced-open re-read with %s recovers the confirmed DM and lets a later open apply', async (_case, dms) => {
   const c = client(); await c.ready()
   const reply = held<Result<Dm>>()

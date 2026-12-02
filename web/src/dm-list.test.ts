@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import type { Dm, DmChanges, DmDiscovery, DmList } from './api-schema'
-import { chooseDmBaseline, createDmList, dmNextWake, type DmInput, type DmLane, type DmRequest } from './dm-list'
+import { createDmList, dmNextWake, type DmInput, type DmLane, type DmRequest } from './dm-list'
 
 import { dm } from './dm-test-helpers'
 
@@ -33,7 +33,6 @@ it('stale list pages cannot add identities advance continuations or exhaust a tr
 
 it('access loss and gain fence old identities counts and mutation snapshots without borrowing a grant lifetime', () => {
   const c = client(); c.discovery([dm('A')]); const old = c.wake()
-  const oldAccess = c.state.rows[0]!.access
   const opening = c.startOpen()!
   c.feed({ type: 'access', id: 'A', revoked: true }); c.feed({ type: 'access', id: 'A', revoked: false })
   c.result(old, { history_generation: '00000000-0000-4000-8000-000000000515', dms: [dm('A', { as_of_seq: 100 })], next_cursor: null })
@@ -41,11 +40,10 @@ it('access loss and gain fence old identities counts and mutation snapshots with
   expect(c.state.rows).toEqual([])
   c.run(); c.discovery([dm('A')]); const q = c.wake()
   c.result(q, { history_generation: '00000000-0000-4000-8000-000000000515', dms: [dm('A', { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 1, read_seq: 1, unread_count: 0, main_unread_count: 0 })], next_cursor: null })
-  expect(c.state.rows[0]!.access).not.toBe(oldAccess)
   expect(c.state.rows[0]!.baseline?.as_of_seq).toBe(1)
-  const before = c.state.rows[0]!.access
-  c.feed({ type: 'access', id: 'A', revoked: false })
-  expect(c.state.rows[0]!.access).not.toBe(before); expect(c.state.rows[0]!.baseline).toBeUndefined()
+  const gained = c.feed({ type: 'access', id: 'A', revoked: false })
+  expect(gained).toEqual([{ type: 'drop', id: 'A' }])
+  expect(c.state.rows[0]!.baseline).toBeUndefined()
 })
 
 it('only an id-batch omission drops its requested rows and page absence preserves off-page access', () => {
@@ -58,16 +56,22 @@ it('only an id-batch omission drops its requested rows and page absence preserve
 })
 
 it('P8 accepts one atomic winning tuple and rejects contradictory equal-position counts', () => {
+  const c = client()
+  const open = (row: Dm) => {
+    c.feed({ type: 'opened', id: c.startOpen()!, dm: row })
+    return c.state.rows[0]?.baseline
+  }
   const old = dm('A', { mention_unread_count: 2 })
   const contradictory = dm('A', { main_unread_count: 9, unread_count: 7, mention_unread_count: 1 })
-  expect(chooseDmBaseline(old, contradictory)).toBe(old)
+  expect(open(old)).toBe(old)
+  expect(open(contradictory)).toBe(old)
   const lower = dm('A', { main_unread_count: 7, unread_count: 7, mention_unread_count: 1 })
-  expect(chooseDmBaseline(old, lower)).toBe(lower)
-  expect(chooseDmBaseline(old, dm('A', { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 9, read_seq: 9 }))).toBe(old)
+  expect(open(lower)).toBe(lower)
+  expect(open(dm('A', { as_of_seq: 9, read_seq: 9 }))).toBe(lower)
   const newer = dm('A', { as_of_seq: 11, main_unread_count: 9, unread_count: 9 })
-  expect(chooseDmBaseline(old, newer)).toBe(newer)
-  const read = dm('A', { read_seq: 3, main_unread_count: 7, unread_count: 7 })
-  expect(chooseDmBaseline(old, read)).toBe(read)
+  expect(open(newer)).toBe(newer)
+  const read = dm('A', { as_of_seq: 11, read_seq: 3, main_unread_count: 7, unread_count: 7 })
+  expect(open(read)).toBe(read)
 })
 
 it('five attempts include failures retries and user demands while every eligible lane receives its reserved service', () => {

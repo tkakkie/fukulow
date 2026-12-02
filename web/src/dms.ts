@@ -16,9 +16,14 @@ export const dmsApi = (org: string): DmsApi => ({
 })
 const terminal = (r: api.Result<unknown>) => !r.ok && r.kind === 'http' && (api.isSessionEnded(r) || api.isOrganizationUnavailable(r))
 const retryable = (r: Exclude<api.Result<unknown>, { ok: true }>) => r.kind === 'network' || r.status === 429 || r.status >= 500
-const hasDmIdentity = (dm: api.DmDiscovery) => typeof dm?.id === 'string' && typeof dm.peer?.id === 'string'
-const validDmPage = (page: api.DmList | api.DmChanges) =>
-  Array.isArray(page?.dms) && page.dms.length <= 50 && page.dms.every(hasDmIdentity) && completeCountFields(page)
+const hasDmIdentity = (dm: api.DmDiscovery) =>
+  typeof dm?.id === 'string' && typeof dm.peer?.id === 'string' && typeof dm.peer.active === 'boolean'
+const hasDmBaseline = (dm: Partial<api.Dm>) =>
+  [dm.as_of_seq, dm.read_seq, dm.unread_count, dm.main_unread_count, dm.mention_unread_count]
+    .every(value => value !== undefined && Number.isInteger(value) && value >= 0)
+const validDmPage = (page: api.DmList | api.DmChanges, baselines: boolean) =>
+  Array.isArray(page?.dms) && page.dms.length <= 50 && page.dms.every(dm =>
+    hasDmIdentity(dm) && ((!baselines && !('as_of_seq' in dm)) || hasDmBaseline(dm))) && completeCountFields(page)
 export function dmError(r: Exclude<api.Result<unknown>, { ok: true }>): string {
   if (r.kind === 'http' && r.error === 'member_not_found') return 'このメンバーとのダイレクトメッセージは開けません。'
   if (r.kind === 'http' && r.status === 403) return 'ダイレクトメッセージを開く権限がありません。'
@@ -73,10 +78,11 @@ export function createDms(options: {
       active = effect?.type === 'request' ? effect.request : undefined
       if (!active) return { ok: true, data: null }
       const request = active
-      const result = request.lane === 'delta' || request.lane === 'coverage'
+      const discovery = request.lane === 'delta' || request.lane === 'coverage'
+      const result = discovery
         ? await options.api.changes({ lane: request.lane, ...(request.cursor === undefined ? {} : { cursor: request.cursor }) }, signal)
         : await options.api.list(request.lane === 'held' ? { channel_id: request.ids } : request.cursor === undefined ? {} : { cursor: request.cursor }, signal)
-      if (result.ok && !validDmPage(result.data)) return { ok: false, kind: 'network' }
+      if (result.ok && !validDmPage(result.data, !discovery)) return { ok: false, kind: 'network' }
       return result.ok ? { ok: true, data: { request, data: result.data } } : result
     },
     accept(value) { if (value) dispatch({ type: 'result', ...value }) },
@@ -105,7 +111,7 @@ export function createDms(options: {
     manualRetry: true, timeoutMs: options.timeoutMs,
     load: async signal => {
       const result = await options.api.open(mutation!, signal)
-      return result.ok && (!hasDmIdentity(result.data) || !completeCountFields(result.data)) ? { ok: false, kind: 'network' } : result
+      return result.ok && (!hasDmIdentity(result.data) || !hasDmBaseline(result.data) || !completeCountFields(result.data)) ? { ok: false, kind: 'network' } : result
     },
     accept(dm) {
       // A POST snapshot never restores list authority after a notice/access/socket boundary.
@@ -127,7 +133,7 @@ export function createDms(options: {
     manualRetry: true, timeoutMs: options.timeoutMs,
     load: async signal => {
       const result = await options.api.list({ channel_id: [fenced!.id] }, signal)
-      return result.ok && !validDmPage(result.data) ? { ok: false, kind: 'network' } : result
+      return result.ok && !validDmPage(result.data, true) ? { ok: false, kind: 'network' } : result
     },
     accept(list) {
       const confirmed = fenced!

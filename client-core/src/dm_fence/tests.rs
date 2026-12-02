@@ -3,11 +3,28 @@ use super::*;
 fn start(fence: &mut DmFence, kind: RequestKind) -> Token {
     let effects = fence.step(Input::Start(kind));
     assert_eq!(effects.decision, Decision::Apply);
-    effects.tokens[0]
+    effects.ticket
 }
 
-fn page(fence: &mut DmFence, id: Token, rows: &[Token], omitted: &[Token]) -> Effects {
-    fence.step(Input::Page { id, rows, omitted })
+fn row(slot: Slot) -> Entry {
+    Entry {
+        slot,
+        active: true,
+        baseline: None,
+        recovery: Recovery::None,
+    }
+}
+
+fn page(fence: &mut DmFence, id: Token, entries: &[Entry], held: &[Slot]) -> Effects {
+    fence.step(Input::Page { id, entries, held })
+}
+
+fn opened(fence: &mut DmFence, id: Token, entry: Entry, renewed: bool) -> Effects {
+    fence.step(Input::Opened { id, entry, renewed })
+}
+
+fn access(fence: &mut DmFence, slot: Slot, revoked: bool) -> Effects {
+    fence.step(Input::Access { slot, revoked })
 }
 
 fn fail(fence: &mut DmFence, kind: RequestKind, id: Token, terminal: bool) -> Decision {
@@ -19,28 +36,23 @@ fn a_boundary_rejects_old_pages_and_open_snapshots() {
     let mut fence = DmFence::new(false);
     let old_list = start(&mut fence, RequestKind::List);
     let old_open = start(&mut fence, RequestKind::Open);
-    fence.step(Input::Boundary(0));
+    fence.step(Input::Boundary(&[]));
 
-    let stale = page(&mut fence, old_list, &[0.0], &[1.0]);
+    let stale = page(&mut fence, old_list, &[row(1)], &[2]);
     assert_eq!(stale.decision, Decision::Stale);
-    assert!(stale.tokens.is_empty());
+    assert!(stale.changes.is_empty());
     assert_eq!(
-        fence
-            .step(Input::Opened {
-                id: old_open,
-                access: 0.0
-            })
-            .decision,
+        opened(&mut fence, old_open, row(1), false).decision,
         Decision::Stale
     );
 
     let current = start(&mut fence, RequestKind::List);
     assert_eq!(
-        page(&mut fence, old_list, &[0.0], &[]).decision,
+        page(&mut fence, old_list, &[row(1)], &[]).decision,
         Decision::Ignore
     );
     assert_eq!(
-        page(&mut fence, current, &[0.0], &[]).decision,
+        page(&mut fence, current, &[row(1)], &[]).decision,
         Decision::Apply
     );
 }
@@ -48,38 +60,44 @@ fn a_boundary_rejects_old_pages_and_open_snapshots() {
 #[test]
 fn grant_lifetimes_fence_updates_and_held_omissions() {
     let mut fence = DmFence::new(false);
-    let old = fence.step(Input::Boundary(1)).tokens[0];
+    let request = start(&mut fence, RequestKind::List);
+    page(&mut fence, request, &[row(1), row(2)], &[]);
     let request = start(&mut fence, RequestKind::List);
     let open = start(&mut fence, RequestKind::Open);
-    let new = fence
-        .step(Input::Opened {
-            id: open,
-            access: 0.0,
-        })
-        .tokens[0];
-    let effects = page(&mut fence, request, &[old, new, 0.0], &[0.0, old, new]);
+    opened(&mut fence, open, row(3), false);
+    let open = start(&mut fence, RequestKind::Open);
+    opened(&mut fence, open, row(5), false);
+    let effects = page(
+        &mut fence,
+        request,
+        &[row(1), row(3), row(4), row(4)],
+        &[2, 3, 5],
+    );
     assert_eq!(effects.decision, Decision::Apply);
-    assert_eq!(&effects.tokens[..2], &[old, 0.0]);
-    assert!(effects.tokens[2] > new);
-    assert_eq!(&effects.tokens[3..], &[0.0, 1.0, 0.0]);
+    assert!(matches!(
+        &effects.changes[..],
+        [
+            Effect::Row {
+                offset: 0,
+                inserted: false,
+                ..
+            },
+            Effect::Row { offset: 2, .. },
+            Effect::Drop(2)
+        ]
+    ));
 
     let request = start(&mut fence, RequestKind::List);
-    let drop = fence.step(Input::Access {
-        retained: true,
-        revoked: true,
-    });
-    assert_eq!(drop.decision, Decision::Drop);
+    assert_eq!(access(&mut fence, 1, true).changes, [Effect::Drop(1)]);
     assert_eq!(
-        page(&mut fence, request, &[old], &[]).decision,
+        page(&mut fence, request, &[row(1)], &[]).decision,
         Decision::Stale
     );
-
-    let replacement = fence.step(Input::Access {
-        retained: true,
-        revoked: false,
-    });
-    assert_eq!(replacement.decision, Decision::Apply);
-    assert!(replacement.tokens[0] > old);
+    assert!(access(&mut fence, 1, false).changes.is_empty());
+    assert_eq!(
+        access(&mut fence, 3, false).changes,
+        [Effect::Invalidate(3)]
+    );
 }
 
 #[test]
@@ -94,7 +112,7 @@ fn late_terminals_cannot_close_after_retirement() {
         assert_eq!(fail(&mut fence, kind, current, false), Decision::Apply);
 
         let current = start(&mut fence, kind);
-        fence.step(Input::Boundary(0));
+        fence.step(Input::Boundary(&[]));
         assert_eq!(fail(&mut fence, kind, current, true), Decision::Close);
         assert_eq!(fence.step(Input::Resume).decision, Decision::Ignore);
     }
@@ -111,12 +129,7 @@ fn disconnect_retires_list_work_but_preserves_a_confirmed_open_for_reread() {
         Decision::Ignore
     );
     assert_eq!(
-        fence
-            .step(Input::Opened {
-                id: open,
-                access: 0.0
-            })
-            .decision,
+        opened(&mut fence, open, row(1), false).decision,
         Decision::Stale
     );
     assert_eq!(
@@ -130,12 +143,169 @@ fn disconnect_retires_list_work_but_preserves_a_confirmed_open_for_reread() {
         Decision::Ignore
     );
     assert_eq!(
-        fence
-            .step(Input::Opened {
-                id: reread,
-                access: 0.0
-            })
-            .decision,
+        opened(&mut fence, reread, row(1), false).decision,
         Decision::Apply
     );
+}
+
+#[test]
+fn revoked_rows_stay_removed_and_cannot_retain_a_peer_refusal() {
+    let mut fence = DmFence::new(false);
+    let id = start(&mut fence, RequestKind::List);
+    page(&mut fence, id, &[row(1)], &[]);
+    let refusal = || Input::PeerRefusal(1, Block::AccessLapsed);
+    assert_eq!(
+        fence.step(refusal()).changes,
+        [Effect::Block(1, Some(Block::AccessLapsed))]
+    );
+
+    let id = start(&mut fence, RequestKind::List);
+    assert_eq!(access(&mut fence, 1, true).changes, [Effect::Drop(1)]);
+    assert_eq!(
+        page(&mut fence, id, &[row(1)], &[]).decision,
+        Decision::Stale
+    );
+    assert!(fence.step(refusal()).changes.is_empty());
+
+    let id = start(&mut fence, RequestKind::List);
+    let fresh = page(&mut fence, id, &[row(1)], &[]);
+    assert!(matches!(
+        &fresh.changes[..],
+        [Effect::Row { inserted: true, .. }]
+    ));
+}
+
+#[test]
+fn selected_row_survives_eviction_and_victims_lose_their_blocks() {
+    let mut fence = DmFence::new(false);
+    for offset in [1, 51, 101, 151] {
+        let entries = (offset..offset + 50).map(row).collect::<Vec<_>>();
+        let id = start(&mut fence, RequestKind::List);
+        page(&mut fence, id, &entries, &[]);
+    }
+    // Recovery selects without changing recency. Protect the oldest row by selection alone.
+    let id = start(&mut fence, RequestKind::List);
+    page(
+        &mut fence,
+        id,
+        &[Entry {
+            recovery: Recovery::Match,
+            ..row(1)
+        }],
+        &[],
+    );
+    fence.step(Input::PeerRefusal(2, Block::Deactivated));
+
+    let id = start(&mut fence, RequestKind::List);
+    let eviction = page(&mut fence, id, &[row(201)], &[]);
+    assert!(matches!(
+        &eviction.changes[..],
+        [Effect::Row { .. }, Effect::Drop(2)]
+    ));
+    assert!(
+        fence
+            .step(Input::PeerRefusal(2, Block::Deactivated))
+            .changes
+            .is_empty()
+    );
+    assert_eq!(
+        fence
+            .step(Input::PeerRefusal(1, Block::AccessLapsed))
+            .changes,
+        [Effect::Block(1, Some(Block::AccessLapsed))]
+    );
+
+    let id = start(&mut fence, RequestKind::List);
+    let restored = page(&mut fence, id, &[row(2)], &[]);
+    assert!(matches!(
+        &restored.changes[..],
+        [Effect::Row { inserted: true, .. }, Effect::Drop(3)]
+    ));
+}
+
+#[test]
+fn stale_renewal_cannot_clear_a_block_or_apply_row_effects() {
+    let mut fence = DmFence::new(false);
+    let open = start(&mut fence, RequestKind::Open);
+    opened(&mut fence, open, row(1), false);
+    fence.step(Input::PeerRefusal(1, Block::AccessLapsed));
+
+    let open = start(&mut fence, RequestKind::Open);
+    fence.step(Input::Boundary(&[]));
+    let stale = opened(&mut fence, open, row(1), true);
+    assert_eq!(stale.decision, Decision::Stale);
+    assert!(stale.changes.is_empty());
+
+    let open = start(&mut fence, RequestKind::Open);
+    let current = opened(&mut fence, open, row(1), true);
+    assert!(current.changes.contains(&Effect::Block(1, None)));
+}
+
+#[test]
+fn p8_rejects_a_snapshot_if_any_equal_position_count_increases() {
+    let mut fence = DmFence::new(false);
+    let old = Baseline {
+        as_of: 10.0,
+        read: 2.0,
+        unread: 8.0,
+        main: 8.0,
+        mention: 2.0,
+    };
+    let mut submit = |baseline| {
+        let id = start(&mut fence, RequestKind::List);
+        let effects = page(
+            &mut fence,
+            id,
+            &[Entry {
+                baseline: Some(baseline),
+                ..row(1)
+            }],
+            &[],
+        );
+        match &effects.changes[..] {
+            [Effect::Row { baseline, .. }] => *baseline,
+            other => panic!("expected one row effect, got {other:?}"),
+        }
+    };
+    use BaselineChange::*;
+    assert_eq!(submit(old), Replace);
+    assert_eq!(
+        submit(Baseline {
+            unread: 9.0,
+            main: 7.0,
+            mention: 1.0,
+            ..old
+        }),
+        Rejected
+    );
+    assert_eq!(
+        submit(Baseline {
+            unread: 7.0,
+            main: 9.0,
+            mention: 1.0,
+            ..old
+        }),
+        Rejected
+    );
+    assert_eq!(
+        submit(Baseline {
+            unread: 7.0,
+            main: 7.0,
+            mention: 3.0,
+            ..old
+        }),
+        Rejected
+    );
+    assert_eq!(
+        submit(Baseline {
+            unread: 7.0,
+            main: 7.0,
+            mention: 1.0,
+            ..old
+        }),
+        Merge
+    );
+    assert_eq!(submit(old), Rejected);
+    assert_eq!(submit(Baseline { read: 3.0, ..old }), Merge);
+    assert_eq!(submit(Baseline { as_of: 11.0, ..old }), Merge);
 }

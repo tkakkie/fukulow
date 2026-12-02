@@ -10,8 +10,8 @@ const requestView = (request?: DmRequest) => request && {
 
 function stateView(state: DmListState | reference.DmListState) {
   return {
-    rows: state.rows.map(row => ({ identity: row.identity, baseline: row.baseline, used: row.used })),
-    selected: state.selected, clock: state.clock, lanes: state.lanes, round: state.round, needsRound: state.needsRound,
+    rows: state.rows.map(row => ({ identity: row.identity, baseline: row.baseline })),
+    selected: state.selected, lanes: state.lanes, round: state.round, needsRound: state.needsRound,
     budget: state.budget, discoveryUsed: state.discoveryUsed, sharedUsed: state.sharedUsed, rotation: state.rotation,
     request: requestView(state.request), queued: state.queued, paused: state.paused, closed: state.closed,
     recoveryPeer: state.recoveryPeer, recovered: state.recovered,
@@ -25,7 +25,7 @@ function effectView(effects: DmEffect[]) {
     ? { type: 'request', request: requestView(effect.request) } : effect)
 }
 
-it('matches the DM reference through boundaries, recovery, renewal, duplicate rows, held omissions and history reset', () => {
+function parity() {
   const list = createDmList()
   let prior = reference.dmListState()
   function step(input: DmInput, old: reference.DmInput) {
@@ -55,6 +55,11 @@ it('matches the DM reference through boundaries, recovery, renewal, duplicate ro
     return (dm: Dm, renewed = false) => step({ type: 'opened', id, dm, renewed }, { type: 'opened', generation, dm, renewed })
   }
 
+  return { list, feed, wake, page, opening, step }
+}
+
+it('matches the DM reference through boundaries, recovery, renewal, duplicate rows, held omissions and history reset', () => {
+  const { list, feed, wake, page, opening, step } = parity()
   const firstA = dm('A')
   page(wake(), [firstA, dm('A', { peer: { ...firstA.peer, active: false } }), dm('B')])
   page(wake(), [])
@@ -94,4 +99,20 @@ it('matches the DM reference through boundaries, recovery, renewal, duplicate ro
   page(retired, [dm('retired')])
   page(wake(), [dm('fresh')])
   feed({ type: 'close' })
+})
+
+
+it('matches the DM reference through selection, eviction, stale peer refusal and slot reuse', () => {
+  const { list, feed, wake, page, opening } = parity()
+  for (let i = 0; i < 200; i++) opening()(dm(String(i)))
+  feed({ type: 'select', id: '0' })
+  feed({ type: 'peer_refusal', id: '1', error: 'dm_peer_access_lapsed' })
+  const delta = wake()
+  opening()(dm('200'))
+  const lateRefusal = { type: 'peer_refusal', id: '1', error: 'dm_peer_deactivated' } as const
+  feed(lateRefusal)
+  page(delta, [dm('201')])
+  expect(list.get().rows.some(row => row.identity.id === '0')).toBe(true)
+  expect(list.get().rows.some(row => row.identity.id === '1')).toBe(false)
+  expect(list.get().sendBlocks).toEqual({})
 })
