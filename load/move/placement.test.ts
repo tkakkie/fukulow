@@ -90,6 +90,10 @@ async function run(t: TestContext, host: NodeJS.Platform, failure?: Failure, boo
   let builds = 0;
   const read = fs.readFileSync;
   t.mock.method(os, 'platform', () => host);
+  // run.ts keeps darwin scratch in /private/tmp (Docker Desktop shares it); Linux CI has no such directory.
+  const makeTemp = fs.mkdtempSync;
+  t.mock.method(fs, 'mkdtempSync', (prefix: string, ...args: unknown[]) =>
+    Reflect.apply(makeTemp, fs, [prefix.startsWith('/private/tmp/') ? join(dir, prefix.slice('/private/tmp/'.length)) : prefix, ...args]));
   t.mock.method(fs, 'readFileSync', (path: string, ...args: unknown[]) => {
     if (typeof path !== 'string') return Reflect.apply(read, fs, [path, ...args]);
     if (path === '/proc/sys/kernel/random/boot_id') return 'boot';
