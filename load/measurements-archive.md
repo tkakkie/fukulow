@@ -2117,7 +2117,7 @@ Quoted from [#955 comment 7264659608](https://github.com/tkakkie/fukulow/issues/
 
 Report-only: #403 set no threshold. The formal run was started once on the maintainer's go ("go", chat, 2026-11-28), after a clean full-size rehearsal at the same commit. Harness: #445, with #723 and #1108 (lazy reads inherit grant-time Topic ordinals at read time, maintainer option a).
 
-**Run.** `node load/unread-init/run.ts --full` at `0d6ce046` (`main` with #1108, clean worktree), Node v26.13.1, exit 0. All 24 matrix points ran: 144 runs, eager and lazy, 3 repeats each. One throwaway PostgreSQL container per run, with a fresh database for each repeat and variant. Idle Mac.
+**Run.** `node load/unread-init/run.ts --full` at `0d6ce046` (`main` with #1108, clean worktree), Node v26.13.1, exit 0. All 24 matrix points ran: 144 runs, eager and lazy, 3 repeats each. One throwaway PostgreSQL container per run, with a fresh database for each repeat and variant. Run under the idle-host rule.
 
 **Correctness.** All equality checks passed: Channel baselines, Unread/Mention counts and Topic projections, before and after sparse Topic marks. The lock-file check covered 288 files (144 oracle, 144 locks) with no problems.
 

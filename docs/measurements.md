@@ -127,7 +127,7 @@ Use `load/hot-plans/seed.sql` and `EXPLAIN (ANALYZE, BUFFERS)` on the before/aft
 
 ## Lazy Topic read positions (#403, Mac)
 
-2026-11-28, `0d6ce046`, DB only, warm, 3 repeats. Lazy cut position writes 28–36 % to over 99 % (public 10,000 × 1,000: 248,664 → 22.9 ms) but slowed counts (10,000 Topics, reactivate: 534 → 12,085 ms). Equality held. **Not adopted (2026-12-02):** eager and grant-time `initial_seq` stay. Write growth: #1330. [Record](../load/measurements-archive.md#lazy-topic-read-positions-403-2026-11-28-mac)
+2026-11-28, `0d6ce046`, DB only, warm, 3 repeats. Lazy cut write time 28–36 % to over 99 % (public 10,000 × 1,000: 248,664 → 22.9 ms) but slowed counts (10,000 Topics, reactivate: 534 → 12,085 ms). Equality held. **Not adopted (2026-12-02):** eager and grant-time `initial_seq` stay. Write growth: #1330. [Record](../load/measurements-archive.md#lazy-topic-read-positions-403-2026-11-28-mac)
 
 ## Bounded fan-out candidates (#354)
 
