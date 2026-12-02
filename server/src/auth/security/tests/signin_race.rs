@@ -277,3 +277,22 @@ async fn admitted_owner_password_change_waits_behind_wrong_passwords(
 ) {
     owner_waits_for_wrong_passwords(pool_options, connect_options, true).await;
 }
+
+#[fukulow_test::test]
+async fn native_sign_in_checkout_ends_before_identity(pool: PgPool) {
+    let f = fixture(&pool).await;
+    assert!(f.state.pool.options().get_max_connections() >= 2);
+    f.state.session_cleanup.trigger(&f.state.pool);
+    f.state.session_cleanup.finished().await;
+    let workers = Box::leak(Box::new(PasswordWorkers::new()));
+    let app = app_with_workers(f.state.clone(), workers);
+    let (response, checkouts) = test_acquisitions(async {
+        let response = owner_sign_in(&app, PASSWORD).await;
+        assert_eq!(crate::database::test_checkout_peak(), 1);
+        response
+    })
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(checkouts, 2);
+    assert_eq!(f.state.session_cleanup.started(), 1);
+}

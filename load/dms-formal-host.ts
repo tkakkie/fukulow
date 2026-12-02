@@ -13,26 +13,22 @@ import { copyVolume, removeCopy } from './dms-formal-copy.ts';
 import { requireHeadroom, directoryBytes, GiB, summaryLimit } from './dms-formal-storage.ts';
 import { captureAppLogs } from './dms-formal-logs.ts';
 import { histogramsSql } from './dms-formal-histograms.ts';
-import { baselinePaths, baselineSource } from './pool-overhead-baseline.ts';
+import { applyBaselinePatch, checkoutSource, toolchainBases } from './dms-formal-source.ts';
+import { localDockerArgs, revisionLabel, type LocalImages } from './dms-formal-images.ts';
 import { overheadOrder } from './dms-formal-overhead.ts';
 import { reportOverheadArm } from './dms-formal-overhead-results.ts';
-import { scaledLoad, localIdentity, localCopy, sha256File, dockerfileBases, harnessCaddyfile, localNames, type LocalLimits } from './dms-formal-local.ts';
+import { scaledLoad, localIdentity, localCopy, sha256File, harnessCaddyfile, localNames, type LocalLimits } from './dms-formal-local.ts';
 import { reportPilot } from './dms-formal-pilot.ts';
 import { reportAttempt } from './dms-formal-results.ts';
 import { failureDetails, restoreSpace, workerLog, writeDiagnostic, type DiagnosticWriter, type ProbeDocker } from './dms-formal-diagnostics.ts';
 import { postgresCommand, seedRehearsal } from './dms-formal-seed-diagnostic.ts';
-export type HostState = { seedDiagnostic?:boolean; seedBaseline?:boolean; seedRehearsal?:boolean; target?:'local'|'ssh';loadScale?:string;limits:LocalLimits;sourceCheckout?:string;localRoot?:string;pilot?:boolean;pilotSeconds?:number;pilotImage?:string;label?:string; overhead?:boolean; patchSha256?:string; id: string; sha: string; role: 'app' | 'db' | 'generator'; mode: 'formal' | 'smoke'; scenario: MixedScenario; appAddress: string; dbAddress: string; dbPassword: string; appPassword: string; setupToken: string; k6: string; postgres: string; caddy: string; nodeVersion: string; generatorTarget:string; attempts:number };
+export type HostState = { seedInstrumentation?:true; seedDiagnostic?:boolean; seedBaseline?:boolean; seedRehearsal?:boolean; target?:'local'|'ssh';loadScale?:string;limits:LocalLimits;sourceCheckout?:string;localRoot?:string;pilot?:boolean;pilotSeconds?:number;localImages?:LocalImages;label?:string; overhead?:boolean; patchSha256?:string; id: string; sha: string; role: 'app' | 'db' | 'generator'; mode: 'formal' | 'smoke'; scenario: MixedScenario; appAddress: string; dbAddress: string; dbPassword: string; appPassword: string; setupToken: string; k6: string; postgres: string; caddy: string; nodeVersion: string; generatorTarget:string; attempts:number };
 const root = resolve(import.meta.dirname,'../..');
 const statePath = `${root}/state.json`;
 let cleaning = false;
 const docker = (args: string[], input?: string, timeout = 120000) => {
   if (!cleaning && existsSync(`${root}/stopping`)) throw new Error('Run has been stopped');
-  const local=state().target==='local';
-  if(local) {
-    args=args.map(arg=>arg.includes('@sha256:')?arg.replace(/:[^/:@]+@/,'@'):arg);
-    if(args[0]==='run')args.splice(1,0,'--pull=never');
-  }
-  return checked(execute, { program: local&&args[0]==='build'?'env':'docker', args:local&&args[0]==='build'?['DOCKER_BUILDKIT=0','docker',...args]:args, input, timeout,captureStderr:true,log:local&&args[0]==='build'?root+'/build-'+(args.includes(state().id+':baseline')?'baseline':'candidate')+'.log':undefined });
+  return checked(execute, { program:'docker', args:state().target==='local'?localDockerArgs(args):args, input, timeout,captureStderr:true });
 };
 const command = (program: string, args: string[], timeout = 120000) => checked(execute, { program,args,timeout,captureStderr:true });
 const save = (path: string, value: unknown) => writeFileSync(path, typeof value === 'string' ? value : JSON.stringify(value,null,2), { mode: 0o600 });
@@ -53,9 +49,14 @@ export const seedSizeEnv = (s: SeedSizeState) => ({ DM_FORMAL_SMOKE:s.mode === '
 // The local preflight record carries the run's label and, for a rehearsal, the rehearsal marker.
 export const preflightMarks = (s: Pick<HostState,'label'|'seedDiagnostic'|'seedRehearsal'>) =>
   ({ label:s.label ?? (s.seedDiagnostic?'DIAGNOSTIC':'MAC-RELATIVE'), ...(s.seedRehearsal?{ rehearsal:true as const }:{}) });
-export const buildsBaseline = (s: Pick<HostState,'overhead'|'pilot'|'seedDiagnostic'>) => !!s.overhead && !s.pilot && !s.seedDiagnostic;
+export const buildsBaseline = (s: Pick<HostState,'target'|'overhead'|'pilot'|'seedDiagnostic'>) => s.target!=='local' && !!s.overhead && !s.pilot && !s.seedDiagnostic;
 function state(): HostState { return JSON.parse(readFileSync(statePath,'utf8')); }
-const image = (s: HostState) => `${s.id}:release`;
+function image(s: HostState, arm: 'B'|'C' = 'C') {
+  if(s.target!=='local')return s.id+(arm==='B'?':baseline':':release');
+  const pin=arm==='B'?s.localImages?.baseline:s.localImages?.candidate;
+  if(!pin)throw new Error('Missing verified local image pin');
+  return pin.imageId;
+}
 const compose = (s: HostState) => ['compose','--env-file',`${root}/compose.env`,'-p',s.id,'-f',`${root}/source/load/compose.yml`,'-f',`${root}/db.json`];
 const sql = (s: HostState, input: string) => docker(['exec','-i',`${s.id}-db-1`,'psql','-X','-U','fukulow','-d','fukulow','-v','ON_ERROR_STOP=1','-At'], input, 600000);
 const countsSql = "SELECT json_build_object('organizations',(SELECT count(*) FROM organizations),'members',(SELECT count(*) FROM users),'dms',(SELECT count(*) FROM channels WHERE kind='dm'),'grants',(SELECT count(*) FROM channel_members WHERE dm_created_at IS NOT NULL),'messages',(SELECT count(*) FROM messages),'discovery',(SELECT count(*) FROM dm_discovery),'counters',(SELECT count(*) FROM dm_discovery_counters));";
@@ -103,9 +104,7 @@ async function preflight(s: HostState) {
   return record;
 }
 async function clone(s: HostState) {
-  await command('git',['clone',...(s.target==='local'?['--no-hardlinks']:[]),'--no-checkout',s.target==='local'?s.sourceCheckout!:'https://github.com/tkakkie/fukulow.git',`${root}/source`],600000);
-  await command('git',['-C',`${root}/source`,'checkout','--detach',s.sha],120000);
-  if (await command('git',['-C',`${root}/source`,'rev-parse','HEAD']) !== s.sha) throw new Error('Source SHA mismatch');
+  await checkoutSource(execute,s.target==='local'?s.sourceCheckout!:'https://github.com/tkakkie/fukulow.git',root+'/source',s.sha,s.target==='local');
   if(readFileSync(`${root}/source/.node-version`,'utf8').trim()!==s.nodeVersion)throw new Error('Source/operator Node pins differ');
   save(`${root}/source-toolchains.json`,{sha:s.sha,node:readFileSync(`${root}/source/.node-version`,'utf8').trim(),rust:readFileSync(`${root}/source/rust-toolchain.toml`,'utf8'),dockerfile:readFileSync(`${root}/source/Dockerfile`,'utf8')});
 }
@@ -186,7 +185,10 @@ async function seed(s: HostState) {
   if(Object.entries(expected).some(([key,value])=>actual[key]!==value))throw new Error('Seed row counts differ from the explicit fixture/probe additions');
   save(`${root}/seed-counts.json`,seeded);
   save(`${root}/seed-duration.json`,{ms:Date.now()-started});
-  if(s.seedDiagnostic)return;
+  if(!s.seedDiagnostic && !s.seedInstrumentation)await snapshot(s);
+}
+
+async function snapshot(s: HostState) {
   await docker([...compose(s),'stop','db']);
   await docker(['volume','create','--label',`dm-formal=${s.id}`,`${s.id}-snapshot`]);
   await copyVolume(execute,s.id,0,s.id+'-data',s.id+'-snapshot',s.target==='local'?s.postgres.replace(/:[^/:@]+@/,'@'):s.postgres,false,s.target==='local');
@@ -285,7 +287,8 @@ async function generators(s: HostState, attempt: number, epoch: number) {
   }));
   } finally {clearInterval(monitor);}
   save(`${directory}/exits.json`,results);
-  if(s.overhead)save(`${directory}/overhead-context.json`,{target:s.target,label:s.label,loadScale:load.factor,load,pilot:s.pilot,arm:s.pilot?'C':overheadOrder[attempt-1],sha:s.sha,patchSha256:s.patchSha256,expectedImage:s.pilot?await docker(['image','inspect','--format','{{.Id}}',image(s)]):JSON.parse(readFileSync(root+'/overhead-images.json','utf8'))[overheadOrder[attempt-1]!],epoch,window:{from:epoch+(ramp+warm)*1000,to:epoch+(ramp+warm+core)*1000},generatorBefore,generatorAfter:await generatorObservation(s),generator:{fixtures:Object.fromEntries(Array.from({length:11},(_,i)=>{const path=i===10?'deep.json':'formal/org-'+i+'.json';return [path,createHash('sha256').update(readFileSync(root+'/'+path)).digest('hex')];})),configurations,host:s.target==='local'?localIdentity():await command('cat',['/etc/machine-id']),node:await command('node',['--version']),docker:await docker(['version','--format','{{json .}}']),k6:await docker(['image','inspect','--format','{{.Id}}',s.k6]),settings:{...load,scenario:'main',ramp,warm,core,seconds},harness:createHash('sha256').update(readFileSync(root+'/harness.tgz')).digest('hex')},toolchains:JSON.parse(readFileSync(root+'/source-toolchains.json','utf8'))});
+  const arm=s.pilot?'C':overheadOrder[attempt-1];
+  if(s.overhead)save(`${directory}/overhead-context.json`,{target:s.target,label:s.label,loadScale:load.factor,load,pilot:s.pilot,arm,sha:s.sha,patchSha256:s.patchSha256,expectedRevision:arm==='B'?s.localImages?.baseline?.revision ?? s.sha:s.sha,expectedImage:s.target==='local'?image(s,arm):JSON.parse(readFileSync(root+'/overhead-images.json','utf8'))[arm],epoch,window:{from:epoch+(ramp+warm)*1000,to:epoch+(ramp+warm+core)*1000},generatorBefore,generatorAfter:await generatorObservation(s),generator:{fixtures:Object.fromEntries(Array.from({length:11},(_,i)=>{const path=i===10?'deep.json':'formal/org-'+i+'.json';return [path,createHash('sha256').update(readFileSync(root+'/'+path)).digest('hex')];})),configurations,host:s.target==='local'?localIdentity():await command('cat',['/etc/machine-id']),node:await command('node',['--version']),docker:await docker(['version','--format','{{json .}}']),k6:await docker(['image','inspect','--format','{{.Id}}',s.k6]),settings:{...load,scenario:'main',ramp,warm,core,seconds},harness:createHash('sha256').update(readFileSync(root+'/harness.tgz')).digest('hex')},toolchains:JSON.parse(readFileSync(root+'/source-toolchains.json','utf8'))});
   if(storageFault) {save(`${directory}/storage-failure.json`,{failed:true,operation:'generator-storage-monitor'});throw new Error('Generator storage budget/headroom failed');}
   const drained = { attempted:0, succeeded:0, failed:0 };
   for (const {shard} of results) {
@@ -328,9 +331,10 @@ async function cleanup(s: HostState) {
     const ids = (await docker([kind,'ls','-q','--filter',filter])).split(/\s+/).filter(Boolean);
     if (ids.length) await docker([kind,'rm',...ids]);
   }
-  const images=await docker(['image','ls','-q',image(s)]);
-  if(images)await docker(['image','rm',image(s)]);
-  if(s.overhead && s.role==='app' && await docker(['image','ls','-q',s.id+':baseline']))await docker(['image','rm',s.id+':baseline']);
+  if(s.target!=='local') {
+    if(await docker(['image','ls','-q',image(s)]))await docker(['image','rm',image(s)]);
+    if(s.overhead && s.role==='app' && await docker(['image','ls','-q',image(s,'B')]))await docker(['image','rm',image(s,'B')]);
+  }
   save(`${root}/cleanup-retained.json`,{privateScratch:root,sharedBaseImagesAndBuildCache:true,rawEvidence:'retained on generator until operator deletion'});
   // Pinned shared base images/build cache are deliberately retained.
 }
@@ -343,12 +347,9 @@ async function checkRtt(s: HostState) {
 }
 
 async function build(s: HostState) {
+  if(s.target==='local')throw new Error('Local measurement uses prepared images only');
   await clone(s);
-  if(s.target==='local')for(const pin of dockerfileBases(readFileSync(root+'/source/Dockerfile','utf8')))await docker(['image','inspect',pin]);
-  if(s.pilotImage) {
-    if(!s.pilot||s.target!=='local'||await docker(['image','inspect','--format','{{index .Config.Labels "org.opencontainers.image.revision"}}',s.pilotImage])!==s.sha)throw new Error('Pilot image source revision mismatch');
-    await docker(['tag',s.pilotImage,image(s)]);
-  } else await docker(['build',...(s.target==='local'?['--network=none','--pull=false','--force-rm']:[]),'--label',`dm-formal=${s.id}`,'--label',`org.opencontainers.image.revision=${s.sha}`,'-t',image(s),`${root}/source`],undefined,7200000);
+  await docker(['build','--label',`dm-formal=${s.id}`,'--label',`${revisionLabel}=${s.sha}`,'-t',image(s),`${root}/source`],undefined,7200000);
   save(`${root}/image.json`,await docker(['image','inspect',image(s)]));
   if(s.overhead)await recordBuildToolchains();
   if (buildsBaseline(s)) await buildBaseline(s);
@@ -356,17 +357,28 @@ async function build(s: HostState) {
 
 async function buildBaseline(s: HostState) {
   const patch=root+'/harness/load/pool-overhead-baseline.patch';
-  if(createHash('sha256').update(readFileSync(patch)).digest('hex')!==s.patchSha256)throw new Error('Reviewed patch digest mismatch');
-  const originals=await Promise.all(baselinePaths.map(p=>command('git',['-C',root+'/source','show','HEAD:'+p])));
-  await command('git',['-C',root+'/source','apply','--check',patch]);
-  await command('git',['-C',root+'/source','apply',patch]);
-  if(await command('git',['-C',root+'/source','diff','--summary']))throw new Error('Baseline mode/rename change');
-  const paths=(await command('git',['-C',root+'/source','diff','--name-only'])).split('\n').sort();
-  if(JSON.stringify(paths)!==JSON.stringify([...baselinePaths].sort()))throw new Error('Baseline path allowlist mismatch');
-  baselinePaths.forEach((p,i)=>{if(readFileSync(root+'/source/'+p,'utf8').trimEnd()!==baselineSource(p,originals[i]!+'\n').trimEnd())throw new Error('Baseline hunk mismatch');});
-  await docker(['build',...(s.target==='local'?['--network=none','--pull=false','--force-rm']:[]),'--label',`dm-formal=${s.id}`,'--label',`org.opencontainers.image.revision=${s.sha}`,'-t',s.id+':baseline',root+'/source'],undefined,7200000);
-  save(root+'/overhead-images.json',{B:await docker(['image','inspect','--format','{{.Id}}',s.id+':baseline']),C:await docker(['image','inspect','--format','{{.Id}}',image(s)])});
+  await applyBaselinePatch(execute,root+'/source',patch,s.patchSha256);
+  await docker(['build','--label',`dm-formal=${s.id}`,'--label',`${revisionLabel}=${s.sha}`,'-t',image(s,'B'),root+'/source'],undefined,7200000);
+  save(root+'/overhead-images.json',{B:await docker(['image','inspect','--format','{{.Id}}',image(s,'B')]),C:await docker(['image','inspect','--format','{{.Id}}',image(s)])});
   await command('git',['-C',root+'/source','apply','--reverse',patch]);
+}
+
+async function stageLocalImages(s: HostState) {
+  if(s.target!=='local')throw new Error('Image staging requires the local target');
+  await clone(s);
+  const baseline=s.localImages?.baseline;
+  if(baseline) {
+    if(baseline.revision!==s.sha) {
+      const source=root+'/source';
+      const readBaseline=(path:string)=>command('git',['-C',source,'show',baseline.revision+':'+path]);
+      for(const path of ['.node-version','rust-toolchain.toml']) {
+        if(await readBaseline(path)!==readFileSync(source+'/'+path,'utf8').trim())throw new Error('Baseline and candidate toolchain pins differ');
+      }
+      if(JSON.stringify(toolchainBases(await readBaseline('Dockerfile')))!==JSON.stringify(toolchainBases(readFileSync(source+'/Dockerfile','utf8'))))throw new Error('Baseline and candidate build toolchain images differ');
+    }
+    save(root+'/overhead-images.json',{B:image(s,'B'),C:image(s)});
+  }
+  if(s.overhead)await recordBuildToolchains();
 }
 
 async function ship(s: HostState, attempt: number) {
@@ -429,7 +441,7 @@ async function prepareGenerator(s: HostState) {
 
 async function startOverheadArm(s: HostState, attempt: number) {
   await docker(['rm','-f',`${s.id}-app-1`]);
-  await launchApp(s,overheadOrder[attempt-1]==='B'?s.id+':baseline':image(s));
+  await launchApp(s,image(s,overheadOrder[attempt-1]));
 }
 
 async function restartApp(s: HostState) {
@@ -447,11 +459,13 @@ async function main() {
     case 'preflight': console.log(JSON.stringify(await preflight(s))); break;
     case 'rtt': return checkRtt(s);
     case 'build': return build(s);
+    case 'stage-local-images': return stageLocalImages(s);
     case 'stop-generators': return stopGenerators(s);
     case 'prepare-generator': return prepareGenerator(s);
     case 'database': await database(s); break;
     case 'app': await app(s); break;
     case 'seed': await seed(s); break;
+    case 'snapshot': return snapshot(s);
     case 'stop-workers': await stopRecordedGroups(root); break;
     case 'stop-copy': await removeCopy(execute,`${s.id}-copy-${attempt}`); break;
     case 'ship': return ship(s,attempt);
@@ -470,7 +484,7 @@ async function main() {
   }
 }
 const workerSteps = new Set([
-  'preflight','rtt','build','stop-generators','prepare-generator','database','app','seed','stop-workers',
+  'preflight','rtt','build','stage-local-images','stop-generators','prepare-generator','database','app','seed','snapshot','stop-workers',
   'stop-copy','ship','overhead-arm','reduce','restore','retain-raw','stop-app','start-app','observe',
   'generators','durable','cleanup','erase',
 ]);
@@ -493,7 +507,7 @@ async function containerIdentity(name:string) {
 async function observation(s:HostState) {
   const name=`${s.id}-${s.role}-1`,c=JSON.parse(await docker(['inspect',name]))[0];
   return {proxy:s.role==='app'?await containerIdentity(s.id+'-caddy'):undefined,identity:await containerIdentity(name),image:c.Image,sha:JSON.parse(readFileSync(root+'/source-toolchains.json','utf8')).sha,
-    revision:c.Config.Labels?.['org.opencontainers.image.revision'],
+    revision:c.Config.Labels?.[revisionLabel],
     host:s.target==='local'?localIdentity():{machine:await command('cat',['/etc/machine-id']),kernel:await command('uname',['-a']),cpu:JSON.parse(await command('lscpu',['-J'])).lscpu.filter((row:{field:string})=>!row.field.includes('MHz')),memory:await command('sh',['-c',"sed -n '/^MemTotal:/p' /proc/meminfo"])},
     limits:{cpu:c.HostConfig.NanoCpus,memory:c.HostConfig.Memory,swap:c.HostConfig.MemorySwap,cpuset:c.HostConfig.CpusetCpus,ulimits:c.HostConfig.Ulimits,envSha256:createHash('sha256').update(JSON.stringify(c.Config.Env)).digest('hex'),command:c.Config.Cmd},
     toolchains:{node:await command('node',['--version']),docker:await docker(['version','--format','{{json .}}']),source:JSON.parse(readFileSync(root+'/source-toolchains.json','utf8'))}};
@@ -503,13 +517,9 @@ async function generatorObservation(s:HostState) {
 }
 async function recordBuildToolchains() {
   const path=root+'/source-toolchains.json',record=JSON.parse(readFileSync(path,'utf8'));
-  const base=(kind:string)=>{
-    const pin=new RegExp('^FROM ('+kind+':\\S+)','m').exec(record.dockerfile)?.[1];
-    if(!pin || !/@sha256:[a-f0-9]{64}$/.test(pin))throw new Error('Missing exact build base pin');return pin;
-  };
   const versions:Record<string,string>={};
-  for(const [kind,commands] of [['rust',['rustc','cargo']],['node',['node','npm']]] as const) {
-    const pin=base(kind);
+  for(const {kind,pin} of toolchainBases(record.dockerfile)) {
+    const commands=kind==='rust'?['rustc','cargo']:['node','npm'];
     for(const command of commands)versions[command]=await docker(['run','--rm','--network','none',pin,command,'--version'],undefined,600000);
     versions[kind+'Image']=await docker(['image','inspect','--format','{{.Id}}',pin]);
   }

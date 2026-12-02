@@ -38,6 +38,7 @@ pub struct Delivery {
     admission: Arc<OnceLock<Arc<Admission>>>,
     failures: Failures,
     pub(super) send_limiter: super::limiter::SendLimiter,
+    pub(super) send_preparation: super::send::preparation::Preparation,
     #[cfg(test)]
     pub(crate) live_refills: Arc<std::sync::atomic::AtomicUsize>,
     #[cfg(test)]
@@ -70,6 +71,7 @@ impl Default for Delivery {
             admission: Default::default(),
             failures: Default::default(),
             send_limiter: Default::default(),
+            send_preparation: Default::default(),
             #[cfg(test)]
             live_refills: Default::default(),
             #[cfg(test)]
@@ -132,7 +134,11 @@ impl Delivery {
         channel: Uuid,
     ) -> impl Drop {
         self.admission(pool)
-            .acquire(organization, channel, false)
+            .acquire(
+                organization,
+                channel,
+                Some(crate::messages::WatermarkCaller::Projection),
+            )
             .await
             .unwrap()
     }
@@ -567,7 +573,16 @@ mod tests {
             let waiting = {
                 let pool = pool.clone();
                 let delivery = delivery.clone();
-                tokio::spawn(async move { delivery.latest_seq(&pool, organization, channel).await })
+                tokio::spawn(async move {
+                    delivery
+                        .latest_seq(
+                            &pool,
+                            organization,
+                            channel,
+                            crate::messages::WatermarkCaller::Projection,
+                        )
+                        .await
+                })
             };
             tokio::time::timeout(Duration::from_secs(2), async {
                 while delivery.admission(&pool).available_permits() != 1 {
@@ -580,7 +595,12 @@ mod tests {
             assert!(matches!(
                 delivery
                     .clone()
-                    .latest_seq(&pool, organization, Uuid::new_v4())
+                    .latest_seq(
+                        &pool,
+                        organization,
+                        Uuid::new_v4(),
+                        crate::messages::WatermarkCaller::Projection
+                    )
                     .await,
                 Err(crate::database::InternalError::Saturated)
             ));
@@ -600,7 +620,12 @@ mod tests {
             drop((first, second, third));
             assert_eq!(
                 delivery
-                    .latest_seq(&pool, organization, channel)
+                    .latest_seq(
+                        &pool,
+                        organization,
+                        channel,
+                        crate::messages::WatermarkCaller::Projection
+                    )
                     .await
                     .unwrap(),
                 0
@@ -609,7 +634,14 @@ mod tests {
         }
         pool.close().await;
         assert!(matches!(
-            delivery.latest_seq(&pool, organization, channel).await,
+            delivery
+                .latest_seq(
+                    &pool,
+                    organization,
+                    channel,
+                    crate::messages::WatermarkCaller::Projection
+                )
+                .await,
             Err(crate::database::InternalError::Db(sqlx::Error::PoolClosed))
         ));
         assert_eq!(delivery.admission(&pool).available_permits(), 2);

@@ -46,3 +46,8 @@ export async function prepareWindow(window: Window, operations: {
   await operations.restart(window.arm, db);
   return db;
 }
+
+export function cloneDatabase(sql: (query: string, operation: string) => string, name: string, template = 'seed_base') {
+  if (![name, template].every(id => /^[a-z][a-z_0-9]*$/.test(id))) throw new Error('Invalid clone database name');
+  sql(`CREATE DATABASE ${name} TEMPLATE ${template};`, 'clone settled seed');
+}

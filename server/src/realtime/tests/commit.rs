@@ -119,7 +119,12 @@ async fn ambiguous_commit_visible_after_failure_signal_replays_without_a_later_s
         assert_eq!(
             f.state
                 .message_delivery
-                .latest_seq(&pool, f.organization, f.channel)
+                .latest_seq(
+                    &pool,
+                    f.organization,
+                    f.channel,
+                    crate::messages::WatermarkCaller::Projection
+                )
                 .await
                 .unwrap(),
             initial_seq + 1
@@ -165,7 +170,12 @@ async fn ambiguous_commit_rollback_allows_gap_free_same_key_retry(pool: PgPool) 
     assert_eq!(
         f.state
             .message_delivery
-            .latest_seq(&pool, f.organization, f.channel)
+            .latest_seq(
+                &pool,
+                f.organization,
+                f.channel,
+                crate::messages::WatermarkCaller::Projection
+            )
             .await
             .unwrap(),
         1
@@ -201,7 +211,12 @@ async fn definite_commit_failure_does_not_signal_or_consume_sequence(pool: PgPoo
     assert_eq!(
         f.state
             .message_delivery
-            .latest_seq(&pool, f.organization, f.channel)
+            .latest_seq(
+                &pool,
+                f.organization,
+                f.channel,
+                crate::messages::WatermarkCaller::Projection
+            )
             .await
             .unwrap(),
         0

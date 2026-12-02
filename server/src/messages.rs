@@ -80,6 +80,7 @@ pub use unread::{
     ChannelList, MarkReadRequest, ReadPosition, UnreadChannel, list_channels, mark_channel_read,
     mark_topic_read,
 };
+pub(crate) use watermark::WatermarkCaller;
 
 trait ValidateListMessages {
     fn validate(&self) -> Result<u16, MessageError>;

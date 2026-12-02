@@ -9,8 +9,8 @@ COPY server/test-macros/Cargo.toml server/test-macros/Cargo.toml
 COPY api-types/ api-types/
 COPY client-core/ client-core/
 COPY load/bot/Cargo.toml load/bot/Cargo.toml
-RUN mkdir -p load/bot/src server/src server/test-macros/src web/wasm \
- && touch load/bot/src/main.rs server/src/lib.rs server/src/main.rs server/test-macros/src/lib.rs \
+RUN mkdir -p load/bot/src server/src/bin server/test-macros/src web/wasm \
+ && touch load/bot/src/main.rs server/src/lib.rs server/src/main.rs server/src/bin/telemetry-overhead.rs server/test-macros/src/lib.rs \
  && cargo build --locked --profile wasm-release -p fukulow-client-core --features wasm --target wasm32-unknown-unknown \
  && wasm-bindgen --target web --remove-name-section --remove-producers-section --out-dir web/wasm target/wasm32-unknown-unknown/wasm-release/fukulow_client_core.wasm
 
@@ -25,8 +25,8 @@ COPY server/test-macros/Cargo.toml server/test-macros/Cargo.toml
 COPY api-types/Cargo.toml api-types/Cargo.toml
 COPY client-core/Cargo.toml client-core/Cargo.toml
 COPY load/bot/Cargo.toml load/bot/Cargo.toml
-RUN mkdir -p load/bot/src server/src server/test-macros/src api-types/src client-core/src /notices \
- && touch load/bot/src/main.rs server/src/lib.rs server/src/main.rs server/test-macros/src/lib.rs api-types/src/lib.rs client-core/src/lib.rs \
+RUN mkdir -p load/bot/src server/src/bin server/test-macros/src api-types/src client-core/src /notices \
+ && touch load/bot/src/main.rs server/src/lib.rs server/src/main.rs server/src/bin/telemetry-overhead.rs server/test-macros/src/lib.rs api-types/src/lib.rs client-core/src/lib.rs \
  && cargo fetch --locked \
  && cargo about generate --frozen --fail --workspace --all-features --format json -o /notices/rust.json \
  && cargo tree --frozen -e normal,build -p fukulow-server --target "$(rustc -vV | sed -n 's/^host: //p')" --prefix none -f '{p}' > /notices/shipped-crates.txt \
@@ -46,6 +46,7 @@ RUN npm run build --ignore-scripts
 
 FROM web AS notices
 COPY scripts/third-party-notices.ts /app/scripts/third-party-notices.ts
+COPY server/src/messages/search/extractor/ucd16/NOTICE /app/server/src/messages/search/extractor/ucd16/NOTICE
 COPY --from=rust-notices /notices/ /notices/
 COPY LICENSE-MIT LICENSE-APACHE /licenses/
 RUN node /app/scripts/third-party-notices.ts /notices/rust.json /app/web/bundle-licenses.json /notices/shipped-crates.txt /licenses/THIRD-PARTY-NOTICES.txt
@@ -61,8 +62,8 @@ COPY load/bot/Cargo.toml load/bot/Cargo.toml
 # dev-only ones (test-macros) that the release binary never builds; stub their sources.
 COPY server/test-macros/Cargo.toml server/test-macros/Cargo.toml
 # Dependency-only layer: cached until Cargo.toml/Cargo.lock change.
-RUN mkdir -p load/bot/src server/src server/test-macros/src api-types/src client-core/src && echo "" > server/src/lib.rs && echo "fn main() {}" > server/src/main.rs \
- && touch load/bot/src/main.rs \
+RUN mkdir -p load/bot/src server/src/bin server/test-macros/src api-types/src client-core/src && echo "" > server/src/lib.rs && echo "fn main() {}" > server/src/main.rs \
+ && touch load/bot/src/main.rs server/src/bin/telemetry-overhead.rs \
  && echo "" > server/test-macros/src/lib.rs \
  && echo "" > api-types/src/lib.rs \
  && echo "" > client-core/src/lib.rs \

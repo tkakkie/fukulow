@@ -1,4 +1,18 @@
-use sqlx::{PgConnection, PgPool, Postgres, pool::PoolConnection};
+use sqlx::{PgConnection, PgPool};
+
+/// The caller must consume the complete result, including implicit commit, on success.
+pub(crate) async fn detached_query<T>(
+    pool: &PgPool,
+    body: impl AsyncFnOnce(&mut PgConnection) -> Result<T, sqlx::Error>,
+) -> Result<T, sqlx::Error> {
+    let mut guard = TransactionConnection::new(Discard::Detach);
+    let connection = guard
+        .connection
+        .insert(crate::database::acquire(pool).await?);
+    let result = body(connection).await?;
+    guard.finished = true;
+    Ok(result)
+}
 
 pub async fn read_only<T, E>(
     pool: &PgPool,
@@ -76,7 +90,7 @@ where
 }
 
 pub(super) struct TransactionConnection {
-    pub(super) connection: Option<PoolConnection<Postgres>>,
+    pub(super) connection: Option<super::Checkout>,
     pub(super) finished: bool,
     discard: Discard,
 }

@@ -36,8 +36,11 @@ export function selectMainTimeline(messages: Message[], pageMessages: Iterable<M
       topics.set(m.topic_id, topic)
     } else {
       if (!evidence && topic.baseline && m.created_seq > topic.baseline.asOfSeq) topic.messageCount = (topic.messageCount ?? 0) + 1
-      topic.latestMessage = latestMessageCopy(topic.latestMessage, m)
-      topic.position = Math.max(topic.position, m.created_seq)
+      const coveredTombstone = m.deleted && topic.baseline !== null && topic.baseline.asOfSeq >= m.version && !topic.latestMessage.deleted
+      if (!coveredTombstone) {
+        topic.latestMessage = latestMessageCopy(topic.latestMessage, m)
+        topic.position = Math.max(topic.position, m.created_seq)
+      }
     }
   }
   if (evidence) for (const topic of topics.values()) {

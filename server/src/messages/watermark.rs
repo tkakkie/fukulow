@@ -3,34 +3,41 @@ use crate::{AppState, database::InternalError};
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use super::admission::Permit;
+pub(crate) use crate::observability::watermark_timing::Caller as WatermarkCaller;
+use crate::{
+    database::Checkout,
+    observability::watermark_timing::{Outcome, Timer, Work},
+};
+use tokio::time::Instant;
+
 impl Delivery {
     pub(crate) async fn latest_seq(
         &self,
         pool: &PgPool,
         organization: Uuid,
         channel: Uuid,
+        caller: WatermarkCaller,
     ) -> Result<i64, InternalError> {
         tokio::time::timeout(WORK_TIMEOUT, async {
-            let permit = self
-                .admission(pool)
-                .acquire(organization, channel, false)
-                .await?;
-            // A post-failure subscription must not snapshot behind an unresolved COMMIT.
-            // Take a fresh READ COMMITTED snapshot *after* acquiring the shared barrier.
-            let mut tx =
-                commit::Transaction::begin(pool, permit, "BEGIN ISOLATION LEVEL READ COMMITTED", None)
-                    .await?;
-            commit::lock(tx.connection_mut()?, organization, channel, true).await?;
-            let sql = "SELECT seq FROM channel_message_sequences \
-                       WHERE organization_id = $1 AND channel_id = $2";
-            let seq = sqlx::query_scalar::<_, i64>(sql)
-                .bind(organization)
-                .bind(channel)
-                .fetch_optional(tx.connection_mut()?)
-                .await?
-                .unwrap_or(0);
-            tx.commit().await?;
-            Ok(seq)
+            let permit = self.admission(pool).acquire(organization, channel, Some(caller)).await?;
+            if !matches!(caller, WatermarkCaller::SubscriptionInitial | WatermarkCaller::SubscriptionConfirmation) {
+                let connection = crate::database::acquire(pool).await?;
+                return read_on(connection, permit, organization, channel).await;
+            }
+            let acquire = Timer::work(caller, Work::PoolAcquire, Instant::now());
+            let connection = crate::database::acquire(pool).await;
+            let boundary = Instant::now();
+            if let Some(timer) = acquire {
+                timer.finish_at(outcome(&connection), boundary);
+            }
+            let connection = connection?;
+            let sql = Timer::work(caller, Work::Sql, boundary);
+            let result = read_on(connection, permit, organization, channel).await;
+            if let Some(timer) = sql {
+                timer.finish(outcome(&result));
+            }
+            result
         })
         .await
         .map_err(|_| {
@@ -38,6 +45,41 @@ impl Delivery {
             InternalError::Deadline
         })?
     }
+}
+
+fn outcome<T, E>(result: &Result<T, E>) -> Outcome {
+    if result.is_ok() {
+        Outcome::Success
+    } else {
+        Outcome::Failure
+    }
+}
+
+async fn read_on(
+    connection: Checkout,
+    permit: Permit,
+    organization: Uuid,
+    channel: Uuid,
+) -> Result<i64, InternalError> {
+    // A post-failure subscription needs a fresh READ COMMITTED snapshot after the shared barrier.
+    let mut tx = commit::Transaction::begin_on(
+        connection,
+        permit,
+        "BEGIN ISOLATION LEVEL READ COMMITTED",
+        None,
+    )
+    .await?;
+    commit::lock(tx.connection_mut()?, organization, channel, true).await?;
+    let sql = "SELECT seq FROM channel_message_sequences \
+               WHERE organization_id = $1 AND channel_id = $2";
+    let seq = sqlx::query_scalar::<_, i64>(sql)
+        .bind(organization)
+        .bind(channel)
+        .fetch_optional(tx.connection_mut()?)
+        .await?
+        .unwrap_or(0);
+    tx.commit().await?;
+    Ok(seq)
 }
 
 // Keep HTTP admission rejection distinct from database/barrier work timeouts.
@@ -48,7 +90,12 @@ pub(super) async fn read(
 ) -> Result<i64, MessageError> {
     let w = state
         .message_delivery
-        .latest_seq(&state.pool, organization, channel)
+        .latest_seq(
+            &state.pool,
+            organization,
+            channel,
+            WatermarkCaller::Projection,
+        )
         .await
         .map_err(projection_error)?;
     #[cfg(test)]

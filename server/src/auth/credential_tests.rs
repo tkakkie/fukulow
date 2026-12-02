@@ -153,8 +153,11 @@ async fn formerly_implicit_executor_and_begin_acquisitions_are_counted(pool: sql
                 .await
                 .is_err()
         );
-        let tx = crate::database::begin(&app.pool).await.unwrap();
-        tx.rollback().await.unwrap();
+        {
+            let mut checkout = crate::database::acquire(&app.pool).await.unwrap();
+            let tx = sqlx::Connection::begin(&mut *checkout).await.unwrap();
+            tx.rollback().await.unwrap();
+        }
         assert!(crate::database::ready(&app.pool).await);
     })
     .await;

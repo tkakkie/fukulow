@@ -62,6 +62,34 @@ pub enum PendingState {
 }
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
+pub enum SendAdmission {
+    Awaiting,
+    Refused,
+    Throttled,
+    Unknown,
+    Admitted,
+    Closed,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(tag = "confirmation", rename_all = "snake_case")]
+pub enum SendConfirmation {
+    Unconfirmed,
+    Confirmed { message_id: Uuid },
+}
+
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+pub struct SendTransition {
+    pub channel_id: Uuid,
+    pub client_message_id: Uuid,
+    pub admission: SendAdmission,
+    #[serde(flatten)]
+    pub confirmation: SendConfirmation,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<SendAdmission>,
+}
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
 pub enum Organization {
     Available,
     Unavailable,
@@ -73,12 +101,21 @@ pub enum Session {
     SignInRequired,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SendEvidence {
+    Fresh,
+    Uncertain,
+    Retired,
+}
+
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Pending {
     pub client_message_id: Uuid,
     pub body: String,
     pub state: PendingState,
+    #[serde(skip)]
+    pub(crate) evidence: SendEvidence,
     pub request: Token,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retry_wait: Option<Token>,
@@ -237,6 +274,12 @@ pub enum Request {
         channel: Uuid,
         #[serde(rename = "clientMessageId")]
         client_message_id: Uuid,
+        #[serde(skip)]
+        reply_to: Option<Uuid>,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        timed_out: bool,
+        #[serde(skip)]
+        late_ack_eligible: bool,
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         stale: bool,
     },
@@ -286,6 +329,7 @@ pub enum Input {
         result: HistoryObservation,
     },
     Stop,
+    AccountEnded,
     OrganizationUnavailable,
     ConnectionReady {
         connection: Token,
@@ -375,6 +419,9 @@ pub enum Input {
         #[serde(rename = "retryAfterMs")]
         retry_after_ms: Option<f64>,
         error: Option<String>,
+    },
+    SendDeadline {
+        request: Token,
     },
     Ack {
         request: Token,
@@ -481,6 +528,8 @@ pub struct StepResult {
     pub effects: Vec<Effect>,
     pub changed_channels: Vec<Uuid>,
     pub records: Vec<(Uuid, Vec<Message>)>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub send_transitions: Vec<SendTransition>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub moves: Vec<MoveVersion>,
     pub state_changed: bool,

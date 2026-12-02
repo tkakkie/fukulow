@@ -1,6 +1,8 @@
 use super::*;
 use crate::messages::tests::authors::{grant, revoke};
+use crate::test_support::{Blocked, Count, wait_blocked};
 use sqlx::PgConnection;
+use std::time::Duration;
 
 type Term = (String, Uuid, String, String);
 
@@ -32,9 +34,75 @@ fn grams(terms: &[Term]) -> Vec<&str> {
 }
 
 #[fukulow_test::test]
+async fn send_and_idempotent_resend_match_existing_search_term_insertion(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    let long_body: String = (0x20000..0x20000 + 4000)
+        .map(|scalar| char::from_u32(scalar).unwrap())
+        .collect();
+    let without_xmin = |rows: Vec<Term>| {
+        rows.into_iter()
+            .map(|(term, channel, created_at, _)| (term, channel, created_at))
+            .collect::<Vec<_>>()
+    };
+
+    for text in [
+        "  AbAbA\\%_ \n",
+        "ＦＵＫＵのｶﾀｶﾅにか\u{3099}、Straße",
+        &long_body,
+        "界",
+    ] {
+        let input = input(Uuid::new_v4(), text);
+        let message = sent(&f.app, &f.token, f.public, input.clone()).await;
+        assert_eq!(message["body"], text);
+        let message_id = id(&message);
+        let indexed = terms(&f, message_id).await;
+        assert_eq!(sent(&f.app, &f.token, f.public, input).await, message);
+        assert_eq!(terms(&f, message_id).await, indexed);
+
+        let mut tx = f.pools.admin.begin().await.unwrap();
+        sqlx::query("DELETE FROM message_search_terms WHERE organization_id=$1 AND message_id=$2")
+            .bind(f.org)
+            .bind(message_id)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        D3rEngine::insert_terms(&mut tx, f.org, &[message_id])
+            .await
+            .unwrap();
+        let reindexed = terms_in(&mut tx, f.org, message_id).await.unwrap();
+        assert_eq!(without_xmin(indexed), without_xmin(reindexed));
+        tx.rollback().await.unwrap();
+    }
+}
+
+#[fukulow_test::test]
 async fn search_terms_follow_send_and_move_and_never_return_deleted_messages(pool: PgPool) {
     let f = Fixture::new(pool).await;
-    let sent = f.post(f.public, "Ababa").await;
+    let key = Uuid::new_v4();
+    let extracted = EXTRACTED_TERMS.register(key);
+    let mut holder = f.pools.admin.begin().await.unwrap();
+    commit::lock(&mut holder, f.org, f.public, false)
+        .await
+        .unwrap();
+    let blocker = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *holder)
+        .await
+        .unwrap();
+    let send = {
+        let (app, token, channel) = (f.app.clone(), f.token.clone(), f.public);
+        tokio::spawn(async move { sent(&app, &token, channel, input(key, "Ababa")).await })
+    };
+
+    extracted.entered().await;
+    wait_blocked(
+        &f.pools.admin,
+        Blocked::LockQueryBehind("%pg_advisory_xact_lock(%", blocker),
+        Count::Exactly(1),
+        Duration::from_secs(5),
+    )
+    .await;
+    holder.commit().await.unwrap();
+    let sent = send.await.unwrap();
     let message = id(&sent);
     let initial = terms(&f, message).await;
     assert_eq!(grams(&initial), ["ab", "aba", "ba", "bab"]);
@@ -226,4 +294,48 @@ async fn search_migration_backfills_live_messages_in_each_organization_and_force
         .unwrap();
         assert_eq!(indexed, [live]);
     }
+}
+
+#[fukulow_test::test]
+async fn search_probe_terms_are_complete_for_each_normalized_query_token(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    let message = id(&f.post(f.public, "ＡＢＣＤＥ・確認 Straße").await);
+    let rows = terms(&f, message).await;
+    let indexed = grams(&rows);
+    for term in [
+        "abc", "bcd", "cde", "確認", "str", "tra", "ras", "ass", "sse",
+    ] {
+        assert!(indexed.contains(&term), "missing {term} in {indexed:?}");
+    }
+
+    for prefix in ["abcde STRASSE", "STRASSE abcde"] {
+        let query = format!("{prefix} 確認 e");
+        assert_eq!(
+            ids(&page(&f, &f.token, &query, Some(f.public), None).await),
+            [message]
+        );
+    }
+}
+
+#[fukulow_test::test]
+async fn search_keeps_message_in_its_original_channel_after_cross_channel_move_is_denied(
+    pool: PgPool,
+) {
+    let f = Fixture::new(pool).await;
+    let other = f.channel(false).await;
+    let message = id(&f.post(f.public, "needle move").await);
+    let response = request(
+        &f.app,
+        "POST",
+        &format!("/api/v1/channels/{other}/messages/{message}/move"),
+        &f.token,
+        json!({"operation_id":Uuid::new_v4(),"topic_name":"Planning","expected_version":1}),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert!(ids(&page(&f, &f.token, "needle move", Some(other), None).await).is_empty());
+    assert_eq!(
+        ids(&page(&f, &f.token, "needle move", Some(f.public), None).await),
+        [message]
+    );
 }

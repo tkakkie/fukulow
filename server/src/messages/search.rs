@@ -9,8 +9,11 @@ use std::{collections::HashMap, sync::Arc};
 mod admission;
 mod cursor;
 pub(super) mod d3r;
+pub(super) mod extractor;
+pub(super) mod writer_database;
 pub(super) use admission::BURST;
 pub use d3r::D3rEngine;
+pub use writer_database::{validate_writer_metadata, validate_writer_parity};
 
 const PAGE_SIZE: usize = 20;
 
@@ -66,9 +69,10 @@ impl SearchEngine {
     pub(super) async fn index_send(
         tx: &mut commit::Transaction,
         organization: Uuid,
-        message: Uuid,
+        message: &Message,
+        terms: &extractor::Terms,
     ) -> Result<(), sqlx::Error> {
-        D3rEngine::index_send(tx, organization, message).await
+        D3rEngine::index_send(tx, organization, message, terms).await
     }
 
     pub(super) fn index_move(tx: &mut commit::Transaction, event: &MessageMoveEvent) {

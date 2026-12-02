@@ -1,12 +1,18 @@
 use super::MessageError;
-use crate::observability::{Admission as Rejection, admission};
+use crate::observability::{
+    Admission as Rejection, admission,
+    watermark_timing::{Caller, Outcome, Scope, Timer},
+};
 use crate::{database::InternalError, lock_ignoring_poison};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::{
+    sync::{OwnedSemaphorePermit, Semaphore},
+    time::Instant,
+};
 use uuid::Uuid;
 
 type ChannelKey = (Uuid, Uuid);
@@ -47,12 +53,51 @@ pub(super) struct SendWaiter {
 }
 
 impl SendWaiter {
-    pub(super) async fn acquire(self) -> Result<Permit, super::MessageError> {
+    pub(super) async fn acquire(self) -> Result<Permit, MessageError> {
         self.admission
-            .acquire(self.key.0, self.key.1, true)
+            .acquire(self.key.0, self.key.1, None)
             .await
-            .map_err(|_| super::MessageError::AdmissionRejected)
-        // Drop the queue reservation once work is admitted (or rejected).
+            .map_err(|_| MessageError::AdmissionRejected)
+    }
+
+    pub(super) async fn enter_channel(self) -> Result<SendLane, MessageError> {
+        // Wait outside the pool for as long as the former pool acquire budget.
+        let deadline = Instant::now() + SEND_ADMISSION_WAIT;
+        let mut permit = self.admission.channel_permit(self.key);
+        permit
+            .acquire_channel(None, deadline)
+            .await
+            .map_err(|_| MessageError::AdmissionRejected)?;
+        Ok(SendLane {
+            permit,
+            deadline,
+            _queued: self,
+        })
+    }
+}
+
+pub(super) struct SendLane {
+    permit: Permit,
+    deadline: Instant,
+    _queued: SendWaiter,
+}
+
+impl SendLane {
+    pub(super) fn deadline(&self) -> Instant {
+        self.deadline
+    }
+
+    pub(super) async fn admit(mut self) -> Result<Permit, MessageError> {
+        self.permit
+            .acquire_global(None, self.deadline)
+            .await
+            .map_err(|_| MessageError::AdmissionRejected)?;
+        if Instant::now() >= self.deadline {
+            admission(Rejection::SendGlobal);
+            return Err(MessageError::AdmissionRejected);
+        }
+        // The queue reservation ends here, while both execution slots stay held.
+        Ok(self.permit)
     }
 }
 
@@ -166,9 +211,41 @@ impl Admission {
         self: &Arc<Self>,
         organization: Uuid,
         channel: Uuid,
-        send: bool,
+        caller: Option<Caller>,
     ) -> Result<Permit, InternalError> {
-        let key = (organization, channel);
+        let send = caller.is_none();
+        let mut permit = self.channel_permit((organization, channel));
+        // Contract tests retain both FIFO limits without measuring runner speed.
+        // This switch belongs to one Admission, shared only by its Delivery clones.
+        #[cfg(test)]
+        if !send
+            && self
+                .hold_watermark_timeouts
+                .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            permit.channel = Some(
+                permit
+                    .channel_slots(false)?
+                    .clone()
+                    .acquire_owned()
+                    .await
+                    .unwrap(),
+            );
+            permit.global = Some(self.watermark.clone().acquire_owned().await.unwrap());
+            return Ok(permit);
+        }
+        let deadline = Instant::now()
+            + if send {
+                SEND_ADMISSION_WAIT
+            } else {
+                ADMISSION_WAIT
+            };
+        permit.acquire_channel(caller, deadline).await?;
+        permit.acquire_global(caller, deadline).await?;
+        Ok(permit)
+    }
+
+    fn channel_permit(self: &Arc<Self>, key: ChannelKey) -> Permit {
         let slots = lock_ignoring_poison(&self.channels)
             .entry(key)
             .or_insert_with(|| {
@@ -178,72 +255,95 @@ impl Admission {
                 })
             })
             .clone();
-        let semaphore = if send {
-            slots.send.clone()
-        } else {
-            slots.watermark.clone()
-        };
         // Construct before awaiting so cancellation also removes idle Channel entries.
-        let mut permit = Permit {
+        Permit {
             admission: self.clone(),
             key,
             slots: Some(slots),
             channel: None,
             global: None,
-        };
-        // Contract tests retain both FIFO limits without measuring runner speed.
-        // This switch belongs to one Admission, shared only by its Delivery clones.
-        #[cfg(test)]
-        if !send
-            && self
-                .hold_watermark_timeouts
-                .load(std::sync::atomic::Ordering::Relaxed)
-        {
-            permit.channel = Some(semaphore.acquire_owned().await.unwrap());
-            permit.global = Some(self.watermark.clone().acquire_owned().await.unwrap());
-            return Ok(permit);
         }
-        // Send waiters hold no connection, so absorb ordinary hot-Channel bursts
-        // for as long as the pool's former acquire budget allowed.
-        let wait = if send {
-            SEND_ADMISSION_WAIT
-        } else {
-            ADMISSION_WAIT
-        };
-        let deadline = tokio::time::Instant::now() + wait;
-        let channel_rejection = if send {
+    }
+}
+
+impl Permit {
+    fn channel_slots(&self, send: bool) -> Result<&Arc<Semaphore>, InternalError> {
+        let slots = self.slots.as_ref().ok_or(InternalError::Invariant)?;
+        Ok(if send { &slots.send } else { &slots.watermark })
+    }
+
+    async fn acquire_channel(
+        &mut self,
+        caller: Option<Caller>,
+        deadline: Instant,
+    ) -> Result<(), InternalError> {
+        let send = caller.is_none();
+        let rejection = if send {
             Rejection::SendChannel
         } else {
             Rejection::WatermarkChannel
         };
-        let channel_permit = acquire(&semaphore, deadline, channel_rejection).await;
+        let acquired = acquire(
+            self.channel_slots(send)?,
+            deadline,
+            rejection,
+            caller,
+            Scope::Channel,
+        )
+        .await;
         #[cfg(test)]
-        if !send && channel_permit.is_err() {
-            self.record_watermark_event(organization, channel, "channel_rejection");
+        if !send && acquired.is_err() {
+            self.admission
+                .record_watermark_event(self.key.0, self.key.1, "channel_rejection");
         }
-        permit.channel = Some(channel_permit?);
-        let global = if send { &self.send } else { &self.watermark };
-        let global_rejection = if send {
+        self.channel = Some(acquired?);
+        Ok(())
+    }
+
+    async fn acquire_global(
+        &mut self,
+        caller: Option<Caller>,
+        deadline: Instant,
+    ) -> Result<(), InternalError> {
+        let send = caller.is_none();
+        let global = if send {
+            &self.admission.send
+        } else {
+            &self.admission.watermark
+        };
+        let rejection = if send {
             Rejection::SendGlobal
         } else {
             Rejection::WatermarkGlobal
         };
-        let global_permit = acquire(global, deadline, global_rejection).await;
+        let acquired = acquire(global, deadline, rejection, caller, Scope::Global).await;
         #[cfg(test)]
-        if !send && global_permit.is_err() {
-            self.record_watermark_event(organization, channel, "global_rejection");
+        if !send && acquired.is_err() {
+            self.admission
+                .record_watermark_event(self.key.0, self.key.1, "global_rejection");
         }
-        permit.global = Some(global_permit?);
-        Ok(permit)
+        self.global = Some(acquired?);
+        Ok(())
     }
 }
 
 async fn acquire(
     semaphore: &Arc<Semaphore>,
-    deadline: tokio::time::Instant,
+    deadline: Instant,
     rejection: Rejection,
+    caller: Option<Caller>,
+    scope: Scope,
 ) -> Result<OwnedSemaphorePermit, InternalError> {
-    match tokio::time::timeout_at(deadline, semaphore.clone().acquire_owned()).await {
+    let timer = caller.map(|caller| Timer::admission(caller, scope));
+    let result = tokio::time::timeout_at(deadline, semaphore.clone().acquire_owned()).await;
+    if let Some(timer) = timer {
+        match &result {
+            Ok(Ok(_)) => timer.finish(Outcome::Success),
+            Err(_) => timer.finish(Outcome::Failure),
+            Ok(Err(_)) => timer.disarm(),
+        }
+    }
+    match result {
         Ok(Ok(permit)) => Ok(permit),
         _ => {
             admission(rejection);
@@ -289,12 +389,12 @@ mod tests {
         for _ in 0..4 {
             held.push(
                 admission
-                    .acquire(organization, channel, false)
+                    .acquire(organization, channel, Some(Caller::Projection))
                     .await
                     .unwrap(),
             );
         }
-        let waiting = admission.acquire(organization, channel, false);
+        let waiting = admission.acquire(organization, channel, Some(Caller::Projection));
         tokio::pin!(waiting);
         // Advance virtual time past the real deadline while all Channel slots
         // stay held. Releasing a slot, rather than runner speed, admits the next.
@@ -309,12 +409,12 @@ mod tests {
         for _ in 0..4 {
             held.push(
                 admission
-                    .acquire(organization, Uuid::new_v4(), false)
+                    .acquire(organization, Uuid::new_v4(), Some(Caller::Projection))
                     .await
                     .unwrap(),
             );
         }
-        let waiting = admission.acquire(organization, Uuid::new_v4(), false);
+        let waiting = admission.acquire(organization, Uuid::new_v4(), Some(Caller::Projection));
         tokio::pin!(waiting);
         assert!(
             tokio::time::timeout(ADMISSION_WAIT * 2, &mut waiting)
@@ -459,10 +559,10 @@ mod tests {
         let organization = Uuid::new_v4();
         let channel = Uuid::new_v4();
         let held = admission
-            .acquire(organization, channel, true)
+            .acquire(organization, channel, None)
             .await
             .unwrap();
-        let waiting = admission.acquire(organization, channel, true);
+        let waiting = admission.acquire(organization, channel, None);
         tokio::pin!(waiting);
         assert!(
             tokio::time::timeout(Duration::from_secs(2), &mut waiting)
@@ -474,13 +574,13 @@ mod tests {
         drop(waiting.await.unwrap());
 
         let held = admission
-            .acquire(organization, channel, true)
+            .acquire(organization, channel, None)
             .await
             .unwrap();
         let started = tokio::time::Instant::now();
         assert!(
             admission
-                .acquire(organization, channel, true)
+                .acquire(organization, channel, None)
                 .await
                 .is_err()
         );
@@ -496,14 +596,14 @@ mod tests {
         let organization = Uuid::new_v4();
         let channel = Uuid::new_v4();
         let send = admission
-            .acquire(organization, channel, true)
+            .acquire(organization, channel, None)
             .await
             .unwrap();
         let mut watermarks = Vec::new();
         for _ in 0..4 {
             watermarks.push(
                 admission
-                    .acquire(organization, channel, false)
+                    .acquire(organization, channel, Some(Caller::Projection))
                     .await
                     .unwrap(),
             );
@@ -512,13 +612,13 @@ mod tests {
             assert!(
                 tokio::time::timeout(
                     Duration::from_millis(1),
-                    admission.acquire(organization, channel, send)
+                    admission.acquire(organization, channel, (!send).then_some(Caller::Projection))
                 )
                 .await
                 .is_err()
             );
             let error = admission
-                .acquire(organization, channel, send)
+                .acquire(organization, channel, (!send).then_some(Caller::Projection))
                 .await
                 .err()
                 .unwrap();
@@ -527,13 +627,13 @@ mod tests {
         // Identical Channel UUID in another Organization has independent limits.
         drop(
             admission
-                .acquire(Uuid::new_v4(), channel, true)
+                .acquire(Uuid::new_v4(), channel, None)
                 .await
                 .unwrap(),
         );
         drop(
             admission
-                .acquire(organization, Uuid::new_v4(), false)
+                .acquire(organization, Uuid::new_v4(), Some(Caller::Projection))
                 .await
                 .unwrap(),
         );
@@ -568,7 +668,11 @@ mod tests {
             for index in 0..limit {
                 work.push(
                     admission
-                        .acquire(organization, Uuid::new_v4(), index % 2 == 0)
+                        .acquire(
+                            organization,
+                            Uuid::new_v4(),
+                            (index % 2 != 0).then_some(Caller::Projection),
+                        )
                         .await
                         .unwrap(),
                 );
@@ -576,7 +680,11 @@ mod tests {
             for send in [true, false] {
                 assert!(
                     admission
-                        .acquire(organization, Uuid::new_v4(), send)
+                        .acquire(
+                            organization,
+                            Uuid::new_v4(),
+                            (!send).then_some(Caller::Projection)
+                        )
                         .await
                         .is_err()
                 );
@@ -596,14 +704,14 @@ mod tests {
         for _ in 0..8 {
             sends.push(
                 admission
-                    .acquire(organization, Uuid::new_v4(), true)
+                    .acquire(organization, Uuid::new_v4(), None)
                     .await
                     .unwrap(),
             );
         }
         assert!(
             admission
-                .acquire(organization, Uuid::new_v4(), true)
+                .acquire(organization, Uuid::new_v4(), None)
                 .await
                 .is_err()
         );
@@ -611,7 +719,7 @@ mod tests {
         for _ in 0..8 {
             watermarks.push(
                 admission
-                    .acquire(Uuid::new_v4(), Uuid::new_v4(), false)
+                    .acquire(Uuid::new_v4(), Uuid::new_v4(), Some(Caller::Projection))
                     .await
                     .unwrap(),
             );
@@ -632,7 +740,7 @@ mod tests {
             let admission = admission.clone();
             tasks.spawn(async move {
                 let _permit = admission
-                    .acquire(organization, channel, false)
+                    .acquire(organization, channel, Some(Caller::Projection))
                     .await
                     .unwrap();
                 tokio::task::yield_now().await;
@@ -645,3 +753,6 @@ mod tests {
         assert!(admission.channels.lock().unwrap().is_empty());
     }
 }
+
+#[cfg(test)]
+mod timing;

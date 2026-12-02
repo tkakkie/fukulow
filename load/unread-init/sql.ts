@@ -64,7 +64,7 @@ function interpolateSql(template: string, source: string, substitutions: [string
 
 function wrapMentionPage(page: string, order: string): string {
   const [, mentionsFile, membersFile, historyFile] = projectionSources;
-  const template = /^pub\(super\) fn page_sql\(page: &str, order: &str\) -> String \{\s*format!\(\s*"((?:[^"\\]|\\[\s\S])*)",\s*crate::auth::members::RETAINED_IDENTITIES_SQL,\s*crate::auth::history::GENERATION_SQL\s*\)\s*\}/m.exec(serverSource(mentionsFile))?.[1];
+  const template = /^pub\(super\) fn page_sql\(page: &str, order: &str\) -> String \{\s*format!\(\s*"((?:[^"\\]|\\[\s\S])*)",\s*crate::auth::history::GENERATION_SQL,\s*crate::auth::members::RETAINED_IDENTITIES_SQL\s*\)\s*\}/m.exec(serverSource(mentionsFile))?.[1];
   if (!template) throw new Error(`${mentionsFile} source drift: expected mentions::page_sql format and arguments`);
   const identities = /const RETAINED_IDENTITIES_SQL: &str =\s*"([^"\\]+)";/.exec(serverSource(membersFile))?.[1];
   if (!identities) throw new Error(`${membersFile} source drift: expected RETAINED_IDENTITIES_SQL literal`);
@@ -73,7 +73,7 @@ function wrapMentionPage(page: string, order: string): string {
   // Rust removes the newline and leading whitespace after each continuation.
   const sql = JSON.parse('"' + template.replace(/\\\r?\n\s*/g, '') + '"') as string;
   return interpolateSql(sql, mentionsFile, [
-    ['{}', [identities, generation]],
+    ['{}', [generation, identities]],
     ['{page}', [page]],
     ['{order}', [order]],
   ]);

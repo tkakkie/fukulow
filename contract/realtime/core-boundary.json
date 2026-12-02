@@ -292,7 +292,15 @@
             "00000000-0000-0000-0000-000000000002"
           ],
           "records": [],
-          "stateChanged": true
+          "stateChanged": true,
+          "sendTransitions": [
+            {
+              "admission": "awaiting",
+              "channel_id": "00000000-0000-0000-0000-000000000002",
+              "client_message_id": "00000000-0000-0000-0000-000000000001",
+              "confirmation": "unconfirmed"
+            }
+          ]
         }
       }
     },
@@ -363,7 +371,15 @@
             "00000000-0000-0000-0000-000000000002"
           ],
           "records": [],
-          "stateChanged": true
+          "stateChanged": true,
+          "sendTransitions": [
+            {
+              "admission": "closed",
+              "channel_id": "00000000-0000-0000-0000-000000000002",
+              "client_message_id": "00000000-0000-0000-0000-000000000001",
+              "confirmation": "unconfirmed"
+            }
+          ]
         }
       }
     },

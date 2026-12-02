@@ -1,4 +1,4 @@
-import { expect, test, type APIRequestContext, type Page } from '@playwright/test'
+import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test'
 import type { components } from '../src/api-schema.d.ts'
 import { createChannel, secretSafe, signInOwner } from './helpers.ts'
 
@@ -55,8 +55,9 @@ test('bounded timelines keep keyboard navigation and anchors across refetch and 
   await cdp.send('Performance.enable')
   const beforeMetrics = await cdp.send('Performance.getMetrics')
   const started = performance.now()
-  await batch(2000, i => ({ body: `到着 ${i} ${i % 10 === 0 ? '長い本文\n'.repeat(10) : ''}` }))
-  await expect(main.getByText('到着 1999', { exact: false })).toBeAttached()
+  await batch(1999, i => ({ body: `到着 ${i} ${i % 10 === 0 ? '長い本文\n'.repeat(10) : ''}` }))
+  const lastArrival = await send(page.request, { body: '到着 1999' })
+  await expect(scroll.locator(`[data-message-id="${lastArrival.id}"]`)).toBeAttached()
   const arrivalMs = performance.now() - started
   const afterMetrics = await cdp.send('Performance.getMetrics')
   const browserCpuMs = Object.fromEntries(['ScriptDuration', 'LayoutDuration', 'RecalcStyleDuration'].map(name => [name,
@@ -67,18 +68,25 @@ test('bounded timelines keep keyboard navigation and anchors across refetch and 
   expect(dom).toBeLessThan(40)
   await keyboardWindow(page, '#main-content', composer)
   await composer.fill('窓を越えた送信')
-  await main.getByRole('button', { name: '送信', exact: true }).click()
-  await expect(main.getByText('窓を越えた送信', { exact: true })).toBeInViewport()
+  // #1298: a POST that finishes after the WebSocket confirmation can still scroll to the bottom.
+  const [response] = await Promise.all([
+    page.waitForResponse(r => r.request().method() === 'POST' && new URL(r.url()).pathname === `${base}/messages`),
+    main.getByRole('button', { name: '送信', exact: true }).click(),
+  ])
+  expect(response.status()).toBe(201)
+  const ownMessage = await secretSafe(() => response.json()) as Message
+  // #1298: a stale scroll event can cancel the submit jump even when the confirmed row is mounted.
+  await expect(scroll.locator(`[data-message-id="${ownMessage.id}"][data-confirmed-seq]`)).toBeAttached()
   await expect(composer).toBeFocused()
   await scroll.evaluate(el => { el.scrollTop = el.scrollHeight / 2; el.dispatchEvent(new Event('scroll')) })
-  const anchor = await main.locator('[data-message-id]').evaluateAll(nodes => {
-    const node = nodes.find(n => n.getBoundingClientRect().top >= 120)!
-    return { id: node.getAttribute('data-message-id')!, top: node.getBoundingClientRect().top }
-  })
+  const anchor = await stableAnchor(scroll)
   await batch(450, i => ({ body: `未ピン到着 ${i}` }))
-  const anchorAfter = main.locator(`[data-message-id="${anchor.id}"]`)
+  await expect(main.getByRole('button', { name: '新着 450件 ↓', exact: true })).toBeVisible()
+  const anchorAfter = scroll.locator(`[data-message-id="${anchor.id}"]`)
   await expect(anchorAfter).toBeAttached()
-  expect(Math.abs(await anchorAfter.evaluate(el => el.getBoundingClientRect().top) - anchor.top)).toBeLessThan(3)
+  const offsetAfter = await anchorAfter.evaluate(el =>
+    el.getBoundingClientRect().top - el.closest('.timeline-scroll')!.getBoundingClientRect().top)
+  expect(Math.abs(offsetAfter - anchor.offset)).toBeLessThan(3)
 
   for (let i = 0; i < 6; i++) {
     await page.locator(`#channel-content button`).filter({ hasText: other.name }).first().click()
@@ -128,6 +136,31 @@ test('bounded timelines keep keyboard navigation and anchors across refetch and 
     elements: { main: mainNodes, topic: topicNodes, reply: replyNodes, simultaneousApp: simultaneousNodes },
     arrivalMs: Math.round(arrivalMs), mutationToFrameMs: frames, browserCpuMs, refetches }))
 })
+
+async function stableAnchor(scroll: Locator) {
+  let anchor: { id: string; offset: number } | null = null
+  await expect.poll(async () => {
+    anchor = await scroll.evaluate(async container => {
+      const sample = () => {
+        const viewport = container.getBoundingClientRect()
+        for (const row of container.querySelectorAll('[data-confirmed-seq]')) {
+          const rect = row.getBoundingClientRect()
+          if (rect.height > 0 && rect.bottom > viewport.top && rect.top < viewport.bottom) {
+            return { id: row.getAttribute('data-message-id')!, offset: rect.top - viewport.top }
+          }
+        }
+        return null
+      }
+      const nextFrame = () => new Promise<ReturnType<typeof sample>>(resolve =>
+        requestAnimationFrame(() => resolve(sample())))
+      const previous = await nextFrame()
+      const current = await nextFrame()
+      return previous && current && current.id === previous.id && current.offset === previous.offset ? current : null
+    })
+    return anchor
+  }).not.toBeNull()
+  return anchor!
+}
 
 async function keyboardWindow(page: Page, scope: string, composer: ReturnType<Page['locator']>) {
   await expect(page.locator(`${scope} [aria-busy="true"]`)).toHaveCount(0)

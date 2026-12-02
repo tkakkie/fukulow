@@ -38,6 +38,7 @@
   let {
     channel,
     topics = null,
+    projection = null,
     replies = null,
     unread = null,
     channelId = '',
@@ -63,6 +64,7 @@
   }: {
     channel: ChannelSync
     topics?: TopicsAdapter | null
+    projection?: TopicsAdapter | null
     replies?: RepliesAdapter | null
     unread?: UnreadAdapter | null
     channelId?: string
@@ -91,15 +93,16 @@
   const s = $derived(channel.timeline)
   const cState = $derived(channel.composer)
   const tState = $derived(topics ? topics.state : null)
+  const pState = $derived((projection ?? topics)?.state ?? null)
   const rState = $derived(replies ? replies.state : null)
   const searchId = $derived(search?.target.messageId)
   const searchVisit = $derived(search?.view?.visit)
   const uState = $derived(unread ? unread.state : null)
   const targetUnavailable = $derived(
-    s.status === 'unavailable' || Boolean(tState?.unavailable) || organizationUnavailable,
+    s.status === 'unavailable' || Boolean(tState?.unavailable) || Boolean(pState?.unavailable) || organizationUnavailable,
   )
   const lines = $derived.by((): MainTimelineLine[] => {
-    if (!search) return tState?.lines ?? s.messages.map(message => ({ kind: 'message', message }))
+    if (!search) return pState?.lines ?? s.messages.map(message => ({ kind: 'message', message }))
     return search.view?.lines ?? []
   })
   let skipUnreadVisit = $state(false)
@@ -151,7 +154,7 @@
       : search ? (!search.view || search.view.status === 'loading' ? 'loading' : 'ready')
       : s.status === 'error' || Boolean(tState && s.status === 'ready' && tState.main.asOfSeq === undefined && tState.main.error)
         ? 'error'
-        : s.status === 'loading' || Boolean(tState && s.status === 'ready' && tState.main.asOfSeq === undefined && tState.main.loading) || awaitingInitialSenders
+        : s.status === 'loading' || Boolean(pState?.awaitingConfirmation) || Boolean(tState && s.status === 'ready' && tState.main.asOfSeq === undefined && tState.main.loading) || awaitingInitialSenders
           ? 'loading'
           : 'ready',
   )
@@ -159,7 +162,11 @@
   const loadingOlder = $derived(search ? search.view?.paging : tState ? tState.main.asOfSeq !== undefined && tState.main.loading : s.loadingOlder)
   const olderError = $derived(search ? search.view?.pageError === 'older' : tState ? tState.main.asOfSeq !== undefined && tState.main.error : s.olderError)
 
-  const scrollController = createTimelineScrollController()
+  const scrollController = createTimelineScrollController({
+    setProjectionPinned: (pinned) => {
+      if (!search) topics?.setMainPinned(pinned)
+    },
+  })
   const subscribeScroll = createSubscriber((update) => scrollController.subscribe(update))
   const scrollView = $derived.by(() => {
     subscribeScroll()
@@ -253,7 +260,6 @@
   function handleScroll() {
     if (awaitingInitialSenders) return
     handleTimelineContainerScroll(scrollEl, scrollController)
-    topics?.setMainPinned(scrollController.get().pinned)
     reportPresented()
   }
 
@@ -341,9 +347,11 @@
   $effect(() => {
     if (!topics || !tState || targetUnavailable || s.status !== 'ready') return
     const mainKey = `${currentChannelId}:${tState.generation}`
+    // While awaiting confirmation, loading means the Channel is watched and the authorized read can start.
+    const canLoadMain = tState.awaitingConfirmation ? tState.main.loading : !tState.main.loading
     if (
       tState.main.asOfSeq === undefined &&
-      !tState.main.loading &&
+      canLoadMain &&
       !tState.main.error &&
       requestedMainFor !== mainKey
     ) {

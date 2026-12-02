@@ -1,3 +1,4 @@
+// Keep watermark caller tags with the socket control flow that selects them.
 mod heartbeat;
 
 #[cfg(test)]
@@ -208,7 +209,13 @@ impl<'a> Connection<'a> {
                 .message_delivery
                 .live_refills
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            return self.catch_up(socket, message.channel_id).await;
+            return self
+                .catch_up(
+                    socket,
+                    message.channel_id,
+                    crate::messages::WatermarkCaller::LiveRecovery,
+                )
+                .await;
         }
         if !self
             .protected_frame(socket, message.channel_id, message.frame.clone())
@@ -282,7 +289,12 @@ impl<'a> Connection<'a> {
 
     // Subscription replay also handles a cursor gap after access was lost and restored.
     // Concurrent publication reordering is recovered once by the Channel publisher.
-    async fn catch_up(&mut self, socket: &mut WebSocket, channel: Uuid) -> Result<(), u16> {
+    async fn catch_up(
+        &mut self,
+        socket: &mut WebSocket,
+        channel: Uuid,
+        caller: crate::messages::WatermarkCaller,
+    ) -> Result<(), u16> {
         let Some(mut after) = self.cursors.get(&channel).copied() else {
             return Ok(());
         };
@@ -292,12 +304,15 @@ impl<'a> Connection<'a> {
             &self.state.pool,
             organization,
             channel,
-            "initial",
+            match caller {
+                crate::messages::WatermarkCaller::LiveRecovery => "live_recovery",
+                _ => "initial",
+            },
         );
         let through = self
             .state
             .message_delivery
-            .latest_seq(&self.state.pool, organization, channel)
+            .latest_seq(&self.state.pool, organization, channel, caller)
             .await
             .map_err(|error| internal_failure("websocket_latest_seq", &error))?;
         if !self.refresh(socket, channel).await? {
@@ -461,7 +476,12 @@ impl<'a> Connection<'a> {
         hooks::pause(channel_id, Phase::Registered, 0).await;
         self.queue.subscribe(channel_id);
         self.cursors.insert(channel_id, after_seq);
-        self.catch_up(socket, channel_id).await?;
+        self.catch_up(
+            socket,
+            channel_id,
+            crate::messages::WatermarkCaller::SubscriptionInitial,
+        )
+        .await?;
         // Flush the bounded set queued during history. New arrivals stay queued for live.
         let queued = self.queue.events.len();
         for _ in 0..queued {
@@ -497,6 +517,7 @@ impl<'a> Connection<'a> {
                     &self.state.pool,
                     self.auth.identity.organization.organization_id,
                     channel_id,
+                    crate::messages::WatermarkCaller::SubscriptionConfirmation,
                 )
                 .await
                 .map_err(|error| internal_failure("websocket_subscribed_seq", &error))?;

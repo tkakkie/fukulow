@@ -24,7 +24,7 @@ For V, each arm's fixture record contains SHA-256 fingerprints of the complete M
 
 Phase A reports the growth of `message_search_terms` under real Sends and the effect of **W2 MODEL** Edit and Delete transactions on the disposable fixture. A W1 term mismatch is a defect. A W2 mismatch invalidates the MODEL. Phase A has no item 4c verdict.
 
-1. Prepare the harness PR with the independent `manifest-d3r-churn-v28.json`. Have an independent reviewer compare the implementation, tests and refusal paths with the approved [pre-registration](https://github.com/tkakkie/fukulow/issues/689#issuecomment-7219092045) and maintainer decisions.
+1. Prepare the harness PR with the independent `manifest-d3r-churn-v29.json`. Have an independent reviewer compare the implementation, tests and refusal paths with the approved [pre-registration](https://github.com/tkakkie/fukulow/issues/689#issuecomment-7219092045) and maintainer decisions.
 2. Build the production release image from a clean checkout of the manifest's `sourceCommit`, label it `org.opencontainers.image.revision` with that SHA, and record its immutable image ID. Make the manifest's pinned PostgreSQL and k6 images available locally. Use the pinned Node version and run from the harness checkout root.
 3. Smoke on macOS or Ubuntu with a new absolute output directory outside the checkout. Smoke uses one real Send, a small seeded MODEL, untimed Search first pages and all six snapshot transitions. It skips the rate windows, latency capture, `EXPLAIN ANALYZE` and idle wait.
 
@@ -41,6 +41,8 @@ Phase A reports the growth of `message_search_terms` under real Sends and the ef
 5. Obtain the maintainer's explicit go for one formal run. Queue the same command with `--formal` and a fresh output directory. The harness refuses both full-size stages outside the launcher. There is no automatic rerun.
 
 Use `--preserve-backfill` to keep the verified cluster and its receipt before Send Channel provisioning. Use `--from-backfill=/absolute/previous-phase-a-output` to restore it in the next run. Reuse requires matching fixture inputs, including the product revision, PostgreSQL image and version, fixture size, seed, generator, migration checksums and fixture source hashes. The runner verifies SQLx migration history and restored terms, then runs with the current measurement manifest. Prepare a new archive if the receipt predates the `fixtureInputs` format.
+
+Rehearsal 9 uses product revision `c09cb93ad58d20330635509f0e412ff2915bfa1c` with d3r v31 and d3r-leak v35. Prepare a fresh fixture or use an archive built with these fixture inputs.
 
 The fixture uses the pinned d3r generator. Before W0 the harness removes empty Channel watermarks, sets empty Topic summaries to zero Messages with null bounds, and verifies every Channel's contiguous positions. It provisions the 200 public Send Channels in the Search Organization before W0. W1 reuses them with four Members on the M1/S1 k6 path at 50 Sends/s for one hour, the generator's body distribution and the S1 sustained-step rule. W2 MODEL freezes the non-deleted Message population at its start. It interleaves disjoint sets of floor(10%) Edit and floor(5%) Delete targets selected by the fixed seed, one operation each over the hour with 50 slots/s. W3 takes snapshots after 30 minutes of idle autovacuum, plain VACUUM of the term heap, and concurrent reindex of the lookup index.
 

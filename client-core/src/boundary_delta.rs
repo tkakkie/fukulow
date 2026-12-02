@@ -101,6 +101,7 @@ impl<'a> PendingDelta<'a> {
             client_message_id,
             body,
             state,
+            evidence: _,
             request,
             retry_wait,
             failure_code,
@@ -288,6 +289,8 @@ struct StepDelta<'a> {
     effects: Vec<EffectDelta<'a>>,
     records: Vec<(Uuid, Vec<MessageDelta<'a>>)>,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    send_transitions: &'a [SendTransition],
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
     moves: &'a [MoveVersion],
     state_changed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -339,6 +342,7 @@ impl Boundary {
             effects,
             changed_channels,
             records,
+            send_transitions,
             moves,
             state_changed,
             socket_delivery,
@@ -361,20 +365,20 @@ impl Boundary {
                 )
             })
             .collect();
-        let channels = changed_channels
-            .iter()
-            .map(|&id| {
-                let patch = self
-                    .core
-                    .channel(id)
-                    .map(|new| ChannelPatch::new(self.previous.get(&id), new, &mut bodies));
-                (id, patch)
-            })
-            .collect();
+        // Insertion avoids the bulk-build sort specialization for Wasm size (#1308).
+        let mut channels = BTreeMap::new();
+        for &id in changed_channels {
+            let patch = self
+                .core
+                .channel(id)
+                .map(|new| ChannelPatch::new(self.previous.get(&id), new, &mut bodies));
+            channels.insert(id, patch);
+        }
         StepDelta {
             changed_channels,
             effects,
             records,
+            send_transitions,
             moves,
             state_changed: *state_changed,
             socket_delivery,

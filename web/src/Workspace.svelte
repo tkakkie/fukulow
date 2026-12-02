@@ -66,6 +66,7 @@
     busy = false,
     authError = '',
     skipTargetId = $bindable<SkipLinkTargetId>('main-content'),
+    settingsButtonRef = $bindable<HTMLButtonElement | null>(null),
     resolveSenderName,
     onselectorganization,
     onsettings,
@@ -82,9 +83,10 @@
     busy?: boolean
     authError?: string
     skipTargetId?: SkipLinkTargetId
+    settingsButtonRef?: HTMLButtonElement | null
     resolveSenderName?: (senderId: string) => string
     onselectorganization?: (id: string) => void
-    onsettings?: () => void
+    onsettings?: (e: MouseEvent) => void
     onsignout?: () => void
     onannounce?: (message: string) => void
     searchSource?: SearchSource
@@ -126,6 +128,8 @@
   const currentLive = $derived(currentChannel ? currentChannel.live : false)
   const currentTopics = $derived(selected?.kind === 'channel' ? session.topics(selected.id) : null)
   const currentTopicsState = $derived(currentTopics ? currentTopics.state : null)
+  const currentProjection = $derived(selected ? session.topics(selected.id) : null)
+  const currentProjectionState = $derived(currentProjection ? currentProjection.state : null)
   const currentReplies = $derived(selected ? session.replies?.(selected.id) ?? null : null)
   const currentRepliesState = $derived(currentReplies ? currentReplies.state : null)
   const currentUnread = $derived(selected ? session.unread?.(selected.id) ?? null : null)
@@ -148,7 +152,7 @@
     replies.resolveInMemory({
       activeReplyMessageId,
       selectedChannelId: selected?.id,
-      timelineMessages: () => currentTimeline?.messages,
+      timelineMessages: () => currentProjectionState?.awaitingConfirmation ? [] : currentTimeline?.messages,
       topicLines: () => currentTopicsState?.lines,
       routedTopicMessages: () => (route?.topicId && currentTopicsState ? currentTopicsState.topic(route.topicId).messages : undefined),
       replies: () => currentRepliesState,
@@ -278,7 +282,7 @@
   $effect(() => {
     watchWorkspaceAuthors({
       topicLines: currentTopicsState?.lines,
-      timelineMessages: () => currentTimeline?.messages,
+      timelineMessages: () => currentProjectionState?.awaitingConfirmation ? [] : currentTimeline?.messages,
       topicId: () => route?.topicId,
       routedTopicMessages: id => currentTopicsState?.topic(id).messages,
       replyMessages: () => currentRepliesState?.messages,
@@ -309,7 +313,7 @@
           !currentTopicsState?.unavailable,
       )
     }
-    if (currentTimeline?.status !== 'ready' || currentTopicsState?.unavailable) return false
+    if (currentTimeline?.status !== 'ready' || currentTopicsState?.unavailable || currentProjectionState?.awaitingConfirmation) return false
     if (currentTopics) return currentTopicsState?.main.asOfSeq !== undefined
     return true
   })
@@ -330,7 +334,7 @@
         if (message.sender !== selfId) ids.add(message.sender)
       }
     } else {
-      const lines = currentTopicsState?.lines ?? (currentTimeline?.messages ?? []).map(message => ({ kind: 'message' as const, message }))
+      const lines = currentProjectionState?.lines ?? (currentTimeline?.messages ?? []).map(message => ({ kind: 'message' as const, message }))
       for (const line of lines) {
         if (line.kind === 'message' && line.message.sender !== selfId) ids.add(line.message.sender)
       }
@@ -353,8 +357,10 @@
         members &&
         !resolveSenderName &&
         initialDisplayCompletedKey !== initialDisplayViewKey &&
-        !members.authors.isInitialDisplayTimedOut(initialDisplayViewKey) &&
-        initialViewSenderIds.some(id => !memberNames.has(id) && members.authors.isPending(id)),
+        !members.authors.isInitialDisplayReady(
+          initialDisplayViewKey,
+          initialViewSenderIds.filter(id => !memberNames.has(id)),
+        ),
     ),
   )
   const firstDisplayReached = $derived.by(() => {
@@ -720,6 +726,31 @@
     })
   }
 
+  export function focusSettingsFallback(): boolean {
+    if (!(isPhone && effectiveMobileLevel !== 'channels') && focusIfVisible(settingsButtonRef)) {
+      return true
+    }
+    if (isPhone && effectiveMobileLevel === 'panel') {
+      if (activeReplyMessageId) {
+        if (focusIfVisible(replyComposerRef ?? document.querySelector<HTMLElement>('#panel-content textarea'))) {
+          return true
+        }
+      }
+      return focusIfVisible(panelHeadingRef) || focusIfVisible(document.getElementById('panel-content'))
+    }
+    if (isPhone && effectiveMobileLevel === 'channels') {
+      return focusIfVisible(channelListHeadingRef) || focusIfVisible(document.getElementById('channel-content'))
+    }
+    if (searchOpen) {
+      if (focusIfVisible(searchInputRef) || focusIfVisible(searchResultsHeadingRef)) {
+        return true
+      }
+    } else if (focusIfVisible(mainComposerRef) || focusIfVisible(mainHeadingRef)) {
+      return true
+    }
+    return focusIfVisible(document.getElementById(currentSkipTargetId))
+  }
+
   function resolveSearchContext(hit: SearchHit): string {
     const channelId = hit.message.channel_id
     if (hit.channel_kind === 'dm') {
@@ -947,7 +978,7 @@
 
     <div class="rail__bottom">
       {#if onsettings}
-        <Button variant="icon" ariaLabel="設定" onclick={onsettings}>⚙</Button>
+        <Button bind:buttonRef={settingsButtonRef} variant="icon" ariaLabel="設定" onclick={onsettings}>⚙</Button>
       {/if}
       {#if onsignout}
         <Button variant="icon" ariaLabel="ログアウト" disabled={busy} onclick={onsignout}>⇥</Button>
@@ -1031,6 +1062,7 @@
       {currentLive}
       currentTimelineUnavailable={currentTimeline?.status === 'unavailable'}
       {currentTopics}
+      {currentProjection}
       {currentReplies}
       {currentUnread}
       activeTopicId={route?.topicId ?? null}

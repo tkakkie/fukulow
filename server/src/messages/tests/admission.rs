@@ -140,7 +140,7 @@ async fn send_admission_expiry_returns_503_without_persisting_and_releases_slot(
     let delivery = Delivery::default();
     let held = delivery
         .admission(&pool)
-        .acquire(organization, channel, true)
+        .acquire(organization, channel, None)
         .await
         .unwrap();
     let key = Uuid::new_v4();
@@ -185,7 +185,7 @@ async fn queued_send_gets_its_full_work_deadline_after_admission(pool: PgPool) {
     let delivery = Delivery::default();
     let held = delivery
         .admission(&pool)
-        .acquire(organization, channel, true)
+        .acquire(organization, channel, None)
         .await
         .unwrap();
     let sending = persist(

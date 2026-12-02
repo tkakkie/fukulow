@@ -4,6 +4,7 @@ import { allowedCpus, cpuList, parseCpuList } from '../harness-core/cpusets.ts';
 import { containerCpuArgs } from '../harness-core/frequency-container-args.ts';
 import { measurementSlice, sets796 } from '../harness-core/frequency-layout.ts';
 import type { OnOutput, RunChild } from './child.ts';
+import { placementGateCommand, placementGateFile, placementGateMount } from './placement-gate.ts';
 import { docker, sleep } from './stack.ts';
 import { workloadLabelArgs } from './ubuntu-options.ts';
 
@@ -12,6 +13,7 @@ export type Placement = { name: string; role: Role; expected: number[]; configur
 export type VerifyPlacement = (name: string, role: Role) => void;
 
 export const composePlacement = { cgroup_parent: measurementSlice, cpuset: cpuList(sets796.server) };
+export class PlacementError extends Error {}
 
 export function placementProblem(entry: Placement) {
   const expected = cpuList(entry.expected);
@@ -39,20 +41,20 @@ export function verifyContainer(name: string, role: Role, save: (entry: Placemen
     entry.problem = 'container cpuset readback unavailable or outside the measurement slice';
   }
   save(entry);
-  if (entry.problem) throw new Error(`INVALID placement for ${name}: ${entry.problem}`);
+  if (entry.problem) throw new PlacementError(`INVALID placement for ${name || role}: ${entry.problem}`);
 }
 
 // Keep the container's initial process in place until the host reads back its effective masks.
 // The verified shell replaces itself with the workload, preserving its process affinity.
 export async function runPlacedClient(o: { name: string; dir: string; options: string[]; image: string; argv: string[];
   run: RunChild; verify: VerifyPlacement; timeoutMs: number; onOutput?: OnOutput }) {
-  const gate = join(o.dir, 'start-client');
+  const gate = join(o.dir, placementGateFile);
   let started: ReturnType<RunChild> | undefined;
   let stopped = false;
   try {
     docker('create', '--name', o.name, '--pull', 'never', ...workloadLabelArgs, ...containerCpuArgs('client'),
-      '-v', `${o.dir}:/slice5-gate:ro`, ...o.options, '--entrypoint', '/bin/sh', o.image,
-      '-c', 'while [ ! -f /slice5-gate/start-client ]; do sleep 0.05; done; exec "$@"', 'slice5-client', ...o.argv);
+      '-v', `${o.dir}:${placementGateMount}:ro`, ...o.options, '--entrypoint', '/bin/sh', o.image,
+      '-c', placementGateCommand, 'slice5-client', ...o.argv);
     started = o.run('docker', ['start', '--attach', o.name], { name: o.name, timeoutMs: o.timeoutMs, onOutput: o.onOutput })
       .finally(() => { stopped = true; });
     void started.catch(() => {});

@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFileSync, chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, realpathSync } from 'node:fs';
 import { readConfig, readRunConfig } from './dms-formal-config.ts';
-import { checkout, temporary } from './dms-formal-run-fixture.ts';
+import { checkout, temporary, testImage } from './dms-formal-run-fixture.ts';
+import { localImagePins } from './dms-formal-images.ts';
 
 function env(path:string, extra='') {return `DM_FORMAL_APP=app-alias\nDM_FORMAL_DB=db-alias\nDM_FORMAL_GENERATOR=generator-alias\nDM_FORMAL_SHA=${'a'.repeat(40)}\nDM_FORMAL_OUTPUT=${path}/output\n${extra}`;}
 test('private config refuses checkout, symlink, wide mode and existing output',t=>{
@@ -85,4 +86,39 @@ test('the rehearsal options mark the same seed diagnostic arms; the full-size ar
     writeFileSync(file,env(path,extra));
     for(const option of ['--seed-diagnostic-rehearsal','--seed-diagnostic-baseline-rehearsal'])assert.throws(()=>readRunConfig([file,option],checkout),/requires/);
   }
+});
+
+test('preparation is explicit and accepts the matching local arm option without an image pin', t => {
+  const path=temporary(t),file=path+'/config.env';
+  writeFileSync(file,env(path),{mode:0o600});
+  assert.throws(()=>readRunConfig([file,'--prepare-image'],checkout),/local target/);
+  writeFileSync(file,env(path,`DM_FORMAL_TARGET=local\nDM_FORMAL_SCENARIO=pool-overhead\nDM_FORMAL_REVIEWED_PATCH_SHA256=${'a'.repeat(64)}\n`));
+  assert.equal(readRunConfig([file,'--prepare-image'],checkout).prepareImage,true);
+  assert.equal(readRunConfig([file,'--prepare-image','--pilot'],checkout).pilot,true);
+  assert.equal(readRunConfig([file,'--prepare-image','--seed-diagnostic'],checkout).seedDiagnostic,true);
+  assert.throws(()=>readRunConfig([file,'--prepare-image','--pilot','--seed-diagnostic'],checkout),/Expected/);
+  const runConfig=readRunConfig([file,'--seed-diagnostic'],checkout);
+  assert.equal(runConfig.prepareImage,undefined);
+  assert.throws(()=>localImagePins(runConfig),/DM_FORMAL_IMAGE_ID/);
+});
+
+test('formal comparisons accept separate full local image pins; B7 and pilots use one pin', t => {
+  const path=temporary(t),file=path+'/config.env',patch='a'.repeat(64);
+  const base=`DM_FORMAL_TARGET=local\nDM_FORMAL_SCENARIO=pool-overhead\nDM_FORMAL_REVIEWED_PATCH_SHA256=${patch}\n`;
+  const candidate=`DM_FORMAL_IMAGE_ID=${testImage.imageId}\n`;
+  const baseline={revision:'b'.repeat(40),imageId:'sha256:'+'2'.repeat(64)};
+  const pins=`DM_FORMAL_BASELINE_SHA=${baseline.revision}\nDM_FORMAL_BASELINE_IMAGE_ID=${baseline.imageId}\n`;
+  writeFileSync(file,env(path,base+candidate+pins),{mode:0o600});
+  assert.deepEqual(localImagePins(readRunConfig([file],checkout)),{candidate:testImage,baseline});
+  assert.throws(()=>readRunConfig([file,'--seed-diagnostic'],checkout),/Baseline image pins/);
+  assert.throws(()=>readRunConfig([file,'--pilot'],checkout),/Baseline image pins/);
+  writeFileSync(file,env(path,base+candidate));
+  assert.throws(()=>localImagePins(readRunConfig([file],checkout)),/DM_FORMAL_BASELINE_IMAGE_ID/);
+  for (const option of ['--seed-diagnostic','--seed-diagnostic-baseline','--pilot']) {
+    assert.deepEqual(localImagePins(readRunConfig([file,option],checkout)),{candidate:testImage});
+  }
+  writeFileSync(file,env(path,base+'DM_FORMAL_IMAGE_ID=app:tag\n'));
+  assert.throws(()=>readRunConfig([file,'--pilot'],checkout),/immutable local image ID/);
+  writeFileSync(file,env(path,base+`DM_FORMAL_PILOT_IMAGE=${testImage.imageId}\n`));
+  assert.deepEqual(localImagePins(readRunConfig([file,'--pilot'],checkout)),{candidate:testImage});
 });

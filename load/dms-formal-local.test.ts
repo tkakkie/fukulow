@@ -9,6 +9,7 @@ import { scaledLoad, apparentBytes, dockerfileBases, harnessCaddyfile, localRedi
 import { concurrentBrowsingReasons, type OfferedBucket } from './dms-formal-concurrency.ts';
 import { overheadConditionKeys, overheadOrder, overheadMetrics, overheadClasses, judgeOverhead, type OverheadArm } from './dms-formal-overhead.ts';
 import { execute } from './dms-formal-exec.ts';
+import { inspectImage, testImage } from './dms-formal-run-fixture.ts';
 const temporary=(t:{after:(fn:()=>void)=>void})=>{const dir=mkdtempSync(tmpdir()+'/ohmac-test-');t.after(()=>rmSync(dir,{recursive:true,force:true}));return dir;};
 function config(t:Parameters<typeof temporary>[0],extra='',pilot=false) {
   const dir=temporary(t),file=dir+'/runner.env';
@@ -83,16 +84,22 @@ for(const failSeed of [false,true])test(failSeed?'local executor retains timing 
   t.after(()=>{for(const root of roots)rmSync(root,{recursive:true,force:true});});
   const patch=createHash('sha256').update(readFileSync(import.meta.dirname+'/pool-overhead-baseline.patch')).digest('hex');
   const timing='{"kind":"organization","organization":0,"durationMs":123}\n';
-  const running=run({target:'local',pilot:true,pilotSeconds:30,loadScale:'1/50',app:'app',db:'db',generator:'generator',sha:'a'.repeat(40),output,scenario:'pool-overhead',mode:'formal',attempts:3,reviewedPatchSha256:patch},{on:()=>{},off:()=>{},transfer:async()=>{throw new Error('No image transfer on shared daemon');},exec:async command=>{
+  const running=run({target:'local',pilot:true,pilotSeconds:30,loadScale:'1/50',app:'app',db:'db',generator:'generator',sha:testImage.revision,imageId:testImage.imageId,output,scenario:'pool-overhead',mode:'formal',attempts:3,reviewedPatchSha256:patch},{vmLogDirectory:dir+'/vm',on:()=>{},off:()=>{},transfer:async()=>{throw new Error('No image transfer on shared daemon');},exec:async command=>{
     assert.ok(command.timeout);assert.ok(!['ssh','scp','timeout'].includes(command.program));
     events.push(command.program+' '+command.args.join(' '));
+    if(command.program==='docker' && command.args[0]==='image') {
+      assert.deepEqual(command.args,['image','inspect',testImage.imageId]);
+      return {code:0,stdout:JSON.stringify(inspectImage())};
+    }
+    // The instrumentation suite exercises the collectors. This fixture only tests local orchestration.
+    if(['docker','iostat','vm_stat','log'].includes(command.program)||command.args[1]?.includes('docker logs --follow'))return {code:1,stdout:''};
     const invocation=command.program==='sh'?/NODE_EXTRA_CA_CERTS='([^']+)\/ca.crt'.*dms-formal-host.ts' '([^']+)'/.exec(command.args[1]!):undefined;
     if(!invocation)return execute(command);
     const [,root,op]=invocation;roots.add(root!.replace(/\/(app|db|generator)$/,''));
     const save=(name:string,value:unknown)=>writeFileSync(root+'/'+name,JSON.stringify(value));
     if(op==='preflight')save('preflight.json',{machine:'same'});
-    if(op==='build'){save('image.json',[{Id:'candidate'}]);save('source-toolchains.json',{sha:'a'.repeat(40)});}
-    if(op==='database')save('image.json',[{Id:'candidate'}]);
+    if(op==='stage-local-images')save('source-toolchains.json',{sha:testImage.revision});
+    if(op==='database' || op==='app')save('image.json',inspectImage());
     if(op==='app')writeFileSync(root+'/ca.crt','ca');
     if(op==='seed'){
       mkdirSync(root+'/formal');
@@ -118,6 +125,9 @@ for(const failSeed of [false,true])test(failSeed?'local executor retains timing 
     assert.equal(JSON.parse(readFileSync(output+'/pilot.json','utf8')).label,'MAC-RELATIVE');
   }
   assert.equal(JSON.parse(readFileSync(output+'/summary.json','utf8')).acceptance,false);
+  assert.deepEqual(JSON.parse(readFileSync(output+'/metadata.json','utf8')).imageArms,[{attempt:1,arm:'C',...testImage}]);
+  assert.ok(events.some(event=>event.includes("'stage-local-images'")));
+  assert.ok(events.every(event=>!event.includes("'build'")));
   assert.equal(readFileSync(output+'/formal/seed-timing.jsonl','utf8'),timing);
   assert.ok(events.some(e=>e.startsWith('cp -pR ')));assert.ok(events.every(e=>!e.includes('timeout --signal')));
 });
@@ -165,7 +175,7 @@ test('local log-reader shutdown drains output and distinguishes an expected kill
   await delay(200);assert.equal((await early()).complete,false);
 });
 
-test('local build checks only external Dockerfile bases, not earlier stage names', () => {
+test('Dockerfile base discovery skips earlier stage names', () => {
   const dockerfile='FROM rust:1@sha256:a AS rust-base\nFROM rust-base AS wasm\nFROM node:2@sha256:b AS web\nFROM Rust-Base as server\nFROM debian:3@sha256:c\n  from --platform=linux/arm64 alpine:4@sha256:d AS tools\nFROM --platform=linux/arm64 tools\n';
   assert.deepEqual(dockerfileBases(dockerfile),['rust:1@sha256:a','node:2@sha256:b','debian:3@sha256:c','alpine:4@sha256:d']);
   assert.deepEqual(dockerfileBases(readFileSync(resolve(import.meta.dirname,'../Dockerfile'),'utf8')).every(pin=>/@sha256:[a-f0-9]{64}$/.test(pin)),true);

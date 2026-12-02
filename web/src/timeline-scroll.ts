@@ -37,7 +37,7 @@ export type TimelineScrollState = {
 }
 
 export type TimelineScrollInput =
-  | { type: 'scroll'; metrics: ScrollMetrics }
+  | { type: 'scroll'; metrics: ScrollMetrics; pinned?: boolean }
   | { type: 'jump_to_bottom' }
   | { type: 'user_submit' }
   | {
@@ -53,6 +53,7 @@ export type TimelineScrollInput =
       searchAnchorId?: string
       searchAsOfSeq?: number
       awaitingFirstUnread?: boolean
+      viewport?: { pinned: boolean; followsTail: boolean }
     }
 
 export type TimelineScrollView = {
@@ -63,6 +64,7 @@ export type TimelineScrollView = {
 
 export type TimelineScrollControllerOptions = {
   channelId?: string
+  setProjectionPinned?: (pinned: boolean) => void
   loadingTimeoutMs?: number
   schedule?: (fn: () => void, ms: number) => unknown
   cancel?: (handle: unknown) => void
@@ -129,7 +131,7 @@ export function stepTimelineScroll(
 ): { state: TimelineScrollState; action: ScrollAction } {
   switch (input.type) {
     case 'scroll': {
-      const pinned = isPinnedToBottom(input.metrics)
+      const pinned = input.pinned ?? isPinnedToBottom(input.metrics)
       const belowCount = pinned ? 0 : prev.belowCount
       if (pinned === prev.pinned && belowCount === prev.belowCount) {
         return { state: prev, action: 'none' }
@@ -150,7 +152,7 @@ export function stepTimelineScroll(
       const minSeq = input.messages[0]?.created_seq ?? null
       const maxSeq = input.messages.at(-1)?.created_seq ?? null
       const messageSeqs = input.messages.map((m) => m.created_seq)
-      const hasContent = input.messages.length > 0 || input.pendingIds.length > 0
+      const hasContent = input.messages.length > 0 || (!input.viewport && input.pendingIds.length > 0)
       const searchAnchorId = input.searchAnchorId
       const hasSearchAnchor = Boolean(searchAnchorId && input.messages.some(m => m.id === searchAnchorId))
       const targetUnreadId = searchAnchorId ? null : input.firstUnreadMessageId ?? null
@@ -273,7 +275,7 @@ export function stepTimelineScroll(
       const ownSendAtTail =
         newPendingAdded || (liveTail.length > 0 && liveTail.every((m) => m.sender === input.selfId))
 
-      if (ownSendAtTail) {
+      if (!input.viewport && ownSendAtTail) {
         return {
           state: {
             ...prev,
@@ -302,7 +304,7 @@ export function stepTimelineScroll(
       }
 
       if (liveTail.length > 0) {
-        if (prev.pinned) {
+        if (input.viewport?.pinned ?? prev.pinned) {
           return {
             state: {
               ...prev,
@@ -313,7 +315,8 @@ export function stepTimelineScroll(
               seenSeqs,
               pendingIds,
             },
-            action: 'scroll_bottom',
+            action: input.viewport?.followsTail !== false ? 'scroll_bottom'
+              : insertedAboveTail.length > 0 || removedAboveTail ? 'preserve_anchor' : 'none',
           }
         }
         const newFromOthers = liveTail.filter((m) => m.sender !== input.selfId).length
@@ -382,6 +385,12 @@ export function createTimelineScrollController(options: TimelineScrollController
     listeners.forEach((l) => l())
   }
 
+  function updateScrollState(next: TimelineScrollState) {
+    state = next
+    options.setProjectionPinned?.(state.pinned)
+    notifyIfViewChanged()
+  }
+
   function clearLoadingTimer() {
     if (loadingTimer !== null) {
       cancel(loadingTimer)
@@ -421,11 +430,10 @@ export function createTimelineScrollController(options: TimelineScrollController
     captureAnchor(items: readonly ItemRect[]): void {
       savedAnchor = findFirstVisibleAnchor(items, 0)
     },
-    onScroll(metrics: ScrollMetrics, items: readonly ItemRect[]): void {
+    onScroll(metrics: ScrollMetrics, items: readonly ItemRect[], pinned?: boolean): void {
       savedAnchor = findFirstVisibleAnchor(items, 0)
-      const next = stepTimelineScroll(state, { type: 'scroll', metrics })
-      state = next.state
-      notifyIfViewChanged()
+      const next = stepTimelineScroll(state, { type: 'scroll', metrics, pinned })
+      updateScrollState(next.state)
     },
     sync(input: Omit<Extract<TimelineScrollInput, { type: 'sync' }>, 'type'>): {
       action: ScrollAction
@@ -434,31 +442,27 @@ export function createTimelineScrollController(options: TimelineScrollController
       updateLoadingStatus(input.status)
       const anchor = savedAnchor
       const next = stepTimelineScroll(state, { type: 'sync', ...input })
-      state = next.state
-      notifyIfViewChanged()
+      updateScrollState(next.state)
       return { action: next.action, anchor }
     },
     jumpToBottom(): ScrollAction {
       const next = stepTimelineScroll(state, { type: 'jump_to_bottom' })
-      state = next.state
-      notifyIfViewChanged()
+      updateScrollState(next.state)
       return next.action
     },
     onUserSubmit(): ScrollAction {
       const next = stepTimelineScroll(state, { type: 'user_submit' })
-      state = next.state
-      notifyIfViewChanged()
+      updateScrollState(next.state)
       return next.action
     },
     resetInitialScroll(): void {
-      state = {
+      updateScrollState({
         ...state,
         initialized: false,
         pinned: true,
         belowCount: 0,
         firstUnreadScrolledId: null,
-      }
-      notifyIfViewChanged()
+      })
     },
     resetLoadingTimeout(): void {
       lastStatus = null
@@ -525,6 +529,7 @@ export function measureVisibleConfirmedSeqs(container: HTMLElement): number[] {
 export function handleTimelineContainerScroll(
   container: HTMLElement | null,
   controller: Pick<TimelineScrollController, 'onScroll'>,
+  pinned?: boolean,
 ): void {
   if (!container) return
   controller.onScroll(
@@ -534,6 +539,7 @@ export function handleTimelineContainerScroll(
       clientHeight: container.clientHeight,
     },
     measureTimelineItems(container),
+    ...(pinned === undefined ? [] : [pinned] as const),
   )
 }
 
@@ -544,10 +550,11 @@ export function applyTimelineScrollAction(
   action: ScrollAction,
   anchor: ScrollAnchor | null,
   targetMessageId?: string | null,
+  write: (container: HTMLElement, top: number) => void = (element, top) => { element.scrollTop = top },
 ): void {
   if (!container || action === 'none') return
   if (action === 'scroll_bottom') {
-    container.scrollTop = container.scrollHeight
+    write(container, container.scrollHeight)
     controller.captureAnchor(measureTimelineItems(container))
     return
   }
@@ -561,7 +568,7 @@ export function applyTimelineScrollAction(
     if (targetEl) {
       const cRect = container.getBoundingClientRect()
       const r = targetEl.getBoundingClientRect()
-      container.scrollTop = Math.max(0, container.scrollTop + (r.top - cRect.top))
+      write(container, Math.max(0, container.scrollTop + (r.top - cRect.top)))
     }
     const items = measureTimelineItems(container)
     controller.captureAnchor(items)
@@ -580,7 +587,7 @@ export function applyTimelineScrollAction(
     if (el) {
       const cRect = container.getBoundingClientRect()
       const r = el.getBoundingClientRect()
-      container.scrollTop = computeAnchoredScrollTop(container.scrollTop, anchor, r.top - cRect.top, 0)
+      write(container, computeAnchoredScrollTop(container.scrollTop, anchor, r.top - cRect.top, 0))
     }
     controller.captureAnchor(measureTimelineItems(container))
   }

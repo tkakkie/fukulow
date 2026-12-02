@@ -16,9 +16,11 @@ pub(crate) use context::{organization_statement, organization_statement_sql};
 pub use error::InternalError;
 pub use pool::PoolConfig;
 pub use stats::report_pool_periodically;
-pub(crate) use stats::{acquire, begin};
+pub(crate) use stats::{Checkout, acquire};
 #[cfg(test)]
-pub(crate) use stats::{test_acquisitions, test_inherit_acquisitions};
+pub(crate) use stats::{
+    test_acquisitions, test_checkout_peak, test_inherit_acquisitions, test_pool_row,
+};
 
 pub(crate) use owner::LOCK_TIMEOUT_SQL;
 #[cfg(test)]
@@ -28,10 +30,14 @@ pub use owner::{
     validate_server_version,
 };
 pub(crate) use ready::ready;
+pub(crate) use transaction::detached_query;
 pub use transaction::read_only;
-use transaction::{Access, Discard, TransactionConnection, transaction};
+use transaction::{Access, Discard, transaction};
 
 #[cfg(test)]
 pub(crate) mod test_support;
 #[cfg(test)]
 pub(crate) mod tests;
+
+#[cfg(feature = "internal-bench")]
+pub use stats::PoolBenchmark;

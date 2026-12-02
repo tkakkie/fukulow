@@ -7,6 +7,8 @@ import { tombstones, type Plan, type Step } from './plan.ts';
 import type { Outcome } from './metrics.ts';
 import { moveAcknowledged } from './wire.ts';
 
+type FixtureStack = Pick<Stack, 'base' | 'env' | 'sql'>;
+
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const checked = (id: string) => {
   if (!uuidPattern.test(id)) throw new Error('Unexpected fixture UUID');
@@ -28,7 +30,7 @@ export type Fixture = {
 };
 export type Seeded = { data: Fixture; tokens: string[] };
 
-export async function buildFixture(stack: Stack, p: Plan, step: Step): Promise<Seeded> {
+export async function buildFixture(stack: FixtureStack, p: Plan, step: Step): Promise<Seeded> {
   // The reader Account has a different Member identity in each Organization.
   const seeded = await seed(stack, { members: p.members - 2, channels: p.channels });
   const org = checked(seeded.organization), otherOrganization = checked(seeded.otherOrganization);
@@ -93,7 +95,7 @@ function seedChain(org: string, sender: string, reader: string, body: string, c:
 
 export const channelPath = (data: Fixture) => `/api/v1/orgs/${data.organization}/channels/${data.chain.channel}`;
 
-export async function request<T>(stack: Stack, path: string, token: string, status: number, body?: unknown) {
+export async function request<T>(stack: FixtureStack, path: string, token: string, status: number, body?: unknown) {
   const start = performance.now();
   try {
     const response = await fetch(stack.base + path, {
@@ -115,19 +117,19 @@ export async function request<T>(stack: Stack, path: string, token: string, stat
   }
 }
 
-export function createMessage(stack: Stack, data: Fixture, token: string, body = shortBody, topicName?: string) {
+export function createMessage(stack: FixtureStack, data: Fixture, token: string, body = shortBody, topicName?: string) {
   const input: SendMessageRequest = { client_message_id: randomUUID(), body, topic_name: topicName };
   return request<Message>(stack, channelPath(data) + '/messages', token, 201, input);
 }
 
-export async function moveChain(stack: Stack, data: Fixture, version: number, topic: string) {
+export async function moveChain(stack: FixtureStack, data: Fixture, version: number, topic: string) {
   const input: MoveChainRequest = { operation_id: randomUUID(), expected_version: version,
     history_generation: data.generation, topic_id: topic };
   const r = await request<MoveChainResponse>(stack, channelPath(data) + `/messages/${data.chain.root}/move`, data.owner, 200, input);
   return { ...r, input, valid: moveAcknowledged(r.value, input.operation_id, data.chain.root, topic, version, data.generation) };
 }
 
-export function head(stack: Stack, data: Fixture) {
+export function head(stack: FixtureStack, data: Fixture) {
   return Number(stack.sql(`SELECT seq FROM channel_message_sequences
     WHERE organization_id = '${data.organization}' AND channel_id = '${data.chain.channel}';`));
 }
@@ -147,7 +149,7 @@ export function verifyMove(stack: Stack, data: Fixture, before: number, event: s
   )::int;`) === '1';
 }
 
-export function committedMoves(stack: Stack, data: Fixture, after: number) {
+export function committedMoves(stack: FixtureStack, data: Fixture, after: number) {
   return Number(stack.sql(`SELECT count(*) FROM channel_log WHERE organization_id = '${data.organization}'
     AND channel_id = '${data.chain.channel}' AND event_seq > ${after} AND kind = 'move' AND message_id = '${data.chain.root}';`));
 }
@@ -159,7 +161,7 @@ export function committedMessagesSql(data: Fixture, after: number) {
     AND seq > ${after};`;
 }
 
-async function buildReplay(stack: Stack, seeded: Seeded, count: number, move: boolean) {
+async function buildReplay(stack: FixtureStack, seeded: Seeded, count: number, move: boolean) {
   const { data, tokens } = seeded;
   const after = head(stack, data);
   const creates = count - Number(move);

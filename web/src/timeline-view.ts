@@ -1,4 +1,5 @@
 import { stepMessageRowIndex } from './composer-keys'
+import type { ViewportController, ViewportTicket } from './viewport-controller'
 import {
   reportTimelinePresented,
   type TimelinePresentationSource,
@@ -12,7 +13,7 @@ import {
 } from './timeline-scroll'
 
 export type TimelineRowWindow = {
-  reveal(id: string, focus?: boolean, align?: 'start' | 'end'): Promise<void>
+  reveal(id: string, focus?: boolean, align?: 'start' | 'end', ticket?: ViewportTicket): Promise<void>
 }
 
 export type TimelineSearchControl = {
@@ -24,6 +25,7 @@ export type TimelineSearchControl = {
 export type TimelineViewControllerOptions = {
   scrollController: Pick<TimelineScrollController, 'captureAnchor' | 'jumpToBottom'> &
     Partial<Pick<TimelineScrollController, 'onScroll'>>
+  viewport?: ViewportController
   getScrollEl: () => HTMLElement | null
   getRowWindow: () => TimelineRowWindow | null
   getFocusableMessageIds: () => readonly string[]
@@ -36,7 +38,7 @@ export type TimelineViewControllerOptions = {
   revealBeforeApply?: boolean
   search?: TimelineSearchControl
   hasNewer?: () => boolean
-  loadLatest?: () => Promise<unknown>
+  loadLatest?: (ticket?: ViewportTicket) => Promise<unknown>
   loadOlder?: () => void
 }
 
@@ -62,8 +64,11 @@ export function createTimelineViewController(options: TimelineViewControllerOpti
   async function focusMessage(id: string | undefined): Promise<void> {
     // Hidden rows cannot take focus, and revealing one would scroll the list positioning still owns.
     if (!id || options.isPositioning?.()) return
+    const ticket = options.viewport?.beginNavigation()
+    if (ticket && !options.viewport?.canWrite(ticket)) return
     options.setActiveRowId(id)
-    await options.getRowWindow()?.reveal(id, true)
+    if (ticket) await options.getRowWindow()?.reveal(id, true, 'start', ticket)
+    else await options.getRowWindow()?.reveal(id, true)
   }
 
   function handleRowKeydown(e: KeyboardEvent): void {
@@ -81,10 +86,13 @@ export function createTimelineViewController(options: TimelineViewControllerOpti
     action: ScrollAction,
     anchor: ScrollAnchor | null,
     targetId?: string | null,
+    ticket = options.viewport?.snapshot(),
   ): Promise<void> {
+    if (ticket && !options.viewport?.canWrite(ticket)) return
     const id = scrollTargetId(action, anchor, targetId)
     if (id && !options.getScrollEl()?.querySelector(`[data-message-id="${CSS.escape(id)}"]`)) {
-      await options.getRowWindow()?.reveal(id)
+      if (ticket) await options.getRowWindow()?.reveal(id, false, 'start', ticket)
+      else await options.getRowWindow()?.reveal(id)
     }
   }
 
@@ -98,7 +106,24 @@ export function createTimelineViewController(options: TimelineViewControllerOpti
     action: ScrollAction,
     anchor: ScrollAnchor | null,
     targetId?: string | null,
+    ticket = options.viewport?.snapshot(),
   ): void {
+    const viewport = options.viewport
+    if (ticket && viewport && action === 'scroll_bottom') {
+      viewport.placeBottom(ticket)
+      return
+    }
+    function apply(): boolean {
+      if (ticket && viewport && !viewport.canWrite(ticket)) return false
+      const scroll = options.scrollController
+      const geometry = viewport ? { captureAnchor: scroll.captureAnchor } : scroll
+      applyTimelineScrollAction(
+        options.getScrollEl(), geometry, action, anchor, targetId,
+        ticket && viewport ? (_, top) => { viewport.write(ticket, top) } : undefined,
+      )
+      return true
+    }
+
     const id = scrollTargetId(action, anchor, targetId)
     const scrollEl = options.getScrollEl()
     if (
@@ -106,18 +131,28 @@ export function createTimelineViewController(options: TimelineViewControllerOpti
       id &&
       !scrollEl?.querySelector(`[data-message-id="${CSS.escape(id)}"]`)
     ) {
-      void revealScrollTarget(action, anchor, targetId)
-        .then(() => {
-          applyTimelineScrollAction(options.getScrollEl(), options.scrollController, action, anchor, targetId)
-          reportPresented()
-        })
+      void revealScrollTarget(action, anchor, targetId, ticket)
+        .then(() => { if (apply()) reportPresented() })
         .catch(console.error)
     } else {
-      applyTimelineScrollAction(scrollEl, options.scrollController, action, anchor, targetId)
+      apply()
     }
   }
 
   async function jumpToBottom(): Promise<void> {
+    const viewport = options.viewport
+    if (viewport) {
+      // The route owner retires a Search visit before requesting ordinary Latest placement.
+      if (options.search?.isActive()) return
+      const ticket = viewport.beginNavigation()
+      if (!viewport.isCurrent(ticket)) return
+      if (options.hasNewer?.()) {
+        await options.loadLatest?.(ticket)
+        await options.afterUpdate()
+      }
+      viewport.placeBottom(ticket)
+      return
+    }
     if (options.search?.isActive()) {
       options.search.jumpToLatest()
       await options.afterUpdate()

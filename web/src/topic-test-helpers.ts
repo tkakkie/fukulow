@@ -26,7 +26,7 @@ export const summary = (id: string, last: number, count: number): TopicSummary =
 export const page = (w = 10): TimelinePage => ({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: w, has_more: true,
   items: [{ kind: 'message', message: msg(8) }, { kind: 'topic', topic: summary('T', w, 3) }] })
 
-export function topicClient(activity?: Activity, requestTimeoutMs?: number) {
+export function topicClient(activity?: Activity, requestTimeoutMs?: number, isKnownOrdinary?: (channel: string) => boolean) {
   const handlers: RealtimeHandlers[] = []
   const controls: unknown[] = []
   const listMessages = vi.fn(async () => ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([msg(11), msg(12, 'T')]).at(-1)?.created_seq ?? 0,  messages: [msg(11), msg(12, 'T')], has_more: false }))
@@ -43,7 +43,7 @@ export function topicClient(activity?: Activity, requestTimeoutMs?: number) {
     return result.ok ? ok({ history_generation: '00000000-0000-4000-8000-000000000515', events: result.data.messages.map(message => ({ type: 'message' as const, seq: message.created_seq, kind: 'create' as const, message })), has_more: result.data.has_more }) : result
   })
   const onSessionEnded = vi.fn()
-  const client = createTopicSync({ selfId: 'me', activity, requestTimeoutMs, api: { listMessages, sendMessage, listChannelEvents }, topicsApi, onSessionEnded,
+  const client = createTopicSync({ selfId: 'me', activity, requestTimeoutMs, isKnownOrdinary, api: { listMessages, sendMessage, listChannelEvents }, topicsApi, onSessionEnded,
     ...standaloneAccess(onSessionEnded),
     connect(h) { handlers.push(h); return { send: m => { controls.push(m) }, close: vi.fn() } },
   })

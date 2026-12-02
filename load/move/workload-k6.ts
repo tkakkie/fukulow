@@ -4,14 +4,15 @@ import { SharedArray } from 'k6/data';
 import { Counter, Trend } from 'k6/metrics';
 import type { Options } from 'k6/options';
 import { WebSocket } from 'k6/websockets';
-import type { ChannelList, MoveChainRequest, MoveChainResponse, ServerEvent, Subscribe, TopicPage } from '../../web/src/api-schema.d.ts';
+import type { MoveChainRequest, MoveChainResponse, ServerEvent, Subscribe } from '../../web/src/api-schema.d.ts';
 import { consecutivePositions } from '../events.ts';
 import { httpOutcome, params, publish, uuid } from '../seed.ts';
 import type { Fixture } from './fixture.ts';
 import type { LaneName } from './judge.ts';
 import { outcomes, type Outcome } from './metrics.ts';
-import { plan, rehearsalPlan, type Step } from './plan.ts';
+import { plan, rehearsalPlan, stepId, type Step } from './plan.ts';
 import { moveAcknowledged } from './wire.ts';
+import { partDReads } from './read-lanes-k6.ts';
 import { counts, workloadOptions } from './workload-options.ts';
 
 const data = JSON.parse(open('/fixture/data.json')) as Fixture;
@@ -21,6 +22,7 @@ const p = __ENV.MOVE_REHEARSAL === '1' ? rehearsalPlan() : plan(__ENV.MOVE_SMOKE
 const base = __ENV.BASE_URL;
 const org = `${base}/api/v1/orgs/${data.organization}`;
 const channel = `${org}/channels/${data.chain.channel}`;
+const reads = partDReads(base, data, p.topicLimit);
 const otherChannels = data.channels.filter(id => id !== data.chain.channel);
 const { lanes, topicScenarios, options: workload } = workloadOptions(p, step, __ENV.MOVE_READ_LANES);
 // k6 replaces options.scenarios with its Go ScenarioConfigs before handleSummary runs.
@@ -32,6 +34,8 @@ const topicItems = new Counter('move_topic_reads');
 const diagnostic = __ENV.MOVE_DIAGNOSTIC === '1';
 const scenarioStart = new Counter('move_scenario_start_ms');
 const dispatch = diagnostic ? new Counter('move_request_dispatch') : undefined;
+const requestOutcome = diagnostic ? new Counter('move_request_outcome_ms') : undefined;
+const armId = stepId(step);
 export const options: Options = workload;
 
 function observe(lane: LaneName, outcome: Outcome, ms: number) {
@@ -49,12 +53,31 @@ function recordScenarioStart() {
   if (diagnostic && execution.scenario.iterationInTest === 0) scenarioStart.add(execution.scenario.startTime);
 }
 
+function dispatchRequest() {
+  if (!dispatch) return undefined;
+  const id = `${armId}-${execution.scenario.name}-${execution.scenario.iterationInTest}`;
+  dispatch.add(1, { diagnostic_id: id });
+  return id;
+}
+
+function diagnosticHeaders(id: string | undefined) {
+  return id === undefined ? undefined : { 'X-Move-Diagnostic-Id': id };
+}
+
+function recordRequest(id: string | undefined, response: Response) {
+  if (id === undefined) return;
+  const terminal = response.status ? 'response' : response.error_code === 1050 ? 'timeout'
+    : response.error?.endsWith('context canceled') ? 'cancelled' : 'transport_error';
+  requestOutcome?.add(response.timings.duration, { diagnostic_id: id, status: String(response.status), terminal });
+}
+
 export function reader() {
   recordScenarioStart();
   if (execution.scenario.iterationInTest === 0) start.add(execution.scenario.startTime);
-  dispatch?.add(1);
-  const r = http.get(`${base}/api/v1/orgs/${data.otherOrganization}/channels`, params('other_organization', data.reader));
-  observe('reader', httpOutcome(r, 200), r.timings.duration);
+  const id = dispatchRequest();
+  const { response, outcome } = reads.reader(diagnosticHeaders(id));
+  recordRequest(id, response);
+  observe('reader', outcome, response.timings.duration);
 }
 
 export function send() {
@@ -62,8 +85,10 @@ export function send() {
   const i = execution.scenario.iterationInTest;
   const member = i % tokens.length;
   const target = step.part === 'C' ? otherChannels[i % otherChannels.length] : data.chain.channel;
-  dispatch?.add(1);
-  const r = publish(base, data.organization, target, tokens[member], member, { client_message_id: uuid(), body: 'Load test message' }, 'send');
+  const id = dispatchRequest();
+  const r = publish(base, data.organization, target, tokens[member], member, { client_message_id: uuid(), body: 'Load test message' }, 'send',
+    diagnosticHeaders(id));
+  recordRequest(id, r);
   observe('send', httpOutcome(r, 201), r.timings.duration);
 }
 
@@ -72,9 +97,10 @@ export function move() {
   recordScenarioStart();
   const topic = data.chain.topics[destination];
   const input: MoveChainRequest = { operation_id: uuid(), expected_version: version, history_generation: data.generation, topic_id: topic };
-  dispatch?.add(1);
+  const id = dispatchRequest();
   const r = http.post(`${channel}/messages/${data.chain.root}/move`, JSON.stringify(input),
-    { ...params('move', data.owner), responseType: 'text' });
+    { ...params('move', data.owner, diagnosticHeaders(id)), responseType: 'text' });
+  recordRequest(id, r);
   const ack = r.status === 200 ? json<MoveChainResponse>(r) : undefined;
   const valid = moveAcknowledged(ack, input.operation_id, data.chain.root, topic, version, data.generation);
   if (valid && ack) {
@@ -86,19 +112,19 @@ export function move() {
 
 export function channels() {
   recordScenarioStart();
-  dispatch?.add(1);
-  const r = http.get(`${org}/channels`, { ...params('channel_list', data.reader), responseType: 'text' });
-  const full = r.status === 200 && json<ChannelList>(r)?.channels?.length === data.channels.length;
-  observe('channels', r.status === 200 && !full ? 'otherErrors' : httpOutcome(r, 200), r.timings.duration);
+  const id = dispatchRequest();
+  const { response, outcome } = reads.channels(diagnosticHeaders(id));
+  recordRequest(id, response);
+  observe('channels', outcome, response.timings.duration);
 }
 
 export function topics() {
   recordScenarioStart();
-  dispatch?.add(1);
-  const r = http.get(`${channel}/topics?limit=${p.topicLimit}`, { ...params('topic_list', data.reader), responseType: 'text' });
-  const full = r.status === 200 && json<TopicPage>(r)?.topics?.length === p.topicLimit;
+  const id = dispatchRequest();
+  const { response, outcome } = reads.topics(diagnosticHeaders(id));
+  recordRequest(id, response);
   topicItems.add(1);
-  observe('topics', r.status === 200 && !full ? 'otherErrors' : httpOutcome(r, 200), r.timings.duration);
+  observe('topics', outcome, response.timings.duration);
 }
 
 export function replay() {

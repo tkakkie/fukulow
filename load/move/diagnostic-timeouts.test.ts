@@ -2,29 +2,31 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { channelUtilisation, sendTimeoutState } from './diagnostic-timeouts.ts';
 
+const timeout = (at: number) => ({ at, id: 'sampled' });
 const evidence = {
-  clientTimeouts: 2, timeoutTimes: [22_000, 11_000],
-  waits: [{ at: 14_000, us: 12_000_000, interrupted: false }],
+  clientTimeouts: 2, timeouts: [{ at: 22_000, id: 'other' }, timeout(11_000)],
+  waits: [{ at: 14_000, us: 12_000_000, interrupted: false, diagnosticId: 'sampled' }],
   window: { start: 0, end: 35_000 }, collectorFault: false, comparableClocks: true, clockAllowanceMs: 100,
 };
 
 test('one timeout is matched to the sampled live wait and the other remains unmatched', () => {
   assert.deepEqual(sendTimeoutState(evidence), { state: 'client timeout, server work continued',
-    clientTimeouts: 2, longWaits: 1, matches: [{ timeoutAtMs: 11_000, waitStartMs: 2_000, waitEndMs: 14_000 }], collectorFault: false });
-  const twoWaits = [...evidence.waits, { at: 15_000, us: 12_000_000, interrupted: false }];
+    clientTimeouts: 2, longWaits: 1, matches: [{ id: 'sampled', timeoutAtMs: 11_000, waitStartMs: 2_000, waitEndMs: 14_000 }], collectorFault: false });
+  const twoWaits = [...evidence.waits, { at: 15_000, us: 12_000_000, interrupted: false, diagnosticId: 'sampled' }];
   assert.equal(sendTimeoutState({ ...evidence, waits: twoWaits }).matches.length, 1);
 });
 
-test('timeouts require a temporal match to a finished wait over 10 seconds and a reconciled timestamp', () => {
+test('timeouts require the same ID and a temporal match to a finished wait over 10 seconds and a reconciled timestamp', () => {
   const input = { ...evidence, clientTimeouts: 1 };
   const variants = [
-    { timeoutTimes: [14_000] },
-    { timeoutTimes: [12_101] },
-    { timeoutTimes: [1_000] },
-    { timeoutTimes: [11_000], waits: [{ at: 14_000, us: 10_000_000, interrupted: false }] },
-    { timeoutTimes: [11_000], waits: [{ at: 14_000, us: 12_000_000, interrupted: true }] },
-    { timeoutTimes: [11_000], window: { start: 0, end: 13_000 } },
-    { timeoutTimes: [11_000], comparableClocks: false },
+    { timeouts: [{ at: 11_000, id: 'wrong-id' }] },
+    { timeouts: [timeout(14_000)] },
+    { timeouts: [timeout(12_101)] },
+    { timeouts: [timeout(1_000)] },
+    { timeouts: [timeout(11_000)], waits: [{ at: 14_000, us: 10_000_000, interrupted: false, diagnosticId: 'sampled' }] },
+    { timeouts: [timeout(11_000)], waits: [{ at: 14_000, us: 12_000_000, interrupted: true, diagnosticId: 'sampled' }] },
+    { timeouts: [timeout(11_000)], window: { start: 0, end: 13_000 } },
+    { timeouts: [timeout(11_000)], comparableClocks: false },
     {},
   ];
   for (const variant of variants) {
@@ -36,8 +38,8 @@ test('timeouts require a temporal match to a finished wait over 10 seconds and a
 
 test('collector faults, zero timeouts and missing timeout evidence have distinct states', () => {
   assert.equal(sendTimeoutState({ ...evidence, clientTimeouts: 1, collectorFault: true }).state, 'collector fault');
-  assert.equal(sendTimeoutState({ ...evidence, clientTimeouts: 0, timeoutTimes: [] }).state, 'no client timeout');
-  assert.equal(sendTimeoutState({ ...evidence, clientTimeouts: null, timeoutTimes: [] }).state, 'unavailable');
+  assert.equal(sendTimeoutState({ ...evidence, clientTimeouts: 0, timeouts: [] }).state, 'no client timeout');
+  assert.equal(sendTimeoutState({ ...evidence, clientTimeouts: null, timeouts: [] }).state, 'unavailable');
 });
 
 test('utilisation uses offered rate and microseconds against one permit, including zero and missing medians', () => {

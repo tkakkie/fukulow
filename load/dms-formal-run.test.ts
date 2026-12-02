@@ -6,10 +6,12 @@ import { resolve } from 'node:path';
 import type { Config } from './dms-formal-config.ts';
 import { judge } from './dms-formal-judgment.ts';
 import { spawnSync } from 'node:child_process';
-import { abortSettleMs, cleanupReserveMs, collectionEndMs, collectionSlackMs, dbLogCommand, dbLogTimeoutMs, hostStopMaxMs, localCleanupMs, run, samplerStopEndMs, seedDbLogMs, type Runtime } from './dms-formal-run.ts';
+import { cleanupReserveMs, collectionEndMs, collectionSlackMs, dbLogCommand, dbLogTimeoutMs, localCleanupMs, run, type Runtime } from './dms-formal-run.ts';
+import { abortSettleMs, formalSeedDbLogReserveMs, hostStopMaxMs, samplerStopEndMs, seedDbLogMs } from './dms-formal-seed-instrumentation.ts';
+import { dbLogStreamLimits } from './dms-formal-log-stream.ts';
 import type { Command } from './dms-formal-exec.ts';
 import { kernelFiles, snapshotsPerSession, stopTiming } from './dms-formal-seed-samplers.ts';
-import { checkout, temporary } from './dms-formal-run-fixture.ts';
+import { checkout, inspectImage, temporary, testImage } from './dms-formal-run-fixture.ts';
 
 function stub(t:Parameters<typeof temporary>[0],interrupt:boolean) {
   const path=temporary(t),events:string[]=[],listeners=new Map<string,()=>void>();
@@ -83,7 +85,7 @@ function lifecycle(t:Parameters<typeof temporary>[0],failTransfer=false) {
       if(failTransfer && !failed && dest.endsWith('/summary.tgz')) {failed=true;throw new Error('summary transfer failed');}
       if(dest.includes('/preflight-'))writeFileSync(dest,JSON.stringify({machine:dest}));
       else if(dest.endsWith('/image.json')||dest.endsWith('/db-image.json'))writeFileSync(dest,JSON.stringify([{Id:'sha256:stub'}]));
-      else if(command.args.at(-2)!.endsWith('/formal')) {mkdirSync(dest+'/formal');for(let i=0;i<10;i++)writeFileSync(dest+'/formal/org-'+i+'.json','{}');}
+      else if(command.args.at(-2)!.endsWith('/formal')) {mkdirSync(dest+'/formal',{recursive:true});for(let i=0;i<10;i++)writeFileSync(dest+'/formal/org-'+i+'.json','{}');}
       else writeFileSync(dest,'stub');
     }
     return {code:0,stdout:text.includes('du -sb')?'1':''};
@@ -139,6 +141,10 @@ test('pool-overhead seed failure retains partial timing evidence without startin
   };
   await assert.rejects(run(config,runtime),/ssh failed \(exit 1\)/);
   assert.equal(events.filter(event=>event.includes("'seed'")).length,1);
+  const starts=events.filter(event=>event.includes("'fukulow-sampler'")||event.includes("'db-log-follow'"));
+  assert.equal(starts.length,3);
+  assert.ok(starts.every(event=>event.includes(" db 'timeout' ")));
+  assert.ok(!events.some(event=>/ 'timeout' '--signal=KILL' '\d+s' '(?:iostat|vm_stat|log)'(?: |$)/.test(event)));
   assert.ok(!events.some(event=>event.includes("'restore'")));
   assert.equal(events.filter(event=>event.includes(' cleanup && timeout')).length,3);
   assert.equal(readFileSync(config.output+'/formal/seed-timing.jsonl','utf8'),timing);
@@ -147,7 +153,14 @@ test('pool-overhead seed failure retains partial timing evidence without startin
   assert.equal(summary.infrastructureFailure,true);
   assert.equal(summary.acceptance,false);
   assert.deepEqual(summary.attempts,[]);
+  const {seedInstrumentation:{collection,collectionFailures}}=JSON.parse(readFileSync(config.output+'/metadata.json','utf8'));
+  const unavailable={status:'unavailable',reason:'unavailable on the SSH target'};
+  assert.deepEqual([collection.hostSamples,collection.hostLog,collection.vmLogs],[unavailable,unavailable,unavailable]);
+  assert.ok(!collectionFailures.some((failure:string)=>/^(?:host-samples\.jsonl|host\.log|docker-vm)/.test(failure)));
+  assert.ok(!collectionFailures.some((failure:string)=>failure.startsWith('sampler-raw:')));
   const status=JSON.parse(readFileSync(config.output+'/status.json','utf8'));
+  assert.equal(existsSync('/tmp/'+status.id+'/sampler-raw'),false);
+  assert.equal(existsSync('/tmp/'+status.id),false);
   assert.equal(status.outcome,'infrastructure-failed');
   assert.equal(status.operation,'seed');
 });
@@ -236,6 +249,15 @@ test('seed diagnostic collection ends before the three local cleanup allowances,
   assert.ok(samplerStopEndMs(end)-fired>=stopTiming.fastStopCommandMs+stopTiming.fastGraceMs,'a stop that starts after the deadline still gets its fast stop command and grace');
   // A signal without a deadline gets the same slack.
   assert.equal(collectionEndMs(undefined,fired),fired+collectionSlackMs);
+});
+test('formal seed collection fits the fast sampler stop alongside both DB log reserves',()=>{
+  const deadline=Date.parse('2026-11-23T06:00:00Z'), fired=deadline-cleanupReserveMs;
+  const end=collectionEndMs(deadline,fired)-dbLogTimeoutMs;
+  const samplerEnd=samplerStopEndMs(end,formalSeedDbLogReserveMs);
+  assert.equal(end-samplerEnd-abortSettleMs-hostStopMaxMs,
+    dbLogStreamLimits.markerCommandMs+dbLogStreamLimits.fastMarkerWaitMs+abortSettleMs);
+  assert.ok(samplerEnd-fired>=stopTiming.fastStopCommandMs+stopTiming.fastGraceMs,
+    'the DB logs leave room for the fast sampler stop command and grace');
 });
 test('unverified owned-process cleanup prevents retention and another restore',async t=>{
   const {config,runtime,events}=lifecycle(t);const original=runtime.exec;
@@ -326,7 +348,7 @@ async function seedDiagnosticArm(t:TestContext,outcome:string,rehearsal=false) {
   const path=temporary(t), events:string[]=[], listeners=new Map<string,()=>void>();
   const shape=rehearsal?{organizations:1,batchesPerOrganization:5}:{organizations:10,batchesPerOrganization:200};
   const config:Config={app:'app',db:'db',generator:'generator',sha:'a'.repeat(40),output:path+'/output',
-    scenario:'pool-overhead',attempts:3,mode:'formal',target:'local',seedDiagnostic:true,...(outcome.startsWith('baseline')?{seedBaseline:true}:{}),...(rehearsal?{seedRehearsal:true}:{}),
+    scenario:'pool-overhead',attempts:3,mode:'formal',target:'local',imageId:testImage.imageId,seedDiagnostic:true,...(outcome.startsWith('baseline')?{seedBaseline:true}:{}),...(rehearsal?{seedRehearsal:true}:{}),
     reviewedPatchSha256:createHash('sha256').update(readFileSync(checkout+'/load/pool-overhead-baseline.patch')).digest('hex')};
   const stop={organization:6,batchIndex:124,durationMs:12166,baselineMs:983.941,rule:'message-batch',
     limitMs:2951.823,startedAtMs:100,endedAtMs:12266};
@@ -350,6 +372,7 @@ async function seedDiagnosticArm(t:TestContext,outcome:string,rehearsal=false) {
   const runtime:Runtime={vmLogDirectory,on:(signal,listener)=>{listeners.set(signal,listener);},off:()=>{},transfer:async()=>{},
     exec:async command=>{
       const text=command.args.join(' ');
+      if(command.program==='docker' && command.args[0]==='image')return {code:0,stdout:JSON.stringify(inspectImage())};
       if(command.program==='tar')writeFileSync(command.args[2],'archive');
       if(command.program==='cp')cpSync(command.args[1]!,command.args[2]!);
       if(command.args[0]?.endsWith('dms-formal-local.ts'))return {code:0,stdout:'1'};
@@ -393,12 +416,13 @@ async function seedDiagnosticArm(t:TestContext,outcome:string,rehearsal=false) {
           t.after(()=>rmSync(resolve(roleRoot,'..'),{recursive:true,force:true}));
         }
         if(text.includes("'preflight'"))writeFileSync(roleRoot+'/preflight.json','{"machine":"local"}');
-        if(text.includes("'app'") || text.includes("'database'"))writeFileSync(roleRoot+'/image.json','[{"Id":"stub"}]');
+        if(text.includes("'app'") || text.includes("'database'"))writeFileSync(roleRoot+'/image.json',JSON.stringify(inspectImage()));
         if(text.includes("'app'"))writeFileSync(roleRoot+'/ca.crt','cert');
         if(text.includes("'seed'")) {
           events.push('seed');
           const workerState=JSON.parse(readFileSync(roleRoot+'/state.json','utf8'));
           assert.equal(workerState.seedDiagnostic,true);
+          assert.equal(workerState.seedInstrumentation,undefined);
           assert.equal(workerState.seedBaseline,baseline?true:undefined);
           assert.equal(workerState.pilot,false);
           assert.equal(workerState.loadScale,'1/25');
@@ -439,6 +463,8 @@ async function seedDiagnosticArm(t:TestContext,outcome:string,rehearsal=false) {
   const summary=JSON.parse(readFileSync(config.output+'/summary.json','utf8'));
   const status=JSON.parse(readFileSync(config.output+'/status.json','utf8'));
   const metadata=JSON.parse(readFileSync(config.output+'/metadata.json','utf8'));
+  assert.equal(metadata.seedInstrumentation,undefined);
+  assert.ok(!existsSync(config.output+'/seed-instrumentation-failure.json'));
   const failed=existsSync(config.output+'/failure.json')?[JSON.parse(readFileSync(config.output+'/failure.json','utf8'))]:[];
   for(const record of [summary,status,metadata,...failed]) {
     assert.equal(record.label,rehearsal?'DIAGNOSTIC REHEARSAL':'DIAGNOSTIC');
@@ -454,6 +480,8 @@ async function seedDiagnosticArm(t:TestContext,outcome:string,rehearsal=false) {
     :outcome==='interrupted'?['host.log: failed']:outcome==='interrupted-late'?['db.log: redaction cut short: no time left before cleanup','db.log: server duration missing or incomplete on 1325 of 1325 batches','docker-vm: failed','host.log: failed']:[]);
   assert.equal(summary.infrastructureFailure,outcome!=='success'&&outcome!=='baseline');
   assert.equal(summary.arm,baseline?'baseline':'instrumented');
+  assert.deepEqual(metadata.imageArms,[{arm:summary.arm,...testImage}]);
+  assert.equal(summary.conditions.imageDigest,testImage.imageId);
   assert.deepEqual(Object.keys(summary.conditions).sort(),['harnessSha256','imageDigest','limits','load','machine','mode','postgres','scenario','sha','shape']);
   assert.deepEqual(summary.collectionMissing,[]);
   assert.equal(summary.vmLogs.status,outcome==='interrupted-late'?'failed':vmGap?'partial':'complete');

@@ -1,0 +1,42 @@
+--- a/internal/js/modules/k6/execution/execution.go
++++ b/internal/js/modules/k6/execution/execution.go
+@@ -5,6 +5,8 @@
+ 	"encoding/json"
+ 	"errors"
+ 	"fmt"
++	"os"
++	"sync/atomic"
+ 	"time"
+ 
+ 	"github.com/grafana/sobek"
+@@ -28,6 +30,8 @@
+ 		obj *sobek.Object
+ 	}
+ )
++
++var topicSendIndex atomic.Uint64
+ 
+ var (
+ 	_ modules.Module   = &RootModule{}
+@@ -61,6 +65,21 @@
+ 	defProp("scenario", mi.newScenarioInfo)
+ 	defProp("test", mi.newTestInfo)
+ 	defProp("vu", mi.newVUInfo)
++
++	// The external Topic-send coordinator atomically replaces the gate.
++	// Control never sends traffic to a measured endpoint.
++	if err := o.Set("topicSendGate", func() string {
++		value, err := os.ReadFile("/control/gate")
++		if err != nil {
++			common.Throw(rt, err)
++		}
++		return string(value)
++	}); err != nil {
++		common.Throw(rt, err)
++	}
++	if err := o.Set("topicSendIndex", func() uint64 { return topicSendIndex.Add(1) - 1 }); err != nil {
++		common.Throw(rt, err)
++	}
+ 
+ 	mi.obj = o
+ 

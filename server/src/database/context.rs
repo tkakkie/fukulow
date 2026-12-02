@@ -11,6 +11,8 @@ enum Context {
 /// setting ends with the statement's implicit transaction. The materialized
 /// context must produce a row before the correlated LATERAL read can run;
 /// OFFSET 0 prevents flattening away that dependency (a bare CROSS JOIN does not).
+/// A deadline-bound probe can also bind a local transaction timeout in that
+/// CTE. It takes effect at CTE execution, after parsing and planning.
 /// Callers must consume the complete result, issue no other SQL, and preserve
 /// ORDER BY at the outermost level when row order matters. Multi-statement reads
 /// must use organization_read_only instead. Errors/cancellation discard the
@@ -21,13 +23,10 @@ pub(crate) async fn organization_statement<T>(
     body: impl AsyncFnOnce(&mut PgConnection, &str) -> Result<T, sqlx::Error>,
 ) -> Result<T, sqlx::Error> {
     let sql = organization_statement_sql(sql);
-    let mut guard = super::TransactionConnection::new(super::Discard::Detach);
-    let connection = guard
-        .connection
-        .insert(crate::database::acquire(pool).await?);
-    let result = body(connection, &sql).await?;
-    guard.finished = true;
-    Ok(result)
+    super::detached_query(pool, async |connection: &mut PgConnection| {
+        body(connection, &sql).await
+    })
+    .await
 }
 
 /// Also usable inside an owned explicit transaction (e.g. the COMMIT barrier).

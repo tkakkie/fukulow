@@ -44,19 +44,41 @@ test('cgroup parser preserves zero throttles and treats missing memory as missin
   assert.equal(cgroupSample(raw.replace('nr_throttled 0', 'nr_throttled -1')), null);
 });
 
+const diagnosticRoutes = {
+  send: ['POST', '/api/v1/orgs/{org}/channels/{id}/messages'],
+  move: ['POST', '/api/v1/orgs/{org}/channels/{id}/messages/{message_id}/move'],
+  channels: ['GET', '/api/v1/orgs/{org}/channels'],
+  topics: ['GET', '/api/v1/orgs/{org}/channels/{id}/topics'],
+} as const;
+
+function terminalEvent(lane: keyof typeof diagnosticRoutes, reason: string, organization?: string) {
+  const [method, route] = diagnosticRoutes[lane];
+  const scenario = lane === 'topics' ? 'topic0' : lane;
+  const cancelled = reason === 'handler_dropped';
+  return JSON.stringify({
+    timestamp: '2026-11-20T00:00:01Z',
+    fields: cancelled ? { event: 'move_diag_cancelled', reason } : { event: 'http_completed' },
+    span: { method, route, diagnostic_id: `D-100-r1-move-${scenario}-0`, diagnostic_organization: organization,
+      ...(cancelled ? {} : { status: 503, diagnostic_reason: reason }) },
+  });
+}
+
 test('server parsing aggregates timing and 503 causes by lane and retains only allowed fields', () => {
   const event = (fields: object) => JSON.stringify({ timestamp: '2026-11-20T00:00:01Z', fields: { ...fields, unrelated: 'discard' } });
   const timing = (us: number, interrupted = false) =>
     event({ event: 'move_diag_timing', lane: 'send', phase: 'channel_admission_wait', us, interrupted });
   const app = appEvidence([timing(12), timing(5), timing(1000, true),
-    event({ event: 'move_diag_503', lane: 'move', reason: 'channel_queue_full' }),
-    event({ event: 'move_diag_503', lane: 'send', reason: 'limiter_pending_cap' }),
-    event({ event: 'move_diag_503', lane: 'send', reason: 'not-a-known-reason' }),
-    'unrelated line'].join('\n'));
+    terminalEvent('move', 'channel_queue_full'),
+    terminalEvent('send', 'limiter_pending_cap'),
+    terminalEvent('send', 'not-a-known-reason'),
+    terminalEvent('send', 'handler_dropped'), 'unrelated line'].join('\n'));
   assert.deepEqual(app.byLane.send.phasesUs.channel_admission_wait, { count: 2, p50: 5, p95: 12, p99: 12, max: 12, interrupted: 1 });
   assert.equal(app.byLane.move.reasons.channel_queue_full, 1);
   assert.equal(app.byLane.send.reasons.limiter_pending_cap, 1);
   assert.equal(app.unavailable.length, 2);
+  assert.equal(app.invalidLines, 1);
+  assert.deepEqual(app.requests.at(-1), { id: 'D-100-r1-move-send-0', lane: 'send', at: Date.parse('2026-11-20T00:00:01Z'),
+    status: 0, reason: 'handler_dropped' });
   assert.doesNotMatch(JSON.stringify(app), /discard/);
 });
 
@@ -169,7 +191,8 @@ test('k6 parser pairs VU gauges and uses full iterations to reconstruct write oc
 
 test('k6 dispatch evidence retains count and time bounds outside the integrity stream', async () => {
   const point = (time: string, scenario: string, value = 1) => JSON.stringify({
-    type: 'Point', metric: 'move_request_dispatch', data: { time, value, tags: { scenario } },
+    type: 'Point', metric: 'move_request_dispatch',
+    data: { time, value, tags: { scenario, diagnostic_id: `D-100-r1-baseline-${scenario}-${time === first ? 0 : 1}` } },
   });
   const first = '2026-11-20T00:00:00.001Z', last = '2026-11-20T00:00:20.002Z';
   async function* lines() {
@@ -186,6 +209,8 @@ test('k6 dispatch evidence retains count and time bounds outside the integrity s
     channels: { count: 2, firstMs: Date.parse(first), lastMs: Date.parse(last) },
     reader: { count: 1, firstMs: Date.parse(first), lastMs: Date.parse(first) },
   });
+  assert.equal(evidence.requestDispatches.length, 3);
+  assert.equal(evidence.invalidRequests, 4);
   assert.deepEqual(evidence.stream, { series: {}, invalidPoints: 0, latencies: {} });
 });
 
@@ -262,8 +287,8 @@ test('server parsing keeps Part D read lanes apart from the write-lane 503 accou
   const app = appEvidence([diagTiming('topics', 'topic_page_sql', 40), diagTiming('topics', 'topic_barrier', 7),
     diagTiming('topics', 'channel_advisory_sql', 3), diagTiming('channels', 'channel_counts_sql', 9, organizations.partD),
     diagTiming('channels', 'not_a_phase', 1, organizations.partD), diagTiming('reader', 'channel_list_total', 1),
-    diagEvent({ event: 'move_diag_503', lane: 'topics', reason: 'watermark_channel_timeout' }),
-    diagEvent({ event: 'move_diag_503', lane: 'send', reason: 'channel_queue_full' })].join('\n'), organizations);
+    terminalEvent('topics', 'watermark_channel_timeout'),
+    terminalEvent('send', 'channel_queue_full')].join('\n'), organizations);
   assert.equal(app.byLane.topics.phasesUs.topic_page_sql.p50, 40);
   assert.equal(app.byLane.topics.phasesUs.channel_advisory_sql.count, 1);
   assert.deepEqual(Object.keys(app.byLane.channels.phasesUs), ['channel_counts_sql']);
@@ -277,7 +302,7 @@ test('Channel-list events are attributed by Organization and never mix the reade
   const app = appEvidence([diagTiming('channels', 'channel_list_total', 5, organizations.reader),
     diagTiming('channels', 'channel_list_total', 6, organizations.partD),
     diagTiming('channels', 'channel_list_total', 7), diagTiming('channels', 'channel_list_total', 8, 'not-a-fixture-org'),
-    diagEvent({ event: 'move_diag_503', lane: 'channels', organization: organizations.reader, reason: 'unclassified' })].join('\n'), organizations);
+    terminalEvent('channels', 'unclassified', organizations.reader)].join('\n'), organizations);
   assert.deepEqual([app.byLane.channels.phasesUs.channel_list_total.max, app.byLane.reader.phasesUs.channel_list_total.max], [6, 5]);
   assert.equal(app.byLane.reader.reasons.unclassified, 1);
   assert.equal(app.timing.length, 2);

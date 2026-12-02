@@ -23,7 +23,7 @@ mod page_mentions;
 mod receipts;
 mod replay_plans;
 mod retention;
-mod search;
+pub(super) mod search;
 mod support;
 mod text_input;
 pub(super) mod unread;

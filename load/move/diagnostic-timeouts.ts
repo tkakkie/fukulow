@@ -2,25 +2,25 @@ import type { Window } from './diagnostic-evidence.ts';
 
 const clientTimeoutMs = 10_000;
 
-type AdmissionWait = { at: number; us: number; interrupted: boolean };
+type AdmissionWait = { at: number; us: number; interrupted: boolean; diagnosticId?: string };
 
-// The server samples admission waits and has no shared request ID with k6.
-// Match each wait at most once to a timeout that occurred while it was in progress.
-export function sendTimeoutState(input: { clientTimeouts: number | null; timeoutTimes: readonly number[];
+export function sendTimeoutState(input: { clientTimeouts: number | null; timeouts: readonly { id: string; at: number }[];
   waits: readonly AdmissionWait[]; window?: Window; collectorFault: boolean; comparableClocks: boolean; clockAllowanceMs: number }) {
   const { clientTimeouts, window, collectorFault } = input;
   const inside = (at: number) => window !== undefined && at >= window.start && at <= window.end;
   const longWaits = input.waits.filter(wait => !wait.interrupted && wait.us > clientTimeoutMs * 1000 &&
     inside(wait.at) && inside(wait.at - wait.us / 1000)).sort((a, b) => (a.at - a.us / 1000) - (b.at - b.us / 1000));
-  const timeouts = input.timeoutTimes.filter(inside).sort((a, b) => a - b);
-  const matches: { timeoutAtMs: number; waitStartMs: number; waitEndMs: number }[] = [];
+  const timeouts = input.timeouts.filter(timeout => inside(timeout.at));
+  const byId = new Map(timeouts.map(timeout => [timeout.id, timeout.at]));
+  const matches: { id: string; timeoutAtMs: number; waitStartMs: number; waitEndMs: number }[] = [];
   if (input.comparableClocks && clientTimeouts === timeouts.length) {
     for (const wait of longWaits) {
       const start = wait.at - wait.us / 1000;
-      const index = timeouts.findIndex(at => start <= at && at < wait.at && at - start <= clientTimeoutMs + input.clockAllowanceMs);
-      if (index >= 0) {
-        matches.push({ timeoutAtMs: timeouts[index], waitStartMs: start, waitEndMs: wait.at });
-        timeouts.splice(index, 1);
+      const id = wait.diagnosticId;
+      const at = id === undefined ? undefined : byId.get(id);
+      if (id !== undefined && at !== undefined && start <= at && at < wait.at && at - start <= clientTimeoutMs + input.clockAllowanceMs) {
+        matches.push({ id, timeoutAtMs: at, waitStartMs: start, waitEndMs: wait.at });
+        byId.delete(id);
       }
     }
   }

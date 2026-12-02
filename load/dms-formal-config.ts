@@ -4,8 +4,9 @@ import { scaledLoad, localLimits, type LocalLimits } from './dms-formal-local.ts
 import { outsideCheckout } from './dms-workload.ts';
 import { requiredScenarios, deferredNames, type Scenario } from './dms-formal-scenarios.ts';
 import { seedRehearsal } from './dms-formal-seed-diagnostic.ts';
+import { imageIdPattern } from './dms-formal-images.ts';
 
-export type Config = { app: string; db: string; generator: string; sha: string; output: string; scenario: Scenario; attempts: number; mode: 'formal' | 'smoke'; deadline?: number; reviewedPatchSha256?:string; downloadRaw?: boolean; target?: 'ssh'|'local'; loadScale?:string; limits?:LocalLimits; pilot?:boolean; seedDiagnostic?:boolean; seedBaseline?:boolean; seedRehearsal?:boolean; pilotSeconds?:number;pilotImage?:string };
+export type Config = { app: string; db: string; generator: string; sha: string; output: string; scenario: Scenario; attempts: number; mode: 'formal' | 'smoke'; deadline?: number; reviewedPatchSha256?:string; downloadRaw?: boolean; target?: 'ssh'|'local'; loadScale?:string; limits?:LocalLimits; pilot?:boolean; seedDiagnostic?:boolean; seedBaseline?:boolean; seedRehearsal?:boolean; pilotSeconds?:number;pilotImage?:string; imageId?:string; baselineImageId?:string; baselineSha?:string; prepareImage?:boolean };
 export const quote = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'";
 export function external(path: string, checkout: string): string {
   if (!isAbsolute(path)) throw new Error('Paths must be absolute');
@@ -14,17 +15,20 @@ export function external(path: string, checkout: string): string {
   return canonical;
 }
 const seedOptions = ['--seed-diagnostic', '--seed-diagnostic-baseline', '--seed-diagnostic-rehearsal', '--seed-diagnostic-baseline-rehearsal'];
-export const runUsage = `Expected <config> [--pilot | ${seedOptions.join(' | ')}]. The -rehearsal options run the same seed diagnostic arm `
+export const runUsage = `Expected <config> [--prepare-image] [--pilot | ${seedOptions.join(' | ')}]. The -rehearsal options run the same seed diagnostic arm `
   + `with the collectors of the matching full arm (the instrumented arm also streams DB logs and runs the samplers) at small size: ${seedRehearsal.organizations} Organization, ${seedRehearsal.batchesPerOrganization} Message batches `
   + `(${seedRehearsal.organizations * seedRehearsal.batchesPerOrganization * 25_000} Messages), about 2-5 minutes per arm on the Mac (estimate). A rehearsal is never pair evidence; `
   + 'compare two rehearsal arms with dms-formal-seed-effect.ts --rehearsal.';
 export function readRunConfig(args: string[], checkout: string): Config {
-  const [path = '', option] = args;
-  if (args.length > 2 || (option !== undefined && option !== '--pilot' && !seedOptions.includes(option))) throw new Error(runUsage);
+  const [path = '', ...flags] = args;
+  const prepareImage = flags[0] === '--prepare-image';
+  const [option, ...extra] = prepareImage ? flags.slice(1) : flags;
+  if (extra.length || (option !== undefined && option !== '--pilot' && !seedOptions.includes(option))) throw new Error(runUsage);
   // The baseline arm is the seed diagnostic run with every instrumentation off: the formal seed, the formal DB command,
   // no samplers. It gives the matched seed time the instrumented arm is compared with (dms-formal-seed-effect.ts).
   const config = readConfig(path, checkout, option === '--pilot', option !== undefined && seedOptions.includes(option));
-  return { ...config, ...(option?.startsWith('--seed-diagnostic-baseline') ? { seedBaseline: true } : {}), ...(option?.endsWith('-rehearsal') ? { seedRehearsal: true } : {}) };
+  if (prepareImage && config.target !== 'local') throw new Error('Image preparation requires the local target');
+  return { ...config, ...(prepareImage ? {prepareImage} : {}), ...(option?.startsWith('--seed-diagnostic-baseline') ? { seedBaseline: true } : {}), ...(option?.endsWith('-rehearsal') ? { seedRehearsal: true } : {}) };
 }
 
 export function requireSeedDiagnostic(config: Pick<Config, 'target'|'scenario'|'mode'|'pilot'>, scale: string) {
@@ -38,7 +42,7 @@ export function readConfig(path: string, checkout: string, pilot=false, seedDiag
   const stat = statSync(path);
   if (!stat.isFile() || (stat.mode & 0o177) !== 0 || stat.uid !== process.getuid?.()) throw new Error('Private env must be an owned regular file, mode 0600 or narrower');
   const entries: Record<string, string> = {};
-  const allowed = ['DM_FORMAL_TARGET','DM_FORMAL_LOAD_SCALE','DM_FORMAL_APP_CPU','DM_FORMAL_APP_MEMORY','DM_FORMAL_DB_CPU','DM_FORMAL_DB_MEMORY','DM_FORMAL_GENERATOR_CPU','DM_FORMAL_GENERATOR_MEMORY','DM_FORMAL_PILOT_IMAGE','DM_FORMAL_PILOT_SECONDS','DM_FORMAL_APP','DM_FORMAL_DB','DM_FORMAL_GENERATOR','DM_FORMAL_SHA','DM_FORMAL_OUTPUT','DM_FORMAL_SCENARIO','DM_FORMAL_ATTEMPTS','DM_FORMAL_MODE','DM_FORMAL_DEADLINE','DM_FORMAL_DOWNLOAD_RAW','DM_FORMAL_REVIEWED_PATCH_SHA256'];
+  const allowed = ['DM_FORMAL_TARGET','DM_FORMAL_LOAD_SCALE','DM_FORMAL_APP_CPU','DM_FORMAL_APP_MEMORY','DM_FORMAL_DB_CPU','DM_FORMAL_DB_MEMORY','DM_FORMAL_GENERATOR_CPU','DM_FORMAL_GENERATOR_MEMORY','DM_FORMAL_PILOT_IMAGE','DM_FORMAL_PILOT_SECONDS','DM_FORMAL_APP','DM_FORMAL_DB','DM_FORMAL_GENERATOR','DM_FORMAL_SHA','DM_FORMAL_OUTPUT','DM_FORMAL_SCENARIO','DM_FORMAL_ATTEMPTS','DM_FORMAL_MODE','DM_FORMAL_DEADLINE','DM_FORMAL_DOWNLOAD_RAW','DM_FORMAL_REVIEWED_PATCH_SHA256','DM_FORMAL_IMAGE_ID','DM_FORMAL_BASELINE_IMAGE_ID','DM_FORMAL_BASELINE_SHA'];
   for (const line of readFileSync(path, 'utf8').split('\n')) {
     if (!line.trim() || line.trimStart().startsWith('#')) continue;
     const match = /^([A-Z_][A-Z0-9_]*)=(.*)$/.exec(line);
@@ -82,6 +86,13 @@ export function readConfig(path: string, checkout: string, pilot=false, seedDiag
   if(!Number.isSafeInteger(pilotSeconds)||pilotSeconds<10||pilotSeconds>120)throw new Error('Pilot core must be 10–120 seconds');
   if(entries.DM_FORMAL_PILOT_SECONDS && !pilot)throw new Error('Short timing is pilot-only');
   const pilotImage=entries.DM_FORMAL_PILOT_IMAGE;
-  if(pilotImage && (!pilot || !/^sha256:[a-f0-9]{64}$/.test(pilotImage)))throw new Error('PILOT_IMAGE requires pilot and an immutable local image digest');
-  return { ...(seedDiagnostic ? {seedDiagnostic} : {}), pilotImage,target,loadScale:load.factor,limits,pilot,pilotSeconds, reviewedPatchSha256:entries.DM_FORMAL_REVIEWED_PATCH_SHA256, app, db, generator, sha, output, mode, scenario:scenario as Scenario, attempts, deadline, downloadRaw:entries.DM_FORMAL_DOWNLOAD_RAW==='1' };
+  if(pilotImage !== undefined && (!pilot || !imageIdPattern.test(pilotImage)))throw new Error('PILOT_IMAGE requires pilot and an immutable local image ID');
+  const imageId=entries.DM_FORMAL_IMAGE_ID, baselineImageId=entries.DM_FORMAL_BASELINE_IMAGE_ID, baselineSha=entries.DM_FORMAL_BASELINE_SHA;
+  if (imageId !== undefined && (target !== 'local' || !imageIdPattern.test(imageId) || pilotImage)) throw new Error('IMAGE_ID requires an immutable local image ID and cannot be combined with PILOT_IMAGE');
+  if (baselineImageId !== undefined || baselineSha !== undefined) {
+    if (target !== 'local' || scenario !== 'pool-overhead' || pilot || seedDiagnostic) throw new Error('Baseline image pins require a local pool-overhead comparison');
+    if (baselineImageId !== undefined && !imageIdPattern.test(baselineImageId)) throw new Error('BASELINE_IMAGE_ID requires an immutable local image ID');
+    if (baselineSha !== undefined && !/^[a-f0-9]{40}$/.test(baselineSha)) throw new Error('BASELINE_SHA requires a full source SHA');
+  }
+  return { ...(seedDiagnostic ? {seedDiagnostic} : {}), ...(imageId ? {imageId} : {}), ...(baselineImageId ? {baselineImageId} : {}), ...(baselineSha ? {baselineSha} : {}), pilotImage,target,loadScale:load.factor,limits,pilot,pilotSeconds, reviewedPatchSha256:entries.DM_FORMAL_REVIEWED_PATCH_SHA256, app, db, generator, sha, output, mode, scenario:scenario as Scenario, attempts, deadline, downloadRaw:entries.DM_FORMAL_DOWNLOAD_RAW==='1' };
 }

@@ -16,10 +16,13 @@ import { capturePostgresArm } from './diagnostic-postgres.ts';
 import { buildFixture, committedMessagesSql, committedMoves, head, type Seeded } from './fixture.ts';
 import { armInvalid, infrastructureFailure, judge, type Attempt, type Measurement, type Result } from './judge.ts';
 import { latency, storage } from './measure.ts';
+import { movePlacement, runMoveClient } from './placement.ts';
 import { moveLimits, stepId, thresholds, type Plan, type Step } from './plan.ts';
 import { render, renderDiagnostic } from './report.ts';
 import { parseRunArgs, selectRun } from './run-selection.ts';
 import { command, docker, sampler, sleep, startStack, type Stack } from '../slice5/stack.ts';
+import { bootSnapshot } from '../slice5/ubuntu-host.ts';
+import { PlacementError, type VerifyPlacement } from '../slice5/ubuntu-placement.ts';
 import { assertDockerHeadroom } from '../harness-core/host.ts';
 import { stages, type RunCheck } from '../harness-core/stages.ts';
 
@@ -70,19 +73,19 @@ export function k6Started(stdout: string, generatorSamples: number) {
 }
 
 export async function generator(stack: Stack, seeded: Seeded, p: Plan, step: Step, dir: string, labels: Record<string, string>, k6: string, signal: AbortSignal,
-  startSampling: () => void, diagnosticRun = false, readLanes: ReadLanes = 'all', fusedRank = false, dbLog?: string) {
+  startSampling: () => void, diagnosticRun = false, readLanes: ReadLanes = 'all', fusedRank = false, dbLog?: string, verify?: VerifyPlacement) {
   save(join(dir, 'data.json'), seeded.data);
   save(join(dir, 'tokens.json'), seeded.tokens);
   const name = `${stack.env.LOAD_PROJECT}-k6`;
   const output = diagnosticRun ? diagnosticOutput(dir) : undefined;
-  const generatorArgs = ['run', '--rm', '--name', name, '--network', stack.network, '--ulimit', 'nofile=65536:65536',
+  const options = ['--network', stack.network, '--ulimit', 'nofile=65536:65536',
     '--user', `${process.getuid!()}:${process.getgid!()}`, '--cap-drop', 'ALL',
     ...Object.entries(labels).flatMap(([key, value]) => ['--label', `${key}=${value}`]),
     '-v', `${repo}:/work:ro`, '-v', `${dir}:/fixture:ro`, '-w', '/work',
     '-e', 'BASE_URL=http://app:8080', '-e', 'REQUEST_TIMEOUT_SECONDS=10', '-e', `MOVE_STEP=${JSON.stringify(step)}`,
     '-e', `MOVE_SMOKE=${Number(p.smoke)}`, ...(p.rehearsal ? ['-e', 'MOVE_REHEARSAL=1'] : []), ...(readLanes === 'all' ? [] : ['-e', `MOVE_READ_LANES=${readLanes}`]),
-    ...(output ? ['-e', 'MOVE_DIAGNOSTIC=1', ...output.dockerArgs] : []),
-    k6, 'run', '--quiet', ...(output?.k6Args ?? []), 'load/move/workload-k6.ts'];
+    ...(output ? ['-e', 'MOVE_DIAGNOSTIC=1', ...output.dockerArgs] : [])];
+  const argv = ['run', '--quiet', ...(output?.k6Args ?? []), 'load/move/workload-k6.ts'];
   const prior = head(stack, seeded.data);
   const resources = diagnosticRun ? undefined : sampler(stack, () => name);
   const capture = output ? await captureDiagnostic(stack, name, output.file,
@@ -103,16 +106,24 @@ export async function generator(stack: Stack, seeded: Seeded, p: Plan, step: Ste
     k6CeilingWarnings: ReturnType<typeof k6CeilingWarnings>;
   }) | undefined;
   let raw: DiagnosticSummary | undefined;
+  let placed = !verify;
   const startedWall = Date.now(), startedMono = performance.now();
   try {
-    const result = await exec('docker', generatorArgs, { signal, timeout: (seconds + 2 * p.drain + 30) * 1000 });
+    const timeoutMs = (seconds + 2 * p.drain + 30) * 1000;
+    const result = verify
+      ? await runMoveClient({ name, dir, options, image: k6, argv: ['k6', ...argv], timeoutMs, verify: (container, role) => {
+        verify(container, role);
+        placed = true;
+      } }, signal)
+      : await exec('docker', ['run', '--rm', '--name', name, ...options, k6, ...argv], { signal, timeout: timeoutMs });
     stdout = result.stdout;
     if (diagnosticRun) stderr = result.stderr;
   } catch (error) {
     const exit = error as { code?: number | string; stdout?: string; stderr?: string };
     stdout = exit.stdout ?? '';
     if (diagnosticRun) stderr = exit.stderr ?? '';
-    problem = `k6 did not complete successfully (exit ${exit.code ?? 'unknown'})`;
+    problem = error instanceof PlacementError ? error.message : !placed ? `INVALID placement for ${name}: missing k6 readback`
+      : `k6 did not complete successfully (exit ${exit.code ?? 'unknown'})`;
     const first = !diagnosticRun && exit.stderr?.match(/(?:^|\s)msg="([^"]{1,180})"/)?.[1];
     // Keep source/error class clues without any request values or fixture data.
     if (first && first.includes('workload-k6.ts') && /ReferenceError|TypeError|SyntaxError/.test(first))
@@ -135,7 +146,7 @@ export async function generator(stack: Stack, seeded: Seeded, p: Plan, step: Ste
           k6CeilingWarnings: k6CeilingWarnings(stderr) };
       }
     } finally {
-      if (k6Started(stdout, (resources?.samples.length ?? 0) + (extra?.containers.summary.k6?.samples ?? 0))) startSampling();
+      if (placed && k6Started(stdout, (resources?.samples.length ?? 0) + (extra?.containers.summary.k6?.samples ?? 0))) startSampling();
     }
   }
   if (!raw?.lanes) return { problem: problem ?? 'Missing k6 summary', diagnostic, samples: resources?.samples, extra,
@@ -219,8 +230,8 @@ function postgresImage() {
   return pg;
 }
 
-async function main() {
-  const { values } = parseRunArgs();
+export async function main(args?: string[]) {
+  const { values } = parseRunArgs(args);
   const { mode, selection, p, orderedSteps } = selectRun(values);
   if (!values.out || (!selection && (!values.commit || !values.image))) throw new Error(usage);
   const commit = selection ? selection.commit : values.commit!;
@@ -229,6 +240,7 @@ async function main() {
   const output = resolve(values.out);
   mkdirSync(output, { mode: 0o700 });
   const project = `fukulow-move-${randomUUID()}`;
+  const ubuntu = movePlacement(platform(), join(output, 'placement.json'));
   // status.json: setup-failure before the first measured sample, result-failure after it (#769).
   const run = stages(output, mode, project);
   const tag = `fukulow-move-diagnostic:${project}`;
@@ -260,6 +272,10 @@ async function main() {
       if (!selection && platform() !== 'darwin') throw new Error('Formal Move measurement requires a Mac');
       command('git', ['-C', repo, 'merge-base', '--is-ancestor', commit, 'origin/main']);
     }
+    if (ubuntu) {
+      run.enter('boot-796 check');
+      if (bootSnapshot(repo).check.exit !== 0) throw new Error('Linux preflight failed: boot-796.ts check must exit 0');
+    }
     let headroom: ReturnType<typeof assertDockerHeadroom> | undefined;
     if (!p.smoke) {
       run.enter('headroom');
@@ -283,7 +299,11 @@ async function main() {
     const tracked = ['load/seed.ts', 'load/events.ts', 'load/compose.yml', 'load/channel-log.sql', 'load/slice5/stack.ts',
       'load/slice5/fixture.ts', 'load/slice5/judge.ts', 'load/pool-before-after-summary.ts',
       'load/harness-core/stages.ts', 'load/harness-core/host.ts',
-      ...(selection ? ['load/harness-core/host-record.ts', 'load/harness-core/thermal.ts'] : []), ...harnessFiles];
+      ...(ubuntu ? ['load/slice5/ubuntu-placement.ts', 'load/slice5/ubuntu-options.ts', 'load/slice5/placement-gate.ts', 'load/slice5/child.ts',
+        'load/slice5/ubuntu-host.ts', 'load/harness-core/boot-796.ts', 'load/harness-core/boot-796-files.ts',
+        'load/harness-core/cpusets.ts', 'load/harness-core/frequency-container-args.ts', 'load/harness-core/frequency-layout.ts',
+        'load/launcher/host-busy.ts'] : []),
+      ...(ubuntu || selection ? ['load/harness-core/host-record.ts', 'load/harness-core/thermal.ts'] : []), ...harnessFiles];
     save(join(output, selection ? 'DIAGNOSTIC-metadata.json' : 'metadata.json'), {
       // Formal metadata keeps its pre-diagnostic key order; a rehearsal says so first.
       ...(selection ? { mode: diagnosticMode, evidence: false, ...(p.rehearsal && { rehearsal: true }),
@@ -301,6 +321,7 @@ async function main() {
       abort.signal.throwIfAborted();
       const row: Result = { ...step, attempts: [] };
       results.push(row);
+      let placementInvalid = false;
       for (;;) {
         const id = stepId(step) + (row.attempts.length ? '-rerun' : '');
         const labels = { [runLabel]: project, [stepLabel]: id };
@@ -318,7 +339,7 @@ async function main() {
         try {
           const stack = await startStack({ id, project, source: repo, image: image.id, privateDir: dir,
             burst: p.burst, refill: p.refill, labels, port: '0', diagnostic: Boolean(selection),
-            appEnvironment: selection && readSampleEnvironment(selection.readTimingSampleEvery) });
+            appEnvironment: selection && readSampleEnvironment(selection.readTimingSampleEvery), ...(ubuntu && { ubuntu }) });
           stage = 'app image check';
           if (docker('inspect', '--format', '{{.Image}}', stack.app) !== image.id) throw new Error('App image changed');
           stage = 'fixture';
@@ -327,7 +348,7 @@ async function main() {
           const measured = step.part === 'A' ? await latency(stack, seeded, p, abort.signal, startSampling)
             : step.part === 'F' ? await storage(stack, seeded, p, step, abort.signal, startSampling)
             : await generator(stack, seeded, p, step, dir, labels, k6, abort.signal, startSampling, Boolean(selection),
-              selection?.readLanes, k6Arch === 'arm64', selection && join(output, `DIAGNOSTIC-${id}-postgres.log`));
+              selection?.readLanes, k6Arch === 'arm64', selection && join(output, `DIAGNOSTIC-${id}-postgres.log`), ubuntu?.verify);
           attempt.measurement = measured.measurement;
           if ('problem' in measured) attempt.problem = measured.problem;
           artifacts = measured;
@@ -338,9 +359,11 @@ async function main() {
           }
         } catch (error) {
           // SQL/Compose failures can embed disposable credentials in child-process errors.
-          attempt.problem = `${stage} failed (${error instanceof Error ? error.name : 'unknown error'})`;
+          attempt.problem = error instanceof PlacementError ? error.message
+            : `${stage} failed (${error instanceof Error ? error.name : 'unknown error'})`;
         } finally {
-          if (!selection && attempt.problem && !abort.signal.aborted && await daemonUnavailable())
+          placementInvalid = attempt.problem?.startsWith('INVALID placement') ?? false;
+          if (!selection && attempt.problem && !placementInvalid && !abort.signal.aborted && await daemonUnavailable())
             attempt.infrastructure = infrastructureFailure;
           try { cleanup(project, id); stepCleaned = true; } catch {
             cleanupIssues.push(`${id}: step cleanup failed`);
@@ -348,10 +371,11 @@ async function main() {
           }
           if (selection) {
             const capture = captured?.extra;
-            const { checks, windows, clock, problems, sendTimeout, utilisation } =
+            const { checks, windows, clock, problems, sendTimeout, utilisation, requestOutcomes } =
               reconciliation ?? reconcileDiagnostic(p, step, selection, captured?.summary, capture, attempt.problem);
             const { postgres, host } = captured?.prevention ?? {};
-            const diagnostics = { sendTimeout, utilisation, committedMessages: postgres?.committed,
+            const diagnostics = { sendTimeout, utilisation, requestOutcomes: { counts: requestOutcomes.counts },
+              committedMessages: postgres?.committed,
               postgres: postgres && { tableSnapshots: Number(postgres.before !== null) + Number(postgres.after !== null),
                 logAutovacuumMinDurationMs: postgres.before?.logAutovacuumMinDurationMs ?? null,
                 activitySamples: postgres.samples.filter(Boolean).length, sampleSeconds: postgres.sampleSeconds,
@@ -365,7 +389,9 @@ async function main() {
               workload: captured?.summary && { ...captured.summary, mode: diagnosticMode },
               server: capture?.app?.byLane, diagnostics };
             diagnosticArms.push(arm);
-            save(join(output, `DIAGNOSTIC-${id}.json`), { ...arm, capture, prevention: captured?.prevention });
+            save(join(output, `DIAGNOSTIC-${id}.json`), {
+              ...arm, requestExceptions: requestOutcomes.exceptions, capture, prevention: captured?.prevention,
+            });
           } else {
             save(join(output, `${id}.json`), { step, ...artifacts, ...attempt });
           }
@@ -384,6 +410,11 @@ async function main() {
         cleanup(project);
       }
       run.done(stepId(step));
+      if (placementInvalid && !selection) {
+        stoppedEarly = `${stepId(step)}: ${row.attempts.at(-1)?.problem}`;
+        console.log(`Move harness stopped after ${stoppedEarly}`);
+        break;
+      }
       if (remainingArmsSkipped(Boolean(selection), row.attempts[0]?.problem) && results.length < orderedSteps.length) {
         stoppedEarly = `${stepId(step)}: ${row.attempts[0]?.problem}`;
         console.log(`DIAGNOSTIC stopped after ${stepId(step)}: ${row.attempts[0]?.problem}. See DIAGNOSTIC-report.md.`);

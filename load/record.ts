@@ -2,7 +2,7 @@ import { tmpdir } from 'node:os';
 import { spawn, spawnSync, execFile, execFileSync, type ChildProcess } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { writeFileSync, mkdirSync, readFileSync, readdirSync, existsSync, rmSync } from 'node:fs';
-import { cpus, totalmem, platform, arch } from 'node:os';
+import { cpus, totalmem, platform, arch, loadavg } from 'node:os';
 import { resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { createCertificate, domain, outsideCheckout, proxyOverride, recordTls } from './proxy-target.ts';
@@ -12,11 +12,17 @@ import { requireSuccessfulRun } from './summary.ts';
 import { loadRecipe } from './generator.ts';
 import { appEvidence, proxyEvidence, type AppEvidence, type ProxyEvidence } from './app-evidence.ts';
 import { harnessHashes } from './harness-core/provenance.ts';
+import { burstCpuEvidence } from './subscriptions-burst-cpu.ts';
+import { parseContainerIdentity } from './subscriptions-timing.ts';
+import { startBurstCpuSampler, type BurstCpuCapture } from './subscriptions-cpu-sampler.ts';
+import { awaitAggregateAfter, cgroupUsageUsec, cpuBetween, parseSubscriptionRun, sampledCpuInWindow, subscriptionReport,
+  type CompetingLoad, type CpuSnapshot, type SubscriptionRun } from './subscriptions-record.ts';
 const execAsync = promisify(execFile);
 const proxy = process.env.LOAD_PROXY as Proxy | undefined;
 if (proxy && !['caddy', 'nginx'].includes(proxy)) throw new Error('LOAD_PROXY must be caddy or nginx');
 const firstPaint = process.env.LOAD_FIRST_PAINT === '1';
 const throughputMode = process.env.LOAD_SCRIPT === 'load/throughput.ts';
+const subscriptionsMode = process.env.LOAD_SCRIPT === 'load/subscriptions.ts';
 
 // Artifacts belong outside the checkout: they contain machine-specific measurements.
 // A caller that may have to clean up after a killed run (load/proxy-compare.ts) chooses the name.
@@ -53,6 +59,14 @@ const env = { ...inherited, LOAD_PROJECT: project, LOAD_PORT: port, LOAD_DB_PASS
 const compose = ['compose', '--env-file', '/dev/null', '-p', project, '-f', 'load/compose.yml'];
 const command = (file: string, args: string[]) => execFileSync(file, args, { env, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 }).trim();
 const docker = (...args: string[]) => command('docker', args);
+const inspectPoolSource = (container: string) => {
+  try {
+    const inspect = execFileSync('docker', ['inspect', '--format',
+      '[{{json .Id}},{{json .State.StartedAt}},{{json .RestartCount}}]', container],
+    { env, encoding: 'utf8', timeout: 2000, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'ignore'] });
+    return parseContainerIdentity(inspect);
+  } catch { return undefined; }
+};
 const sql = (query: string) => docker(...compose, 'exec', '-T', 'db', 'psql', '-U', 'fukulow', '-d', 'fukulow', '-Atc', query);
 const statsQuery = `SELECT coalesce(json_agg(t), '[]') FROM (
   SELECT queryid::text, toplevel, query, calls, total_exec_time, rows FROM pg_stat_statements
@@ -88,6 +102,14 @@ let appContainer: string | undefined;
 let appSide: AppEvidence | undefined;
 let proxySide: ProxyEvidence | undefined;
 let primaryError: unknown;
+let subscriptionRun: SubscriptionRun | undefined;
+let subscriptions: (ReturnType<typeof subscriptionReport> & {
+  burstCpu: ReturnType<typeof burstCpuEvidence> & { sampler: BurstCpuCapture['sampler'] };
+}) | undefined;
+let burstCpuSampler: ReturnType<typeof startBurstCpuSampler> | undefined;
+const cpuSnapshots: Record<string, CpuSnapshot> = {};
+const competingLoad: CompetingLoad[] = [];
+const markerHostAt: Record<string, number> = {};
 let child: ChildProcess | undefined;
 const cleanupErrors: unknown[] = [];
 const onSignal = (signal: NodeJS.Signals) => {
@@ -125,14 +147,17 @@ try {
     harness: harnessHashes(['Makefile', 'Dockerfile', 'compose.yml', 'deploy/Caddyfile', 'deploy/nginx.conf', 'deploy/nginx-acme.sh', 'web/scripts/first-paint.ts', 'load/scenario.ts', 'load/record.ts', 'load/scheduler.ts',
       'load/seed.ts', 'load/session-layout.ts', 'load/proxy-target.ts', 'load/proxy-judgment.ts', 'load/proxy-results.ts', 'load/proxy-compare.ts', 'load/proxy-run.ts', 'load/generator.ts', 'load/app-evidence.ts', 'load/throughput.ts', 'load/throughput-summary.ts', 'load/sessions.ts', 'web/src/reconnect.ts', 'load/compat.ts', 'load/delivery.ts', 'load/summary.ts', 'load/compose.yml',
       'web/scripts/first-paint-summary.ts', 'web/scripts/read-reasons.ts', 'web/scripts/measure-stats.ts', 'web/scripts/mixed-traces.ts',
-      'web/scripts/measure-receive-path.ts', 'web/scripts/receive-cases.ts', 'load/harness-core/nearest-rank.ts', 'load/harness-core/provenance.ts', 'load/events.ts', 'web/src/api-schema.d.ts']),
+      'web/scripts/measure-receive-path.ts', 'web/scripts/receive-cases.ts', 'load/harness-core/nearest-rank.ts', 'load/harness-core/provenance.ts', 'load/events.ts', 'web/src/api-schema.d.ts',
+      'load/subscriptions.ts', 'load/subscriptions-plan.ts', 'load/subscriptions-outcomes.ts', 'load/subscriptions-attribution.ts', 'load/subscriptions-record.ts',
+      'load/subscriptions-burst-cpu.ts', 'load/subscriptions-cpu-sampler.ts', 'load/subscriptions-timing.ts', 'load/pool-stats-schema.ts']),
     commit: command('git', ['rev-parse', 'HEAD']), dirty: command('git', ['status', '--porcelain']),
     serverCommit: command('git', ['-C', env.LOAD_SERVER_SOURCE, 'rev-parse', 'HEAD']),
     serverDirty: command('git', ['-C', env.LOAD_SERVER_SOURCE, 'status', '--porcelain']),
     configured: Object.fromEntries(['CHANNELS', 'PUBLISH_CHANNELS', 'SUBSCRIBERS', 'PUBLISHERS', 'PUBLISH_MEMBERS', 'DURATION_SECONDS', 'PUBLISH_INTERVAL_MS',
       'SOCKETS_PER_SESSION', 'SOCKETS_PER_ACCOUNT', 'CONNECT_BATCH', 'CONNECT_INTERVAL_MS', 'READY_TIMEOUT_SECONDS', 'DRAIN_TIMEOUT_SECONDS',
       'LOAD_LEGACY', 'LOAD_ALLOW_REJECTIONS', 'LOAD_RECONNECT', 'LOAD_RECONNECT_STORM', 'REQUEST_TIMEOUT_SECONDS',
-      'LOAD_CONNECTIONS_ONLY', 'LOAD_SEND_BURST', 'LOAD_SEND_REFILL_PER_SECOND', 'LOAD_SCRIPT', 'THROUGHPUT_SCENARIO', 'THROUGHPUT_RATES', 'THROUGHPUT_STEP_SECONDS', 'THROUGHPUT_MEMBERS', 'THROUGHPUT_VUS', 'THROUGHPUT_MAX_VUS'].map(key => [key, env[key as keyof typeof env] ?? null])),
+      'LOAD_CONNECTIONS_ONLY', 'LOAD_SEND_BURST', 'LOAD_SEND_REFILL_PER_SECOND', 'LOAD_SCRIPT', 'THROUGHPUT_SCENARIO', 'THROUGHPUT_RATES', 'THROUGHPUT_STEP_SECONDS', 'THROUGHPUT_MEMBERS', 'THROUGHPUT_VUS', 'THROUGHPUT_MAX_VUS',
+      'SUBSCRIPTION_SOCKETS', 'POPULAR_CHANNELS', 'CONCENTRATED_PERCENT', 'HANDSHAKE_CONCURRENCY', 'OUTCOME_TIMEOUT_SECONDS', 'BARRIER_HOLD_SECONDS'].map(key => [key, env[key as keyof typeof env] ?? null])),
     proxy, tls, k6HttpVersion: proxy ? 'HTTP/1.1 (GODEBUG=http2client=0; response assertions)' : undefined, insecureSkipTlsVerify: proxy ? true : undefined,
     project, port, started: new Date().toISOString(), platform: platform(), arch: arch(),
     hostCpuModel: cpus()[0]?.model, hostCpus: cpus().length, hostMemory: totalmem(),
@@ -174,6 +199,19 @@ try {
     if (snapshots[phase].completedAt - Date.parse(snapshots[phase].at) >= 1000) {
       throw new Error('SQL snapshot exceeded the measurement boundary pause');
     }
+    if (subscriptionsMode) captureBurstHost(phase);
+  };
+  // load/subscriptions.ts pauses 2.5 s at each marker: SQL (< 1 s) plus these reads fit inside it.
+  const captureBurstHost = (phase: string) => {
+    const usage = (name: string) => { try { return cgroupUsageUsec(docker('exec', name, 'cat', '/sys/fs/cgroup/cpu.stat')); } catch { return null; } };
+    const roles = { app: resourceNames.app, db: resourceNames.db, generator: env.LOAD_CONTAINER_NAME };
+    const at = Date.now();
+    cpuSnapshots[phase] = { at, usageUsec: Object.fromEntries(Object.entries(roles).map(([role, name]) => [role, usage(name)])) };
+    let otherContainers: number | null = null;
+    try { otherContainers = docker('ps', '--format', '{{.Names}}').split('\n').filter(name => name && !name.startsWith(project)).length; } catch { /* recorded as null */ }
+    competingLoad.push({ at: new Date(at).toISOString(), loadAverage: loadavg(), otherContainers });
+    markerHostAt[phase] = at;
+    if (Date.now() - Date.parse(snapshots[phase].at) >= 2500) measurementError = 'Burst host snapshot exceeded the marker pause';
   };
   if (primaryError) throw primaryError; // a signal arrived during build/setup: do not start the measurement
   const generatorEnvironment = firstPaint ? { ...env,
@@ -182,6 +220,7 @@ try {
     FIRST_PAINT_DOMAIN: domain, FUKULOW_SETUP_TOKEN: env.LOAD_SETUP_TOKEN } : env;
   // Not `make load`: make reports k6's exit 99 (failed thresholds, a capacity result) as its own exit 2.
   const generatorCommand = firstPaint ? { file: process.execPath, args: ['web/scripts/first-paint.ts'] } : loadRecipe(generatorEnvironment);
+  const poolSourceBefore = subscriptionsMode ? inspectPoolSource(resourceNames.app) : undefined;
   generatorWindow = { startedAt: Date.now() };
   const generator = spawn(generatorCommand.file, generatorCommand.args,
     { env: generatorEnvironment, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -197,13 +236,19 @@ try {
       const line = buffered.slice(0, end);
       buffered = buffered.slice(end + 1);
       try {
-        if (line.includes('LOAD_MEASUREMENT_START')) capture('before');
+        if (line.includes('LOAD_MEASUREMENT_START')) {
+          if (subscriptionsMode) burstCpuSampler ??= startBurstCpuSampler({ app, db, generator: env.LOAD_CONTAINER_NAME });
+          capture('before');
+        }
         if (line.includes('LOAD_RECONNECT_STORM_READY') && env.LOAD_RECONNECT_STORM === '1' && !restart) {
           const started = Date.now();
           restart = execAsync('docker', [...compose, 'restart', 'app'], { env, timeout: 80_000 })
             .then(() => { restartMs = Date.now() - started; }, error => { measurementError = String(error); });
         }
-        if (line.includes('LOAD_MEASUREMENT_END')) capture('after');
+        if (line.includes('LOAD_MEASUREMENT_END')) {
+          burstCpuSampler?.stop();
+          capture('after');
+        }
         // console.log messages are JSON-quoted in k6's text log output.
         const message = line.includes('msg=') ? JSON.parse(line.match(/msg=("(?:[^"\\]|\\.)*")/)?.[1] || 'null') : line;
         if (typeof message === 'string' && message.startsWith('LOAD_RECONNECT_STORM ')) storm = JSON.parse(message.slice(21));
@@ -215,6 +260,7 @@ try {
           progress = JSON.parse(message.slice(14));
         }
         if (typeof message === 'string' && message.startsWith('LOAD_SETUP_COMPLETE ')) setupComplete = JSON.parse(message.slice(20));
+        if (typeof message === 'string' && message.startsWith('LOAD_SUBSCRIPTIONS ')) subscriptionRun = parseSubscriptionRun(message.slice(19));
         if (line.startsWith('LOAD_THROUGHPUT ')) {
           throughput = JSON.parse(line.slice(16));
           if (throughput) rate = { offered: throughput.offered, accepted: throughput.accepted };
@@ -231,6 +277,7 @@ try {
     generator.on('close', (code) => done(code ?? 1));
   });
   generatorWindow.endedAt = Date.now();
+  burstCpuSampler?.stop();
   generatorExitCode = exitCode;
   await restart;
   if (env.LOAD_RECONNECT_STORM === '1' && (!storm || restartMs === undefined)) throw new Error('Missing storm measurement/restart');
@@ -252,7 +299,32 @@ try {
     if (throughputMode && (!throughput || throughput.steps.some(step => step.incomplete !== 0 || step.attempted === 0))) {
       throw new Error('Incomplete throughput steps (interrupted requests or no arrivals)');
     }
-    if (!summary || !rate || !snapshots.before || !snapshots.after || !resources.length || measurementError) {
+    if (subscriptionsMode) {
+      if (!subscriptionRun || !appContainer) throw new Error('Missing subscription burst report');
+      const run = subscriptionRun;
+      // Aggregates are emitted every 60 s: keep the stack up until one follows the settled outcomes.
+      let readError: string | undefined;
+      const readAppLog = () => {
+        // The app logs to stderr; docker logs keeps the streams apart.
+        const read = spawnSync('docker', ['logs', appContainer!], { env, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
+        readError = read.error ? `app log read failed: ${read.error.message}` : read.status !== 0 ? `docker logs exited ${read.status}` : undefined;
+        return `${read.stdout ?? ''}\n${read.stderr ?? ''}`;
+      };
+      const log = await awaitAggregateAfter(readAppLog, run.settledAt, 75_000,
+        ms => new Promise(resolve => setTimeout(resolve, ms)));
+      const poolCapture = { before: poolSourceBefore, after: inspectPoolSource(resourceNames.app) };
+      const cpuCapture = await burstCpuSampler?.result;
+      const report = subscriptionReport(run, log, cpuBetween(cpuSnapshots.before, cpuSnapshots.after),
+        sampledCpuInWindow(resources, resourceNames, markerHostAt.before ?? 0, markerHostAt.after ?? 0), competingLoad,
+        { pool: 'load/compose.yml sets no FUKULOW_DB_* override: the server defaults at serverCommit apply' }, readError, poolCapture);
+      const firstSendAt = report.outcomes.firstSentAt;
+      subscriptions = {
+        ...report,
+        burstCpu: { ...burstCpuEvidence(cpuCapture?.samples ?? [], firstSendAt === null ? null : { firstSendAt, settledAt: run.settledAt },
+          cpuCapture?.sourceIssue), sampler: cpuCapture?.sampler ?? null },
+      };
+    }
+    if (!summary || (!rate && !subscriptionsMode) || !snapshots.before || !snapshots.after || !resources.length || measurementError) {
       throw new Error(`Incomplete measurement: ${String(measurementError ?? 'missing artifact')}`);
     }
   }
@@ -262,6 +334,8 @@ try {
   primaryError ??= error;
 } finally {
   if (timer) clearInterval(timer);
+  burstCpuSampler?.stop();
+  await burstCpuSampler?.result;
   try { await restart; await sampling; } catch (error) { cleanupErrors.push(error); }
   const attempt = (action: () => void) => {
     try { action(); } catch (error) { cleanupErrors.push(error); }
@@ -306,7 +380,7 @@ try {
         ...(firstPaint ? { generator: hostGeneratorSamples.length ? Math.max(...hostGeneratorSamples.map(s => s.cpuPercent)) : null } : {}) },
       generatorCpuSource: firstPaint ? 'host ps lifetime %CPU summed over runner and browser descendants' : 'docker stats; instantaneous sampled CPU',
       cpuSamplingScope: 'whole generator run including provisioning, boundaries, idle/drain and teardown; 100% is one core',
-      progress, setupComplete, appEvidence: appSide, proxyEvidence: proxySide, generatorWindow, measurementError }, null, 2));
+      progress, setupComplete, subscriptions, appEvidence: appSide, proxyEvidence: proxySide, generatorWindow, measurementError }, null, 2));
   });
   if (!proxy) attempt(() => writeFileSync(`${output}/server.log`, docker(...compose, 'logs', '--no-color', 'app')));
   if (!proxy) attempt(() => writeFileSync(`${output}/database.log`, docker(...compose, 'logs', '--no-color', 'db')));

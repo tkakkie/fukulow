@@ -3,6 +3,13 @@ use futures_util::FutureExt;
 use std::time::Duration;
 use tracing::instrument::WithSubscriber;
 
+fn unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+}
+
 #[tokio::test(start_paused = true)]
 async fn periodic_samples_are_one_second_apart_and_logs_have_only_safe_fields() {
     let pool = sqlx::postgres::PgPoolOptions::new()
@@ -10,10 +17,19 @@ async fn periodic_samples_are_one_second_apart_and_logs_have_only_safe_fields() 
         .unwrap();
     pool.close().await;
     database::test_acquisitions(async {
+        let callback_times = std::cell::RefCell::new(Vec::new());
         assert!(database::acquire(&pool).await.is_err());
         let output = Capture::default();
         let run = async {
-            let report = database::report_pool_periodically(pool);
+            let report = database::report_pool_periodically(pool, || {
+                let before = unix_ms();
+                callback_times.borrow_mut().push(before);
+                // Separate the two possible orderings at wall-clock resolution.
+                while unix_ms() <= before {
+                    std::hint::spin_loop();
+                }
+                "[]".into()
+            });
             tokio::pin!(report);
             assert!(report.as_mut().now_or_never().is_none());
             assert!(output.events().is_empty());
@@ -36,6 +52,11 @@ async fn periodic_samples_are_one_second_apart_and_logs_have_only_safe_fields() 
         for (i, event) in events.iter().enumerate() {
             let fields = event["fields"].as_object().unwrap();
             assert_eq!(fields["event"], "pool_stats");
+            assert_eq!(fields["version"], 2);
+            assert_eq!(fields["peak_counts_valid"], true);
+            assert_eq!(fields["watermark_bins_json"], "[]");
+            let started = fields["sample_started_unix_ms"].as_u64().unwrap();
+            assert!(started > 0 && started <= callback_times.borrow()[i]);
             assert_eq!(fields["sample_sequence"], i + 1);
             assert_eq!(fields["sample_elapsed_ms"], 1000);
             assert_eq!(fields["occupancy_count"], i + 1);
@@ -49,6 +70,12 @@ async fn periodic_samples_are_one_second_apart_and_logs_have_only_safe_fields() 
                 "interval_ms",
                 "sample_sequence",
                 "sample_elapsed_ms",
+                "sample_started_unix_ms",
+                "checkout_in_use",
+                "checkout_in_use_peak",
+                "acquire_in_flight_peak",
+                "peak_counts_valid",
+                "watermark_bins_json",
                 "in_use",
                 "idle",
                 "waiting",
@@ -83,7 +110,15 @@ async fn periodic_samples_are_one_second_apart_and_logs_have_only_safe_fields() 
                 "startup_connect,migration_commands"
             );
             for (name, value) in fields {
-                if !["event", "coverage", "uncovered_paths"].contains(&name.as_str()) {
+                if ![
+                    "event",
+                    "coverage",
+                    "uncovered_paths",
+                    "peak_counts_valid",
+                    "watermark_bins_json",
+                ]
+                .contains(&name.as_str())
+                {
                     assert!(value.is_u64(), "unexpected field {name}={value}");
                 }
             }
@@ -93,4 +128,135 @@ async fn periodic_samples_are_one_second_apart_and_logs_have_only_safe_fields() 
         assert!(!output.text().contains("SELECT"));
     })
     .await;
+}
+
+#[fukulow_test::test]
+async fn pool_peaks_capture_between_ticks(pool: sqlx::PgPool) {
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .test_before_acquire(false)
+        .connect_with(pool.connect_options().as_ref().clone())
+        .await
+        .unwrap();
+    drop(pool.acquire().await.unwrap());
+    while pool.num_idle() == 0 {
+        tokio::task::yield_now().await;
+    }
+    let output = Capture::default();
+    database::test_acquisitions(
+        async {
+            tokio::time::pause();
+            {
+                let report = database::report_pool_periodically(pool.clone(), || "[]".into());
+                tokio::pin!(report);
+                assert!(report.as_mut().now_or_never().is_none());
+                assert!(
+                    database::report_pool_periodically(pool.clone(), || "[]".into())
+                        .now_or_never()
+                        .is_some()
+                );
+                tokio::time::advance(Duration::from_millis(1001)).await;
+                for _ in 0..32 {
+                    assert!(report.as_mut().now_or_never().is_none());
+                    if output.events().len() == 1 {
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+                assert_eq!(output.events().len(), 1);
+
+                let held = database::acquire(&pool).await.unwrap();
+                let mut waiter = Box::pin(database::acquire(&pool));
+                let mut other_waiter = Box::pin(database::acquire(&pool));
+                assert!(waiter.as_mut().now_or_never().is_none());
+                assert!(other_waiter.as_mut().now_or_never().is_none());
+                drop(waiter);
+                drop(other_waiter);
+                drop(held.detach());
+                tokio::time::advance(Duration::from_secs(1)).await;
+                for _ in 0..32 {
+                    assert!(report.as_mut().now_or_never().is_none());
+                    if output.events().len() == 2 {
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+                assert_eq!(output.events().len(), 2);
+                tokio::time::advance(Duration::from_millis(3200)).await;
+                for _ in 0..32 {
+                    assert!(report.as_mut().now_or_never().is_none());
+                    if output.events().len() == 3 {
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+                for _ in 0..32 {
+                    assert!(report.as_mut().now_or_never().is_none());
+                    tokio::task::yield_now().await;
+                }
+            }
+            tokio::time::advance(Duration::from_secs(2)).await;
+            assert!(
+                database::report_pool_periodically(pool.clone(), || "[]".into())
+                    .now_or_never()
+                    .is_some()
+            );
+            tokio::time::resume();
+        }
+        .with_subscriber(output.subscriber()),
+    )
+    .await;
+    let rows = output.events();
+    assert_eq!(rows.len(), 3, "{}", output.text());
+    assert_eq!(rows[0]["fields"]["checkout_in_use_peak"], 0);
+    assert_eq!(rows[2]["fields"]["sample_sequence"], 3);
+    assert_eq!(rows[2]["fields"]["sample_elapsed_ms"], 3200);
+    assert_eq!(rows[2]["fields"]["checkout_in_use_peak"], 0);
+    let closing = &rows[1]["fields"];
+    assert_eq!(closing["sample_sequence"], 2);
+    assert_eq!(closing["sample_elapsed_ms"], 1000);
+    assert_eq!(closing["in_use"], 0);
+    assert_eq!(closing["checkout_in_use"], 0);
+    assert_eq!(closing["waiting"], 0);
+    assert_eq!(closing["checkout_in_use_peak"], 1);
+    assert_eq!(closing["acquire_in_flight_peak"], 2);
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn pool_stats_log_volume() {
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .connect_lazy("postgres://127.0.0.1:1/unused")
+        .unwrap();
+    for (kind, max, snapshot) in [
+        ("empty", false, "[]".to_owned()),
+        (
+            "post_burst",
+            false,
+            crate::observability::watermark_timing::volume_fixture(false),
+        ),
+        (
+            "max",
+            true,
+            crate::observability::watermark_timing::volume_fixture(true),
+        ),
+    ] {
+        let output = Capture::default();
+        tracing::subscriber::with_default(output.subscriber(), || {
+            database::test_pool_row(&pool, max, || snapshot);
+        });
+        let row = output.text();
+        assert_eq!(row.lines().count(), 1);
+        let docker_line = serde_json::json!({
+            "log": row, "stream": "stderr", "time": "2026-12-02T00:00:00.000000000Z"
+        })
+        .to_string()
+        .len()
+            + 1;
+        assert!(row.len() < 16 * 1024 && docker_line < 16 * 1024);
+        eprintln!(
+            "{kind}: app_bytes={}, docker_bytes={docker_line}",
+            row.len()
+        );
+    }
 }

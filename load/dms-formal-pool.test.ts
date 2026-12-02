@@ -5,7 +5,7 @@ import {judge} from './dms-formal-judgment.ts';
 const from=Date.parse('2026-11-15T00:00:00Z'),to=from+20000;
 const retained:PoolRetention={complete:true,startedAt:from-1000,endedAt:to+1000};
 function fixture(waits:readonly number[]=[...Array(95).fill(10000),...Array(4).fill(50000),100000],active:(i:number)=>number=(i:number)=>i===20?32:24) {
-  const rows: {timestamp:string;fields:Record<string,string|number>}[]=[];
+  const rows: {timestamp:string;fields:Record<string, string | number | boolean>}[]=[];
   const occupancy=occupancyEdges.map(()=>0);
   for(let i=0;i<=20;i++) {
     const inUse=active(i);occupancyEdges.forEach((edge,j)=>{if(inUse<=edge)occupancy[j]++;});
@@ -90,4 +90,24 @@ test('production pool parser rejects instrumented and malformed lines',async()=>
   const {parseProductionPoolLine,productionPoolEvidence}=await import('./dms-formal-pool.ts');
   for(const line of ['','{}','event=measure_pool us=1 active=0 size=32 error=false','event=measure_hold op=x wait_us=1 hold_us=1 active=0 waiting=0 http=0 acquired=true'])assert.equal(parseProductionPoolLine(line),undefined);
   assert.match(productionPoolEvidence(['{}'],0,1000,{complete:true,startedAt:0,endedAt:1000}).reasons.join(),/Missing pool_stats/);
+});
+
+test('production v2 preserves v1 judgement inputs', () => {
+  const legacy = fixture();
+  const v2: ReturnType<typeof fixture> = legacy.map(row => ({ ...row, fields: { ...row.fields, version: 2,
+    sample_started_unix_ms: Date.parse(row.timestamp) - 1, checkout_in_use: 8,
+    checkout_in_use_peak: 100, acquire_in_flight_peak: 640, peak_counts_valid: true, watermark_bins_json: '[0,32]' } }));
+  const { version: v1Version, ...v1Inputs } = evaluate(legacy);
+  const { version: v2Version, ...v2Inputs } = evaluate(v2);
+  assert.deepEqual(v2Inputs, v1Inputs);
+  assert.deepEqual([v1Version, v2Version], [1, 2]);
+  assert.equal(parseProductionPoolLine(JSON.stringify(legacy[0]))?.fields.version, 1);
+  assert.equal(parseProductionPoolLine(JSON.stringify(v2[0]))?.fields.version, 2);
+  const extraV1 = { ...legacy[0], fields: { ...legacy[0].fields, checkout_in_use: 0 } };
+  assert.equal(parseProductionPoolLine(JSON.stringify(extraV1)), undefined);
+  const falseType = { ...v2[0], fields: { ...v2[0].fields, peak_counts_valid: 'true' } };
+  assert.equal(parseProductionPoolLine(JSON.stringify(falseType)), undefined);
+  assert.match(evaluate([legacy[0], ...v2.slice(1)]).reasons.join(), /Mixed pool_stats versions/);
+  v2[4].fields.sample_sequence = 1;
+  assert.match(evaluate(v2).reasons.join(), /restart/);
 });

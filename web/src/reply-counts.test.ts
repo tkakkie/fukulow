@@ -632,7 +632,8 @@ it('top level create and ACK seed zero counts without a count POST and later Rep
   expect(c.read).toHaveBeenCalledTimes(1)
   c.event({ ...reply(3, 'fresh'), reply_root_id: 'fresh' }); await flush()
   expect(c.counts.get('A').fresh).toBe(1)
-  c.sendMessage.mockResolvedValueOnce(ok({ ...root(), id: 'own-root', sender: 'me', created_seq: 4, version: 4 }))
+  c.sendMessage.mockImplementationOnce(async (_channel, request) => ok({ ...root(), id: 'own-root', sender: 'me',
+    client_message_id: request.client_message_id, body: request.body, created_seq: 4, version: 4 }))
   c.sync.getTimeline('A').setDraft('new root'); await c.sync.getTimeline('A').submit(); await flush()
   expect(c.counts.get('A')['own-root']).toBe(0)
   expect(c.read).toHaveBeenCalledTimes(1)

@@ -1,13 +1,13 @@
 use super::admission::Permit;
-use crate::database::InternalError;
-use sqlx::{Executor, PgConnection, PgPool, Postgres, pool::PoolConnection};
+use crate::database::{Checkout, InternalError};
+use sqlx::{Executor, PgConnection, PgPool};
 use uuid::Uuid;
 
 // Own the connection separately from SQLx's transaction so cancellation can drop
 // the socket synchronously, rather than queue a rollback behind a stuck COMMIT.
 // Field/Drop order keeps admission held until the connection is gone.
 pub(crate) struct Transaction {
-    connection: Option<PoolConnection<Postgres>>,
+    connection: Option<Checkout>,
     _permit: Permit,
 }
 
@@ -30,8 +30,18 @@ impl Transaction {
         sql: &str,
         organization: Option<Uuid>,
     ) -> Result<Self, InternalError> {
+        let connection = crate::database::acquire(pool).await?;
+        Self::begin_on(connection, permit, sql, organization).await
+    }
+
+    pub(super) async fn begin_on(
+        connection: Checkout,
+        permit: Permit,
+        sql: &str,
+        organization: Option<Uuid>,
+    ) -> Result<Self, InternalError> {
         let mut tx = Self {
-            connection: Some(crate::database::acquire(pool).await?),
+            connection: Some(connection),
             _permit: permit,
         };
         tx.connection_mut()?.execute(sql).await?;

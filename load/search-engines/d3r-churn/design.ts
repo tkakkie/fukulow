@@ -1,9 +1,9 @@
 import { accepts } from '../d3r/acceptance.ts';
+import { manifestFile as d3rManifest } from '../d3r/manifest.ts';
 import { readSource } from '../d3r/path.ts';
 import { seed } from '../seed.ts';
 
-export const sourceCommit = 'c69aff667cfb38d2dfec92d4c09e364e44219310';
-export const d3rManifest = 'load/search-engines/manifest-v18.json';
+export const sourceCommit = 'c09cb93ad58d20330635509f0e412ff2915bfa1c';
 export const base = JSON.parse(readSource(d3rManifest)).frozen as ReturnType<typeof import('../d3r/manifest.ts').snapshot>;
 export const queries = base.performance.querySet.filter(([id]) => accepts(id));
 export const db = 'fukulow';

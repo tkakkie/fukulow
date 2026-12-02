@@ -5,12 +5,17 @@ import { org, uuid } from './seed.ts';
 import { expectedTerms, insertSql, verifyTerms } from './d3r/backfill.ts';
 import { readSource, sources } from './d3r/path.ts';
 
-test('term backfill uses the production insert and independently verifies each Message', async () => {
+test('term backfill uses the reference insert covered by the server send equivalence test and independently verifies each Message', async () => {
   const after = uuid(42);
-  const sql = insertSql(readSource(sources.engine), 2, after);
+  const engine = readSource(sources.engine);
+  const sql = insertSql(engine, 2, after);
   assert.match(sql, /public\.fukulow_search_terms\(m.body\)/);
   assert.match(sql, /m.id=ANY\(ARRAY\(SELECT id FROM batch\)\) AND NOT m.deleted/);
   assert.ok(sql.includes(org(2)) && sql.includes(after));
+  assert.throws(() => insertSql(engine.replace('fn insert_terms(', 'fn renamed_insert_terms('), 2, after),
+    /Reference term insertion in insert_terms changed/);
+  assert.throws(() => insertSql(engine.replace(' AND NOT m.deleted', ''), 2, after),
+    /Reference term insertion in insert_terms changed/);
   const knownTerms = ['aa', 'aa🦉', 'a🦉', 'a🦉a', '🦉a'];
   const digest = createHash('sha256').update(knownTerms.map(t => [...t].length + t).join('')).digest('hex');
   assert.deepEqual(expectedTerms('aa🦉a'), {count: 5, sha256: digest});

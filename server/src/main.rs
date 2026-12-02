@@ -92,12 +92,14 @@ async fn server_main(command: Vec<String>) -> Result<(), Box<dyn std::error::Err
         .connect(&config.database_url)
         .await
         .map_err(database_connection_error)?;
-    fukulow_server::database::validate_server_version(&pool).await?;
+    fukulow_server::messages::search::validate_writer_metadata(&pool).await?;
     PoolConfig::validate_app_role(&pool).await?;
     let pool_metrics = tokio::spawn(fukulow_server::database::report_pool_periodically(
         pool.clone(),
+        fukulow_server::observability::watermark_timing_snapshot,
     ));
     fukulow_server::database::validate_migrations(&pool).await?;
+    fukulow_server::messages::search::validate_writer_parity(&pool).await?;
     let listener = tokio::net::TcpListener::bind(&config.addr)
         .await
         .map_err(|_| "Listener bind failed; set FUKULOW_ADDR to a local host and available port")?;
