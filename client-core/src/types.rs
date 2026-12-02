@@ -309,130 +309,133 @@ pub struct Timer {
     #[serde(rename = "clientMessageId", skip_serializing_if = "Option::is_none")]
     pub client_message_id: Option<Uuid>,
 }
-#[derive(Debug, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum Input {
-    SessionStart {
-        #[serde(rename = "selfId")]
-        self_id: Uuid,
-    },
-    SessionReplaced {
-        #[serde(rename = "selfId")]
-        self_id: Uuid,
-    },
-    HistoryGeneration {
-        generation: Option<Uuid>,
-    },
-    ObserveHistoryGeneration {
-        issue: Option<Token>,
-        lifetime: AccessLifetime,
-        result: HistoryObservation,
-    },
-    Stop,
-    AccountEnded,
-    OrganizationUnavailable,
-    ConnectionReady {
-        connection: Token,
-    },
-    SocketClosed {
-        connection: Token,
-        code: u16,
-    },
-    SocketDisconnected {
-        connection: Token,
-        code: u16,
-        opened: bool,
-        opaque: bool,
-    },
-    MembershipChecked {
-        connection: Token,
-        status: Option<Failure>,
-        error: Option<String>,
-    },
-    Event {
-        connection: Token,
-        event: ServerEvent,
-        subscription: Option<Token>,
-    },
-    SocketFrame {
-        connection: Token,
-        event: ServerEvent,
-    },
-    Watch {
-        channel: Uuid,
-    },
-    Unwatch {
-        channel: Uuid,
-    },
-    ChannelUnavailable {
-        channel: Uuid,
-    },
-    ChannelReset {
-        channel: Uuid,
-    },
-    Refresh {
-        channel: Uuid,
-    },
-    LoadOlder {
-        channel: Uuid,
-    },
-    UserSend {
-        channel: Uuid,
-        #[serde(rename = "clientMessageId")]
-        client_message_id: Uuid,
-        body: String,
-        reply_to: Option<Uuid>,
-        topic_name: Option<String>,
-        #[serde(rename = "replyRootId")]
-        reply_root_id: Option<Uuid>,
-    },
-    UserRetry {
-        channel: Uuid,
-        #[serde(rename = "clientMessageId")]
-        client_message_id: Uuid,
-    },
-    UserDiscard {
-        channel: Uuid,
-        #[serde(rename = "clientMessageId")]
-        client_message_id: Uuid,
-    },
-    EventsResult {
-        request: Token,
-        page: fukulow_api::ChannelEventPage,
-    },
-    HistoryResult {
-        request: Token,
-        page: MessagePage,
-    },
-    HistoryFailed {
-        request: Token,
-        status: Failure,
-        error: Option<String>,
-    },
-    SettleHistory {
-        channel: Uuid,
-        messages: Vec<Message>,
-    },
-    SendFailed {
-        request: Token,
-        status: Failure,
-        #[serde(rename = "retryAfterMs")]
-        retry_after_ms: Option<f64>,
-        error: Option<String>,
-    },
-    SendDeadline {
-        request: Token,
-    },
-    Ack {
-        request: Token,
-        message: Message,
-    },
-    DropRequest {
-        request: Token,
-    },
-    TimerElapsed {
-        id: Token,
-    },
+fukulow_api::tagged_json_enum! {
+    decode #[cfg(any(feature = "wasm", test))] pub(crate),
+    #[derive(Debug, Deserialize)]
+    #[serde(tag = "type")]
+    pub enum Input {
+        "session_start" => SessionStart {
+            #[serde(rename = "selfId")]
+            self_id: Uuid,
+        },
+        "session_replaced" => SessionReplaced {
+            #[serde(rename = "selfId")]
+            self_id: Uuid,
+        },
+        "history_generation" => HistoryGeneration {
+            generation: Option<Uuid>,
+        },
+        "observe_history_generation" => ObserveHistoryGeneration {
+            issue: Option<Token>,
+            lifetime: AccessLifetime => "fukulow_api::unit_enum",
+            result: HistoryObservation,
+        },
+        "stop" => Stop,
+        "account_ended" => AccountEnded,
+        "organization_unavailable" => OrganizationUnavailable,
+        "connection_ready" => ConnectionReady {
+            connection: Token,
+        },
+        "socket_closed" => SocketClosed {
+            connection: Token,
+            code: u16,
+        },
+        "socket_disconnected" => SocketDisconnected {
+            connection: Token,
+            code: u16,
+            opened: bool,
+            opaque: bool,
+        },
+        "membership_checked" => MembershipChecked {
+            connection: Token,
+            status: Option<Failure>,
+            error: Option<String>,
+        },
+        "event" => Event {
+            connection: Token,
+            event: ServerEvent => "crate::step_json::event",
+            subscription: Option<Token>,
+        },
+        "socket_frame" => SocketFrame {
+            connection: Token,
+            event: ServerEvent => "crate::step_json::event",
+        },
+        "watch" => Watch {
+            channel: Uuid,
+        },
+        "unwatch" => Unwatch {
+            channel: Uuid,
+        },
+        "channel_unavailable" => ChannelUnavailable {
+            channel: Uuid,
+        },
+        "channel_reset" => ChannelReset {
+            channel: Uuid,
+        },
+        "refresh" => Refresh {
+            channel: Uuid,
+        },
+        "load_older" => LoadOlder {
+            channel: Uuid,
+        },
+        "user_send" => UserSend {
+            channel: Uuid,
+            #[serde(rename = "clientMessageId")]
+            client_message_id: Uuid,
+            body: String,
+            reply_to: Option<Uuid>,
+            topic_name: Option<String>,
+            #[serde(rename = "replyRootId")]
+            reply_root_id: Option<Uuid>,
+        },
+        "user_retry" => UserRetry {
+            channel: Uuid,
+            #[serde(rename = "clientMessageId")]
+            client_message_id: Uuid,
+        },
+        "user_discard" => UserDiscard {
+            channel: Uuid,
+            #[serde(rename = "clientMessageId")]
+            client_message_id: Uuid,
+        },
+        "events_result" => EventsResult {
+            request: Token,
+            page: fukulow_api::ChannelEventPage => "crate::step_json::event_page",
+        },
+        "history_result" => HistoryResult {
+            request: Token,
+            page: MessagePage,
+        },
+        "history_failed" => HistoryFailed {
+            request: Token,
+            status: Failure,
+            error: Option<String>,
+        },
+        "settle_history" => SettleHistory {
+            channel: Uuid,
+            messages: Vec<Message>,
+        },
+        "send_failed" => SendFailed {
+            request: Token,
+            status: Failure,
+            #[serde(rename = "retryAfterMs")]
+            retry_after_ms: Option<f64>,
+            error: Option<String>,
+        },
+        "send_deadline" => SendDeadline {
+            request: Token,
+        },
+        "ack" => Ack {
+            request: Token,
+            message: Message,
+        },
+        "drop_request" => DropRequest {
+            request: Token,
+        },
+        "timer_elapsed" => TimerElapsed {
+            id: Token,
+        },
+    }
 }
 /// Identity refresh is a controller hint, independent of the wire input.
 #[derive(Debug, Deserialize)]

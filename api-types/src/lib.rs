@@ -1,3 +1,7 @@
+mod tagged_json;
+#[doc(hidden)]
+pub use tagged_json::{JsonTag, UnitFields, unit_enum};
+
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "openapi")]
 use utoipa::{IntoParams, ToSchema};
@@ -114,9 +118,9 @@ pub struct MessagePage {
 /// Bounded ascending Channel log page, with the same envelopes as WebSocket replay.
 #[derive(Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
-pub struct ChannelEventPage {
+pub struct ChannelEventPage<E = ServerEvent> {
     pub history_generation: Uuid,
-    pub events: Vec<ServerEvent>,
+    pub events: Vec<E>,
     pub has_more: bool,
 }
 
@@ -204,71 +208,75 @@ pub enum MoveEventKind {
     Move,
 }
 
-/// Server -> client events. Event positions and Message state versions are independent.
-#[derive(Debug, Serialize, Deserialize)]
-#[cfg_attr(feature = "openapi", derive(ToSchema))]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum ServerEvent {
-    /// Own-Member DM list invalidation.
-    DmListChanged,
-    /// Own-Member section layout invalidation.
-    SectionsChanged {
-        /// Canonical unsigned decimal, at most 9223372036854775807.
-        #[cfg_attr(
-            feature = "openapi",
-            schema(pattern = "^(0|[1-9][0-9]*)$", max_length = 19)
-        )]
-        generation: String,
-    },
-    ActivityReady,
-    ActivityReset,
-    ChannelActivity {
-        channel_id: Uuid,
-        #[cfg_attr(feature = "openapi", schema(minimum = 1))]
-        seq: i64,
-    },
-    ReadPositionChanged {
-        channel_id: Uuid,
-        #[cfg_attr(feature = "openapi", schema(required = true))]
-        topic_id: Option<Uuid>,
-        #[cfg_attr(feature = "openapi", schema(minimum = 0))]
-        read_seq: i64,
-    },
-    ChannelAccessGained {
-        channel_id: Uuid,
-    },
-    ChannelAccessRevoked {
-        channel_id: Uuid,
-    },
-    ChannelListChanged,
-    ChannelMembersChanged {
-        channel_id: Uuid,
-    },
-    MembersChanged,
-    /// Live and replayed messages have exactly the same canonical shape.
-    Message {
-        #[cfg_attr(feature = "openapi", schema(minimum = 1))]
-        seq: i64,
-        kind: MessageStateKind,
-        message: Message,
-    },
-    /// Sent after committed replay and queued live events have been handed off.
-    Subscribed {
-        history_generation: Uuid,
-        channel_id: Uuid,
-        /// Last sequence caught up through; 0 when the channel has no messages.
-        #[cfg_attr(feature = "openapi", schema(minimum = 0))]
-        caught_up_seq: i64,
-    },
-    /// Effective Channel access loss; the socket and other Channels stay open.
-    ChannelAccessLost {
-        channel_id: Uuid,
-    },
-    Error {
-        code: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        channel_id: Option<Uuid>,
-    },
-    #[serde(untagged)]
-    Move(MessageMoveEvent),
+tagged_json_enum! {
+    decode pub,
+    /// Server -> client events. Event positions and Message state versions are independent.
+    #[derive(Debug, Serialize, Deserialize)]
+    #[cfg_attr(feature = "openapi", derive(ToSchema))]
+    #[serde(tag = "type", rename_all = "snake_case")]
+    pub enum ServerEvent {
+        /// Own-Member DM list invalidation.
+        "dm_list_changed" => DmListChanged,
+        /// Own-Member section layout invalidation.
+        "sections_changed" => SectionsChanged {
+            /// Canonical unsigned decimal, at most 9223372036854775807.
+            #[cfg_attr(
+                feature = "openapi",
+                schema(pattern = "^(0|[1-9][0-9]*)$", max_length = 19)
+            )]
+            generation: String,
+        },
+        "activity_ready" => ActivityReady,
+        "activity_reset" => ActivityReset,
+        "channel_activity" => ChannelActivity {
+            channel_id: Uuid,
+            #[cfg_attr(feature = "openapi", schema(minimum = 1))]
+            seq: i64,
+        },
+        "read_position_changed" => ReadPositionChanged {
+            channel_id: Uuid,
+            #[cfg_attr(feature = "openapi", schema(required = true))]
+            topic_id: Option<Uuid>,
+            #[cfg_attr(feature = "openapi", schema(minimum = 0))]
+            read_seq: i64,
+        },
+        "channel_access_gained" => ChannelAccessGained {
+            channel_id: Uuid,
+        },
+        "channel_access_revoked" => ChannelAccessRevoked {
+            channel_id: Uuid,
+        },
+        "channel_list_changed" => ChannelListChanged,
+        "channel_members_changed" => ChannelMembersChanged {
+            channel_id: Uuid,
+        },
+        "members_changed" => MembersChanged,
+        /// Live and replayed messages have exactly the same canonical shape.
+        "message" => Message {
+            #[cfg_attr(feature = "openapi", schema(minimum = 1))]
+            seq: i64,
+            kind: MessageStateKind => "crate::unit_enum",
+            message: Message,
+        },
+        /// Sent after committed replay and queued live events have been handed off.
+        "subscribed" => Subscribed {
+            history_generation: Uuid,
+            channel_id: Uuid,
+            /// Last sequence caught up through; 0 when the channel has no messages.
+            #[cfg_attr(feature = "openapi", schema(minimum = 0))]
+            caught_up_seq: i64,
+        },
+        /// Effective Channel access loss; the socket and other Channels stay open.
+        "channel_access_lost" => ChannelAccessLost {
+            channel_id: Uuid,
+        },
+        "error" => Error {
+            code: String,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            channel_id: Option<Uuid>,
+        },
+        fallback
+        #[serde(untagged)]
+        Move(MessageMoveEvent),
+    }
 }

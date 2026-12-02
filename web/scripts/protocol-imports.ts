@@ -6,7 +6,7 @@ import { resolve, join } from 'node:path'
 const allowed: Record<string, RegExp> = {
   'fukulow-api': /^\{path="\.\.\/api-types"\}$/,
   serde: /^\{version="[^"]+",features=\["derive","rc"\]\}$/,
-  serde_json: /^"[^"]+"$/,
+  serde_json: /^(?:"[^"]+"|\{version="[^"]+",features=\["raw_value"\]\})$/,
   uuid: /^\{version="[^"]+",features=\["serde"\]\}$/,
   'wasm-bindgen': /^\{version="=[^"]+",optional=true\}$/,
 }

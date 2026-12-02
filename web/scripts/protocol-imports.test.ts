@@ -12,10 +12,12 @@ describe('Rust core purity guard (not transitive purity)', () => {
   it('rejects added dependencies renamed dependencies and randomness features with negative controls', () => {
     for (const extra of ['tokio = "1"', 'rand = "1"', 'serde = { package = "reqwest", version = "1" }',
       'uuid = { version = "1", features = ["v4"] }', 'uuid = { version = "1", features = ["js"] }',
+      'serde_json = { version = "1", features = ["raw_value", "preserve_order"] }',
       'uuid = {\n version = "1",\n features = ["v4"]\n}', '[dependencies.serde]\npackage = "reqwest"']) {
       expect(checkCoreDependencies(`[dependencies]\n${extra}`), extra).not.toEqual([])
     }
     expect(checkCoreDependencies('[features]\nrng = ["uuid/v4"]')).not.toEqual([])
+    expect(checkCoreDependencies('[dependencies]\nserde_json = { version = "1", features = ["raw_value"] }')).toEqual([])
     expect(checkCoreDependencies('[target.x.dependencies]\nreqwest = "1"')).not.toEqual([])
     expect(checkCoreDependencies('[dependencies]\nserde = { version = "1", features = ["derive", "rc"] }\nuuid = { version = "1", features = ["serde"] }')).toEqual([])
   })

@@ -14,6 +14,8 @@ mod responses;
 mod retention;
 mod sends;
 mod socket_replies;
+#[cfg(any(feature = "wasm", test))]
+mod step_json;
 mod sync_delay;
 #[cfg(test)]
 mod test_support;
