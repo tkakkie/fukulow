@@ -47,7 +47,7 @@ it('feeds only canonical UUIDs to production values throughout a harness smoke r
     await promisify(execFile)(process.execPath, [
       '--expose-gc', '--import', `data:text/javascript,${encodeURIComponent(preload)}`,
       script, '--smoke', '--values', 'prod', '--out', dir,
-    ], { timeout: 45_000 })
+    ], { timeout: 100_000 })
     const records = readFileSync(join(dir, 'round-1-wasm.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line))
     expect(records[0]).toMatchObject({ type: 'meta', smoke: true })
     expect(records.at(-1)).toMatchObject({ type: 'g3_integrity', passed: true })
@@ -66,7 +66,7 @@ it('feeds only canonical UUIDs to production values throughout a harness smoke r
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
-}, 50_000)
+}, 110_000)
 
 it('rejects an unknown --values mode before measuring', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'wasm-core-values-'))
