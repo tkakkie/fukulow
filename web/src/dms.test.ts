@@ -259,6 +259,27 @@ it('terminal Session or Organization loss stops discovery recovery and timers', 
   }
 })
 
+it('a terminal response from retired discovery or open work cannot close the replacement history', async () => {
+  const c = client(10_000)
+  const discovery = held<Awaited<ReturnType<DmsApi['changes']>>>(), opening = held<Result<Dm>>()
+  c.api.changes.mockReturnValueOnce(discovery.promise)
+  c.api.open.mockReturnValueOnce(opening.promise)
+  await c.ready()
+  const old = c.dms.open('peer-old')
+  c.dms.resetHistory()
+  c.rows = [dm('current')]
+  await c.ready()
+  const unavailable = { ok: false, kind: 'http', status: 404, error: 'organization_unavailable' } as const
+  discovery.resolve(unavailable)
+  opening.resolve(unavailable)
+  await old; await flush()
+  c.dms.browse(); await vi.advanceTimersByTimeAsync(1000)
+  expect(c.dms.get()).toMatchObject({ closed: false, busy: false, message: '' })
+  expect(c.dms.get().lanes.browse.done).toBe(true)
+  expect(c.dms.get().rows.map(row => row.identity.id)).toEqual(['current'])
+  c.close()
+})
+
 it('disconnect fences responses and close cancels abort-ignoring work across Organization replacement', async () => {
   const c = client(5000), late = held<Awaited<ReturnType<DmsApi['changes']>>>()
   c.api.changes.mockReturnValueOnce(late.promise); await c.ready()

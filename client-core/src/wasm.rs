@@ -5,6 +5,7 @@ use wasm_bindgen::prelude::*;
 
 mod activity_reads;
 mod detached_sends;
+mod dm_fence;
 
 #[wasm_bindgen]
 #[derive(Default)]
