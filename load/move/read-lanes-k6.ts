@@ -12,17 +12,18 @@ export function partDReads(base: string, data: Fixture, topicLimit: number, keep
   const org = `${base}/api/v1/orgs/${data.organization}`;
   const channel = `${org}/channels/${data.chain.channel}`;
   return {
-    reader(): { response: Response; outcome: Outcome } {
-      const response = http.get(`${base}/api/v1/orgs/${data.otherOrganization}/channels`, { ...params('other_organization', data.reader), ...(keepReaderBody && { responseType: 'text' }) });
+    reader(headers?: Record<string, string>): { response: Response; outcome: Outcome } {
+      const response = http.get(`${base}/api/v1/orgs/${data.otherOrganization}/channels`,
+        { ...params('other_organization', data.reader, headers), ...(keepReaderBody && { responseType: 'text' }) });
       return { response, outcome: httpOutcome(response, 200) };
     },
-    channels(): { response: Response; outcome: Outcome } {
-      const response = http.get(`${org}/channels`, { ...params('channel_list', data.reader), responseType: 'text' });
+    channels(headers?: Record<string, string>): { response: Response; outcome: Outcome } {
+      const response = http.get(`${org}/channels`, { ...params('channel_list', data.reader, headers), responseType: 'text' });
       const full = response.status === 200 && json<ChannelList>(response)?.channels?.length === data.channels.length;
       return { response, outcome: response.status === 200 && !full ? 'otherErrors' : httpOutcome(response, 200) };
     },
-    topics(): { response: Response; outcome: Outcome } {
-      const response = http.get(`${channel}/topics?limit=${topicLimit}`, { ...params('topic_list', data.reader), responseType: 'text' });
+    topics(headers?: Record<string, string>): { response: Response; outcome: Outcome } {
+      const response = http.get(`${channel}/topics?limit=${topicLimit}`, { ...params('topic_list', data.reader, headers), responseType: 'text' });
       const full = response.status === 200 && json<TopicPage>(response)?.topics?.length === topicLimit;
       return { response, outcome: response.status === 200 && !full ? 'otherErrors' : httpOutcome(response, 200) };
     },

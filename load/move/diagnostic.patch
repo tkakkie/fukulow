@@ -309,10 +309,13 @@
          )
          .await?;
          match visible {
+diff --git a/server/src/move_diagnostic.rs b/server/src/move_diagnostic.rs
+new file mode 100644
+index 00000000..ed28bca2
 --- /dev/null
 +++ b/server/src/move_diagnostic.rs
-@@ -0,0 +1,101 @@
-+use axum::response::Response;
+@@ -0,0 +1,198 @@
++use axum::{extract::Request, response::Response};
 +use std::{
 +    future::Future,
 +    sync::{
@@ -321,6 +324,8 @@
 +    },
 +    time::Instant,
 +};
++
++use uuid::Uuid;
 +
 +tokio::task_local! {
 +    static WRITE: Write;
@@ -333,26 +338,101 @@
 +    lane: &'static str,
 +    started: Instant,
 +    sampled: bool,
++    diagnostic_id: Option<Arc<str>>,
 +    reason: Arc<OnceLock<&'static str>>,
 +}
 +
 +pub(crate) async fn request(
 +    lane: &'static str,
++    organization: Option<Uuid>,
++    diagnostic_id: Option<Arc<str>>,
 +    future: impl Future<Output = Response>,
 +) -> Response {
++    let mut trace = diagnostic_id
++        .as_deref()
++        .map(|id| RequestTrace::start(id, organization));
 +    let write = Write {
 +        lane,
 +        started: Instant::now(),
-+        sampled: lane == "move" || SEND_SEQUENCE.fetch_add(1, Relaxed) % 32 == 0,
++        sampled: lane == "move"
++            || (lane == "send" && SEND_SEQUENCE.fetch_add(1, Relaxed) % 32 == 0),
++        diagnostic_id,
 +        reason: Arc::default(),
 +    };
 +    let reason = write.reason.clone();
 +    let response = WRITE.scope(write, future).await;
-+    if response.status() == axum::http::StatusCode::SERVICE_UNAVAILABLE {
-+        let reason = reason.get().copied().unwrap_or("unclassified");
-+        tracing::info!(target: "fukulow", event = "move_diag_503", lane, reason);
++    if let Some(trace) = &mut trace {
++        let fallback = if response.status() == axum::http::StatusCode::SERVICE_UNAVAILABLE {
++            "unclassified"
++        } else {
++            "response"
++        };
++        trace.complete(reason.get().copied().unwrap_or(fallback));
 +    }
 +    response
++}
++
++pub(crate) fn diagnostic_id(request: &Request) -> Option<Arc<str>> {
++    let id = request
++        .headers()
++        .get("x-move-diagnostic-id")?
++        .to_str()
++        .ok()?;
++    // Keep arbitrary inbound header text out of the captured logs.
++    let mut parts = id.split('-');
++    let size_valid = |value: &str| matches!(value, "2" | "100" | "1000");
++    let iteration_valid = |value: &str| {
++        !value.is_empty() && value.len() <= 16 && value.bytes().all(|b| b.is_ascii_digit())
++    };
++    (parts.next() == Some("D")
++        && parts.next().is_some_and(size_valid)
++        && matches!(parts.next(), Some("r1" | "r2" | "r3"))
++        && matches!(parts.next(), Some("baseline" | "move"))
++        && matches!(
++            parts.next(),
++            Some(
++                "send" | "move" | "reader" | "channels" | "topic0" | "topic1" | "topic2" | "topic3"
++            )
++        )
++        && parts.next().is_some_and(iteration_valid)
++        && parts.next().is_none())
++    .then(|| Arc::from(id))
++}
++
++struct RequestTrace {
++    span: tracing::Span,
++    complete: bool,
++}
++
++impl RequestTrace {
++    fn start(id: &str, organization: Option<Uuid>) -> Self {
++        let span = tracing::Span::current();
++        span.record("diagnostic_id", id);
++        if let Some(organization) = organization {
++            span.record(
++                "diagnostic_organization",
++                tracing::field::display(organization),
++            );
++        }
++        Self {
++            span,
++            complete: false,
++        }
++    }
++
++    fn complete(&mut self, reason: &'static str) {
++        self.complete = true;
++        self.span.record("diagnostic_reason", reason);
++    }
++}
++
++impl Drop for RequestTrace {
++    fn drop(&mut self) {
++        if !self.complete {
++            tracing::info!(target: "fukulow", parent: &self.span, event = "move_diag_cancelled",
++                reason = "handler_dropped");
++        }
++    }
 +}
 +
 +pub(crate) fn inherit<F: Future>(future: F) -> impl Future<Output = F::Output> {
@@ -372,7 +452,13 @@
 +pub(crate) fn before_admission() {
 +    let _ = WRITE.try_with(|write| {
 +        if write.sampled {
-+            record(write.lane, "before_admission", write.started, false);
++            record(
++                write.lane,
++                "before_admission",
++                write.started,
++                false,
++                write.diagnostic_id.as_deref(),
++            );
 +        }
 +    });
 +}
@@ -382,6 +468,7 @@
 +        .try_with(|write| {
 +            write.sampled.then(|| Timer {
 +                lane: write.lane,
++                diagnostic_id: write.diagnostic_id.clone(),
 +                phase,
 +                started: Instant::now(),
 +                interrupted: true,
@@ -398,6 +485,7 @@
 +
 +struct Timer {
 +    lane: &'static str,
++    diagnostic_id: Option<Arc<str>>,
 +    phase: &'static str,
 +    started: Instant,
 +    interrupted: bool,
@@ -405,18 +493,38 @@
 +
 +impl Drop for Timer {
 +    fn drop(&mut self) {
-+        record(self.lane, self.phase, self.started, self.interrupted);
++        record(
++            self.lane,
++            self.phase,
++            self.started,
++            self.interrupted,
++            self.diagnostic_id.as_deref(),
++        );
 +    }
 +}
 +
-+fn record(lane: &'static str, phase: &'static str, started: Instant, interrupted: bool) {
++fn record(
++    lane: &'static str,
++    phase: &'static str,
++    started: Instant,
++    interrupted: bool,
++    diagnostic_id: Option<&str>,
++) {
 +    tracing::info!(target: "fukulow", event = "move_diag_timing", lane, phase,
-+        us = started.elapsed().as_secs_f64() * 1_000_000.0, interrupted);
++        us = started.elapsed().as_secs_f64() * 1_000_000.0, interrupted, diagnostic_id);
 +}
+diff --git a/server/src/observability.rs b/server/src/observability.rs
+index 31f651f9..c3a821c6 100644
 --- a/server/src/observability.rs
 +++ b/server/src/observability.rs
-@@ -56,7 +56,23 @@
-         status = tracing::field::Empty, duration_ms = tracing::field::Empty);
+@@ -53,10 +53,43 @@ pub(crate) async fn request(request: Request, next: Next) -> Response {
+     let span = tracing::info_span!(target: TARGET, "http_request", request_id = %uuid::Uuid::new_v4(),
+         method = method(request.method()),
+         route = request.extensions().get::<MatchedPath>().map_or("<unmatched>", MatchedPath::as_str),
+-        status = tracing::field::Empty, duration_ms = tracing::field::Empty);
++        status = tracing::field::Empty, duration_ms = tracing::field::Empty,
++        diagnostic_id = tracing::field::Empty, diagnostic_organization = tracing::field::Empty,
++        diagnostic_reason = tracing::field::Empty);
      async move {
          let started = Instant::now();
 -        let response = next.run(request).await;
@@ -431,10 +539,25 @@
 +            ("POST", Some("/api/v1/orgs/{org}/channels/{id}/messages/{message_id}/move")) => {
 +                Some("move")
 +            }
++            ("GET", Some("/api/v1/orgs/{org}/channels")) => Some("channels"),
++            ("GET", Some("/api/v1/orgs/{org}/channels/{id}/topics")) => Some("topics"),
 +            _ => None,
 +        };
++        let organization = (lane == Some("channels"))
++            .then(|| request.uri().path().split('/').nth(4))
++            .flatten()
++            .and_then(|id| uuid::Uuid::parse_str(id).ok());
++        let diagnostic_id = crate::move_diagnostic::diagnostic_id(&request);
 +        let response = match lane {
-+            Some(lane) => crate::move_diagnostic::request(lane, next.run(request)).await,
++            Some(lane) => {
++                crate::move_diagnostic::request(
++                    lane,
++                    organization,
++                    diagnostic_id,
++                    next.run(request),
++                )
++                .await
++            }
 +            None => next.run(request).await,
 +        };
          let span = tracing::Span::current();
