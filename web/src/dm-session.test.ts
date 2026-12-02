@@ -13,7 +13,7 @@ function client() {
   let rows: Dm[] = [dm('D', { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 1, read_seq: 0, main_unread_count: 1, unread_count: 1 })]
   let socket!: RealtimeHandlers
   const listMessages = vi.fn(async () => ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([first]).at(-1)?.created_seq ?? 0,  messages: [first], has_more: false }))
-  const listTimeline = vi.fn(async (): Promise<Result<TimelinePage>> => ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 1, items: [{ kind: 'message', message: first }], has_more: false }))
+  const listTimeline = vi.fn(async (): Promise<Result<TimelinePage>> => ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 1, items: [{ kind: 'message', message: first }], has_more: false }))
   const markRead = vi.fn(async (_scope, body) => ok(body))
   const listChannels = vi.fn(async () => ok({ history_generation: rows[0]?.history_generation ?? first.history_generation, channels: [] }))
   const onEnded = vi.fn(), open = vi.fn(async (): Promise<Result<Dm>> => ok(rows[0]!))
@@ -83,7 +83,7 @@ it('Organization history reset restarts DM discovery and browsing with fresh low
 it('unknown-kind direct links reload common DM history after discovery and keep older Messages pageable', async () => {
   const c = client(); c.rows = []
   const messages = [1, 2, 3].map(seq => ({ ...c.first, id: String(seq), created_seq: seq, version: seq, deleted: false }))
-  c.listTimeline.mockResolvedValue(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 3, items: messages.slice(1).map(message => ({ kind: 'message' as const, message })), has_more: true }))
+  c.listTimeline.mockResolvedValue(ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 3, items: messages.slice(1).map(message => ({ kind: 'message' as const, message })), has_more: true }))
   c.listMessages.mockResolvedValueOnce(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: (messages.slice(1)).at(-1)?.created_seq ?? 0,  messages: messages.slice(1), has_more: true }))
     .mockResolvedValueOnce(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: (messages.slice(0, 1)).at(-1)?.created_seq ?? 0,  messages: messages.slice(0, 1), has_more: false }))
   c.socket.onReady(); c.session.channels.selectHint('D'); await flush()
@@ -158,7 +158,7 @@ it('DM discovery during an unknown-kind bootstrap uses common history before est
   expect(c.session.sync.get().channels.D.cursor).toBeNull()
   c.rows = [dm('D', { as_of_seq: 3 })]
   c.socket.onEvent({ type: 'activity_ready' }); await vi.advanceTimersByTimeAsync(1000)
-  resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 3, items: messages.map(message => ({ kind: 'message', message })), has_more: false }))
+  resolve(ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 3, items: messages.map(message => ({ kind: 'message', message })), has_more: false }))
   await flush()
   expect(c.listMessages).toHaveBeenCalledOnce()
   expect(c.session.sync.get().channels.D.messages.map(m => m.created_seq)).toEqual([2, 3])

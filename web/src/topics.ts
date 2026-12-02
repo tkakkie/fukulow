@@ -5,7 +5,7 @@ import { createRequestDeadlines } from './request-deadlines'
 import type { InitialRead, InitialTimeline } from './initial-timeline'
 import { observeGeneration } from './observe-generation'
 import { isBelowMutationFloor, observeReadAccess } from './projection-read-fences'
-import type { ListTimelineQuery, ListTopicsQuery, Message, MessagePage, Result, TimelinePage,
+import type { DisplayIdentity, ListTimelineQuery, ListTopicsQuery, Message, MessagePage, Result, TimelinePage,
   TopicHistoryQuery, TopicPage, TopicSummaryResponse } from './api'
 import { coversTopicCounts, stampTopicEvidence, topicBaselineStarts } from './topic-summary-requests'
 import { createTopicSummaries, type ProjectionActivityEntry, type SummaryRetry } from './topic-summaries'
@@ -49,7 +49,16 @@ type ReadSlot = 'main' | 'list' | `summary:${string}` | `topic:${string}`
 
 /** Session-owned projection windows around the existing unfiltered sync controller. No protocol state is copied. */
 // Compose only via createTopicSync, or call replaceSession/close on topics before sync with a test.
-export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeoutMs?: number; activity?: Activity; initialTimeline?: InitialTimeline; isDm?(channel: string): boolean; isKnownOrdinary?(channel: string): boolean; channelAccess?: ChannelAccess }) {
+export function createTopics(sync: Sync, options: {
+  api: TopicsApi
+  requestTimeoutMs?: number
+  activity?: Activity
+  initialTimeline?: InitialTimeline
+  isDm?(channel: string): boolean
+  isKnownOrdinary?(channel: string): boolean
+  channelAccess?: ChannelAccess
+  onTimelineAuthors?(identities: DisplayIdentity[]): void
+}) {
   const channelAccess = options.channelAccess ?? sync.channelAccess ?? createChannelAccess()
   const canonical = (channel: string, held: Message | undefined, incoming: Message) =>
     knownMessageState(sync.get().channels[channel], held, incoming)
@@ -722,7 +731,9 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
           w.messages.clear(); w.mainTopics.clear(); w.baselines.clear(); w.listTopics.clear(); w.mainPositions.clear(); w.list = paging()
           w.summaryThrough.clear(); pruneActivity(w)
         }
-        early?.accept?.(result.data)
+        // Seed before publishing rows so author watchers request only uncovered senders.
+        const identities = result.data.authors?.identities
+        if (identities?.length) options.onTimelineAuthors?.(identities)
         const wasPurged = purgedChannels.has(channel)
         applyMain(w, result.data, startedAt)
         if (query.as_of_seq === undefined) {

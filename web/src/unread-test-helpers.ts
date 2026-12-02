@@ -29,7 +29,7 @@ export function unreadClient(sendMessage?: TimelineApi['sendMessage']) {
   const topicsApi = {
     listTimeline: vi.fn<TopicsApi['listTimeline']>(async channel => {
       const items = history.filter(m => m.topic_id === null).map(message => ({ kind: 'message' as const, message: { ...message, channel_id: channel } }))
-      return ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 3, has_more: false, items: [...items,
+      return ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 3, has_more: false, items: [...items,
         ...[...summaries.values()].map(topic => ({ kind: 'topic' as const, topic: { ...topic, latest_message: { ...topic.latest_message, channel_id: channel } } }))].sort((a, b) =>
         (a.kind === 'message' ? a.message.created_seq : a.topic.last_seq) - (b.kind === 'message' ? b.message.created_seq : b.topic.last_seq)) })
     }),

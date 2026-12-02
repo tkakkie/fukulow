@@ -50,12 +50,14 @@ function mountWorkspace(opts?: { withUnread?: boolean }) {
     { ...record(1, 'c2'), id: 'c2-m1', body: 'first in c2', sender: 'other' },
   ]
   net.timelines.c1 = ok({
+    authors: { identities: [] },
     history_generation: GEN,
     as_of_seq: 2,
     has_more: false,
     items: c1Msgs.map(message => ({ kind: 'message' as const, message })),
   })
   net.timelines.c2 = ok({
+    authors: { identities: [] },
     history_generation: GEN,
     as_of_seq: 1,
     has_more: false,
@@ -302,7 +304,7 @@ describe('retained windows UI (#1183)', () => {
       }
 
       const message = { ...record(2, 'c1'), id: 'c1-m2', version: 3, body: 'fresh from listTimeline', sender: 'other' }
-      timeline.resolve(ok({ history_generation: GEN, as_of_seq: 3, has_more: false, items: [{ kind: 'message', message }] }))
+      timeline.resolve(ok({ authors: { identities: [] }, history_generation: GEN, as_of_seq: 3, has_more: false, items: [{ kind: 'message', message }] }))
       await step()
       expect(w.rawSession.sync.get().channels.c1.subscription?.confirmed).toBe(subscribedFirst)
       expect(w.timelineCalls.filter(c => c === 'c1')).toHaveLength(2)

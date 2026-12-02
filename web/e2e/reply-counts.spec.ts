@@ -70,7 +70,7 @@ test('authoritative totals survive partial history and cold child navigation and
   for (let i = 0; i < 4; i++) children.push(await send(`既存の返信 ${i + 1}`, root.id))
   const child = children.at(-1)!
   // Only a child is loaded in main; the real count endpoint still returns the whole chain.
-  const timeline: components['schemas']['TimelinePage'] = { history_generation: root.history_generation, as_of_seq: children.at(-1)!.created_seq, has_more: false, items: [{ kind: 'message', message: child }] }
+  const timeline: components['schemas']['TimelinePage'] = { authors: { identities: [] }, history_generation: root.history_generation, as_of_seq: children.at(-1)!.created_seq, has_more: false, items: [{ kind: 'message', message: child }] }
   await page.route(url => url.pathname === `/api/v1/orgs/${org}/startup` &&
     url.searchParams.get('channel_id') === channel.id, async route => {
     const response = await secretSafe(() => route.fetch())

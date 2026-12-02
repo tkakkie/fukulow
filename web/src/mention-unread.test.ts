@@ -100,7 +100,7 @@ it('Move refetches Unread and Mention unread at a covering watermark and preserv
   const pending = c.unread.refresh(); await flush()
   const topic = { ...destination, first_seq: 1, message_count: 2 }
   c.unreadApi.getTopicSummary.mockResolvedValue(ok({ history_generation, as_of_seq: 4, topic }))
-  c.topicsApi.listTimeline.mockResolvedValue(ok({ history_generation, as_of_seq: 4, has_more: false, items: [{ kind: 'topic', topic }] }))
+  c.topicsApi.listTimeline.mockResolvedValue(ok({ authors: { identities: [] }, history_generation, as_of_seq: 4, has_more: false, items: [{ kind: 'topic', topic }] }))
   c.topicsApi.listTopicMessages.mockResolvedValue(ok({ history_generation, as_of_seq: 4, has_more: false, messages: [{ ...mentioned(1, 'T'), version: 4 }, mentioned(2, 'T')] }))
   c.handlers[0].onEvent(event)
   expect(c.unread.get('A')).toMatchObject({ unreadCount: null, mentionUnreadCount: null })
@@ -121,7 +121,7 @@ it('a Move can revive a held empty Topic without resetting its Unread or Mention
   const absent = { ok: false as const, kind: 'http' as const, status: 404, error: 'topic_not_found' }
   c.unreadApi.getTopicSummary.mockResolvedValue(absent)
   c.topicsApi.listTopicMessages.mockResolvedValue(absent)
-  c.topicsApi.listTimeline.mockResolvedValue(ok({ history_generation, as_of_seq: 4, has_more: false, items: [] }))
+  c.topicsApi.listTimeline.mockResolvedValue(ok({ authors: { identities: [] }, history_generation, as_of_seq: 4, has_more: false, items: [] }))
   c.rows[0] = row({ as_of_seq: 4 })
   c.handlers[0].onEvent({ ...moveEvent(4, 'id2'), source_topic_id: 'T', destination_topic_id: 'U' }); await flush()
   expect(c.unread.get('A').topics.T).toMatchObject({ position: 1, stopped: true, unreadCount: null, mentionUnreadCount: null })
@@ -129,7 +129,7 @@ it('a Move can revive a held empty Topic without resetting its Unread or Mention
   const revived = { ...source, latest_message: { ...mentioned(2, 'T'), version: 5 } }
   c.unreadApi.getTopicSummary.mockResolvedValue(ok({ history_generation, as_of_seq: 5, topic: revived }))
   c.topicsApi.listTopicMessages.mockResolvedValue(ok({ history_generation, as_of_seq: 5, has_more: false, messages: [revived.latest_message] }))
-  c.topicsApi.listTimeline.mockResolvedValue(ok({ history_generation, as_of_seq: 5, has_more: false, items: [{ kind: 'topic', topic: revived }] }))
+  c.topicsApi.listTimeline.mockResolvedValue(ok({ authors: { identities: [] }, history_generation, as_of_seq: 5, has_more: false, items: [{ kind: 'topic', topic: revived }] }))
   c.rows[0] = row({ as_of_seq: 5 })
   c.handlers[0].onEvent({ ...moveEvent(5, 'id2'), source_topic_id: 'U', destination_topic_id: 'T' }); await flush()
   expect(c.unread.get('A').topics.T).toMatchObject({ position: 1, stopped: false, unreadCount: 1, mentionUnreadCount: 1 })

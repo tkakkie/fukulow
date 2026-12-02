@@ -166,6 +166,7 @@ it('MessageBody links follow the roving tabindex of their MessageRow across conf
   const m1 = { ...record(1, 'c1'), body: '1件目 https://example.com/one' }
   const m2 = { ...record(2, 'c1'), body: '2件目 https://example.com/two' }
   net.timelines.c1 = ok({
+    authors: { identities: [] },
     history_generation: '00000000-0000-4000-8000-000000000515',
     as_of_seq: 2,
     has_more: false,

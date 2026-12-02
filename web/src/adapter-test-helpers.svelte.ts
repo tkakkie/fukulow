@@ -111,7 +111,7 @@ export function fakeNetwork() {
     }
     for (const topic of byTopic.values()) items.push({ kind: 'topic', topic })
     items.sort((a, b) => (a.kind === 'message' ? a.message.created_seq : a.topic.last_seq) - (b.kind === 'message' ? b.message.created_seq : b.topic.last_seq))
-    return { history_generation: '00000000-0000-4000-8000-000000000515',
+    return { authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515',
       as_of_seq: Math.max(channelId ? (caughtUp[channelId] ?? 0) : 0, page.messages.at(-1)?.created_seq ?? 0),
       has_more: page.has_more,
       items,

@@ -9,15 +9,20 @@ use sqlx::Row;
 use uuid::Uuid;
 
 use super::{
-    ListProjectionQuery, TimelineItem, TimelinePage, TopicPage, TopicSummary, TopicSummaryResponse,
+    ListProjectionQuery, TimelineItem, TimelinePage, TimelineProjection, TopicPage, TopicSummary,
+    TopicSummaryResponse,
 };
 use crate::{
     AppState,
     auth::{Auth, ErrorBody},
     channels,
     messages::{
-        MessageError, admission, check_visibility, history, mentions, no_store_json,
-        reject_dm_topics_scoped, row::message_from_row,
+        MessageError, admission,
+        authors::{AuthorIdentities, readable_identities},
+        check_visibility,
+        error::dm_error,
+        history, mentions, no_store_json, reject_dm_topics_scoped,
+        row::message_from_row,
     },
 };
 
@@ -279,12 +284,12 @@ pub(in crate::messages) async fn read_timeline<T>(
     auth: &Auth,
     channel: Uuid,
     query: ListProjectionQuery,
-    finish: impl AsyncFnOnce(&mut sqlx::PgConnection, TimelinePage) -> Result<T, MessageError>,
+    finish: impl AsyncFnOnce(&mut sqlx::PgConnection, TimelineProjection) -> Result<T, MessageError>,
 ) -> Result<T, MessageError> {
     read(state, auth, channel, query, false, None, async |tx, p| {
         finish(
             tx,
-            TimelinePage {
+            TimelineProjection {
                 history_generation: p.history_generation,
                 as_of_seq: p.w,
                 items: p.items,
@@ -316,7 +321,22 @@ pub async fn list_timeline(
 ) -> Result<Response, MessageError> {
     let Path((_, channel)) = path.map_err(|_| MessageError::InvalidInput)?;
     let Query(query) = query.map_err(|_| MessageError::InvalidInput)?;
-    let page = read_timeline(&state, &auth, channel, query, async |_, page| Ok(page)).await?;
+    let page = read_timeline(&state, &auth, channel, query, async |tx, projection| {
+        let authors = if projection.items.is_empty() {
+            AuthorIdentities {
+                identities: Vec::new(),
+            }
+        } else {
+            readable_identities(tx, &auth, &projection.senders())
+                .await
+                .map_err(dm_error)?
+        };
+        Ok(TimelinePage {
+            projection,
+            authors,
+        })
+    })
+    .await?;
     Ok(no_store_json(page))
 }
 

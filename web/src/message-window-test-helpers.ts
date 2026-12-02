@@ -19,7 +19,7 @@ export function windowClient(size = 1000, activity?: Activity) {
       mainQueries.push(query)
       const w = query.as_of_seq ?? records.at(-1)!.created_seq
       const rows = records.filter(m => m.created_seq <= w && m.created_seq < (query.before_position ?? Infinity))
-      return ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: w, has_more: rows.length > 50, items: rows.slice(-50).map(m => ({ kind: 'message', message: { ...m, channel_id: channel } })) })
+      return ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: w, has_more: rows.length > 50, items: rows.slice(-50).map(m => ({ kind: 'message', message: { ...m, channel_id: channel } })) })
     },
     async listTopics() { return ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: size, topics: [], has_more: false }) },
     async getTopicSummary(_channel, topic) { return ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: size, topic: summary(topic, size, size) }) },

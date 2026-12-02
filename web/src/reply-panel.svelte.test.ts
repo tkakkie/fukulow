@@ -70,7 +70,7 @@ describe('ReplyPanel states, paging, focus and scroll', () => {
     const r1 = { ...record(4, 'c1'), reply_to: m1.id, reply_root_id: m1.id, body: '既存の返信1' }
     const tr1 = { ...record(5, 'c1'), topic_id: 't-1', reply_to: tm1.id, reply_root_id: tm1.id, body: 'トピック内への返信1' }
 
-    net.timelines.c1 = ok({ history_generation: '00000000-0000-4000-8000-000000000515',
+    net.timelines.c1 = ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515',
       as_of_seq: 3,
       has_more: false,
       items: [
@@ -341,7 +341,7 @@ describe('ReplyPanel states, paging, focus and scroll', () => {
     const r1 = { ...record(2, 'c1'), reply_to: m1.id, reply_root_id: m1.id, body: '返信ページ1' }
     const r2 = { ...record(3, 'c1'), reply_to: m1.id, reply_root_id: m1.id, body: '返信ページ2' }
 
-    net.timelines.c1 = ok({ history_generation: '00000000-0000-4000-8000-000000000515',
+    net.timelines.c1 = ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515',
       as_of_seq: 1,
       has_more: false,
       items: [{ kind: 'message', message: m1 }],
@@ -540,7 +540,7 @@ describe('ReplyPanel states, paging, focus and scroll', () => {
     const m1 = { ...record(1, 'c1'), body: 'C9確認用ルート' }
     const r1 = { ...record(2, 'c1'), reply_to: m1.id, reply_root_id: m1.id, body: 'C9確認用返信' }
 
-    net.timelines.c1 = ok({ history_generation: '00000000-0000-4000-8000-000000000515',
+    net.timelines.c1 = ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515',
       as_of_seq: 1,
       has_more: false,
       items: [{ kind: 'message', message: m1 }],
@@ -758,7 +758,7 @@ describe('ReplyPanel states, paging, focus and scroll', () => {
     const rDesc2 = { ...record(3, 'c1'), id: 'cold-desc-2', reply_to: rDesc1.id, reply_root_id: mRoot.id, body: '未ロードの子孫返信2' }
     const mRecent = { ...record(10, 'c1'), id: 'recent-10', body: '最新タイムラインメッセージ' }
 
-    net.timelines.c1 = ok({ history_generation: '00000000-0000-4000-8000-000000000515',
+    net.timelines.c1 = ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515',
       as_of_seq: 10,
       has_more: true,
       items: [{ kind: 'message', message: mRecent }],
@@ -933,7 +933,7 @@ describe('ReplyPanel states, paging, focus and scroll', () => {
     const r1 = { ...record(2, 'c1'), id: 'r-1', reply_to: mRoot.id, reply_root_id: mRoot.id, body: '子返信1' }
     const r2 = { ...record(3, 'c1'), id: 'r-2', reply_to: r1.id, reply_root_id: mRoot.id, body: '孫返信2' }
 
-    net.timelines.c1 = ok({ history_generation: '00000000-0000-4000-8000-000000000515',
+    net.timelines.c1 = ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515',
       as_of_seq: 1,
       has_more: false,
       items: [{ kind: 'message', message: mRoot }],
@@ -1131,7 +1131,7 @@ describe('ReplyPanel states, paging, focus and scroll', () => {
     const m1 = { ...record(1, 'c1'), body: 'スクロール検証ルート' }
     const r1 = { ...record(2, 'c1'), reply_to: m1.id, reply_root_id: m1.id, body: '初期返信' }
 
-    net.timelines.c1 = ok({ history_generation: '00000000-0000-4000-8000-000000000515',
+    net.timelines.c1 = ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515',
       as_of_seq: 2,
       has_more: false,
       items: [
@@ -1297,7 +1297,7 @@ describe('ReplyPanel states, paging, focus and scroll', () => {
     net.socket.onReady()
 
     const topicRoot = { ...record(1, 'c1'), id: 'topic-root-1', topic_id: 't-1', body: 'トピック内ルート' }
-    net.timelines.c1 = ok({ history_generation: '00000000-0000-4000-8000-000000000515',
+    net.timelines.c1 = ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515',
       as_of_seq: 1,
       has_more: false,
       items: [],

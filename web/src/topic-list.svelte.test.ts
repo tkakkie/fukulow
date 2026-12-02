@@ -27,7 +27,7 @@ describe('Topic summary lines, TopicList and TopicView states', () => {
 
     const m1 = { ...record(1, 'c1'), id: 'm-1', sender: 'other', body: 'タイムライン既知トピック', topic_id: 't-known' }
     const m2 = { ...record(2, 'c1'), id: 'm-2', sender: 'other', body: '一覧で取得される古いトピック', topic_id: 't-older' }
-    net.timelines.c1 = ok({ history_generation: HISTORY_GENERATION,
+    net.timelines.c1 = ok({ authors: { identities: [] }, history_generation: HISTORY_GENERATION,
       as_of_seq: 2,
       has_more: true,
       items: [
@@ -115,7 +115,7 @@ describe('Topic summary lines, TopicList and TopicView states', () => {
     const sessionModel = createTopicWorkspaceSession(rawSession)
 
     const m1 = { ...record(1, 'c1'), id: 'm-1', sender: 'other', body: 'root', topic_id: null }
-    net.timelines.c1 = ok({ history_generation: HISTORY_GENERATION, as_of_seq: 1, has_more: false, items: [{ kind: 'message', message: m1 }] })
+    net.timelines.c1 = ok({ authors: { identities: [] }, history_generation: HISTORY_GENERATION, as_of_seq: 1, has_more: false, items: [{ kind: 'message', message: m1 }] })
     net.topicLists.c1 = ok({ history_generation: HISTORY_GENERATION, as_of_seq: 1, has_more: false, topics: [] })
 
     net.socket.onReady()
@@ -198,7 +198,7 @@ describe('Topic summary lines, TopicList and TopicView states', () => {
     const sessionModel = createTopicWorkspaceSession(rawSession)
 
     const m1 = { ...record(1, 'c1'), id: 'm-1', sender: 'other', body: 'root', topic_id: null }
-    net.timelines.c1 = ok({ history_generation: HISTORY_GENERATION, as_of_seq: 1, has_more: false, items: [{ kind: 'message', message: m1 }] })
+    net.timelines.c1 = ok({ authors: { identities: [] }, history_generation: HISTORY_GENERATION, as_of_seq: 1, has_more: false, items: [{ kind: 'message', message: m1 }] })
     net.topicLists.c1 = ok({ history_generation: HISTORY_GENERATION, as_of_seq: 1, has_more: false, topics: [] })
 
     net.socket.onReady()
