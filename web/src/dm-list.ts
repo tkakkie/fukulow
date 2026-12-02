@@ -1,25 +1,31 @@
-import type { Dm, DmChanges, DmList } from './api-schema'
-import { createDmFence, DmFenceDecision as Decision, type DmPeerBlock, type DmRowEffect, type DmRowsView } from './dm-fence-wasm'
+import {
+  DmBaselineChange as Baseline, DmFenceDecision as Decision, DmFenceInput as Input,
+  DmRowEffect as Tag, WasmDmFence,
+} from '../wasm/fukulow_client_core'
+import type { Dm, DmChanges, DmDiscovery, DmList } from './api-schema'
 
-export type { DmRow } from './dm-fence-wasm'
+export { Decision as DmFenceDecision }
 
-export type DmLane = 'delta' | 'coverage' | 'held' | 'browse' | 'recovery'
-type Lane = { cursor?: string; pending: boolean; done: boolean; retryAt: number; attempt: number; stopped: boolean; error: boolean }
+export type DmPeerBlock = 'dm_peer_deactivated' | 'dm_peer_access_lapsed'
+export type DmRow = { identity: DmDiscovery; baseline?: Dm }
+export type DmRowEffect =
+  | { type: 'baseline'; dm: Dm; replace: boolean }
+  | { type: 'drop'; id: string }
+  | { type: 'processed'; identity: DmDiscovery }
+  | { type: 'recovered'; id: string }
+
+const lanes = ['delta', 'coverage', 'held', 'browse', 'recovery'] as const
+export type DmLane = typeof lanes[number]
 export type DmRequest = { id: number; lane: DmLane; cursor?: string; ids?: string[]; recoveryPeer?: string }
-export type DmListState = DmRowsView & {
-  lanes: Record<DmLane, Lane>; round: string[][]; needsRound: boolean
-  budget: number; discoveryUsed: DmLane[]; sharedUsed: DmLane[]; rotation: number
-  request?: DmRequest; queued: boolean; paused: boolean; closed: boolean
-  recoveryPeer?: string; recovered?: string; recoveryAbsent: boolean; recoveryRenewed: boolean
+type LaneView = { cursor?: string; retryAt: number; attempt: number; pending: boolean; done: boolean; stopped: boolean; error: boolean }
+export type DmListState = {
+  rows: DmRow[]; selected: string | null; sendBlocks: Record<string, DmPeerBlock>
+  lanes: Record<DmLane, LaneView>; round: string[][]
+  budget: number; request?: DmRequest; queued: boolean; paused: boolean; closed: boolean
+  recoveryPeer?: string; recovered?: string; recoveryAbsent: boolean
   status: 'loading' | 'ready' | 'error'; error: boolean
-  // One notice-driven delta beyond the run allowance once the run's delta slot is spent (P-D5, #956).
   noticeDelta: 'idle' | 'armed' | 'spent'
 }
-const lane = (pending = false): Lane => ({ pending, done: false, retryAt: 0, attempt: 0, stopped: false, error: false })
-const dmListState = (paused: boolean): DmListState => ({ rows: [], selected: null,
-  lanes: { delta: lane(true), coverage: lane(true), held: lane(), browse: lane(), recovery: lane() },
-  round: [], needsRound: true, budget: 5, discoveryUsed: [], sharedUsed: [], rotation: 0,
-  queued: false, paused, closed: false, recoveryAbsent: false, recoveryRenewed: false, status: 'loading', error: false, noticeDelta: 'idle', sendBlocks: {} })
 
 export type DmInput =
   | { type: 'demand'; boundary: boolean; periodic?: boolean; notice?: boolean; replace: string[] }
@@ -32,201 +38,194 @@ export type DmInput =
   | { type: 'pause' | 'resume' | 'close' | 'history_reset' }
   | { type: 'wake'; now: number }
   | { type: 'result'; request: DmRequest; data: DmChanges | DmList }
-  | { type: 'failure'; request: DmRequest; retryAt: number; terminal: boolean; stop?: boolean }
+  | { type: 'failure'; request: DmRequest; now: number; after: number; draw: number; terminal: boolean; stop?: boolean }
   | { type: 'open_failure'; id: number; stop: boolean }
 
 export type DmEffect = DmRowEffect | { type: 'request'; request: DmRequest } | { type: 'close' }
 
-const shared: DmLane[] = ['held', 'browse', 'recovery']
-const discovery: DmLane[] = ['delta', 'coverage']
-function freezeRound(s: DmListState) {
-  const retained = new Set(s.rows.map(row => row.identity.id))
-  while (s.round.length && !s.round[0]!.some(id => retained.has(id))) s.round.shift()
-  if (s.round.length || !s.needsRound) return
-  const ids = s.rows.map(r => r.identity.id)
-  for (let i = 0; i < ids.length; i += 50) s.round.push(ids.slice(i, i + 50))
-  s.needsRound = false
-  s.lanes.held.pending = s.round.length > 0
-}
-const noticeDelta = (s: DmListState) => s.noticeDelta === 'armed' && s.lanes.delta.pending && !s.lanes.delta.stopped
-function nextLane(s: DmListState, now: number): { lane: DmLane; extra: boolean } | undefined {
-  if (s.request || s.paused || s.closed) return
-  const eligible = (name: DmLane) => s.lanes[name].pending && !s.lanes[name].stopped && s.lanes[name].retryAt <= now
-  if (s.budget) for (const name of discovery) if (!s.discoveryUsed.includes(name) && eligible(name)) return { lane: name, extra: false }
-  if (noticeDelta(s) && s.lanes.delta.retryAt <= now) return { lane: 'delta', extra: true }
-  if (!s.budget || s.sharedUsed.length >= 3) return
-  freezeRound(s)
-  const order = [...shared.slice(s.rotation), ...shared.slice(0, s.rotation)]
-  const lane = order.find(name => eligible(name) && !s.sharedUsed.includes(name)) ?? order.find(eligible)
-  return lane && { lane, extra: false }
-}
-export function dmNextWake(s: DmListState, now: number): number | undefined {
-  if (s.paused || s.closed || s.request) return
-  if (!s.budget) return noticeDelta(s) ? Math.max(now, s.lanes.delta.retryAt) : undefined
-  const allowed = (name: DmLane) => name === 'delta' || name === 'coverage' ? !s.discoveryUsed.includes(name) : s.sharedUsed.length < 3
-  const times = [...discovery, ...shared].filter(name => allowed(name) && s.lanes[name].pending && !s.lanes[name].stopped).map(name => Math.max(now, s.lanes[name].retryAt))
-  if (noticeDelta(s)) times.push(Math.max(now, s.lanes.delta.retryAt))
-  if (s.needsRound && !s.round.length && s.rows.length && s.sharedUsed.length < 3 && !s.lanes.held.stopped) times.push(Math.max(now, s.lanes.held.retryAt))
-  return times.length ? Math.min(...times) : undefined
-}
-
 export function createDmList(paused = false) {
-  const fence = createDmFence(paused)
-  let state = dmListState(paused)
+  const core = new WasmDmFence(paused)
+  const slots = new Map<string, number>(), ids = new Map<number, string>()
+  const free: number[] = []
+  let cursorKey = 0
+  let cursors = new Map<number, string>()
+  let state: DmListState
+
+  function slot(id: string): number {
+    const existing = slots.get(id)
+    if (existing !== undefined) return existing
+    const value = free.pop() ?? slots.size + 1
+    slots.set(id, value); ids.set(value, id)
+    return value
+  }
+
+  function encode(dm: DmDiscovery | Dm, peer = 0) {
+    return [slot(dm.id), Number(dm.peer.active), peer, ...('as_of_seq' in dm
+      ? [dm.as_of_seq, dm.read_seq, dm.unread_count, dm.main_unread_count, dm.mention_unread_count]
+      : [-1, 0, 0, 0, 0])]
+  }
+
+  const call = (code: Input, fields: number[] = []) => core.step(code, new Float64Array(fields))
+
+  function apply(code: Input, output: Float64Array, entries: readonly (DmDiscovery | Dm)[] = [], incoming?: [number, string]) {
+    const decision: Decision = output[output.length - 1]
+    const [ticket, lane, batchLength] = output
+    let i = 3 + batchLength
+    const batch = output.subarray(3, i)
+    const roundLength = output[i++]
+    const frozen = new Set(output.subarray(i, i + roundLength))
+    const round = Array.from(frozen, id => ids.get(id)!)
+    i += roundLength
+
+    const peer = output[i++], recovered = output[i++]
+    const view: DmListState = {
+      rows: state?.rows ?? [],
+      selected: state?.selected ?? null,
+      sendBlocks: { ...state?.sendBlocks },
+      request: state?.request,
+      closed: state?.closed ?? false,
+      recoveryPeer: ids.get(peer),
+      recovered: ids.get(recovered),
+      recoveryAbsent: Boolean(output[i++]),
+      queued: Boolean(output[i++]),
+      paused: Boolean(output[i++]),
+      status: (['loading', 'ready', 'error'] as const)[output[i++]],
+      budget: output[i++],
+      noticeDelta: (['idle', 'armed', 'spent'] as const)[output[i++]],
+      round: [],
+      lanes: {} as DmListState['lanes'],
+      error: false,
+    }
+    for (let start = 0; start < round.length; start += 50) view.round.push(round.slice(start, start + 50))
+
+    const nextCursors = new Map<number, string>()
+    // Each flag occupies five bits in lane order.
+    const flags = output[i++]
+    for (let index = 0; index < lanes.length; index++) {
+      const name = lanes[index]
+      const key = output[i++], retryAt = output[i++], attempt = output[i++]
+      const laneFlags = flags >>> index
+      const cursor = key === incoming?.[0] ? incoming[1] : cursors.get(key)
+      if (cursor !== undefined) nextCursors.set(key, cursor)
+      const error = Boolean(laneFlags & (1 << 15))
+      view.error ||= error
+      view.lanes[name] = { cursor, retryAt, attempt, pending: Boolean(laneFlags & 1), done: Boolean(laneFlags & (1 << 5)), stopped: Boolean(laneFlags & (1 << 10)), error }
+    }
+    cursors = nextCursors
+
+    const effects: DmEffect[] = []
+    const rows = new Map(view.rows.map(row => [row.identity.id, row]))
+    while (i < output.length - 1) {
+      const tag: Tag = output[i++]
+      const key = output[i++]
+      if (tag === Tag.Row) {
+        const dm = entries[key]!
+        const change: Baseline = output[i++]
+        const { id, kind, peer } = dm
+        const identity = { id, kind, peer }
+        const previous = rows.get(id)
+        const accepted = (change === Baseline.Replace || change === Baseline.Merge) && 'as_of_seq' in dm
+        rows.set(id, { identity, baseline: accepted ? dm : previous?.baseline })
+        if (code !== Input.Opened) effects.push({ type: 'processed', identity: dm })
+        if (accepted) effects.push({ type: 'baseline', dm, replace: change === Baseline.Replace })
+        if (code === Input.Opened) effects.push({ type: 'processed', identity })
+        continue
+      }
+      const id = ids.get(key)!
+      switch (tag) {
+        case Tag.Select:
+          view.selected = key === 0 ? null : id
+          break
+        case Tag.Invalidate:
+          rows.set(id, { ...rows.get(id)!, baseline: undefined })
+          effects.push({ type: 'drop', id })
+          break
+        case Tag.Drop:
+          rows.delete(id)
+          delete view.sendBlocks[id]
+          effects.push({ type: 'drop', id })
+          break
+        case Tag.Block: {
+          const block = output[i++]
+          if (block === 0) delete view.sendBlocks[id]
+          else view.sendBlocks[id] = block === 1 ? 'dm_peer_deactivated' : 'dm_peer_access_lapsed'
+          break
+        }
+        case Tag.Recovered:
+          view.selected = id
+          effects.push({ type: 'recovered', id })
+          break
+      }
+    }
+
+    if (decision === Decision.Reset) view.sendBlocks = {}
+    view.closed ||= decision === Decision.Close
+    view.rows = [...rows.values()]
+    if (view.closed || decision === Decision.Reset || decision === Decision.Apply && code === Input.Pause
+      || decision !== Decision.Ignore && (code === Input.Page || code === Input.ListFailed)) {
+      view.request = undefined
+    }
+    if (code === Input.Wake && ticket) {
+      const name = lanes[lane]
+      const request: DmRequest = { id: ticket, lane: name,
+        cursor: view.lanes[name].cursor,
+        ...(batchLength ? { ids: Array.from(batch, id => ids.get(id)!) } : {}),
+        ...(name === 'recovery' ? { recoveryPeer: view.recoveryPeer } : {}),
+      }
+      view.request = request
+      effects.push({ type: 'request', request })
+    }
+    if (decision === Decision.Close) effects.push({ type: 'close' })
+    for (const [id, value] of slots) {
+      if (id === view.selected || rows.has(id) || Object.hasOwn(view.sendBlocks, id)
+        || frozen.has(value) || value === peer || value === recovered) continue
+      slots.delete(id); ids.delete(value); free.push(value)
+    }
+    state = view
+    return { state, effects, decision }
+  }
+
+  function step(input: DmInput) {
+    switch (input.type) {
+      case 'demand':
+        return apply(Input.Demand, call(Input.Demand, [
+          Number(input.boundary), Number(input.periodic === true), Number(input.notice === true),
+          ...(input.boundary ? state.rows.filter(row => input.replace.includes(row.identity.id)).map(row => slot(row.identity.id)) : []),
+        ]))
+      case 'select': return apply(Input.Select, call(Input.Select, [input.id === null ? 0 : slot(input.id)]))
+      case 'browse': return apply(Input.Browse, call(Input.Browse))
+      case 'recover': return apply(Input.Recover, call(Input.Recover, [slot(input.peer), Number(input.renewed === true)]))
+      case 'opened': return apply(Input.Opened, call(Input.Opened, [input.id, Number(input.renewed === true), ...encode(input.dm)]), [input.dm])
+      case 'peer_refusal': return apply(Input.PeerRefusal, call(Input.PeerRefusal, [slot(input.id), input.error === 'dm_peer_deactivated' ? 1 : 2]))
+      case 'access': return apply(Input.Access, call(Input.Access, [slot(input.id), Number(input.revoked)]))
+      case 'pause': return apply(Input.Pause, call(Input.Pause))
+      case 'resume': return apply(Input.Resume, call(Input.Resume))
+      case 'close': return apply(Input.Close, call(Input.Close))
+      case 'history_reset': return apply(Input.Reset, call(Input.Reset))
+      case 'wake': return apply(Input.Wake, call(Input.Wake, [input.now]))
+      case 'result': {
+        const { dms, next_cursor: cursor } = input.data
+        const key = cursor === null ? 0 : ++cursorKey
+        const done = 'caught_up' in input.data ? input.data.caught_up : cursor === null
+        const fields = [input.request.id, key, Number(done), ...dms.flatMap(dm => encode(dm, slots.get(dm.peer.id)))]
+        return apply(Input.Page, call(Input.Page, fields), dms, cursor === null ? undefined : [key, cursor])
+      }
+      case 'failure':
+        return apply(Input.ListFailed, call(Input.ListFailed, [
+          input.request.id, Number(input.stop === true), Number(input.terminal), input.now, input.after, input.draw,
+        ]))
+      case 'open_failure': return apply(Input.OpenFailed, call(Input.OpenFailed, [input.id, Number(input.stop)]))
+    }
+  }
+
+  apply(Input.View, call(Input.View))
   return {
     get: () => state,
-    nextWake: (now: number) => dmNextWake(state, now),
-    startOpen: fence.startOpen,
-    step(input: DmInput) {
-      const result = stepDmList(fence, state, input)
-      state = result.state
-      return result
+    nextWake(now: number) {
+      const next = core.next_wake(now)
+      return next === Infinity ? undefined : next
     },
+    startOpen: () => call(Input.StartOpen)[0] || undefined,
+    step,
   }
-}
-
-/** Schedule discovery work using the retained view from the DM core. */
-function stepDmList(fence: ReturnType<typeof createDmFence>, state: DmListState, input: DmInput):
-  { state: DmListState; effects: DmEffect[]; decision?: Decision } {
-  // Copy mutable scheduling state and the peer-block view.
-  const s: DmListState = { ...state,
-    lanes: { delta: { ...state.lanes.delta }, coverage: { ...state.lanes.coverage }, held: { ...state.lanes.held },
-      browse: { ...state.lanes.browse }, recovery: { ...state.lanes.recovery } },
-    round: [...state.round], discoveryUsed: [...state.discoveryUsed], sharedUsed: [...state.sharedUsed], sendBlocks: { ...state.sendBlocks } }
-  const effects: DmEffect[] = []
-  let decision: Decision | undefined
-  if (s.closed) return { state, effects, decision: Decision.Ignore }
-  const demand = () => {
-    for (const l of Object.values(s.lanes)) l.stopped = false
-    s.lanes.delta.pending = true; s.lanes.coverage.pending = true; s.needsRound = true
-    if (s.request) s.queued = true
-  }
-  const close = () => {
-    s.closed = true
-    s.request = undefined
-    effects.push({ type: 'close' })
-  }
-  switch (input.type) {
-    case 'history_reset': {
-      const reset = fence.reset(s)
-      if (reset.decision === Decision.Reset) {
-        return { state: { ...dmListState(true), selected: s.selected }, effects: reset.effects }
-      }
-      break
-    }
-    case 'demand':
-      if (input.boundary) effects.push(...fence.replace(s, input.replace).effects)
-      if (input.periodic) {
-        s.budget = 5; s.discoveryUsed = []; s.sharedUsed = []; s.rotation = (s.rotation + 1) % 3; s.noticeDelta = 'idle'
-      }
-      // A notice after this run's delta slot (spent or in flight) may be served once without waiting for O5.
-      if (input.notice && s.noticeDelta === 'idle' && s.discoveryUsed.includes('delta')) s.noticeDelta = 'armed'
-      demand(); break
-    case 'pause':
-      if (fence.pause() === Decision.Apply) { s.paused = true; s.request = undefined; s.queued = false }
-      break
-    case 'resume':
-      if (fence.resume() === Decision.Apply) { s.paused = false; demand() }
-      break
-    case 'close':
-      if (fence.close() === Decision.Close) close()
-      break
-    case 'select':
-      fence.select(s, input.id)
-      break
-    case 'browse':
-      s.lanes.browse.stopped = false
-      if (!s.lanes.browse.done) s.lanes.browse.pending = true
-      break
-    case 'recover':
-      if (s.recoveryPeer !== input.peer || s.recovered || s.recoveryAbsent) { fence.boundary(); s.lanes.recovery = lane(true) }
-      s.recoveryPeer = input.peer; s.recovered = undefined; s.recoveryAbsent = false
-      s.recoveryRenewed = input.renewed === true
-      s.lanes.recovery.stopped = false
-      s.lanes.recovery.pending = true
-      break
-    case 'opened': {
-      const result = fence.opened(s, input.id, input.dm, input.renewed === true)
-      decision = result.decision
-      if (decision === Decision.Apply) {
-        s.needsRound = true
-        effects.push(...result.effects)
-      }
-      break
-    }
-    case 'peer_refusal':
-      fence.refuse(s, input.id, input.error)
-      break
-    case 'access':
-      effects.push(...fence.access(s, input.id, input.revoked).effects)
-      demand(); break
-    case 'wake': {
-      const next = nextLane(s, input.now)
-      if (!next) break
-      const name = next.lane
-      const l = s.lanes[name]
-      const id = fence.startList()
-      if (id === undefined) break
-      const held = name === 'held' ? new Set(s.rows.map(row => row.identity.id)) : undefined
-      const request: DmRequest = { id, lane: name,
-        ...(l.cursor === undefined ? {} : { cursor: l.cursor }),
-        ...(held ? { ids: s.round[0]!.filter(id => held.has(id)) } : {}),
-        ...(name === 'recovery' ? { recoveryPeer: s.recoveryPeer } : {}),
-      }
-      if (next.extra) s.noticeDelta = 'spent'
-      else {
-        if (name === 'delta' || name === 'coverage') s.discoveryUsed.push(name)
-        else s.sharedUsed.push(name)
-        s.budget--
-      }
-      s.request = request; s.queued = false
-      effects.push({ type: 'request', request }); break
-    }
-    case 'failure': {
-      decision = fence.failList(input.request.id, input.stop === true)
-      if (decision === Decision.Ignore) break
-      s.request = undefined
-      const l = s.lanes[input.request.lane]
-      l.retryAt = input.retryAt; l.attempt++; l.stopped = input.terminal; l.error = true
-      s.status = 'error'; s.error = true
-      if (decision === Decision.Close) close()
-      break
-    }
-    case 'open_failure':
-      decision = fence.failOpen(input.id, input.stop)
-      if (decision === Decision.Close) close()
-      break
-    case 'result': {
-      const q = input.request
-      const recoveryPeer = q.lane === 'recovery' && q.recoveryPeer === s.recoveryPeer ? s.recoveryPeer : undefined
-      const page = fence.page(s, q.id, input.data.dms, q.lane === 'held' ? q.ids ?? [] : [], recoveryPeer, s.recoveryRenewed)
-      if (page.decision === Decision.Ignore) break
-      s.request = undefined
-      if (page.decision === Decision.Stale) { s.queued = true; break }
-      const l = s.lanes[q.lane]
-      l.attempt = 0; l.retryAt = 0; l.error = page.rejected
-      if (page.inserted || page.rejected) s.needsRound = true
-      for (const effect of page.effects) {
-        if (effect.type === 'recovered') {
-          s.recovered = effect.id; l.done = true; l.pending = false
-        }
-        effects.push(effect)
-      }
-      if (q.lane === 'held') {
-        s.round.shift(); l.pending = s.round.length > 0
-      } else {
-        if ((q.lane === 'browse' || q.lane === 'recovery') && l.cursor !== q.cursor) break
-        l.cursor = input.data.next_cursor ?? undefined
-        // A notice that armed the notice delta while this delta was in flight still gets it.
-        if ('caught_up' in input.data) { l.done = input.data.caught_up; l.pending = q.lane === 'delta' && s.noticeDelta === 'armed' }
-        else { l.done = input.data.next_cursor === null; l.pending = q.lane === 'recovery' && !l.done && !s.recovered }
-        if (q.lane === 'recovery' && l.done && !s.recovered) s.recoveryAbsent = true
-      }
-      s.status = 'ready'
-      break
-    }
-  }
-  s.error = Object.values(s.lanes).some(l => l.error)
-  if (s.error) s.status = 'error'
-  return { state: s, effects, decision }
 }

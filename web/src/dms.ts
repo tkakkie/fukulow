@@ -1,8 +1,7 @@
 import { completeCountFields } from './unread-counts'
 import { createActivityTarget, type Activity, type ActivityTarget, type Invalidation } from './activity'
 import * as api from './api'
-import { createDmList, type DmInput, type DmRequest } from './dm-list'
-import { DmFenceDecision as Decision } from './dm-fence-wasm'
+import { createDmList, DmFenceDecision as Decision, type DmInput, type DmRequest } from './dm-list'
 
 export type DmsApi = {
   list(query: api.DmListQuery, signal: AbortSignal): Promise<api.Result<api.DmList>>
@@ -88,9 +87,10 @@ export function createDms(options: {
     accept(value) { if (value) dispatch({ type: 'result', ...value }) },
     error(result) {
       if (!active) return
-      const attempt = list.get().lanes[active.lane].attempt
-      const cap = Math.min(30_000, 1000 * 2 ** Math.min(attempt, 5))
-      dispatch({ type: 'failure', request: active, retryAt: Date.now() + Math.max(result.retryAfterMs ?? 0, cap / 2 + random() * cap / 2), terminal: !retryable(result), stop: terminal(result) })
+      const now = Date.now()
+      const after = Math.min(result.retryAfterMs ?? 0, Number.MAX_SAFE_INTEGER - now)
+      dispatch({ type: 'failure', request: active, now, after, draw: random(),
+        terminal: !retryable(result), stop: terminal(result) })
     },
     settled() { active = undefined; plan() },
   })

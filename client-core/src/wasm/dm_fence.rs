@@ -1,21 +1,21 @@
 //! Bounded numeric bridge for DM discovery transitions.
 
 use crate::dm_fence::{
-    Baseline, BaselineChange, Block, Decision, DmFence, Effect, Input, Recovery, RequestKind, Slot,
-    Token,
+    Baseline, BaselineChange, Block, Decision, DmFence, Effect, HELD, Input, RequestKind, Retry,
+    Slot, Token,
 };
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
 #[derive(Clone, Copy)]
 pub enum DmFenceInput {
-    Boundary,
+    Demand,
     Access,
     Pause,
     Resume,
     Close,
     Reset,
-    StartList,
+    Wake,
     StartOpen,
     Page,
     Opened,
@@ -23,6 +23,9 @@ pub enum DmFenceInput {
     OpenFailed,
     Select,
     PeerRefusal,
+    Browse,
+    Recover,
+    View,
 }
 
 #[wasm_bindgen]
@@ -81,10 +84,14 @@ fn flag(value: f64) -> Result<bool, InvalidFenceInput> {
     }
 }
 
-fn entry(fields: &[f64]) -> Result<crate::dm_fence::Entry, InvalidFenceInput> {
-    let &[id, active, recovery, as_of, read, unread, main, mention] = fields else {
-        return Err(InvalidFenceInput);
-    };
+#[inline(never)]
+fn request_id(value: Token) -> bool {
+    value > 0.0 && token(value)
+}
+
+fn entry(
+    &[id, active, peer, as_of, read, unread, main, mention]: &[f64; 8],
+) -> Result<crate::dm_fence::Entry, InvalidFenceInput> {
     let baseline = if as_of == -1.0 && [read, unread, main, mention] == [0.0; 4] {
         None
     } else {
@@ -103,12 +110,7 @@ fn entry(fields: &[f64]) -> Result<crate::dm_fence::Entry, InvalidFenceInput> {
         slot: slot(id)?,
         active: flag(active)?,
         baseline,
-        recovery: match recovery {
-            0.0 => Recovery::None,
-            1.0 => Recovery::Match,
-            2.0 => Recovery::Renewed,
-            _ => return Err(InvalidFenceInput),
-        },
+        peer: if peer == 0.0 { 0 } else { slot(peer)? },
     })
 }
 
@@ -120,12 +122,22 @@ fn decode<'a>(
 ) -> Result<Input<'a>, InvalidFenceInput> {
     use DmFenceInput as Code;
     Ok(match (code, fields) {
-        (Code::Boundary, fields) if fields.len() <= 200 => {
-            for &id in fields {
+        (Code::Demand, &[boundary, periodic, notice, ref ids @ ..])
+            if ids.len() <= 200 && (boundary == 1.0 || ids.is_empty()) =>
+        {
+            for &id in ids {
                 slots.push(slot(id)?);
             }
-            Input::Boundary(slots)
+            Input::Demand {
+                replace: flag(boundary)?.then_some(&slots[..]),
+                periodic: flag(periodic)?,
+                notice: flag(notice)?,
+            }
         }
+        (Code::View, []) => Input::View,
+        (Code::Browse, []) => Input::Browse,
+        (Code::Recover, &[peer, renewed]) => Input::Recover(slot(peer)?, flag(renewed)?),
+        (Code::Wake, &[now]) if token(now) => Input::Wake(now),
         (Code::Access, &[id, revoked]) => Input::Access {
             slot: slot(id)?,
             revoked: flag(revoked)?,
@@ -143,33 +155,27 @@ fn decode<'a>(
         (Code::Resume, []) => Input::Resume,
         (Code::Close, []) => Input::Close,
         (Code::Reset, []) => Input::Reset,
-        (Code::StartList, []) => Input::Start(RequestKind::List),
         (Code::StartOpen, []) => Input::Start(RequestKind::Open),
-        (Code::Page, &[id, count, ref rest @ ..])
-            if id > 0.0 && token(id) && token(count) && count <= 50.0 =>
+        (Code::Page, &[id, cursor, done, ref rows @ ..])
+            if request_id(id) && token(cursor) && rows.len() <= 50 * 8 =>
         {
-            let (rows, held) = rest
-                .split_at_checked(count as usize * 8)
-                .ok_or(InvalidFenceInput)?;
-            if held.len() > 50 {
+            let (rows, partial) = rows.as_chunks::<8>();
+            if !partial.is_empty() {
                 return Err(InvalidFenceInput);
             }
-            let (rows, _) = rows.as_chunks::<8>();
             for fields in rows {
                 entries.push(entry(fields)?);
-            }
-            for &id in held {
-                slots.push(slot(id)?);
             }
             Input::Page {
                 id,
                 entries,
-                held: slots,
+                cursor,
+                done: flag(done)?,
             }
         }
-        (Code::Opened, &[id, renewed, ref row @ ..]) if id > 0.0 && token(id) => {
-            let entry = entry(row)?;
-            if entry.baseline.is_none() || entry.recovery != Recovery::None {
+        (Code::Opened, &[id, renewed, ref row @ ..]) if request_id(id) => {
+            let entry = entry(row.try_into().map_err(|_| InvalidFenceInput)?)?;
+            if entry.baseline.is_none() || entry.peer != 0 {
                 return Err(InvalidFenceInput);
             }
             Input::Opened {
@@ -178,15 +184,25 @@ fn decode<'a>(
                 renewed: flag(renewed)?,
             }
         }
-        (Code::ListFailed | Code::OpenFailed, &[id, terminal]) if id > 0.0 && token(id) => {
+        (Code::OpenFailed, &[id, terminal]) if request_id(id) => Input::Failed {
+            kind: RequestKind::Open,
+            id,
+            terminal: flag(terminal)?,
+            retry: None,
+        },
+        (Code::ListFailed, &[id, terminal, refused, now, after, draw])
+            if request_id(id) && token(now) && token(after) && (0.0..=1.0).contains(&draw) =>
+        {
             Input::Failed {
-                kind: if matches!(code, Code::ListFailed) {
-                    RequestKind::List
-                } else {
-                    RequestKind::Open
-                },
+                kind: RequestKind::List,
                 id,
                 terminal: flag(terminal)?,
+                retry: Some(Retry {
+                    now,
+                    after,
+                    draw,
+                    refused: flag(refused)?,
+                }),
             }
         }
         _ => return Err(InvalidFenceInput),
@@ -203,23 +219,50 @@ impl WasmDmFence {
         Self(DmFence::new(paused))
     }
 
+    pub fn next_wake(&self, now: f64) -> Result<f64, JsValue> {
+        if !token(now) {
+            return Err(invalid_input(InvalidFenceInput));
+        }
+        Ok(self.0.next_wake(now))
+    }
+
     pub fn step(&mut self, code: DmFenceInput, fields: &[f64]) -> Result<Vec<f64>, JsValue> {
         let mut entries = Vec::new();
         let mut slots = Vec::new();
         let effects = self
             .0
             .step(decode(code, fields, &mut entries, &mut slots).map_err(invalid_input)?);
-        let mut encoded = Vec::new();
-        if effects.ticket != 0.0 {
-            encoded.push(effects.ticket);
+        let schedule = &self.0.schedule;
+        let batch =
+            if matches!(code, DmFenceInput::Wake) && effects.ticket != 0.0 && schedule.lane == HELD
+            {
+                &schedule.batch[..]
+            } else {
+                &[]
+            };
+        let mut encoded = vec![effects.ticket, schedule.lane as f64, batch.len() as f64];
+        encoded.extend(batch.iter().copied().map(f64::from));
+        encoded.push(schedule.round().len() as f64);
+        encoded.extend(schedule.round().iter().copied().map(f64::from));
+        encoded.extend_from_slice(&[
+            f64::from(schedule.peer),
+            f64::from(schedule.recovered),
+            f64::from(schedule.absent),
+            f64::from(schedule.queued),
+            f64::from(self.0.paused()),
+            f64::from(schedule.status),
+            f64::from(schedule.budget),
+            f64::from(schedule.notice),
+            f64::from(schedule.flags()),
+        ]);
+        for lane in &schedule.lanes {
+            encoded.extend_from_slice(&[lane.cursor, lane.retry_at, f64::from(lane.attempt)]);
         }
         use DmRowEffect as Tag;
         for effect in effects.changes {
             let (tag, value) = match effect {
                 Effect::Row {
-                    offset,
-                    baseline,
-                    inserted,
+                    offset, baseline, ..
                 } => {
                     use DmBaselineChange as Change;
                     let baseline = match baseline {
@@ -232,7 +275,6 @@ impl WasmDmFence {
                         Tag::Row as u8 as f64,
                         offset as f64,
                         baseline as u8 as f64,
-                        f64::from(inserted),
                     ]);
                     continue;
                 }
