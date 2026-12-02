@@ -88,10 +88,7 @@ fn entry(fields: &[f64]) -> Result<crate::dm_fence::Entry, InvalidFenceInput> {
     let baseline = if as_of == -1.0 && [read, unread, main, mention] == [0.0; 4] {
         None
     } else {
-        if ![as_of, read, unread, main, mention]
-            .iter()
-            .all(|&value| value.is_finite() && value >= 0.0 && value.trunc() == value)
-        {
+        if ![as_of, read, unread, main, mention].into_iter().all(token) {
             return Err(InvalidFenceInput);
         }
         Some(Baseline {

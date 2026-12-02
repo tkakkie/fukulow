@@ -61,3 +61,50 @@ fn rejects_malformed_row_snapshots() {
     fields[1] = 1.0;
     assert!(!accepts(Code::Page, &fields));
 }
+
+#[test]
+fn rejects_invalid_opened_requests() {
+    let opened = |id: f64, renewed: f64| {
+        let mut fields = vec![id, renewed];
+        fields.extend(ENTRY);
+        fields
+    };
+    assert!(accepts(Code::Opened, &opened(1.0, 1.0)));
+    for invalid in [0.0, f64::NAN, 0.5, -1.0, 9_007_199_254_740_992.0] {
+        assert!(!accepts(Code::Opened, &opened(invalid, 0.0)));
+    }
+    for invalid in [f64::NAN, 0.5, -1.0, 2.0] {
+        assert!(!accepts(Code::Opened, &opened(1.0, invalid)));
+    }
+}
+
+#[test]
+fn rejects_invalid_slots_and_selection() {
+    assert!(accepts(Code::Select, &[0.0]));
+    assert!(accepts(Code::Select, &[1.0]));
+    for invalid in [f64::NAN, 0.5, -1.0, f64::INFINITY] {
+        assert!(!accepts(Code::Select, &[invalid]));
+    }
+    assert!(!accepts(Code::Access, &[0.0, 0.0]));
+    assert!(!accepts(Code::Boundary, &[0.0]));
+    let mut fields = vec![1.0, 0.0];
+    fields.extend(ENTRY);
+    fields[2] = 0.0;
+    assert!(!accepts(Code::Opened, &fields));
+}
+
+#[test]
+fn rejects_malformed_or_unsafe_baselines() {
+    let mut page = vec![1.0, 1.0];
+    page.extend(ENTRY);
+    page[5..10].copy_from_slice(&[-1.0, 0.0, 0.0, 0.0, 0.0]);
+    assert!(accepts(Code::Page, &page)); // An absent baseline.
+    page[9] = 1.0; // An absent baseline cannot carry counts.
+    assert!(!accepts(Code::Page, &page));
+    for field in 5..10 {
+        let mut fields = vec![1.0, 1.0];
+        fields.extend(ENTRY);
+        fields[field] = 9_007_199_254_740_992.0;
+        assert!(!accepts(Code::Page, &fields));
+    }
+}

@@ -20,7 +20,7 @@ const hasDmIdentity = (dm: api.DmDiscovery) =>
   typeof dm?.id === 'string' && typeof dm.peer?.id === 'string' && typeof dm.peer.active === 'boolean'
 const hasDmBaseline = (dm: Partial<api.Dm>) =>
   [dm.as_of_seq, dm.read_seq, dm.unread_count, dm.main_unread_count, dm.mention_unread_count]
-    .every(value => value !== undefined && Number.isInteger(value) && value >= 0)
+    .every(value => value !== undefined && Number.isSafeInteger(value) && value >= 0)
 const validDmPage = (page: api.DmList | api.DmChanges, baselines: boolean) =>
   Array.isArray(page?.dms) && page.dms.length <= 50 && page.dms.every(dm =>
     hasDmIdentity(dm) && ((!baselines && !('as_of_seq' in dm)) || hasDmBaseline(dm))) && completeCountFields(page)
