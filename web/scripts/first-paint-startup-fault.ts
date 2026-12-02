@@ -254,6 +254,11 @@ export async function startStartupProxy(upstream: URL, fault: StartupFault) {
       stop('client-abort')
     })
     res.once('finish', () => {
+      // The HTTP/2 compatibility response also emits 'finish' on stream cancellation.
+      if (!res.headersSent || res.stream.aborted) {
+        if (!record?.tearingDown && !signal.aborted) stop('client-abort')
+        return
+      }
       if (!record?.tearingDown && entry.outcome === 'pending' && entry.headersAt !== null) entry.bodyEndAt = startupNow()
       finish('response', undefined, res.statusCode)
       record?.stops.delete(release)

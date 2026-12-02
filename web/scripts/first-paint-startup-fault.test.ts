@@ -106,6 +106,7 @@ it('opts into capture without intercepting requests for an explicit none control
       path, status: 200, outcome: 'response', upstreamMs: expect.any(Number), proxyMs: expect.any(Number),
     })
     expect(treatmentFailures(evidence, test.fault)).toEqual([])
+    expect(treatmentFailures(evidence, { kind: 'hang' })).toEqual(['fault_not_applied'])
   } finally {
     await test.close()
   }
@@ -205,6 +206,56 @@ it('keeps the browser headers, repeated cookies and Brotli wire bytes', async ()
     const [record] = nav.end().proxyRequests
     expect(record.headersAt).toBeGreaterThanOrEqual(record.startAt)
     expect(record.bodyEndAt).toBeGreaterThanOrEqual(record.headersAt!)
+  } finally {
+    await test.close()
+  }
+})
+
+it('records a client-canceled hang before navigation teardown', async () => {
+  const test = await fixture('hang')
+  try {
+    const nav = test.proxy.beginNavigation()
+    const stream = test.open(path)
+    const onResponse = vi.fn()
+    stream.once('response', onResponse)
+    stream.end()
+    await vi.waitFor(() => expect(nav.injections[0]?.outcome).toBe('pending'))
+
+    // The #1173 fallback cancels the HTTP/2 stream while startup headers are still held.
+    stream.close(constants.NGHTTP2_CANCEL)
+    await vi.waitFor(() => expect(nav.proxyRequests[0].outcome).not.toBe('pending'))
+    expect(onResponse).not.toHaveBeenCalled()
+    expect(test.calls).toEqual([])
+    expect(nav).toMatchObject({
+      injections: [{ outcome: 'released', heldMs: expect.any(Number) }],
+      proxyRequests: [{ outcome: 'client-abort', status: null, headersAt: null, bodyEndAt: null }],
+    })
+    const evidence = nav.end()
+    expect(evidence.heldRequests).toBe(0)
+    expect(treatmentFailures(evidence, test.fault)).toEqual([])
+  } finally {
+    await test.close()
+  }
+})
+
+it('records a client-canceled delay before navigation teardown', async () => {
+  const test = await fixture('delay:9000')
+  try {
+    const nav = test.proxy.beginNavigation()
+    const stream = test.open(path)
+    const onResponse = vi.fn()
+    stream.once('response', onResponse)
+    stream.end()
+    await vi.waitFor(() => expect(nav.proxyRequests[0]?.upstreamMs).toBeGreaterThan(0))
+
+    stream.close(constants.NGHTTP2_CANCEL)
+    await vi.waitFor(() => expect(nav.proxyRequests[0].outcome).not.toBe('pending'))
+    expect(onResponse).not.toHaveBeenCalled()
+    expect(nav.proxyRequests[0]).toMatchObject({ outcome: 'client-abort', headersAt: null, bodyEndAt: null })
+    expect(nav.injections[0]).toMatchObject({ outcome: 'applied', delayEndAt: null, heldMs: expect.any(Number) })
+    expect(nav.stops.size).toBe(0)
+    const evidence = nav.end()
+    expect(treatmentFailures(evidence, test.fault)).toEqual([])
   } finally {
     await test.close()
   }

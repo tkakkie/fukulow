@@ -365,16 +365,15 @@ impl Boundary {
                 )
             })
             .collect();
-        let channels = changed_channels
-            .iter()
-            .map(|&id| {
-                let patch = self
-                    .core
-                    .channel(id)
-                    .map(|new| ChannelPatch::new(self.previous.get(&id), new, &mut bodies));
-                (id, patch)
-            })
-            .collect();
+        // Insertion avoids the bulk-build sort specialization for Wasm size (#1308).
+        let mut channels = BTreeMap::new();
+        for &id in changed_channels {
+            let patch = self
+                .core
+                .channel(id)
+                .map(|new| ChannelPatch::new(self.previous.get(&id), new, &mut bodies));
+            channels.insert(id, patch);
+        }
         StepDelta {
             changed_channels,
             effects,
