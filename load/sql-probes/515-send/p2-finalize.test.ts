@@ -109,11 +109,13 @@ test('both reports publish per-window sampler cadence and CPU as report-only, in
     assert.equal(report.instrumentOverhead.reportOnly, true);
     assert.equal(report.instrumentOverhead.windows.length, stopped ? 2 : p2Order.length);
     assert.deepEqual(report.instrumentOverhead.windows.slice(0, 2), [
-      { id: first.id, interval: expectedInterval, cpu: { status: 'available', psqlCpuMs: 1, backendCpuMs: 4, oneCpuShare: 0.2, postgresRuntimeShare: 0.1 } },
+      { id: first.id, interval: expectedInterval, cpu: { status: 'available', psqlCpuMs: 1, backendCpuMs: 4, oneCpuShare: 0.2, postgresRelativeLoad: 0.1 } },
       { id: second.id, interval: expectedInterval, cpu: unavailable },
     ]);
     const md = readFileSync(join(f.out, 'comparison.md'), 'utf8');
     assert.ok(md.includes('Wait sampler instrument overhead (report-only)'));
+    assert.ok(md.includes('| Share of one CPU | Relative load vs surviving PostgreSQL runtime |'));
+    assert.ok(md.includes('not a share of total PostgreSQL CPU'));
     assert.ok(md.includes(`| ${first.id} | 4.000 | 1.000 | 20.00% | 10.00% |`));
     assert.ok(md.includes(`- ${second.id} CPU unavailable. After sampling: proc read failed`));
   }

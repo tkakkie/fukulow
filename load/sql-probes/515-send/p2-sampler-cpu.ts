@@ -50,9 +50,9 @@ export function samplerCpuCost(before: Snapshot | Unavailable, after: Snapshot |
     backendCpuMs: (after.backend.runtimeNs - before.backend.runtimeNs) / 1e6 };
 }
 
-export function samplerCpuShares(cost: CpuCost, spanMs?: number, postgresRuntimeNs?: number) {
+export function samplerCpuLoad(cost: CpuCost, spanMs?: number, postgresRuntimeNs?: number) {
   if (cost.status === 'unavailable') return cost;
   const totalMs = cost.psqlCpuMs + cost.backendCpuMs;
   return { ...cost, oneCpuShare: spanMs && spanMs > 0 ? totalMs / spanMs : null,
-    postgresRuntimeShare: postgresRuntimeNs && postgresRuntimeNs > 0 ? 1e6 * totalMs / postgresRuntimeNs : null };
+    postgresRelativeLoad: postgresRuntimeNs && postgresRuntimeNs > 0 ? 1e6 * totalMs / postgresRuntimeNs : null };
 }

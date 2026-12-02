@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { p2Label, p2Order, p2Reading } from './p2-repeat.ts';
-import { samplerCpuShares, type samplerCpuCost } from './p2-sampler-cpu.ts';
+import { samplerCpuLoad, type samplerCpuCost } from './p2-sampler-cpu.ts';
 import type { schedDeltas } from './p2-schedstat.ts';
 import type { waitSummary } from './p2-waits.ts';
 import type { runWindow } from './window.ts';
@@ -34,7 +34,7 @@ function instrumentOverhead(out: string, includeMissing: boolean) {
     const after = read<{ runDelay: ReturnType<typeof schedDeltas> }>(id, 'instrument-after.json');
     const surviving = after?.runDelay?.postgres?.surviving;
     const postgresRuntimeNs = Array.isArray(surviving) ? surviving.reduce((sum, thread) => sum + thread?.runtimeNs, 0) : undefined;
-    const cpu = samplerCpuShares(waits?.cpu ?? { status: 'unavailable', reason: 'Sampler CPU counters were not recorded' },
+    const cpu = samplerCpuLoad(waits?.cpu ?? { status: 'unavailable', reason: 'Sampler CPU counters were not recorded' },
       spanMs, postgresRuntimeNs);
     return [{ id, interval, cpu }];
   });
@@ -52,11 +52,11 @@ function overheadMarkdown({ windows }: InstrumentOverhead) {
     ...windows.map(({ id, interval: v }) => v ?
       `| ${id} | ${v.periodMs} | ${v.samples} | ${ms(v.spanMs)} | ${ms(v.samplesPerSecond)} | ${ms(v.meanGapMs)} | ${ms(v.p50GapMs)} | ${ms(v.p95GapMs)} | ${ms(v.p99GapMs)} | ${ms(v.maxGapMs)} | ${v.skippedTicks} |` :
       `| ${id} | unavailable | — | — | — | — | — | — | — | — | — |`), '',
-    'Samples/s counts inter-sample gaps over the first-to-last sample span. The PostgreSQL share compares the combined sampler CPU with the schedstat runtime of PostgreSQL tasks that survived the existing window boundaries. A dash indicates an unavailable share.', '',
-    '| Window | Sampler backend CPU (ms) | psql CPU (ms) | Share of one CPU | Share of PostgreSQL runtime |',
+    'Samples/s counts inter-sample gaps over the first-to-last sample span. Relative load divides the combined sampler CPU by the schedstat runtime of the PostgreSQL tasks that survived the existing window boundaries. That denominator excludes the sampler\'s own processes, so relative load is not a share of total PostgreSQL CPU and can exceed 100%. A dash indicates an unavailable value.', '',
+    '| Window | Sampler backend CPU (ms) | psql CPU (ms) | Share of one CPU | Relative load vs surviving PostgreSQL runtime |',
     '|---|---:|---:|---:|---:|',
     ...windows.map(({ id, cpu }) => cpu.status === 'unavailable' ? `| ${id} | unavailable | unavailable | — | — |` :
-      `| ${id} | ${ms(cpu.backendCpuMs)} | ${ms(cpu.psqlCpuMs)} | ${percent(cpu.oneCpuShare)} | ${percent(cpu.postgresRuntimeShare)} |`), '',
+      `| ${id} | ${ms(cpu.backendCpuMs)} | ${ms(cpu.psqlCpuMs)} | ${percent(cpu.oneCpuShare)} | ${percent(cpu.postgresRelativeLoad)} |`), '',
     ...windows.flatMap(({ id, cpu }) => cpu.status === 'unavailable' ? [`- ${id} CPU unavailable. ${String(cpu.reason).replace(/\s+/g, ' ')}`] : []),
     '',
   ];
