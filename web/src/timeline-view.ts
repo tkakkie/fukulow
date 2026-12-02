@@ -119,7 +119,10 @@ export function createTimelineViewController(options: TimelineViewControllerOpti
       const geometry = viewport ? { captureAnchor: scroll.captureAnchor } : scroll
       applyTimelineScrollAction(
         options.getScrollEl(), geometry, action, anchor, targetId,
-        ticket && viewport ? (_, top) => { viewport.write(ticket, top) } : undefined,
+        ticket && viewport ? (_, top) => {
+          if (action === 'scroll_first_unread') viewport.placeFirstUnread(ticket, top)
+          else viewport.write(ticket, top)
+        } : undefined,
       )
       return true
     }

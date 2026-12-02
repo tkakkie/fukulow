@@ -122,6 +122,21 @@ it('defers bottom writes while hidden and resumes with the current layout', asyn
   expect(root.scrollTop).toBe(1300)
 })
 
+it('keeps the first Unread placement when initial row measurement queued a bottom correction', async () => {
+  const { controller, root, emit } = viewportFixture()
+  root.scrollTop = 800
+  emit('scroll')
+  const ticket = controller.snapshot()
+  expect(controller.planBatchFollow([{ kind: 'layout' }])?.(ticket)).toBe(true)
+  expect(controller.placeFirstUnread(ticket, 125)).toBe(true)
+  expect(controller.pinned).toBe(false)
+  expect(controller.planBatchFollow([{ kind: 'layout' }])).toBeUndefined()
+
+  await vi.advanceTimersByTimeAsync(32)
+  expect(root.scrollTop).toBe(125)
+  expect(root.scrollTo).toHaveBeenCalledExactlyOnceWith({ top: 125, behavior: 'instant' })
+})
+
 it('takes only actionable wheel keyboard and touch input owned by the viewport', () => {
   const { controller, root, emit, addChild } = viewportFixture()
   const nested = addChild()

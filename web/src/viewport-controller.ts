@@ -266,6 +266,13 @@ export function createViewportController(options: ViewportOptions = {}) {
     beginNavigation,
     beginLayout,
     write,
+    placeFirstUnread(ticket: ViewportTicket, top: number): boolean {
+      if (!write(ticket, top)) return false
+      // Initial row measurement can queue a bottom placement before the Unread marker is placed.
+      if (!jump?.admission) jump = null
+      restoreGeometricPin()
+      return true
+    },
     get pinned() { return pinned },
     get displayed() { return displayed },
     get placingBottom() { return jump?.ready === true },
