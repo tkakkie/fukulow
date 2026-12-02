@@ -238,6 +238,29 @@ it('records a client-canceled hang before navigation teardown', async () => {
   }
 })
 
+it('records a client-canceled delay before navigation teardown', async () => {
+  const test = await fixture('delay:9000')
+  try {
+    const nav = test.proxy.beginNavigation()
+    const stream = test.open(path)
+    const onResponse = vi.fn()
+    stream.once('response', onResponse)
+    stream.end()
+    await vi.waitFor(() => expect(nav.proxyRequests[0]?.upstreamMs).toBeGreaterThan(0))
+
+    stream.close(constants.NGHTTP2_CANCEL)
+    await vi.waitFor(() => expect(nav.proxyRequests[0].outcome).not.toBe('pending'))
+    expect(onResponse).not.toHaveBeenCalled()
+    expect(nav.proxyRequests[0]).toMatchObject({ outcome: 'client-abort', headersAt: null, bodyEndAt: null })
+    expect(nav.injections[0]).toMatchObject({ outcome: 'applied', delayEndAt: null, heldMs: expect.any(Number) })
+    expect(nav.stops.size).toBe(0)
+    const evidence = nav.end()
+    expect(treatmentFailures(evidence, test.fault)).toEqual([])
+  } finally {
+    await test.close()
+  }
+})
+
 it('releases a hang at the end of the navigation', async () => {
   const test = await fixture('hang')
   try {
