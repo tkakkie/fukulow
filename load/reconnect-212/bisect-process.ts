@@ -1,45 +1,58 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
+import { basename } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
-type Member = { parent: number; group: number };
-type Group = { id: number; ancestors: Set<number> };
+type Member = { parent: number; group: number; command: string };
+type Group = { id: number; launcherPids: Set<number> };
 type Options = { cwd: string; env: NodeJS.ProcessEnv; fd: number; signal: AbortSignal };
+const darwin = process.platform === 'darwin';
 const pollMs = 25;
 const stopMs = 5_000;
 
 function processTable() {
-  const ps = spawnSync('ps', ['-A', '-o', 'pid=,ppid=,pgid='], {
+  const args = darwin ? ['-ww', '-A', '-o', 'pid=,ppid=,pgid=,comm='] : ['-A', '-o', 'pid=,ppid=,pgid='];
+  const ps = spawnSync('ps', args, {
     encoding: 'utf8', timeout: 1_000, killSignal: 'SIGKILL',
   });
   if (ps.status !== 0) throw new Error('cannot read process groups', { cause: ps.error ?? ps.stderr?.trim() });
+  const pattern = darwin ? /^\s*(\d+)\s+(\d+)\s+(\d+)(?:[ \t]+(.*))?$/ : /^\s*(\d+)\s+(\d+)\s+(\d+)\s*$/;
+  const output = darwin ? ps.stdout.replace(/\n$/, '') : ps.stdout.trim();
   const members = new Map<number, Member>();
-  for (const line of ps.stdout.trim().split('\n')) {
-    const row = /^\s*(\d+)\s+(\d+)\s+(\d+)\s*$/.exec(line);
+  for (const line of output.split('\n')) {
+    const row = pattern.exec(line);
     if (!row) throw new Error('cannot parse process groups');
-    members.set(Number(row[1]), { parent: Number(row[2]), group: Number(row[3]) });
+    members.set(Number(row[1]), { parent: Number(row[2]), group: Number(row[3]), command: row[4] ?? '' });
   }
   members.delete(ps.pid);
   return members;
 }
 
-function otherMembers(members: Map<number, Member>, { id, ancestors }: Group): number[] {
+function otherMembers(members: Map<number, Member>, { id, launcherPids }: Group): number[] {
   if (members.get(process.pid)?.group !== id) throw new Error('cannot verify the bisect process group');
-  return [...members].filter(([pid, member]) => member.group === id && !ancestors.has(pid)).map(([pid]) => pid);
+  return [...members].filter(([pid, member]) => member.group === id && !launcherPids.has(pid)).map(([pid]) => pid);
 }
 
 function probeGroup(): Group {
   const members = processTable();
   const id = members.get(process.pid)?.group ?? 0;
-  // The driver leads the job group on Linux. On Mac, caffeinate can be the group leader.
-  const ancestors = new Set([process.pid]);
+  const launcherPids = new Set([process.pid]);
   let parent = members.get(process.pid)?.parent;
-  while (parent !== undefined && members.get(parent)?.group === id && !ancestors.has(parent)) {
-    ancestors.add(parent);
+  while (parent !== undefined && members.get(parent)?.group === id && !launcherPids.has(parent)) {
+    launcherPids.add(parent);
     parent = members.get(parent)?.parent;
   }
-  const group = { id, ancestors };
-  if (id <= 1 || !ancestors.has(id) || otherMembers(members, group).length > 0) {
+  const hasLauncherLeader = launcherPids.has(id);
+  if (darwin) {
+    // caffeinate execs the driver in the group leader's PID and leaves a child holding the power assertion.
+    for (const [pid, member] of members) {
+      if (member.group === id && member.parent === process.pid && basename(member.command) === 'caffeinate') {
+        launcherPids.add(pid);
+      }
+    }
+  }
+  const group = { id, launcherPids };
+  if (id <= 1 || !hasLauncherLeader || otherMembers(members, group).length > 0) {
     throw new Error('reconnect bisect requires a dedicated launcher job process group');
   }
   return group;
@@ -51,7 +64,7 @@ async function stopGroup(group: Group, exited: () => boolean): Promise<boolean> 
   let empty = false;
   do {
     const remaining = otherMembers(processTable(), group);
-    // Use the group to find orphans even after Cargo exits. Never signal the driver or its launcher wrapper.
+    // Use the group to find orphans even after Cargo exits. Launcher PIDs were recorded before Cargo spawned.
     for (const pid of remaining) {
       foundProcesses = true;
       try {

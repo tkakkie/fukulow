@@ -4,6 +4,7 @@ import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { constants, tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
+import { text } from 'node:stream/consumers';
 import test, { type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -344,8 +345,62 @@ test('reconnect probe stays visible to the launcher after the driver is SIGKILLe
   assert.equal(existsSync(driverLock), true);
 });
 
+for (const leaveOrphan of [false, true]) {
+  test(leaveOrphan ? 'reconnect probe kills a new caffeinate orphan and reports lingering on macOS'
+    : 'reconnect probe succeeds under caffeinate and leaves the launcher assertion alive',
+  { skip: process.platform !== 'darwin', timeout: 15_000 }, async t => {
+    const cargo = leaveOrphan ? [process.execPath, '--input-type=module', '--eval', `
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+const orphan = spawn('/usr/bin/caffeinate', ['-t', '30'], { stdio: 'ignore' });
+await once(orphan, 'spawn');
+orphan.unref();
+console.log(orphan.pid);
+`] : ['/usr/bin/true'];
+    const module = new URL('./reconnect-212/bisect-process.ts', import.meta.url).href;
+    const driver = String.raw`
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { probeProcesses } from ${JSON.stringify(module)};
+const rows = execFileSync('/bin/ps', ['-ww', '-A', '-o', 'pid=,ppid=,pgid=,comm='], { encoding: 'utf8' });
+const helper = rows.split('\n').map(line => line.trim().split(/\s+/, 4)).find(([, parent, group, command]) =>
+  Number(parent) === process.pid && Number(group) === process.pid && command?.split('/').at(-1) === 'caffeinate');
+assert.ok(helper, 'caffeinate forked a power assertion helper in the driver group');
+const probe = probeProcesses();
+const result = await probe.run(${JSON.stringify(cargo)}, {
+  cwd: process.cwd(), env: process.env, fd: 1, signal: new AbortController().signal,
+});
+assert.equal(probe.stopped, true);
+const state = execFileSync('/bin/ps', ['-o', 'state=', '-p', helper[0]], { encoding: 'utf8' }).trim();
+assert.match(state, /^[^Z]/, 'the launcher helper is still alive');
+console.log(JSON.stringify(result));
+`;
+    const child = spawn('/usr/bin/caffeinate', ['-dimsu', process.execPath, '--input-type=module', '--eval', driver], {
+      detached: true, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const pid = child.pid;
+    assert.ok(pid);
+    t.after(() => {
+      try {
+        process.kill(-pid, 'SIGKILL');
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
+      }
+    });
+    const [exit, stdout, stderr] = await Promise.all([once(child, 'close'), text(child.stdout), text(child.stderr)]);
+    assert.deepEqual(exit, [0, null], stderr);
+    const lines = stdout.trim().split('\n');
+    if (leaveOrphan) {
+      const orphan = Number(lines.shift());
+      assert.ok(Number.isSafeInteger(orphan) && orphan > 1);
+      assert.throws(() => process.kill(orphan, 0), { code: 'ESRCH' });
+    }
+    assert.deepEqual(lines, [JSON.stringify(leaveOrphan ? 'probe processes outlived Cargo' : null)]);
+  });
+}
+
 test('reconnect bisect leaves its lock and checkout when probe stop cannot be confirmed', { timeout: 15_000 }, async t => {
-  const { driverLock, scratch, psFailure, start } = probeFixture(t);
+  const { marker, claim, driverLock, scratch, psFailure, start } = probeFixture(t);
   const { child, ready, exited, out, stderr } = start('hold-tree');
   await waitFor(() => existsSync(ready) || child.exitCode !== null);
   assert.ok(existsSync(ready), stderr());
@@ -354,6 +409,7 @@ test('reconnect bisect leaves its lock and checkout when probe stop cannot be co
   assert.deepEqual(await exited, [128 + constants.signals.SIGTERM, null], stderr());
   assert.ok(child.pid);
   assert.equal(process.kill(-child.pid, 0), true);
+  assert.equal(readFileSync(marker, 'utf8'), claim);
   assert.equal(existsSync(driverLock), true);
   assert.equal(existsSync(join(scratch, readdirSync(scratch)[0], 'checkout', '.git')), true);
   const result = JSON.parse(readFileSync(join(out, 'result.json'), 'utf8'));
