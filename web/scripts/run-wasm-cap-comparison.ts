@@ -2,17 +2,20 @@
 // node web/scripts/run-wasm-cap-comparison.ts --dry-run [parent-revision candidate-revision]
 // node web/scripts/run-wasm-cap-comparison.ts --rehearsal <new-rehearsal-dir> <parent-revision> <candidate-revision>
 // node web/scripts/run-wasm-cap-comparison.ts --formal <rehearsed-run-dir> <new-formal-dir>
+// node web/scripts/run-wasm-cap-comparison.ts --extend-c <rehearsed-run-dir> <existing-formal-dir>
 import { execFileSync } from 'node:child_process'
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { isDeepStrictEqual } from 'node:util'
 import { parseHostBusy } from '../../load/launcher/host-busy.ts'
 import type { CellSummary } from './first-paint-summary.ts'
-import { arms, compareDirectory, extendedRounds, initialRounds, navigationsPerCell } from './compare-wasm-cap.ts'
+import { arms, compareCExtension, compareDirectory, extendedRounds, initialRounds, navigationsPerCell } from './compare-wasm-cap.ts'
 import { checkFirstPaintEligibility } from './first-paint-eligibility.ts'
 import { buildArmImages, imageId, type Images, type Pins } from './wasm-cap-arm-images.ts'
 
 const project = 'fukulow-security-wasm-cap'
+const cExtensionOutput = 'comparison-c-round-9.json'
 const root = fileURLToPath(new URL('../..', import.meta.url))
 type Arm = typeof arms[number]
 const read = (path: string) => JSON.parse(readFileSync(path, 'utf8'))
@@ -40,6 +43,10 @@ export function roundOrder(round: number) {
     receive: round > initialRounds ? [] : round % 2 ? ['P', 'C'] as const : ['C', 'P'] as const }
 }
 
+export function cExtensionOrder(round: number) {
+  return roundOrder(round).firstPaint.filter(arm => arm !== 'U')
+}
+
 function plan(pins: Pins) {
   const format = (round: number) => {
     const { firstPaint, receive } = roundOrder(round)
@@ -60,6 +67,7 @@ function plan(pins: Pins) {
     ...Array.from({ length: initialRounds }, (_, index) => format(index + 1)),
     '  Extend first paint only if INCONCLUSIVE with no MISSED row after round 5.',
     ...Array.from({ length: extendedRounds - initialRounds }, (_, index) => format(index + initialRounds + 1)),
+    '  Maintainer-approved C-only extension: --extend-c <rehearsed-run-dir> <existing-formal-dir>',
     '  Compare FCP, Timeline, Wasm init, and C receive. Record transfer deltas separately.',
   ].join('\n')
 }
@@ -85,16 +93,24 @@ export function firstPaintEnv(out: string, image: Images[Arm], rehearsal: boolea
 
 function firstPaint(out: string, image: Images[Arm], rehearsal: boolean) {
   mkdirSync(out, { recursive: true })
-  if (imageId(image.image, image.sha) !== image.id) throw new Error(`Image changed: ${image.image}`)
+  assertImageUnchanged(image)
   runLogged(join(out, 'run.log'), ['web/scripts/first-paint.ts'], root, firstPaintEnv(out, image, rehearsal))
   const result = read(join(out, 'results.json')) as { summaries: CellSummary[]; imageDigest: string; sourceSha: string }
-  if (result.imageDigest !== image.id || result.sourceSha !== image.sha) throw new Error('First-paint provenance mismatch')
+  assertFirstPaintProvenance(result, image)
   const eligibility = checkFirstPaintEligibility([result])
   if (!eligibility.ok) throw new Error(eligibility.failures.join('\n'))
-  if (imageId(image.image, image.sha) !== image.id) throw new Error(`Image changed: ${image.image}`)
+  assertImageUnchanged(image)
   if (rehearsal && result.summaries.some(cell => cell.wasmInitMs?.observed !== cell.runs)) {
     throw new Error('Rehearsal is missing Wasm-init timings')
   }
+}
+
+function assertImageUnchanged(image: Images[Arm]) {
+  if (imageId(image.image, image.sha) !== image.id) throw new Error(`Image changed: ${image.image}`)
+}
+
+function assertFirstPaintProvenance(result: { imageDigest: string; sourceSha: string }, image: Images[Arm]) {
+  if (result.imageDigest !== image.id || result.sourceSha !== image.sha) throw new Error('First-paint provenance mismatch')
 }
 
 function rehearse(out: string, pins: Pins) {
@@ -119,15 +135,24 @@ function rehearse(out: string, pins: Pins) {
   write(join(out, 'rehearsal.json'), { images, pins })
 }
 
-function formal(rehearsal: string, out: string) {
+function rehearsedImages(rehearsal: string) {
   const { images } = read(join(rehearsal, 'rehearsal.json')) as { images: Images }
   const eligibility = checkFirstPaintEligibility(arms.map(arm => read(join(rehearsal, 'rehearsal', arm, 'results.json'))))
   if (!eligibility.ok) throw new Error(eligibility.failures.join('\n'))
+  return images
+}
+
+function firstPaintRound(out: string, images: Images, number: number, order: readonly Arm[]) {
+  for (const arm of order) firstPaint(join(out, 'fp', arm, `round-${number}`), images[arm], false)
+}
+
+function formal(rehearsal: string, out: string) {
+  const images = rehearsedImages(rehearsal)
   mkdirSync(out)
   mkdirSync(join(out, 'fp'))
   function round(number: number) {
     const order = roundOrder(number)
-    for (const arm of order.firstPaint) firstPaint(join(out, 'fp', arm, `round-${number}`), images[arm], false)
+    firstPaintRound(out, images, number, order.firstPaint)
     for (const arm of order.receive) {
       const receive = join(out, 'receive', arm)
       mkdirSync(receive, { recursive: true })
@@ -145,6 +170,46 @@ function formal(rehearsal: string, out: string) {
   write(join(out, 'comparison-round-9.json'), compareDirectory(out))
 }
 
+export function validateCExtension(out: string) {
+  if (readdirSync(out).includes(cExtensionOutput)) throw new Error(`Extension output already exists: ${cExtensionOutput}`)
+  const initial = read(join(out, 'comparison-round-5.json')) as ReturnType<typeof compareDirectory>
+  if (initial?.extension !== false) throw new Error('Round-five comparison must have extension: false')
+  if (initial.C !== 'MET' && initial.C !== 'INCONCLUSIVE') throw new Error('Round-five C must have no MISSED result')
+  const expected = Array.from({ length: initialRounds }, (_, index) => `round-${index + 1}`)
+  for (const arm of arms) {
+    const rounds = readdirSync(join(out, 'fp', arm)).filter(name => /^round-\d+$/.test(name))
+    if (rounds.length !== expected.length || !expected.every(round => rounds.includes(round))) {
+      throw new Error(`${arm}: expected exactly first-paint rounds 1–5`)
+    }
+  }
+  const checked = compareDirectory(out)
+  if (!checked.receive) throw new Error('C extension requires the five formal receive rounds')
+  if (!isDeepStrictEqual(initial, JSON.parse(JSON.stringify(checked)))) {
+    throw new Error('Round-five comparison differs from the formal results')
+  }
+  return initial
+}
+
+// U is carried forward into the extended report, so its five rounds are checked too.
+export function assertFormalProvenance(out: string, images: Images) {
+  for (const arm of arms) {
+    for (let number = 1; number <= initialRounds; number++) {
+      assertFirstPaintProvenance(read(join(out, 'fp', arm, `round-${number}`, 'results.json')), images[arm])
+    }
+  }
+}
+
+function extendC(rehearsal: string, out: string) {
+  const initial = validateCExtension(out)
+  const images = rehearsedImages(rehearsal)
+  assertFormalProvenance(out, images)
+  for (const arm of ['P', 'C'] as const) assertImageUnchanged(images[arm])
+  for (let number = initialRounds + 1; number <= extendedRounds; number++) {
+    firstPaintRound(out, images, number, cExtensionOrder(number))
+  }
+  write(join(out, cExtensionOutput), compareCExtension(out, initial))
+}
+
 if (import.meta.main) {
   const [mode = '--dry-run', ...args] = process.argv.slice(2)
   const busy = join(root, 'runs/HOST-BUSY')
@@ -152,7 +217,8 @@ if (import.meta.main) {
   if (mode === '--dry-run' && (args.length === 0 || args.length === 2)) {
     assertHostIdle(busyPaths)
     console.log(plan(sourcePins(args[0] ?? '6aadf59b', args[1] ?? 'codex/1308-l3-revive')))
-  } else if ((mode === '--rehearsal' && args.length === 3) || (mode === '--formal' && args.length === 2)) {
+  } else if ((mode === '--rehearsal' && args.length === 3) ||
+      ((mode === '--formal' || mode === '--extend-c') && args.length === 2)) {
     if (process.platform !== 'linux') throw new Error('This runner executes only on the approved Ubuntu host')
     if (process.versions.node !== readFileSync(join(root, '.node-version'), 'utf8').trim()) {
       throw new Error('Use the pinned Node version')
@@ -169,8 +235,9 @@ if (import.meta.main) {
       throw new Error('The current workload needs an exclusive launcher HOST-BUSY claim')
     }
     if (mode === '--rehearsal') rehearse(resolve(args[0]), sourcePins(args[1], args[2]))
-    else formal(resolve(args[0]), resolve(args[1]))
+    else if (mode === '--formal') formal(resolve(args[0]), resolve(args[1]))
+    else extendC(resolve(args[0]), resolve(args[1]))
   } else {
-    throw new Error('Usage: --dry-run [P C] | --rehearsal <new-rehearsal-dir> P C | --formal <rehearsed-run-dir> <new-formal-dir>')
+    throw new Error('Usage: --dry-run [P C] | --rehearsal <new-rehearsal-dir> P C | --formal <rehearsed-run-dir> <new-formal-dir> | --extend-c <rehearsed-run-dir> <existing-formal-dir>')
   }
 }
