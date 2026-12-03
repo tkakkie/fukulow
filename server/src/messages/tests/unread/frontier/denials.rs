@@ -218,3 +218,81 @@ async fn denies_stale_member_revision(pool: PgPool) {
         2
     );
 }
+
+#[fukulow_test::test]
+async fn foreign_topic_marks_preserve_positions(pool: PgPool) {
+    let (app, org, owner_id, channel, owner) = fixture(&pool).await;
+    let other_channel = Uuid::new_v4();
+    super::super::super::channel(&pool, org, other_channel, owner_id, false).await;
+    let (foreign_app, foreign_org, foreign_member, foreign_channel, foreign_owner) =
+        fixture(&pool).await;
+    let viewer = Uuid::new_v4();
+    let token = member(&pool, org, viewer).await;
+    let local = post(&app, &owner, channel, Some("Local")).await;
+    let other = post(&app, &owner, other_channel, Some("Other Channel")).await;
+    let foreign = post(
+        &foreign_app,
+        &foreign_owner,
+        foreign_channel,
+        Some("Foreign"),
+    )
+    .await;
+    let local_id = local["topic_id"].as_str().unwrap();
+    // Mark both scopes at zero to materialize any Topic position created after admission.
+    for (channel, topic) in [(channel, &local), (other_channel, &other)] {
+        assert_eq!(
+            mark(&app, &token, channel, topic["topic_id"].as_str(), 0).await["read_seq"],
+            0
+        );
+    }
+    assert_eq!(
+        mark(
+            &foreign_app,
+            &foreign_owner,
+            foreign_channel,
+            foreign["topic_id"].as_str(),
+            0
+        )
+        .await["read_seq"],
+        0
+    );
+
+    let snapshot = || async {
+        tokio::join!(
+            positions(&pool, org, channel, viewer),
+            positions(&pool, org, other_channel, viewer),
+            positions(&pool, foreign_org, foreign_channel, foreign_member)
+        )
+    };
+    let before = snapshot().await;
+    assert_eq!([before.0.len(), before.1.len(), before.2.len()], [2, 2, 2]);
+    for denied in [&other, &foreign] {
+        let id = denied["topic_id"].as_str().unwrap();
+        let response = request(
+            &app,
+            "PUT",
+            &format!("/api/v1/channels/{channel}/topics/{id}/read"),
+            &token,
+            json!({"read_seq":1}),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(body(response).await, json!({"error":"topic_not_found"}));
+        assert_eq!(snapshot().await, before, "{id}");
+    }
+    assert_eq!(
+        mark(&app, &token, channel, Some(local_id), 1).await["read_seq"],
+        1
+    );
+    let (local_after, other_after, foreign_after) = snapshot().await;
+    let mut local_expected = before.0;
+    let row = local_expected
+        .iter_mut()
+        .find(|row| row["topic_id"] == local_id)
+        .unwrap();
+    row["read_seq"] = json!(1);
+    row["read_ordinal"] = json!(1);
+    assert_eq!(local_after, local_expected);
+    assert_eq!(other_after, before.1);
+    assert_eq!(foreign_after, before.2);
+}

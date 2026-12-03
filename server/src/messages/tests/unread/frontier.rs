@@ -60,7 +60,12 @@ async fn recount(pool: &PgPool, org: Uuid) {
     assert!(differences.is_empty(), "{differences:?}");
 }
 
-async fn positions(pool: &PgPool, org: Uuid, channel: Uuid, member: Uuid) -> Vec<Value> {
+async fn positions<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    org: Uuid,
+    channel: Uuid,
+    member: Uuid,
+) -> Vec<Value> {
     sqlx::query_scalar(
         "SELECT to_jsonb(p) FROM channel_read_positions p
          WHERE (organization_id, channel_id, member_id) = ($1, $2, $3)
@@ -72,7 +77,7 @@ async fn positions(pool: &PgPool, org: Uuid, channel: Uuid, member: Uuid) -> Vec
     .bind(org)
     .bind(channel)
     .bind(member)
-    .fetch_all(pool)
+    .fetch_all(executor)
     .await
     .unwrap()
 }

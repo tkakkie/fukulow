@@ -41,6 +41,8 @@ async fn unread_denials_have_positive_controls_and_never_change_positions(pool: 
             org
         };
         let viewer = member(&pool, other_org, viewer_id).await;
+        let control_id = Uuid::new_v4();
+        let control = member(&pool, org, control_id).await;
         let topic = post(&app, &owner, channel, Some("Topic")).await;
         let t = topic["topic_id"].as_str().unwrap();
         for name in SURFACES {
@@ -53,6 +55,15 @@ async fn unread_denials_have_positive_controls_and_never_change_positions(pool: 
         }
         if denial == "private_nonmember" || denial == "revoked_grant" {
             sqlx::query("INSERT INTO channel_members (organization_id,channel_id,member_id) VALUES ($1,$2,$3)").bind(org).bind(channel).bind(owner_id).execute(&pool).await.unwrap();
+            sqlx::query(
+                "INSERT INTO channel_members (organization_id,channel_id,member_id) VALUES ($1,$2,$3)",
+            )
+            .bind(org)
+            .bind(channel)
+            .bind(control_id)
+            .execute(&pool)
+            .await
+            .unwrap();
             sqlx::query(
                 "UPDATE channels SET visibility='private' WHERE organization_id=$1 AND id=$2",
             )
@@ -79,6 +90,41 @@ async fn unread_denials_have_positive_controls_and_never_change_positions(pool: 
                 .await
                 .unwrap();
         }
+        let mention = format!("@{{member:{control_id}}}");
+        let main = sent(&app, &owner, channel, input(Uuid::new_v4(), &mention)).await;
+        assert_eq!(main["mentions"][0]["member_id"], json!(control_id));
+        let latest = sent(
+            &app,
+            &owner,
+            channel,
+            json!({"client_message_id":Uuid::new_v4(),"body":mention,"topic_name":"Topic"}),
+        )
+        .await;
+        assert_eq!(latest["mentions"][0]["member_id"], json!(control_id));
+        let watermark = latest["created_seq"].as_i64().unwrap();
+        let projection = || async {
+            let list = channels(&app, &control).await;
+            let entry = &list["channels"][0];
+            assert_eq!(entry["id"], json!(channel));
+            assert_eq!(entry["as_of_seq"], watermark);
+            let page = get_projection(
+                &app,
+                &control,
+                channel,
+                &format!("topics?as_of_seq={watermark}"),
+            )
+            .await;
+            assert_eq!(page["as_of_seq"], watermark);
+            (entry.clone(), page["topics"][0].clone())
+        };
+        let counts = projection().await;
+        assert_eq!(counts.0["main_unread_count"], 1);
+        assert_eq!(counts.0["main_mention_unread_count"], 1);
+        assert_eq!(counts.0["unread_count"], 3);
+        assert_eq!(counts.0["mention_unread_count"], 2);
+        assert_eq!(counts.1["id"], t);
+        assert_eq!(counts.1["unread_count"], 2);
+        assert_eq!(counts.1["mention_unread_count"], 1);
         for name in SURFACES {
             assert_eq!(
                 surface(&app, &owner, channel, t, name).await.status(),
@@ -94,6 +140,7 @@ async fn unread_denials_have_positive_controls_and_never_change_positions(pool: 
                 body(response).await,
                 json!({"error":if denial=="deactivated" {"organization_unavailable"} else {"channel not found"}})
             );
+            assert_eq!(projection().await, counts, "{denial}/{name}");
             assert_eq!(
                 surface(&app, &owner, channel, t, name).await.status(),
                 StatusCode::OK,
@@ -118,6 +165,7 @@ async fn unread_denials_have_positive_controls_and_never_change_positions(pool: 
                 json!(channel)
             );
         }
+        assert_eq!(projection().await, counts, "{denial}/list");
         let after: Vec<(Uuid,Uuid,i64)> = sqlx::query_as("SELECT channel_id,member_id,read_seq FROM channel_read_positions ORDER BY organization_id,channel_id,member_id").fetch_all(&pool).await.unwrap();
         assert_eq!(before, after);
         let after_topics: Vec<(Uuid,Uuid,Uuid,i64)> = sqlx::query_as("SELECT channel_id,member_id,topic_id,read_seq FROM topic_read_positions ORDER BY organization_id,channel_id,member_id,topic_id").fetch_all(&pool).await.unwrap();
@@ -147,6 +195,7 @@ async fn unread_denials_have_positive_controls_and_never_change_positions(pool: 
                     body(response).await,
                     json!({"error":"organization_unavailable"})
                 );
+                assert_eq!(projection().await, counts, "foreign Organization/{name}");
             }
         }
     }
