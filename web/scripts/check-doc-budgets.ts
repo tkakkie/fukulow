@@ -11,7 +11,7 @@ export const BUDGETS_KIB = new Map<string, number>([
   ['docs/decisions/auth.md', 11],
   ['docs/decisions/load.md', 4],
   ['docs/decisions/messages.md', 21],
-  ['docs/decisions/process.md', 19],
+  ['docs/decisions/process.md', 18],
   ['docs/decisions/realtime.md', 20],
   ['docs/decisions/web.md', 10],
   ['docs/invariants.md', 3],
@@ -40,7 +40,7 @@ export const BUDGETS_KIB = new Map<string, number>([
 ])
 
 // #562 final size (8def9c2: 636,734 bytes over 29 files) plus 10%, rounded up to whole KiB. Fixed, never recomputed per PR (#603).
-export const TOTAL_BUDGET_KIB = 685
+export const TOTAL_BUDGET_KIB = 684
 const RAISE_LABEL = 'docs:budget-raise'
 const RAISE_RULE = `needs the ${RAISE_LABEL} label and a linked maintainer approval (docs/workflow.md §13)`
 
