@@ -1,6 +1,14 @@
 // Pure classification and summarization for first-paint perceived-speed scenarios (#1184, #1183, #1181).
 import { summarizePrefetchRuns, type PrefetchRunEvidence } from '../../load/first-paint-prefetch.ts'
 import {
+  isFirstVisitMessageAuthorsCall,
+  isFirstVisitTimelineCall,
+  summarizeFirstVisitBodyBytes,
+  totalFirstVisitBodyBytes,
+  type ApiBodyBytes,
+  type FirstVisitBodyByteSummary,
+} from './first-paint-channel-first-visit-sizes.ts'
+import {
   summarizeNumbers,
   summarizeOptionalNumbers,
   type NetworkProfileLabel,
@@ -140,7 +148,7 @@ export type ScenarioApiCall = {
   start: number
   duration: number
   status: number
-}
+} & ApiBodyBytes
 
 export type ScenarioApiSummary = {
   count: number
@@ -295,6 +303,7 @@ export type ChannelFirstVisitRunMetrics = {
   cancelledFirstPageCalls?: PrefetchRunEvidence['cancelledFirstPageCalls']
   apiCalls: ScenarioApiCall[]
   prefetchEvidence?: PrefetchRunEvidence
+  timelineAndAuthorsBodyBytes?: ApiBodyBytes
 }
 
 export type ChannelFirstVisitCellSummary = {
@@ -319,6 +328,7 @@ export type ChannelFirstVisitCellSummary = {
   targetChannelMatchedCount: number
   prefetch?: ReturnType<typeof summarizePrefetchRuns>
   apiByPath: Record<string, ScenarioApiSummary>
+  apiBodyBytes?: FirstVisitBodyByteSummary
 }
 
 const ORG_B_CHANNEL_PATH_RE = new RegExp(
@@ -409,12 +419,7 @@ export function classifyChannelFirstVisitRun(
   options: ChannelFirstVisitOptions = {},
 ): ChannelFirstVisitRunMetrics {
   const requireAuthorLookup = options.requireAuthorLookup ?? true
-  const timelineCall = raw.apiCalls.find(
-    (c) =>
-      c.method === 'GET' &&
-      c.path === '/api/v1/orgs/{org}/channels/{channel}/timeline' &&
-      c.start >= 0,
-  )
+  const timelineCall = raw.apiCalls.find((c) => isFirstVisitTimelineCall(c) && c.start >= 0)
   const measuredPage = raw.prefetchEvidence?.pages.find(page => !page.aborted && page.headers !== null)
   const timelineEndMs = measuredPage?.ended ?? (timelineCall ? Number((timelineCall.start + timelineCall.duration).toFixed(2)) : null)
 
@@ -422,8 +427,7 @@ export function classifyChannelFirstVisitRun(
     raw.firstNamedRowMs !== null
       ? raw.apiCalls.filter(
           (c) =>
-            c.method === 'POST' &&
-            c.path === '/api/v1/orgs/{org}/message-authors' &&
+            isFirstVisitMessageAuthorsCall(c) &&
             c.start >= 0 &&
             c.start < raw.firstNamedRowMs!,
         )
@@ -462,6 +466,7 @@ export function classifyChannelFirstVisitRun(
     authorLag,
     apiCalls: raw.apiCalls,
     ...(raw.prefetchEvidence && { prefetchEvidence: raw.prefetchEvidence }),
+    timelineAndAuthorsBodyBytes: totalFirstVisitBodyBytes(raw.apiCalls),
   }
 }
 
@@ -688,5 +693,6 @@ export function summarizeChannelFirstVisitCell(
     targetChannelMatchedCount: valid.filter((r) => r.targetChannelMatched).length,
     ...(prefetch && { prefetch }),
     apiByPath: summarizeApiCallsByPath(valid),
+    apiBodyBytes: summarizeFirstVisitBodyBytes(valid),
   }
 }

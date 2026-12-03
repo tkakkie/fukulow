@@ -289,6 +289,7 @@ export function installFirstPaintProbe({
     status: number
     latestEndedBefore: string | null
     done: Promise<void>
+    bodySizeInput?: { url: string; requestBody?: string | number }
   }
   type BeginPhaseOptions = {
     expectedOrg: string
@@ -298,6 +299,7 @@ export function installFirstPaintProbe({
     trackSkeleton?: boolean
     snapshotPreviousRows?: boolean
     switchBackExpectedRowCount?: number | null
+    captureApiBodySizes?: boolean
   }
   let currentExpectedOrg = expectedOrg
   let currentExpectedChannel: string | null = expectedChannel
@@ -306,6 +308,7 @@ export function installFirstPaintProbe({
   let ignoreMessageIds: Set<string> | null = null
   let positioningSeen = false
   let trackSkeleton = false
+  let captureApiBodySizes = false
   let switchBackExpectedRowCount: number | null = null
   let phaseEpoch = 0
   let pendingSwitchBackPaintRaf = false
@@ -762,6 +765,7 @@ export function installFirstPaintProbe({
     templateAnyChannel = Boolean(opts.templateAnyChannel)
     expectedUrlPrefix = opts.expectedUrlPrefix ?? null
     trackSkeleton = Boolean(opts.trackSkeleton)
+    captureApiBodySizes = opts.captureApiBodySizes === true
     switchBackExpectedRowCount =
       typeof opts.switchBackExpectedRowCount === 'number' ? opts.switchBackExpectedRowCount : null
     const needsSwitchBackObserver = switchBackExpectedRowCount !== null
@@ -877,6 +881,14 @@ export function installFirstPaintProbe({
       status: 0,
       latestEndedBefore: latestPrior ? latestPrior.label : null,
       done,
+    }
+    if (captureApiBodySizes && parsedUrl.origin === window.location.origin) {
+      const body = init?.body
+      const hasBody = body != null || (input instanceof Request && input.body !== null)
+      record.bodySizeInput = {
+        url: parsedUrl.href,
+        requestBody: typeof body === 'string' ? body : hasBody ? undefined : 0,
+      }
     }
     state.apiCalls.push(record)
     let startup: StartupFetch | undefined
@@ -1851,7 +1863,25 @@ async function main(): Promise<void> {
             }
             const cellKey = `channel-first-visit|${net.label}|warm`
             rawCells[cellKey] = runs
-            summaries.push(summarizeChannelFirstVisitCell(net, runs))
+            const summary = summarizeChannelFirstVisitCell(net, runs)
+            summaries.push(summary)
+            if (summary.apiBodyBytes) {
+              const { timeline, messageAuthors, timelineAndAuthors } = summary.apiBodyBytes
+              const formatBytes = (bytes: { p50: number; p95: number } | null) =>
+                bytes === null ? '—' : `${bytes.p50} / ${bytes.p95}`
+              console.log(`${cellKey} body bytes (p50 / p95, valid runs)`)
+              console.table([
+                { endpoint: 'Timeline', ...timeline },
+                { endpoint: 'message-authors', ...messageAuthors },
+                { endpoint: 'Per-run total', ...timelineAndAuthors, runCount: '—' },
+              ].map((sizes) => ({
+                endpoint: sizes.endpoint,
+                runs: sizes.runCount,
+                request: formatBytes(sizes.requestBodyBytes),
+                'encoded response': formatBytes(sizes.responseEncodedBodyBytes),
+                'decoded response': formatBytes(sizes.responseDecodedBodyBytes),
+              })))
+            }
           }
 
           const report = {
