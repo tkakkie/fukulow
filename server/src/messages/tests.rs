@@ -26,6 +26,7 @@ mod retention;
 pub(super) mod search;
 mod support;
 mod text_input;
+mod timeline_authors;
 pub(super) mod unread;
 
 pub(super) use support::{

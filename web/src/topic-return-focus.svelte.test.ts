@@ -1,6 +1,6 @@
 import { flushSync, mount, tick, unmount } from 'svelte'
 import { describe, expect, it } from 'vitest'
-import type { TopicSummary } from './api'
+import type { Result, TimelinePage } from './api'
 import { channel, fakeNetwork, ok, record, settle } from './adapter-test-helpers.svelte'
 import { createSession } from './session'
 import Workspace from './Workspace.svelte'
@@ -17,21 +17,7 @@ const dom = installMiniDom()
 
 describe('Topic summary lines, TopicList and TopicView states', () => {
   it('focuses the returning Topic summary line after a delayed timeline load, and falls back to Composer only when ready and absent or on timeline error', async () => {
-    type TimelineRes =
-      | ReturnType<
-          typeof ok<{ history_generation: string;
-            as_of_seq: number
-            has_more: boolean
-            items: Array<
-              | { kind: 'message'; message: ReturnType<typeof record> }
-              | {
-                  kind: 'topic'
-                  topic: TopicSummary
-                }
-            >
-          }>
-        >
-      | { ok: false; kind: 'http'; status: number }
+    type TimelineRes = Result<TimelinePage>
     let resolveC1Timeline!: (res: TimelineRes) => void
     const c1TimelinePromise = new Promise<TimelineRes>((r) => {
       resolveC1Timeline = r
@@ -121,7 +107,7 @@ describe('Topic summary lines, TopicList and TopicView states', () => {
 
     // Resolve the delayed main timeline load -> summary line renders and receives focus (not Composer)
     resolveC1Timeline(
-      ok({ history_generation: HISTORY_GENERATION,
+      ok({ authors: { identities: [] }, history_generation: HISTORY_GENERATION,
         as_of_seq: 1,
         has_more: false,
         items: [
@@ -162,7 +148,7 @@ describe('Topic summary lines, TopicList and TopicView states', () => {
 
     const c2RootMsg = { ...record(2, 'c2'), id: 'm-c2-2', sender: 'other', body: '最新通常投稿', topic_id: null }
     resolveC2Timeline(
-      ok({ history_generation: HISTORY_GENERATION,
+      ok({ authors: { identities: [] }, history_generation: HISTORY_GENERATION,
         as_of_seq: 2,
         has_more: true,
         items: [{ kind: 'message', message: c2RootMsg }],
@@ -217,7 +203,7 @@ describe('Topic summary lines, TopicList and TopicView states', () => {
     const sessionModel = createTopicWorkspaceSession(rawSession)
 
     const topicMsg1 = { ...record(1, 'c1'), id: 'm-1', sender: 'me', body: 'キーボード初回投稿', topic_id: 't-kbd' }
-    net.timelines.c1 = ok({ history_generation: HISTORY_GENERATION,
+    net.timelines.c1 = ok({ authors: { identities: [] }, history_generation: HISTORY_GENERATION,
       as_of_seq: 1,
       has_more: false,
       items: [
@@ -313,16 +299,7 @@ describe('Topic summary lines, TopicList and TopicView states', () => {
   })
 
   it('never steals focus when the user moves focus elsewhere before a delayed Topic summary line appears', async () => {
-    type TimelineRes = ReturnType<
-      typeof ok<{ history_generation: string;
-        as_of_seq: number
-        has_more: boolean
-        items: Array<{
-          kind: 'topic'
-          topic: TopicSummary
-        }>
-      }>
-    >
+    type TimelineRes = Result<TimelinePage>
     let resolveC1Timeline!: (res: TimelineRes) => void
     const c1TimelinePromise = new Promise<TimelineRes>((r) => {
       resolveC1Timeline = r
@@ -398,7 +375,7 @@ describe('Topic summary lines, TopicList and TopicView states', () => {
     expect(dom.doc.activeElement).toBe(railChannelBtn)
 
     resolveC1Timeline(
-      ok({ history_generation: HISTORY_GENERATION,
+      ok({ authors: { identities: [] }, history_generation: HISTORY_GENERATION,
         as_of_seq: 1,
         has_more: false,
         items: [
@@ -433,7 +410,7 @@ describe('Topic summary lines, TopicList and TopicView states', () => {
     expect(dom.doc.activeElement).toBe(panelToggleBtn)
 
     resolveC2Timeline(
-      ok({ history_generation: HISTORY_GENERATION,
+      ok({ authors: { identities: [] }, history_generation: HISTORY_GENERATION,
         as_of_seq: 1,
         has_more: false,
         items: [

@@ -93,7 +93,13 @@ async fn startup_matches_individual_reads(pool: PgPool) {
         1
     );
     assert_eq!(snapshot["timeline"]["channel_id"], json!(f.channel));
-    assert_eq!(snapshot["timeline"]["page"], body(timeline).await);
+    let mut timeline = body(timeline).await;
+    let timeline_authors = timeline.as_object_mut().unwrap().remove("authors");
+    assert_eq!(snapshot["timeline"]["page"], timeline);
+    assert_eq!(
+        timeline_authors,
+        Some(snapshot["timeline"]["authors"].clone())
+    );
     assert_eq!(snapshot["timeline"]["page"]["items"][0]["message"], main);
     assert_eq!(
         snapshot["timeline"]["page"]["items"][1]["topic"]["latest_message"],

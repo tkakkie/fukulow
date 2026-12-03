@@ -1510,6 +1510,7 @@ describe('sync controllers wait for the core, REST reads do not (#466)', () => {
       expect(target().cursor).toBeNull()
 
       const bootstrapPage = ok<TimelinePage>({
+        authors: { identities: [] },
         history_generation: generation,
         as_of_seq: 1,
         items: [{ kind: 'message', message: record(1, 'target') }],

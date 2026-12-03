@@ -19,6 +19,8 @@ use crate::{
 };
 
 mod admission;
+#[cfg(test)]
+pub(crate) use admission::probe as admission_probe;
 pub mod authors;
 mod commit;
 mod delivery;

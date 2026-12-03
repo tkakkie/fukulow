@@ -2,6 +2,8 @@ use super::*;
 use ring::aead::LessSafeKey;
 
 const PAGE_SQL: &str = include_str!("page.sql");
+#[cfg(test)]
+const EDIT_TERMS_SQL: &str = include_str!("edit_terms.sql");
 
 pub struct D3rEngine {
     pub(super) admission: admission::Limiter,
@@ -111,6 +113,28 @@ impl D3rEngine {
 
     pub(super) fn index_move(_tx: &mut commit::Transaction, _event: &MessageMoveEvent) {
         // Move changes Topic and version in the same Channel. Neither is indexed.
+    }
+
+    #[cfg(test)]
+    pub(super) async fn index_edit(
+        tx: &mut commit::Transaction,
+        organization: Uuid,
+        message: &Message,
+        terms: &extractor::Terms,
+    ) -> Result<EditTermCounts, sqlx::Error> {
+        let (deleted, inserted, unchanged) = sqlx::query_as(EDIT_TERMS_SQL)
+            .bind(organization)
+            .bind(message.channel_id)
+            .bind(&message.created_at)
+            .bind(message.id)
+            .bind(terms.iter().collect::<Vec<_>>())
+            .fetch_one(tx.connection()?)
+            .await?;
+        Ok(EditTermCounts {
+            deleted,
+            inserted,
+            unchanged,
+        })
     }
 
     #[cfg(test)]

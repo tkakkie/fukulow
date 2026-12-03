@@ -15,6 +15,7 @@ it('A9 revoke keeps only the already-displayed open Topic frozen while hiding ma
     const t2Msg = { ...msg(2, 'T2'), body: 'other topic body' }
     const mainMsg = { ...msg(3), body: 'main body' }
     c.topicsApi.listTimeline.mockResolvedValueOnce(ok({
+      authors: { identities: [] },
       history_generation: generation, as_of_seq: 10,
       items: [
         { kind: 'topic', topic: { ...summary('T1', 1, 1), latest_message: t1Msg } },
@@ -90,6 +91,7 @@ it('re-grant after A9 revoke discards late pre-revoke Topic projection responses
   try {
     const t1Pre = { ...msg(1, 'T1'), body: 'pre-revoke' }
     c.topicsApi.listTimeline.mockResolvedValueOnce(ok({
+      authors: { identities: [] },
       history_generation: generation, as_of_seq: 1,
       items: [{ kind: 'topic', topic: { ...summary('T1', 1, 1), latest_message: t1Pre } }],
       has_more: false,
@@ -108,6 +110,7 @@ it('re-grant after A9 revoke discards late pre-revoke Topic projection responses
 
     const t1Fresh = { ...msg(10, 'T1'), body: 'post-regrant' }
     c.topicsApi.listTimeline.mockResolvedValueOnce(ok({
+      authors: { identities: [] },
       history_generation: generation, as_of_seq: 10,
       items: [{ kind: 'topic', topic: { ...summary('T1', 10, 1), latest_message: t1Fresh } }],
       has_more: false,
@@ -135,6 +138,7 @@ it('A9 revoke before the next microtask cancels a queued loadTopic transport cal
   const c = topicClient()
   try {
     c.topicsApi.listTimeline.mockResolvedValueOnce(ok({
+      authors: { identities: [] },
       history_generation: generation, as_of_seq: 1,
       items: [{ kind: 'topic', topic: { ...summary('T1', 1, 1), latest_message: msg(1, 'T1') } }],
       has_more: false,
@@ -159,6 +163,7 @@ it('an Organization history reset after A9 revoke preserves the frozen open Topi
   try {
     const t1Msg = { ...msg(1, 'T1'), body: 'frozen across history reset' }
     c.topicsApi.listTimeline.mockResolvedValueOnce(ok({
+      authors: { identities: [] },
       history_generation: generation, as_of_seq: 2,
       items: [{ kind: 'topic', topic: { ...summary('T1', 1, 1), latest_message: t1Msg } }],
       has_more: false,

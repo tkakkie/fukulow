@@ -30,7 +30,7 @@ export function messageTimeline(items: Message[], as_of_seq: number, query: List
   const matches = lines.sort((a, b) => itemPosition(a) - itemPosition(b)).filter(item =>
     itemPosition(item) > (query.after_position ?? 0) && itemPosition(item) < (query.before_position ?? Infinity))
   const limit = query.limit ?? 50
-  return { history_generation: generation, as_of_seq,
+  return { authors: { identities: [] }, history_generation: generation, as_of_seq,
     items: query.after_position === undefined ? matches.slice(-limit) : matches.slice(0, limit), has_more: matches.length > limit }
 }
 

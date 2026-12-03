@@ -37,7 +37,25 @@ impl Runner {
                 }
             }).collect::<Vec<_>>();
             assert!(Uuid::parse_str(page["history_generation"].as_str().unwrap()).is_ok());
-            let expected = json!({"history_generation":page["history_generation"],"as_of_seq":spec.expect.as_of_seq,"items":items,"has_more":spec.expect.has_more});
+            let senders: std::collections::BTreeSet<_> = items
+                .iter()
+                .map(|item| {
+                    if item["kind"] == "message" {
+                        &item["message"]["sender"]
+                    } else {
+                        &item["topic"]["latest_message"]["sender"]
+                    }
+                })
+                .map(|id| id.as_str().unwrap())
+                .collect();
+            let identities: Vec<_> = senders
+                .into_iter()
+                .map(|id| json!({"id":id,"name":"Member","deactivated":false}))
+                .collect();
+            let expected = json!({
+                "history_generation":page["history_generation"], "as_of_seq":spec.expect.as_of_seq,
+                "items":items, "has_more":spec.expect.has_more, "authors":{"identities":identities}
+            });
             if status != spec.expect.status || page != expected {
                 eprintln!(
                     "timeline: expected status {} {expected}, got {status} {page}",

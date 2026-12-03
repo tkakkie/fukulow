@@ -10,8 +10,9 @@ use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 use super::{
-    ListMessagesQuery, Message, MessageError, MessagePage, ValidateListMessages, history, mentions,
-    no_store_json,
+    ListMessagesQuery, Message, MessageError, MessagePage, ValidateListMessages,
+    authors::AuthorIdentities,
+    history, mentions, no_store_json,
     page::DirectionalPage,
     reject_dm_topics,
     row::{MESSAGE_COLUMNS, message_from_row},
@@ -52,13 +53,37 @@ pub enum TimelineItem {
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
-pub struct TimelinePage {
+pub struct TimelineProjection {
     pub history_generation: Uuid,
     pub as_of_seq: i64,
     /// Ascending W-relative positions. Continue older from the first or newer from the last.
     pub items: Vec<TimelineItem>,
     /// More items exist at W in the requested direction (older for the initial page).
     pub has_more: bool,
+}
+
+impl TimelineProjection {
+    pub(super) fn senders(&self) -> Vec<Uuid> {
+        let mut senders: Vec<_> = self
+            .items
+            .iter()
+            .map(|item| match item {
+                TimelineItem::Message { message } => message.sender,
+                TimelineItem::Topic { topic } => topic.latest_message.sender,
+            })
+            .collect();
+        senders.sort_unstable();
+        senders.dedup();
+        senders
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct TimelinePage {
+    #[serde(flatten)]
+    pub projection: TimelineProjection,
+    /// Readable display identities for distinct senders represented in this page.
+    pub authors: AuthorIdentities,
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]

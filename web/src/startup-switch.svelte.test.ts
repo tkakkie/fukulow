@@ -61,11 +61,16 @@ const channelList = (ids: string[], gen = generation): ChannelList => ({
   })),
 })
 
-const timelinePage = (channelId: string, seq: number, gen = generation): TimelinePage => ({
+const projection = (channelId: string, seq: number, gen = generation): NonNullable<StartupResponse['timeline']>['page'] => ({
   history_generation: gen,
   as_of_seq: seq,
   has_more: false,
   items: seq > 0 ? [{ kind: 'message', message: record(seq, channelId) }] : [],
+})
+
+const timelinePage = (channelId: string, seq: number): TimelinePage => ({
+  ...projection(channelId, seq),
+  authors: { identities: [] },
 })
 
 const startupOk = (
@@ -78,7 +83,7 @@ const startupOk = (
   channel_list: channelList(channels, gen),
   timeline: {
     channel_id: timelineChannel,
-    page: timelinePage(timelineChannel, seq, gen),
+    page: projection(timelineChannel, seq, gen),
     authors: { identities },
   },
 })

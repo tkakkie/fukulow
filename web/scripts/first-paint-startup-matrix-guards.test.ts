@@ -7,9 +7,9 @@ import { formatHostBusy } from '../../load/launcher/host-busy.ts'
 import { runStartupMatrix } from './first-paint-startup-matrix.ts'
 import { runStartupSchedule, STARTUP_BASELINE_SHA, startupCellId, startupCells } from './first-paint-startup-schedule.ts'
 
-const { execFileSync, spawn } = vi.hoisted(() => ({ execFileSync: vi.fn(), spawn: vi.fn() }))
+const { execFileSync, spawn, loadavg } = vi.hoisted(() => ({ execFileSync: vi.fn(), spawn: vi.fn(), loadavg: vi.fn() }))
 vi.mock('node:child_process', async (original) => ({ ...await original(), execFileSync, spawn }))
-vi.mock('node:os', async (original) => ({ ...await original(), loadavg: () => [0, 0, 0] }))
+vi.mock('node:os', async (original) => ({ ...await original(), loadavg }))
 vi.mock('./first-paint-startup-schedule.ts', async (original) => ({ ...await original(), runStartupSchedule: vi.fn() }))
 const schedule = vi.mocked(runStartupSchedule)
 
@@ -27,7 +27,7 @@ function fixture(images = imageIds, listContainers = () => '') {
   const hostGuard = join(directory, 'host-guard.mjs')
   const busy = join(directory, 'HOST-BUSY')
   writeFileSync(config, JSON.stringify({ out, seed: 1173, hostGuard, images: pins }))
-  writeFileSync(join(directory, 'matrix.json'), JSON.stringify({ outcome: 'COMPLETE', images, pins }))
+  writeFileSync(join(directory, 'matrix.json'), JSON.stringify({ outcome: 'COMPLETE', startupFaultRevision: 4, images, pins }))
   writeFileSync(hostGuard, 'export const findForeign = () => []\n')
   writeFileSync(busy, formatHostBusy('test', ['startup'], new Date(0), 'test-session'))
   vi.stubGlobal('process', Object.create(process, { platform: { value: 'darwin' } }))
@@ -60,26 +60,27 @@ it.each(['A', 'B'] as const)('refuses a rebuilt arm %s before formal scheduling 
   schedule.mockRejectedValue(new Error('Formal scheduling started'))
   await expect(runStartupMatrix(args)).rejects.toThrow(`Rehearsal image ID differs for arm ${arm}`)
   expect(schedule).not.toHaveBeenCalled()
-  expect(JSON.parse(readFileSync(join(out, 'matrix.json'), 'utf8'))).toMatchObject({ outcome: 'INVALID' })
+  expect(JSON.parse(readFileSync(join(out, 'matrix.json'), 'utf8'))).toMatchObject({ outcome: 'INVALID', startupFaultRevision: 4 })
 })
 
-it('allows its own migrate container during a cell and still rejects foreign projects', async () => {
+it('records the highest in-cell load without failing and still rejects foreign projects', async () => {
   const own = 'id fukulow-fp1173 migrate'
   let containers = own
   const { args } = fixture(imageIds, () => containers)
   vi.useFakeTimers()
   spawn.mockImplementation(() => {
     const child = new EventEmitter()
-    setTimeout(() => child.emit('exit', 1), 5_001)
+    setTimeout(() => child.emit('exit', 1), 10_001)
     return child
   })
   schedule.mockImplementation(async ({ guard, runCell }) => {
     expect(guard()).toEqual(['Foreign container running'])
     const poll = async (round: number) => {
+      loadavg.mockReturnValueOnce([2, 0, 0]).mockReturnValueOnce([8, 0, 0]).mockReturnValueOnce([5, 0, 0])
       const failures: string[] = []
       const cell = runCell(startupCells[0], round, failures)
-      await vi.advanceTimersByTimeAsync(5_001)
-      await cell
+      await vi.advanceTimersByTimeAsync(10_001)
+      expect(await cell).toMatchObject({ inCellLoad1Max: 8 })
       return failures
     }
     expect(await poll(1)).toEqual([])

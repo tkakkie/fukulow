@@ -31,7 +31,7 @@ describe('first-paint switch-back readiness and runner (#1183)', () => {
     const mockApi50 = {
       get: vi.fn(async () => ({
         status: () => 200,
-        json: async () => ({ items: Array.from({ length: 50 }, (_, i) => ({ kind: 'message', id: `m-${i}` })) }),
+        json: async () => ({ authors: { identities: [] }, items: Array.from({ length: 50 }, (_, i) => ({ kind: 'message', id: `m-${i}` })) }),
       })),
     }
     const fixed50 = await verifySwitchBackExpectedRowCount(mockApi50 as never)
@@ -48,7 +48,7 @@ describe('first-paint switch-back readiness and runner (#1183)', () => {
     const mockApi12 = {
       get: vi.fn(async () => ({
         status: () => 200,
-        json: async () => ({ items: Array.from({ length: 12 }, (_, i) => ({ kind: 'message', id: `m-${i}` })) }),
+        json: async () => ({ authors: { identities: [] }, items: Array.from({ length: 12 }, (_, i) => ({ kind: 'message', id: `m-${i}` })) }),
       })),
     }
     const fixed12 = await verifySwitchBackExpectedRowCount(mockApi12 as never, {
