@@ -2,7 +2,8 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 
 const loadPaths = ['/', '/o/:org/c/:channel']
-// Kept local so the gate stays one self-contained file that runners can pin by hash (#1249).
+// Keep the gate self-contained so runners can pin this file by hash (#1249).
+const STARTUP_FAULT_REVISION = 4
 const accessSwitchBackScenarios = ['switch-back-confirmed', 'switch-back-unconfirmed', 'switch-back-revoked'] as const
 type AccessSwitchBackScenario = typeof accessSwitchBackScenarios[number]
 function isAccessSwitchBackScenario(value: string): value is AccessSwitchBackScenario {
@@ -248,13 +249,13 @@ function startupValidEvidence(run: Record<string, unknown>, network: unknown, co
 }
 
 export function checkStartupFaultReport(value: unknown, requireComplete = true): string[] {
-  if (!isRecord(value) || value.scenario !== 'startup-fault' || value.startupFaultRevision !== 3 ||
+  if (!isRecord(value) || value.scenario !== 'startup-fault' || value.startupFaultRevision !== STARTUP_FAULT_REVISION ||
       !oneOf(value.arm, ['A', 'B']) || !isString(value.sourceSha) || !sha.test(value.sourceSha) ||
       !isString(value.imageDigest) || !digest.test(value.imageDigest) || !isString(value.image) ||
       !isString(value.baseUrl) || !/^https:\/\/localhost:[1-9]\d{0,4}$/.test(value.baseUrl) ||
       value.runsPerCell !== 5 || value.warmupRuns !== 12 || !isRecord(value.rawCells) ||
       !Array.isArray(value.summaries) || value.summaries.length !== 1) {
-    return ['Expected a rev 3 startup-fault cell report with image, warm-up and capture metadata']
+    return [`Expected a rev ${STARTUP_FAULT_REVISION} startup-fault cell report with image, warm-up and capture metadata`]
   }
   const condition = startupCondition(value.startupFault)
   if (condition === undefined || (value.arm === 'B' && (condition !== 'F0' || value.sourceSha !== startupB))) {
@@ -303,10 +304,10 @@ export function checkStartupFaultReport(value: unknown, requireComplete = true):
 
 function checkStartupRehearsal(directory: string) {
   const manifest: unknown = JSON.parse(readFileSync(join(directory, 'matrix.json'), 'utf8'))
-  if (!isRecord(manifest) || manifest.mode !== '--rehearsal' || manifest.startupFaultRevision !== 3 ||
+  if (!isRecord(manifest) || manifest.mode !== '--rehearsal' || manifest.startupFaultRevision !== STARTUP_FAULT_REVISION ||
       !oneOf(manifest.outcome, ['CHECKING_REHEARSAL', 'COMPLETE']) || !isRecord(manifest.images) ||
       !isRecord(manifest.pins) || !count(manifest.seed) || manifest.seed > 0xffff_ffff) {
-    throw new Error('Expected a rev 3 rehearsal matrix')
+    throw new Error(`Expected a rev ${STARTUP_FAULT_REVISION} rehearsal matrix`)
   }
   const reports = new Set(readdirSync(directory).map((name) => join(directory, name, 'results.json')).filter(existsSync))
   for (const arm of ['B', 'A']) {
