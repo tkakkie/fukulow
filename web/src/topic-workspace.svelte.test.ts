@@ -40,7 +40,7 @@ describe('Topic summary lines, TopicList and TopicView states', () => {
     const chMsg1 = { ...record(1, 'c1'), id: 'm-1', sender: 'other', body: 'チャンネル本文1', topic_id: null }
     const topicMsg2 = { ...record(2, 'c1'), id: 'm-2', sender: 'other', body: '仕様の初回相談', topic_id: 't-1' }
     const chMsg3 = { ...record(3, 'c1'), id: 'm-3', sender: 'other', body: 'チャンネル本文3', topic_id: null }
-    net.timelines.c1 = ok({ history_generation: HISTORY_GENERATION,
+    net.timelines.c1 = ok({ authors: { identities: [] }, history_generation: HISTORY_GENERATION,
       as_of_seq: 3,
       has_more: false,
       items: [
@@ -313,7 +313,7 @@ describe('Topic summary lines, TopicList and TopicView states', () => {
 
       const m1 = { ...record(1, 'c1'), id: 'm-1', sender: 'other', body: 'トピック履歴1', topic_id: 't-1' }
       const m2 = { ...record(2, 'c1'), id: 'm-2', sender: 'other', body: 'チャンネル本文2', topic_id: null }
-      net.timelines.c1 = ok({ history_generation: HISTORY_GENERATION,
+      net.timelines.c1 = ok({ authors: { identities: [] }, history_generation: HISTORY_GENERATION,
         as_of_seq: 2,
         has_more: false,
         items: [
@@ -409,7 +409,7 @@ describe('Topic summary lines, TopicList and TopicView states', () => {
 
     const m5 = { ...record(5, 'c1'), id: 'm-5', sender: 'other', body: 'クランプ前メッセージ', topic_id: 't-1' }
     const m10 = { ...record(10, 'c1'), id: 'm-10', sender: 'other', body: 'ブートストラップ末尾', topic_id: null }
-    net.timelines.c1 = ok({ history_generation: HISTORY_GENERATION,
+    net.timelines.c1 = ok({ authors: { identities: [] }, history_generation: HISTORY_GENERATION,
       as_of_seq: 10,
       has_more: false,
       items: [
@@ -451,7 +451,7 @@ describe('Topic summary lines, TopicList and TopicView states', () => {
     // Reconnect with C8 clamp (caught_up_seq=2 < after_seq=10)
     const m1 = { ...record(1, 'c1'), id: 'm-1', sender: 'other', body: 'クランプ後のTopic履歴', topic_id: 't-1' }
     const m2 = { ...record(2, 'c1'), id: 'm-2', sender: 'other', body: 'クランプ後の末尾', topic_id: null }
-    net.timelines.c1 = ok({ history_generation: HISTORY_GENERATION,
+    net.timelines.c1 = ok({ authors: { identities: [] }, history_generation: HISTORY_GENERATION,
       as_of_seq: 2,
       has_more: false,
       items: [
@@ -504,7 +504,7 @@ describe('Topic summary lines, TopicList and TopicView states', () => {
     const sessionModel = createTopicWorkspaceSession(rawSession)
 
     const m1 = { ...record(1, 'c1'), id: 'm-1', sender: 'other', body: '既存本文', topic_id: null }
-    net.timelines.c1 = ok({ history_generation: HISTORY_GENERATION, as_of_seq: 1, has_more: false, items: [{ kind: 'message', message: m1 }] })
+    net.timelines.c1 = ok({ authors: { identities: [] }, history_generation: HISTORY_GENERATION, as_of_seq: 1, has_more: false, items: [{ kind: 'message', message: m1 }] })
     net.topicMessages['c1:t-slow'] = ok({ history_generation: HISTORY_GENERATION, as_of_seq: 0, messages: [], has_more: false })
 
     net.socket.onReady()

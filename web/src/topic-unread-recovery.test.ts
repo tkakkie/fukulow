@@ -99,7 +99,7 @@ async function sharedVisit(cached = true) {
     channelsApi: { listChannels: async () => lists, createChannel: async () => http(400) },
     topicsApi: {
       getTopicSummary, listTopics,
-      listTimeline: async () => ok({ history_generation, as_of_seq: 3, has_more: false,
+      listTimeline: async () => ok({ authors: { identities: [] }, history_generation, as_of_seq: 3, has_more: false,
         items: cached ? [{ kind: 'topic', topic: read(3).topic }] : [] }),
       listTopicMessages: async () => ok({ history_generation, as_of_seq: 3, messages: [1, 2, 3].map(seq => msg(seq, 'T')), has_more: false }),
     },

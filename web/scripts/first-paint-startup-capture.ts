@@ -1,3 +1,4 @@
+import { wasmInitDuration } from './first-paint-startup-init.ts'
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -25,6 +26,7 @@ export async function captureStartupNavigation(options: {
   const samples: ScreenSample[] = []
   const assets: ObservedAsset[] = []
   const fetches = new Map<number, StartupFetch>()
+  let wasmInitResolved: number | undefined
   let wsSubscribedMs: number | null = null
   const shots: Array<ReturnType<typeof screenshot>> = []
   let complete = () => {}
@@ -87,6 +89,9 @@ export async function captureStartupNavigation(options: {
   await page.exposeBinding('__fpStartupSubscribed', ({ frame }, ms: number) => {
     if (frame === page.mainFrame() && !tearingDown) wsSubscribedMs = ms
   })
+  await page.exposeBinding('__fpStartupWasmInit', ({ frame }, ms: number) => {
+    if (frame === page.mainFrame() && !tearingDown && ms <= STARTUP_REACH_CAP_MS) wasmInitResolved = ms
+  })
   await page.exposeBinding('__fpStartupFcp', ({ frame }, ms: number) => {
     if (frame === page.mainFrame() && !tearingDown && metrics.fcpMs === null) metrics.fcpMs = ms
   })
@@ -143,9 +148,11 @@ export async function captureStartupNavigation(options: {
   const allFetches = [...fetches.values()]
   const requestEvidence = requests.finish(transport, allFetches, options.url, timeOrigin, endMs, timelineVisibleMs !== null)
   if (requestEvidence.documentStatus === 200 && !samples.length) throw new Error('Missing first-paint page probe')
+  const wasm = assets.filter(({ path }) => path.endsWith('.wasm'))
   const delayEnd = transport.injections[0]?.delayEndAt ?? null
   return {
     run: options.run, timeOrigin, fcpMs: fcpMs !== null && fcpMs <= STARTUP_REACH_CAP_MS ? fcpMs : null,
+    wasmInitMs: wasmInitDuration(wasmInitResolved, wasm.length === 1 ? wasm[0].responseEndMs : undefined),
     timelineVisibleMs, reachedTimeline: timelineVisibleMs !== null,
     delayEndToTimelineMs: timelineVisibleMs !== null && delayEnd !== null ? timelineVisibleMs - (delayEnd - timeOrigin) : null,
     capMs: STARTUP_REACH_CAP_MS, observationEndMs: endMs,

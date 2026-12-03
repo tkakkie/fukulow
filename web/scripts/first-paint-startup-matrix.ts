@@ -6,11 +6,12 @@ import { execFileSync, spawn } from 'node:child_process'
 import { closeSync, mkdirSync, openSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { loadavg } from 'node:os'
 import { dirname, join, relative, resolve } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parseHostBusy } from '../../load/launcher/host-busy.ts'
 import { checkStartupFaultReport } from './first-paint-eligibility.ts'
-import { SCORED_NAVIGATIONS, STARTUP_WARMUPS, type StartupAttempt } from './first-paint-startup-cells.ts'
-import { FORMAL_ROUNDS, MAX_VOID_ROUNDS, STARTUP_BASELINE_SHA, runStartupSchedule, startupCellId,
+import { SCORED_NAVIGATIONS, STARTUP_FAULT_REVISION, STARTUP_WARMUPS, type StartupAttempt } from './first-paint-startup-cells.ts'
+import { FORMAL_ROUNDS, MAX_VOID_ROUNDS, STARTUP_BASELINE_SHA, runStartupSchedule, settleStartupLoad, startupCellId,
   startupCellKey, startupCells, startupMatrix } from './first-paint-startup-schedule.ts'
 import { parseStartupFault } from './first-paint-startup-fault.ts'
 import { sameFault } from './first-paint-startup-treatment.ts'
@@ -63,8 +64,6 @@ export async function runStartupMatrix(args: string[]) {
     try {
       const ps = (column: string) => command('ps', ['-ww', '-axo', `pid=,ppid=,${column}=`])
       failures.push(...findForeign(ps('comm'), ps('args'), process.pid))
-      const load = loadavg()[0]
-      if (load > 3) failures.push(`load1 ${load} > 3`)
       if (!command('pmset', ['-g', 'batt']).includes("'AC Power'")) failures.push('AC power missing')
       const containers = command('docker', ['ps', '--format', '{{.ID}} {{.Label "com.docker.compose.project"}} {{.Label "com.docker.compose.service"}}'])
       const own = new RegExp(`^\\S+ ${project} (app|db|caddy|migrate)$`)
@@ -90,7 +89,7 @@ export async function runStartupMatrix(args: string[]) {
   const attempts: Parameters<Parameters<typeof runStartupSchedule>[0]['record']>[0][] = []
   function record(outcome: 'RUNNING' | 'CHECKING_REHEARSAL' | 'COMPLETE' | 'INVALID', failure?: string) {
     writeFileSync(join(output, 'matrix.json'), JSON.stringify({
-      mode, outcome, failure, startupFaultRevision: 3, seed: config.seed, order, attempts,
+      mode, outcome, failure, startupFaultRevision: STARTUP_FAULT_REVISION, seed: config.seed, order, attempts,
       makeUpPlacement: 'End of run, without interleaved B/F0 controls',
       images, pins: config.images, scoredRuns: SCORED_NAVIGATIONS, warmupRuns: STARTUP_WARMUPS,
     }, null, 2))
@@ -114,6 +113,7 @@ export async function runStartupMatrix(args: string[]) {
     const cwd = fileURLToPath(new URL('../..', import.meta.url))
     const selected = await runStartupSchedule({
       seed: config.seed, rounds, guard: () => hostFailures(),
+      settle: () => settleStartupLoad({ readLoad1: () => loadavg()[0], now: () => performance.now(), sleep }),
       record(round) {
         attempts.push(round)
         record('RUNNING')
@@ -124,7 +124,9 @@ export async function runStartupMatrix(args: string[]) {
         const pin = config.images[cell.arm]
         if (inspectImage(pin) !== images[cell.arm]) throw new Error(`Image changed for arm ${cell.arm}`)
         const log = openSync(join(out, 'run.log'), 'wx')
+        let inCellLoad1Max = loadavg()[0]
         const poll = setInterval(() => {
+          inCellLoad1Max = Math.max(inCellLoad1Max, loadavg()[0])
           for (const failure of hostFailures(true)) if (!failures.includes(failure)) failures.push(failure)
         }, 5_000)
         let code: number | null
@@ -145,7 +147,7 @@ export async function runStartupMatrix(args: string[]) {
           closeSync(log)
         }
         if (inspectImage(pin) !== images[cell.arm]) throw new Error(`Image changed for arm ${cell.arm}`)
-        if (code !== 0) return { runs: [], failure: `Round ${round}: cell harness exited ${code}; see run.log` }
+        if (code !== 0) return { runs: [], failure: `Round ${round}: cell harness exited ${code}; see run.log`, inCellLoad1Max }
         const report = join(out, 'results.json')
         const result = JSON.parse(readFileSync(report, 'utf8'))
         if (result.sourceSha !== pin.sha || result.imageDigest !== images[cell.arm]) {
@@ -157,7 +159,7 @@ export async function runStartupMatrix(args: string[]) {
         if (!runs || result.arm !== cell.arm || !sameFault(result.startupFault, parseStartupFault(cell.fault)!)) {
           throw new Error(`Report identifies a different startup cell from ${startupCellId(cell)}`)
         }
-        return { runs, report }
+        return { runs, report, inCellLoad1Max }
       },
     })
     if (rehearsal) {

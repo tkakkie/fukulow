@@ -238,7 +238,7 @@ async function main() {
         async listTimeline(channel, query = {}) {
           const w = query.as_of_seq ?? highSeq, endSeq = Math.min(w, (query.before_position ?? w + 1) - 1), startSeq = Math.max(1, endSeq - 49)
           const items = Array.from({ length: Math.max(0, endSeq - startSeq + 1) }, (_, i) => ({ kind: 'message' as const, message: makeSynth(startSeq + i, channel) }))
-          return { ok: true, data: { history_generation: FIXTURE_GENERATION, as_of_seq: w, has_more: startSeq > 1, items } }
+          return { ok: true, data: { history_generation: FIXTURE_GENERATION, as_of_seq: w, has_more: startSeq > 1, items, authors: { identities: [] } } }
         },
         async listTopics() { return { ok: true, data: { history_generation: FIXTURE_GENERATION, as_of_seq: highSeq, topics: [], has_more: false } } },
         async getTopicSummary(channel, topic) { return summaryResp(channel, topic) },
@@ -483,7 +483,7 @@ async function main() {
     })
     const topics = createTopics(sync, {
       api: {
-        async listTimeline() { return { ok: true, data: { history_generation: FIXTURE_GENERATION, as_of_seq: 200, items: [], has_more: false } } },
+        async listTimeline() { return { ok: true, data: { history_generation: FIXTURE_GENERATION, as_of_seq: 200, items: [], has_more: false, authors: { identities: [] } } } },
         async listTopics() { return { ok: true, data: { history_generation: FIXTURE_GENERATION, as_of_seq: 200, topics: [], has_more: false } } },
         async getTopicSummary(_ch, topicId) { return topicSummary(topicId) },
         async listTopicMessages() { return { ok: true, data: { history_generation: FIXTURE_GENERATION, as_of_seq: 0,  messages: [], has_more: false } } },

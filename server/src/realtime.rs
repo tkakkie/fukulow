@@ -81,6 +81,8 @@ pub async fn upgrade(
     };
     // Dropped with the upgrade callback if the handshake never completes.
     let Some(permit) = state.socket_gate.admit(auth.account_id) else {
+        #[cfg(test)]
+        crate::messages::admission_probe::refused("socket_limit");
         crate::observability::admission(crate::observability::Admission::Socket);
         return (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -105,11 +107,25 @@ pub async fn upgrade(
         .activity
         .register(&auth);
     let span = tracing::Span::current();
+    #[cfg(test)]
+    let probe = crate::messages::admission_probe::connection();
     ws.max_message_size(16 * 1024)
         .max_frame_size(16 * 1024)
         .read_buffer_size(state.socket_gate.limits().read_buffer)
         .on_upgrade(move |socket| {
-            connected(socket, state, auth, permit, activity, socket_work).instrument(span)
+            let connection =
+                connected(socket, state, auth, permit, activity, socket_work).instrument(span);
+            #[cfg(test)]
+            return async move {
+                match probe {
+                    Some(probe) => {
+                        crate::messages::admission_probe::observe(probe, connection).await
+                    }
+                    None => connection.await,
+                }
+            };
+            #[cfg(not(test))]
+            connection
         })
 }
 

@@ -62,7 +62,7 @@ describe('Unread badges, enter/leave lifecycle and recovery', () => {
       unread_count: 0,
     }
 
-    net.timelines.c1 = ok({ history_generation: '00000000-0000-4000-8000-000000000515',
+    net.timelines.c1 = ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515',
       as_of_seq: 6,
       has_more: false,
       items: [
@@ -232,7 +232,7 @@ describe('Unread badges, enter/leave lifecycle and recovery', () => {
       unread_count: 1,
     }
 
-    net.timelines.c1 = ok({ history_generation: '00000000-0000-4000-8000-000000000515',
+    net.timelines.c1 = ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515',
       as_of_seq: 3,
       has_more: false,
       items: [
@@ -419,7 +419,7 @@ describe('Unread badges, enter/leave lifecycle and recovery', () => {
     }
 
     net.pages.c1 = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([m1, t1m1]).at(-1)?.created_seq ?? 0,  messages: [m1, t1m1], has_more: false })
-    net.timelines.c1 = ok({ history_generation: '00000000-0000-4000-8000-000000000515',
+    net.timelines.c1 = ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515',
       as_of_seq: 2,
       has_more: false,
       items: [
@@ -751,6 +751,7 @@ describe('Unread badges, enter/leave lifecycle and recovery', () => {
     }))
     net.pages.c1 = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 6, messages: msgs, has_more: false })
     net.timelines.c1 = ok({
+      authors: { identities: [] },
       history_generation: '00000000-0000-4000-8000-000000000515',
       as_of_seq: 6,
       has_more: false,
@@ -901,6 +902,7 @@ describe('Unread badges, enter/leave lifecycle and recovery', () => {
 
     net.pages.c1 = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 12, messages: [...mainMsgs, ...topicMsgs], has_more: false })
     net.timelines.c1 = ok({
+      authors: { identities: [] },
       history_generation: '00000000-0000-4000-8000-000000000515',
       as_of_seq: 12,
       has_more: false,

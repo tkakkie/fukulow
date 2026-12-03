@@ -127,7 +127,7 @@ function client(target: Target, { complete = true, organization = 'org', history
       currentGeneration = nextGeneration
       const m = { ...first, history_generation: currentGeneration }
       net.pages[id] = ok({ history_generation: currentGeneration, as_of_seq: 1, has_more: false, messages: [m] })
-      net.timelines[id] = ok({ history_generation: currentGeneration, as_of_seq: 1, has_more: false, items: [{ kind: 'message', message: m }] })
+      net.timelines[id] = ok({ authors: { identities: [] }, history_generation: currentGeneration, as_of_seq: 1, has_more: false, items: [{ kind: 'message', message: m }] })
       session.sync.observeHistoryGeneration(currentGeneration)
     },
   }

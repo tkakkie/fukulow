@@ -1,3 +1,4 @@
+import { summarizeWasmInit } from './first-paint-startup-init.ts'
 import { mkdir } from 'node:fs/promises'
 import { errors, type Browser, type BrowserContext, type Page } from '@playwright/test'
 import type { NetworkProfile } from './first-paint.ts'
@@ -17,6 +18,7 @@ export type StartupAttempt = (StartupRun & ReturnType<typeof scoreStartupNavigat
 export const SCORED_NAVIGATIONS = 5
 export const STARTUP_WARMUPS = 12
 export const MAX_NAVIGATION_REPLACEMENTS = 5
+export const STARTUP_FAULT_REVISION = 4
 
 export function startupCaptureConfig(env: NodeJS.ProcessEnv) {
   const fault = parseStartupFault(env.FIRST_PAINT_STARTUP_FAULT)
@@ -56,6 +58,7 @@ export function summarizeStartupCell(pathLabel: Path['label'], path: string, net
   return {
     pathLabel, path, network, cache: 'warm', runs: runs.length,
     validRuns: valid.length, reachedRuns: valid.filter((run) => run.reachedTimeline).length,
+    wasmInitMs: summarizeWasmInit(valid.map((run) => run.wasmInitMs)),
     fcpMs: cappedStartupTimes(valid.map((run) => run.fcpMs)),
     timelineVisibleMs: cappedStartupTimes(valid.map((run) => run.timelineVisibleMs)),
   }
@@ -128,5 +131,8 @@ export async function collectStartupFaultCells(options: {
       summaries.push(summarizeStartupCell(path.label, path.path, profile, runs))
     }
   }
-  return { scenario: 'startup-fault', startupFaultRevision: 3, startupFault: config.fault, arm: config.arm, summaries, rawCells }
+  return {
+    scenario: 'startup-fault', startupFaultRevision: STARTUP_FAULT_REVISION,
+    startupFault: config.fault, arm: config.arm, summaries, rawCells,
+  }
 }

@@ -1504,7 +1504,7 @@ export interface components {
             /** Format: uuid */
             channel_id: string;
             /** @description The initial subscription resumes from this page's generation and event watermark. */
-            page: components["schemas"]["TimelinePage"];
+            page: components["schemas"]["TimelineProjection"];
         };
         Subscribe: {
             /**
@@ -1548,7 +1548,11 @@ export interface components {
             kind: "message";
             message: components["schemas"]["Message"];
         };
-        TimelinePage: {
+        TimelinePage: components["schemas"]["TimelineProjection"] & {
+            /** @description Readable display identities for distinct senders represented in this page. */
+            authors: components["schemas"]["AuthorIdentities"];
+        };
+        TimelineProjection: {
             /** Format: int64 */
             as_of_seq: number;
             /** @description More items exist at W in the requested direction (older for the initial page). */
@@ -1765,6 +1769,7 @@ export type Subscribed = components['schemas']['Subscribed'];
 export type TimelineItem = components['schemas']['TimelineItem'];
 export type TimelineMessage = components['schemas']['TimelineMessage'];
 export type TimelinePage = components['schemas']['TimelinePage'];
+export type TimelineProjection = components['schemas']['TimelineProjection'];
 export type TimelineTopic = components['schemas']['TimelineTopic'];
 export type TopicPage = components['schemas']['TopicPage'];
 export type TopicSummary = components['schemas']['TopicSummary'];

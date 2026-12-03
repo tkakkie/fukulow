@@ -14,7 +14,7 @@ function client() {
   const session = createSession({ selfId: 'me', onEnded() {},
     unreadApi: { listChannels, getTopicSummary: async () => ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 3, topic: summary() }), markRead: async (_scope, body) => ok({ ...body, history_generation: '00000000-0000-4000-8000-000000000515' }) },
     topicsApi: { getTopicSummary: async () => ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 3, topic: summary() }),
-      listTimeline: async () => ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 3, has_more: false, items: [] }),
+      listTimeline: async () => ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 3, has_more: false, items: [] }),
       listTopics: async () => ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 3, has_more: false, topics: [] }),
       listTopicMessages: async () => ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 0,  messages: [], has_more: false }),
     },

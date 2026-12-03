@@ -540,7 +540,7 @@ describe('Timeline, MessageRow and Workspace component states (docs/ui.md §3, �
     const m2 = { ...record(2, 'c1'), body: '2件目' }
     const m3 = { ...record(3, 'c1'), body: '3件目' }
 
-    net.timelines.c1 = ok({ history_generation: '00000000-0000-4000-8000-000000000515',
+    net.timelines.c1 = ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515',
       as_of_seq: 3,
       has_more: false,
       items: [
