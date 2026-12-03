@@ -11,6 +11,7 @@ import { connect as tlsConnect, type DetailedPeerCertificate } from 'node:tls'
 import { fileURLToPath } from 'node:url'
 import { chromium, request as pwRequest } from '@playwright/test'
 import { applyChannelFirstVisitSetup, verifyChannelFirstVisitSetup } from './first-paint-channel-first-visit-setup.ts'
+import { formatFirstVisitBodyBytesMarkdown } from './first-paint-channel-first-visit-sizes.ts'
 import { collectAccessSwitchBackCells, validateAccessSwitchBackConfig } from './first-paint-switch-back-cells.ts'
 import { WASM_INIT_MARK, wasmInitDuration } from './first-paint-startup-init.ts'
 import { collectStartupFaultCells, primeStartupCache, startupCaptureConfig } from './first-paint-startup-cells.ts'
@@ -1789,6 +1790,7 @@ async function main(): Promise<void> {
         } else {
           const rawCells: Record<string, ChannelFirstVisitRunMetrics[]> = {}
           const summaries: ChannelFirstVisitCellSummary[] = []
+          const markdown: string[] = []
 
           for (const net of networkProfiles) {
             console.log(
@@ -1825,23 +1827,9 @@ async function main(): Promise<void> {
             rawCells[cellKey] = runs
             const summary = summarizeChannelFirstVisitCell(net, runs)
             summaries.push(summary)
-            if (summary.apiBodyBytes) {
-              const { timeline, messageAuthors, timelineAndAuthors } = summary.apiBodyBytes
-              const formatBytes = (bytes: { p50: number; p95: number } | null) =>
-                bytes === null ? '—' : `${bytes.p50} / ${bytes.p95}`
-              console.log(`${cellKey} body bytes (p50 / p95, valid runs)`)
-              console.table([
-                { endpoint: 'Timeline', ...timeline },
-                { endpoint: 'message-authors', ...messageAuthors },
-                { endpoint: 'Per-run total', ...timelineAndAuthors, runCount: '—' },
-              ].map((sizes) => ({
-                endpoint: sizes.endpoint,
-                runs: sizes.runCount,
-                request: formatBytes(sizes.requestBodyBytes),
-                'encoded response': formatBytes(sizes.responseEncodedBodyBytes),
-                'decoded response': formatBytes(sizes.responseDecodedBodyBytes),
-              })))
-            }
+            const table = formatFirstVisitBodyBytesMarkdown(cellKey, summary.apiBodyBytes)
+            markdown.push(table)
+            console.log(table)
           }
 
           const report = {
@@ -1855,6 +1843,7 @@ async function main(): Promise<void> {
             rawCells,
           }
           writeFileSync(resultsPath, JSON.stringify(report, null, 2))
+          writeFileSync(join(outDir, 'summary.md'), `${markdown.join('\n\n')}\n`)
         }
         console.log(`Saved full measurement results to ${resultsPath}`)
       } finally {

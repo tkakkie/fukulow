@@ -1,4 +1,5 @@
 import { expect, test, vi } from 'vitest'
+import { formatFirstVisitBodyBytesMarkdown } from './first-paint-channel-first-visit-sizes.ts'
 import { checkFirstPaintEligibility } from './first-paint-eligibility.ts'
 import {
   CHANNEL_FIRST_VISIT_ID,
@@ -195,7 +196,7 @@ test('summarizes each endpoint and sums both endpoints within each run before ta
   expect(withoutLookup.timelineAndAuthorsBodyBytes).toEqual({
     requestBodyBytes: 0, responseEncodedBodyBytes: 160, responseDecodedBodyBytes: 500,
   })
-  expect(summarizeChannelFirstVisitCell(network, [withLookup, withoutLookup]).apiBodyBytes).toEqual({
+  expect(summarizeChannelFirstVisitCell(network, [withLookup, withoutLookup]).apiBodyBytes).toMatchObject({
     timeline: {
       runCount: 2,
       requestBodyBytes: { p50: 0, p95: 0 },
@@ -218,15 +219,68 @@ test('summarizes each endpoint and sums both endpoints within each run before ta
 
 test('reports zero lookup runs and preserves unknown sizes for calls without size data', () => {
   const withoutLookup = firstVisitRun(1, [sizedTimeline])
-  expect(summarizeChannelFirstVisitCell(network, [withoutLookup]).apiBodyBytes?.messageAuthors).toEqual({
+  const skipped = summarizeChannelFirstVisitCell(network, [withoutLookup]).apiBodyBytes
+  expect(skipped.messageAuthors).toMatchObject({
     runCount: 0, requestBodyBytes: null, responseEncodedBodyBytes: null, responseDecodedBodyBytes: null,
+    missingRuns: {
+      requestBodyBytes: { count: 0, runIndices: [] },
+      responseEncodedBodyBytes: { count: 0, runIndices: [] },
+      responseDecodedBodyBytes: { count: 0, runIndices: [] },
+    },
   })
+  expect(skipped.timelineAndAuthors.requestBodyBytes).toEqual({ p50: 0, p95: 0 })
 
   const missingResponse = firstVisitRun(2, [sizedTimeline, { ...authors, requestBodyBytes: 20 }])
   expect(missingResponse.timelineAndAuthorsBodyBytes).toEqual({ requestBodyBytes: 20 })
-  expect(summarizeChannelFirstVisitCell(network, [missingResponse]).apiBodyBytes?.messageAuthors).toEqual({
+  expect(summarizeChannelFirstVisitCell(network, [missingResponse]).apiBodyBytes.messageAuthors).toMatchObject({
     runCount: 1, requestBodyBytes: { p50: 20, p95: 20 }, responseEncodedBodyBytes: null, responseDecodedBodyBytes: null,
+    missingRuns: {
+      requestBodyBytes: { count: 0, runIndices: [] },
+      responseEncodedBodyBytes: { count: 1, runIndices: [2] },
+      responseDecodedBodyBytes: { count: 1, runIndices: [2] },
+    },
   })
+})
+
+test('nulls only the affected byte percentiles and lists missing valid run numbers in the summary', () => {
+  const summary = summarizeChannelFirstVisitCell(network, [
+    firstVisitRun(1, [sizedTimeline]),
+    firstVisitRun(2, [{ ...sizedTimeline, responseEncodedBodyBytes: null }]),
+    firstVisitRun(3, [timeline], 'timeout_30s'),
+    firstVisitRun(4, [sizedTimeline, { ...sizedTimeline, responseEncodedBodyBytes: undefined }]),
+  ]).apiBodyBytes
+  for (const sizes of [summary.timeline, summary.timelineAndAuthors]) {
+    expect(sizes).toMatchObject({
+      requestBodyBytes: { p50: 0, p95: 0 },
+      responseEncodedBodyBytes: null,
+      missingRuns: { responseEncodedBodyBytes: { count: 2, runIndices: [2, 4] } },
+    })
+  }
+  expect(summary.timeline.responseDecodedBodyBytes).toEqual({ p50: 400, p95: 400 })
+  expect(summary.timelineAndAuthors.responseDecodedBodyBytes).toEqual({ p50: 400, p95: 800 })
+  const markdown = formatFirstVisitBodyBytesMarkdown('channel-first-visit|rtt-80ms|warm', summary)
+  expect(markdown).toContain('| Timeline | 3 | 0 / 0 | Missing in 2 runs | 400 / 400 |')
+  expect(markdown).toContain('| Per-run total | — | 0 / 0 | Missing in 2 runs | 400 / 800 |')
+})
+
+test('records missing sizes when a valid run has no Timeline call or byte totals', () => {
+  const summary = summarizeChannelFirstVisitCell(network, [
+    firstVisitRun(1, [sizedTimeline]),
+    firstVisitRun(2, []),
+  ]).apiBodyBytes
+  expect(summary.timeline.runCount).toBe(1)
+  for (const sizes of [summary.timeline, summary.timelineAndAuthors]) {
+    expect(sizes).toMatchObject({
+      requestBodyBytes: null,
+      responseEncodedBodyBytes: null,
+      responseDecodedBodyBytes: null,
+      missingRuns: {
+        requestBodyBytes: { count: 1, runIndices: [2] },
+        responseEncodedBodyBytes: { count: 1, runIndices: [2] },
+        responseDecodedBodyBytes: { count: 1, runIndices: [2] },
+      },
+    })
+  }
 })
 
 test('excludes invalid runs from endpoint run counts and all API body size percentiles', () => {
@@ -251,7 +305,7 @@ test('excludes invalid runs from endpoint run counts and all API body size perce
 test('accepts older first-visit JSON without size fields for eligibility and summaries', () => {
   const legacyRun = firstVisitRun(1, [timeline, authors])
   const { apiBodyBytes, ...legacySummary } = summarizeChannelFirstVisitCell(network, [legacyRun])
-  expect(apiBodyBytes?.timeline).toEqual({
+  expect(apiBodyBytes.timeline).toMatchObject({
     runCount: 1, requestBodyBytes: null, responseEncodedBodyBytes: null, responseDecodedBodyBytes: null,
   })
   const legacyReport = JSON.parse(JSON.stringify({

@@ -1,18 +1,24 @@
 import { firstPaintPercentile } from './measure-stats.ts'
 
 export type ApiBodyBytes = {
-  requestBodyBytes?: number
-  responseEncodedBodyBytes?: number
-  responseDecodedBodyBytes?: number
+  requestBodyBytes?: number | null
+  responseEncodedBodyBytes?: number | null
+  responseDecodedBodyBytes?: number | null
 }
 
-type ApiCallWithBodyBytes = ApiBodyBytes & { method: string; path: string }
+export const bodyByteFields = ['requestBodyBytes', 'responseEncodedBodyBytes', 'responseDecodedBodyBytes'] as const
+type BodyByteField = typeof bodyByteFields[number]
+type ApiEndpoint = { method: string; path: string }
+export type ApiCallWithBodyBytes = ApiBodyBytes & ApiEndpoint
 type BodyBytePercentiles = { p50: number; p95: number } | null
-type BodyByteSummary = Record<keyof ApiBodyBytes, BodyBytePercentiles>
+type BodyByteSummary = Record<BodyByteField, BodyBytePercentiles> & {
+  missingRuns: Record<BodyByteField, { count: number; runIndices: number[] }>
+}
 type EndpointBodyByteSummary = BodyByteSummary & { runCount: number }
-type FirstVisitBodyByteRun = {
+export type FirstVisitBodyByteRun = {
+  run: number
   apiCalls: readonly ApiCallWithBodyBytes[]
-  timelineAndAuthorsBodyBytes?: ApiBodyBytes
+  timelineAndAuthorsBodyBytes?: ApiBodyBytes | null
 }
 
 export type FirstVisitBodyByteSummary = {
@@ -21,55 +27,99 @@ export type FirstVisitBodyByteSummary = {
   timelineAndAuthors: BodyByteSummary
 }
 
-export function isFirstVisitTimelineCall(call: ApiCallWithBodyBytes): boolean {
+export function isFirstVisitTimelineCall(call: ApiEndpoint): boolean {
   return call.method === 'GET' && call.path === '/api/v1/orgs/{org}/channels/{channel}/timeline'
 }
 
-export function isFirstVisitMessageAuthorsCall(call: ApiCallWithBodyBytes): boolean {
+export function isFirstVisitMessageAuthorsCall(call: ApiEndpoint): boolean {
   return call.method === 'POST' && call.path === '/api/v1/orgs/{org}/message-authors'
 }
 
+export function isBodyByteSize(size: unknown): size is number {
+  return typeof size === 'number' && Number.isSafeInteger(size) && size >= 0
+}
+
 export function totalFirstVisitBodyBytes(apiCalls: readonly ApiCallWithBodyBytes[]): ApiBodyBytes | undefined {
+  if (!apiCalls.some(isFirstVisitTimelineCall)) return undefined
   const calls = apiCalls.filter((call) => isFirstVisitTimelineCall(call) || isFirstVisitMessageAuthorsCall(call))
   const total: ApiBodyBytes = {}
-  for (const key of ['requestBodyBytes', 'responseEncodedBodyBytes', 'responseDecodedBodyBytes'] as const) {
+  for (const key of bodyByteFields) {
     const sizes = calls.map((call) => call[key])
     // A skipped lookup adds zero bytes. A call with unknown size leaves that total unknown.
-    if (sizes.length > 0 && sizes.every((size) => size !== undefined)) {
+    if (sizes.every(isBodyByteSize)) {
       total[key] = sizes.reduce((sum, size) => sum + size, 0)
     }
   }
   return Object.keys(total).length > 0 ? total : undefined
 }
 
-function summarizeBodyBytes(samples: readonly ApiBodyBytes[]): BodyByteSummary {
-  const percentiles = (key: keyof ApiBodyBytes): BodyBytePercentiles => {
-    const sizes = samples.map((sample) => sample[key]).filter((size) => size !== undefined)
-    return sizes.length === 0 ? null : {
+function summarizeBodyBytes(samples: readonly { run: number; calls: readonly ApiBodyBytes[] }[]): BodyByteSummary {
+  const summarize = (key: BodyByteField) => {
+    const sizes: number[] = []
+    const runIndices: number[] = []
+    for (const { run, calls } of samples) {
+      const runSizes = calls.map((call) => call[key])
+      if (runSizes.length === 0 || !runSizes.every(isBodyByteSize)) runIndices.push(run)
+      else sizes.push(...runSizes)
+    }
+    const percentiles: BodyBytePercentiles = runIndices.length > 0 || sizes.length === 0 ? null : {
       p50: firstPaintPercentile(sizes, 50),
       p95: firstPaintPercentile(sizes, 95),
     }
+    return { percentiles, missing: { count: runIndices.length, runIndices } }
   }
+  const request = summarize('requestBodyBytes')
+  const encoded = summarize('responseEncodedBodyBytes')
+  const decoded = summarize('responseDecodedBodyBytes')
   return {
-    requestBodyBytes: percentiles('requestBodyBytes'),
-    responseEncodedBodyBytes: percentiles('responseEncodedBodyBytes'),
-    responseDecodedBodyBytes: percentiles('responseDecodedBodyBytes'),
+    requestBodyBytes: request.percentiles,
+    responseEncodedBodyBytes: encoded.percentiles,
+    responseDecodedBodyBytes: decoded.percentiles,
+    missingRuns: {
+      requestBodyBytes: request.missing,
+      responseEncodedBodyBytes: encoded.missing,
+      responseDecodedBodyBytes: decoded.missing,
+    },
   }
 }
 
 export function summarizeFirstVisitBodyBytes(runs: readonly FirstVisitBodyByteRun[]): FirstVisitBodyByteSummary {
-  const summarizeEndpoint = (matches: (call: ApiCallWithBodyBytes) => boolean): EndpointBodyByteSummary => {
-    const callsByRun = runs.map((run) => run.apiCalls.filter(matches))
+  const summarizeEndpoint = (matches: (call: ApiEndpoint) => boolean, required: boolean): EndpointBodyByteSummary => {
+    const callsByRun = runs.map(({ run, apiCalls }) => ({ run, calls: apiCalls.filter(matches) }))
+    const withCalls = callsByRun.filter(({ calls }) => calls.length > 0)
     return {
-      runCount: callsByRun.filter((calls) => calls.length > 0).length,
-      ...summarizeBodyBytes(callsByRun.flat()),
+      runCount: withCalls.length,
+      // Endpoint percentiles use calls. A skipped lookup only contributes to the per-run total.
+      ...summarizeBodyBytes(required ? callsByRun : withCalls),
     }
   }
   return {
-    timeline: summarizeEndpoint(isFirstVisitTimelineCall),
-    messageAuthors: summarizeEndpoint(isFirstVisitMessageAuthorsCall),
-    timelineAndAuthors: summarizeBodyBytes(runs.flatMap((run) =>
-      run.timelineAndAuthorsBodyBytes ? [run.timelineAndAuthorsBodyBytes] : [],
-    )),
+    timeline: summarizeEndpoint(isFirstVisitTimelineCall, true),
+    messageAuthors: summarizeEndpoint(isFirstVisitMessageAuthorsCall, false),
+    timelineAndAuthors: summarizeBodyBytes(runs.map(({ run, timelineAndAuthorsBodyBytes }) => ({
+      run,
+      calls: timelineAndAuthorsBodyBytes ? [timelineAndAuthorsBodyBytes] : [],
+    }))),
   }
+}
+
+export function formatFirstVisitBodyBytesMarkdown(cellKey: string, summary: FirstVisitBodyByteSummary): string {
+  const row = (endpoint: string, runs: number | string, sizes: BodyByteSummary) => {
+    const fields = bodyByteFields.map((key) => {
+      const { count } = sizes.missingRuns[key]
+      const bytes = sizes[key]
+      if (count > 0) return `Missing in ${count} ${count === 1 ? 'run' : 'runs'}`
+      return bytes === null ? '—' : `${bytes.p50} / ${bytes.p95}`
+    })
+    return `| ${[endpoint, runs, ...fields].join(' | ')} |`
+  }
+  return [
+    `### ${cellKey.replaceAll('|', ' · ')}`,
+    '',
+    '| Body bytes (p50 / p95, valid runs) | Runs with calls | Request | Encoded response | Decoded response |',
+    '| --- | ---: | ---: | ---: | ---: |',
+    row('Timeline', summary.timeline.runCount, summary.timeline),
+    row('message-authors', summary.messageAuthors.runCount, summary.messageAuthors),
+    row('Per-run total', '—', summary.timelineAndAuthors),
+  ].join('\n')
 }
