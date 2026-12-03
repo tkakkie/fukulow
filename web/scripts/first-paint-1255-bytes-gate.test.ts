@@ -288,3 +288,11 @@ test('CLI exits 1 with a reason for incomplete results and exits 0 for the compl
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('refuses a sourceSha that only shares an arm prefix', () => {
+  const [before, after] = [results('before'), results('after')]
+  after.report.sourceSha = `${sourceShas.after.slice(0, 8)}${'0'.repeat(32)}`
+  expect(check1255ByteCompleteness([before, after])).toContain(
+    `after/results.json: unknown sourceSha "${after.report.sourceSha}" for #1255`,
+  )
+})

@@ -15,8 +15,8 @@ import {
 type Fail = (message: string) => void
 
 const arms = [
-  { name: 'before', shaPrefix: '5a58456f' },
-  { name: 'after', shaPrefix: '4b6171da' },
+  { name: 'before', sha: '5a58456ff102c697705736a6afb32733ff639600' },
+  { name: 'after', sha: '4b6171da97ce1ac9e790abd6b3666db569b78f1f' },
 ] as const
 const requiredCells = [0, 80, 250].map((rtt) => `channel-first-visit|rtt-${rtt}ms|warm`)
 
@@ -118,7 +118,7 @@ export function check1255ByteCompleteness(results: readonly { path: string; repo
     }
 
     const sourceSha = typeof report.sourceSha === 'string' ? report.sourceSha : ''
-    const arm = arms.find(({ shaPrefix }) => sourceSha.startsWith(shaPrefix))
+    const arm = arms.find(({ sha }) => sourceSha === sha)
     if (sourceSha.trim() === '') fail('missing sourceSha (top-level sourceSha)')
     else if (!arm) fail(`unknown sourceSha ${JSON.stringify(sourceSha)} for #1255`)
 
@@ -149,15 +149,15 @@ export function check1255ByteCompleteness(results: readonly { path: string; repo
       if (arm) {
         const cells = coverage[arm.name]
         const previousPath = cells.get(key)
-        if (previousPath !== undefined) fail(`${key}: duplicate cell for ${arm.name} arm (${arm.shaPrefix}), already covered by ${previousPath}`)
+        if (previousPath !== undefined) fail(`${key}: duplicate cell for ${arm.name} arm (${arm.sha.slice(0, 8)}), already covered by ${previousPath}`)
         else cells.set(key, path)
       }
       checkCell(runs, summaries.get(key), report.runsPerCell, (message) => fail(`${key}: ${message}`))
     }
   }
-  for (const { name, shaPrefix } of arms) {
+  for (const { name, sha } of arms) {
     for (const key of requiredCells) {
-      if (!coverage[name].has(key)) failures.push(`${name} arm (${shaPrefix}), ${key}: missing cell`)
+      if (!coverage[name].has(key)) failures.push(`${name} arm (${sha.slice(0, 8)}), ${key}: missing cell`)
     }
   }
   return failures
