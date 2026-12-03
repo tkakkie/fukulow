@@ -47,7 +47,7 @@ function observeHost({ invocation, result, hostRun }: Result1343) {
   if (!['measuredAt', 'commit', 'sourceSha', 'imageDigest', 'arm'].every(key => present(result[key]) && result[key] === identity[key]) ||
       !record(run.browser) || typeof run.browser.version !== 'string' || !/^\d+\.\d+\.\d+\.\d+$/.test(run.browser.version) ||
       typeof run.browser.product !== 'string' || !/^(Chrome|HeadlessChrome|Chromium)\//.test(run.browser.product) ||
-      run.browser.product.split('/')[1] !== run.browser.version ||
+      run.browser.product !== `${run.browser.product.split('/')[0]}/${run.browser.version}` ||
       typeof run.browser.revision !== 'string' || !/^@[0-9a-f]{40}$/.test(run.browser.revision) ||
       !boundary(run.before) || !boundary(run.after) ||
       !(instant(run.before.at) <= instant(result.measuredAt) && instant(result.measuredAt) <= instant(run.after.at)) ||
@@ -64,7 +64,8 @@ function observeHost({ invocation, result, hostRun }: Result1343) {
       !isDeepStrictEqual(before.browser.cpus, sets796.client) ||
       !isDeepStrictEqual(before.app.cpus, sets796.server) ||
       !isDeepStrictEqual(before.postgres.cpus, sets796.server)) failures.push('effective CPU placement')
-  const conditions = [run.browser, before.browser.cpus, before.app.cpus, before.postgres.cpus, b.path]
+  // Placement is checked against the registered sets above, so a single-run violation is a FAIL, not a mismatch.
+  const conditions = [run.browser, b.path]
   return { conditions, failures: failures.map(reason => `${invocation.directory}: ${reason}`) }
 }
 

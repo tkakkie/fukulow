@@ -159,17 +159,21 @@ test('the cancel criterion requires both snapshots spanning the original two-sec
 
 test('measured host violations fail and arm mismatches or malformed records are unverifiable', t => {
   const dir = output(t)
-  for (const violation of ['idle', 'marker', 'affinity', 'build', 'malformed'] as const) {
+  for (const violation of ['idle', 'marker', 'affinity', 'affinity-before', 'build', 'product-suffix', 'early-after', 'late-before', 'malformed'] as const) {
     writeResults(dir, 'formal', ({ directory }, _result, _runs, host) => {
       if (directory !== selection) return
       if (violation === 'idle') host.after.idle.workers = [123]
       if (violation === 'marker') host.after.busy!.marker!.identity = 'replaced'
       if (violation === 'affinity') host.placement.after.browser!.cpus = [0]
+      if (violation === 'affinity-before') host.placement.before.browser!.cpus = [0]
       if (violation === 'build') host.browser!.revision = '@' + 'b'.repeat(40)
+      if (violation === 'product-suffix') host.browser!.product = `${host.browser!.product}/extra`
+      if (violation === 'early-after') host.after.at = new Date(Date.parse(host.after.at) - 3_600_000).toISOString()
+      if (violation === 'late-before') host.before.at = new Date(Date.parse(host.before.at) + 3_600_000).toISOString()
       if (violation === 'malformed') host.placement.before.browser = null
     })
     assert.equal(statuses(dir)['browser-and-host-conditions'],
-      violation === 'build' || violation === 'malformed' ? 'UNVERIFIABLE' : 'FAIL', violation)
+      ['build', 'product-suffix', 'early-after', 'late-before', 'malformed'].includes(violation) ? 'UNVERIFIABLE' : 'FAIL', violation)
   }
 })
 
