@@ -75,9 +75,28 @@ impl SearchEngine {
         D3rEngine::index_send(tx, organization, message, terms).await
     }
 
+    /// Lock the live Message row in an earlier statement of the same transaction.
+    #[cfg(test)] // The Edit caller lands separately.
+    pub(super) async fn index_edit(
+        tx: &mut commit::Transaction,
+        organization: Uuid,
+        message: &Message,
+        terms: &extractor::Terms,
+    ) -> Result<EditTermCounts, sqlx::Error> {
+        D3rEngine::index_edit(tx, organization, message, terms).await
+    }
+
     pub(super) fn index_move(tx: &mut commit::Transaction, event: &MessageMoveEvent) {
         D3rEngine::index_move(tx, event);
     }
+}
+
+#[cfg(test)]
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct EditTermCounts {
+    pub(super) deleted: i64,
+    pub(super) inserted: i64,
+    pub(super) unchanged: i64,
 }
 
 struct EngineQuery<'a> {
