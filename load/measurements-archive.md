@@ -2214,6 +2214,11 @@ The current Rust/Wasm design stays. No extra memory optimisation Issue is opened
 - Steady −0.30 MiB (−1.9%); peak −0.65 MiB (−1.3%).
 - The Issue's estimate of up to −3.5 MiB was not a target, and it was not reached.
 
+**Diagnostic heap snapshots (PR 1273, before this run; DIAGNOSTIC / NOT EVIDENCE).** These come from heap snapshots taken while writing PR 1273, not from this run, and no verdict above uses them:
+- The historical 1.92 MiB JS heap gap came from Node's Undici, not from Message state. The wasm loader's `Request`/`Response` checks initialised it; its source alone was 831,345 B. Bypassing those checks for in-memory wasm bytes removed 1.88 MiB from a 10,000-Message sample. This is a test-environment effect, so the loader was not changed.
+- Message bodies were held twice: at 250 retained Messages, 104,850 B of UTF-8 body text sat in both the Wasm state and the JS view cache. PR 1273 passes body references across the bridge; in the same sample Wasm linear memory fell from 27 to 22 pages.
+- The recorded run's PR 1273 effect is the W − B line above (−0.30 MiB steady), not these snapshot numbers.
+
 **Cross-harness limit.**
 - R is the TS core at `117e75a1`, measured with its own script. Steady and peak count the whole JS heap.
 - W against R therefore includes JS-side controller drift since `117e75a1` (about +1,700/−1,200 lines in `sync`, `topics`, `replies`, `unread` and `topic-sync`), not only the core.
@@ -2231,8 +2236,9 @@ The current Rust/Wasm design stays. No extra memory optimisation Issue is opened
 - The rehearsal PASS of 2026-12-01 preceded the run.
 - 5 rounds in a cyclic Latin square, all 15 arm-rounds exit 0, no retries.
 
-**Command.**
-1. Per arm and round: `node --expose-gc web/scripts/measure-wasm-core.ts --core wasm --out <run> --round <n> --values prod` (B, W); R runs `--core ts` from the `117e75a1` checkout.
-2. Then, from W's checkout: `node web/scripts/measure-wasm-core.ts --aggregate --memory-baseline R --out <run>`.
+**Command** (plan rev 2; `--arm` is always passed, each arm writes to its own directory):
+1. B and W, per round, each from its own checkout: `node --expose-gc web/scripts/measure-wasm-core.ts --core wasm --values prod --arm <B|W> --round <n> --out <run>/<arm>`.
+2. R, per round, from the `117e75a1` checkout with its own script: `node --expose-gc web/scripts/measure-wasm-core.ts --core ts --arm R --round <n> --out <run>/R`.
+3. Once after all rounds, from W's checkout: `node web/scripts/measure-wasm-core.ts --aggregate --memory-baseline R --out <run>`.
 
 Raw output stayed outside Git. [Issue result](https://github.com/tkakkie/fukulow/issues/489#issuecomment-7361923522)
