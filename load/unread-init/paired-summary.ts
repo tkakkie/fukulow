@@ -1,4 +1,5 @@
 import { separateTransactionRace, type evaluatePoint, type Decision, type Verdict } from './paired-gates.ts';
+import type { ExtensionLink } from './paired-extension.ts';
 
 type PointResult = ReturnType<typeof evaluatePoint>;
 type Distribution = PointResult['rowWrites'];
@@ -10,10 +11,11 @@ const cells = (data: Distribution) => `${arm(data.eager)} | ${arm(data.d)} | ${a
 const status = (d: Decision, pairs: number) =>
   `${d.verdict} (${d.reason}${d.verdict === 'inconclusive' ? `, ${pairs} paired repeats` : ''})`;
 
-export function pairedSummary(points: PointResult[], pilot: boolean, verdict: Verdict, elapsed: number) {
+export function pairedSummary(points: PointResult[], pilot: boolean, verdict: Verdict, elapsed: number, extension?: ExtensionLink) {
   const rows = [
     `# #1330 Eager vs D${pilot ? ' — DIAGNOSTIC / NOT EVIDENCE' : ''}`, '',
     `Overall gate: **${verdict}**. Completed ${points.length} matrix points in ${elapsed.toFixed(1)} s. See metadata.json for revision, SQL, host and Docker pins.`, '',
+    ...(extension ? [`Added ${extension.repeats} pairs to each of ${extension.points.length} selected points. The parent run in metadata.json holds earlier raw trial evidence.`, ''] : []),
     '## Latency / #135 hold', '',
     'Milliseconds. Write latency includes COMMIT and EXPLAIN instrumentation. Sender added wait subtracts the warm, uncontended sender COMMIT from a disposable clone. The writer pre-acquires #135 on the probed Channel to force overlap. The hold bracket measures this controlled hold through release at COMMIT.', '',
     '| Operation / Topics × Members | Metric | Eager median / p95 | D median / p95 | Paired Δ median / p95 | Gate |',
@@ -25,6 +27,17 @@ export function pairedSummary(points: PointResult[], pilot: boolean, verdict: Ve
       `| ${point(p)} | sender added wait | ${cells(sender)} | ${status(sender.gate, sender.deltas.length)} |`,
       `| ${point(p)} | #135 hold lower end | ${arm(hold.lower.eager)} | ${arm(hold.lower.d)} | ${arm(hold.pairedDeltaLower.pairedDelta)} | bracket |`,
       `| ${point(p)} | #135 hold upper end | ${arm(hold.upper.eager)} | ${arm(hold.upper.d)} | ${arm(hold.pairedDeltaUpper.pairedDelta)} | ${status(hold.gate, hold.upper.deltas.length)} |`);
+  }
+  rows.push('', '## Multi-Channel sender probe', '',
+    'Each arm runs a second access change in a fresh clone. Ten connected senders start together when PostgreSQL shows the first #135 request made by the access change. The writer submits COMMIT after all senders reach #135 or finish, so short mutations still overlap sender attempts. Raw trial artifacts retain each Channel’s sender latency, warm uncontended baseline, added wait, observed advisory wait and one-based writer acquisition index. Private control Channels have no writer acquisition index.', '',
+    'Affected Channels gate on the paired D-minus-Eager difference in the per-trial maximum added wait. Unaffected controls use the same gate on their own maximum. A positive lower bound fails, a nonpositive upper bound passes, and a bound that allows an increase is inconclusive.', '',
+    '| Operation / Topics × Members | Channel group / statistic | Eager median / p95 | D median / p95 | Paired Δ median / p95 | Gate |',
+    '|---|---|---:|---:|---:|---|');
+  for (const p of points) for (const group of ['affected', 'controls'] as const) {
+    const data = p.multiChannel[group];
+    if (!data) continue;
+    rows.push(`| ${point(p)} | ${group} max | ${cells(data.max)} | ${status(data.gate, data.max.deltas.length)} |`,
+      `| ${point(p)} | ${group} median | ${cells(data.median)} | supporting metric |`);
   }
   rows.push('', '## Durable rows / WAL amplification', '',
     'D retains the eager rows, including 10,001,000 inserted positions at public 10,000 × 1,000. Regrant counts the cascade deletes and inserts. WAL and full-page images (FPI) cover the access writer through COMMIT. Raw results also retain the cluster WAL window, which includes the sender and background activity.', '',

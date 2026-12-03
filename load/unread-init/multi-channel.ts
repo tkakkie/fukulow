@@ -1,0 +1,119 @@
+import { setTimeout as delay } from 'node:timers/promises';
+import { Database, Session } from './database.ts';
+import type { Point } from './model.ts';
+import { multiSender, multiWriter, probeChannelsSql, probeLocksSql, seedControls } from './multi-channel-sql.ts';
+import { accessChannelCount, channels } from './paired-rules.ts';
+import { documents } from './plans.ts';
+import { timedSender, warmSenderBaseline } from './sender-timing.ts';
+import { begin, mutation, revoke, senderStatement } from './sql.ts';
+
+interface FixtureChannel { id: string; fixtureIndex: number }
+interface ProbeChannel extends FixtureChannel { acquisitionIndex: number | null }
+export interface ChannelSender extends ProbeChannel {
+  latencyMs: number;
+  baselineMs: number;
+  addedWaitMs: number;
+  observedWait: boolean;
+}
+interface LockSample { fixtureIndex: number; application: string; granted: boolean }
+
+export function orderProbeChannels(point: Point, sorted: FixtureChannel[]): ProbeChannel[] {
+  if (sorted.length !== channels || new Set(sorted.map(c => c.fixtureIndex)).size !== channels
+      || sorted.some(c => c.fixtureIndex < 1 || c.fixtureIndex > channels)) throw new Error('invalid probe Channels');
+  // The Member reconciliation trigger walks Channels in UUID order in both arms.
+  return sorted.map((c, i) => ({ ...c, acquisitionIndex: accessChannelCount(point) === channels ? i + 1
+    : c.fixtureIndex === 1 ? 1 : null }));
+}
+
+export async function measureMultiChannel(db: Database, seed: string, point: Point) {
+  const name = 'multi_trial';
+  const baselineName = 'multi_baseline';
+  db.clone(name, seed);
+  try {
+    if (accessChannelCount(point) === 1) db.sql(seedControls(channels), name);
+    const targets = orderProbeChannels(point, JSON.parse(db.sql(probeChannelsSql, name)));
+    const statement = ({ fixtureIndex }: FixtureChannel) =>
+      senderStatement(`md5('channel-${fixtureIndex}')::uuid`, `sender-probe-${fixtureIndex}`);
+    db.clone(baselineName, name);
+    const baseline = new Session(db.name, baselineName);
+    const baselines = new Map<number, number>();
+    try {
+      for (const target of targets) baselines.set(target.fixtureIndex, await warmSenderBaseline(baseline, statement(target)));
+    } finally {
+      await baseline.close();
+      db.drop(baselineName);
+    }
+
+    const writer = new Session(db.name, name);
+    const observer = new Session(db.name, name, 'postgres');
+    const senders = targets.map(target => ({ target, session: new Session(db.name, name) }));
+    try {
+      await Promise.all([writer.query(`SET application_name='${multiWriter}';`),
+        ...senders.map(({ session, target }) => session.query(`SET application_name='${multiSender(target.fixtureIndex)}';`))]);
+      const sampleLocks = async () => JSON.parse(await observer.query(probeLocksSql(channels))) as LockSample[];
+      const first = targets.find(c => c.acquisitionIndex === 1);
+      if (!first) throw new Error('missing first #135 Channel');
+      const accessSql = point.operation === 'regrant' ? `${revoke}\n${mutation(point)}` : mutation(point);
+      let failure: unknown;
+      const watch = <T>(promise: Promise<T>) => {
+        void promise.catch(error => { failure ??= error; });
+        return promise;
+      };
+      const collectUntil = async (collect: (locks: LockSample[]) => boolean, message: string) => {
+        const deadline = performance.now() + 10_000;
+        do {
+          if (failure) throw failure;
+          if (collect(await sampleLocks())) return;
+          await delay(2);
+        } while (performance.now() < deadline);
+        throw new Error(message);
+      };
+      const changed = watch(writer.query(`${begin}\n${accessSql};\n${probeLocksSql(channels)}`));
+      const firstLock = (locks: LockSample[]) => locks.find(l => l.application === multiWriter && l.fixtureIndex === first.fixtureIndex);
+      let releaseLocks: LockSample[] = [];
+      await collectUntil(locks => {
+        releaseLocks = locks;
+        return firstLock(locks) !== undefined;
+      }, 'access change did not reach its first #135 lock');
+
+      const releasedAt = performance.now();
+      const reached = new Set<number>();
+      const waiting = new Set<number>();
+      const sent = watch(Promise.all(senders.map(async ({ target, session }) => {
+        const output = documents(await session.query(timedSender(statement(target))));
+        reached.add(target.fixtureIndex);
+        return (output.at(-1) as { latency_ms: number }).latency_ms;
+      })));
+      // Short mutations can finish before the first poll. Keep COMMIT out of
+      // that batch so all senders reach #135 while the access change is open.
+      await collectUntil(locks => {
+        for (const l of locks) if (l.application !== multiWriter) {
+          reached.add(l.fixtureIndex);
+          if (!l.granted) waiting.add(l.fixtureIndex);
+        }
+        return reached.size === channels;
+      }, 'multi-Channel senders did not reach their #135 locks');
+      if (!waiting.has(first.fixtureIndex)) throw new Error('first sender did not overlap the access change');
+      const allSendersReachedMs = performance.now() - releasedAt;
+      const acquired = (JSON.parse(await changed) as LockSample[]).filter(l => l.application === multiWriter && l.granted);
+      if (targets.some(c => acquired.some(l => l.fixtureIndex === c.fixtureIndex) !== (c.acquisitionIndex !== null))) {
+        throw new Error('access change acquired an unexpected set of #135 locks');
+      }
+      await writer.query('COMMIT;');
+      const latencies = await sent;
+      const samples = targets.map((target, i): ChannelSender => {
+        const baselineMs = baselines.get(target.fixtureIndex) ?? NaN;
+        const latencyMs = latencies[i];
+        if (![baselineMs, latencyMs].every(ms => Number.isFinite(ms) && ms >= 0)) throw new Error('invalid sender timing');
+        return { ...target, latencyMs, baselineMs, addedWaitMs: latencyMs - baselineMs,
+          observedWait: waiting.has(target.fixtureIndex) };
+      });
+      return { samples, releaseLocks, acquired, allSendersReachedMs };
+    } finally {
+      await writer.close();
+      await Promise.allSettled([observer.close(), ...senders.map(({ session }) => session.close())]);
+    }
+  } finally {
+    db.drop(name);
+  }
+}

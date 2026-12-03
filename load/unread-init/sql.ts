@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import type { Point } from './model.ts';
 export const org="md5('org')::uuid",member="md5('member-1')::uuid",channel="md5('channel-1')::uuid";
 export const begin=`BEGIN; DO $$ BEGIN PERFORM set_config('fukulow.organization_id',${org}::text,true); END $$; SET LOCAL statement_timeout='850s'; SET LOCAL lock_timeout='840s';`;
-export const barrier=(shared:boolean)=>`SELECT pg_advisory_xact_lock${shared?'_shared':''}(hashtextextended(${org}::text||'/'||${channel}::text,135));`;
+export const barrier=(shared:boolean,channelId=channel)=>`SELECT pg_advisory_xact_lock${shared?'_shared':''}(hashtextextended(${org}::text||'/'||${channelId}::text,135));`;
 export function fixture(point:Point,publicChannels:number) {
   const channels=['join','reactivate'].includes(point.operation)?publicChannels:1;
   let sql=readFileSync(new URL('seed.sql',import.meta.url),'utf8').replaceAll('@members@',String(point.members)).replaceAll('@topics@',String(point.topics)).replaceAll('@channels@',String(channels)).replaceAll('@guest@',String(point.operation==='guest-grant'));
@@ -32,10 +32,11 @@ export function mutation(p:Point):string {
   }
 }
 export const revoke=`DELETE FROM channel_members WHERE organization_id=${org} AND channel_id=${channel} AND member_id=${member};`;
-export const sender=`${barrier(false)}
-WITH next AS (UPDATE channel_message_sequences SET seq=seq+1 WHERE organization_id=${org} AND channel_id=${channel} RETURNING seq)
+export const senderStatement=(channelId=channel,messageId='sender-probe')=>`${barrier(false,channelId)}
+WITH next AS (UPDATE channel_message_sequences SET seq=seq+1 WHERE organization_id=${org} AND channel_id=${channelId} RETURNING seq)
 INSERT INTO messages (organization_id,id,channel_id,seq,sender,client_message_id,body,created_at)
-SELECT ${org},md5('sender-probe')::uuid,${channel},seq,md5('member-0')::uuid,md5('sender-probe')::uuid,'probe',timestamptz '2026-11-01' FROM next;`;
+SELECT ${org},md5('${messageId}')::uuid,${channelId},seq,md5('member-0')::uuid,md5('${messageId}')::uuid,'probe',timestamptz '2026-11-01' FROM next;`;
+export const sender=senderStatement();
 export const baselineRows=`SELECT COALESCE(jsonb_agg(to_jsonb(p) ORDER BY channel_id,member_id),'[]') FROM channel_read_positions p WHERE organization_id=${org};`;
 export const stats=`SELECT jsonb_object_agg(relname,jsonb_build_object('insert',n_tup_ins,'update',n_tup_upd,'delete',n_tup_del)) FROM pg_stat_user_tables WHERE relname IN ('channel_read_positions','topic_read_positions');`;
 const serverSource = (file: string) => readFileSync(new URL(`../../server/src/${file}`, import.meta.url), 'utf8');

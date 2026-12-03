@@ -1,5 +1,7 @@
 import { percentile, type Point, type Sample } from './model.ts';
+import type { ChannelSender } from './multi-channel.ts';
 import type { Arm } from './paired-arms.ts';
+import { accessChannelCount, channels } from './paired-rules.ts';
 import type { PlanFlag } from './plans.ts';
 import { readCells, type ReadSessionEvidence } from './reads.ts';
 
@@ -77,6 +79,7 @@ export interface Trial extends Sample {
   insertedRows: number;
   writerWal: { bytes: number; fpi: number; records: number };
   holdMs: { lower: number; upper: number };
+  multiChannelSenders: ChannelSender[];
   flags: Record<string, PlanFlag[]>;
   readSession: ReadSessionEvidence;
 }
@@ -96,6 +99,15 @@ export function evaluateRun(points: { verdict: Verdict; point: Point }[]): Verdi
   return combined([...points.map(({ point, verdict }) => ({ verdict, reason: point.operation })), separateTransactionRace]);
 }
 
+export function splitSenderWaits(point: Point, samples: ChannelSender[]) {
+  if (!Array.isArray(samples)) throw new Error('missing multi-Channel sender samples');
+  const affected = samples.filter(s => s.acquisitionIndex !== null).map(s => s.addedWaitMs);
+  const controls = samples.filter(s => s.acquisitionIndex === null).map(s => s.addedWaitMs);
+  if (samples.length !== channels || affected.length !== accessChannelCount(point)
+      || samples.some(s => !Number.isFinite(s.addedWaitMs))) throw new Error('missing or invalid multi-Channel sender samples');
+  return { affected, controls };
+}
+
 export function evaluatePoint(point: Point, pairs: TrialPair[], pilot: boolean, readRepetitions: number) {
   if (!pairs.length || pairs.some(({ repeat, eager, d }, i) => repeat !== i || eager.repeat !== repeat || d.repeat !== repeat
       || eager.variant !== 'eager' || d.variant !== 'd'
@@ -112,6 +124,15 @@ export function evaluatePoint(point: Point, pairs: TrialPair[], pilot: boolean, 
   };
   const latency = write(t => t.latencyMs, reduction);
   const sender = write(t => t.senderMs - t.senderBaselineMs, reduction);
+  const senderGroups = pairs.map(({ eager, d }) => [eager, d].map(t => splitSenderWaits(point, t.multiChannelSenders)));
+  const multiChannelGroup = (group: 'affected' | 'controls') => {
+    const values = (stat: (waits: number[]) => number) =>
+      senderGroups.map(([e, d]): Pair => [stat(e[group]), stat(d[group])]);
+    const maxima = values(waits => Math.max(...waits));
+    return { max: distribution(maxima), median: distribution(values(median)), gate: diagnostic(writeGate(maxima)) };
+  };
+  const multiChannel = { affected: multiChannelGroup('affected'),
+    controls: accessChannelCount(point) < channels ? multiChannelGroup('controls') : null };
   const walBytes = write(t => t.writerWal.bytes, 0);
   const reads = readCells.map(cell => {
     const samples = (t: Trial) => {
@@ -146,8 +167,10 @@ export function evaluatePoint(point: Point, pairs: TrialPair[], pilot: boolean, 
   };
   const readSessions = pairs.flatMap(({ repeat, eager, d }) => [eager, d].map(({ variant, readSession }) =>
     ({ repeat, variant, ...readSession })));
-  return { point, reduction, latency, sender, hold, walBytes, walFpi: distribution(values(t => t.writerWal.fpi)),
+  const multiChannelGates = [multiChannel.affected.gate, ...(multiChannel.controls ? [multiChannel.controls.gate] : [])];
+  return { point, reduction, latency, sender, hold, multiChannel, walBytes, walFpi: distribution(values(t => t.writerWal.fpi)),
     rowWrites: distribution(values(t => t.rows)), insertedRows: distribution(values(t => t.insertedRows)),
     reads, readSessions, correctness, mismatches,
-    verdict: combined([latency.gate, sender.gate, hold.gate, walBytes.gate, correctness, ...reads.map(r => ({ verdict: r.verdict, reason: r.cell }))]) };
+    verdict: combined([latency.gate, sender.gate, hold.gate, ...multiChannelGates, walBytes.gate, correctness,
+      ...reads.map(r => ({ verdict: r.verdict, reason: r.cell }))]) };
 }

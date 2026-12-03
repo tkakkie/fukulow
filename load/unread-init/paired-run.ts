@@ -5,8 +5,13 @@
  * Diagnostic: node load/unread-init/paired-run.ts --pilot --eager EAGER_SHA --candidate D_SHA --out /tmp/1330-pilot
  * Ubuntu, idle and after pre-registration/go (no sudo):
  *   node load/unread-init/paired-run.ts --full --eager EAGER_SHA --candidate D_SHA --out /tmp/1330-formal
+ *   node load/unread-init/paired-run.ts --extend /tmp/1330-formal --points 3-public-t10-m1,8-join-t10-m1 --repeats N --out /tmp/1330-extension
  * --repeats N sets the number of fresh pairs for a pre-registered full run.
- * #135 hold uses the zero-tolerance no-regression gate at every point. A
+ * An extension inherits the revisions and read repetitions, adds N pairs per
+ * selected point, and requires matching pins. Failed points are final. A later
+ * extension can select only still-inconclusive points from its parent's
+ * extension selection. Preserve each parent directory for raw evidence.
+ * #135 hold and the multi-Channel maxima use zero-tolerance gates. A
  * positive lower bound fails, a nonpositive upper bound passes, and a bound
  * that allows an increase leaves the gate inconclusive. Pre-register any
  * extension of the repeat count.
@@ -18,37 +23,55 @@
  * the printed container with docker rm -fv. Pilot timings are not evidence.
  */
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { arch, cpus, platform, release, tmpdir, totalmem } from 'node:os';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { parseArgs } from 'node:util';
 import { gzipSync } from 'node:zlib';
 import { Database, docker, image } from './database.ts';
-import { measure, senderBaselineMethod } from './measure.ts';
+import { measure } from './measure.ts';
 import { matrix, oracleDigest } from './model.ts';
+import { measureMultiChannel } from './multi-channel.ts';
 import { arms, grantsFile, pinnedReads, resolveArm, sha256, visibilityFile } from './paired-arms.ts';
-import { evaluatePoint, evaluateRun, separateTransactionRace, type Trial, type TrialPair } from './paired-gates.ts';
-import { armOrder, channels, fullMembers, fullReadRepetitions, fullTopics, initialRepeats, oracleDifferences, pairedEstimate } from './paired-rules.ts';
+import { loadExtension, pointJob, pointName, updatePoint, type PairedResults } from './paired-extension.ts';
+import { evaluateRun, separateTransactionRace, type Trial } from './paired-gates.ts';
+import { hostFingerprint, verifyRunPins, type DatabasePins, type LocalPins, type RunPins } from './paired-pins.ts';
+import { channels, fullMembers, fullReadRepetitions, fullTopics, initialRepeats, oracleDifferences, pairedEstimate } from './paired-rules.ts';
 import { pairedSummary } from './paired-summary.ts';
 import { queries, stages } from './reads.ts';
+import { senderBaselineMethod } from './sender-timing.ts';
 import { fixture } from './sql.ts';
 
 const { values: args } = parseArgs({ options: {
   full: { type: 'boolean' }, pilot: { type: 'boolean' }, estimate: { type: 'boolean' },
   eager: { type: 'string' }, candidate: { type: 'string' }, out: { type: 'string' }, repeats: { type: 'string' },
+  extend: { type: 'string' }, points: { type: 'string' },
 } });
 const fullPoints = matrix(fullTopics, fullMembers);
-const pilot = args.pilot === true;
-if (args.full && pilot) throw new Error('choose --pilot or --full');
-if (!args.estimate && !args.full && !pilot) throw new Error('choose --pilot, --full or --estimate');
-if (pilot && args.repeats !== undefined) throw new Error('pilot uses two pairs at the smallest sizes');
-const fullRepeats = Number(args.repeats ?? initialRepeats);
-if (!Number.isSafeInteger(fullRepeats) || fullRepeats < initialRepeats || fullRepeats > 100) throw new Error('full repeats must be 5–100');
-const planning = pairedEstimate(fullPoints, fullRepeats, fullReadRepetitions);
-console.log(JSON.stringify({ fullPlanningEstimate: planning, points: fullPoints.length, repeats: fullRepeats,
+if ([args.full, args.pilot, args.estimate, args.extend !== undefined].filter(Boolean).length !== 1) {
+  throw new Error('choose --pilot, --full, --estimate or --extend');
+}
+if (args.pilot && args.repeats !== undefined) throw new Error('pilot uses two pairs at the smallest sizes');
+if (args.extend !== undefined && (!args.extend || !args.points || args.repeats === undefined)) {
+  throw new Error('--extend requires a source directory, --points and --repeats');
+}
+if (args.extend === undefined && args.points !== undefined) throw new Error('--points requires --extend');
+const requestedRepeats = Number(args.repeats ?? initialRepeats);
+if (args.extend === undefined && (!Number.isSafeInteger(requestedRepeats) || requestedRepeats < initialRepeats || requestedRepeats > 100)) {
+  throw new Error('full repeats must be 5–100');
+}
+const extension = args.extend && args.points ? loadExtension(args.extend, args.points, requestedRepeats) : undefined;
+const planning = extension
+  ? pairedEstimate(extension.jobs.map(job => job.point), requestedRepeats, extension.source.readRepetitions)
+  : pairedEstimate(fullPoints, requestedRepeats, fullReadRepetitions);
+console.log(JSON.stringify(extension ? { extensionPlanningEstimate: planning, points: extension.jobs.length, repeats: requestedRepeats,
+  channels, readRepetitions: extension.source.readRepetitions } : { fullPlanningEstimate: planning, points: fullPoints.length, repeats: requestedRepeats,
   channels, readRepetitions: fullReadRepetitions }));
 if (args.estimate) process.exit(0);
-if (!args.eager || !args.candidate) throw new Error('--eager and --candidate revisions are required');
+const originalPins = extension ? JSON.parse(readFileSync(join(extension.link.from, 'metadata.json'), 'utf8')) as RunPins : undefined;
+const eagerRef = args.eager ?? originalPins?.armPins?.eager?.commit;
+const dRef = args.candidate ?? originalPins?.armPins?.d?.commit;
+if (!eagerRef || !dRef) throw new Error('--eager and --candidate revisions are required for a fresh run');
 
 const command = (name: string, ...argv: string[]) => execFileSync(name, argv, { encoding: 'utf8' }).trim();
 const repo = realpathSync(command('git', 'rev-parse', '--show-toplevel'));
@@ -67,12 +90,15 @@ const compress = (file: string, value: unknown) => {
   writeFileSync(join(out, file), gzipSync(text));
   return { file, ...digest };
 };
-const points = pilot ? matrix([fullTopics[0]], [fullMembers[0]]) : fullPoints;
-const repeats = pilot ? 2 : fullRepeats;
-const readRepetitions = pilot ? 3 : fullReadRepetitions;
+const pilot = extension?.source.pilot ?? args.pilot === true;
+const points = extension?.source.points ?? (pilot ? matrix([fullTopics[0]], [fullMembers[0]]) : fullPoints);
+const repeats = extension?.source.repeats ?? (pilot ? 2 : requestedRepeats);
+const readRepetitions = extension?.source.readRepetitions ?? (pilot ? 3 : fullReadRepetitions);
+const jobs = extension?.jobs ?? points.map((point, index) => pointJob(point, index, repeats));
 const label = pilot ? 'DIAGNOSTIC / NOT EVIDENCE' : 'PAIRED MEASUREMENT';
-const pointResults: ReturnType<typeof evaluatePoint>[] = [];
-const result = { label, pilot, complete: false, points, repeats, readRepetitions, channels, planning, separateTransactionRace, pointResults };
+const pointResults = [...(extension?.source.pointResults ?? [])];
+const result = { label, pilot, complete: false, points, repeats, readRepetitions, channels, planning, separateTransactionRace, pointResults,
+  extension: extension?.link } satisfies PairedResults & Record<string, unknown>;
 const started = Date.now();
 const db = new Database();
 const temp = mkdtempSync(join(tmpdir(), 'fukulow-1330-revisions-'));
@@ -83,8 +109,8 @@ const check = () => { if (interrupted) throw new Error('interrupted'); };
 
 try {
   const armPins = {
-    eager: resolveArm(repo, args.eager, join(temp, 'eager')),
-    d: resolveArm(repo, args.candidate, join(temp, 'd')),
+    eager: resolveArm(repo, eagerRef, join(temp, 'eager')),
+    d: resolveArm(repo, dRef, join(temp, 'd')),
   };
   if (armPins.eager.commit === armPins.d.commit) throw new Error('choose distinct arm commits');
   if (armPins.eager.files[visibilityFile] !== armPins.d.files[visibilityFile]) {
@@ -102,25 +128,28 @@ try {
   const rolesFile = join(temp, 'db-roles.sql');
   writeFileSync(rolesFile, roles);
   sourceHashes['deploy/db-roles.sql'] = sha256(roles);
+  const localPins: LocalPins = { armPins, sourceHashes, senderBaselineMethod, node: process.version,
+    pinnedNode: readFileSync('.node-version', 'utf8').trim(), sqlx: command('sqlx', '--version'),
+    readSqlHash: sha256(readFileSync(join(out, 'read-sql.json'))), hostFingerprint: hostFingerprint(), image, readRepetitions };
+  if (originalPins) verifyRunPins(originalPins, localPins);
   console.log(`${label} · artifacts ${out} · owned container ${db.name}`);
-  const host = { platform: platform(), release: release(), arch: arch(), cpu: cpus()[0]?.model,
-    cpus: cpus().length, memory: totalmem(), uptime: command('uptime'), processes: command('ps', '-axo', 'pid,pcpu,comm') };
+  const host = { ...localPins.hostFingerprint, uptime: command('uptime'), processes: command('ps', '-axo', 'pid,pcpu,comm') };
   db.start();
   await db.ready();
   const postgres = db.sql('SELECT version();');
   const settings = JSON.parse(db.sql(`SELECT json_object_agg(name,setting) FROM pg_settings WHERE name IN
     ('shared_buffers','work_mem','jit','synchronous_commit','fsync','full_page_writes','max_connections','wal_level',
      'checkpoint_timeout','max_wal_size','autovacuum','wal_compression','wal_sync_method','track_counts')`));
-  const metadata = {
-    label, startedAt: new Date(started).toISOString(), harnessCommit: command('git', 'rev-parse', 'HEAD'),
-    dirty: command('git', 'status', '--short'), armPins, sourceHashes, senderBaselineMethod, node: process.version,
-    pinnedNode: readFileSync('.node-version', 'utf8').trim(), sqlx: command('sqlx', '--version'),
-    readSqlHash: sha256(readFileSync(join(out, 'read-sql.json'))), host, image,
+  const databasePins: DatabasePins = {
     imageID: docker('inspect', '--format', '{{.Image}}', db.name),
     docker: JSON.parse(docker('info', '--format', '{"version":{{json .ServerVersion}},"cpus":{{json .NCPU}},"memory":{{json .MemTotal}}}')),
+    postgres, settings, sqlxMigrations: {},
+  };
+  const metadata = {
+    label, startedAt: new Date(started).toISOString(), harnessCommit: command('git', 'rev-parse', 'HEAD'),
+    dirty: command('git', 'status', '--short'), ...localPins, ...databasePins, host, extension: extension?.link,
     containerStats: docker('stats', '--no-stream', '--format', '{{json .}}'),
-    competingContainers: docker('ps', '--format', '{{.Names}}\t{{.Image}}\t{{.Status}}'), postgres, settings,
-    sqlxMigrations: {} as Record<string, unknown>,
+    competingContainers: docker('ps', '--format', '{{.Names}}\t{{.Image}}\t{{.Status}}'),
   };
   save('metadata.json', metadata);
   for (const arm of arms) {
@@ -130,48 +159,50 @@ try {
       (SELECT version,encode(checksum,'hex') checksum FROM _sqlx_migrations ORDER BY version)t`, `base_${arm}`));
   }
   save('metadata.json', metadata);
-  for (const [index, point] of points.entries()) {
+  if (originalPins) verifyRunPins(originalPins, databasePins);
+  if (extension) for (const name of points.map(pointName)) {
+    if (extension.link.points.includes(name)) continue;
+    const file = `${name}-pairs.json`;
+    copyFileSync(join(extension.link.from, file), join(out, file));
+  }
+  for (const job of jobs) {
     check();
-    const name = `${index + 1}-${point.operation}-t${point.topics}-m${point.members}`;
+    const { index, point, name, pairs } = job;
     console.log(`Point ${index + 1}/${points.length} ${name}`);
     const seed = fixture(point, channels);
     for (const arm of arms) {
       db.clone(`seed_${arm}`, `base_${arm}`);
       db.sql(seed, `seed_${arm}`);
     }
-    const pairs: TrialPair[] = [];
-    for (let repeat = 0; repeat < repeats; repeat++) {
-      const order = armOrder(index, repeat);
+    for (const { repeat, order } of job.pending) {
       const trials = new Map<typeof arms[number], { sample: Trial; oracle: Record<string, unknown> }>();
       for (const arm of order) {
         check();
-        db.clone('trial', `seed_${arm}`);
-        try {
-          const prefix = `${name}-r${repeat + 1}-${arm}`;
-          const topicPositionFiles = Object.fromEntries(stages.map(stage => [stage, `${prefix}-${stage}-topic-positions.jsonl.gz`]));
-          const { sample, oracle, lockSamples, readPlans, writerWal, holdMs, readSession, ...raw } =
-            await measure(db, 'trial', point, arm, repeat, { sql: reads[arm], repetitions: readRepetitions,
-              topicPositionPath: stage => join(out, topicPositionFiles[stage]) });
-          if (!writerWal || !holdMs || !readSession) throw new Error('missing paired trial evidence');
-          const flags: Trial['flags'] = {};
-          for (const plan of readPlans) {
-            const key = `${plan.stage}/${plan.query}/${plan.mode}`;
-            const cell = flags[key] ??= [];
-            for (const flag of plan.flags ?? []) {
-              if (!cell.some(old => old.kind === flag.kind && old.node === flag.node && old.detail === flag.detail)) cell.push(flag);
-            }
+        const prefix = `${name}-r${repeat + 1}-${arm}`;
+        const topicPositionFiles = Object.fromEntries(stages.map(stage => [stage, `${prefix}-${stage}-topic-positions.jsonl.gz`]));
+        const seedName = `seed_${arm}`;
+        db.clone('trial', seedName);
+        const { sample, oracle, lockSamples, readPlans, writerWal, holdMs, readSession, ...raw } =
+          await measure(db, 'trial', point, arm, repeat, { sql: reads[arm], repetitions: readRepetitions,
+            topicPositionPath: stage => join(out, topicPositionFiles[stage]) }).finally(() => db.drop('trial'));
+        if (!writerWal || !holdMs || !readSession) throw new Error('missing paired trial evidence');
+        const flags: Trial['flags'] = {};
+        for (const plan of readPlans) {
+          const key = `${plan.stage}/${plan.query}/${plan.mode}`;
+          const cell = flags[key] ??= [];
+          for (const flag of plan.flags ?? []) {
+            if (!cell.some(old => old.kind === flag.kind && old.node === flag.node && old.detail === flag.detail)) cell.push(flag);
           }
-          const insertedRows = Object.values(raw.deltas).reduce((sum, table) => sum + table.insert, 0);
-          const trial = { ...sample, variant: arm, insertedRows, writerWal, holdMs, flags, readSession };
-          save(`${prefix}.json`, { label, order, ...raw, sample: trial,
-            oracle: compress(`${prefix}-oracle.json.gz`, oracle),
-            topicPositionFiles,
-            locks: compress(`${prefix}-locks.json.gz`, lockSamples),
-            readPlans: compress(`${prefix}-read-plans.json.gz`, readPlans) });
-          trials.set(arm, { sample: trial, oracle });
-        } finally {
-          db.drop('trial');
         }
+        const insertedRows = Object.values(raw.deltas).reduce((sum, table) => sum + table.insert, 0);
+        const { samples: multiChannelSenders, ...multiChannelEvidence } = await measureMultiChannel(db, seedName, point);
+        const trial = { ...sample, variant: arm, insertedRows, writerWal, holdMs, flags, readSession, multiChannelSenders };
+        save(`${prefix}.json`, { label, order, ...raw, sample: trial,
+          oracle: compress(`${prefix}-oracle.json.gz`, oracle),
+          topicPositionFiles,
+          locks: compress(`${prefix}-locks.json.gz`, lockSamples),
+          readPlans: compress(`${prefix}-read-plans.json.gz`, readPlans), multiChannelEvidence });
+        trials.set(arm, { sample: trial, oracle });
       }
       const a = trials.get('eager'), b = trials.get('d');
       if (!a || !b) throw new Error('missing paired trial');
@@ -179,14 +210,14 @@ try {
       pairs.push({ repeat, eager: a.sample, d: b.sample, oracleDifferences: differences });
       save(`${name}-pairs.json`, pairs);
     }
-    pointResults.push(evaluatePoint(point, pairs, pilot, readRepetitions));
+    updatePoint(pointResults, job, pilot, readRepetitions);
     save('results.json', result);
     for (const arm of arms) db.drop(`seed_${arm}`);
   }
   check();
   const verdict = evaluateRun(pointResults);
   const elapsedSeconds = (Date.now() - started) / 1000;
-  writeFileSync(join(out, 'summary.md'), pairedSummary(pointResults, pilot, verdict, elapsedSeconds));
+  writeFileSync(join(out, 'summary.md'), pairedSummary(pointResults, pilot, verdict, elapsedSeconds, extension?.link));
   save('results.json', { ...result, complete: true, elapsedSeconds, verdict });
   console.log(`${label} · ${verdict} · ${elapsedSeconds.toFixed(1)} s · ${join(out, 'summary.md')}`);
   if (verdict === 'fail') process.exitCode = 1;

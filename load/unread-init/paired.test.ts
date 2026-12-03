@@ -6,11 +6,12 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { grantsFile, pinnedReads, readSources, resolveArm } from './paired-arms.ts';
-import { armOrder, fullMembers, fullTopics, oracleDifferences, pairedEstimate } from './paired-rules.ts';
-import { evaluatePoint, evaluateRun, medianBounds, readGate, writeGate, type Trial, type TrialPair } from './paired-gates.ts';
+import { armOrder, channels, fullMembers, fullTopics, oracleDifferences, pairedEstimate } from './paired-rules.ts';
+import { evaluatePoint, evaluateRun, medianBounds, readGate, splitSenderWaits, writeGate, type Trial, type TrialPair } from './paired-gates.ts';
 import { pairedSummary } from './paired-summary.ts';
 import { planFlags, type Plan } from './plans.ts';
 import { matrix, type Point } from './model.ts';
+import { orderProbeChannels } from './multi-channel.ts';
 import { readCells } from './reads.ts';
 
 test('revision arm materializes and hashes all tracked migrations, grants and read sources', () => {
@@ -47,6 +48,12 @@ test('each fresh pair has both arms and the starting arm alternates by repeat an
   assert.equal(estimate.pairs, 120);
   assert.equal(estimate.armTrials, 240);
   assert.ok(estimate.minutes > 0);
+});
+
+test('estimate charges another access change and clone budget per arm trial without doubling reads', () => {
+  const estimate = pairedEstimate([{ operation: 'join', topics: 10, members: 1 }], 5, 21);
+  assert.deepEqual(estimate, { pairs: 5, armTrials: 10, positionWrites: 1100, multiChannelTrials: 10,
+    multiChannelPositionWrites: 1100, minutes: 4 });
 });
 
 test('median confidence limits use exact one-sided sign coverage over clone pairs', () => {
@@ -111,12 +118,18 @@ const readSession = {
     { name: 'projection', generic_plans: 43, custom_plans: 42 }],
 };
 
+const sortedChannels = [3, 9, 1, 6, 5, 2, 7, 4, 8, 10].map((fixtureIndex, i) => ({ id: String(i), fixtureIndex }));
+const channelSamples = (point: Point) => orderProbeChannels(point, sortedChannels).map(target => ({
+  ...target, latencyMs: 3, baselineMs: 2, addedWaitMs: 1, observedWait: target.acquisitionIndex === 1,
+}));
+
 function pointPairs(point: Point, slowerTail = false): TrialPair[] {
   const trial = (repeat: number, variant: Trial['variant'], slowerTail: boolean): Trial => ({
     ...point, repeat, variant, latencyMs: variant === 'eager' ? 100 : 60,
     senderMs: variant === 'eager' ? 110 : 70, senderBaselineMs: 10,
     rows: 10_001_000, insertedRows: 10_001_000, buffers: 0, walBytes: 200, writerWal: { bytes: 100, records: 10, fpi: 1 },
     holdMs: variant === 'eager' ? { lower: 10, upper: 11 } : { lower: 8, upper: 9 }, flags: {}, readSession,
+    multiChannelSenders: channelSamples(point),
     reads: readCells.flatMap(cell => {
       const [stage, query, mode] = cell.split('/');
       return Array.from({ length: 21 }, (_, i) => ({ stage, query, mode, buffers: 0,
@@ -127,6 +140,46 @@ function pointPairs(point: Point, slowerTail = false): TrialPair[] {
     repeat, eager: trial(repeat, 'eager', false), d: trial(repeat, 'd', slowerTail), oracleDifferences: [],
   }));
 }
+
+test('the probe splits one affected Channel from nine controls and tracks Member lock order', () => {
+  assert.equal(sortedChannels.length, channels);
+  for (const operation of ['public', 'private-grant', 'guest-grant', 'regrant'] as const) {
+    const point = { ...smallerPublic, operation };
+    const samples = channelSamples(point);
+    samples.find(s => s.fixtureIndex === 1)!.addedWaitMs = 20;
+    assert.equal(samples[2].acquisitionIndex, 1);
+    assert.deepEqual(splitSenderWaits(point, samples), { affected: [20], controls: Array(9).fill(1) });
+  }
+  for (const operation of ['join', 'reactivate'] as const) {
+    const point = { operation, topics: 10, members: 1 };
+    const samples = channelSamples(point);
+    assert.deepEqual(samples.map(s => s.acquisitionIndex), Array.from({ length: channels }, (_, i) => i + 1));
+    assert.deepEqual(splitSenderWaits(point, samples), { affected: Array(channels).fill(1), controls: [] });
+    assert.equal(evaluatePoint(point, pointPairs(point), false, 21).multiChannel.controls, null);
+  }
+});
+
+test('each multi-Channel maximum gates the point with zero tolerance', () => {
+  for (const group of ['affected', 'controls'] as const) {
+    const isControl = group === 'controls';
+    const pairs = pointPairs(smallerPublic);
+    const evaluate = () => evaluatePoint(smallerPublic, pairs, false, 21);
+    const increase = (pair: TrialPair) => {
+      pair.d.multiChannelSenders.find(s => (s.acquisitionIndex === null) === isControl)!.addedWaitMs = 2;
+    };
+    assert.equal(evaluate().multiChannel[group]?.gate.verdict, 'pass');
+    assert.equal(evaluate().verdict, 'pass');
+    increase(pairs[0]);
+    assert.equal(evaluate().multiChannel[group]?.gate.verdict, 'inconclusive');
+    assert.equal(evaluate().verdict, 'inconclusive');
+    for (const pair of pairs) increase(pair);
+    const result = evaluate();
+    assert.equal(result.multiChannel[group]?.gate.verdict, 'fail');
+    assert.equal(result.multiChannel[group]?.max.d.median, 2);
+    assert.equal(result.multiChannel[group]?.median.d.median, isControl ? 1 : 2);
+    assert.equal(result.verdict, 'fail');
+  }
+});
 
 test('point evaluation keeps tail and oracle failures separate and refuses mispaired trials', () => {
   const point = largestPublic;

@@ -3,13 +3,12 @@ import { begin,barrier,sender,stats,mutation,revoke,org,member,baselineRows } fr
 import type { Point,Sample } from './model.ts';
 import { documents, type Plan } from './plans.ts';
 import { measureReads, type PairedReads } from './reads.ts';
+import { clockStart, clockEnd, timedSender, warmSenderBaseline } from './sender-timing.ts';
 export { documents } from './plans.ts';
-const clockStart=`SELECT clock_timestamp() AS started \\gset`;
-const clockEnd=`SELECT json_build_object('latency_ms',extract(epoch FROM clock_timestamp()-:'started'::timestamptz)*1000);`;
+export { senderBaselineMethod } from './sender-timing.ts';
 type Stats=Record<string,Record<string,number>>;
 type BackendWal = { wal_bytes: number; wal_fpi: number; wal_records: number };
 const stamp = (name: string) => `SELECT extract(epoch FROM clock_timestamp())*1000 AS ${name} \\gset\n`;
-export const senderBaselineMethod = 'In a disposable clone, one untimed sender transaction commits in the same session before the timed uncontended sender commit.';
 export async function measure(db:Database,name:string,p:Point,variant:string,repeat:number,paired?:PairedReads) {
   // Preserve an actual COMMIT baseline without deleting a retained creation or rewinding its counter.
   const baselineName = name + '_baseline';
@@ -17,9 +16,7 @@ export async function measure(db:Database,name:string,p:Point,variant:string,rep
   const baseline = new Session(db.name, baselineName);
   let senderBaselineMs: number;
   try {
-    await baseline.query(`${begin}${sender.replaceAll('sender-probe','warmup-probe')} COMMIT;`);
-    const output = documents(await baseline.query(`${clockStart}\n${begin}${sender} COMMIT;\n${clockEnd}`));
-    senderBaselineMs = (output.at(-1) as { latency_ms: number }).latency_ms;
+    senderBaselineMs = await warmSenderBaseline(baseline, sender);
   } finally {
     await baseline.close();
     db.drop(baselineName);
@@ -46,7 +43,7 @@ export async function measure(db:Database,name:string,p:Point,variant:string,rep
       ? JSON.parse(await writer.query(`${begin}\n${stamp('before_lock')}${barrier(true)}\nSELECT json_build_array(:before_lock,extract(epoch FROM clock_timestamp())*1000);`)) as number[]
       : undefined;
     if (!paired) await writer.query(`${begin}${barrier(true)}`);
-    const senderPromise=send.query(`${clockStart}\n${begin}${sender} COMMIT;\n${clockEnd}\nSELECT pg_stat_force_next_flush();`);
+    const senderPromise=send.query(`${timedSender(sender)}\nSELECT pg_stat_force_next_flush();`);
     void senderPromise.catch(()=>{}); // Keep early SQL failures handled until the paired await.
     // Observe the sender actually waiting before starting the grant. This is a
     // controlled worst-case overlap, not a random natural-contention estimate.
