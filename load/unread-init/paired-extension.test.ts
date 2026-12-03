@@ -47,6 +47,33 @@ test('extension refuses failed points, totals above 100 and mismatched read repe
   assert.throws(() => planExtension({ ...source, readRepetitions: 20 }, [name], 1, load), /read repetitions mismatch/);
 });
 
+test('initial extension refuses a passing point', () => {
+  const { source, load } = originalRun();
+  assert.equal(source.pointResults[1].verdict, 'pass');
+  assert.throws(() => planExtension(source, [pointName(points[1], 1)], 1, load), /extension requires an inconclusive point/);
+});
+
+test('extension refuses an incomplete run', () => {
+  const { source, load } = originalRun();
+  assert.throws(() => planExtension({ ...source, complete: false }, [name], 1, load), /extension requires a complete run/);
+});
+
+test('extension refuses historical trials without multi-Channel sender samples', () => {
+  const { source, load } = originalRun();
+  const [first, ...rest] = load(name);
+  const { multiChannelSenders: _, ...oldTrial } = first.d;
+  const historical = [{ ...first, d: oldTrial }, ...rest] as TrialPair[];
+  assert.throws(() => planExtension(source, [name], 1, () => historical), /missing multi-Channel sender samples/);
+});
+
+test('extension refuses historical pairs that disagree with the recorded pair count or verdict', () => {
+  const { source, load } = originalRun();
+  const pairs = load(name);
+  assert.throws(() => planExtension(source, [name], 1, () => pairs.slice(0, -1)), /historical pair count mismatch/);
+  pairs[0].d.multiChannelSenders[0].addedWaitMs = 1;
+  assert.throws(() => planExtension(source, [name], 1, () => pairs), /historical point verdict mismatch/);
+});
+
 test('extension continues repeat indices and arm order, evaluates all pairs, and carries untouched results', () => {
   const { source, load } = originalRun();
   const [job] = planExtension(source, [name], 3, load);
@@ -69,13 +96,33 @@ test('re-extension accepts only still-inconclusive points selected by the parent
   const passing = pointName(points[1], 1);
   const extension = { from: '/parent', points: [name, passing], repeats: 1 };
   assert.equal(planExtension({ ...source, extension }, [name], 1, load).length, 1);
-  assert.throws(() => planExtension({ ...source, extension }, [passing], 1, load), /still-inconclusive point/);
+  assert.throws(() => planExtension({ ...source, extension }, [passing], 1, load), /extension requires an inconclusive point/);
   assert.throws(() => planExtension({ ...source, extension: { ...extension, points: [passing] } }, [name], 1, load),
     /extended by the parent run/);
 });
 
+test('re-extension allows exactly 100 cumulative pairs and refuses 101', () => {
+  const { source, load } = originalRun();
+  const extension = { from: '/original', points: [name], repeats: 94 };
+  const [job] = planExtension(source, [name], extension.repeats, load);
+  for (const { repeat } of job.pending) {
+    const next = pair(job.point, repeat);
+    if (repeat % 2 === 0) next.d.multiChannelSenders[0].addedWaitMs = 2;
+    job.pairs.push(next);
+  }
+  const parent = { ...source, extension, pointResults: [...source.pointResults] };
+  updatePoint(parent.pointResults, job, source.pilot, source.readRepetitions);
+  assert.equal(parent.pointResults[selected].verdict, 'inconclusive');
+  const loadParent = () => job.pairs;
+  const [last] = planExtension(parent, [name], 1, loadParent);
+  assert.equal(last.pairs.length, 99);
+  assert.deepEqual(last.pending.map(({ repeat }) => repeat), [99]);
+  assert.throws(() => planExtension(parent, [name], 2, loadParent), /total exceeds 100 pairs/);
+});
+
 test('extension requires identical revision, source, host, read repetition and database pins', () => {
-  const local: LocalPins = { armPins: { eager: { revision: 'a', commit: 'aa', files: {} }, d: { revision: 'b', commit: 'bb', files: {} } },
+  const local: LocalPins = { harnessCommit: 'harness-sha',
+    armPins: { eager: { revision: 'a', commit: 'aa', files: {} }, d: { revision: 'b', commit: 'bb', files: { 'migration.sql': 'hash' } } },
     sourceHashes: { 'load/compose.yml': 'abc' }, senderBaselineMethod: 'warm', node: 'node', pinnedNode: 'node', sqlx: 'sqlx',
     readSqlHash: 'xyz', readRepetitions, hostFingerprint: hostFingerprint(), image: 'postgres@image' };
   const database: DatabasePins = { imageID: 'image-id', docker: { version: 'version', cpus: 1, memory: 1 }, postgres: 'PostgreSQL',
@@ -84,6 +131,10 @@ test('extension requires identical revision, source, host, read repetition and d
   verifyRunPins(original, local);
   verifyRunPins(original, database);
   verifyRunPins(original, { ...local, armPins: { ...local.armPins, eager: { ...local.armPins.eager, revision: 'aa' } } });
+  assert.throws(() => verifyRunPins(original, { ...local, harnessCommit: 'different-sha' }), /extension pin mismatch: harnessCommit/);
+  assert.throws(() => verifyRunPins(original, { ...local,
+    armPins: { ...local.armPins, d: { ...local.armPins.d, files: { 'migration.sql': 'different-hash' } } },
+  }), /extension pin mismatch: d revision or files/);
   const localMismatches = {
     armPins: { ...local.armPins, d: { ...local.armPins.d, commit: 'cc' } },
     sourceHashes: { 'load/compose.yml': 'changed' }, hostFingerprint: { ...local.hostFingerprint, hostname: 'different' },
@@ -94,5 +145,10 @@ test('extension requires identical revision, source, host, read repetition and d
   }
   for (const [key, value] of Object.entries({ imageID: 'other', settings: {}, sqlxMigrations: {} })) {
     assert.throws(() => verifyRunPins(original, { ...database, [key]: value }), new RegExp(`extension pin mismatch: ${key}`));
+  }
+  for (const key of ['hostFingerprint', 'harnessCommit'] as const) {
+    const oldMetadata: Partial<typeof original> = { ...original };
+    delete oldMetadata[key];
+    assert.throws(() => verifyRunPins(oldMetadata as typeof original, local), new RegExp(`extension pin mismatch: ${key}`));
   }
 });

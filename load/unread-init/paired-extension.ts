@@ -46,8 +46,9 @@ export function planExtension(source: PairedResults, names: string[], repeats: n
     if (!names.includes(name)) return [];
     const result = source.pointResults[index];
     if (result.verdict === 'fail') throw new Error(`cannot extend failed point: ${name}`);
-    if (source.extension && (!source.extension.points.includes(name) || result.verdict !== 'inconclusive')) {
-      throw new Error(`re-extension requires a still-inconclusive point extended by the parent run: ${name}`);
+    if (result.verdict !== 'inconclusive') throw new Error(`extension requires an inconclusive point: ${name}`);
+    if (source.extension && !source.extension.points.includes(name)) {
+      throw new Error(`re-extension requires a point extended by the parent run: ${name}`);
     }
     const pairs = loadPairs(name);
     if (pairs.length !== result.latency.deltas.length) throw new Error(`historical pair count mismatch: ${name}`);

@@ -9,6 +9,7 @@ export function hostFingerprint() {
 }
 
 export interface LocalPins {
+  harnessCommit: string;
   armPins: Record<Arm, ReturnType<typeof resolveArm>>;
   sourceHashes: Record<string, string>;
   senderBaselineMethod: string;

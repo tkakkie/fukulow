@@ -159,6 +159,19 @@ test('the probe splits one affected Channel from nine controls and tracks Member
   }
 });
 
+test('sender wait splitting refuses a dropped sample', () => {
+  const samples = channelSamples(smallerPublic).slice(0, -1);
+  assert.throws(() => splitSenderWaits(smallerPublic, samples), /missing or invalid multi-Channel sender samples/);
+});
+
+test('sender wait splitting refuses non-finite added waits', () => {
+  const samples = channelSamples(smallerPublic);
+  for (const addedWaitMs of [NaN, Infinity]) {
+    samples[0].addedWaitMs = addedWaitMs;
+    assert.throws(() => splitSenderWaits(smallerPublic, samples), /missing or invalid multi-Channel sender samples/);
+  }
+});
+
 test('each multi-Channel maximum gates the point with zero tolerance', () => {
   for (const group of ['affected', 'controls'] as const) {
     const isControl = group === 'controls';

@@ -8,9 +8,9 @@
  *   node load/unread-init/paired-run.ts --extend /tmp/1330-formal --points 3-public-t10-m1,8-join-t10-m1 --repeats N --out /tmp/1330-extension
  * --repeats N sets the number of fresh pairs for a pre-registered full run.
  * An extension inherits the revisions and read repetitions, adds N pairs per
- * selected point, and requires matching pins. Failed points are final. A later
- * extension can select only still-inconclusive points from its parent's
- * extension selection. Preserve each parent directory for raw evidence.
+ * selected inconclusive point, and requires matching pins. A later extension
+ * can select only points from its parent's extension selection. Preserve each
+ * parent directory for raw evidence.
  * #135 hold and the multi-Channel maxima use zero-tolerance gates. A
  * positive lower bound fails, a nonpositive upper bound passes, and a bound
  * that allows an increase leaves the gate inconclusive. Pre-register any
@@ -128,7 +128,8 @@ try {
   const rolesFile = join(temp, 'db-roles.sql');
   writeFileSync(rolesFile, roles);
   sourceHashes['deploy/db-roles.sql'] = sha256(roles);
-  const localPins: LocalPins = { armPins, sourceHashes, senderBaselineMethod, node: process.version,
+  const localPins: LocalPins = { harnessCommit: command('git', 'rev-parse', 'HEAD'), armPins, sourceHashes,
+    senderBaselineMethod, node: process.version,
     pinnedNode: readFileSync('.node-version', 'utf8').trim(), sqlx: command('sqlx', '--version'),
     readSqlHash: sha256(readFileSync(join(out, 'read-sql.json'))), hostFingerprint: hostFingerprint(), image, readRepetitions };
   if (originalPins) verifyRunPins(originalPins, localPins);
@@ -146,19 +147,19 @@ try {
     postgres, settings, sqlxMigrations: {},
   };
   const metadata = {
-    label, startedAt: new Date(started).toISOString(), harnessCommit: command('git', 'rev-parse', 'HEAD'),
-    dirty: command('git', 'status', '--short'), ...localPins, ...databasePins, host, extension: extension?.link,
+    label, startedAt: new Date(started).toISOString(), dirty: command('git', 'status', '--short'),
+    ...localPins, host, extension: extension?.link,
     containerStats: docker('stats', '--no-stream', '--format', '{{json .}}'),
     competingContainers: docker('ps', '--format', '{{.Names}}\t{{.Image}}\t{{.Status}}'),
   };
-  save('metadata.json', metadata);
+  save('metadata.json', { ...metadata, ...databasePins });
   for (const arm of arms) {
     const tree = join(temp, arm);
     db.migrate(`base_${arm}`, join(tree, 'server/migrations'), join(tree, grantsFile), rolesFile);
-    metadata.sqlxMigrations[arm] = JSON.parse(db.sql(`SELECT json_agg(t) FROM
+    databasePins.sqlxMigrations[arm] = JSON.parse(db.sql(`SELECT json_agg(t) FROM
       (SELECT version,encode(checksum,'hex') checksum FROM _sqlx_migrations ORDER BY version)t`, `base_${arm}`));
   }
-  save('metadata.json', metadata);
+  save('metadata.json', { ...metadata, ...databasePins });
   if (originalPins) verifyRunPins(originalPins, databasePins);
   if (extension) for (const name of points.map(pointName)) {
     if (extension.link.points.includes(name)) continue;
