@@ -1,5 +1,6 @@
 import { separateTransactionRace, type evaluatePoint, type Decision, type Verdict } from './paired-gates.ts';
-import type { ExtensionLink } from './paired-extension.ts';
+import { pointName, type ExtensionLink } from './paired-extension.ts';
+import { decisionAlpha, lookSchedule } from './paired-rules.ts';
 
 type PointResult = ReturnType<typeof evaluatePoint>;
 type Distribution = PointResult['rowWrites'];
@@ -11,11 +12,25 @@ const cells = (data: Distribution) => `${arm(data.eager)} | ${arm(data.d)} | ${a
 const status = (d: Decision, pairs: number) =>
   `${d.verdict} (${d.reason}${d.verdict === 'inconclusive' ? `, ${pairs} paired repeats` : ''})`;
 
+export const pairedLimitations = [
+  'Artificial synchronisation before writer COMMIT can add sender wait that differs between Eager and D because lock hold patterns and acquisition order can differ. The multi-Channel sender gates measure wait under this synchronisation and do not establish production behaviour.',
+] as const;
+
 export function pairedSummary(points: PointResult[], pilot: boolean, verdict: Verdict, elapsed: number, extension?: ExtensionLink) {
   const rows = [
     `# #1330 Eager vs D${pilot ? ' — DIAGNOSTIC / NOT EVIDENCE' : ''}`, '',
     `Overall gate: **${verdict}**. Completed ${points.length} matrix points in ${elapsed.toFixed(1)} s. See metadata.json for revision, SQL, host and Docker pins.`, '',
-    ...(extension ? [`Added ${extension.repeats} pairs to each of ${extension.points.length} selected points. The parent run in metadata.json holds earlier raw trial evidence.`, ''] : []),
+    '## Limitations', '',
+    ...pairedLimitations.map(limitation => `- ${limitation}`), '',
+    '## Scheduled looks', '',
+    `The exact one-sided sign bounds use Bonferroni spending over looks per gate and decision direction. Look 1 spends 1/32, the smallest attainable tail with five pairs. The remaining budget is split equally across the later looks. The sum is ${decisionAlpha} per direction, including when earlier results determine whether to continue. A fail is final at any look. Inconclusive points at the last look remain inconclusive.`, '',
+    '| Look | Cumulative pairs | One-sided alpha |',
+    '|---|---:|---:|',
+    ...lookSchedule.map(look => `| ${look.index} | ${look.cumulativePairs} | ${look.alpha} |`), '',
+    ...(extension ? [`Added ${extension.repeats} pairs to each of ${extension.points.length} selected points for look ${extension.look.index} (${extension.look.cumulativePairs} cumulative pairs, one-sided alpha ${extension.look.alpha}). The parent run in metadata.json holds earlier raw trial evidence.`, ''] : []),
+    '| Point | Look reached | Cumulative pairs | One-sided alpha |',
+    '|---|---:|---:|---:|',
+    ...points.map((p, i) => `| ${pointName(p.point, i)} | ${p.look?.index ?? 'diagnostic pilot'} | ${p.latency.deltas.length} | ${p.look?.alpha ?? '—'} |`), '',
     '## Latency / #135 hold', '',
     'Milliseconds. Write latency includes COMMIT and EXPLAIN instrumentation. Sender added wait subtracts the warm, uncontended sender COMMIT from a disposable clone. The writer pre-acquires #135 on the probed Channel to force overlap. The hold bracket measures this controlled hold through release at COMMIT.', '',
     '| Operation / Topics × Members | Metric | Eager median / p95 | D median / p95 | Paired Δ median / p95 | Gate |',
@@ -49,7 +64,7 @@ export function pairedSummary(points: PointResult[], pilot: boolean, verdict: Ve
     `| ${point(p)} | WAL bytes | ${cells(p.walBytes)} | ${status(p.walBytes.gate, p.walBytes.deltas.length)} |`,
     `| ${point(p)} | WAL FPI | ${cells(p.walFpi)} | supporting metric |`);
   rows.push('', '## Read gate', '',
-    'Milliseconds. Each clone supplies its warmed median and p95. Entries list the median of each clone statistic across clone pairs. Δ is D minus Eager within each pair. The exact one-sided 95% upper bounds use clone pairs as independent samples. A positive lower bound fails regardless of the uncertainty allowance. Each plan and flag is retained in the artifacts.', '',
+    'Milliseconds. Each clone supplies its warmed median and p95. Entries list the median of each clone statistic across clone pairs. Δ is D minus Eager within each pair. The exact one-sided bounds use independent clone pairs at the alpha for each point’s latest look. A positive lower bound fails regardless of the uncertainty allowance. Each plan and flag is retained in the artifacts.', '',
     '| Operation / Topics × Members | Cell | Eager median / p95 | D median / p95 | Paired Δ median / p95 | Upper bound median / p95 | Allowance median / p95 | Gates median / p95 / plans |',
     '|---|---|---:|---:|---:|---:|---:|---|');
   for (const p of points) for (const r of p.reads) {

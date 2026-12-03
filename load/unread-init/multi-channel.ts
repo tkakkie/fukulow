@@ -85,7 +85,10 @@ export async function measureMultiChannel(db: Database, seed: string, point: Poi
         return (output.at(-1) as { latency_ms: number }).latency_ms;
       })));
       // Short mutations can finish before the first poll. Keep COMMIT out of
-      // that batch so all senders reach #135 while the access change is open.
+      // that batch so all senders reach #135 or finish before COMMIT. This
+      // artificial synchronisation can add wait that differs between arms.
+      // The sender gates measure wait under this barrier and do not establish
+      // production behaviour.
       await collectUntil(locks => {
         for (const l of locks) if (l.application !== multiWriter) {
           reached.add(l.fixtureIndex);

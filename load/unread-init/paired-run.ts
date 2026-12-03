@@ -5,16 +5,15 @@
  * Diagnostic: node load/unread-init/paired-run.ts --pilot --eager EAGER_SHA --candidate D_SHA --out /tmp/1330-pilot
  * Ubuntu, idle and after pre-registration/go (no sudo):
  *   node load/unread-init/paired-run.ts --full --eager EAGER_SHA --candidate D_SHA --out /tmp/1330-formal
- *   node load/unread-init/paired-run.ts --extend /tmp/1330-formal --points 3-public-t10-m1,8-join-t10-m1 --repeats N --out /tmp/1330-extension
- * --repeats N sets the number of fresh pairs for a pre-registered full run.
- * An extension inherits the revisions and read repetitions, adds N pairs per
- * selected inconclusive point, and requires matching pins. A later extension
- * can select only points from its parent's extension selection. Preserve each
- * parent directory for raw evidence.
+ *   node load/unread-init/paired-run.ts --extend /tmp/1330-formal --points POINT[,POINT...] --out /tmp/1330-extension
+ * Full runs start at look 1. An extension inherits the revisions and read
+ * repetitions, advances selected inconclusive points to the next frozen
+ * look, and requires matching pins. Only full runs can be extended. A later
+ * extension can select only points from its parent's extension selection.
+ * Preserve each parent directory for raw evidence.
  * #135 hold and the multi-Channel maxima use zero-tolerance gates. A
  * positive lower bound fails, a nonpositive upper bound passes, and a bound
- * that allows an increase leaves the gate inconclusive. Pre-register any
- * extension of the repeat count.
+ * that allows an increase leaves the gate inconclusive.
  * Check the separate-transaction race in the candidate's Rust integration
  * test named in the summary. The SQL harness leaves that gate inconclusive.
  * Keep results outside Git. Check uptime, processes, Docker activity and free
@@ -26,7 +25,7 @@ import { execFileSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
-import { parseArgs } from 'node:util';
+import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { gzipSync } from 'node:zlib';
 import { Database, docker, image } from './database.ts';
 import { measure } from './measure.ts';
@@ -36,39 +35,40 @@ import { arms, grantsFile, pinnedReads, resolveArm, sha256, visibilityFile } fro
 import { loadExtension, pointJob, pointName, updatePoint, type PairedResults } from './paired-extension.ts';
 import { evaluateRun, separateTransactionRace, type Trial } from './paired-gates.ts';
 import { hostFingerprint, verifyRunPins, type DatabasePins, type LocalPins, type RunPins } from './paired-pins.ts';
-import { channels, fullMembers, fullReadRepetitions, fullTopics, initialRepeats, oracleDifferences, pairedEstimate } from './paired-rules.ts';
-import { pairedSummary } from './paired-summary.ts';
+import { channels, fullMembers, fullReadRepetitions, fullTopics, lookSchedule, oracleDifferences, pairedEstimate } from './paired-rules.ts';
+import { pairedLimitations, pairedSummary } from './paired-summary.ts';
 import { queries, stages } from './reads.ts';
 import { senderBaselineMethod } from './sender-timing.ts';
 import { fixture } from './sql.ts';
 
 const { values: args } = parseArgs({ options: {
   full: { type: 'boolean' }, pilot: { type: 'boolean' }, estimate: { type: 'boolean' },
-  eager: { type: 'string' }, candidate: { type: 'string' }, out: { type: 'string' }, repeats: { type: 'string' },
+  eager: { type: 'string' }, candidate: { type: 'string' }, out: { type: 'string' },
   extend: { type: 'string' }, points: { type: 'string' },
 } });
 const fullPoints = matrix(fullTopics, fullMembers);
 if ([args.full, args.pilot, args.estimate, args.extend !== undefined].filter(Boolean).length !== 1) {
   throw new Error('choose --pilot, --full, --estimate or --extend');
 }
-if (args.pilot && args.repeats !== undefined) throw new Error('pilot uses two pairs at the smallest sizes');
-if (args.extend !== undefined && (!args.extend || !args.points || args.repeats === undefined)) {
-  throw new Error('--extend requires a source directory, --points and --repeats');
+if (args.extend !== undefined && (!args.extend || !args.points)) {
+  throw new Error('--extend requires a source directory and --points');
 }
 if (args.extend === undefined && args.points !== undefined) throw new Error('--points requires --extend');
-const requestedRepeats = Number(args.repeats ?? initialRepeats);
-if (args.extend === undefined && (!Number.isSafeInteger(requestedRepeats) || requestedRepeats < initialRepeats || requestedRepeats > 100)) {
-  throw new Error('full repeats must be 5–100');
-}
-const extension = args.extend && args.points ? loadExtension(args.extend, args.points, requestedRepeats) : undefined;
+const extension = args.extend && args.points ? loadExtension(args.extend, args.points) : undefined;
+const initialLook = lookSchedule[0];
 const planning = extension
-  ? pairedEstimate(extension.jobs.map(job => job.point), requestedRepeats, extension.source.readRepetitions)
-  : pairedEstimate(fullPoints, requestedRepeats, fullReadRepetitions);
-console.log(JSON.stringify(extension ? { extensionPlanningEstimate: planning, points: extension.jobs.length, repeats: requestedRepeats,
-  channels, readRepetitions: extension.source.readRepetitions } : { fullPlanningEstimate: planning, points: fullPoints.length, repeats: requestedRepeats,
-  channels, readRepetitions: fullReadRepetitions }));
+  ? pairedEstimate(extension.jobs.map(job => job.point), extension.link.repeats, extension.source.readRepetitions)
+  : pairedEstimate(fullPoints, initialLook.cumulativePairs, fullReadRepetitions);
+console.log(JSON.stringify(extension ? { extensionPlanningEstimate: planning, points: extension.jobs.length, repeats: extension.link.repeats,
+  look: extension.link.look, channels, readRepetitions: extension.source.readRepetitions }
+  : { fullPlanningEstimate: planning, points: fullPoints.length, look: initialLook, lookSchedule, channels, readRepetitions: fullReadRepetitions }));
 if (args.estimate) process.exit(0);
-const originalPins = extension ? JSON.parse(readFileSync(join(extension.link.from, 'metadata.json'), 'utf8')) as RunPins : undefined;
+const originalPins = extension
+  ? JSON.parse(readFileSync(join(extension.link.from, 'metadata.json'), 'utf8')) as RunPins & Pick<PairedResults, 'extension'>
+  : undefined;
+if (extension && !isDeepStrictEqual(originalPins?.extension, extension.source.extension)) {
+  throw new Error('extension link mismatch between metadata.json and results.json');
+}
 const eagerRef = args.eager ?? originalPins?.armPins?.eager?.commit;
 const dRef = args.candidate ?? originalPins?.armPins?.d?.commit;
 if (!eagerRef || !dRef) throw new Error('--eager and --candidate revisions are required for a fresh run');
@@ -90,15 +90,15 @@ const compress = (file: string, value: unknown) => {
   writeFileSync(join(out, file), gzipSync(text));
   return { file, ...digest };
 };
-const pilot = extension?.source.pilot ?? args.pilot === true;
+const pilot = args.pilot === true;
 const points = extension?.source.points ?? (pilot ? matrix([fullTopics[0]], [fullMembers[0]]) : fullPoints);
-const repeats = extension?.source.repeats ?? (pilot ? 2 : requestedRepeats);
+const look = pilot ? null : extension?.link.look ?? initialLook;
 const readRepetitions = extension?.source.readRepetitions ?? (pilot ? 3 : fullReadRepetitions);
-const jobs = extension?.jobs ?? points.map((point, index) => pointJob(point, index, repeats));
+const jobs = extension?.jobs ?? points.map((point, index) => pointJob(point, index, look));
 const label = pilot ? 'DIAGNOSTIC / NOT EVIDENCE' : 'PAIRED MEASUREMENT';
 const pointResults = [...(extension?.source.pointResults ?? [])];
-const result = { label, pilot, complete: false, points, repeats, readRepetitions, channels, planning, separateTransactionRace, pointResults,
-  extension: extension?.link } satisfies PairedResults & Record<string, unknown>;
+const result = { label, pilot, complete: false, points, look, lookSchedule, readRepetitions, channels, planning, separateTransactionRace,
+  pointResults, limitations: pairedLimitations, extension: extension?.link } satisfies PairedResults & Record<string, unknown>;
 const started = Date.now();
 const db = new Database();
 const temp = mkdtempSync(join(tmpdir(), 'fukulow-1330-revisions-'));
@@ -211,7 +211,7 @@ try {
       pairs.push({ repeat, eager: a.sample, d: b.sample, oracleDifferences: differences });
       save(`${name}-pairs.json`, pairs);
     }
-    updatePoint(pointResults, job, pilot, readRepetitions);
+    updatePoint(pointResults, job, readRepetitions);
     save('results.json', result);
     for (const arm of arms) db.drop(`seed_${arm}`);
   }

@@ -1,10 +1,16 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { matrix, type Point } from './model.ts';
-import { planExtension, pointName, updatePoint, type PairedResults } from './paired-extension.ts';
+import { loadExtension, planExtension, pointName, updatePoint, type ExtensionLink, type PairedResults } from './paired-extension.ts';
 import { evaluatePoint, evaluateRun, type Trial, type TrialPair } from './paired-gates.ts';
 import { hostFingerprint, verifyRunPins, type DatabasePins, type LocalPins } from './paired-pins.ts';
-import { accessChannelCount, channels, fullMembers, fullReadRepetitions, fullTopics } from './paired-rules.ts';
+import { accessChannelCount, channels, fullMembers, fullReadRepetitions, fullTopics, lookSchedule } from './paired-rules.ts';
+import { pairedSummary } from './paired-summary.ts';
 import { readCells } from './reads.ts';
 
 const readRepetitions = fullReadRepetitions;
@@ -12,6 +18,7 @@ const points = matrix(fullTopics, fullMembers);
 const selected = 5;
 const name = pointName(points[selected], selected);
 const other = 0;
+const initialLook = lookSchedule[0];
 
 function pair(point: Point, repeat: number): TrialPair {
   const trial = (variant: Trial['variant']): Trial => ({
@@ -32,30 +39,59 @@ function pair(point: Point, repeat: number): TrialPair {
 }
 
 function originalRun() {
-  const allPairs = points.map(point => Array.from({ length: 5 }, (_, repeat) => pair(point, repeat)));
+  const allPairs = points.map(point => Array.from({ length: initialLook.cumulativePairs }, (_, repeat) => pair(point, repeat)));
   allPairs[selected][0].d.multiChannelSenders[0].addedWaitMs = 2;
-  allPairs[other][0].oracleDifferences.push('baselines');
-  const source: PairedResults = { complete: true, pilot: false, points, readRepetitions, repeats: 5, channels,
-    pointResults: points.map((point, index) => evaluatePoint(point, allPairs[index], false, readRepetitions)) };
+  for (const { eager, d } of allPairs[other]) d.latencyMs = eager.latencyMs + 1;
+  const source: PairedResults = { complete: true, pilot: false, points, readRepetitions, look: initialLook, lookSchedule, channels,
+    pointResults: points.map((point, index) => evaluatePoint(point, allPairs[index], initialLook, readRepetitions)) };
   return { source, load: (requested: string) => [...allPairs[points.map(pointName).indexOf(requested)]] };
 }
 
+const runner = fileURLToPath(new URL('./paired-run.ts', import.meta.url));
+
 test('extension refuses failed points, totals above 100 and mismatched read repetitions', () => {
   const { source, load } = originalRun();
-  assert.throws(() => planExtension(source, [pointName(points[other], other)], 1, load), /cannot extend failed point/);
-  assert.throws(() => planExtension(source, [name], 96, load), /total exceeds 100 pairs/);
-  assert.throws(() => planExtension({ ...source, readRepetitions: 20 }, [name], 1, load), /read repetitions mismatch/);
+  assert.equal(source.pointResults[other].look?.index, 1);
+  assert.equal(source.pointResults[other].latency.gate.verdict, 'fail');
+  assert.throws(() => planExtension(source, [pointName(points[other], other)], load), /cannot extend failed point/);
+  assert.throws(() => planExtension({ ...source, readRepetitions: 20 }, [name], load), /read repetitions mismatch/);
+  const run = spawnSync(process.execPath, [runner, '--extend', 'parent', '--points', name, '--repeats', '96'], { encoding: 'utf8' });
+  assert.ifError(run.error);
+  assert.equal(run.status, 1);
+  assert.match(run.stderr, /Unknown option '--repeats'/);
+});
+
+test('extension refuses a CLI repeat override that would skip the next look', () => {
+  const run = spawnSync(process.execPath, [runner, '--extend', 'parent', '--points', name, '--repeats', '20'], { encoding: 'utf8' });
+  assert.ifError(run.error);
+  assert.equal(run.status, 1);
+  assert.match(run.stderr, /Unknown option '--repeats'/);
 });
 
 test('initial extension refuses a passing point', () => {
   const { source, load } = originalRun();
   assert.equal(source.pointResults[1].verdict, 'pass');
-  assert.throws(() => planExtension(source, [pointName(points[1], 1)], 1, load), /extension requires an inconclusive point/);
+  assert.throws(() => planExtension(source, [pointName(points[1], 1)], load), /extension requires an inconclusive point/);
 });
 
 test('extension refuses an incomplete run', () => {
   const { source, load } = originalRun();
-  assert.throws(() => planExtension({ ...source, complete: false }, [name], 1, load), /extension requires a complete run/);
+  assert.throws(() => planExtension({ ...source, complete: false }, [name], load), /extension requires a complete run/);
+});
+
+test('extension refuses a missing or changed schedule, look or per-point alpha', () => {
+  const { source, load } = originalRun();
+  const { lookSchedule: _, ...missingSchedule } = source;
+  const wrongSchedule = lookSchedule.map(look => ({ ...look, alpha: 0.05 }));
+  for (const record of [missingSchedule as PairedResults, { ...source, lookSchedule: wrongSchedule }]) {
+    assert.throws(() => planExtension(record, [name], load), /look schedule mismatch/);
+  }
+  const { look: _missing, ...missingLook } = source;
+  assert.throws(() => planExtension(missingLook as PairedResults, [name], load), /source look mismatch/);
+  const pointResults = [...source.pointResults];
+  pointResults[selected] = { ...pointResults[selected], look: { ...initialLook, alpha: 0.05 } };
+  assert.throws(() => planExtension({ ...source, pointResults }, [name], load), /point look mismatch/);
+  assert.throws(() => planExtension({ ...source, look: lookSchedule[1] }, [name], load), /requires an extension link/);
 });
 
 test('extension refuses historical trials without multi-Channel sender samples', () => {
@@ -63,61 +99,114 @@ test('extension refuses historical trials without multi-Channel sender samples',
   const [first, ...rest] = load(name);
   const { multiChannelSenders: _, ...oldTrial } = first.d;
   const historical = [{ ...first, d: oldTrial }, ...rest] as TrialPair[];
-  assert.throws(() => planExtension(source, [name], 1, () => historical), /missing multi-Channel sender samples/);
+  assert.throws(() => planExtension(source, [name], () => historical), /missing multi-Channel sender samples/);
 });
 
 test('extension refuses historical pairs that disagree with the recorded pair count or verdict', () => {
   const { source, load } = originalRun();
   const pairs = load(name);
-  assert.throws(() => planExtension(source, [name], 1, () => pairs.slice(0, -1)), /historical pair count mismatch/);
+  assert.throws(() => planExtension(source, [name], () => pairs.slice(0, -1)), /historical pair count mismatch/);
   pairs[0].d.multiChannelSenders[0].addedWaitMs = 1;
-  assert.throws(() => planExtension(source, [name], 1, () => pairs), /historical point verdict mismatch/);
+  assert.throws(() => planExtension(source, [name], () => pairs), /historical point verdict mismatch/);
 });
+
+function advance(source: PairedResults, names: string[], load: (name: string) => TrialPair[], addedWait = () => 1) {
+  const { jobs, look, repeats } = planExtension(source, names, load);
+  const extension: ExtensionLink = { from: '/parent', points: names, repeats, look };
+  const pointResults = [...source.pointResults];
+  for (const job of jobs) {
+    for (const { repeat } of job.pending) {
+      const next = pair(job.point, repeat);
+      next.d.multiChannelSenders[0].addedWaitMs = addedWait();
+      job.pairs.push(next);
+    }
+    updatePoint(pointResults, job, source.readRepetitions);
+  }
+  return { source: { ...source, look, extension, pointResults }, jobs,
+    load: (requested: string) => [...(jobs.find(job => job.name === requested)?.pairs ?? load(requested))] };
+}
 
 test('extension continues repeat indices and arm order, evaluates all pairs, and carries untouched results', () => {
   const { source, load } = originalRun();
-  const [job] = planExtension(source, [name], 3, load);
+  const second = advance(source, [name], load);
+  const [job] = second.jobs;
   assert.equal(job.index, selected);
   assert.deepEqual(job.pending, [
     { repeat: 5, order: ['eager', 'd'] }, { repeat: 6, order: ['d', 'eager'] }, { repeat: 7, order: ['eager', 'd'] },
+    { repeat: 8, order: ['d', 'eager'] }, { repeat: 9, order: ['eager', 'd'] },
   ]);
-  for (const { repeat } of job.pending) job.pairs.push(pair(job.point, repeat));
-  const results = [...source.pointResults];
+  const results = second.source.pointResults;
   assert.equal(results[selected].verdict, 'inconclusive');
-  updatePoint(results, job, source.pilot, source.readRepetitions);
-  assert.equal(results[selected].verdict, 'pass');
-  assert.deepEqual(results[selected].multiChannel.affected.max.deltas, [1, 0, 0, 0, 0, 0, 0, 0]);
+  assert.deepEqual(results[selected].multiChannel.affected.max.deltas, [1, ...Array(9).fill(0)]);
   for (const [index, result] of results.entries()) if (index !== selected) assert.equal(result, source.pointResults[index]);
   assert.equal(evaluateRun(results), 'fail');
+  const summary = pairedSummary(results, false, 'fail', 1, second.source.extension);
+  assert.match(summary, /Added 5 pairs .* look 2 \(10 cumulative pairs, one-sided alpha 0.00625\)/);
+  assert.ok(summary.includes(`| ${name} | 2 | 10 | 0.00625 |`));
+  assert.ok(summary.includes(`| ${pointName(points[other], other)} | 1 | 5 | 0.03125 |`));
+  const third = advance(second.source, [name], second.load);
+  assert.equal(third.source.pointResults[selected].verdict, 'pass');
 });
 
 test('re-extension accepts only still-inconclusive points selected by the parent extension', () => {
   const { source, load } = originalRun();
-  const passing = pointName(points[1], 1);
-  const extension = { from: '/parent', points: [name, passing], repeats: 1 };
-  assert.equal(planExtension({ ...source, extension }, [name], 1, load).length, 1);
-  assert.throws(() => planExtension({ ...source, extension }, [passing], 1, load), /extension requires an inconclusive point/);
-  assert.throws(() => planExtension({ ...source, extension: { ...extension, points: [passing] } }, [name], 1, load),
-    /extended by the parent run/);
+  const unselected = pointName(points[1], 1);
+  const unresolved = load(unselected);
+  unresolved[0].d.multiChannelSenders[0].addedWaitMs = 2;
+  source.pointResults[1] = evaluatePoint(points[1], unresolved, initialLook, readRepetitions);
+  const second = advance(source, [name], load);
+  assert.equal(planExtension(second.source, [name], second.load).jobs.length, 1);
+  assert.throws(() => planExtension(second.source, [unselected], second.load), /extended by the parent run/);
+  const third = advance(second.source, [name], second.load);
+  assert.throws(() => planExtension(third.source, [name], third.load), /extension requires an inconclusive point/);
+});
+
+test('re-extension rejects a link with an increment that skipped a look or a different alpha', () => {
+  const { source, load } = originalRun();
+  const second = advance(source, [name], load);
+  const third = advance(second.source, [name], second.load);
+  const extension = third.source.extension;
+  for (const link of [
+    { ...extension, repeats: 20 },
+    { ...extension, look: { ...extension.look, alpha: 0.05 } },
+    { from: extension.from, points: extension.points, repeats: extension.repeats } as ExtensionLink,
+  ]) {
+    assert.throws(() => planExtension({ ...third.source, extension: link }, [name], third.load), /scheduled look increment/);
+  }
+});
+
+test('the extension link records the next look and must match across saved artifacts', t => {
+  const { source, load } = originalRun();
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'paired-extension-test-')));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const save = (file: string, value: unknown) => writeFileSync(join(dir, file), JSON.stringify(value));
+  save('results.json', source);
+  save(`${name}-pairs.json`, load(name));
+  assert.deepEqual(loadExtension(dir, name).link, { from: dir, points: [name], repeats: 5, look: lookSchedule[1] });
+
+  const second = advance(source, [name], load);
+  save('results.json', second.source);
+  save(`${name}-pairs.json`, second.load(name));
+  save('metadata.json', { extension: { ...second.source.extension, look: { ...lookSchedule[1], alpha: 0.05 } } });
+  const run = spawnSync(process.execPath, [runner, '--extend', dir, '--points', name], { encoding: 'utf8' });
+  assert.ifError(run.error);
+  assert.equal(run.status, 1);
+  assert.match(run.stderr, /extension link mismatch between metadata.json and results.json/);
 });
 
 test('re-extension allows exactly 100 cumulative pairs and refuses 101', () => {
   const { source, load } = originalRun();
-  const extension = { from: '/original', points: [name], repeats: 94 };
-  const [job] = planExtension(source, [name], extension.repeats, load);
-  for (const { repeat } of job.pending) {
-    const next = pair(job.point, repeat);
-    if (repeat % 2 === 0) next.d.multiChannelSenders[0].addedWaitMs = 2;
-    job.pairs.push(next);
-  }
-  const parent = { ...source, extension, pointResults: [...source.pointResults] };
-  updatePoint(parent.pointResults, job, source.pilot, source.readRepetitions);
-  assert.equal(parent.pointResults[selected].verdict, 'inconclusive');
-  const loadParent = () => job.pairs;
-  const [last] = planExtension(parent, [name], 1, loadParent);
-  assert.equal(last.pairs.length, 99);
-  assert.deepEqual(last.pending.map(({ repeat }) => repeat), [99]);
-  assert.throws(() => planExtension(parent, [name], 2, loadParent), /total exceeds 100 pairs/);
+  let i = 0;
+  const nextWait = () => i++ % 2 === 0 ? 2 : 1;
+  const second = advance(source, [name], load, nextWait);
+  const third = advance(second.source, [name], second.load, nextWait);
+  const last = advance(third.source, [name], third.load, nextWait);
+  const [job] = last.jobs;
+  assert.equal(job.pairs.length, 100);
+  assert.equal(last.source.pointResults[selected].verdict, 'inconclusive');
+  assert.throws(() => planExtension(last.source, [name], last.load), /final scheduled look/);
+  job.pairs.push(pair(job.point, 100));
+  assert.throws(() => updatePoint(last.source.pointResults, job, readRepetitions), /scheduled pairs/);
 });
 
 test('extension requires identical revision, source, host, read repetition and database pins', () => {
