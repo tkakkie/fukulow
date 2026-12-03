@@ -18,7 +18,10 @@ function timeline(ch: string, body: string, generation = GEN, seq = 1): Result<T
 }
 
 beforeEach(() => vi.useFakeTimers())
-afterEach(() => vi.useRealTimers())
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
 
 async function fixture({ slow = true, account = new AbortController(), organizationId = 'org', injectLatency = true } = {}) {
   const net = fakeNetwork()
@@ -151,7 +154,11 @@ it('recovers an expired staged page without waiting for subscribe confirmation',
   } finally { f.session.close() }
 })
 
-it('recovers a discarded staged page once and ignores late subscribe confirmation', async () => {
+it('recovers a staged page once on an online event and keeps the recovered page after late confirmation', async () => {
+  const browser = new EventTarget()
+  vi.stubGlobal('window', browser)
+  vi.stubGlobal('document', new EventTarget())
+  vi.stubGlobal('navigator', { onLine: true })
   const f = await fixture()
   try {
     const onLines = vi.fn(() => f.lines())
@@ -165,37 +172,67 @@ it('recovers a discarded staged page once and ignores late subscribe confirmatio
     expect(f.requests()).toEqual(['speculative'])
     expect(f.lines()).toEqual([])
 
-    f.session.discardChannelPrefetch()
+    const recovery = deferred<Result<TimelinePage>>()
+    f.listTimeline.mockImplementationOnce(() => recovery.promise)
+    browser.dispatchEvent(new Event('online'))
     await settle()
     expect(f.session.sync.get().channels.a.subscription?.confirmed).toBe(false)
     expect(f.requests()).toEqual(['speculative', 'invalidation recovery'])
+    expect(f.lines()).toEqual([])
+
+    browser.dispatchEvent(new Event('online'))
+    await settle()
+    expect(await f.session.topics.loadMain('a')).toBe(false)
+    expect(f.requests()).toEqual(['speculative', 'invalidation recovery'])
+    recovery.resolve(timeline('a', 'recovered page'))
+    await settle()
     expect(f.session.topics.get('a').awaitingConfirmation).toBe(false)
-    expect(f.lines()).toEqual(['normal page'])
+    expect(f.lines()).toEqual(['recovered page'])
 
     f.net.subscribed('a', 1)
     await vi.advanceTimersByTimeAsync(3_001)
     await settle()
     expect(f.session.sync.get().channels.a.subscription?.confirmed).toBe(true)
     expect(f.requests()).toEqual(['speculative', 'invalidation recovery'])
-    expect(f.lines()).toEqual(['normal page'])
+    expect(f.lines()).toEqual(['recovered page'])
     expect(onLines.mock.results.flatMap(result => result.value)).not.toContain('staged page')
-    expect(f.onTimelineAuthors).toHaveBeenCalledExactlyOnceWith([{ id: 'other', name: 'Sender of normal page', deactivated: false }])
+    expect(f.onTimelineAuthors).toHaveBeenCalledExactlyOnceWith([{ id: 'other', name: 'Sender of recovered page', deactivated: false }])
   } finally { f.session.close() }
 })
 
-it('cancels queued staged page recovery when the Account Session is retired', async () => {
+for (const boundary of ['sign-out', 'Organization switch', 'Channel access revocation'] as const) {
+  it(`issues no recovery GET on discard across ${boundary}`, async () => {
+    const f = await fixture()
+    try {
+      f.session.prefetchChannel('a')
+      f.select()
+      f.pending.resolve(timeline('a', 'staged page'))
+      await settle()
+      expect(f.session.topics.get('a').awaitingConfirmation).toBe(true)
+
+      f.session.discardChannelPrefetch()
+      if (boundary === 'sign-out') f.account.abort()
+      if (boundary === 'Organization switch') f.session.close()
+      if (boundary === 'Channel access revocation') f.net.event({ type: 'channel_access_revoked', channel_id: 'a' })
+      f.session.discardChannelPrefetch()
+      await settle()
+      expect(f.requests()).toEqual(['speculative'])
+      expect(f.lines()).toEqual([])
+    } finally { f.session.close() }
+  })
+}
+
+it('issues no recovery GET when discarding an unselected page', async () => {
   const f = await fixture()
   try {
     f.session.prefetchChannel('a')
-    f.select()
-    f.pending.resolve(timeline('a', 'staged page'))
+    f.pending.resolve(timeline('a', 'unselected page'))
     await settle()
-    expect(f.session.topics.get('a').awaitingConfirmation).toBe(true)
 
     f.session.discardChannelPrefetch()
-    f.account.abort()
-    await settle()
+    await vi.advanceTimersByTimeAsync(3_001)
     expect(f.requests()).toEqual(['speculative'])
+    expect(f.net.subscribeCount('a')).toBe(0)
     expect(f.lines()).toEqual([])
   } finally { f.session.close() }
 })
