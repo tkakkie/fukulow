@@ -732,8 +732,8 @@ export function createTopics(sync: Sync, options: {
           w.summaryThrough.clear(); pruneActivity(w)
         }
         // Seed before publishing rows so author watchers request only uncovered senders.
-        const identities = result.data.authors?.identities
-        if (identities?.length) options.onTimelineAuthors?.(identities)
+        const identities = result.data.authors.identities
+        if (identities.length) options.onTimelineAuthors?.(identities)
         const wasPurged = purgedChannels.has(channel)
         applyMain(w, result.data, startedAt)
         if (query.as_of_seq === undefined) {

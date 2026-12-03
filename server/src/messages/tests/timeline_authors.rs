@@ -224,6 +224,46 @@ async fn timeline_authors_cover_distinct_page_senders_including_departed(pool: P
 }
 
 #[fukulow_test::test]
+async fn dm_authors_match_page_senders(pool: PgPool) {
+    let pools = TestPools::new(pool).await;
+    let (_, org, reader, public, token) = fixture(&pools.admin).await;
+    let peer = Uuid::new_v4();
+    let peer_token = member(&pools.admin, org, peer).await;
+    let outsider = member(&pools.admin, org, Uuid::new_v4()).await;
+    let app = router(&pools.app).await;
+    let opened = request(
+        &app,
+        "POST",
+        "/api/v1/dms",
+        &token,
+        json!({"member_id":peer}),
+    )
+    .await;
+    assert_eq!(opened.status(), StatusCode::CREATED);
+    let dm: Uuid = serde_json::from_value(body(opened).await["id"].clone()).unwrap();
+    sent(&app, &token, dm, input(Uuid::new_v4(), "older")).await;
+    sent(&app, &peer_token, dm, input(Uuid::new_v4(), "latest")).await;
+    sent(&app, &outsider, public, input(Uuid::new_v4(), "elsewhere")).await;
+
+    let mut participants = [reader, peer];
+    participants.sort_unstable();
+    let full = page(timeline(&app, &token, dm, "").await).await;
+    assert_eq!(
+        full["authors"]["identities"],
+        json!(participants.map(|id| identity(id, false)))
+    );
+    let latest = page(timeline(&app, &token, dm, "?limit=1").await).await;
+    assert_eq!(latest["has_more"], true);
+    assert_eq!(latest["items"][0]["message"]["sender"], json!(peer));
+    assert_eq!(
+        latest["authors"]["identities"],
+        json!([identity(peer, false)])
+    );
+    channel_denial(timeline(&app, &outsider, dm, "").await).await;
+    pools.app.close().await;
+}
+
+#[fukulow_test::test]
 async fn timeline_authors_share_the_page_snapshot(pool: PgPool) {
     use std::time::Duration;
 

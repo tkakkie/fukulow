@@ -14,15 +14,11 @@ use super::{
 };
 use crate::{
     AppState,
-    auth::{Auth, ErrorBody},
+    auth::{Auth, ErrorBody, members::display_identities},
     channels,
     messages::{
-        MessageError, admission,
-        authors::{AuthorIdentities, readable_identities},
-        check_visibility,
-        error::dm_error,
-        history, mentions, no_store_json, reject_dm_topics_scoped,
-        row::message_from_row,
+        MessageError, admission, authors::AuthorIdentities, check_visibility, history, mentions,
+        no_store_json, reject_dm_topics_scoped, row::message_from_row,
     },
 };
 
@@ -321,19 +317,17 @@ pub async fn list_timeline(
 ) -> Result<Response, MessageError> {
     let Path((_, channel)) = path.map_err(|_| MessageError::InvalidInput)?;
     let Query(query) = query.map_err(|_| MessageError::InvalidInput)?;
+    let organization = auth.identity.organization.organization_id;
     let page = read_timeline(&state, &auth, channel, query, async |tx, projection| {
-        let authors = if projection.items.is_empty() {
-            AuthorIdentities {
-                identities: Vec::new(),
-            }
+        let identities = if projection.items.is_empty() {
+            Vec::new()
         } else {
-            readable_identities(tx, &auth, &projection.senders())
-                .await
-                .map_err(dm_error)?
+            // The authorized page proves which senders are readable in this snapshot.
+            display_identities(tx, organization, &projection.senders()).await?
         };
         Ok(TimelinePage {
             projection,
-            authors,
+            authors: AuthorIdentities { identities },
         })
     })
     .await?;
