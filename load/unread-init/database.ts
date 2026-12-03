@@ -33,11 +33,11 @@ export class Database {
   // The image's init step runs a temporary socket-only server; TCP readiness waits for the final one.
   async ready(){for(let i=0;i<120;i++){try{docker(...readinessArgs(this.name));return;}catch{}await new Promise(r=>setTimeout(r,250));}throw new Error('Postgres readiness timeout');}
   sql(sql:string,db='postgres'){return execFileSync('docker',['exec','-i',this.name,'psql','-XqAt','-v','ON_ERROR_STOP=1','-U','postgres','-d',db],{input:sql,encoding:'utf8',maxBuffer:128*1024*1024}).trim();}
-  migrate(){
-    this.sql('CREATE DATABASE base;');
+  migrate(name='base',migrations='server/migrations',grants='deploy/db-grants.sql',roles='deploy/db-roles.sql'){
+    this.sql(`CREATE DATABASE ${name};`);
     const port=docker('port',this.name,'5432/tcp').split(':').at(-1);
-    execFileSync('sqlx',['--no-dotenv','migrate','run','--source','server/migrations','--database-url',`postgres://postgres@127.0.0.1:${port}/base`],{stdio:['ignore','pipe','pipe']});
-    this.sql(`BEGIN; SET LOCAL fukulow.app_password='unread-init-throwaway';\n${readFileSync('deploy/db-roles.sql','utf8')}\n${readFileSync('deploy/db-grants.sql','utf8')}\nCOMMIT;`,'base');
+    execFileSync('sqlx',['--no-dotenv','migrate','run','--source',migrations,'--database-url',`postgres://postgres@127.0.0.1:${port}/${name}`],{stdio:['ignore','pipe','pipe']});
+    this.sql(`BEGIN; SET LOCAL fukulow.app_password='unread-init-throwaway';\n${readFileSync(roles,'utf8')}\n${readFileSync(grants,'utf8')}\nCOMMIT;`,name);
   }
   clone(name:string,from:string){this.sql(`CREATE DATABASE ${name} TEMPLATE ${from};`);}
   drop(name:string){this.sql(`DROP DATABASE ${name} WITH (FORCE);`);}
