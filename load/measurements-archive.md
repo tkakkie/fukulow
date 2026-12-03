@@ -2242,3 +2242,9 @@ The current Rust/Wasm design stays. No extra memory optimisation Issue is opened
 3. Once after all rounds, from W's checkout: `node web/scripts/measure-wasm-core.ts --aggregate --memory-baseline R --out <run>`.
 
 Raw output stayed outside Git. [Issue result](https://github.com/tkakkie/fukulow/issues/489#issuecomment-7361923522)
+
+## Light k6 summary (#351, moved 2026-12-03)
+
+Moved verbatim from `docs/measurements.md` (#1343 PR, doc budget).
+
+2026-11-19, `223a948`, k6 2.4.0, the 2.x baseline; not comparable with 1.x. Eight publishing Members, burst 10, refill 1/s. Three interleaved Mac runs per version: same counts (80 sends, 400 deliveries, no errors/429s), delivery p95 16.00–17.05 ms. [Record and reproduction](#light-k6-run-k6-182-vs-240-597-2026-11-19-jst-mac)
