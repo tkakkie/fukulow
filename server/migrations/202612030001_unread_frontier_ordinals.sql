@@ -33,7 +33,8 @@ AS $$
 DECLARE
     caller name := COALESCE(NULLIF(current_setting('role'), 'none'), session_user::text)::name;
 BEGIN
-    -- EXECUTE alone confers no write authority, including after a no-ACL restore.
+    -- Trigger depth checks the call path. The caller's INSERT privileges and,
+    -- for non-owner callers, matching Organization context authorize the write.
     IF pg_trigger_depth() = 0 OR o IS NULL
         OR NOT has_table_privilege(caller, 'public.channel_read_positions', 'INSERT')
         OR NOT has_table_privilege(caller, 'public.topic_read_positions', 'INSERT')
@@ -108,6 +109,7 @@ BEGIN
         (own.organization_id, own.channel_id, own.scope_id, own.member_id) = (o, c, t.id, i.member_id)
     ON CONFLICT DO NOTHING;
 END $$;
+REVOKE EXECUTE ON FUNCTION public.insert_unread_baselines(uuid, uuid, uuid, bigint) FROM PUBLIC;
 
 CREATE OR REPLACE FUNCTION public.initialize_unread(o uuid, c uuid, m uuid, revision bigint)
 RETURNS void LANGUAGE plpgsql AS $$

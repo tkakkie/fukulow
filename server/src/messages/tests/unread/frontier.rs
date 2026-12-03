@@ -128,7 +128,10 @@ async fn access_ordinals_match_recount(pool: PgPool) {
     let old_id = old_topic["topic_id"].as_str().unwrap();
     mark(&app, &peer, channel, Some(old_id), 3).await;
     let before = positions(&pool, org, channel, peer_id).await;
+    // Restart the app pool so the test harness reapplies the deploy grants after migration.
+    crate::test_app_pool(pool.clone()).await.close().await;
     sqlx::migrate!().run(&pool).await.unwrap();
+    let app = router(&pool).await;
     assert_eq!(positions(&pool, org, channel, peer_id).await, before);
 
     let moved_at = move_to(&app, &owner, channel, &old_topic, "Destination").await;

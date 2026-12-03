@@ -2,6 +2,15 @@ use super::*;
 use crate::database::test_support::clean;
 use sqlx::postgres::PgPoolOptions;
 
+const ATTEMPT_BASELINE_TRIGGER: &str =
+    "CREATE TEMP TABLE attempt (organization_id uuid NOT NULL, channel_id uuid NOT NULL, member_id uuid NOT NULL) ON COMMIT DROP;
+     CREATE FUNCTION pg_temp.attempt_baseline() RETURNS trigger LANGUAGE plpgsql AS $$
+     BEGIN
+         PERFORM public.insert_unread_baselines(NEW.organization_id, NEW.channel_id, NEW.member_id, 0);
+         RETURN NEW;
+     END $$;
+     CREATE TRIGGER attempt AFTER INSERT ON attempt FOR EACH ROW EXECUTE FUNCTION pg_temp.attempt_baseline();";
+
 #[fukulow_test::test]
 async fn scoped_trigger_alone_bypasses_derivation(pool: PgPool) {
     let (app, org, owner_id, channel, owner) = fixture(&pool).await;
@@ -59,17 +68,13 @@ async fn scoped_trigger_alone_bypasses_derivation(pool: PgPool) {
 
     // A role's own trigger and a selected Organization cannot grant it DML.
     let mut unprivileged = scope(&pool, org).await;
-    sqlx::raw_sql(
-        "CREATE TEMP TABLE attempt (organization_id uuid NOT NULL, channel_id uuid NOT NULL, member_id uuid NOT NULL);
-         CREATE FUNCTION pg_temp.attempt_baseline() RETURNS trigger LANGUAGE plpgsql AS $$
-         BEGIN
-             PERFORM public.insert_unread_baselines(NEW.organization_id, NEW.channel_id, NEW.member_id, 0);
-             RETURN NEW;
-         END $$;
-         CREATE TRIGGER attempt AFTER INSERT ON attempt FOR EACH ROW EXECUTE FUNCTION pg_temp.attempt_baseline();
+    // Grant EXECUTE within this transaction to exercise the function's INSERT checks.
+    sqlx::raw_sql(&format!(
+        "{ATTEMPT_BASELINE_TRIGGER}
          GRANT INSERT ON attempt TO pg_read_all_data;
+         GRANT EXECUTE ON FUNCTION public.insert_unread_baselines(uuid, uuid, uuid, bigint) TO pg_read_all_data;
          SET LOCAL ROLE pg_read_all_data;",
-    )
+    ))
     .execute(&mut *unprivileged).await.unwrap();
     let forbidden = sqlx::query("INSERT INTO attempt VALUES ($1,$2,$3)")
         .bind(org)
@@ -131,6 +136,60 @@ async fn scoped_trigger_alone_bypasses_derivation(pool: PgPool) {
     .bind(org).bind(channel).bind(owner_id).fetch_one(&mut *direct).await.unwrap();
     assert_eq!(ordinals, (1, 1));
     direct.rollback().await.unwrap();
+}
+
+#[fukulow_test::test]
+async fn baseline_definer_denies_foreign_organization_context(pool: PgPool) {
+    let (app, org_a, owner_id, channel, owner) = fixture(&pool).await;
+    let org_b = organization(&pool).await;
+    let message = post(&app, &owner, channel, Some("Topic")).await;
+    sqlx::query("DELETE FROM channel_read_positions WHERE (organization_id, channel_id, member_id) = ($1, $2, $3)")
+        .bind(org_a).bind(channel).bind(owner_id).execute(&pool).await.unwrap();
+    assert!(positions(&pool, org_a, channel, owner_id).await.is_empty());
+
+    let runtime = crate::test_app_pool(pool.clone()).await;
+    let runtime_role = runtime.connect_options().get_username().to_owned();
+    for context in [org_b, org_a] {
+        let mut tx = scope(&pool, context).await;
+        // The temp table has no RLS. The runtime caller enters the definer through
+        // its trigger with the same eligible row in both Organization contexts.
+        sqlx::raw_sql(&format!(
+            "{ATTEMPT_BASELINE_TRIGGER}
+             GRANT INSERT ON attempt TO {runtime_role};
+             SET LOCAL ROLE {runtime_role};"
+        ))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        let result = sqlx::query("INSERT INTO attempt VALUES ($1,$2,$3)")
+            .bind(org_a)
+            .bind(channel)
+            .bind(owner_id)
+            .execute(&mut *tx)
+            .await;
+        if context == org_b {
+            let denied = result.expect_err("foreign Organization context initialized positions");
+            let error = denied.as_database_error().unwrap();
+            assert_eq!(error.code().as_deref(), Some("42501"));
+            assert_eq!(
+                error.message(),
+                "Unread initialization requires a scoped access trigger"
+            );
+            tx.rollback().await.unwrap();
+            assert!(positions(&pool, org_a, channel, owner_id).await.is_empty());
+        } else {
+            assert_eq!(result.unwrap().rows_affected(), 1);
+            tx.commit().await.unwrap();
+        }
+    }
+    let rows = positions(&pool, org_a, channel, owner_id).await;
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().any(|row| row["initial_seq"] == 1));
+    assert!(
+        rows.iter()
+            .any(|row| row["topic_id"] == message["topic_id"])
+    );
+    assert!(rows.iter().all(|row| row["read_seq"] == 1));
 }
 
 #[fukulow_test::test]

@@ -1,5 +1,5 @@
 {
-  "sha256": "a13038f5f4166562276d655e4c5adf7b6459a5254030c198a7933ba2b1a75127",
+  "sha256": "06ac7d56f1f95b387e1f4a92d8f393e2e8f4045f8283e3d7a67b849bfb69eb56",
   "frozen": {
     "version": 32,
     "date": "2026-12-03",
@@ -56,7 +56,7 @@
     "sourceHashes": [
       {
         "path": ".gitattributes",
-        "sha256": "5afe8f3d0e270eabc64a1d5427bc214bef7aba890b9bd2a5799162e9ccfd70a2"
+        "sha256": "e916ebb8e126f1d7e72c3e206bf555cbff43f280b0b05c0b360c731b4af0c12b"
       },
       {
         "path": ".node-version",
@@ -64,7 +64,7 @@
       },
       {
         "path": "deploy/db-grants.sql",
-        "sha256": "e0b5c0a9bf9050ddc0051cc6d5951c6bc2a4f2acd0cf6879813a8095cec6a133"
+        "sha256": "7309442024487389163e9d058d6238adfa9ceb0eb2e86d5f957f7f7fd8fcfb9c"
       },
       {
         "path": "deploy/db-role-settings.sql",
@@ -172,7 +172,7 @@
       },
       {
         "path": "load/search-engines/manifest.ts",
-        "sha256": "a1b1580308ce1426f8aeb1a3611990cc581c066aa8474a48616a66aab8059838"
+        "sha256": "b96d0a1a522dbbaea53da2600986e935b72365cc5eb6787b61bcb8c764593d28"
       },
       {
         "path": "load/search-engines/pgroonga.sql",
@@ -220,7 +220,7 @@
       },
       {
         "path": "load/search-engines/summarize.ts",
-        "sha256": "55100b891ecd68addaec214ff5c369a5b290dd677671d91f4ca75166bd8456d3"
+        "sha256": "d70ff238e2fa6c0b1f1e3718dc515caee5d4c2cc55d850f355c0d7b1eb69fef3"
       },
       {
         "path": "load/search-engines/trgm.sql",
@@ -404,7 +404,7 @@
       },
       {
         "path": "server/migrations/202612030001_unread_frontier_ordinals.sql",
-        "sha256": "35abb519eb54c41ba068db2e5c8281799998c30488bd00d33e5db66b3ef5a105"
+        "sha256": "0b41c1ba9b9a96c5a96ad6758992450d4dea14a8bb9a4a1471aacd0d07312e19"
       },
       {
         "path": "server/src/auth.rs",

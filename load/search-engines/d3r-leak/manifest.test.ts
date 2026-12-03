@@ -97,7 +97,8 @@ test('leak v36 records the d3r manifest bump with v35 schema and conditions', ()
   assert.deepEqual(sourceHashes.map(source => source.path), previousSources.map(source => source.path));
   const before = new Map(previousSources.map(source => [source.path, source.sha256]));
   assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
-    ['load/search-engines/d3r-leak/manifest.ts', 'load/search-engines/d3r/manifest.ts']);
+    ['.gitattributes', 'deploy/db-grants.sql', 'load/search-engines/d3r-leak/manifest.ts',
+      'load/search-engines/d3r/manifest.ts', 'load/search-engines/manifest.ts', 'load/search-engines/summarize.ts']);
 });
 
 test('leak v35 records the bounded Search merge with v34 conditions', () => {

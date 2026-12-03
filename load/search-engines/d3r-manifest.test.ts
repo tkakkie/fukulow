@@ -102,7 +102,8 @@ test('v32 records the Unread frontier ordinals migration with v31 conditions', (
   assert.deepEqual(sourceHashes.map(source => source.path), [...previousSources.map(source => source.path), added].sort());
   const before = new Map(previousSources.map(source => [source.path, source.sha256]));
   assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
-    ['load/search-engines/d3r/manifest.ts', added]);
+    ['.gitattributes', 'deploy/db-grants.sql', 'load/search-engines/d3r/manifest.ts',
+      'load/search-engines/manifest.ts', 'load/search-engines/summarize.ts', added]);
 });
 
 test('v31 records the bounded Search merge with v30 conditions', () => {
