@@ -2,8 +2,10 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
+import { compareDirectory } from './compare-wasm-cap.ts'
 import { startupCaptureConfig } from './first-paint-startup-cells.ts'
 import { assertHostIdle, cExtensionOrder, firstPaintEnv, roundOrder, validateCExtension } from './run-wasm-cap-comparison.ts'
+import { withComparisonFixture } from './wasm-cap-comparison.test-fixture.ts'
 
 it('rejects an occupied host and prints orders with five receive rounds only', () => {
   const dir = mkdtempSync(join(tmpdir(), 'wasm-cap-runner-'))
@@ -58,4 +60,24 @@ it.each([
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+it('refuses the C extension when the saved comparison differs from the formal results', () => {
+  withComparisonFixture({ receive: {} }, directory => {
+    const initial = compareDirectory(directory)
+    const report = join(directory, 'comparison-round-5.json')
+    writeFileSync(report, JSON.stringify(initial))
+    expect(() => validateCExtension(directory)).not.toThrow()
+
+    writeFileSync(report, JSON.stringify({ ...initial, U: 'INCONCLUSIVE' }))
+    expect(() => validateCExtension(directory)).toThrow('Round-five comparison differs from the formal results')
+  })
+})
+
+it('refuses the C extension when there are no formal receive rounds', () => {
+  withComparisonFixture({}, directory => {
+    const initial = compareDirectory(directory)
+    writeFileSync(join(directory, 'comparison-round-5.json'), JSON.stringify(initial))
+    expect(() => validateCExtension(directory)).toThrow('C extension requires the five formal receive rounds')
+  })
 })
