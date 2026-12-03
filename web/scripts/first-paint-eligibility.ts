@@ -334,6 +334,13 @@ function checkStartupRehearsal(directory: string) {
   if (reports.size) throw new Error('Unexpected rehearsal cell reports')
 }
 
+function validCancelledFirstVisit(sample: Record<string, unknown>) {
+  return sample.valid === true && Array.isArray(sample.cancelledFirstPageCalls) &&
+    sample.cancelledFirstPageCalls.every(call => isRecord(call) &&
+      typeof call.inFlightAtCancel === 'boolean' && typeof call.outcome === 'string' &&
+      ['completed', 'aborted', 'failed', 'pending'].includes(call.outcome))
+}
+
 export function checkFirstPaintEligibility(results: readonly unknown[]): { ok: boolean; failures: string[] } {
   if (results.length === 0) return { ok: false, failures: ['No rehearsal results supplied'] }
 
@@ -382,6 +389,9 @@ export function checkFirstPaintEligibility(results: readonly unknown[]): { ok: b
       continue
     }
     const firstVisit = scenario === 'channel-first-visit'
+    const cancelMode = firstVisit && isRecord(result.scenarioOptions) ? result.scenarioOptions.intentCancel : undefined
+    const cancelled = cancelMode === 'move' || cancelMode === 'leave'
+    if (cancelMode !== undefined && !cancelled) fail('channel-first-visit has an unknown cancellation mode')
     const needsCaptureData = scenario === 'load' || firstVisit
     const checkRawCounts = accessSwitchBack || needsCaptureData || Object.hasOwn(result, 'rawCells')
     const rawCells = isRecord(result.rawCells) ? result.rawCells : undefined
@@ -450,10 +460,11 @@ export function checkFirstPaintEligibility(results: readonly unknown[]): { ok: b
 
       // Load records only completed captures and has no explicit validity count.
       for (const [sampleIndex, sample] of samples.entries()) {
-        if (!isRecord(sample) || !Number.isFinite(sample.timelineVisibleMs) ||
-            (firstVisit
-              ? sample.valid !== true || sample.targetChannelMatched !== true || !Number.isFinite(sample.firstNamedRowMs)
-              : !Number.isFinite(sample.timelinePaintedMs))) {
+        const validCapture = isRecord(sample) && (cancelled ? validCancelledFirstVisit(sample)
+          : Number.isFinite(sample.timelineVisibleMs) && (firstVisit
+            ? sample.valid === true && sample.targetChannelMatched === true && Number.isFinite(sample.firstNamedRowMs)
+            : Number.isFinite(sample.timelinePaintedMs)))
+        if (!validCapture) {
           fail(`${key}: raw run ${sampleIndex + 1} has invalid capture data`)
         }
       }

@@ -193,3 +193,15 @@ test('CLI succeeds only when every input file passes and identifies each rejecte
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('accepts completed cancellation evidence without click metrics and rejects invalid cancel captures', () => {
+  const stayed = { valid: true, cancelledFirstPageCalls: [{ outcome: 'aborted', inFlightAtCancel: true }] }
+  const report = {
+    ...firstVisitReport, arm: 'after', scenarioOptions: { intentCancel: 'move', intentDelayMs: 50 },
+    rawCells: { [firstVisitKey]: [stayed, stayed] },
+  }
+  expect(checkFirstPaintEligibility([report]).ok).toBe(true)
+  for (const bad of [capture, { ...stayed, valid: false }, { ...stayed, cancelledFirstPageCalls: [{}] }]) {
+    expect(checkFirstPaintEligibility([{ ...report, rawCells: { [firstVisitKey]: [stayed, bad] } }]).ok).toBe(false)
+  }
+})

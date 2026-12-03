@@ -5,7 +5,7 @@ import { createRequestDeadlines } from './request-deadlines'
 import { completeCountFields } from './unread-counts'
 import { startStartupRead } from './startup-read'
 
-export type InitialRead<T> = { result: Promise<Result<T> | undefined>; signal: AbortSignal; accept?(data: T): void }
+export type InitialRead<T> = { result: Promise<Result<T> | undefined>; completed?: Result<T>; current?(): boolean; signal: AbortSignal; accept?(data: T): void }
 
 /** Owns one first-page request until the selected Channel's bootstrap claims it. */
 export function startInitialTimeline({ startup, channels, membershipConfirmed, ...options }: {

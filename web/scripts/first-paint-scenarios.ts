@@ -1,5 +1,7 @@
 // Playwright/CDP runners and in-page extraction for first-paint perceived-speed scenarios (#1184, #1183, #1181).
 import { setTimeout as delay } from 'node:timers/promises'
+import type { PrefetchCell } from '../../load/first-paint-prefetch-config.ts'
+import { firstVisitIntentInPage, installPrefetchEvidence, readPrefetchEvidenceInPage } from '../../load/first-paint-prefetch.ts'
 import type { APIRequestContext, Browser, CDPSession, Page } from '@playwright/test'
 import {
   CHANNEL_FIRST_VISIT_ID,
@@ -69,6 +71,7 @@ export async function verifySwitchBackExpectedRowCount(
 
 export async function extractPhaseMetricsInPage(args: {
   settleTimeoutMs: number
+  since?: number
 }): Promise<PhaseMetricsSnapshot> {
   type RawPhaseApiCall = {
     method: string
@@ -94,7 +97,8 @@ export async function extractPhaseMetricsInPage(args: {
     }
   ).__fp345
 
-  const trackedCalls = s.apiCalls.slice(s.phaseApiStartIndex)
+  const trackedCalls = args.since === undefined ? s.apiCalls.slice(s.phaseApiStartIndex)
+    : s.apiCalls.filter(call => call.start >= args.since!)
   if (args.settleTimeoutMs > 0 && trackedCalls.some((c) => c.end === null)) {
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
@@ -543,8 +547,10 @@ export async function measureChannelFirstVisitRun(options: {
   network: ScenarioNetworkProfile
   runNumber: number
   requireAuthorLookup?: boolean
-  installProbe: (args: { expectedOrg: string; expectedChannel: string }) => void
+  cell?: PrefetchCell
+  installProbe: (args: { expectedOrg: string; expectedChannel: string; trackPrefetch?: boolean }) => void
 }): Promise<ChannelFirstVisitRunMetrics> {
+  const { cell } = options
   const classifyOptions = { requireAuthorLookup: options.requireAuthorLookup }
   const context = await options.browser.newContext({
     viewport: options.viewport,
@@ -555,27 +561,58 @@ export async function measureChannelFirstVisitRun(options: {
     await page.addInitScript(options.installProbe, {
       expectedOrg: ORG_A_ID,
       expectedChannel: HOT_CHANNEL_ID,
+      trackPrefetch: Boolean(cell),
     })
+    if (cell) await page.addInitScript(installPrefetchEvidence)
     const cdp = await context.newCDPSession(page)
     await cdp.send('Network.enable')
     await cdp.send('Network.setCacheDisabled', { cacheDisabled: false })
 
-    // Step 1: Load hot Channel UNTHROTTLED and wait for timeline visible+painted plus settle.
+    if (cell?.intentControl === 'slow-to-fast') {
+      await cdp.send('Network.emulateNetworkConditions', { offline: false, latency: 250, downloadThroughput: -1, uploadThroughput: -1 })
+    } else if (cell && cell.intentControl !== 'fast-to-slow') await applyRttProfile(cdp, options.network)
+
+    // Both prefetch arms settle the same starting view at the startup profile.
     await page.goto(`${options.baseUrl}/o/${ORG_A_ID}/c/${HOT_CHANNEL_ID}`, {
       waitUntil: 'commit',
       timeout: SCENARIO_TIMEOUT_MS,
     })
     await waitForStartTimeline(page, SCENARIO_TIMEOUT_MS)
-    await page.waitForSelector(`li.channel-list__item[data-channel-id="${CHANNEL_FIRST_VISIT_ID}"] button.ui-list-row`, {
+    const selector = `li.channel-list__item[data-channel-id="${CHANNEL_FIRST_VISIT_ID}"] .ui-list-row-group:not(.ui-list-row-group--topic) > button.ui-list-row`
+    await page.waitForSelector(selector, {
       state: 'attached',
       timeout: SCENARIO_TIMEOUT_MS,
     })
     await delay(SCENARIO_SETTLE_MS)
 
-    // Step 2: Apply RTT profile only for the timed first visit to chan-a-51 (unknown deactivated senders).
-    await applyRttProfile(cdp, options.network)
+    if (cell) {
+      await page.waitForFunction(() => {
+        const p = (window as unknown as { __fp345?: { wsSubscribedMs: number | null; apiCalls: { end: number | null }[] } }).__fp345
+        return Boolean(p?.wsSubscribedMs != null && p.apiCalls.every(call => call.end !== null))
+      }, undefined, { timeout: SCENARIO_TIMEOUT_MS })
+    }
+    if (cell?.intentControl === 'slow-to-fast') {
+      await cdp.send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 })
+    } else if (!cell || cell.intentControl === 'fast-to-slow') await applyRttProfile(cdp, options.network)
 
-    const clickedTarget = await page.evaluate(
+    const intent = cell && await page.evaluate(firstVisitIntentInPage, {
+      cell, org: ORG_A_ID, channel: CHANNEL_FIRST_VISIT_ID, selector,
+    })
+    if (cell && !intent) throw new Error('Target intent unavailable')
+    if (intent?.cancelled) {
+      await delay(2_000)
+      const evidence = await page.evaluate(readPrefetchEvidenceInPage, intent)
+      const stayed = new URL(page.url()).pathname === intent.before
+      const result = classifyChannelFirstVisitRun({
+        run: options.runNumber, targetChannelMatched: false, timelineVisibleMs: null,
+        timelinePaintedMs: null, firstNamedRowMs: null, apiCalls: [],
+      }, classifyOptions)
+      return {
+        ...result, valid: stayed, invalidReason: stayed ? null : 'cancel_navigated',
+        cancelledFirstPageCalls: evidence.cancelledFirstPageCalls, prefetchEvidence: evidence,
+      }
+    }
+    const clickedTarget = intent ? { ok: true as const } : await page.evaluate(
       ({ orgA, targetChannelId }) => {
         const btn = document.querySelector<HTMLButtonElement>(
           `li.channel-list__item[data-channel-id="${targetChannelId}"] button.ui-list-row`,
@@ -658,7 +695,9 @@ export async function measureChannelFirstVisitRun(options: {
 
     const snapshot = await page.evaluate(extractPhaseMetricsInPage, {
       settleTimeoutMs: failureReason ? 500 : 2_000,
+      since: intent?.intentAt,
     })
+    const evidence = intent && await page.evaluate(readPrefetchEvidenceInPage, intent)
     return classifyChannelFirstVisitRun(
       {
         run: options.runNumber,
@@ -667,6 +706,7 @@ export async function measureChannelFirstVisitRun(options: {
         timelinePaintedMs: snapshot.timelinePaintedMs,
         firstNamedRowMs: snapshot.firstNamedRowMs,
         apiCalls: snapshot.apiCalls,
+        prefetchEvidence: evidence,
         failureReason,
       },
       classifyOptions,

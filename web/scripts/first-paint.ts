@@ -10,6 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { connect as tlsConnect, type DetailedPeerCertificate } from 'node:tls'
 import { fileURLToPath } from 'node:url'
 import { chromium, request as pwRequest } from '@playwright/test'
+import { prefetchCell } from '../../load/first-paint-prefetch-config.ts'
 import { applyChannelFirstVisitSetup, verifyChannelFirstVisitSetup } from './first-paint-channel-first-visit-setup.ts'
 import { collectAccessSwitchBackCells, validateAccessSwitchBackConfig } from './first-paint-switch-back-cells.ts'
 import { WASM_INIT_MARK, wasmInitDuration } from './first-paint-startup-init.ts'
@@ -262,11 +263,13 @@ export function installFirstPaintProbe({
   expectedChannel,
   trackAccessRefresh = false,
   notifyStartupTimeline = false,
+  trackPrefetch = false,
 }: {
   expectedOrg: string
   expectedChannel: string
   trackAccessRefresh?: boolean
   notifyStartupTimeline?: boolean
+  trackPrefetch?: boolean
 }): void {
   type RawApiCall = {
     seq: number
@@ -279,6 +282,7 @@ export function installFirstPaintProbe({
     start: number
     headersEnd: number
     bodyReadEnd?: number
+    abortedAt?: number
     end: number | null
     status: number
     latestEndedBefore: string | null
@@ -298,6 +302,7 @@ export function installFirstPaintProbe({
   let templateAnyChannel = false
   let expectedUrlPrefix: string | null = null
   let ignoreMessageIds: Set<string> | null = null
+  let positioningSeen = false
   let trackSkeleton = false
   let switchBackExpectedRowCount: number | null = null
   let phaseEpoch = 0
@@ -324,6 +329,7 @@ export function installFirstPaintProbe({
     relabelGeometryExcluded: { detached: 0, zeroRect: 0 },
     wsConnectStartMs: null as number | null,
     wsOpenMs: null as number | null,
+    positioningReleasedMs: null as number | null,
     wsSubscribeSentMs: null as number | null,
     wsSubscribedMs: null as number | null,
     lastRoleInvalidationMs: null as number | null,
@@ -597,6 +603,10 @@ export function installFirstPaintProbe({
     if (expectedUrlPrefix !== null) {
       const currentPath = window.location?.pathname ?? ''
       if (!currentPath.startsWith(expectedUrlPrefix)) return
+      if (trackPrefetch && state.positioningReleasedMs === null) {
+        if (document.querySelector('#main-content .timeline-scroll--positioning')) positioningSeen = true
+        else if (positioningSeen) state.positioningReleasedMs = performance.now()
+      }
       if (state.firstRowMs === null) {
         if (switchBackExpectedRowCount !== null) {
           if (isSwitchBackReadyNow() && !pendingSwitchBackPaintRaf) {
@@ -774,6 +784,8 @@ export function installFirstPaintProbe({
     state.firstPlaceholderRowMs = null
     state.firstNamedRowMs = null
     state.skeletonSeen = false
+    positioningSeen = false
+    state.positioningReleasedMs = null
     state.wsSubscribeSentMs = null
     state.wsSubscribedMs = null
     state.phaseApiStartIndex = state.apiCalls.length
@@ -868,7 +880,15 @@ export function installFirstPaintProbe({
     let startup: StartupFetch | undefined
     let reportStartup = () => {}
     let stopReadAbortObservation: (() => void) | undefined
-    const signal = startupEvidence ? init?.signal ?? (input instanceof Request ? input.signal : undefined) : undefined
+    const signal = startupEvidence || trackPrefetch ? init?.signal ?? (input instanceof Request ? input.signal : undefined) : undefined
+    if (trackPrefetch && signal) {
+      const markAbort = () => { record.abortedAt = performance.now() }
+      if (signal.aborted) markAbort()
+      else {
+        signal.addEventListener('abort', markAbort, { once: true })
+        void done.then(() => signal.removeEventListener('abort', markAbort))
+      }
+    }
     if (startupEvidence && method === 'GET' && /^\/api\/v1\/orgs\/[^/]+\/startup$/.test(parsedUrl.pathname)) {
       const observed: StartupFetch = {
         path: parsedUrl.pathname + parsedUrl.search, startMs: start, headersMs: null, status: null,
@@ -1335,6 +1355,10 @@ async function measurePageLoad(
 async function main(): Promise<void> {
   const startupCapture = startupCaptureConfig(process.env)
   const scenario = startupCapture ? 'load' : parseScenario(process.env.FIRST_PAINT_SCENARIO)
+  const firstVisitPrefetch = prefetchCell(process.env)
+  if (firstVisitPrefetch && scenario !== 'channel-first-visit') {
+    throw new Error('FIRST_PAINT_PREFETCH requires channel-first-visit')
+  }
   const accessSwitchBack = isAccessSwitchBackScenario(scenario) ? scenario : null
   const revoked = accessSwitchBack === 'switch-back-revoked'
   const requireAuthorLookup = parseRequireAuthorLookup(process.env.FIRST_PAINT_REQUIRE_AUTHOR_LOOKUP)
@@ -1376,6 +1400,13 @@ async function main(): Promise<void> {
     checkoutSha: commitSha,
   })
   const networkProfiles = parseNetworkProfiles(process.env.FIRST_PAINT_RTT_MS)
+  if (firstVisitPrefetch?.intentControl === 'slow-to-fast' && networkProfiles.some(net => net.rttMs !== 0)) {
+    throw new Error('Slow-to-fast records the selection on the 0 ms profile')
+  }
+  if (firstVisitPrefetch?.intentControl === 'fast-to-slow' &&
+    networkProfiles.some(net => net.rttMs !== 80 && net.rttMs !== 250)) {
+    throw new Error('Fast-to-slow records the selection on the 80 or 250 ms profiles')
+  }
   if (accessSwitchBack) validateAccessSwitchBackConfig(accessSwitchBack, sourceSha, networkProfiles)
   if (!external) writeFileSync(
     overridePath,
@@ -1775,14 +1806,16 @@ async function main(): Promise<void> {
           }
           writeFileSync(resultsPath, JSON.stringify(report, null, 2))
         } else {
+          const cell = firstVisitPrefetch
+          const scenarioWarmups = cell ? warmupRuns : SCENARIO_WARMUP_RUNS
           const rawCells: Record<string, ChannelFirstVisitRunMetrics[]> = {}
           const summaries: ChannelFirstVisitCellSummary[] = []
 
           for (const net of networkProfiles) {
             console.log(
-              `Measuring scenario=channel-first-visit network=${net.label} (${SCENARIO_WARMUP_RUNS} warm-up + ${runsPerCell} recorded runs, requireAuthorLookup=${requireAuthorLookup})...`,
+              `Measuring scenario=channel-first-visit network=${net.label} (${scenarioWarmups} warm-up + ${runsPerCell} recorded runs, requireAuthorLookup=${requireAuthorLookup})...`,
             )
-            for (let w = 1; w <= SCENARIO_WARMUP_RUNS; w++) {
+            for (let w = 1; w <= scenarioWarmups; w++) {
               await measureChannelFirstVisitRun({
                 browser,
                 viewport,
@@ -1791,7 +1824,7 @@ async function main(): Promise<void> {
                 network: net,
                 runNumber: -w,
                 requireAuthorLookup,
-                installProbe: installFirstPaintProbe,
+                installProbe: installFirstPaintProbe, cell,
               })
             }
             const runs: ChannelFirstVisitRunMetrics[] = []
@@ -1805,7 +1838,7 @@ async function main(): Promise<void> {
                   network: net,
                   runNumber: i,
                   requireAuthorLookup,
-                  installProbe: installFirstPaintProbe,
+                  installProbe: installFirstPaintProbe, cell,
                 }),
               )
             }
@@ -1817,9 +1850,11 @@ async function main(): Promise<void> {
           const report = {
             ...reportEnvelope,
             scenario,
-            scenarioWarmupRunsPerProfile: SCENARIO_WARMUP_RUNS,
+            ...(cell ? { arm: cell.arm } : {}),
+            scenarioWarmupRunsPerProfile: scenarioWarmups,
             scenarioOptions: {
               requireAuthorLookup,
+              ...(cell ?? {}),
             },
             summaries,
             rawCells,

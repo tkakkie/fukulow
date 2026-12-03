@@ -8,6 +8,8 @@ export async function checkHealth(fetchFn: typeof fetch = fetch): Promise<boolea
   }
 }
 
+import { startLatencySample } from './api-latency'
+import { prefetchEvidence, type TimelineReadReason } from './prefetch-evidence'
 import { rememberIdentityResponse } from './identity-order'
 import type { components } from './api-schema'
 import type { HistoryObservation } from './protocol-types'
@@ -19,7 +21,7 @@ export type SignInRequest = components['schemas']['SignInRequest']
 
 /** Result of an API call. `network` covers fetch failures and 5xx, including admission 503
  * (retryable with the same client_message_id, never a definite send refusal or "signed out"). */
-export type Result<T> = { ok: true; data: T } | { ok: false; kind: 'http'; status: number; error?: string; retryAfterMs?: number } | { ok: false; kind: 'network'; error?: string; retryAfterMs?: number }
+export type Result<T> = { ok: true; data: T } | { ok: false; kind: 'http'; status: number; error?: string; retryAfterMs?: number } | { ok: false; kind: 'network'; error?: string; retryAfterMs?: number; serverStatus?: number }
 
 export function normalizedFailure(result: Extract<Result<unknown>, { ok: false }>) {
   return result.kind === 'http'
@@ -97,25 +99,36 @@ async function readServerErrorCode(res: Response, signal?: AbortSignal | null): 
   }
 }
 
+let evidenceRequestId = 0
+
 async function call<T>(
   fetchFn: typeof fetch,
   path: string,
   init: RequestInit,
   parse: boolean,
   successStatus?: number,
+  reason: TimelineReadReason = 'normal',
 ): Promise<Result<T>> {
+  const trace = (init.method === undefined || init.method === 'GET') && prefetchEvidence()
+  const id = trace ? ++evidenceRequestId : 0
+  if (trace) trace({ kind: 'request', id, path, reason, state: 'started' })
+  const sample = reason === 'normal' && startLatencySample(path, init)
   try {
     // Cookie auth only: the HttpOnly session cookie is sent by the browser; no token is stored.
     const res = await fetchFn(path, { credentials: 'same-origin', ...init })
     if (res.status >= 500) {
+      const status = reason === 'speculative' ? { serverStatus: res.status } : {}
       const header = res.headers.get('Retry-After')
       if (header !== null) {
         cancelResponseBody(res)
         const delay = /^\d+$/.test(header) ? Number(header) * 1000 : Date.parse(header) - Date.now()
-        return { ok: false, kind: 'network', ...(Number.isFinite(delay) ? { retryAfterMs: Math.max(0, delay) } : {}) }
+        const retryAfterMs = Number.isFinite(delay) ? Math.max(0, delay) : undefined
+        if (sample) sample(res, retryAfterMs)
+        return { ok: false, kind: 'network', ...status, ...(retryAfterMs === undefined ? {} : { retryAfterMs }) }
       }
+      if (sample) sample(res)
       const error = await readServerErrorCode(res, init.signal)
-      return { ok: false, kind: 'network', ...(error === undefined ? {} : { error }) }
+      return { ok: false, kind: 'network', ...status, ...(error === undefined ? {} : { error }) }
     }
     if (!res.ok) {
       let error: string | undefined
@@ -126,11 +139,15 @@ async function call<T>(
         ...(res.status === 429 ? { retryAfterMs: Number.isSafeInteger(delay) && delay >= 1000 ? delay : 1000 } : {}) }
     }
     if (successStatus !== undefined && res.status !== successStatus) return { ok: false, kind: 'network' }
+    const acceptSample = sample && sample(res)
     const data = (parse ? await res.json() : undefined) as T
+    if (acceptSample) acceptSample()
     rememberIdentityResponse(data)
     return { ok: true, data }
   } catch {
     return { ok: false, kind: 'network' }
+  } finally {
+    if (trace) trace({ kind: 'request', id, path, reason, state: init.signal?.aborted ? 'aborted' : 'completed' })
   }
 }
 
@@ -170,7 +187,7 @@ export const getOrganizationMe = (organizationId: string, f: typeof fetch = fetc
 export type { StartupResponse } from './api-schema'
 export const getStartup = (organizationId: string, channelId: string | null, f: typeof fetch = fetch, signal?: AbortSignal) =>
   call<components['schemas']['StartupResponse']>(f,
-    `${orgPath(organizationId)}/startup${querySuffix({ channel_id: channelId ?? undefined })}`, { cache: 'no-store', signal }, true)
+    `${orgPath(organizationId)}/startup${querySuffix({ channel_id: channelId ?? undefined })}`, { cache: 'no-store', signal }, true, undefined, 'startup')
 
 export const isSessionEnded = (r: Result<unknown>) =>
   !r.ok && r.kind === 'http' && r.status === 401
@@ -294,8 +311,12 @@ export const getChannel = (org: string, id: string, f: typeof fetch = fetch, sig
 export const updateChannel = (org: string, id: string, body: components['schemas']['UpdateChannelRequest'], f: typeof fetch = fetch) =>
   call<undefined>(f, channelPath(org, id), { ...json(body), method: 'PATCH' }, false, 204)
 
-export const listTimeline = (organizationId: string, channelId: string, query: ListTimelineQuery = {}, f: typeof fetch = fetch, signal?: AbortSignal) =>
-  call<TimelinePage>(f, `${channelPath(organizationId, channelId)}/timeline${querySuffix(query)}`, { cache: 'no-store', ...(signal ? { signal } : {}) }, true)
+export const listTimeline = (organizationId: string, channelId: string, query: ListTimelineQuery = {}, f: typeof fetch = fetch, signal?: AbortSignal,
+  reason: TimelineReadReason = query.as_of_seq === undefined ? 'normal' : 'pagination') =>
+  call<TimelinePage>(f, `${channelPath(organizationId, channelId)}/timeline${querySuffix(query)}`, { cache: 'no-store', ...(signal ? { signal } : {}) }, true, undefined, reason)
+
+export const listStartupTimeline: typeof listTimeline = (org, channel, query, f, signal) =>
+  listTimeline(org, channel, query, f, signal, 'startup')
 
 export const listTopics = (organizationId: string, channelId: string, query: ListTopicsQuery = {}, f: typeof fetch = fetch, signal?: AbortSignal) =>
   call<TopicPage>(f, `${channelPath(organizationId, channelId)}/topics${querySuffix(query)}`, { cache: 'no-store', ...(signal ? { signal } : {}) }, true)

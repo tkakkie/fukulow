@@ -9,7 +9,7 @@ import { searchAnchorAdapter, type SearchAnchorAdapter } from './search-anchor.s
 import { createDraftStore, type DraftStore } from './drafts'
 import { parseNavigation } from './navigation-url'
 import { restore, sessionEndedMessage, setupAndSignIn, signIn, signOut, type AuthState } from './auth'
-import { getStartup, getOrganizationMe, isOrganizationUnavailable, isSessionEnded, listTimeline, type Identity, type Role } from './api'
+import { getStartup, getOrganizationMe, isOrganizationUnavailable, isSessionEnded, listTimeline, listStartupTimeline, type Identity, type Role } from './api'
 import { startInitialSelection } from './initial-timeline'
 import type { Navigation } from './navigation'
 import type { createChannelMembers } from './channel-members'
@@ -32,6 +32,8 @@ export type { AuthState } from './auth'
 type InitialSelection = Pick<SessionOptions, 'initialTimeline' | 'initialChannelHint'>
 export type SessionModel = {
   watchAuthors?(authors: Parameters<typeof watchAuthorScope>[2]): () => void
+  prefetchChannel?(id: string): (() => void) | undefined
+  discardChannelPrefetch?(): void
   holdActivity?(key: string, target: ActivityTarget): unknown
   dms?: DmsAdapter
   navigationTargets?: ReturnType<typeof navigationTargetsAdapter>
@@ -69,7 +71,7 @@ const defaults: AuthDeps = {
   restore, signIn, setupAndSignIn, signOut, getOrganization: getOrganizationMe, coreReady: initCore,
   readStartup: getStartup,
   readInitialChannels: startInitialChannels,
-  readInitialTimeline: listTimeline,
+  readInitialTimeline: listStartupTimeline,
   openMembers: (id, ended, unavailable, memberListAccess) => membersAdapter(createMembers(id, ended, unavailable, undefined, memberListAccess)),
   openSession(selfId, onEnded, organizationId, drafts, onIdentity, initialRole, accountSignal, initialCanCreateChannels, initialChannels, initialSelection) {
     const session = createSession({ selfId, onEnded, organizationId, initialRole, initialCanCreateChannels, initialChannels, ...initialSelection, onIdentity, accountSignal, onIdentityInvalidated: () => onIdentity?.(null), sync: { drafts } })
@@ -79,6 +81,8 @@ const defaults: AuthDeps = {
     return {
       watchAuthors: authors => watchAuthorScope(session.channels, session.sync, authors),
       holdActivity: session.holdActivity,
+      prefetchChannel: session.prefetchChannel,
+      discardChannelPrefetch: session.discardChannelPrefetch,
       memberListAccess: session.memberListAccess,
       navigationTargets: navigationTargetsAdapter(session.navigationTargets),
       searchAnchor: searchAnchorAdapter(session.searchAnchor),
