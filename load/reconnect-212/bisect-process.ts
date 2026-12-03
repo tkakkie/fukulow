@@ -9,6 +9,7 @@ type Options = { cwd: string; env: NodeJS.ProcessEnv; fd: number; signal: AbortS
 const darwin = process.platform === 'darwin';
 const pollMs = 25;
 const stopMs = 5_000;
+export const lingeringProbe = 'probe processes outlived Cargo';
 
 function processTable() {
   const args = darwin ? ['-ww', '-A', '-o', 'pid=,ppid=,pgid=,comm='] : ['-A', '-o', 'pid=,ppid=,pgid='];
@@ -115,7 +116,7 @@ export function probeProcesses() {
         }
       }
       signal.throwIfAborted();
-      if (lingering) return 'probe processes outlived Cargo';
+      if (lingering) return lingeringProbe;
       const [status, terminatedBy] = result;
       return status === 0 ? null : `cargo exited with ${status ?? terminatedBy}`;
     },

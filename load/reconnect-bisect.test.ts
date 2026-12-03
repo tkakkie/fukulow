@@ -137,7 +137,8 @@ exec /bin/ps "$@"
 const { execFileSync, spawn } = require('node:child_process');
 const { appendFileSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } = require('node:fs');
 const { PROBE_READY: ready, PROBE_CALLS: calls, PROBE_FROM: from, PROBE_MODE: mode,
-  FUKULOW_HOST_BUSY: marker } = process.env;
+  FUKULOW_HOST_BUSY: marker, SAMPLE_STARTS: sampleStarts } = process.env;
+if (mode === 'build-failure') process.exit(101);
 const head = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
 appendFileSync(calls, head + '\\n');
 const count = readFileSync(calls, 'utf8').trim().split('\\n').length;
@@ -150,8 +151,12 @@ if (mode === 'hold' || mode === 'hold-tree') {
   renameSync(ready + '.tmp', ready);
   setTimeout(() => process.exit(99), 30_000);
 } else {
+  if (sampleStarts) {
+    appendFileSync(sampleStarts, head + '\\n');
+    console.log('running 1 test');
+  }
   const invalid = mode === 'invalid' && count === 2;
-  const summary = { ...${JSON.stringify(row)}, invalid, successes_per_s: head === from ? 100 : 90,
+  const summary = { ...${JSON.stringify(row)}, invalid, successes_per_s: head === from ? 100 : mode === 'flat' ? 95 : 90,
     outcome_classes: { unexplained_abnormal: { total: Number(invalid) } } };
   if (count === 3) {
     if (mode === 'replace') {
@@ -170,10 +175,12 @@ if (mode === 'hold' || mode === 'hold-tree') {
 }
 `, { mode: 0o755 });
   const driver = new URL('./reconnect-212/bisect-run.ts', import.meta.url).href;
+  const probeSource = fileURLToPath(new URL('../server/src/realtime/tests', import.meta.url));
   const script = `import { runBisect } from ${JSON.stringify(driver)};
 const [root, from, to, out] = process.argv.slice(1);
-process.exitCode = await runBisect(root, [from, to], out);`;
-  return { ...checkout, ...launch, scratch, psFailure, start(mode: string, name = 'out') {
+const interval = process.env.SAMPLE_STARTS && { sampleStarts: process.env.SAMPLE_STARTS, probeSource: ${JSON.stringify(probeSource)} };
+process.exitCode = await runBisect(root, [from, to], out, interval || undefined);`;
+  return { ...checkout, ...launch, scratch, psFailure, start(mode: string, name = 'out', interval = false) {
     const out = join(directory, name);
     const ready = join(directory, `${name}.pid`);
     const calls = join(directory, `${name}.calls`);
@@ -181,6 +188,7 @@ process.exitCode = await runBisect(root, [from, to], out);`;
       cwd: repo, detached: true, stdio: ['ignore', 'ignore', 'pipe'],
       env: { ...process.env, ...launch.env, TMPDIR: scratch, DATABASE_URL: 'unused-by-fake-cargo', PROBE_READY: ready,
         PROBE_CALLS: calls, PROBE_FROM: from, PROBE_MODE: mode, WORKERS: '2', ATTEMPTS: '2',
+        SAMPLE_STARTS: interval ? join(directory, `${name}.starts.jsonl`) : undefined,
         PROBE_PS_FAILURE: psFailure,
         PATH: [bin, dirname(process.execPath), process.env.PATH].join(delimiter) },
     });
@@ -198,6 +206,28 @@ async function waitFor(ready: () => boolean) {
 
 function stepRows(out: string) {
   return readFileSync(join(out, 'steps.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
+}
+
+for (const { mode, outcome, exit, logs } of [
+  { mode: 'flat', outcome: 'interval_not_reproduced', exit: 0, logs: 6 },
+  { mode: 'valid', outcome: 'explained_target_reached', exit: 0, logs: 12 },
+  { mode: 'invalid', outcome: 'invalid_sample', exit: 0, logs: 2 },
+  { mode: 'build-failure', outcome: 'harness_error', exit: 1, logs: 1 },
+]) {
+  test(`reconnect interval driver writes ${outcome} with exit ${exit}`, { timeout: 15_000 }, async t => {
+    const { start, driverLock } = probeFixture(t);
+    const { exited, out, stderr } = start(mode, 'interval', true);
+    assert.deepEqual(await exited, [exit, null], stderr());
+    const result = JSON.parse(readFileSync(join(out, 'result.json'), 'utf8'));
+    assert.equal(result.outcome, outcome);
+    const rawLogs = readdirSync(out).filter(file => file.endsWith('.log'));
+    assert.equal(rawLogs.length, logs);
+    assert.ok(rawLogs.every(file => file.startsWith('visit-')));
+    assert.equal(existsSync(driverLock), false);
+    const last = stepRows(out).at(-1);
+    assert.equal(last.valid, mode === 'flat' || mode === 'valid');
+    if (mode === 'invalid') assert.deepEqual(last.samples, [100]);
+  });
 }
 
 test('reconnect bisect dry run prints the fixed criterion without the launcher', t => {
