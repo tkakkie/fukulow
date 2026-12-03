@@ -1,9 +1,9 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { startupCaptureConfig } from './first-paint-startup-cells.ts'
-import { assertHostIdle, firstPaintEnv, roundOrder } from './run-wasm-cap-comparison.ts'
+import { assertHostIdle, cExtensionOrder, firstPaintEnv, roundOrder, validateCExtension } from './run-wasm-cap-comparison.ts'
 
 it('rejects an occupied host and prints orders with five receive rounds only', () => {
   const dir = mkdtempSync(join(tmpdir(), 'wasm-cap-runner-'))
@@ -29,4 +29,33 @@ it('runs first paint without startup capture even when the launcher environment 
     expect(startupCaptureConfig(env)).toBeUndefined()
   }
   expect(() => startupCaptureConfig({ FIRST_PAINT_STARTUP_FAULT: '' })).toThrow('FIRST_PAINT_STARTUP_FAULT must be')
+})
+
+it('keeps the registered P/C order when U is omitted from rounds six through nine', () => {
+  expect([6, 7, 8, 9].map(cExtensionOrder)).toEqual([
+    ['P', 'C'], ['P', 'C'], ['C', 'P'], ['P', 'C'],
+  ])
+})
+
+it.each([
+  { label: 'the round-five report is missing', missing: true, error: 'comparison-round-5.json' },
+  { label: 'the registered extension was triggered', extension: true, error: 'extension: false' },
+  { label: 'C missed a gate', C: 'MISSED', error: 'C must have no MISSED result' },
+  { label: 'P has an extra round', pRounds: [1, 2, 3, 4, 5, 6], error: 'P: expected exactly' },
+  { label: 'C is missing a round', cRounds: [1, 2, 3, 4], error: 'C: expected exactly' },
+  { label: 'U has five rounds with the wrong IDs', uRounds: [1, 2, 3, 4, 6], error: 'U: expected exactly' },
+  { label: 'the C extension output exists', output: true, error: 'Extension output already exists' },
+])('refuses the C extension when $label', ({ missing, extension = false, C = 'INCONCLUSIVE',
+  pRounds, cRounds, uRounds, output, error }) => {
+  const dir = mkdtempSync(join(tmpdir(), 'wasm-cap-extension-'))
+  try {
+    if (!missing) writeFileSync(join(dir, 'comparison-round-5.json'), JSON.stringify({ extension, C }))
+    if (output) writeFileSync(join(dir, 'comparison-c-round-9.json'), '')
+    for (const [arm, rounds] of Object.entries({ P: pRounds, C: cRounds, U: uRounds })) {
+      for (const round of rounds ?? [1, 2, 3, 4, 5]) mkdirSync(join(dir, 'fp', arm, `round-${round}`), { recursive: true })
+    }
+    expect(() => validateCExtension(dir)).toThrow(error)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

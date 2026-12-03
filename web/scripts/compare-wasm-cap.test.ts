@@ -2,8 +2,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
-import { arms, compareDirectory, compareFirstPaint, compareTiming } from './compare-wasm-cap.ts'
+import { arms, compareCExtension, compareDirectory, compareFirstPaint, compareTiming } from './compare-wasm-cap.ts'
 import type { CellSummary } from './first-paint-summary.ts'
+import { validateCExtension } from './run-wasm-cap-comparison.ts'
 
 const repeat = (value: number) => Array<number>(5).fill(value)
 const times = { p50: 100, p90: 100, p95: 100, max: 100 }
@@ -77,6 +78,10 @@ type DirectoryFixture = {
 }
 
 function compareFixture({ rounds = 5, incomplete, displayMiss, receive }: DirectoryFixture) {
+  return withFixture({ rounds, incomplete, displayMiss, receive }, compareDirectory)
+}
+
+function withFixture<T>({ rounds = 5, incomplete, displayMiss, receive }: DirectoryFixture, check: (directory: string) => T) {
   const directory = mkdtempSync(join(tmpdir(), 'wasm-cap-compare-'))
   try {
     const [first, ...rest] = summaries
@@ -97,7 +102,7 @@ function compareFixture({ rounds = 5, incomplete, displayMiss, receive }: Direct
         writeFileSync(join(path, `round-${round}-wasm.jsonl`), receiveRound(arm === 'P' ? 'B' : 'W', round, receive[arm]))
       }
     }
-    return compareDirectory(directory)
+    return check(directory)
   } finally {
     rmSync(directory, { recursive: true, force: true })
   }
@@ -139,5 +144,32 @@ it('does not extend again after round nine even when display is still inconclusi
 it('reports C as inconclusive when the receive directory is missing', () => {
   expect(compareFixture({})).toMatchObject({
     receive: null, receiveStatus: 'INCONCLUSIVE', C: 'INCONCLUSIVE', U: 'MET', overall: 'INCONCLUSIVE', extension: false,
+  })
+})
+
+it('scores C with nine paired rounds and carries U and receive from round five', () => {
+  withFixture({ displayMiss: 'U', receive: { P: inheritedHold } }, directory => {
+    const initial = compareDirectory(directory)
+    const initialPath = join(directory, 'comparison-round-5.json')
+    writeFileSync(initialPath, JSON.stringify(initial))
+    const saved = validateCExtension(directory)
+    for (const arm of ['P', 'C']) {
+      for (let number = 6; number <= 9; number++) {
+        const path = join(directory, 'fp', arm, `round-${number}`)
+        mkdirSync(path)
+        writeFileSync(join(path, 'results.json'), JSON.stringify({ summaries }))
+      }
+    }
+
+    const extended = compareCExtension(directory, saved)
+    expect(extended).toMatchObject({
+      C: 'INCONCLUSIVE', U: 'MISSED', overall: 'MISSED', extension: false, UFromRound: 5,
+      receiveStatus: 'INCONCLUSIVE', receive: initial.receive,
+      decision: 'C-only extension (maintainer, 2026-12-03)',
+    })
+    expect(extended.firstPaint.filter(row => row.arm === 'U'))
+      .toEqual(saved.firstPaint.filter(row => row.arm === 'U'))
+    expect(extended.firstPaint.filter(row => row.arm === 'C')).toHaveLength(8)
+    expect(extended.firstPaint[0].timings[0].percentiles[0]).toMatchObject({ pairedDeltasPct: Array(9).fill(0) })
   })
 })
