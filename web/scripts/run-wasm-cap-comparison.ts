@@ -73,15 +73,20 @@ function runLogged(log: string, args: string[], cwd: string, env: NodeJS.Process
   }
 }
 
+export function firstPaintEnv(out: string, image: Images[Arm], rehearsal: boolean): NodeJS.ProcessEnv {
+  return {
+    FIRST_PAINT_EXTERNAL: '0', FIRST_PAINT_DOMAIN: 'localhost', FIRST_PAINT_PROJECT: project,
+    FIRST_PAINT_IMAGE: image.image, FIRST_PAINT_SOURCE_SHA: image.sha, FIRST_PAINT_IMAGE_DIGEST: image.id,
+    // Unset, not empty: an empty startup fault is rejected, and only an absent one disables startup capture.
+    FIRST_PAINT_OUT: out, FIRST_PAINT_SCENARIO: 'load', FIRST_PAINT_STARTUP_FAULT: undefined, FIRST_PAINT_RTT_MS: '',
+    FIRST_PAINT_RUNS: String(rehearsal ? 1 : navigationsPerCell), FIRST_PAINT_WARMUP: '12',
+  }
+}
+
 function firstPaint(out: string, image: Images[Arm], rehearsal: boolean) {
   mkdirSync(out, { recursive: true })
   if (imageId(image.image, image.sha) !== image.id) throw new Error(`Image changed: ${image.image}`)
-  runLogged(join(out, 'run.log'), ['web/scripts/first-paint.ts'], root, {
-    FIRST_PAINT_EXTERNAL: '0', FIRST_PAINT_DOMAIN: 'localhost', FIRST_PAINT_PROJECT: project,
-    FIRST_PAINT_IMAGE: image.image, FIRST_PAINT_SOURCE_SHA: image.sha, FIRST_PAINT_IMAGE_DIGEST: image.id,
-    FIRST_PAINT_OUT: out, FIRST_PAINT_SCENARIO: 'load', FIRST_PAINT_STARTUP_FAULT: '', FIRST_PAINT_RTT_MS: '',
-    FIRST_PAINT_RUNS: String(rehearsal ? 1 : navigationsPerCell), FIRST_PAINT_WARMUP: '12',
-  })
+  runLogged(join(out, 'run.log'), ['web/scripts/first-paint.ts'], root, firstPaintEnv(out, image, rehearsal))
   const result = read(join(out, 'results.json')) as { summaries: CellSummary[]; imageDigest: string; sourceSha: string }
   if (result.imageDigest !== image.id || result.sourceSha !== image.sha) throw new Error('First-paint provenance mismatch')
   const eligibility = checkFirstPaintEligibility([result])
