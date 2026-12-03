@@ -5,7 +5,7 @@ use super::{
     delivery::{Observation, monitor},
     preparation::{PreparedOutage, PreparedSampler},
     stats::Stats,
-    targets::{SAMPLER_COUNT, storm_audience},
+    targets::storm_audience,
     wire::{Failure, Transport, attempt, subscribe},
 };
 use futures_util::FutureExt;
@@ -45,7 +45,7 @@ pub(super) async fn measure(
 ) {
     let (progress, mut updates) = mpsc::unbounded_channel();
     let (first, mut deliveries) = mpsc::unbounded_channel();
-    let (replied, mut replies) = mpsc::unbounded_channel();
+    let (issued, mut sampler_attempts) = mpsc::unbounded_channel();
     let (stop, stop_rx) = watch::channel(false);
     let mut readers = JoinSet::new();
     let start = Instant::now();
@@ -61,7 +61,7 @@ pub(super) async fn measure(
         start,
         schedule.full_jitter,
         stop_rx.clone(),
-        replied,
+        issued,
     ));
     for (index, token) in tokens.into_iter().enumerate() {
         let address = f.server.address;
@@ -138,7 +138,10 @@ pub(super) async fn measure(
         .is_err();
 
     // Keep reading through the last sampler reply and a bounded duplicate-observation window.
-    while replies.recv().await.is_some() {}
+    let mut attempted_subscribes = 0;
+    while sampler_attempts.recv().await.is_some() {
+        attempted_subscribes += 1;
+    }
     sleep(Duration::from_millis(100)).await;
     stop.send_replace(true);
 
@@ -162,11 +165,11 @@ pub(super) async fn measure(
 
     let sample = sample_task.await.unwrap();
     let (rejections, sample_rejections) = admission_rejections(f, sample_org, sample_channel);
-    let mut sampler_summary = json!({"attempted_subscribes": SAMPLER_COUNT, "accounts": 2,
+    let mut sampler_summary = json!({"attempted_subscribes": attempted_subscribes, "accounts": 2,
         "authorization_violations": sample.audit.authorization_violations, "delivery_loss": sample.audit.delivery_loss});
     let sample_outcomes = sample.stats.write(
         sample.elapsed,
-        std::iter::repeat_n(1, SAMPLER_COUNT),
+        std::iter::repeat_n(1, attempted_subscribes),
         sample_rejections,
         &mut sampler_summary,
     );
@@ -196,11 +199,15 @@ pub(super) async fn measure(
             + summary["sampler"]["subscription_errors"].as_u64().unwrap()
     );
     outcomes.merge(sample_outcomes);
+    for failure in sample.post_subscribe_failures {
+        outcomes.record(&failure);
+    }
     outcomes.write(summary);
 }
 
 struct SampleResult {
     stats: Stats,
+    post_subscribe_failures: Vec<Failure>,
     audit: Audit,
     elapsed: Duration,
 }
@@ -210,17 +217,18 @@ async fn sample(
     start: Instant,
     full_jitter: bool,
     stop: watch::Receiver<bool>,
-    replied: mpsc::UnboundedSender<()>,
+    issued: mpsc::UnboundedSender<()>,
 ) -> SampleResult {
     let mut tasks = JoinSet::new();
     // Place one shot every 10 ms across the main clients' first jitter window.
     let offset = if full_jitter { 0 } else { 250 };
     let audience = target.audience;
     for (index, mut socket) in target.sockets.into_iter().enumerate() {
-        let (stop, replied) = (stop.clone(), replied.clone());
+        let (stop, issued) = (stop.clone(), issued.clone());
         tasks.spawn(async move {
             let mut audit = Audit::default();
             sleep_until(start + Duration::from_millis(offset + index as u64 * 10)).await;
+            issued.send(()).unwrap();
             let outcome = subscribe(
                 &mut socket,
                 audience,
@@ -229,7 +237,8 @@ async fn sample(
             )
             .await;
             let elapsed = start.elapsed();
-            drop(replied);
+            // Hold the sender through the reply so the receiver can wait for all attempts.
+            drop(issued);
             let observed = match &outcome {
                 Ok(_) => monitor(socket, audience, stop, audit, None).await,
                 Err(_) => Observation {
@@ -241,8 +250,9 @@ async fn sample(
             (outcome, elapsed, observed)
         });
     }
-    drop(replied);
+    drop(issued);
     let mut stats = Stats::default();
+    let mut post_subscribe_failures = Vec::new();
     let mut audit = target.setup_audit;
     let mut elapsed = Duration::ZERO;
     while let Some(result) = tasks.join_next().await {
@@ -251,11 +261,12 @@ async fn sample(
         stats.record(outcome);
         audit.merge(observed.audit);
         if let Some(failure) = observed.failure {
-            stats.failure(failure);
+            post_subscribe_failures.push(failure);
         }
     }
     SampleResult {
         stats,
+        post_subscribe_failures,
         audit,
         elapsed,
     }

@@ -110,7 +110,6 @@ impl Stats {
         summary["handshake_errors"] = json!(total_handshakes);
         summary["handshake_errors_by_class"] = json!(self.handshakes);
         summary["handshake_http_statuses"] = json!(self.http_statuses);
-        summary["unintended_handshake_errors"] = json!(total_handshakes - socket_limit);
         summary["intended_refusals"] = json!({
             "total": socket_limit + self.socket_limit_closes,
             "http_503_socket_limit": socket_limit,

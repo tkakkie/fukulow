@@ -79,7 +79,7 @@ pub(in super::super) struct Outcomes {
 }
 
 impl Outcomes {
-    pub(super) fn record(&mut self, failure: &Failure) {
+    pub(in super::super) fn record(&mut self, failure: &Failure) {
         self.failed += 1;
         let (class, subclass) = classify(failure);
         let counts = match class {

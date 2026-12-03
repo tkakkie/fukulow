@@ -117,7 +117,10 @@ async fn handshake_requires_a_decoded_socket_limit_body_even_with_evidence() {
             json!({"http_5xx": 1}),
             "body {body:?}"
         );
-        assert_eq!(summary["unintended_handshake_errors"], 1);
+        assert_eq!(
+            summary["outcome_classes"]["unexplained_abnormal"]["total"],
+            1
+        );
     }
 }
 
@@ -138,7 +141,7 @@ fn zero_elapsed_preserves_the_invalid_setup_summary() {
     assert_eq!(summary["elapsed_s"], 0.0);
     assert_eq!(summary["successes"], 0);
     assert_eq!(summary.get("successes_per_s"), Some(&Value::Null));
-    assert_eq!(summary["unintended_handshake_errors"], 1);
+    assert_eq!(summary["known_overload"], 1);
 }
 
 #[test]
@@ -202,7 +205,6 @@ fn reconnect_failures_distinguish_socket_limits_http_and_transport() {
         summary["intended_refusals"],
         json!({"total": 2, "http_503_socket_limit": 1, "close_4029": 1})
     );
-    assert_eq!(summary["unintended_handshake_errors"], 8);
     assert_eq!(
         summary["outcome_classes"],
         json!({
