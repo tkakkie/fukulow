@@ -1,8 +1,8 @@
 {
-  "sha256": "06ac7d56f1f95b387e1f4a92d8f393e2e8f4045f8283e3d7a67b849bfb69eb56",
+  "sha256": "da6a771aecf11732ac2ea1646bbc1ab3b391c1bf981d28e2cd6f286c8a9bcc46",
   "frozen": {
     "version": 32,
-    "date": "2026-12-03",
+    "date": "2026-12-02",
     "engine": "d3r",
     "generator": {
       "version": 1,
@@ -56,7 +56,7 @@
     "sourceHashes": [
       {
         "path": ".gitattributes",
-        "sha256": "e916ebb8e126f1d7e72c3e206bf555cbff43f280b0b05c0b360c731b4af0c12b"
+        "sha256": "5afe8f3d0e270eabc64a1d5427bc214bef7aba890b9bd2a5799162e9ccfd70a2"
       },
       {
         "path": ".node-version",
@@ -64,7 +64,7 @@
       },
       {
         "path": "deploy/db-grants.sql",
-        "sha256": "7309442024487389163e9d058d6238adfa9ceb0eb2e86d5f957f7f7fd8fcfb9c"
+        "sha256": "e0b5c0a9bf9050ddc0051cc6d5951c6bc2a4f2acd0cf6879813a8095cec6a133"
       },
       {
         "path": "deploy/db-role-settings.sql",
@@ -132,7 +132,7 @@
       },
       {
         "path": "load/search-engines/d3r/manifest.ts",
-        "sha256": "51632b56372d8b4ab6a290b3f335baec131ad542723ae4e27441e3e17032c2f2"
+        "sha256": "ade6ad08c33b63b1a0c08a6afcb3061f5bdaf05f02b328213e957a1d4ee48ade"
       },
       {
         "path": "load/search-engines/d3r/path.ts",
@@ -172,7 +172,7 @@
       },
       {
         "path": "load/search-engines/manifest.ts",
-        "sha256": "b96d0a1a522dbbaea53da2600986e935b72365cc5eb6787b61bcb8c764593d28"
+        "sha256": "a1b1580308ce1426f8aeb1a3611990cc581c066aa8474a48616a66aab8059838"
       },
       {
         "path": "load/search-engines/pgroonga.sql",
@@ -220,7 +220,7 @@
       },
       {
         "path": "load/search-engines/summarize.ts",
-        "sha256": "d70ff238e2fa6c0b1f1e3718dc515caee5d4c2cc55d850f355c0d7b1eb69fef3"
+        "sha256": "55100b891ecd68addaec214ff5c369a5b290dd677671d91f4ca75166bd8456d3"
       },
       {
         "path": "load/search-engines/trgm.sql",
@@ -403,10 +403,6 @@
         "sha256": "471d1f39231a37e7c0aad4fd43c7be0740ab47764c27fcfc773ab45920ce8a83"
       },
       {
-        "path": "server/migrations/202612030001_unread_frontier_ordinals.sql",
-        "sha256": "0b41c1ba9b9a96c5a96ad6758992450d4dea14a8bb9a4a1471aacd0d07312e19"
-      },
-      {
         "path": "server/src/auth.rs",
         "sha256": "ff3a8a6c2604ec6971fe7f4501e16593ba898364cc032f8c083613257970926a"
       },
@@ -428,11 +424,11 @@
       },
       {
         "path": "server/src/messages/search.rs",
-        "sha256": "139f0120b61f2240fb79a62ae9b3a762d26169218a922bc9c70f27d74452fc4f"
+        "sha256": "7b0ac0f088a5e191d07ded89ac68b38a56d0c3e503800aa18e5058a3344de702"
       },
       {
         "path": "server/src/messages/search/d3r.rs",
-        "sha256": "88780bc9abf81cd3db4bdcff7ddc5bffb47973a4f42286198bf00f8340febf73"
+        "sha256": "064efb6752ae45353150f14cbd60798739aac1aa02f7d9b65353d2d13dde5599"
       },
       {
         "path": "server/src/messages/search/page.sql",
@@ -483,8 +479,7 @@
       "server/migrations/202611231100_unread_counts_update_first.sql",
       "server/migrations/202611260620_create_from_messages.sql",
       "server/migrations/202611280001_messages_no_delete.sql",
-      "server/migrations/202612010001_receipt_discovery_organizations.sql",
-      "server/migrations/202612030001_unread_frontier_ordinals.sql"
+      "server/migrations/202612010001_receipt_discovery_organizations.sql"
     ],
     "setup": {
       "forceSearchRls": "ALTER TABLE public.messages FORCE ROW LEVEL SECURITY;\nALTER TABLE public.message_search_terms FORCE ROW LEVEL SECURITY;\nALTER TABLE public.users FORCE ROW LEVEL SECURITY;\nALTER TABLE public.channels FORCE ROW LEVEL SECURITY;\nALTER TABLE public.channel_members FORCE ROW LEVEL SECURITY;",

@@ -1,23 +1,16 @@
 import { Database, Session } from './database.ts';
-import { begin,barrier,sender,stats,mutation,revoke,org,member,channel,baselineRows,postGrant,sparse,readSetup,argsQuery,readArgs,readQueries } from './sql.ts';
-import type { Point,Sample,ReadSample } from './model.ts';
-export function documents(text:string):unknown[] {
-  const result:unknown[]=[];let start=-1,depth=0,string=false,escape=false;
-  for(let i=0;i<text.length;i++) {const c=text[i];if(start<0){if(/\s/.test(c))continue;if(c!=='['&&c!=='{')throw new Error(`unexpected SQL output: ${text.slice(i,i+100)}`);start=i;depth=1;continue;}
-    if(string){if(escape)escape=false;else if(c==='\\')escape=true;else if(c==='"')string=false;continue;}
-    if(c==='"')string=true;else if(c==='['||c==='{')depth++;else if(c===']'||c==='}')depth--;
-    if(depth===0){result.push(JSON.parse(text.slice(start,i+1)));start=-1;}
-  }
-  if(start>=0)throw new Error('incomplete JSON output');return result;
-}
-interface Plan { 'Execution Time':number; Plan:Record<string,number>; Triggers?:unknown }
-const plan=(s:string)=> (documents(s)[0] as Plan[])[0];
-const buffers=(p:Plan)=>(p.Plan['Shared Hit Blocks']??0)+(p.Plan['Shared Read Blocks']??0);
+import { begin,barrier,sender,stats,mutation,revoke,org,member,baselineRows } from './sql.ts';
+import type { Point,Sample } from './model.ts';
+import { documents, type Plan } from './plans.ts';
+import { measureReads, type PairedReads } from './reads.ts';
+export { documents } from './plans.ts';
 const clockStart=`SELECT clock_timestamp() AS started \\gset`;
 const clockEnd=`SELECT json_build_object('latency_ms',extract(epoch FROM clock_timestamp()-:'started'::timestamptz)*1000);`;
 type Stats=Record<string,Record<string,number>>;
+type BackendWal = { wal_bytes: number; wal_fpi: number; wal_records: number };
+const stamp = (name: string) => `SELECT extract(epoch FROM clock_timestamp())*1000 AS ${name} \\gset\n`;
 export const senderBaselineMethod = 'In a disposable clone, one untimed sender transaction commits in the same session before the timed uncontended sender commit.';
-export async function measure(db:Database,name:string,p:Point,variant:string,repeat:number) {
+export async function measure(db:Database,name:string,p:Point,variant:string,repeat:number,paired?:PairedReads) {
   // Preserve an actual COMMIT baseline without deleting a retained creation or rewinding its counter.
   const baselineName = name + '_baseline';
   db.clone(baselineName, name);
@@ -32,7 +25,7 @@ export async function measure(db:Database,name:string,p:Point,variant:string,rep
     db.drop(baselineName);
   }
   const writer=new Session(db.name,name),send=new Session(db.name,name),observer=new Session(db.name,name,'postgres');
-  const reads:ReadSample[]=[]; const readPlans:unknown[]=[];
+  let baselineReader: Session | undefined;
   try {
     await Promise.all([writer.query(`SET application_name='unread-grant';`),send.query(`SET application_name='unread-sender';`),observer.query(`SET application_name='unread-observer';`)]);
     const role=JSON.parse(await writer.query(`SELECT json_build_object('user',current_user,'bypass',rolbypassrls,'super',rolsuper,'owns',(SELECT count(*) FROM pg_class WHERE relnamespace='public'::regnamespace AND relowner=(SELECT oid FROM pg_roles WHERE rolname=current_user))) FROM pg_roles WHERE rolname=current_user;`));
@@ -40,9 +33,19 @@ export async function measure(db:Database,name:string,p:Point,variant:string,rep
     // Fail-closed RLS control before any context is supplied.
     if(await writer.query('SELECT count(*) FROM channels;')!=='0')throw new Error('RLS missing-context failure');
     const before=JSON.parse(await observer.query(stats)) as Stats;
+    const writerPid = paired ? Number(await writer.query('SELECT pg_backend_pid();')) : 0;
+    const backendWal = async (): Promise<BackendWal> => {
+      const wal = JSON.parse(await observer.query(`SELECT to_jsonb(w) FROM pg_stat_get_backend_wal(${writerPid}) w;`)) as BackendWal;
+      if (![wal.wal_bytes, wal.wal_fpi, wal.wal_records].every(Number.isSafeInteger)) throw new Error('missing writer WAL statistics');
+      return wal;
+    };
+    const walBefore = paired ? await backendWal() : undefined;
     const bufferBefore=JSON.parse(await observer.query(`SELECT json_build_object('hit',blks_hit,'read',blks_read) FROM pg_stat_database WHERE datname=current_database();`)) as {hit:number;read:number};
     const lsn=await observer.query('SELECT pg_current_wal_lsn();');
-    await writer.query(`${begin}${barrier(true)}`);
+    const lockTimes = paired
+      ? JSON.parse(await writer.query(`${begin}\n${stamp('before_lock')}${barrier(true)}\nSELECT json_build_array(:before_lock,extract(epoch FROM clock_timestamp())*1000);`)) as number[]
+      : undefined;
+    if (!paired) await writer.query(`${begin}${barrier(true)}`);
     const senderPromise=send.query(`${clockStart}\n${begin}${sender} COMMIT;\n${clockEnd}\nSELECT pg_stat_force_next_flush();`);
     void senderPromise.catch(()=>{}); // Keep early SQL failures handled until the paired await.
     // Observe the sender actually waiting before starting the grant. This is a
@@ -55,7 +58,9 @@ export async function measure(db:Database,name:string,p:Point,variant:string,rep
     if(!observedWait)throw new Error('sender failed to reach grant barrier');
     let finished=false;
     const statements=p.operation==='regrant'?[revoke,mutation(p)]:[mutation(p)];
-    const grantPromise=writer.query(`${clockStart}\n${statements.map(s=>`EXPLAIN (ANALYZE,BUFFERS,WAL,FORMAT JSON) ${s.replace(/;$/,'')};`).join('\n')}\nCOMMIT;\n${clockEnd}\nSELECT pg_stat_force_next_flush();`).finally(()=>{finished=true;});
+    const commitStart = paired ? stamp('before_commit') : '';
+    const commitTimes = paired ? `SELECT json_build_object('commit',json_build_array(:before_commit,extract(epoch FROM clock_timestamp())*1000));` : '';
+    const grantPromise=writer.query(`${clockStart}\n${statements.map(s=>`EXPLAIN (ANALYZE,BUFFERS,WAL,FORMAT JSON) ${s.replace(/;$/,'')};`).join('\n')}\n${commitStart}COMMIT;\n${clockEnd}\n${commitTimes}\nSELECT pg_stat_force_next_flush();`).finally(()=>{finished=true;});
     void grantPromise.catch(()=>{});
     const lockSamples:unknown[]=[];
     do {
@@ -70,6 +75,17 @@ export async function measure(db:Database,name:string,p:Point,variant:string,rep
     // statistics snapshot before reading the per-table totals.
     await observer.query('SELECT pg_stat_clear_snapshot();');
     const after=JSON.parse(await observer.query(stats)) as Stats;
+    const walAfter = paired ? await backendWal() : undefined;
+    const writerWal = walBefore && walAfter && {
+      bytes: walAfter.wal_bytes - walBefore.wal_bytes,
+      fpi: walAfter.wal_fpi - walBefore.wal_fpi,
+      records: walAfter.wal_records - walBefore.wal_records,
+    };
+    if (writerWal && (writerWal.bytes <= 0 || writerWal.fpi < 0 || writerWal.records <= 0)) throw new Error('writer WAL statistics did not advance');
+    const commit = (grantDocs.find(doc => typeof doc === 'object' && doc !== null && 'commit' in doc) as { commit: number[] } | undefined)?.commit;
+    const holdMs = lockTimes && commit && { lower: commit[0] - lockTimes[1], upper: commit[1] - lockTimes[0] };
+    if (paired && (!holdMs || ![holdMs.lower, holdMs.upper].every(Number.isFinite)
+      || holdMs.lower < 0 || holdMs.upper < holdMs.lower)) throw new Error('invalid #135 hold bracket');
     const deltas:Stats={};let rows=0;
     for(const table of Object.keys(before)){deltas[table]={};for(const key of ['insert','update','delete']){const n=after[table][key]-before[table][key];deltas[table][key]=n;rows+=n;}}
     const bufferAfter=JSON.parse(await observer.query(`SELECT json_build_object('hit',blks_hit,'read',blks_read) FROM pg_stat_database WHERE datname=current_database();`)) as {hit:number;read:number};
@@ -82,31 +98,22 @@ export async function measure(db:Database,name:string,p:Point,variant:string,rep
     const expectedTargetRows=['join','reactivate'].includes(p.operation)?Number(await writer.query(`${begin} SELECT count(*) FROM channels WHERE organization_id=${org}; COMMIT;`)):1;
     if(targetRows!==expectedTargetRows)throw new Error('missing grant-time Channel baseline');
     const topicRows=Number(await writer.query(`${begin} SELECT count(*) FROM topic_read_positions WHERE organization_id=${org} AND member_id=${member}; COMMIT;`));
-    if(topicRows!==(variant==='eager'?targetRows*p.topics:0))throw new Error('unexpected Topic persistence');
+    if(topicRows!==(variant!=='lazy'?targetRows*p.topics:0))throw new Error('unexpected Topic persistence');
     const affected=p.operation==='public'?p.members:targetRows;
-    const expectedWrites=p.operation==='regrant'?(variant==='eager'?2*(p.topics+1):p.topics+2):affected*(variant==='eager'?p.topics+1:1);
+    const expectedWrites=p.operation==='regrant'?(variant!=='lazy'?2*(p.topics+1):p.topics+2):affected*(variant!=='lazy'?p.topics+1:1);
     if(rows!==expectedWrites)throw new Error(`position statistics not flushed or unexpected writes: ${rows} != ${expectedWrites}`);
-    await writer.query(`${begin}${postGrant(p.topics,initial)} COMMIT;`);
-    const queries = readQueries(variant === 'lazy');
-    await writer.query(readSetup(queries));
-    const values=JSON.parse(await writer.query(`${begin}${argsQuery} COMMIT;`)) as Record<string,string|number>;
-    const args=readArgs(values);
-    const oracle:Record<string,unknown>={baselines};
-    for(const stage of ['baseline','sparse']) {
-      if(stage==='sparse')await writer.query(`${begin}${sparse} COMMIT; ANALYZE;`);
-      const literal=[`'${values.org}'::uuid`,`'${values.member}'::uuid`,String(values.revision),`'${values.channel}'::uuid`,String(values.w),'NULL::bigint','2147483647','true','NULL::uuid'];
-      for(const query of ['counts','projection'] as const) {
-        const bound=queries[query].replace(/\$(\d+)/g,(_,n:string)=>query==='counts'&&n==='4'?`'${values.channels}'::uuid[]`:literal[Number(n)-1]);
-        oracle[`${stage}/${query}`]=JSON.parse(await writer.query(`${begin} SELECT coalesce(jsonb_agg(to_jsonb(q) ORDER BY to_jsonb(q)::text),'[]') FROM (${bound})q; COMMIT;`));
-        for(const mode of ['custom','generic']) {
-          // Discard one warm-up, retain a second plan in each forced mode.
-          const sql=`${begin} SET LOCAL plan_cache_mode='force_${mode}_plan'; EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) EXECUTE ${query}${args[query]}; COMMIT;`;
-          await writer.query(sql);const raw=await writer.query(sql),parsed=plan(raw);
-          reads.push({stage,query,mode,ms:parsed['Execution Time'],buffers:buffers(parsed)});readPlans.push({stage,query,mode,plan:JSON.parse(raw)});
+    if (paired) {
+      for (const [table, expected] of [['channel_read_positions', affected], ['topic_read_positions', affected * p.topics]] as const) {
+        const actual = deltas[table];
+        if (actual?.insert !== expected || actual.update !== 0 || actual.delete !== (p.operation === 'regrant' ? expected : 0)) {
+          throw new Error(`unexpected durable row changes for ${table}: ${JSON.stringify(actual)}`);
         }
       }
     }
+    if (paired) baselineReader = new Session(db.name, name);
+    const {oracle,reads,readPlans,readSession}=await measureReads(db,name,writer,p,initial,variant==='lazy',baselines,
+      paired && baselineReader && { ...paired, baselineReader });
     return {sample:{...p,variant,repeat,latencyMs,walBytes,rows,buffers:bufferWindow.hit+bufferWindow.read,senderMs,senderBaselineMs,reads} satisfies Sample,
-      oracle,role,deltas,plans,bufferWindow,observedWait,lockSamples,readPlans};
-  } finally {await Promise.allSettled([writer.close(),send.close(),observer.close()]);}
+      oracle,role,deltas,plans,bufferWindow,observedWait,lockSamples,readPlans,writerWal,holdMs,readSession};
+  } finally {await Promise.allSettled([writer.close(),send.close(),observer.close(),baselineReader?.close()]);}
 }

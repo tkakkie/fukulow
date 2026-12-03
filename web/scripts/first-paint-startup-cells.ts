@@ -18,6 +18,7 @@ export type StartupAttempt = (StartupRun & ReturnType<typeof scoreStartupNavigat
 export const SCORED_NAVIGATIONS = 5
 export const STARTUP_WARMUPS = 12
 export const MAX_NAVIGATION_REPLACEMENTS = 5
+export const STARTUP_FAULT_REVISION = 4
 
 export function startupCaptureConfig(env: NodeJS.ProcessEnv) {
   const fault = parseStartupFault(env.FIRST_PAINT_STARTUP_FAULT)
@@ -130,5 +131,8 @@ export async function collectStartupFaultCells(options: {
       summaries.push(summarizeStartupCell(path.label, path.path, profile, runs))
     }
   }
-  return { scenario: 'startup-fault', startupFaultRevision: 3, startupFault: config.fault, arm: config.arm, summaries, rawCells }
+  return {
+    scenario: 'startup-fault', startupFaultRevision: STARTUP_FAULT_REVISION,
+    startupFault: config.fault, arm: config.arm, summaries, rawCells,
+  }
 }

@@ -2148,3 +2148,97 @@ Report-only: #403 set no threshold. The formal run was started once on the maint
 Moved verbatim from `docs/measurements.md` (#403 record PR, doc budget).
 
 From the INVALID full run for the [Channel log decision](../docs/spec/realtime.md#measurement-status). A cold recent 50-entry deleted-range page at 1M positions used 235/34,126/209 shared buffers across baseline/events-ids/log-ids. At 1M Messages, log-ids cutover blocked for about 3.7 s (455 MiB WAL, +153 MiB storage). Run `load/log-compare/run.ts --full` at `1662d5d`. Timing spread exceeded the rule. [Full command](#160-log-comparison-smoke-validation-2026-11-15) · [Settled WAL](#160-log-comparison-wal-variance-diagnose-2026-11-17-jst) · [Replay and migration](#160-log-comparison-replay-and-migration-reference-2026-11-17)
+
+## Receipt reclaim (#883, 2026-12-03 Mac)
+
+**Result: PASS** (PREREG-883; maintainer approved the result, chat, 2026-12-03). R1 PASS, R2 PASS, and the N0 negative control FAIL, as required.
+
+| Cell | N / active k | Rate | Result |
+|---|---|---|---|
+| R1 few busy | 2,000 / 4, 20,000-row initial backlog in one | 500/s | PASS: 8 complete sweeps, 0 late; R1-D reach 7.007 s, completion 8.006 s (threshold 272 s) |
+| R2 many active | 2,000 / 200 | 500/s | PASS: 8 complete sweeps, 0 late |
+| N0 negative control | 50 / 1 | 15,000/s | FAIL as required: 114 complete sweeps, 0 late; total and tagged-Organization backlog grew from sweep 6 |
+
+**Criteria (fixed before the run).**
+- The D6 rule from #629 applies to the phase-aligned sample, with margin M = 2 s.
+- Sweep 1 is the baseline. Every later complete sweep must have backlog rows and oldest expired age no higher than the sweep before, per Organization and in total.
+- PASS needs at least 3 complete sweeps.
+- R1 also needs R1-D: the initial 20,000 rows deleted within 272 s.
+- Overall PASS needs R1 PASS, R2 PASS and N0 FAIL. If N0 passes, or any cell is INVALID, the whole run is INVALID.
+
+**Environment.**
+- Run `883-mac-20261203T014952`, commit `bdf77824`, image `sha256:280299a6…`.
+- Harness `load/receipt-reclaim` at that commit; file hashes are in the run's `provenance.json`.
+- Mac with Docker Desktop VM and no CPU pinning, Node 26.13.1, AC power.
+- Three idle checks; HOST-BUSY held.
+- Recorded once and never rerun. The rehearsal PASS of 2026-12-01 had validated the same commit and image.
+
+**Command.** `node load/receipt-reclaim/run.ts --recorded --host mac --image <image> --out <dir>`
+
+**Limits.**
+- 272 s is this measurement's threshold, derived from the purge schedule (⌈N/32⌉ + ⌈N/10⌉ ticks plus margin). It is **not a product guarantee** and not a `docs/spec.md` bound.
+- Existing receipt and send budgets are unchanged.
+- The live writes are direct inserts, not API writes, because there is no Reaction API on `main` (#629).
+- A single shared Mac host, not production evidence (#431).
+- The R2 live log has one Docker client line (`use of closed network connection`). R2's sweeps are complete.
+- Raw output stayed outside Git.
+
+[Issue result](https://github.com/tkakkie/fukulow/issues/883#issuecomment-7361911554)
+
+## Wasm size line (#491, moved 2026-12-03)
+
+Moved verbatim from `docs/measurements.md` (#883/#489 record PR, doc budget).
+
+#491 Wasm vs. `55cba1a8` measured 573,681 → 573,507 B raw, 165,034 → 164,717 B gzip-6 (cap 196,608 B), and 125,194 → 124,788 B Brotli-11. Clean `--release` build median (3 each) 50.71 → 46.11 s on a shared M5 Mac. [#1128 commands](../load/measurements-archive.md#release-wasm-size-1128)
+
+## Wasm memory re-measurement (#489, 2026-12-03 Mac)
+
+**Result** (plan rev 2; maintainer approved the record, chat, 2026-12-03):
+- Steady memory **MISSED**.
+- Peak memory, `step()`, sustained latency, max sustainable rate and bulk receipt **MET**.
+- Growth slope **PASS**.
+
+The current Rust/Wasm design stays. No extra memory optimisation Issue is opened now.
+
+| Metric | B (`main` `873dd438`) | W (`wasm` `5e039503`) | R (TS core `117e75a1`) | Target (baseline) | Verdict |
+|---|---|---|---|---|---|
+| `step()` p50 / p95 / p99 (µs) | 16.67 / 229.25 / 797.21 | 15.96 / 197.58 / 808.21 | 4.79 / 23.88 / 33.83 | p50, p95 ≤ +10% (B) | MET |
+| Sustained 100 msg/s p95 (ms) | 1.58 | 1.55, queue 0 | 1.38 | ≤ +10%, queue 0 (B) | MET |
+| Max sustainable rate (msg/s) | 8000 | 8000 | 8000 | ≥ 500 | MET |
+| Bulk receipt p50 (ms): 8×50, 2×200, catch-up 250, 1000 | 2.51, 2.35, 1.88, 8.53 | 2.16, 1.97, 1.67, 7.73 | 0.19, 0.12, 0.16, 1.02 | ≤ +10% (B) | MET |
+| Steady memory (MiB) | 16.05 | 15.74 (Wasm linear 1408 KiB) | 11.47 | ≤ +10% (R) | **MISSED +37.2%** (CI +37.2 to +37.3%) |
+| Peak memory (MiB) | 48.13 | 47.48 (22 pages) | 44.38 | ≤ +20% (R) | MET +7.0% |
+| Growth slope (B/msg; pages added) | −40.10; 0 | −39.02; 0 every round | 2.41; 0 | ≤ 64 and 0 pages (W) | PASS |
+
+**PR 1273 effect** (W − B, production values; reported without a verdict):
+- Steady −0.30 MiB (−1.9%); peak −0.65 MiB (−1.3%).
+- The Issue's estimate of up to −3.5 MiB was not a target, and it was not reached.
+
+**Diagnostic heap snapshots (PR 1273, before this run; DIAGNOSTIC / NOT EVIDENCE).** These come from heap snapshots taken while writing PR 1273, not from this run, and no verdict above uses them:
+- The historical 1.92 MiB JS heap gap came from Node's Undici, not from Message state. The wasm loader's `Request`/`Response` checks initialised it; its source alone was 831,345 B. Bypassing those checks for in-memory wasm bytes removed 1.88 MiB from a 10,000-Message sample. This is a test-environment effect, so the loader was not changed.
+- Message bodies were held twice: at 250 retained Messages, 104,850 B of UTF-8 body text sat in both the Wasm state and the JS view cache. PR 1273 passes body references across the bridge; in the same sample Wasm linear memory fell from 27 to 22 pages.
+- The recorded run's PR 1273 effect is the W − B line above (−0.30 MiB steady), not these snapshot numbers.
+
+**Cross-harness limit.**
+- R is the TS core at `117e75a1`, measured with its own script. Steady and peak count the whole JS heap.
+- W against R therefore includes JS-side controller drift since `117e75a1` (about +1,700/−1,200 lines in `sync`, `topics`, `replies`, `unread` and `topic-sync`), not only the core.
+- Of W's 4.27 MiB excess over R, 1.38 MiB is Wasm linear memory. The run does not separate the rest between core and drift.
+- The steady verdict is labelled cross-harness for this reason.
+
+**Rule.**
+- `evaluateMetric()`: the median of paired per-round deltas against the threshold.
+- INCONCLUSIVE if the baseline is noisy (spread over 10% and over 0.5 MiB) or if the 95% bias-corrected bootstrap CI straddles the threshold. Neither happened.
+- Baseline choice (Option A, R) and thresholds were fixed before the run.
+
+**Environment.**
+- Harness `6dc6330b`. Four files were copied byte-identical into B and W; their SHA-256 values are in the run log.
+- Mac, Node 26.13.1, AC power, three idle checks (load5 below 2), HOST-BUSY held.
+- The rehearsal PASS of 2026-12-01 preceded the run.
+- 5 rounds in a cyclic Latin square, all 15 arm-rounds exit 0, no retries.
+
+**Command** (plan rev 2; `--arm` is always passed, each arm writes to its own directory):
+1. B and W, per round, each from its own checkout: `node --expose-gc web/scripts/measure-wasm-core.ts --core wasm --values prod --arm <B|W> --round <n> --out <run>/<arm>`.
+2. R, per round, from the `117e75a1` checkout with its own script: `node --expose-gc web/scripts/measure-wasm-core.ts --core ts --arm R --round <n> --out <run>/R`.
+3. Once after all rounds, from W's checkout: `node web/scripts/measure-wasm-core.ts --aggregate --memory-baseline R --out <run>`.
+
+Raw output stayed outside Git. [Issue result](https://github.com/tkakkie/fukulow/issues/489#issuecomment-7361923522)

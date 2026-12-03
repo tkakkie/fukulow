@@ -68,13 +68,13 @@ export function compareTiming(metric: Metric, parent: Array<number | null>, arm:
   }
 }
 
-export function compareFirstPaint(data: Record<typeof arms[number], Round[]>) {
+export function compareFirstPaint(data: { P: Round[]; C: Round[]; U?: Round[] }) {
   const rounds = data.P.map(round => round.id)
   if (!([initialRounds, extendedRounds] as number[]).includes(rounds.length) ||
       !rounds.every((round, index) => round === index + 1)) throw new Error('Expected rounds 1–5 or 1–9')
-  const indexed = Object.fromEntries(arms.map(arm => {
-    if (data[arm].map(round => round.id).join() !== rounds.join()) throw new Error(`${arm}: unpaired rounds`)
-    return [arm, data[arm].map(({ id, summaries }) => {
+  function index(arm: typeof arms[number], armRounds: Round[]) {
+    if (armRounds.map(round => round.id).join() !== rounds.join()) throw new Error(`${arm}: unpaired rounds`)
+    return armRounds.map(({ id, summaries }) => {
       const byCell = new Map(summaries.map(cell => [[cell.pathLabel, cell.network, cell.cache].join('|'), cell]))
       if (summaries.length !== cells.length || !cells.every(cell => byCell.has(cell))) {
         throw new Error(`${arm} round ${id}: expected exactly the eight planned first-paint cells`)
@@ -83,20 +83,23 @@ export function compareFirstPaint(data: Record<typeof arms[number], Round[]>) {
         throw new Error(`${arm} round ${id}: expected ${navigationsPerCell} navigations per cell`)
       }
       return byCell
-    })]
-  }))
-  return (['C', 'U'] as const).flatMap(arm => cells.map((cell, ci) => {
+    })
+  }
+  const parent = index('P', data.P)
+  const candidates = [{ arm: 'C' as const, indexed: index('C', data.C) },
+    ...(data.U ? [{ arm: 'U' as const, indexed: index('U', data.U) }] : [])]
+  return candidates.flatMap(({ arm, indexed }) => cells.map((cell, ci) => {
     const timings = metrics.map((metric, mi) => {
       const percentiles = (['p50', 'p95'] as const).map((percentile, pi) => {
-        function values(forArm: typeof arms[number]) {
-          return indexed[forArm].map(round => {
+        function values(rounds: typeof parent) {
+          return rounds.map(round => {
             const summary = round.get(cell)!
             if (metric === 'wasmInitMs' && summary.wasmInitMs?.observed !== summary.runs) return null
             return summary[metric]?.[percentile] ?? null
           })
         }
         return {
-          percentile, ...compareTiming(metric, values('P'), values(arm), 466 + 100 + ci * 8 + mi * 2 + pi),
+          percentile, ...compareTiming(metric, values(parent), values(indexed), 466 + 100 + ci * 8 + mi * 2 + pi),
         }
       })
       return { metric, percentiles, status: combine(percentiles.map(result => result.status)) }
@@ -138,6 +141,22 @@ export function compareDirectory(directory: string) {
   // inconclusive timing without a confirmed miss. Receive runs stay at five.
   const extension = data.P.length === initialRounds && display === 'INCONCLUSIVE' && overall !== 'MISSED'
   return { C, U, overall, extension, firstPaint, receiveStatus, receive }
+}
+
+export function compareCExtension(directory: string, initial: ReturnType<typeof compareDirectory>) {
+  const parent = readRounds(directory, 'P')
+  if (parent.length !== extendedRounds) throw new Error('C extension requires nine P/C rounds')
+  const display = compareFirstPaint({ P: parent, C: readRounds(directory, 'C') })
+  const C = combine([combine(display.map(row => row.status)), initial.receiveStatus])
+  return {
+    ...initial,
+    C,
+    overall: combine([C, initial.U]),
+    extension: false,
+    firstPaint: [...display, ...initial.firstPaint.filter(row => row.arm === 'U')],
+    UFromRound: initialRounds,
+    decision: 'C-only extension (maintainer, 2026-12-03)',
+  }
 }
 
 if (import.meta.main) {
