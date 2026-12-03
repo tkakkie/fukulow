@@ -29,7 +29,7 @@ import { unreadAdapter, type UnreadAdapter } from './unread.svelte'
 import type { SearchSource } from './search-source'
 
 export type { AuthState } from './auth'
-type InitialSelection = Pick<SessionOptions, 'initialTimeline' | 'initialChannelHint'>
+type InitialSelection = Pick<SessionOptions, 'initialTimeline' | 'initialChannelHint' | 'onTimelineAuthors'>
 export type SessionModel = {
   watchAuthors?(authors: Parameters<typeof watchAuthorScope>[2]): () => void
   holdActivity?(key: string, target: ActivityTarget): unknown
@@ -183,7 +183,6 @@ export function createAuth(deps: AuthDeps = defaults, navigation?: Navigation) {
         if (account === accountGeneration && selection === selectionGeneration) organizationStatus = 'unavailable'
         stopStartup()
       },
-      onAuthors: identities => members?.authors.seed(identities),
     })
     closeStartup = stopStartup
     const result = await Promise.race([organizationRead, readStopped])
@@ -211,7 +210,9 @@ export function createAuth(deps: AuthDeps = defaults, navigation?: Navigation) {
       else if (organization) organization = { ...organization, organization: { ...organization.organization,
         capabilities: Object.fromEntries(Object.keys(organization.organization.capabilities).map(key => [key, { allowed: false }])) as Identity['organization']['capabilities'] } }
     }, result.data.member.role, accountRequests.signal, result.data.organization.capabilities.can_create_channels.allowed, initialChannels,
-    { initialChannelHint, initialTimeline })
+    { initialChannelHint, initialTimeline, onTimelineAuthors: identities => {
+      if (account === accountGeneration && selection === selectionGeneration) members?.authors.seed(identities)
+    } })
     session = opened
     initial.attachSession(() => { void opened.sync.markUnavailable() })
     organizationStatus = 'ready'

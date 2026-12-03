@@ -7,7 +7,7 @@ import { flushSearch, isProbe } from './search-main-test-helpers'
 
 const generation = record(1).history_generation
 const page = (positions: number[], has_more = false): Result<TimelinePage> =>
-  ok({ history_generation: generation, as_of_seq: 100, items: positions.map(seq => ({ kind: 'message', message: record(seq) })), has_more })
+  ok({ authors: { identities: [] }, history_generation: generation, as_of_seq: 100, items: positions.map(seq => ({ kind: 'message', message: record(seq) })), has_more })
 const hit40 = { channelId: 'A', messageId: 'id40', createdSeq: 40 }
 const hit70 = { ...hit40, messageId: 'id70', createdSeq: 70 }
 const historyPage = (query?: ListTimelineQuery) => {

@@ -276,7 +276,7 @@ it('refreshes the selected archived Channel read baseline after C8 cursor reset'
 
     c.rows.set('A', archived(row({ as_of_seq: 0, unread_count: 0, main_unread_count: 0 })))
     net.pages.A = ok({ history_generation, as_of_seq: 0, messages: [], has_more: false })
-    net.timelines.A = ok({ history_generation, as_of_seq: 0, items: [], has_more: false })
+    net.timelines.A = ok({ authors: { identities: [] }, history_generation, as_of_seq: 0, items: [], has_more: false })
     net.socket.onClose(1006)
     await vi.advanceTimersByTimeAsync(1000)
     net.socket.onReady()

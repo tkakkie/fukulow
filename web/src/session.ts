@@ -59,6 +59,7 @@ export type SessionOptions = {
   initialChannels?: ReturnType<typeof api.listChannels>
   initialTimeline?: InitialTimeline
   initialChannelHint?(): string | null
+  onTimelineAuthors?(identities: api.DisplayIdentity[]): void
   topicsApi?: TopicsApi
   replyCountsApi?: ReplyCountsApi
   repliesApi?: RepliesApi
@@ -153,6 +154,7 @@ export function createSession(options: SessionOptions) {
   const topicComposition = createTopicSync({ ...options.sync, activity, channelAccess, selfId: options.selfId, organizationId,
     accountSignal: options.accountSignal,
     isDm, isKnownOrdinary: id => isKnownOrdinary(id), initialTimeline: options.initialTimeline,
+    onTimelineAuthors: options.onTimelineAuthors,
     api: { listChannelEvents: (channel, query) => observe(() => timeline.listChannelEvents(channel, query)),
       listMessages: (channel, query) => observe(() => timeline.listMessages(channel, query)),
       sendMessage: (channel, body) => timeline.sendMessage(channel, body) },

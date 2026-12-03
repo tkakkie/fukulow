@@ -57,7 +57,7 @@ export async function evidenceClient() {
   c.options.listTimeline = async (_channel, query = {}) => {
     reads.main++
     const w = query.as_of_seq ?? c.records.at(-1)!.created_seq
-    return ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: w, has_more: false, items: ['T', 'U'].map(t => summary(t, w))
+    return ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: w, has_more: false, items: ['T', 'U'].map(t => summary(t, w))
       .filter(t => t.last_seq < (query.before_position ?? Infinity)).sort((a, b) => a.last_seq - b.last_seq)
       .map(topic => ({ kind: 'topic', topic })) })
   }

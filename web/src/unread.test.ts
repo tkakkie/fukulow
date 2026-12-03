@@ -298,7 +298,7 @@ it.each(['visibility', 'navigation', 'unwatch', 'C9', 'Account replacement', 'Or
 })
 it('collects Topic-list baselines outside the loaded main timeline without marking or entering them', async () => {
   const c = unreadClient()
-  c.topicsApi.listTimeline.mockResolvedValueOnce(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 3, has_more: true,
+  c.topicsApi.listTimeline.mockResolvedValueOnce(ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 3, has_more: true,
     items: [{ kind: 'topic', topic: summary('U', 3) }] }))
   await c.boot()
   expect(c.unread.get('A').topics.T).toBeUndefined()
@@ -613,8 +613,8 @@ it('submits presented reads once stale-list recovery succeeds even after latest 
   c.history.splice(0, c.history.length, msg(5), msg(6))
   c.rows[0] = row({ as_of_seq: 6, read_seq: 0, main_unread_count: 6, unread_count: 6 })
   c.topicsApi.listTimeline
-    .mockResolvedValueOnce(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 6, has_more: false, items: [msg(1), msg(2), msg(3), msg(4)].map(message => ({ kind: 'message' as const, message })) }))
-    .mockResolvedValueOnce(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 6, has_more: true, items: [msg(5), msg(6)].map(message => ({ kind: 'message' as const, message })) }))
+    .mockResolvedValueOnce(ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 6, has_more: false, items: [msg(1), msg(2), msg(3), msg(4)].map(message => ({ kind: 'message' as const, message })) }))
+    .mockResolvedValueOnce(ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 6, has_more: true, items: [msg(5), msg(6)].map(message => ({ kind: 'message' as const, message })) }))
   await c.sync.start(); c.handlers[0].onReady(); await c.sync.watch('A'); await flush()
   c.handlers[0].onEvent({ history_generation: '00000000-0000-4000-8000-000000000515', type: 'subscribed', channel_id: 'A', caught_up_seq: 6 }); await flush()
   const id = await c.enter()
@@ -650,8 +650,8 @@ it('stops recovered main-scope read at the row before an unseen row in the retai
   c.history.splice(0, c.history.length, msg(5), msg(6))
   c.rows[0] = row({ as_of_seq: 6, read_seq: 0, main_unread_count: 6, unread_count: 6 })
   c.topicsApi.listTimeline
-    .mockResolvedValueOnce(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 6, has_more: false, items: [msg(1), msg(2), msg(3), msg(4)].map(message => ({ kind: 'message' as const, message })) }))
-    .mockResolvedValueOnce(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 6, has_more: true, items: [msg(5), msg(6)].map(message => ({ kind: 'message' as const, message })) }))
+    .mockResolvedValueOnce(ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 6, has_more: false, items: [msg(1), msg(2), msg(3), msg(4)].map(message => ({ kind: 'message' as const, message })) }))
+    .mockResolvedValueOnce(ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 6, has_more: true, items: [msg(5), msg(6)].map(message => ({ kind: 'message' as const, message })) }))
   await c.sync.start(); c.handlers[0].onReady(); await c.sync.watch('A'); await flush()
   c.handlers[0].onEvent({ history_generation: '00000000-0000-4000-8000-000000000515', type: 'subscribed', channel_id: 'A', caught_up_seq: 6 }); await flush()
   const id = await c.enter()
@@ -929,7 +929,7 @@ it('does not trigger a mark when a Topic visit leaves recovery without a fresh p
 })
 it('requires older projection coverage for first Unread and never marks across a window gap', async () => {
   const c = unreadClient()
-  c.topicsApi.listTimeline.mockResolvedValueOnce(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 3, has_more: true, items: [{ kind: 'message', message: msg(3) }] }))
+  c.topicsApi.listTimeline.mockResolvedValueOnce(ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 3, has_more: true, items: [{ kind: 'message', message: msg(3) }] }))
   await c.boot(); const id = await c.enter()
   expect(c.unread.get('A').entry?.needsOlder).toBe(true)
   c.unread.presented(id, [3]); await flush(); expect(c.unreadApi.markRead).not.toHaveBeenCalled()
@@ -978,7 +978,7 @@ it('holds the old aggregate live suffix through Topic confirmation until a post-
 it('C8 resets positions and counts and automatically bootstraps the restored history generation', async () => {
   const c = unreadClient(); await c.boot(); await c.present([1])
   c.rows[0] = row({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 0, read_seq: 0, main_unread_count: 0, unread_count: 0 })
-  c.topicsApi.listTimeline.mockResolvedValue(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 0, has_more: false, items: [] }))
+  c.topicsApi.listTimeline.mockResolvedValue(ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 0, has_more: false, items: [] }))
   c.handlers[0].onClose(1006); await vi.advanceTimersByTimeAsync(500); c.handlers.at(-1)!.onReady(); await flush()
   c.handlers.at(-1)!.onEvent({ history_generation: '00000000-0000-4000-8000-000000000515', type: 'subscribed', channel_id: 'A', caught_up_seq: 0 }); await flush()
   expect(c.unread.get('A').main.position).toBe(0); expect(c.unread.get('A').unreadCount).toBe(0)
@@ -1175,7 +1175,7 @@ it('refetches counts after bootstrap covers history newer than the initial Chann
   expect(c.unread.get('A').unreadCount).toBe(1)
   const n = c.unreadApi.listChannels.mock.calls.length
   c.unreadApi.listChannels.mockReturnValueOnce(counts.promise)
-  projection.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 3, has_more: false, items: [{ kind: 'message', message: msg(1) },
+  projection.resolve(ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 3, has_more: false, items: [{ kind: 'message', message: msg(1) },
     { kind: 'topic', topic: summary('T', 2) }, { kind: 'topic', topic: summary('U', 3) }] })); await flush()
   expect(c.unreadApi.listChannels).toHaveBeenCalledTimes(n + 1)
   expect(c.unread.get('A').unreadCount).toBeNull()

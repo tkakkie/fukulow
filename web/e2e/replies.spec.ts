@@ -34,7 +34,7 @@ test('same-chain navigation preserves cached scroll and list identity and reveal
   }))]
   const base = `/api/v1/orgs/${orgId}/channels/${channelId}`
   const far = messages[8999]!
-  const timeline: components['schemas']['TimelinePage'] = { history_generation,
+  const timeline: components['schemas']['TimelinePage'] = { authors: { identities: [] }, history_generation,
     as_of_seq: 10_001, has_more: false,
     items: [root, far, messages.at(-1)!].map(message => ({ kind: 'message', message })),
   }

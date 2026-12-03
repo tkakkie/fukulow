@@ -129,6 +129,7 @@ describe('Timeline via TimelineFrame (#1127)', () => {
       has_more: true,
     })
     net.timelines.A = ok({
+      authors: { identities: [] },
       history_generation: m1.history_generation,
       as_of_seq: 10,
       has_more: true,
@@ -370,6 +371,7 @@ describe('TopicView via TimelineFrame (#1127)', () => {
       has_more: false,
     })
     net.timelines.A = ok({
+      authors: { identities: [] },
       history_generation: tm1.history_generation,
       as_of_seq: 10,
       has_more: false,

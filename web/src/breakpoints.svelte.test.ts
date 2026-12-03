@@ -197,7 +197,7 @@ describe('breakpoints and MediaQuery (docs/ui.md §3)', () => {
     net.socket.onReady()
     net.lists[0]!.resolve(ok({ history_generation: historyGeneration, channels: [channel('c1', 'general')] }))
     net.pages.c1 = ok({ history_generation: historyGeneration, as_of_seq: 0, messages: [], has_more: false })
-    net.timelines.c1 = ok({ history_generation: historyGeneration, as_of_seq: 0, items: [], has_more: false })
+    net.timelines.c1 = ok({ authors: { identities: [] }, history_generation: historyGeneration, as_of_seq: 0, items: [], has_more: false })
     net.topicLists.c1 = ok({ history_generation: historyGeneration, as_of_seq: 0, topics: [], has_more: false })
 
     let href = '/o/org-1/c/c1'

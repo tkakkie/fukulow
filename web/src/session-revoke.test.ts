@@ -29,6 +29,7 @@ it('Session A9 revoke fences sync, Topics, Replies, Reply counts, search anchor,
   const topicMsg = { ...record(1, 'A'), topic_id: 'T1', sender: 'other', body: 'open Topic history' }
   const mainMsg = { ...record(2, 'A'), sender: 'other', body: 'main history' }
   net.timelines.A = ok({
+    authors: { identities: [] },
     history_generation: generation, as_of_seq: 2,
     items: [
       { kind: 'topic', topic: { ...summary('T1', 1, 1), latest_message: topicMsg, unread_count: 1 } },
@@ -133,6 +134,7 @@ it('Session A9 revoke keeps a search-opened Topic frozen, recovers an already-op
   const net = fakeNetwork()
   const topicMsg = { ...record(1, 'A'), topic_id: 'T1', sender: 'other', body: 'search topic row' }
   net.timelines.A = ok({
+    authors: { identities: [] },
     history_generation: generation, as_of_seq: 1,
     items: [{ kind: 'topic', topic: { ...summary('T1', 1, 1), latest_message: topicMsg, unread_count: 1 } }],
     has_more: false,

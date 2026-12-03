@@ -7,7 +7,7 @@ use crate::{
 
 use super::StartupTimeline;
 use crate::messages::{
-    ChannelList, ListProjectionQuery, MessageError, TimelineItem,
+    ChannelList, ListProjectionQuery, MessageError,
     authors::{AuthorIdentities, readable_identities},
     error::dm_error,
     topics::projection::read_timeline,
@@ -32,14 +32,7 @@ pub(super) async fn initial_timeline(
         limit: None,
     };
     read_timeline(state, auth, channel_id, query, async |tx, page| {
-        let senders: Vec<_> = page
-            .items
-            .iter()
-            .map(|item| match item {
-                TimelineItem::Message { message } => message.sender,
-                TimelineItem::Topic { topic } => topic.latest_message.sender,
-            })
-            .collect();
+        let senders = page.senders();
         let authors = if senders.is_empty() {
             AuthorIdentities {
                 identities: Vec::new(),

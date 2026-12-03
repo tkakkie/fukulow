@@ -58,7 +58,7 @@ async function openWithHeldBoundary(
     ...topicsApi,
     listTimeline: (c, q, signal) => q?.before_position === undefined ? listTimeline(c, q, signal) : new Promise((resolve) => {
       const message = { ...record(5, 'c1'), id: 'main-older-5', sender: 'other' }
-      olderReads.push(() => resolve(ok({ history_generation: generation, as_of_seq: 9, has_more: true, items: [{ kind: 'message' as const, message }] })))
+      olderReads.push(() => resolve(ok({ authors: { identities: [] }, history_generation: generation, as_of_seq: 9, has_more: true, items: [{ kind: 'message' as const, message }] })))
     }),
     listTopicMessages: (c, t, q, signal) => q?.before_seq === undefined ? listTopicMessages(c, t, q, signal) : new Promise((resolve) => {
       olderReads.push(() => resolve(ok({ history_generation: generation, as_of_seq: 9, has_more: true, messages: [topicMsgs[3]] })))
@@ -104,6 +104,7 @@ async function openWithHeldBoundary(
   const shownTopic = opts.olderUnread ? topicMsgs.slice(4) : opts.latestOnly ? topicMsgs.slice(5) : topicMsgs
   const mainItems = shownMain.map((message) => ({ kind: 'message' as const, message }))
   const mainPage = ok<TimelinePage>({
+    authors: { identities: [] },
     history_generation: generation,
     as_of_seq: 9,
     has_more: Boolean(opts.olderUnread || opts.latestOnly),
@@ -131,7 +132,7 @@ async function openWithHeldBoundary(
         failHistory = () => resolve(historyFailure)
       }) as unknown as typeof mainPage
       net.timelines.c1 = reopenMain
-        ? ok({ history_generation: generation, as_of_seq: 2, has_more: false, items: mainItems.slice(0, 2) })
+        ? ok({ authors: { identities: [] }, history_generation: generation, as_of_seq: 2, has_more: false, items: mainItems.slice(0, 2) })
         : heldMainPage
     }
   }

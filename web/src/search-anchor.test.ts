@@ -23,13 +23,13 @@ function client(read: (query?: ListMessagesQuery) => Promise<Result<MessagePage>
         if (!signal || !query) return options.topicsApi!.listTimeline(channel, query)
         if (query.limit === 1 && query.as_of_seq === undefined) {
           const { generation, watermark } = snapshot()
-          return ok({ history_generation: generation, as_of_seq: watermark, items: [], has_more: false })
+          return ok({ authors: { identities: [] }, history_generation: generation, as_of_seq: watermark, items: [], has_more: false })
         }
         const result = await read({ history_generation: query.history_generation, as_of_seq: query.as_of_seq, limit: query.limit,
           ...(query.before_position !== undefined ? { before_seq: query.before_position } : { after_seq: query.after_position }) })
         if (!result.ok) return result
         const { messages, ...data } = result.data
-        return ok({ ...data, items: messages.map(message => ({ kind: 'message', message })) })
+        return ok({ ...data, authors: { identities: [] }, items: messages.map(message => ({ kind: 'message', message })) })
       },
     },
     sync: { ...options.sync, random: () => 0, api: {
@@ -259,7 +259,7 @@ it.each(['generation change', 'cursor clamp'])('reopens the result after a %s an
         channels: baseline.data.channels.map(row => ({ ...row, history_generation: readGeneration, as_of_seq: watermark, read_seq: watermark })),
       })
     }
-    net.timelines.A = ok({ history_generation: readGeneration, as_of_seq: watermark, has_more: false,
+    net.timelines.A = ok({ authors: { identities: [] }, history_generation: readGeneration, as_of_seq: watermark, has_more: false,
       items: [{ kind: 'message', message: { ...record(80), history_generation: readGeneration } }],
     })
     if (reset === 'generation change') session.sync.observeHistoryGeneration(changedGeneration)
@@ -469,7 +469,7 @@ it.each([null, 'T'])('reserves and releases space for a full search window (Topi
   options.topicsApi!.listTimeline = async (_id, query, signal) => {
     if (signal && query) return ok(messageTimeline(records(1, 600), 600, query))
     const data = topicId ? page([record(600)], 600).data : normal(query?.before_position === 401).data
-    return ok({ ...data, items: data.messages.map(message => ({ kind: 'message', message })) })
+    return ok({ ...data, authors: { identities: [] }, items: data.messages.map(message => ({ kind: 'message', message })) })
   }
   const session = createSession({ ...options, selfId: 'me', onEnded: vi.fn() })
   const { anchor, topics } = { anchor: session.searchAnchor, topics: session.topics }
@@ -698,7 +698,7 @@ it('a Topic opened from Search keeps its displayed rows across A9 revoke and his
 
     // Re-grant reloads fresh Topic rows.
     phase = 'post'
-    net.timelines.A = ok({ history_generation: generation, as_of_seq: 200, items: [], has_more: false })
+    net.timelines.A = ok({ authors: { identities: [] }, history_generation: generation, as_of_seq: 200, items: [], has_more: false })
     net.event({ type: 'channel_access_gained', channel_id: 'A' })
     await flushSearch()
     net.subscribed('A', 200)

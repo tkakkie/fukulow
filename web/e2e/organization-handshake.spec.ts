@@ -3,6 +3,7 @@ import { createServer } from 'node:http'
 import { readFile } from 'node:fs/promises'
 import { resolve, extname } from 'node:path'
 import type { AddressInfo } from 'node:net'
+import type { components } from '../src/api-schema.d.ts'
 
 // Real browser WebSocket handshakes against a real HTTP upgrade rejection. No WebSocket mock:
 // JavaScript sees only 1006 and must use the independent REST probe to classify the failure.
@@ -63,7 +64,8 @@ async function fixture(
         as_of_seq: 1,
         items: [{ kind: 'message', message: retainedMessage }],
         has_more: false,
-      })
+        authors: { identities: [] },
+      } satisfies components['schemas']['TimelinePage'])
     }
     const file = resolve(dist, path === '/' ? 'index.html' : `.${path}`)
     if (!file.startsWith(`${dist}/`)) { res.writeHead(404); res.end(); return }
