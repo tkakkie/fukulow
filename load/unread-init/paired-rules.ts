@@ -1,0 +1,32 @@
+import { isDeepStrictEqual } from 'node:util';
+import type { Point } from './model.ts';
+import type { Arm } from './paired-arms.ts';
+
+export const fullTopics = [10, 1000, 10000];
+export const fullMembers = [1, 100, 1000];
+export const channels = 10;
+export const fullReadRepetitions = 21;
+export const initialRepeats = 5;
+
+export function armOrder(pointIndex: number, repeat: number): [Arm, Arm] {
+  return (pointIndex + repeat) % 2 === 0 ? ['eager', 'd'] : ['d', 'eager'];
+}
+
+export function pairedEstimate(points: Point[], repeats: number, readRepetitions: number) {
+  const armTrials = 2 * points.length * repeats;
+  const work = (p: Point) => p.topics * (p.operation === 'join' || p.operation === 'reactivate' ? channels : 1);
+  const positionWrites = points.reduce((n, p) => n + (work(p) + work(p) / p.topics)
+    * p.members * (p.operation === 'regrant' ? 2 : 1), 0) * 2 * repeats;
+  // Historical #403 planning rates. Charge both arms at the Eager rate.
+  const writeSeconds = positionWrites / 40_000;
+  const readSeconds = points.reduce((n, p) => n + Math.max(0.005, work(p) / 200_000) + 0.005, 0)
+    * 4 * (readRepetitions + 1) * 2 * repeats;
+  const minutes = Math.ceil((armTrials * 5 + writeSeconds + readSeconds) * 2 / 60);
+  return { pairs: armTrials / 2, armTrials, positionWrites, minutes };
+}
+
+const sections = ['baselines', 'baseline/counts', 'baseline/projection', 'sparse/baselines', 'sparse/counts', 'sparse/projection'];
+export function oracleDifferences(eager: Record<string, unknown>, d: Record<string, unknown>): string[] {
+  const keys = new Set([...sections, ...Object.keys(eager), ...Object.keys(d)]);
+  return [...keys].filter(key => !Object.hasOwn(eager, key) || !Object.hasOwn(d, key) || !isDeepStrictEqual(eager[key], d[key]));
+}

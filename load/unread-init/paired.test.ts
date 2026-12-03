@@ -1,0 +1,130 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { grantsFile, pinnedReads, readSources, resolveArm } from './paired-arms.ts';
+import { armOrder, fullMembers, fullTopics, oracleDifferences, pairedEstimate } from './paired-rules.ts';
+import { evaluatePoint, medianBounds, readGate, writeGate, type Trial, type TrialPair } from './paired-gates.ts';
+import { planFlags, type Plan } from './plans.ts';
+import { matrix } from './model.ts';
+import { readCells } from './reads.ts';
+
+test('revision arm materializes and hashes all tracked migrations, grants and read sources', () => {
+  const repo = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim();
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: repo });
+  const commit = git('rev-parse', 'HEAD').toString().trim();
+  const tmp = mkdtempSync(join(tmpdir(), 'unread-arm-test-'));
+  try {
+    const pin = resolveArm(repo, commit.slice(0, 12), tmp);
+    assert.equal(pin.commit, commit);
+    const migrations = git('ls-tree', '-r', '--name-only', commit, 'server/migrations').toString()
+      .trim().split('\n').filter(f => f.endsWith('.sql'));
+    assert.ok(migrations.length > 0);
+    assert.deepEqual(Object.keys(pin.files).sort(), [...migrations, grantsFile, ...readSources].sort());
+    for (const [file, hash] of Object.entries(pin.files)) {
+      const blob = git('show', `${commit}:${file}`);
+      assert.deepEqual(readFileSync(join(tmp, file)), blob);
+      assert.equal(hash, createHash('sha256').update(blob).digest('hex'));
+    }
+    assert.match(pinnedReads(tmp).counts, /message_mentions/);
+    assert.match(pinnedReads(tmp).projection, /mention_page/);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('each fresh pair has both arms and the starting arm alternates by repeat and point', () => {
+  assert.deepEqual([0, 1, 2, 3, 4].map(repeat => armOrder(0, repeat)),
+    [['eager', 'd'], ['d', 'eager'], ['eager', 'd'], ['d', 'eager'], ['eager', 'd']]);
+  assert.deepEqual(armOrder(1, 0), ['d', 'eager']);
+  const points = matrix(fullTopics, fullMembers);
+  const estimate = pairedEstimate(points, 5, 21);
+  assert.equal(points.length, 24);
+  assert.equal(estimate.pairs, 120);
+  assert.equal(estimate.armTrials, 240);
+  assert.ok(estimate.minutes > 0);
+});
+
+test('median confidence limits use exact one-sided sign coverage over clone pairs', () => {
+  assert.equal(medianBounds([0, 1, 2, 3]), null);
+  assert.deepEqual(medianBounds([4, 1, 3, 2, 0]), { lower: 0, upper: 4, coverage: 31 / 32 });
+  assert.deepEqual(medianBounds([9, 2, 7, 3, 8, 4, 5, 6]), { lower: 3, upper: 8, coverage: 247 / 256 });
+});
+
+test('read gate distinguishes measurement uncertainty, reproducible slowdown and unresolved reads', () => {
+  assert.equal(readGate(Array.from({ length: 5 }, () => [1, 1])).verdict, 'pass');
+  assert.equal(readGate(Array.from({ length: 5 }, () => [1, 1.01])).verdict, 'fail');
+  assert.equal(readGate([[1, 1], [1, 1], [1, 0.99], [1, 1], [1, 1.11]]).verdict, 'inconclusive');
+  assert.equal(readGate([[0, 0], [0, 0], [0, 0], [0, 0], [0, 0.1]]).verdict, 'inconclusive');
+  assert.equal(readGate([[10, 10], [10, 10], [10, 10], [10, 10], [10, 10.4]]).verdict, 'pass');
+  assert.equal(readGate([[1, 0.9]]).verdict, 'inconclusive');
+});
+
+test('write gates enforce the 30% floor and flag WAL increases without a tolerance', () => {
+  const five = (candidate: number): [number, number][] => Array.from({ length: 5 }, () => [100, candidate]);
+  assert.equal(writeGate(five(70), 0.3).verdict, 'pass');
+  assert.equal(writeGate(five(71), 0.3).verdict, 'fail');
+  assert.equal(writeGate([...five(70).slice(0, 4), [100, 71]], 0.3).verdict, 'inconclusive');
+  assert.equal(writeGate(five(100)).verdict, 'pass');
+  assert.equal(writeGate(five(101)).verdict, 'fail');
+  assert.equal(writeGate([...five(100).slice(0, 4), [100, 101]]).verdict, 'inconclusive');
+});
+
+test('oracle compares Channel baselines, full projections and counts at both stages', () => {
+  const oracle = {
+    baselines: [{ initial_seq: 10 }],
+    'baseline/counts': [{ unread: 2, mentions: 1 }],
+    'baseline/projection': [[{ read_seq: 10 }]],
+    'sparse/baselines': [{ initial_seq: 10 }],
+    'sparse/counts': [{ unread: 1, mentions: 0 }],
+    'sparse/projection': [[{ read_seq: 12 }]],
+  };
+  assert.deepEqual(oracleDifferences(oracle, structuredClone(oracle)), []);
+  for (const key of Object.keys(oracle)) assert.deepEqual(oracleDifferences(oracle, { ...oracle, [key]: [] }), [key]);
+  assert.deepEqual(oracleDifferences({}, {}).sort(), Object.keys(oracle).sort());
+});
+
+test('count relation, repeated materialization and temp I/O flags retain plan evidence', () => {
+  const plan: Plan = { 'Execution Time': 1, Plan: {
+    'Node Type': 'Nested Loop', 'Actual Rows': 1, 'Actual Loops': 1, 'Temp Written Blocks': 2, Plans: [
+      { 'Node Type': 'Materialize', 'Actual Rows': 1000, 'Actual Loops': 100, Plans: [
+        { 'Node Type': 'Index Scan', 'Relation Name': 'messages', 'Actual Rows': 100, 'Actual Loops': 1 },
+      ] },
+      { 'Node Type': 'Index Scan', 'Relation Name': 'topics', 'Actual Rows': 1, 'Actual Loops': 100 },
+    ],
+  } };
+  assert.deepEqual(planFlags(plan, 'counts', 100, 1).map(f => f.kind), ['broad-rescan', 'count-messages', 'temp-io']);
+  assert.deepEqual(planFlags(plan, 'projection', 100, 1).map(f => f.kind), ['broad-rescan', 'temp-io']);
+});
+
+test('point evaluation keeps tail and oracle failures separate and refuses mispaired trials', () => {
+  const point = { operation: 'public', topics: 10_000, members: 1000 } as const;
+  const trial = (repeat: number, variant: Trial['variant'], slowerTail: boolean): Trial => ({
+    ...point, repeat, variant, latencyMs: variant === 'eager' ? 100 : 60,
+    senderMs: variant === 'eager' ? 110 : 70, senderBaselineMs: 10,
+    rows: 10_001_000, insertedRows: 10_001_000, buffers: 0, walBytes: 200, writerWal: { bytes: 100, records: 10, fpi: 1 },
+    holdMs: { lower: 10, upper: 11 }, flags: {},
+    reads: readCells.flatMap(cell => {
+      const [stage, query, mode] = cell.split('/');
+      return Array.from({ length: 21 }, (_, i) => ({ stage, query, mode, buffers: 0,
+        ms: cell === 'sparse/counts/custom' && slowerTail && i >= 18 ? 1.05 : 1 }));
+    }),
+  });
+  const pairs = (slowerTail: boolean): TrialPair[] => Array.from({ length: 5 }, (_, repeat) => ({
+    repeat, eager: trial(repeat, 'eager', false), d: trial(repeat, 'd', slowerTail), oracleDifferences: [],
+  }));
+  assert.equal(evaluatePoint(point, pairs(false), false, 21).verdict, 'pass');
+  assert.equal(evaluatePoint(point, pairs(false).slice(0, 4), false, 21).verdict, 'inconclusive');
+  const tail = evaluatePoint(point, pairs(true), false, 21);
+  assert.equal(tail.verdict, 'fail');
+  const cell = tail.reads.find(r => r.cell === 'sparse/counts/custom');
+  assert.equal(cell?.medianGate.verdict, 'pass');
+  assert.equal(cell?.p95Gate.verdict, 'fail');
+  const badOracle = pairs(false);
+  badOracle[0].oracleDifferences.push('sparse/projection');
+  assert.equal(evaluatePoint(point, badOracle, false, 21).correctness.verdict, 'fail');
+  assert.throws(() => evaluatePoint(point, pairs(false).reverse(), false, 21), /scheduled pairs/);
+});

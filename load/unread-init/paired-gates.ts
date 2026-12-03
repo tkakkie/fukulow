@@ -1,0 +1,132 @@
+import { percentile, type Point, type Sample } from './model.ts';
+import type { Arm } from './paired-arms.ts';
+import type { PlanFlag } from './plans.ts';
+import { readCells } from './reads.ts';
+
+export type Verdict = 'pass' | 'fail' | 'inconclusive';
+export interface Decision { verdict: Verdict; reason: string }
+export const pass = (reason: string): Decision => ({ verdict: 'pass', reason });
+export const fail = (reason: string): Decision => ({ verdict: 'fail', reason });
+export const inconclusive = (reason: string): Decision => ({ verdict: 'inconclusive', reason });
+
+type Pair = [eager: number, candidate: number];
+const median = (values: number[]) => {
+  const ranks = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(ranks.length / 2);
+  return ranks.length % 2 ? ranks[mid] : (ranks[mid - 1] + ranks[mid]) / 2;
+};
+
+// Invert the exact one-sided sign test. For 5 clone pairs the upper bound
+// is the largest difference, with coverage 31/32. No finite bound below 5.
+export function medianBounds(differences: number[]) {
+  const sorted = [...differences].sort((a, b) => a - b);
+  let term = 2 ** -sorted.length, tail = 0, rank = -1;
+  for (let i = 0; i < sorted.length && tail + term <= 0.05; i++) {
+    rank = i;
+    tail += term;
+    term *= (sorted.length - i) / (i + 1);
+  }
+  return rank < 0 ? null : { lower: sorted[rank], upper: sorted[sorted.length - 1 - rank], coverage: 1 - tail };
+}
+
+export function distribution(pairs: Pair[]) {
+  const describe = (values: number[]) => ({ median: median(values), p95: percentile(values, 0.95) });
+  const deltas = pairs.map(([eager, d]) => d - eager);
+  return { eager: describe(pairs.map(([eager]) => eager)), d: describe(pairs.map(([, d]) => d)),
+    pairedDelta: describe(deltas), bounds: medianBounds(deltas), deltas };
+}
+
+function validPairs(pairs: Pair[]): boolean {
+  return pairs.length > 0 && pairs.every(pair => pair.every(Number.isFinite));
+}
+
+export function readGate(pairs: Pair[]): Decision {
+  if (!validPairs(pairs)) return inconclusive('missing or invalid read pairs');
+  const { eager, bounds } = distribution(pairs);
+  if (!bounds) return inconclusive('too few independent clone pairs');
+  if (bounds.lower > 0) return fail('reproducible slowdown');
+  return bounds.upper < Math.max(0.05 * eager.median, 0.1)
+    ? pass('upper bound within uncertainty allowance')
+    : inconclusive('unstable or insufficient precision at the uncertainty allowance');
+}
+
+export function writeGate(pairs: Pair[], reduction = 0): Decision {
+  if (!validPairs(pairs) || (reduction > 0 && pairs.some(([eager]) => eager <= 0))) {
+    return inconclusive('missing or invalid write pairs');
+  }
+  const shifted = pairs.map(([eager, d]) => d - (1 - reduction) * eager);
+  const bounds = medianBounds(shifted);
+  if (!bounds) return inconclusive('too few independent clone pairs');
+  if (bounds.lower > 0) return fail(reduction ? 'reproducibly misses the reduction floor' : 'reproducible increase');
+  const floorMet = reduction === 0 || median(pairs.map(([, d]) => d)) <= (1 - reduction) * median(pairs.map(([eager]) => eager));
+  return bounds.upper <= 0 && floorMet
+    ? pass(reduction ? '30% reduction floor met' : 'no increase within the bound')
+    : inconclusive('unstable or insufficient precision at the write threshold');
+}
+
+export function combined(decisions: Decision[]): Verdict {
+  if (decisions.some(d => d.verdict === 'fail')) return 'fail';
+  return decisions.length && decisions.every(d => d.verdict === 'pass') ? 'pass' : 'inconclusive';
+}
+
+export interface Trial extends Sample {
+  variant: Arm;
+  insertedRows: number;
+  writerWal: { bytes: number; fpi: number; records: number };
+  holdMs: { lower: number; upper: number };
+  flags: Record<string, PlanFlag[]>;
+}
+export interface TrialPair {
+  repeat: number;
+  eager: Trial;
+  d: Trial;
+  oracleDifferences: string[];
+}
+
+export function evaluatePoint(point: Point, pairs: TrialPair[], pilot: boolean, readRepetitions: number) {
+  if (!pairs.length || pairs.some(({ repeat, eager, d }, i) => repeat !== i || eager.repeat !== repeat || d.repeat !== repeat
+      || eager.variant !== 'eager' || d.variant !== 'd'
+      || [eager, d].some(t => t.operation !== point.operation || t.topics !== point.topics || t.members !== point.members))) {
+    throw new Error('point trials must match the scheduled pairs');
+  }
+  const values = (pick: (trial: Trial) => number) => pairs.map(({ eager, d }): Pair => [pick(eager), pick(d)]);
+  const reduction = point.operation === 'public' && point.topics === 10_000 && point.members === 1_000 ? 0.3 : 0;
+  const diagnostic = (gate: Decision) => pilot && gate.verdict !== 'fail' ? inconclusive('diagnostic pilot') : gate;
+  const write = (pick: (trial: Trial) => number, floor: number) => {
+    const data = values(pick);
+    return { ...distribution(data), thresholdBounds: medianBounds(data.map(([e, d]) => d - (1 - floor) * e)),
+      gate: diagnostic(writeGate(data, floor)) };
+  };
+  const latency = write(t => t.latencyMs, reduction);
+  const sender = write(t => t.senderMs - t.senderBaselineMs, reduction);
+  const walBytes = write(t => t.writerWal.bytes, 0);
+  const reads = readCells.map(cell => {
+    const samples = (t: Trial) => {
+      const matched = t.reads.filter(r => `${r.stage}/${r.query}/${r.mode}` === cell).map(r => r.ms);
+      if (matched.length !== readRepetitions || matched.some(ms => !Number.isFinite(ms) || ms < 0)) {
+        throw new Error(`missing or invalid timed samples for ${cell}`);
+      }
+      return matched;
+    };
+    const medians = values(t => median(samples(t)));
+    const tails = values(t => percentile(samples(t), 0.95));
+    const flags = pairs.flatMap(({ eager, d, repeat }) => ([eager, d] as const).flatMap(t =>
+      (t.flags[cell] ?? []).map(flag => ({ ...flag, arm: t.variant, repeat }))));
+    const medianGate = diagnostic(readGate(medians));
+    const p95Gate = readRepetitions >= 21 ? diagnostic(readGate(tails)) : inconclusive('too few timed samples per clone');
+    const plansGate = flags.some(f => f.kind !== 'temp-io') ? fail('plan references messages in counts or exceeds the rescan allowance')
+      : flags.length ? inconclusive('temp I/O requires plan review') : pass('no plan flags');
+    return { cell, median: distribution(medians), p95: distribution(tails), medianGate, p95Gate, plansGate, flags,
+      verdict: combined([medianGate, p95Gate, plansGate]) };
+  });
+  const mismatches = pairs.flatMap(pair => pair.oracleDifferences.map(section => ({ repeat: pair.repeat, section })));
+  const correctness = mismatches.length ? fail('normalized oracle differs') : pass('all paired oracles match');
+  const hold = {
+    lower: distribution(values(t => t.holdMs.lower)), upper: distribution(values(t => t.holdMs.upper)),
+    pairedDeltaLower: distribution(pairs.map(({ eager, d }) => [eager.holdMs.upper, d.holdMs.lower])),
+    pairedDeltaUpper: distribution(pairs.map(({ eager, d }) => [eager.holdMs.lower, d.holdMs.upper])),
+  };
+  return { point, reduction, latency, sender, hold, walBytes, walFpi: distribution(values(t => t.writerWal.fpi)),
+    rowWrites: distribution(values(t => t.rows)), insertedRows: distribution(values(t => t.insertedRows)), reads, correctness, mismatches,
+    verdict: combined([latency.gate, sender.gate, walBytes.gate, correctness, ...reads.map(r => ({ verdict: r.verdict, reason: r.cell }))]) };
+}
