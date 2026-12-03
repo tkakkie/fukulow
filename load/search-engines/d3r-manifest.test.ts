@@ -82,8 +82,31 @@ function pinnedV30(): ReturnType<typeof loadManifest>['frozen'] {
   return doc.frozen;
 }
 
+function pinnedV31(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('./manifest-v31.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '953ee7a9cac2b023f8eff91c00e670358b27d85348235b23da616dcfd96b3dbf');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+test('v32 records the Unread frontier ordinals migration with v31 conditions', () => {
+  const {version, date, migrations, sourceHashes, ...conditions} = loadManifest().frozen;
+  const {version: previousVersion, date: previousDate, migrations: previousMigrations,
+    sourceHashes: previousSources, ...previousConditions} = pinnedV31();
+  assert.equal(version, previousVersion + 1);
+  assert.deepEqual([previousDate, date], ['2026-12-02', '2026-12-03']);
+  assert.deepEqual(conditions, previousConditions);
+  const added = 'server/migrations/202612030001_unread_frontier_ordinals.sql';
+  assert.deepEqual(migrations, [...previousMigrations, added].sort());
+  assert.deepEqual(sourceHashes.map(source => source.path), [...previousSources.map(source => source.path), added].sort());
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r/manifest.ts', added]);
+});
+
 test('v31 records the bounded Search merge with v30 conditions', () => {
-  const {version, sourceHashes, ...conditions} = loadManifest().frozen;
+  const {version, sourceHashes, ...conditions} = pinnedV31();
   const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV30();
   assert.equal(version, previousVersion + 1);
   assert.deepEqual(conditions, previousConditions);

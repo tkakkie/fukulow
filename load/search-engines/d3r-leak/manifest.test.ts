@@ -81,8 +81,27 @@ function pinnedV34(): ReturnType<typeof loadManifest>['frozen'] {
   return doc.frozen;
 }
 
-test('leak v35 records the bounded Search merge with v34 conditions', () => {
+function pinnedV35(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('../manifest-d3r-leak-v35.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '6a87417461e1887a52867b0598501ea96c3fc134a10a00eefcd30486b5c6df81');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+test('leak v36 records the d3r manifest bump with v35 schema and conditions', () => {
   const {version, sourceHashes, ...conditions} = loadManifest().frozen;
+  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV35();
+  assert.equal(version, previousVersion + 1);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path), previousSources.map(source => source.path));
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r-leak/manifest.ts', 'load/search-engines/d3r/manifest.ts']);
+});
+
+test('leak v35 records the bounded Search merge with v34 conditions', () => {
+  const {version, sourceHashes, ...conditions} = pinnedV35();
   const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV34();
   assert.equal(version, previousVersion + 1);
   assert.deepEqual(conditions, previousConditions);
