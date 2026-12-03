@@ -14,6 +14,10 @@ pub(super) fn pause_after_watermark(channel: Uuid) -> Arc<Gate> {
     GATES.register((channel, "barrier"))
 }
 
+pub(super) fn pause_page_snapshot(channel: Uuid) -> Arc<Gate> {
+    GATES.register((channel, "snapshot"))
+}
+
 pub(crate) async fn pause(channel: Uuid, phase: &'static str) {
     GATES.pause((channel, phase)).await;
 }
@@ -114,7 +118,7 @@ async fn mutation_after_snapshot_watermark_cannot_replace_the_page_body(pool: Pg
     for fixed in [false, true] {
         let (app, org, _, channel, token) = fixture(&pool).await;
         sent(&app, &token, channel, input(Uuid::new_v4(), "original")).await;
-        let gate = GATES.register((channel, "snapshot"));
+        let gate = pause_page_snapshot(channel);
         let read = {
             let (app, token) = (app.clone(), token.clone());
             tokio::spawn(async move {

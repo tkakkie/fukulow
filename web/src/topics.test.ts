@@ -20,7 +20,7 @@ it('Topic projections refresh same-Message Mention names independently of count 
   const initial = { ...summary('T', 8, 3), latest_message: message('Old name'), unread_count: 2, mention_unread_count: 1 }
   rememberIdentityResponse(initial)
   const c = topicClient()
-  c.topicsApi.listTimeline.mockResolvedValueOnce(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 10, has_more: false,
+  c.topicsApi.listTimeline.mockResolvedValueOnce(ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 10, has_more: false,
     items: [{ kind: 'topic', topic: initial }, { kind: 'message', message: msg(10) }] }))
   try {
     await c.boot()
@@ -142,7 +142,7 @@ it('bootstraps from the first timeline W and pages by its boundary despite posti
   const loading = c.topics.loadMain('A')
   await flush()
   c.event(11, 'T'); c.event(12, 'U'); c.event(13, 'U')
-  older.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 10, has_more: false, items: [{ kind: 'topic', topic: summary('U', 7, 2) }] }))
+  older.resolve(ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 10, has_more: false, items: [{ kind: 'topic', topic: summary('U', 7, 2) }] }))
   await loading
   expect(c.topicsApi.listTimeline.mock.calls).toEqual([['A', {}], ['A', { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 10, before_position: 8 }]])
   expect(c.topics.get('A').topics.map(t => [t.topicId, t.position, t.messageCount])).toEqual([['T', 11, 4], ['U', 13, 4]])
@@ -158,7 +158,7 @@ it('uses zero for an empty initial timeline, independent of an ack received duri
   const watching = c.sync.watch('A')
   await c.sync.getTimeline('A').send('hello')
   expect(c.sync.get().channels.A.cursor).toBeNull()
-  first.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 0, items: [], has_more: false }))
+  first.resolve(ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 0, items: [], has_more: false }))
   await watching
   expect(c.controls).toContainEqual({ history_generation: '00000000-0000-4000-8000-000000000515', type: 'subscribe', channel_id: 'A', after_seq: 0 })
   expect(c.sync.get().channels.A.cursor).toBe(0)
@@ -204,7 +204,7 @@ it('bootstrap resets a populated main window and fences its in-flight projection
   const loading = c.topics.loadMain('A'); await flush()
   await c.topics.bootstrap('A')
   expect(c.topicsApi.listTimeline.mock.calls[2]).toEqual(['A', { history_generation: '00000000-0000-4000-8000-000000000515' }])
-  older.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 10, items: [{ kind: 'message', message: msg(2) }], has_more: false }))
+  older.resolve(ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 10, items: [{ kind: 'message', message: msg(2) }], has_more: false }))
   await loading
   expect(c.topics.get('A').main).toMatchObject({ before: 8, hasMore: true, loading: false })
   expect(c.topics.get('A').lines.some(l => l.kind === 'message' && l.message.created_seq === 2)).toBe(false)
@@ -264,7 +264,7 @@ it('post-clamp initial history settles an invalidated send below W without reviv
   c.handlers.at(-1)!.onReady()
   c.handlers.at(-1)!.onEvent({ history_generation: '00000000-0000-4000-8000-000000000515', type: 'subscribed', channel_id: 'A', caught_up_seq: 2 })
   expect(c.sync.get().channels.A.pending[0]?.state).toBe('unknown')
-  initial.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 2, items: [{ kind: 'message', message: own }, { kind: 'message', message: msg(2) }], has_more: false }))
+  initial.resolve(ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 2, items: [{ kind: 'message', message: own }, { kind: 'message', message: msg(2) }], has_more: false }))
   await flush()
   expect(c.sync.get().channels.A).toMatchObject({ cursor: 2, pending: [], advancing: [] })
   expect(c.topics.get('A').lines.map(l => l.kind === 'message' && l.message.created_seq)).toEqual([1, 2])
@@ -334,7 +334,7 @@ it('discards W, baselines and filtered windows on clamp and fences a late older 
   const older = deferred<Result<TimelinePage>>()
   c.topicsApi.listTimeline.mockReturnValueOnce(older.promise)
   const loading = c.topics.loadMain('A'); await flush()
-  c.topicsApi.listTimeline.mockResolvedValueOnce(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 2, items: [{ kind: 'message', message: msg(2) }], has_more: false }))
+  c.topicsApi.listTimeline.mockResolvedValueOnce(ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 2, items: [{ kind: 'message', message: msg(2) }], has_more: false }))
   c.handlers[0].onClose(1006)
   await vi.advanceTimersByTimeAsync(500)
   c.handlers.at(-1)!.onReady()
@@ -351,7 +351,8 @@ it('discards W, baselines and filtered windows on clamp and fences a late older 
 
 it.each(['unwatch', 'subscription refusal', 'Organization loss', 'session replacement'] as const)(
   'fences a late projection response after %s', async reason => {
-    const c = topicClient()
+    const onTimelineAuthors = vi.fn()
+    const c = topicClient(undefined, undefined, undefined, { onTimelineAuthors })
     await c.boot()
     const older = deferred<Result<TimelinePage>>()
     c.topicsApi.listTimeline.mockReturnValueOnce(older.promise)
@@ -360,8 +361,13 @@ it.each(['unwatch', 'subscription refusal', 'Organization loss', 'session replac
     if (reason === 'subscription refusal') c.handlers[0].onEvent({ type: 'error', channel_id: 'A', code: 'channel_not_found' })
     if (reason === 'Organization loss') await c.sync.unavailable()
     if (reason === 'session replacement') await c.sync.replaceSession('next')
-    older.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 10, items: [{ kind: 'topic', topic: summary('stale', 3, 1) }], has_more: false }))
+    const topic = summary('stale', 3, 1)
+    older.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 10, has_more: false,
+      items: [{ kind: 'topic', topic }],
+      authors: { identities: [{ id: topic.latest_message.sender, name: 'Stale', deactivated: false }] },
+    }))
     await loading
+    expect(onTimelineAuthors).not.toHaveBeenCalled()
     expect(c.topics.get('A').topics.some(t => t.topicId === 'stale')).toBe(false)
     if (reason === 'subscription refusal' || reason === 'Organization loss') {
       expect(c.topics.get('A').main).toMatchObject({ asOfSeq: 10, hasMore: true, loading: false })
@@ -375,7 +381,7 @@ it.each(['unwatch', 'subscription refusal', 'Organization loss', 'session replac
 it('C9 and C10 keep loaded Topic projections while fencing in-flight reads', async () => {
   for (const trigger of ['sync.unavailable', 'ws_4003', 'channel_access_lost'] as const) {
     const c = topicClient()
-    c.topicsApi.listTimeline.mockResolvedValueOnce(ok({ history_generation: '00000000-0000-4000-8000-000000000515',
+    c.topicsApi.listTimeline.mockResolvedValueOnce(ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515',
       as_of_seq: 3,
       items: [{ kind: 'message', message: msg(3) }],
       has_more: true,
@@ -385,7 +391,7 @@ it('C9 and C10 keep loaded Topic projections while fencing in-flight reads', asy
     await c.sync.watch('A')
     c.handlers[0].onEvent({ history_generation: '00000000-0000-4000-8000-000000000515', type: 'subscribed', channel_id: 'A', caught_up_seq: 3 })
 
-    c.topicsApi.listTimeline.mockResolvedValueOnce(ok({ history_generation: '00000000-0000-4000-8000-000000000515',
+    c.topicsApi.listTimeline.mockResolvedValueOnce(ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515',
       as_of_seq: 3,
       items: [
         { kind: 'message', message: msg(1) },
@@ -447,7 +453,7 @@ it('current projection 403 and 404 refuse Channel sends and retries while other 
   for (const status of [403, 404]) {
     const c = topicClient()
     await c.boot()
-    c.topicsApi.listTimeline.mockResolvedValueOnce(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 0, items: [], has_more: false }))
+    c.topicsApi.listTimeline.mockResolvedValueOnce(ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 0, items: [], has_more: false }))
     await c.sync.watch('B')
     c.handlers[0].onEvent({ history_generation: '00000000-0000-4000-8000-000000000515', type: 'subscribed', channel_id: 'B', caught_up_seq: 0 })
     const other = c.sync.get().channels.B
@@ -528,7 +534,7 @@ it('list and summary baselines stay outside main lines until main paging or stre
   await c.topics.loadList('A'); await c.topics.loadSummary('A', 'V')
   expect(c.topics.get('A').topics.map(t => t.topicId)).toEqual(['U', 'V', 'T'])
   expect(c.topics.get('A').lines.filter(l => l.kind === 'topic').map(t => t.topicId)).toEqual(['T'])
-  c.topicsApi.listTimeline.mockResolvedValueOnce(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 10, items: [{ kind: 'topic', topic: summary('U', 3, 1) }], has_more: false }))
+  c.topicsApi.listTimeline.mockResolvedValueOnce(ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 10, items: [{ kind: 'topic', topic: summary('U', 3, 1) }], has_more: false }))
   await c.topics.loadMain('A')
   expect(c.topics.get('A').lines.filter(l => l.kind === 'topic').map(t => t.topicId)).toEqual(['U', 'T'])
   c.event(11, 'V')
@@ -578,7 +584,7 @@ function deferRead(c: ReturnType<typeof topicClient>, kind: ReadKind) {
     case 'main': {
       const first = deferred<Result<TimelinePage>>()
       c.topicsApi.listTimeline.mockReturnValueOnce(first.promise)
-      return { fail: first.resolve, succeed: () => first.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 20,
+      return { fail: first.resolve, succeed: () => first.resolve(ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 20,
         items: [{ kind: 'message', message: msg(2) }], has_more: false })) }
     }
     case 'list': {
@@ -708,7 +714,7 @@ it('posting during an older timeline request merges ack, page and echo once with
   expect(await c.sync.getTimeline('A').send('during paging')).toBe(true)
   const confirmed = c.sync.get().channels.A.messages.find(m => m.created_seq === 11)!
   expect(c.sync.get().channels.A).toMatchObject({ cursor: 10, pending: [] })
-  older.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 10, items: [{ kind: 'message', message: msg(4) }], has_more: false }))
+  older.resolve(ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 10, items: [{ kind: 'message', message: msg(4) }], has_more: false }))
   await loading
   expect(c.sync.get().channels.A.cursor).toBe(10)
   c.handlers[0].onEvent({ type: 'message', kind: 'create', seq: (confirmed).created_seq, message: confirmed })
@@ -793,7 +799,7 @@ it('reconciles Topic snapshots across sync listener ordering and coalesces own-s
   await c.sync.getTimeline('A').send('unknown own')
   const pending = c.sync.get().channels.A.pending[0]!
   const own = { ...msg(4), sender: 'me', client_message_id: pending.clientMessageId }
-  c.topicsApi.listTimeline.mockResolvedValueOnce(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 10, items: [{ kind: 'message', message: own }], has_more: true }))
+  c.topicsApi.listTimeline.mockResolvedValueOnce(ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 10, items: [{ kind: 'message', message: own }], has_more: true }))
   let topicNotifications = 0
   const unsub = c.topics.subscribe(() => {
     topicNotifications++
@@ -1174,7 +1180,7 @@ it('retains Topic window, baselines and paging cursors across C9 loss and same-C
   expect(session.topics.get('A').topic('U').hasMore).toBe(false)
 
   topicsApi.listTimeline.mockResolvedValueOnce(
-    ok({ history_generation: '00000000-0000-4000-8000-000000000515',
+    ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515',
       as_of_seq: 10,
       items: [
         { kind: 'topic', topic: summary('V', 3, 1) },
@@ -1212,7 +1218,7 @@ it.each(['list', 'history'] as const)('fences a late Topic %s page when reconnec
   else c.topicsApi.listTopicMessages.mockReturnValueOnce(lateHistory.promise)
   const loading = kind === 'list' ? c.topics.loadList('A') : c.topics.loadTopic('A', 'T')
   await flush()
-  c.topicsApi.listTimeline.mockResolvedValueOnce(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 2, items: [{ kind: 'topic', topic: summary('T', 2, 1) }], has_more: false }))
+  c.topicsApi.listTimeline.mockResolvedValueOnce(ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 2, items: [{ kind: 'topic', topic: summary('T', 2, 1) }], has_more: false }))
   c.handlers[0].onClose(1006)
   await vi.advanceTimersByTimeAsync(500)
   c.handlers.at(-1)!.onReady()
@@ -1305,7 +1311,7 @@ it('creates a Topic via topic_name from the Topic composer during main paging ex
   if (!result.ok) throw new Error('expected canonical ACK')
   const own = result.data
   c.handlers[0].onEvent({ type: 'message', kind: 'create', seq: (own).created_seq, message: own })
-  older.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 10, items: [{ kind: 'topic', topic: summary('U', 3, 1) }], has_more: false }))
+  older.resolve(ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 10, items: [{ kind: 'topic', topic: summary('U', 3, 1) }], has_more: false }))
   await loading
   c.handlers[0].onEvent({ type: 'message', kind: 'create', seq: (own).created_seq, message: own })
   expect(c.topicsApi.listTimeline.mock.calls[1]).toEqual(['A', { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 10, before_position: 8 }])
@@ -1332,7 +1338,7 @@ it('recovers C9 Topic state by selecting a different Channel and back', async ()
   c.handlers[0].onEvent({ type: 'channel_access_lost', channel_id: 'A' })
   expect(session.topics.get('A').unavailable).toBe(true)
   expect(await composer.submit('Topic T')).toBe(false)
-  c.topicsApi.listTimeline.mockResolvedValueOnce(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 0, items: [], has_more: false }))
+  c.topicsApi.listTimeline.mockResolvedValueOnce(ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 0, items: [], has_more: false }))
   session.channels.select('B'); await flush()
   expect(session.sync.get().channels.B?.cursor).toBe(0)
   expect(session.topics.get('A').unavailable).toBe(true)
@@ -1372,6 +1378,7 @@ it('ignores a late held-summary response after Channel unwatch and rewatch', asy
     await c.sync.unwatch('A')
     c.topics.activityAccess('A')
     c.topicsApi.listTimeline.mockResolvedValueOnce(ok({
+      authors: { identities: [] },
       history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 20, has_more: false,
       items: [{ kind: 'topic', topic: summary('U', 20, 1) }],
     }))
@@ -1422,6 +1429,7 @@ it('ignores a late held-main list response after Channel unwatch and rewatch', a
     expect(c.topicsApi.listTopics).toHaveBeenCalledOnce()
     await c.sync.unwatch('A')
     c.topicsApi.listTimeline.mockResolvedValueOnce(ok({
+      authors: { identities: [] },
       history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 20, has_more: false,
       items: [{ kind: 'topic', topic: summary('U', 20, 1) }],
     }))
@@ -1449,6 +1457,7 @@ it('ignores a late loadMainLatest response after Channel unwatch and rewatch', a
     await flush()
     await c.sync.unwatch('A')
     c.topicsApi.listTimeline.mockResolvedValueOnce(ok({
+      authors: { identities: [] },
       history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 20, has_more: false,
       items: [{ kind: 'topic', topic: summary('U', 20, 1) }],
     }))
@@ -1457,7 +1466,7 @@ it('ignores a late loadMainLatest response after Channel unwatch and rewatch', a
     await c.topics.loadMain('A')
     await flush()
     expect(c.topics.hasActivitySummary('A', 'U')).toBe(true)
-    late.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 25, has_more: false, items: [] }))
+    late.resolve(ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 25, has_more: false, items: [] }))
     await pending; await flush()
     expect(c.topics.hasActivitySummary('A', 'U')).toBe(true)
     expect(c.topics.get('A').main.asOfSeq).toBe(20)
@@ -1474,6 +1483,7 @@ it('fences a deferred ensureSummaryForWindow microtask when the Window is detach
       if (mode === 'replaced') {
         const beforeGeneration = c.topics.get('A').generation
         c.topicsApi.listTimeline.mockResolvedValueOnce(ok({
+          authors: { identities: [] },
           history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 1011, has_more: false, items: [],
         }))
         c.handlers[0].onEvent(moveEvent(1011, 'id10'))

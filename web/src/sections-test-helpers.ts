@@ -59,7 +59,7 @@ export function client(db: Db = database(), options: {
       open: async () => network,
     },
     topicsApi: {
-      listTimeline: async () => ok({ history_generation: history, as_of_seq: 5, has_more: false, items: [] }),
+      listTimeline: async () => ok({ authors: { identities: [] }, history_generation: history, as_of_seq: 5, has_more: false, items: [] }),
       listTopics: async () => ok({ history_generation: history, as_of_seq: 5, topics: [], has_more: false }),
       getTopicSummary: async () => network,
       listTopicMessages: async () => network,

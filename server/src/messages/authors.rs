@@ -21,7 +21,7 @@ pub struct AuthorLookupRequest {
     pub ids: Vec<Uuid>,
 }
 
-#[derive(Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct AuthorIdentities {
     /// Only authors of currently readable Messages; omitted ids remain unresolved.
     pub identities: Vec<DisplayIdentity>,

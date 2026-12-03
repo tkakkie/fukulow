@@ -34,6 +34,7 @@ it('ReplyPanel トピックに移動 disables submit until chainVersion is ready
   const rootMsg = { ...record(1, 'A'), id: 'id1', body: 'ルート' }
   const topicT = summary('topic-existing', 5, 2)
   net.timelines.A = ok({
+    authors: { identities: [] },
     history_generation: '00000000-0000-4000-8000-000000000515',
     as_of_seq: 5,
     has_more: false,
@@ -250,6 +251,7 @@ it('ReplyPanel reuses the saved Move POST on form resubmit after a timeout', asy
   net.socket.onReady()
   const rootMsg = { ...record(1, 'A'), id: 'id1', body: 'ルート', version: 10 }
   net.timelines.A = ok({
+    authors: { identities: [] },
     history_generation: '00000000-0000-4000-8000-000000000515',
     as_of_seq: 10,
     has_more: false,
@@ -397,6 +399,7 @@ it('ReplyPanel hides retained rows and the source Topic label and shows loading 
   const rootMsg = { ...record(1, 'A'), id: 'id1', topic_id: 'topic-a', body: 'トピックAのルート', version: 10 }
   const replyMsg = { ...record(2, 'A'), id: 'id2', reply_to: 'id1', reply_root_id: 'id1', topic_id: 'topic-a', body: 'トピックAの返信', version: 10 }
   net.timelines.A = ok({
+    authors: { identities: [] },
     history_generation: '00000000-0000-4000-8000-000000000515',
     as_of_seq: 10,
     has_more: false,
@@ -463,6 +466,7 @@ it('ReplyPanel hides retained rows and the source Topic label and shows loading 
       has_more: false,
     })
     net.timelines.A = ok({
+      authors: { identities: [] },
       history_generation: '00000000-0000-4000-8000-000000000515',
       as_of_seq: 11,
       has_more: false,
@@ -527,6 +531,7 @@ it('ReplyPanel migrates the Composer draft when an open chain with a descendant 
   const rootMsg = { ...record(1, 'A'), id: 'id1', topic_id: 'topic-a', body: 'ルート', version: 10 }
   const descAnchor = { ...record(2, 'A'), id: 'id2', reply_to: 'id1', reply_root_id: 'id1', topic_id: 'topic-a', body: '子孫アンカー', version: 10 }
   net.timelines.A = ok({
+    authors: { identities: [] },
     history_generation: '00000000-0000-4000-8000-000000000515',
     as_of_seq: 10,
     has_more: false,
@@ -640,6 +645,7 @@ it('ReplyPanel renders a refresh failure message and keyboard-reachable 再読�
   const topicT = summary('topic-existing', 5, 2)
   const rootMsg = { ...record(1, 'A'), id: 'id1', body: 'ルート', version: 5 }
   net.timelines.A = ok({
+    authors: { identities: [] },
     history_generation: '00000000-0000-4000-8000-000000000515',
     as_of_seq: 5,
     has_more: false,
@@ -769,6 +775,7 @@ async function mountReplyPanelForMove({ descendant = false, sourceTopic = null, 
     messages: messages.map(message => ({ ...message, topic_id: topicId, version: chainVersion })), has_more: false,
   })
   net.timelines.A = ok({
+    authors: { identities: [] },
     history_generation: historyGeneration, as_of_seq: topicListPage?.as_of_seq ?? 10, has_more: false,
     items: topicListPage ? [] : [{ kind: 'topic', topic: topicC }],
   })

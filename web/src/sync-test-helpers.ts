@@ -185,7 +185,7 @@ export function controllerClient(overrides: Partial<SyncOptions> = {}, withTopic
         case 'open_topic': void topics.loadTopic(channel, i.topic as string); break
         case 'main_timeline_result': {
           const items = i.items as ({ kind: 'message'; message: Record<string, unknown> } | { kind: 'topic'; topic: { name: string; last_seq: number; message_count: number } })[]
-          const page: TimelinePage = { history_generation: (i.history_generation as string | undefined) ?? '00000000-0000-4000-8000-000000000515', as_of_seq: i.as_of_seq as number, has_more: i.has_more as boolean,
+          const page: TimelinePage = { authors: { identities: [] }, history_generation: (i.history_generation as string | undefined) ?? '00000000-0000-4000-8000-000000000515', as_of_seq: i.as_of_seq as number, has_more: i.has_more as boolean,
             items: items.map(item => {
               if (item.kind === 'message') return { kind: 'message', message: message(expandMessage(item.message, channel)[0], channel) }
               const t = item.topic

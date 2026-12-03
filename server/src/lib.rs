@@ -317,6 +317,8 @@ pub(crate) async fn reject_new_requests(
     next: Next,
 ) -> axum::response::Response {
     if shutdown.is_stopped() {
+        #[cfg(test)]
+        messages::admission_probe::refused("shutting_down");
         return (
             axum::http::StatusCode::SERVICE_UNAVAILABLE,
             [

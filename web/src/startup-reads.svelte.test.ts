@@ -55,6 +55,7 @@ const channelList = (generation = GEN): ChannelList => ({
 })
 
 const timelinePage = (generation = GEN): TimelinePage => ({
+  authors: { identities: [] },
   history_generation: generation,
   as_of_seq: 1,
   has_more: false,

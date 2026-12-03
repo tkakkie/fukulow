@@ -1,12 +1,14 @@
 import { expect, it, vi } from 'vitest'
 import type { ChannelList, Result, StartupResponse, TimelinePage } from './api'
 import { startInitialSelection } from './initial-timeline'
-import { deferred } from './topic-test-helpers'
+import { flush } from './sync-test-helpers'
+import { deferred, topicClient } from './topic-test-helpers'
 
 const channel = 'c'
-const history_generation = 'generation'
+const history_generation = '00000000-0000-4000-8000-000000000515'
 const list: ChannelList = { history_generation, channels: [] }
-const page: TimelinePage = { history_generation, as_of_seq: 7, items: [], has_more: false }
+const projection = { history_generation, as_of_seq: 7, items: [], has_more: false }
+const page: TimelinePage = { ...projection, authors: { identities: [] } }
 const identities = [{ id: 'former-member', name: 'Author', deactivated: true }]
 
 function start(loadStartup: () => Promise<Result<StartupResponse>>) {
@@ -14,14 +16,13 @@ function start(loadStartup: () => Promise<Result<StartupResponse>>) {
   const load = vi.fn(async (): Promise<Result<TimelinePage>> => ({ ok: true, data: page }))
   const onEnded = vi.fn()
   const onUnavailableBeforeSession = vi.fn()
-  const onAuthors = vi.fn()
   const selection = startInitialSelection({
     organizationId: 'o',
     route: () => ({ organizationId: 'o', channelId: channel, topicId: null, panel: null }),
     accountSignal: new AbortController().signal,
-    load, loadStartup, loadChannels, onEnded, onUnavailableBeforeSession, onAuthors,
+    load, loadStartup, loadChannels, onEnded, onUnavailableBeforeSession,
   })
-  return { ...selection, get unavailable() { return selection.unavailable }, load, loadChannels, onEnded, onUnavailableBeforeSession, onAuthors }
+  return { ...selection, get unavailable() { return selection.unavailable }, load, loadChannels, onEnded, onUnavailableBeforeSession }
 }
 
 it('falls back to the individual startup reads', async () => {
@@ -32,28 +33,29 @@ it('falls back to the individual startup reads', async () => {
     expect(await candidate?.result).toEqual({ ok: true, data: page })
     expect(s.loadChannels).toHaveBeenCalledExactlyOnceWith('o', expect.any(AbortSignal))
     expect(s.load).toHaveBeenCalledExactlyOnceWith('o', 'c', { history_generation: undefined }, undefined, expect.any(AbortSignal))
-    candidate?.accept?.(page)
-    expect(s.onAuthors).not.toHaveBeenCalled()
   } finally { s.close() }
 })
 
 it('seeds authors only when the matching startup page is accepted', async () => {
-  const s = start(async () => ({ ok: true, data: { channel_list: list, timeline: { channel_id: channel, page, authors: { identities } } } }))
+  const s = start(async () => ({ ok: true, data: { channel_list: list, timeline: { channel_id: channel, page: projection, authors: { identities } } } }))
+  const onTimelineAuthors = vi.fn()
+  const c = topicClient(undefined, undefined, undefined, { initialTimeline: s.initialTimeline, onTimelineAuthors })
   try {
-    const candidate = s.initialTimeline?.take(channel)
     expect(await s.initialChannels).toEqual({ ok: true, data: list })
-    expect(await candidate?.result).toEqual({ ok: true, data: page })
-    expect(s.onAuthors).not.toHaveBeenCalled()
-    candidate?.accept?.(page)
-    expect(s.onAuthors).toHaveBeenCalledExactlyOnceWith(identities)
+    expect(onTimelineAuthors).not.toHaveBeenCalled()
+    await c.sync.start()
+    c.handlers[0].onReady()
+    await c.sync.watch(channel)
+    await flush()
+    expect(onTimelineAuthors).toHaveBeenCalledExactlyOnceWith(identities)
     expect(s.load).not.toHaveBeenCalled()
     expect(s.loadChannels).not.toHaveBeenCalled()
-  } finally { s.close() }
+  } finally { s.close(); await c.sync.close() }
 })
 
 it('falls back when startup Channel list and Timeline generations differ', async () => {
   const startupList = { ...list, history_generation: 'old-generation' }
-  const startupPage = { ...page, as_of_seq: 1 }
+  const startupPage = { ...projection, as_of_seq: 1 }
   const s = start(async () => ({
     ok: true,
     data: { channel_list: startupList, timeline: { channel_id: channel, page: startupPage, authors: { identities } } },
@@ -63,10 +65,8 @@ it('falls back when startup Channel list and Timeline generations differ', async
     expect(await s.initialChannels).toEqual({ ok: true, data: list })
     const result = await candidate?.result
     expect(result).toEqual({ ok: true, data: page })
-    if (result?.ok) candidate?.accept?.(result.data)
     expect(s.loadChannels).toHaveBeenCalledExactlyOnceWith('o', expect.any(AbortSignal))
     expect(s.load).toHaveBeenCalledExactlyOnceWith('o', channel, { history_generation: undefined }, undefined, expect.any(AbortSignal))
-    expect(s.onAuthors).not.toHaveBeenCalled()
   } finally { s.close() }
 })
 
@@ -77,11 +77,9 @@ it('discards the startup page and authors across Channel selection', async () =>
     const candidate = s.initialTimeline?.take(channel)
     s.initialTimeline?.select('other')
     s.initialTimeline?.select(channel)
-    held.resolve({ ok: true, data: { channel_list: list, timeline: { channel_id: channel, page, authors: { identities } } } })
+    held.resolve({ ok: true, data: { channel_list: list, timeline: { channel_id: channel, page: projection, authors: { identities } } } })
     expect(await s.initialChannels).toEqual({ ok: true, data: list })
     expect(await candidate?.result).toBeUndefined()
-    candidate?.accept?.(page)
-    expect(s.onAuthors).not.toHaveBeenCalled()
   } finally { s.close() }
 })
 
@@ -134,7 +132,6 @@ it('holds fallback Channel and Timeline reads until Membership is confirmed and 
       loadChannels,
       onEnded: vi.fn(),
       onUnavailableBeforeSession: vi.fn(),
-      onAuthors: vi.fn(),
     })
     try {
       await s.startupReady
@@ -164,7 +161,6 @@ it('keeps /startup data private until Membership confirms', async () => {
     const startup = deferred<Result<StartupResponse>>()
     const loadChannels = vi.fn(async (): Promise<Result<ChannelList>> => ({ ok: true, data: list }))
     const load = vi.fn(async (): Promise<Result<TimelinePage>> => ({ ok: true, data: page }))
-    const onAuthors = vi.fn()
     const s = startInitialSelection({
       organizationId: 'o',
       route: () => ({ organizationId: 'o', channelId: channel, topicId: null, panel: null }),
@@ -175,7 +171,6 @@ it('keeps /startup data private until Membership confirms', async () => {
       loadChannels,
       onEnded: vi.fn(),
       onUnavailableBeforeSession: vi.fn(),
-      onAuthors,
     })
     const channelsPromise = s.initialChannels
     const candidate = s.initialTimeline?.take(channel)
@@ -184,18 +179,15 @@ it('keeps /startup data private until Membership confirms', async () => {
     void channelsPromise?.then(() => { channelsSettled = true })
     void candidate?.result.then(() => { timelineSettled = true })
 
-    startup.resolve({ ok: true, data: { channel_list: list, timeline: { channel_id: channel, page, authors: { identities } } } })
+    startup.resolve({ ok: true, data: { channel_list: list, timeline: { channel_id: channel, page: projection, authors: { identities } } } })
     await s.startupReady
     await Promise.resolve()
     expect(channelsSettled).toBe(false)
     expect(timelineSettled).toBe(false)
-    expect(onAuthors).not.toHaveBeenCalled()
 
     membership.resolve(false)
     expect(await channelsPromise).toEqual({ ok: false, kind: 'network' })
     expect(await candidate?.result).toBeUndefined()
-    candidate?.accept?.(page)
-    expect(onAuthors).not.toHaveBeenCalled()
     expect(loadChannels).not.toHaveBeenCalled()
     expect(load).not.toHaveBeenCalled()
     s.close()
@@ -206,7 +198,6 @@ it('keeps /startup data private until Membership confirms', async () => {
   {
     const membership = deferred<boolean>()
     const startup = deferred<Result<StartupResponse>>()
-    const onAuthors = vi.fn()
     const s = startInitialSelection({
       organizationId: 'o',
       route: () => ({ organizationId: 'o', channelId: channel, topicId: null, panel: null }),
@@ -217,18 +208,15 @@ it('keeps /startup data private until Membership confirms', async () => {
       loadChannels: vi.fn(async (): Promise<Result<ChannelList>> => ({ ok: true, data: list })),
       onEnded: vi.fn(),
       onUnavailableBeforeSession: vi.fn(),
-      onAuthors,
     })
     const channelsPromise = s.initialChannels
     const candidate = s.initialTimeline?.take(channel)
     s.close()
     expect(s.initialChannels).toBeUndefined()
 
-    startup.resolve({ ok: true, data: { channel_list: list, timeline: { channel_id: channel, page, authors: { identities } } } })
+    startup.resolve({ ok: true, data: { channel_list: list, timeline: { channel_id: channel, page: projection, authors: { identities } } } })
     await s.startupReady
     expect(await channelsPromise).toEqual({ ok: false, kind: 'network' })
     expect(await candidate?.result).toBeUndefined()
-    candidate?.accept?.(page)
-    expect(onAuthors).not.toHaveBeenCalled()
   }
 })

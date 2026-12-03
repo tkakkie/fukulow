@@ -210,7 +210,10 @@ export async function waitForChannelListLoad(page: Page, action: () => Promise<u
   let latest: { response: Response; endpoint: string } | undefined
   const onResponse = (response: Response) => {
     if (response.request().method() !== 'GET' || !response.ok()) return
-    const endpoint = /^\/api\/v1\/orgs\/[^/]+\/(startup|channels)$/.exec(new URL(response.url()).pathname)?.[1]
+    const { pathname, searchParams } = new URL(response.url())
+    const endpoint = /^\/api\/v1\/orgs\/[^/]+\/(startup|channels)$/.exec(pathname)?.[1]
+    if (endpoint === 'channels' && searchParams.size !== 0
+      && !(searchParams.size === 1 && searchParams.has('history_generation'))) return
     if (endpoint) {
       latest = { response, endpoint }
     }

@@ -29,6 +29,7 @@ const pageFor = (channelId: string, from: number, count: number, generation = GE
     message: channelMsg(channelId, from + i, null, generation),
   }))
   return {
+    authors: { identities: [] },
     history_generation: generation,
     as_of_seq: from + count - 1,
     has_more: from > 1,
@@ -76,6 +77,7 @@ describe('retained inactive projection windows (#1183)', () => {
     const c = topicClient(activity)
     try {
       c.topicsApi.listTimeline.mockImplementation((async (ch = 'A') => ok({
+        authors: { identities: [] },
         history_generation: GEN,
         as_of_seq: 10,
         has_more: true,
@@ -339,6 +341,7 @@ describe('retained inactive projection windows (#1183)', () => {
 
       // Fresh authorized read populates the post-grant window.
       freshPage.resolve(ok({
+        authors: { identities: [] },
         history_generation: GEN,
         as_of_seq: 20,
         has_more: false,
@@ -613,6 +616,7 @@ describe('retained inactive projection windows (#1183)', () => {
         mentions: [{ member_id: '00000000-0000-4000-8000-000000000009', name: 'Alice' }],
       }
       c.topicsApi.listTimeline.mockResolvedValueOnce(ok({
+        authors: { identities: [] },
         history_generation: GEN,
         as_of_seq: 2,
         has_more: false,
@@ -755,6 +759,7 @@ describe('retained inactive projection windows (#1183)', () => {
     try {
       // Seed sync with a Topic message and a cursor, then drop the main window so a watched window has no asOfSeq.
       c.topicsApi.listTimeline.mockResolvedValueOnce(ok({
+        authors: { identities: [] },
         history_generation: GEN,
         as_of_seq: 5,
         has_more: false,
@@ -793,6 +798,7 @@ describe('retained inactive projection windows (#1183)', () => {
 
       // Late pre-revoke initial main response arrives: must be fenced and must NOT clear purge marker.
       pendingInitial.resolve(ok({
+        authors: { identities: [] },
         history_generation: GEN,
         as_of_seq: 5,
         has_more: false,
@@ -816,6 +822,7 @@ describe('retained inactive projection windows (#1183)', () => {
     const c = topicClient(activity)
     try {
       c.topicsApi.listTimeline.mockImplementation((async (ch = 'A') => ok({
+        authors: { identities: [] },
         history_generation: GEN,
         as_of_seq: 10,
         has_more: false,
@@ -859,6 +866,7 @@ describe('retained inactive projection windows (#1183)', () => {
     const c = topicClient(activity)
     try {
       c.topicsApi.listTimeline.mockImplementation((async (ch = 'A') => ok({
+        authors: { identities: [] },
         history_generation: GEN,
         as_of_seq: 10,
         has_more: false,
@@ -1102,6 +1110,7 @@ describe('retained inactive projection windows (#1183)', () => {
     try {
       // Seed A with an empty main timeline (so sync body cache is empty while cursor=10) and a Topic summary in baselines.
       c.topicsApi.listTimeline.mockResolvedValueOnce(ok({
+        authors: { identities: [] },
         history_generation: GEN,
         as_of_seq: 10,
         has_more: false,
@@ -1134,6 +1143,7 @@ describe('retained inactive projection windows (#1183)', () => {
         messages: [channelMsg('A', 12)],
       }))
       c.topicsApi.listTimeline.mockResolvedValueOnce(ok({
+        authors: { identities: [] },
         history_generation: GEN,
         as_of_seq: 12,
         has_more: false,
@@ -1223,6 +1233,7 @@ describe('retained inactive projection windows (#1183)', () => {
     try {
       const topicMsg = channelMsg('A', 2, 'T')
       c.topicsApi.listTimeline.mockResolvedValueOnce(ok({
+        authors: { identities: [] },
         history_generation: GEN,
         as_of_seq: 2,
         has_more: false,
@@ -1267,6 +1278,7 @@ describe('retained inactive projection windows (#1183)', () => {
       const openTopicMsg: Message = { ...channelMsg('A', 2, 'T1'), body: 'pre-revoke open topic body' }
       const otherTopicMsg: Message = { ...channelMsg('A', 3, 'T2'), body: 'pre-revoke other topic body' }
       c.topicsApi.listTimeline.mockResolvedValueOnce(ok({
+        authors: { identities: [] },
         history_generation: GEN,
         as_of_seq: 3,
         has_more: false,
@@ -1350,6 +1362,7 @@ describe('retained inactive projection windows (#1183)', () => {
       expect(c.topics.get('A').topic('T1').messages).toEqual([])
       expect(c.topics.get('A').lines).toEqual([])
       freshPage.resolve(ok({
+        authors: { identities: [] },
         history_generation: GEN,
         as_of_seq: 10,
         has_more: false,
@@ -1370,6 +1383,7 @@ describe('retained inactive projection windows (#1183)', () => {
       const mainMsg: Message = { ...channelMsg('A', 1), body: 'pre-revoke main body' }
       const topicMsg: Message = { ...channelMsg('A', 2, 'T1'), body: 'pre-revoke topic body' }
       c.topicsApi.listTimeline.mockResolvedValueOnce(ok({
+        authors: { identities: [] },
         history_generation: GEN,
         as_of_seq: 2,
         has_more: false,
@@ -1442,6 +1456,7 @@ describe('retained inactive projection windows (#1183)', () => {
       // Re-grant reopens fresh authorized reads.
       const freshMsg: Message = { ...channelMsg('A', 10), body: 'post-regrant' }
       c.topicsApi.listTimeline.mockResolvedValueOnce(ok({
+        authors: { identities: [] },
         history_generation: GEN,
         as_of_seq: 10,
         has_more: false,
@@ -1462,6 +1477,7 @@ describe('retained inactive projection windows (#1183)', () => {
     try {
       const topicMsg: Message = { ...channelMsg('A', 2, 'T1'), body: 'pending topic body' }
       c.topicsApi.listTimeline.mockResolvedValueOnce(ok({
+        authors: { identities: [] },
         history_generation: GEN,
         as_of_seq: 2,
         has_more: false,
@@ -1570,6 +1586,7 @@ describe('retained inactive projection windows (#1183)', () => {
       // Re-grant clears the per-Channel revoke even when no window existed.
       const freshMsg: Message = { ...channelMsg('A', 10), body: 'regranted' }
       c.topicsApi.listTimeline.mockResolvedValueOnce(ok({
+        authors: { identities: [] },
         history_generation: GEN,
         as_of_seq: 10,
         has_more: false,
@@ -1590,6 +1607,7 @@ describe('retained inactive projection windows (#1183)', () => {
     try {
       const openTopicMsg: Message = { ...channelMsg('A', 2, 'T1'), body: 'frozen topic body' }
       c.topicsApi.listTimeline.mockResolvedValueOnce(ok({
+        authors: { identities: [] },
         history_generation: GEN,
         as_of_seq: 2,
         has_more: false,
@@ -1653,6 +1671,7 @@ describe('retained inactive projection windows (#1183)', () => {
 
       const freshMsg: Message = { ...channelMsg('A', 20, null, GEN_2), body: 'post-c9-regrant' }
       c.topicsApi.listTimeline.mockResolvedValueOnce(ok({
+        authors: { identities: [] },
         history_generation: GEN_2,
         as_of_seq: 20,
         has_more: false,
@@ -1759,6 +1778,7 @@ describe('retained inactive projection windows (#1183)', () => {
     try {
       const openTopicMsg: Message = { ...channelMsg('A', 2, 'T1'), body: 'frozen across versionEpoch' }
       c.topicsApi.listTimeline.mockResolvedValueOnce(ok({
+        authors: { identities: [] },
         history_generation: GEN,
         as_of_seq: 2,
         has_more: false,
@@ -1805,6 +1825,7 @@ describe('retained inactive projection windows (#1183)', () => {
     const c = topicClient()
     try {
       c.topicsApi.listTimeline.mockResolvedValueOnce(ok({
+        authors: { identities: [] },
         history_generation: GEN,
         as_of_seq: 2,
         has_more: false,
@@ -1968,6 +1989,7 @@ describe('retained inactive projection windows (#1183)', () => {
     })
     try {
       net.timelines.c1 = ok({
+        authors: { identities: [] },
         history_generation: GEN,
         as_of_seq: 5,
         has_more: false,
@@ -2021,6 +2043,7 @@ describe('retained inactive projection windows (#1183)', () => {
       const t2m5 = channelMsg('A', 5, 'T2')
       c.topicsApi.listTimeline.mockImplementation((async (ch = 'A') => ch === 'A'
         ? ok({
+            authors: { identities: [] },
             history_generation: GEN,
             as_of_seq: 5,
             has_more: false,
@@ -2129,6 +2152,7 @@ describe('retained inactive projection windows (#1183)', () => {
     })
     try {
       net.timelines.c1 = ok({
+        authors: { identities: [] },
         history_generation: GEN,
         as_of_seq: 5,
         has_more: false,
@@ -2181,6 +2205,7 @@ describe('retained inactive projection windows (#1183)', () => {
       const deletedLatest = { ...channelMsg('A', 5, 'T1'), body: 'will be deleted' }
       c.topicsApi.listTimeline.mockImplementation((async (ch = 'A') => ch === 'A'
         ? ok({
+            authors: { identities: [] },
             history_generation: GEN,
             as_of_seq: 5,
             has_more: false,
@@ -2238,6 +2263,7 @@ describe('retained inactive projection windows (#1183)', () => {
       const t2Msg = { ...channelMsg('A', 5, 'T2'), body: 'surviving T2' }
       c.topicsApi.listTimeline.mockImplementation((async (ch = 'A') => ch === 'A'
         ? ok({
+            authors: { identities: [] },
             history_generation: GEN,
             as_of_seq: 5,
             has_more: false,
@@ -2528,6 +2554,7 @@ describe('retained inactive projection windows (#1183)', () => {
     })
     try {
       net.timelines.c1 = ok({
+        authors: { identities: [] },
         history_generation: GEN,
         as_of_seq: 5,
         has_more: false,
@@ -2601,6 +2628,7 @@ describe('retained inactive projection windows (#1183)', () => {
       const delayed404 = deferred<Result<TopicSummaryResponse>>()
       c.topicsApi.listTimeline.mockImplementation((async (ch = 'A') => ch === 'A'
         ? ok({
+            authors: { identities: [] },
             history_generation: GEN,
             as_of_seq: 5,
             has_more: false,

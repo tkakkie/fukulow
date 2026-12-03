@@ -12,7 +12,8 @@ use crate::{
 };
 
 use super::{
-    ChannelList, MessageError, TimelinePage, authors::AuthorIdentities, no_store_json, unread,
+    ChannelList, MessageError, authors::AuthorIdentities, no_store_json,
+    topics::TimelineProjection, unread,
 };
 
 mod snapshot;
@@ -28,7 +29,7 @@ pub struct StartupQuery {
 pub struct StartupTimeline {
     pub channel_id: Uuid,
     /// The initial subscription resumes from this page's generation and event watermark.
-    pub page: TimelinePage,
+    pub page: TimelineProjection,
     pub authors: AuthorIdentities,
 }
 

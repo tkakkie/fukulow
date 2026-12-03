@@ -242,6 +242,7 @@ it('Move refetches source and destination Topic counts once despite repeats', as
     const after = source ? [resident] : [...chain.map(m => ({ ...m, topic_id: topic, version: 11 })), resident]
     const snapshot = (as_of_seq: number, messages: Message[]) => ok({ history_generation: generation, as_of_seq, messages, has_more: false })
     c.topicsApi.listTimeline.mockImplementation(async () => ok({
+      authors: { identities: [] },
       history_generation: generation, as_of_seq: 10, items: [], has_more: false,
     }))
     c.topicsApi.listTopicMessages.mockResolvedValueOnce(snapshot(10, before)).mockResolvedValueOnce(snapshot(11, after))
@@ -273,6 +274,7 @@ it('Move refetches source and destination Topic counts once despite repeats', as
       const move = { ...moveEvent(11), source_topic_id: 'source' }
       const late = { ...moveEvent(9), destination_topic_id: 'source' }
       c.topicsApi.listTimeline.mockResolvedValueOnce(ok({
+        authors: { identities: [] },
         history_generation: generation, as_of_seq: 11, items: [], has_more: false,
       }))
       c.listMessages.mockResolvedValue(snapshot(11, []))

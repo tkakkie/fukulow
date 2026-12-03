@@ -40,6 +40,7 @@ mod mentions;
 mod move_topic;
 mod notification;
 mod observability;
+mod reconnect_probe;
 mod replies;
 mod roles;
 mod round_trips;
