@@ -24,7 +24,7 @@ test('production pagination consumes the lookahead once and uses the twentieth k
   assert.deepEqual(result.ids, lines.map(line => line.split('|')[0]));
   const executions = calls.filter(line => line.startsWith('EXECUTE'));
   assert.equal(executions.length, 2);
-  assert.ok(executions[0].includes("'API', ARRAY['開発','API']"));
+  assert.ok(executions[0].includes("ARRAY['API','開発']::text[], ARRAY['開発','API']"));
   assert.ok(executions[1].includes(`'${at}', '${uuid(11)}', 20`));
   const duplicate = scriptedPages([lines.join('\n'), lines[19]]);
   assert.ok((await allPages(duplicate.app, [1, 2], '開発 API')).paginationError);

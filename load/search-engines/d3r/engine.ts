@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
 import { literal, org } from '../seed.ts';
 import {
-  begin, firstPosition, genericPlan, normalization, pageSize, scopeContext, scopeSql,
-  searchTimeout, shortError, term, tokens, type Actor, type Context, type Position, type Row,
+  begin, drivingCandidates, firstPosition, genericPlan, normalization, pageSize, scopeContext, scopeSql,
+  searchTimeout, shortError, tokens, type Actor, type Context, type Position, type Row,
 } from './path.ts';
 
 export type Sql = (text: string) => Promise<string>;
 const preparedName = 'd3r_page';
 export const prepare = (page: string) =>
-  `PREPARE ${preparedName}(uuid, uuid[], text, text[], text, uuid, bigint) AS ${page};`;
+  `PREPARE ${preparedName}(uuid, uuid[], text[], text[], text, uuid, bigint) AS ${page};`;
 const explainPrefix = 'EXPLAIN (ANALYZE, BUFFERS, SETTINGS, VERBOSE, FORMAT JSON)';
 
 export async function transaction(sql: Sql, actor: Actor, raw: string,
@@ -23,15 +23,16 @@ SELECT to_json(normalized) FROM (${normalization(raw)}) q;`);
   const [scope, query] = result.split('\n').slice(-2);
   const [scopes, current]: [string[], boolean] = JSON.parse(scope);
   const words = tokens(JSON.parse(query));
-  const probe = term(words);
-  return {scopes, words, probe, organization: org(actor[0]), rejection: !current
-    ? 'organization_unavailable' : probe === null ? shortError : null};
+  const candidates = drivingCandidates(words);
+  return {scopes, words, candidates, organization: org(actor[0]), rejection: !current
+    ? 'organization_unavailable' : candidates.length === 0 ? shortError : null};
 }
 
 type Transaction = Awaited<ReturnType<typeof transaction>>;
 export function execute(tx: Transaction, [at, id]: Position, explain = false) {
-  assert.ok(!tx.rejection && tx.probe !== null && tx.scopes.length);
-  const params = [literal(tx.organization), literal(`{${tx.scopes.join(',')}}`), literal(tx.probe),
+  assert.ok(!tx.rejection && tx.candidates.length && tx.scopes.length);
+  const params = [literal(tx.organization), literal(`{${tx.scopes.join(',')}}`),
+    `ARRAY[${tx.candidates.map(literal).join(',')}]::text[]`,
     `ARRAY[${tx.words.map(literal).join(',')}]::text[]`, literal(at), literal(id), pageSize];
   return `${explain ? explainPrefix + ' ' : ''}EXECUTE ${preparedName}(${params.join(', ')});`;
 }
@@ -69,6 +70,7 @@ export async function allPages(sql: Sql, actor: Actor, raw: string,
 
 type Plan = {
   'Node Type': string;
+  'Subplan Name'?: string;
   'Relation Name'?: string;
   'Index Name'?: string;
   'Actual Loops': number;
@@ -76,7 +78,9 @@ type Plan = {
 };
 
 export function planFacts(explain: [{Plan: Plan; 'Execution Time': number}]) {
-  const flatten = (node: Plan): Plan[] => [node, ...(node.Plans ?? []).flatMap(flatten)];
+  // Selection counts alone cannot satisfy the page lookup check.
+  const flatten = (node: Plan): Plan[] =>
+    node['Subplan Name'] === 'CTE driving' ? [] : [node, ...(node.Plans ?? []).flatMap(flatten)];
   const nodes = flatten(explain[0].Plan);
   assert.ok(Number.isFinite(explain[0]['Execution Time']));
   return {

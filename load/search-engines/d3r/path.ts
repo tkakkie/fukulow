@@ -31,6 +31,7 @@ const authSource = readSource(sources.auth);
 export const pageSize = Number(required(/const PAGE_SIZE: usize = (\d+);/, searchSource));
 export const shortError = required(/fn query_too_short\(\)[\s\S]*?ApiError\(StatusCode::BAD_REQUEST, "([^"]+)"/, searchSource);
 const minimumScalars = Number(required(/\.filter\(\|token\| token\.chars\(\)\.count\(\) >= (\d+)\)/, engineSource));
+const candidateLimit = Number(required(/const DRIVING_CANDIDATE_LIMIT: usize = (\d+);/, engineSource));
 export const actors = [1, 2, 3, 4, 5, 6] as const;
 export const firstPosition = ['infinity', 'ffffffff-ffff-ffff-ffff-ffffffffffff'] as const;
 export type Position = readonly [at: string, id: string];
@@ -48,14 +49,27 @@ export function tokens(normalized: string) {
   return normalized.split(/\p{White_Space}+/u).filter(Boolean);
 }
 
-export function term(words: string[]) {
+export function drivingCandidates(words: string[]) {
+  const tokens = words.map(word => [...word]);
   let longest: string[] = [];
-  for (const word of words) {
-    const scalars = [...word];
-    // Rust Iterator::max_by_key takes the last tied maximum.
+  const tails: string[] = [];
+  const bigrams: string[] = [];
+  const remaining: {gram: string; digit: boolean; spacing: number; token: number; position: number}[] = [];
+  for (const [token, scalars] of tokens.entries()) {
     if (scalars.length >= longest.length) longest = scalars;
+    if (scalars.length === 2) bigrams.push(scalars.join(''));
+    if (scalars.length >= 3) tails.push(scalars.slice(-3).join(''));
+    for (let position = 0; position < scalars.length - 3; position++) {
+      const gram = scalars.slice(position, position + 3).join('');
+      remaining.push({gram, digit: /[0-9]/.test(gram), spacing: position ? position & -position : Infinity,
+        token, position});
+    }
   }
-  return longest.length < minimumScalars ? null : longest.slice(0, 3).join('');
+  if (longest.length < minimumScalars) return [];
+  remaining.sort((a, b) => Number(b.digit) - Number(a.digit) || b.spacing - a.spacing ||
+    a.token - b.token || a.position - b.position);
+  return [...new Set([longest.slice(0, 3).join(''), ...tails, ...bigrams, ...remaining.map(row => row.gram)])]
+    .slice(0, candidateLimit);
 }
 
 const whitespaces = Array.from({length: 0x3001}, (_, i) => String.fromCodePoint(i))
@@ -93,7 +107,7 @@ export function normalization(raw: string) {
 }
 
 // pgbench uses bound psql variables in prepared mode. Its tokenization uses
-// the same scalar whitespace set and last-longest tie break as the Rust path.
+// the same scalar whitespace set and candidate order as the Rust path.
 // pgbench in prepared mode turns every `:name`, even inside a string literal,
 // into a parameter, so the page's to_char format (HH24:MI:SS) would gain
 // untyped parameters. Spell its colons as chr(58): the constant folds at plan
@@ -109,7 +123,7 @@ export const pgbenchFormat = (page: string) => {
 
 export function benchmarkScript(page: string, raw: string, recordOutcome = false) {
   const boundPage = pgbenchFormat(page).replace(/\$([1-7])\b/g, (_, n: string) =>
-    [':organization', ':scopes', ':term', ':tokens', ':before_at', ':before_id', ':size::bigint'][Number(n) - 1]);
+    [':organization', ':scopes', ':driving_candidates', ':tokens', ':before_at', ':before_id', ':size::bigint'][Number(n) - 1]);
   return `${begin}
 ${scopeContext(1)}
 ${searchTimeout}
@@ -125,13 +139,30 @@ WITH normalized AS MATERIALIZED (
   WHERE token <> ''
 ), longest AS (
   SELECT token FROM words ORDER BY char_length(token) DESC, position DESC LIMIT 1
+), grams AS (
+  SELECT left(token, 3) AS gram, 0 AS priority, false AS digit, 0 AS spacing,
+    0 AS token_position, 0 AS scalar_position
+  FROM longest WHERE char_length(token) >= ${minimumScalars}
+  UNION ALL
+  SELECT right(token, 3), 1, false, 0, position, 0 FROM words WHERE char_length(token) >= 3
+  UNION ALL
+  SELECT token, 2, false, 0, position, 0 FROM words WHERE char_length(token) = 2
+  UNION ALL
+  SELECT gram, 3, gram COLLATE pg_catalog."C" ~ '[0-9]',
+    CASE WHEN start = 0 THEN 2147483647 ELSE start & -start END, position, start
+  FROM words CROSS JOIN LATERAL generate_series(0, char_length(token) - 4) AS starts(start)
+  CROSS JOIN LATERAL (SELECT substr(token, start + 1, 3) AS gram) candidate
+), distinct_grams AS (
+  SELECT DISTINCT ON (gram COLLATE pg_catalog."C") grams.* FROM grams
+  ORDER BY gram COLLATE pg_catalog."C", priority, digit DESC, spacing DESC, token_position, scalar_position
 )
 SELECT (:current_member::int = 1 AND cardinality(:scopes::uuid[]) > 0
     AND coalesce((SELECT char_length(token) >= ${minimumScalars} FROM longest), false))::int AS run_page,
   CASE WHEN :current_member::int = 0 THEN 'organization_unavailable'
        WHEN NOT coalesce((SELECT char_length(token) >= ${minimumScalars} FROM longest), false) THEN '${shortError}'
        ELSE 'accepted' END AS outcome,
-  coalesce((SELECT left(token, 3) FROM longest), '') AS term,
+  ARRAY(SELECT gram FROM distinct_grams
+        ORDER BY priority, digit DESC, spacing DESC, token_position, scalar_position LIMIT ${candidateLimit}) AS driving_candidates,
   ARRAY(SELECT token FROM words ORDER BY position) AS tokens,
   '${org(1)}' AS organization, '${firstPosition[0]}' AS before_at,
   '${firstPosition[1]}' AS before_id, ${pageSize} AS size \\gset

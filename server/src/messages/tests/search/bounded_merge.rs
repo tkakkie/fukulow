@@ -1,30 +1,24 @@
 use super::*;
+use crate::messages::search::d3r::driving_candidates;
 use sqlx::PgConnection;
 
-const PAGE: &str = include_str!("../../search/page.sql");
+pub(super) const PAGE: &str = include_str!("../../search/page.sql");
 const REFERENCE: &str = include_str!("page_reference.sql");
-const LIMIT: usize = 20;
-type Row = (Uuid, String);
+pub(super) const LIMIT: usize = 20;
+pub(super) type Row = (Uuid, String);
 
-async fn query_page(
+pub(super) async fn query_page(
     tx: &mut PgConnection,
-    sql: &str,
     org: Uuid,
     scope: &[Uuid],
     tokens: &[&str],
+    candidates: &[&str],
     before: (&str, Uuid),
 ) -> Result<Vec<Row>, sqlx::Error> {
-    let term: String = tokens
-        .iter()
-        .max_by_key(|token| token.chars().count())
-        .unwrap()
-        .chars()
-        .take(3)
-        .collect();
-    sqlx::query_as(sql)
+    sqlx::query_as(PAGE)
         .bind(org)
         .bind(scope)
-        .bind(term)
+        .bind(candidates)
         .bind(tokens)
         .bind(before.0)
         .bind(before.1)
@@ -33,8 +27,40 @@ async fn query_page(
         .await
 }
 
-async fn compare_pages(f: &Fixture, scope: &[Uuid], query: &str, total: usize) {
+pub(super) async fn reference_page(
+    tx: &mut PgConnection,
+    org: Uuid,
+    scope: &[Uuid],
+    tokens: &[&str],
+    default: &str,
+    before: (&str, Uuid),
+) -> Result<Vec<Row>, sqlx::Error> {
+    sqlx::query_as(REFERENCE)
+        .bind(org)
+        .bind(scope)
+        .bind(default)
+        .bind(tokens)
+        .bind(before.0)
+        .bind(before.1)
+        .bind(LIMIT as i64)
+        .fetch_all(tx)
+        .await
+}
+
+pub(super) fn ranked<'a>(tokens: &[&'a str]) -> Vec<&'a str> {
+    driving_candidates(
+        tokens,
+        tokens
+            .iter()
+            .copied()
+            .max_by_key(|word| word.chars().count())
+            .unwrap(),
+    )
+}
+
+pub(super) async fn compare_pages(f: &Fixture, scope: &[Uuid], query: &str, total: usize) {
     let tokens: Vec<_> = query.split_whitespace().collect();
+    let candidates = ranked(&tokens);
     let history = crate::database::organization_read_only(&f.pools.app, f.org, async |tx| {
         sqlx::query("SET LOCAL plan_cache_mode = force_generic_plan")
             .execute(&mut *tx)
@@ -42,8 +68,8 @@ async fn compare_pages(f: &Fixture, scope: &[Uuid], query: &str, total: usize) {
         let mut history: Vec<Vec<Row>> = Vec::new();
         let mut before = ("infinity", Uuid::max());
         loop {
-            let expected = query_page(tx, REFERENCE, f.org, scope, &tokens, before).await?;
-            let actual = query_page(tx, PAGE, f.org, scope, &tokens, before).await?;
+            let expected = reference_page(tx, f.org, scope, &tokens, candidates[0], before).await?;
+            let actual = query_page(tx, f.org, scope, &tokens, &candidates, before).await?;
             assert_eq!(actual, expected, "{query}, before {before:?}");
             let last_page = expected.len() <= LIMIT;
             history.push(expected.into_iter().take(LIMIT).collect());
@@ -98,6 +124,7 @@ async fn compare_fixture(f: &Fixture, scope: &[Uuid], churned: bool) {
         ("api", if churned { 171 } else { 81 }),
         ("開発", if churned { 126 } else { 81 }),
         ("開発 ticket42", 72),
+        ("ticket42 開発", 72),
         ("unmatched", 0),
     ] {
         compare_pages(f, scope, query, total).await;
@@ -159,7 +186,7 @@ async fn needle_plan(f: &Fixture) -> Value {
         .await?;
         let sql = format!(
             "EXPLAIN (ANALYZE, FORMAT JSON) EXECUTE search_bound(
-                    '{}', '{{{}}}', 'nee', '{{needle}}', 'infinity', '{}', {LIMIT})",
+                    '{}', '{{{}}}', '{{nee}}', '{{needle}}', 'infinity', '{}', {LIMIT})",
             f.org,
             f.public,
             Uuid::max(),
@@ -234,4 +261,5 @@ async fn search_fallback_matches_previous_query_for_224_channels_with_heavy_reje
         bulk(&f, channel, 2..=24, "ticket4 ticket2", "1 minute", false).await;
     }
     compare_pages(&f, &scope, "開発 ticket42", 23).await;
+    compare_pages(&f, &scope, "ticket42 開発", 23).await;
 }

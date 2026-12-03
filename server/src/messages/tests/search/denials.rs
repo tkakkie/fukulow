@@ -367,3 +367,152 @@ async fn search_body_fetch_rechecks_visibility_and_deletion_independently_of_can
         actor.to_string()
     );
 }
+
+async fn driving_for_member(f: &Fixture, actor: Uuid) -> String {
+    use super::{
+        bounded_merge::ranked,
+        driving_term::{FIRST, selection},
+    };
+
+    let tokens = ["開発", "ticket42"];
+    let candidates = ranked(&tokens);
+    crate::database::organization_read_only(&f.pools.app, f.org, async |tx| {
+        let scopes: Vec<_> = crate::channels::search_scopes(tx, f.org, (actor, 0), None)
+            .await?
+            .unwrap()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        selection(tx, f.org, &scopes, &tokens, &candidates, FIRST)
+            .await
+            .map(|(term, _)| term)
+    })
+    .await
+    .unwrap()
+}
+
+async fn seed_driving_denial(f: &Fixture) -> Uuid {
+    let hit = id(&f.post(f.public, "開発 ticket42").await);
+    f.post(f.public, "開発 ticket4").await;
+    hit
+}
+
+#[fukulow_test::test]
+async fn search_driving_ignores_nonmember_private_channel_terms(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    let hit = seed_driving_denial(&f).await;
+    let actor = Uuid::new_v4();
+    let token = member(&f.pools.admin, f.org, actor).await;
+    assert_eq!(driving_for_member(&f, actor).await, "t42");
+    let private = f.channel(true).await;
+    f.post(private, "t42").await;
+    let private_hit = id(&f.post(private, "開発 ticket42").await);
+    assert_eq!(driving_for_member(&f, actor).await, "t42");
+    assert_eq!(
+        ids(&page(&f, &token, "開発 ticket42", None, None).await),
+        [hit]
+    );
+
+    grant(&f.pools.admin, f.org, private, actor).await;
+    assert_eq!(driving_for_member(&f, actor).await, "tic");
+    assert_eq!(
+        ids(&page(&f, &token, "開発 ticket42", None, None).await),
+        [private_hit, hit]
+    );
+}
+
+#[fukulow_test::test]
+async fn search_driving_ignores_other_dm_terms(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    let hit = seed_driving_denial(&f).await;
+    let actor = Uuid::new_v4();
+    let token = member(&f.pools.admin, f.org, actor).await;
+    assert_eq!(driving_for_member(&f, actor).await, "t42");
+
+    let peer = Uuid::new_v4();
+    member(&f.pools.admin, f.org, peer).await;
+    let response = request(
+        &f.app,
+        "POST",
+        "/api/v1/dms",
+        &f.token,
+        json!({"member_id":peer}),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let dm = id(&body(response).await);
+    f.post(dm, "t42").await;
+    let dm_hit = id(&f.post(dm, "開発 ticket42").await);
+    assert_eq!(driving_for_member(&f, actor).await, "t42");
+    assert_eq!(
+        ids(&page(&f, &token, "開発 ticket42", None, None).await),
+        [hit]
+    );
+    assert_eq!(driving_for_member(&f, f.author).await, "tic");
+    assert_eq!(
+        ids(&page(&f, &f.token, "開発 ticket42", None, None).await),
+        [dm_hit, hit]
+    );
+}
+
+#[fukulow_test::test]
+async fn search_driving_ignores_foreign_terms_at_the_same_channel_id(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    let hit = seed_driving_denial(&f).await;
+    assert_eq!(driving_for_member(&f, f.author).await, "t42");
+
+    let org = organization(&f.pools.admin).await;
+    let actor = Uuid::new_v4();
+    let token = member(&f.pools.admin, org, actor).await;
+    channel(&f.pools.admin, org, f.public, actor, false).await;
+    for text in ["t42", "開発 ticket42"] {
+        sent(&f.app, &token, f.public, input(Uuid::new_v4(), text)).await;
+    }
+    assert_eq!(driving_for_member(&f, f.author).await, "t42");
+    assert_eq!(
+        ids(&page(&f, &f.token, "開発 ticket42", None, None).await),
+        [hit]
+    );
+
+    use super::{
+        bounded_merge::ranked,
+        driving_term::{FIRST, selection},
+    };
+    let tokens = ["開発", "ticket42"];
+    let candidates = ranked(&tokens);
+    crate::database::organization_read_only(&f.pools.app, org, async |tx| {
+        let scope = [f.public];
+        assert_eq!(
+            selection(tx, org, &scope, &tokens, &candidates, FIRST)
+                .await?
+                .0,
+            "tic"
+        );
+        assert_eq!(
+            selection(tx, f.org, &scope, &tokens, &candidates, FIRST)
+                .await?
+                .0,
+            "tic"
+        );
+        Ok::<_, sqlx::Error>(())
+    })
+    .await
+    .unwrap();
+}
+
+#[fukulow_test::test]
+async fn search_empty_scope_skips_the_driving_statement(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    let guest = Uuid::new_v4();
+    let token = member(&f.pools.admin, f.org, guest).await;
+    role(&f.pools.admin, f.org, guest, "guest").await;
+    f.post(f.public, "開発 ticket42").await;
+    let mut blocker = f.pools.admin.begin().await.unwrap();
+    sqlx::query("LOCK TABLE message_search_terms IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+    let response = page(&f, &token, "開発 ticket42", None, None).await;
+    assert!(ids(&response).is_empty());
+    assert!(response["next_cursor"].is_null());
+}
