@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { allowedCpus, cpuList } from '../../../load/harness-core/cpusets.ts'
 import { sets796 } from '../../../load/harness-core/frequency-layout.ts'
@@ -56,7 +57,7 @@ export function requireLauncher(root: string) {
 export function externalPath(root: string, path: string, fresh = false) {
   if (!isAbsolute(path)) throw new Error('Expected an absolute pilot path')
   const real = fresh ? join(realpathSync(dirname(path)), relative(dirname(path), path)) : realpathSync(path)
-  const fromRoot = relative(root, real)
+  const fromRoot = relative(realpathSync(root), real)
   if (!fromRoot.startsWith('../')) throw new Error('Pilot paths must be outside the worktree')
   if (fresh && existsSync(real)) throw new Error('Pilot output must be a new directory')
   return real
@@ -66,10 +67,18 @@ export function verifyImage(inspect = imageId) {
   if (inspect(parentImage, parentSha) !== parentImageId) throw new Error('Pinned P image ID mismatch')
 }
 
-export function verifyBrowserPackage() {
+export function readPilotPins(root: string, config: string): Pins {
+  const pins = parsePins(JSON.parse(readFileSync(externalPath(root, config), 'utf8')))
+  pins.parentSource = externalPath(root, pins.parentSource)
+  verifyBrowser(root, pins.browserSha256)
+  return pins
+}
+
+function verifyBrowser(root: string, expected: string) {
   const require = createRequire(import.meta.url)
   const pkg = require('@playwright/test/package.json')
-  const manifest = join(dirname(require.resolve('playwright-core/package.json')), 'browsers.json')
+  const playwrightCore = dirname(require.resolve('playwright-core/package.json'))
+  const manifest = join(playwrightCore, 'browsers.json')
   const { browsers } = JSON.parse(readFileSync(manifest, 'utf8')) as {
     browsers: { name: string; revision: string; browserVersion: string }[]
   }
@@ -77,6 +86,13 @@ export function verifyBrowserPackage() {
   if (pkg.version !== '1.65.1' || shell?.revision !== '1255' || shell.browserVersion !== browserVersion) {
     throw new Error('Use the pinned Playwright 1.65.1 Chromium headless shell revision 1255')
   }
+
+  const override = process.env.PLAYWRIGHT_BROWSERS_PATH
+  const cache = override === '0' ? join(playwrightCore, '.local-browsers') :
+    override || join(process.env.XDG_CACHE_HOME || join(homedir(), '.cache'), 'ms-playwright')
+  const executable = resolve(process.env.INIT_CWD || root, cache, `chromium_headless_shell-${shell.revision}`,
+    'chrome-headless-shell-linux64', 'chrome-headless-shell')
+  if (sha256File(executable) !== expected) throw new Error(`Pinned Chromium executable hash mismatch: ${executable}`)
 }
 
 export function verifyReceiveArtifacts(root: string, pins: Pins) {

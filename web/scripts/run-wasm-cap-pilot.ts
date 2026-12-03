@@ -1,6 +1,6 @@
 // #1308 diagnostic P/P only. Run --plan for the frozen schedule.
 import { spawn } from 'node:child_process'
-import { closeSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs'
+import { closeSync, mkdirSync, openSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { pinned } from '../../load/harness-core/cpusets.ts'
@@ -8,7 +8,7 @@ import { measurementSlice, sets796 } from '../../load/harness-core/frequency-lay
 import { stamp, writeRecord } from './wasm-cap-pilot/artifacts.ts'
 import { runPilotBlocks, type Worker } from './wasm-cap-pilot/blocks.ts'
 import { writeCoverage } from './wasm-cap-pilot/coverage.ts'
-import { assertHousekeeping, externalPath, parsePins, requireLauncher, verifyBrowserPackage, verifyImage, verifyReceiveArtifacts, type Pins } from './wasm-cap-pilot/pins.ts'
+import { assertHousekeeping, externalPath, readPilotPins, requireLauncher, verifyImage, verifyReceiveArtifacts, type Pins } from './wasm-cap-pilot/pins.ts'
 import { browserVersion, parentImage, parentImageId, parentSha, pilotPlan } from './wasm-cap-pilot/plan.ts'
 import { createObserver } from './wasm-cap-pilot/validity.ts'
 import type { Job } from './wasm-cap-pilot/worker.ts'
@@ -26,6 +26,13 @@ export function parsePilotArgs(args: string[]): { mode: '--plan' } | {
   throw new Error('Usage: --plan | --pilot[-rehearsal] <pins.json> <fresh-output>')
 }
 
+export function workerScopeArgs(sequence: number, command: string[]) {
+  return [
+    '--scope', '--quiet', '--collect', '--no-ask-password', `--slice=${measurementSlice}`,
+    `--unit=fukulow668-1308-client-${process.pid}-${sequence}.scope`, '--', ...command,
+  ]
+}
+
 function worker(pins: Pins): Worker {
   let sequence = 0
   return async (out, unit) => {
@@ -41,10 +48,7 @@ function worker(pins: Pins): Worker {
     const fd = openSync(join(out, 'worker.log'), 'wx')
     try {
       return await new Promise((resolve, reject) => {
-        const child = spawn('systemd-run', [
-          '--scope', '--quiet', '--collect', '--no-ask-password', `--slice=${measurementSlice}`,
-          `--unit=fukulow1308-client-${process.pid}-${++sequence}.scope`, '--', ...command,
-        ], { cwd: root, stdio: ['ignore', fd, fd] })
+        const child = spawn('systemd-run', workerScopeArgs(++sequence, command), { cwd: root, stdio: ['ignore', fd, fd] })
         child.once('error', reject)
         child.once('close', (code, signal) => resolve({ code, signal }))
       })
@@ -63,9 +67,7 @@ async function main() {
   requireLauncher(root)
   assertHousekeeping()
   const out = externalPath(root, args.output, true)
-  const pins = parsePins(JSON.parse(readFileSync(externalPath(root, args.config), 'utf8')))
-  pins.parentSource = externalPath(root, pins.parentSource)
-  verifyBrowserPackage()
+  const pins = readPilotPins(root, args.config)
   verifyImage()
   verifyReceiveArtifacts(root, pins)
 

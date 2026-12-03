@@ -22,6 +22,14 @@ test('competing evidence must be contemporaneous on a reserved CPU and telemetry
   assert.deepEqual(externalReasons(window, [], []).map(item => item.reason), ['telemetry-gap'])
 })
 
+test('a short block requires usable telemetry on both sides of its window', () => {
+  const short = { start: window.start, end: { monoMs: 14_000, utc } }
+  assert.deepEqual(externalReasons(short, [0, 15_000], []), [])
+  assert.deepEqual(externalReasons(short, [], []).map(item => item.reason), ['telemetry-gap'])
+  assert.deepEqual(externalReasons(short, [0, 10_000], []).map(item => item.reason), ['telemetry-gap'])
+  assert.deepEqual(externalReasons(short, [10_000, 15_000], []).map(item => item.reason), ['telemetry-gap'])
+})
+
 test('malformed or partial external log entries fail closed', () => {
   assert.deepEqual(parseCompetition(JSON.stringify(competition(2, 5_000)) + '\n'), [competition(2, 5_000)])
   assert.throws(() => parseCompetition(JSON.stringify(competition(2, 5_000))), /Incomplete/)

@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync, symlinkSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { runInNewContext } from 'node:vm'
 import { formatHostBusy } from '../load/launcher/host-busy.ts'
-import { parsePilotArgs } from '../web/scripts/run-wasm-cap-pilot.ts'
+import { parsePilotArgs, workerScopeArgs } from '../web/scripts/run-wasm-cap-pilot.ts'
 import { cacheEvidence } from '../web/scripts/wasm-cap-pilot/paint.ts'
 import { assertLauncher, externalPath, parsePins, verifyImage } from '../web/scripts/wasm-cap-pilot/pins.ts'
 import { parentImage, parentImageId, parentSha, pilotPlan } from '../web/scripts/wasm-cap-pilot/plan.ts'
@@ -69,6 +70,24 @@ test('pilot requires the exact Ubuntu version and exclusive job claim', () => {
   assert.throws(() => assertLauncher({ ...base, claim: formatHostBusy('queue', ['pilot', 'other'], new Date(0), 'session') }), /exclusive/)
 })
 
+test('the generated worker scope argv is authorized by the #796 polkit rule', () => {
+  const source = readFileSync(new URL('../load/harness-core/boot-796/49-fukulow668-scopes.rules', import.meta.url), 'utf8')
+  type Action = { id: string; lookup: (name: string) => string | undefined }
+  let rule: ((action: Action, subject: { user: string }) => unknown) | undefined
+  const yes = Symbol('YES')
+  runInNewContext(source, { polkit: { Result: { YES: yes }, addRule: (fn: typeof rule) => { rule = fn } } })
+  assert.ok(rule)
+
+  const command = ['taskset', '-c', '8-13', process.execPath, 'worker.ts', 'job.json']
+  const argv = workerScopeArgs(1, command)
+  assert.ok(argv.includes('--scope'))
+  assert.deepEqual(argv.slice(argv.indexOf('--') + 1), command)
+  const unit = argv.find(arg => arg.startsWith('--unit='))?.slice('--unit='.length)
+  const details: Record<string, string | undefined> = { verb: 'start', unit }
+  assert.equal(rule({ id: 'org.freedesktop.systemd1.manage-units', lookup: name => details[name] },
+    { user: 'MEASUREMENT_USER' }), yes)
+})
+
 test('pilot refuses alternate arm pins, an unexpected P image and output reuse', () => {
   const pins = { parentSource: '/p', wasmSha256: '0'.repeat(64), glueSha256: '1'.repeat(64), browserSha256: '2'.repeat(64) }
   assert.deepEqual(parsePins(pins), pins)
@@ -86,8 +105,11 @@ test('pilot refuses alternate arm pins, an unexpected P image and output reuse',
   try {
     assert.throws(() => externalPath(root, dir, true), /new directory/)
     assert.throws(() => externalPath(root, join(root, 'unused-output'), true), /outside the worktree/)
-    symlinkSync(root, join(dir, 'linked-root'), 'dir')
-    assert.throws(() => externalPath(root, join(dir, 'linked-root', 'unused-output'), true), /outside the worktree/)
+    const linkedRoot = join(dir, 'linked-root')
+    symlinkSync(root, linkedRoot, 'dir')
+    assert.throws(() => externalPath(root, join(linkedRoot, 'unused-output'), true), /outside the worktree/)
+    assert.throws(() => externalPath(linkedRoot, join(root, 'AGENTS.md')), /outside the worktree/)
+    assert.throws(() => externalPath(linkedRoot, join(linkedRoot, 'unused-output'), true), /outside the worktree/)
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
 

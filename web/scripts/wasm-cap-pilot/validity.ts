@@ -32,8 +32,11 @@ export function externalReasons(window: Window, ticks: number[], competing: Comp
   const within = sorted.filter(tick => tick >= start && tick <= end)
   const before = sorted.findLast(tick => tick < start)
   const after = sorted.find(tick => tick > end)
-  const chain = [before ?? start, ...within, after ?? end]
+  const chain = [before, ...within, after].filter(tick => tick !== undefined)
   const reasons: Reject[] = []
+  if (before === undefined || after === undefined) {
+    reasons.push({ reason: 'telemetry-gap', evidence: `Missing usable telemetry at an edge of monotonic window ${start} to ${end} ms` })
+  }
   for (let i = 1; i < chain.length; i++) {
     if (chain[i] - chain[i - 1] > maxGapMs) {
       reasons.push({ reason: 'telemetry-gap', evidence: `No usable sample between monotonic ms ${chain[i - 1]} and ${chain[i]}` })
