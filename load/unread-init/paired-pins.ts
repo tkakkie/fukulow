@@ -2,6 +2,11 @@ import { arch, cpus, hostname, platform, release, totalmem } from 'node:os';
 import { isDeepStrictEqual } from 'node:util';
 import type { Arm, resolveArm } from './paired-arms.ts';
 
+export const pairedArmCommits = {
+  eager: '7631a6eb8ee5ee8f12271a067f447af57da04ee9',
+  d: 'c9b9296c9b1fc71d8f7f460e3fb82b02415fd773',
+} as const;
+
 export function hostFingerprint() {
   const processors = cpus();
   return { hostname: hostname(), platform: platform(), release: release(), arch: arch(), cpu: processors[0]?.model ?? null,

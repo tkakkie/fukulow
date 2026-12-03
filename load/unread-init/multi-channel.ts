@@ -6,6 +6,8 @@ import { accessChannelCount, channels } from './paired-rules.ts';
 import { documents } from './plans.ts';
 import { timedSender, warmSenderBaseline } from './sender-timing.ts';
 import { begin, mutation, revoke, senderStatement } from './sql.ts';
+import { captureRuntimeRole, multiSenderRoleKey, type FunctionTracking, type RuntimeRole } from './runtime-role.ts';
+import { enableFrontierTracking, frontierSnapshot } from './frontier-evidence.ts';
 
 interface FixtureChannel { id: string; fixtureIndex: number }
 interface ProbeChannel extends FixtureChannel { acquisitionIndex: number | null }
@@ -25,8 +27,8 @@ export function orderProbeChannels(point: Point, sorted: FixtureChannel[]): Prob
     : c.fixtureIndex === 1 ? 1 : null }));
 }
 
-export async function measureMultiChannel(db: Database, seed: string, point: Point) {
-  const name = 'multi_trial';
+export async function measureMultiChannel(db: Database, seed: string, point: Point, tracking: FunctionTracking = 'none') {
+  const name = tracking === 'pl' ? 'multi_frontier_trial' : 'multi_trial';
   const baselineName = 'multi_baseline';
   db.clone(name, seed);
   try {
@@ -37,19 +39,31 @@ export async function measureMultiChannel(db: Database, seed: string, point: Poi
     db.clone(baselineName, name);
     const baseline = new Session(db.name, baselineName);
     const baselines = new Map<number, number>();
+    const roles: Record<string, RuntimeRole> = {};
     try {
+      roles.multiSenderBaseline = await captureRuntimeRole(baseline, 'multiSenderBaseline');
       for (const target of targets) baselines.set(target.fixtureIndex, await warmSenderBaseline(baseline, statement(target)));
     } finally {
       await baseline.close();
       db.drop(baselineName);
     }
 
+    if (tracking === 'pl') enableFrontierTracking(db, name);
     const writer = new Session(db.name, name);
     const observer = new Session(db.name, name, 'postgres');
     const senders = targets.map(target => ({ target, session: new Session(db.name, name) }));
     try {
       await Promise.all([writer.query(`SET application_name='${multiWriter}';`),
         ...senders.map(({ session, target }) => session.query(`SET application_name='${multiSender(target.fixtureIndex)}';`))]);
+      const [multiWriterRole, ...senderRoles] = await Promise.all([
+        captureRuntimeRole(writer, 'multiWriter', tracking),
+        ...senders.map(async ({ target, session }) => {
+          const key = multiSenderRoleKey(target.fixtureIndex);
+          return [key, await captureRuntimeRole(session, key, tracking)] as const;
+        }),
+      ]);
+      Object.assign(roles, { multiWriter: multiWriterRole }, Object.fromEntries(senderRoles));
+      const frontierBefore = tracking === 'pl' ? await frontierSnapshot(observer) : undefined;
       const sampleLocks = async () => JSON.parse(await observer.query(probeLocksSql(channels))) as LockSample[];
       const first = targets.find(c => c.acquisitionIndex === 1);
       if (!first) throw new Error('missing first #135 Channel');
@@ -104,6 +118,11 @@ export async function measureMultiChannel(db: Database, seed: string, point: Poi
       }
       await writer.query('COMMIT;');
       const latencies = await sent;
+      let frontier;
+      if (frontierBefore) {
+        await writer.query('SELECT pg_stat_force_next_flush();');
+        frontier = { trackFunctions: multiWriterRole.trackFunctions, before: frontierBefore, after: await frontierSnapshot(observer) };
+      }
       const samples = targets.map((target, i): ChannelSender => {
         const baselineMs = baselines.get(target.fixtureIndex) ?? NaN;
         const latencyMs = latencies[i];
@@ -111,7 +130,7 @@ export async function measureMultiChannel(db: Database, seed: string, point: Poi
         return { ...target, latencyMs, baselineMs, addedWaitMs: latencyMs - baselineMs,
           observedWait: waiting.has(target.fixtureIndex) };
       });
-      return { samples, releaseLocks, acquired, allSendersReachedMs };
+      return { samples, roles, frontier, releaseLocks, acquired, allSendersReachedMs };
     } finally {
       await writer.close();
       await Promise.allSettled([observer.close(), ...senders.map(({ session }) => session.close())]);

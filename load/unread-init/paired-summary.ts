@@ -16,10 +16,12 @@ export const pairedLimitations = [
   'Artificial synchronisation before writer COMMIT can add sender wait that differs between Eager and D because lock hold patterns and acquisition order can differ. The multi-Channel sender gates measure wait under this synchronisation and do not establish production behaviour.',
 ] as const;
 
-export function pairedSummary(points: PointResult[], pilot: boolean, verdict: Verdict, elapsed: number, extension?: ExtensionLink) {
+export function pairedSummary(points: PointResult[], pilot: boolean, verdict: Verdict, elapsed: number,
+    extension?: ExtensionLink, rehearsalGate?: Verdict) {
   const rows = [
-    `# #1330 Eager vs D${pilot ? ' — DIAGNOSTIC / NOT EVIDENCE' : ''}`, '',
+    `# #1330 Eager vs D${rehearsalGate ? ' — REHEARSAL / NOT EVIDENCE' : pilot ? ' — DIAGNOSTIC / NOT EVIDENCE' : ''}`, '',
     `Overall gate: **${verdict}**. Completed ${points.length} matrix points in ${elapsed.toFixed(1)} s. See metadata.json for revision, SQL, host and Docker pins.`, '',
+    ...(rehearsalGate ? [`Rehearsal gate: **${rehearsalGate}** (app roles, frontier path, SQL oracle and read plans).`, ''] : []),
     '## Limitations', '',
     ...pairedLimitations.map(limitation => `- ${limitation}`), '',
     '## Scheduled looks', '',
@@ -42,6 +44,14 @@ export function pairedSummary(points: PointResult[], pilot: boolean, verdict: Ve
       `| ${point(p)} | sender added wait | ${cells(sender)} | ${status(sender.gate, sender.deltas.length)} |`,
       `| ${point(p)} | #135 hold lower end | ${arm(hold.lower.eager)} | ${arm(hold.lower.d)} | ${arm(hold.pairedDeltaLower.pairedDelta)} | bracket |`,
       `| ${point(p)} | #135 hold upper end | ${arm(hold.upper.eager)} | ${arm(hold.upper.d)} | ${arm(hold.pairedDeltaUpper.pairedDelta)} | ${status(hold.gate, hold.upper.deltas.length)} |`);
+  }
+  rows.push('', '## Eager function tracking diagnostic', '',
+    'Writer latency through COMMIT in milliseconds. The tracking-on column is a single evidence trial for each point. Only tracking-off pairs enter inference.', '',
+    '| Operation / Topics × Members | Evidence writer (pl) | Timed writer median (none) |',
+    '|---|---:|---:|');
+  for (const p of points) {
+    const { evidencePlMs, timedNoneMedianMs } = p.eagerTrackingDiagnostic;
+    rows.push(`| ${point(p)} | ${Number.isFinite(evidencePlMs) ? fmt(evidencePlMs) : '—'} | ${fmt(timedNoneMedianMs)} |`);
   }
   rows.push('', '## Multi-Channel sender probe', '',
     'Each arm runs a second access change in a fresh clone. Ten connected senders start together when PostgreSQL shows the first #135 request made by the access change. The writer submits COMMIT after all senders reach #135 or finish, so short mutations still overlap sender attempts. Raw trial artifacts retain each Channel’s sender latency, warm uncontended baseline, added wait, observed advisory wait and one-based writer acquisition index. Private control Channels have no writer acquisition index.', '',
@@ -83,7 +93,9 @@ export function pairedSummary(points: PointResult[], pilot: boolean, verdict: Ve
   }
   rows.push('', '## Correctness evidence', '',
     `Separate-transaction revoke/regrant gate: **${separateTransactionRace.verdict}**. Run the candidate integration test \`${separateTransactionRace.test}\` for race evidence.`, '',
-    '| Operation / Topics × Members | SQL oracle gate | Harness point verdict |', '|---|---|---|');
-  for (const p of points) rows.push(`| ${point(p)} | ${status(p.correctness, p.latency.deltas.length)}${p.mismatches.length ? ` (${JSON.stringify(p.mismatches)})` : ''} | ${p.verdict} |`);
+    'The pairs JSON records each timed workload session’s role and track_functions setting. Per-point frontier JSON records both writers’ before/after function counters from separate evidence clones for each arm. Extensions reuse the original frontier evidence.', '',
+    '| Operation / Topics × Members | Runtime role | Frontier path | SQL oracle gate | Harness point verdict |',
+    '|---|---|---|---|---|');
+  for (const p of points) rows.push(`| ${point(p)} | ${p.runtimeRole.verdict} | ${p.frontierPath.verdict} | ${status(p.correctness, p.latency.deltas.length)}${p.mismatches.length ? ` (${JSON.stringify(p.mismatches)})` : ''} | ${p.verdict} |`);
   return rows.join('\n') + '\n';
 }

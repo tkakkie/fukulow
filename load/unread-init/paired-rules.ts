@@ -26,19 +26,23 @@ export function armOrder(pointIndex: number, repeat: number): [Arm, Arm] {
   return (pointIndex + repeat) % 2 === 0 ? ['eager', 'd'] : ['d', 'eager'];
 }
 
-export function pairedEstimate(points: Point[], repeats: number, readRepetitions: number) {
+export function pairedEstimate(points: Point[], repeats: number, readRepetitions: number, collectFrontier = true) {
   const armTrials = 2 * points.length * repeats;
   const work = (p: Point) => p.topics * accessChannelCount(p);
-  const positionWrites = points.reduce((n, p) => n + (work(p) + accessChannelCount(p))
-    * p.members * (p.operation === 'regrant' ? 2 : 1), 0) * 2 * repeats;
+  const positionWritesPerRepeat = points.reduce((n, p) => n + (work(p) + accessChannelCount(p))
+    * p.members * (p.operation === 'regrant' ? 2 : 1), 0) * 2;
+  const positionWrites = positionWritesPerRepeat * repeats;
   const multiChannelTrials = armTrials;
   const multiChannelPositionWrites = positionWrites;
+  const frontierWriterTrials = collectFrontier ? points.length * 2 * 2 : 0;
+  const frontierPositionWrites = collectFrontier ? positionWritesPerRepeat * 2 : 0;
   // Historical #403 planning rates. Charge both arms at the Eager rate.
-  const writeSeconds = (positionWrites + multiChannelPositionWrites) / 40_000;
+  const writeSeconds = (positionWrites + multiChannelPositionWrites + frontierPositionWrites) / 40_000;
   const readSeconds = points.reduce((n, p) => n + Math.max(0.005, work(p) / 200_000) + 0.005, 0)
     * 4 * (readRepetitions + 1) * 2 * repeats;
-  const minutes = Math.ceil(((armTrials + multiChannelTrials) * 5 + writeSeconds + readSeconds) * 2 / 60);
-  return { pairs: armTrials / 2, armTrials, positionWrites, multiChannelTrials, multiChannelPositionWrites, minutes };
+  const minutes = Math.ceil(((armTrials + multiChannelTrials + frontierWriterTrials) * 5 + writeSeconds + readSeconds) * 2 / 60);
+  return { pairs: armTrials / 2, armTrials, positionWrites, multiChannelTrials, multiChannelPositionWrites,
+    frontierWriterTrials, frontierPositionWrites, minutes };
 }
 
 const sections = ['baselines', 'baseline/counts', 'baseline/projection', 'baseline/topic-positions',

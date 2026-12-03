@@ -6,12 +6,13 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { matrix, type Point } from './model.ts';
-import { loadExtension, planExtension, pointName, updatePoint, type ExtensionLink, type PairedResults } from './paired-extension.ts';
+import { loadExtension, planExtension as plan, pointName, updatePoint, type ExtensionLink, type PairedResults } from './paired-extension.ts';
 import { evaluatePoint, evaluateRun, type Trial, type TrialPair } from './paired-gates.ts';
 import { hostFingerprint, verifyRunPins, type DatabasePins, type LocalPins } from './paired-pins.ts';
 import { accessChannelCount, channels, fullMembers, fullReadRepetitions, fullTopics, lookSchedule } from './paired-rules.ts';
 import { pairedSummary } from './paired-summary.ts';
 import { readCells } from './reads.ts';
+import { pointFrontier, trialEvidence } from './fixtures/trial-evidence.ts';
 
 const readRepetitions = fullReadRepetitions;
 const points = matrix(fullTopics, fullMembers);
@@ -19,10 +20,18 @@ const selected = 5;
 const name = pointName(points[selected], selected);
 const other = 0;
 const initialLook = lookSchedule[0];
+const frontierFor = (source: PairedResults, key: string) => source.pointResults
+  .find(({ point }, index) => pointName(point, index) === key)?.frontierEvidence;
+
+function planExtension(source: PairedResults, names: string[], loadPairs: Parameters<typeof plan>[2],
+    loadFrontier: Parameters<typeof plan>[3] = key => frontierFor(source, key)) {
+  return plan(source, names, loadPairs, loadFrontier);
+}
 
 function pair(point: Point, repeat: number): TrialPair {
   const trial = (variant: Trial['variant']): Trial => ({
     ...point, repeat, variant, latencyMs: variant === 'eager' ? 10 : 5, walBytes: 10,
+    ...trialEvidence(),
     rows: 1, insertedRows: 1, buffers: 0, senderMs: variant === 'eager' ? 11 : 6, senderBaselineMs: 1,
     writerWal: { bytes: 10, records: 10, fpi: 0 }, holdMs: { lower: 1, upper: 1 }, flags: {},
     readSession: { cacheCondition: 'warm', preparedStatements: [] },
@@ -43,7 +52,7 @@ function originalRun() {
   allPairs[selected][0].d.multiChannelSenders[0].addedWaitMs = 2;
   for (const { eager, d } of allPairs[other]) d.latencyMs = eager.latencyMs + 1;
   const source: PairedResults = { complete: true, pilot: false, points, readRepetitions, look: initialLook, lookSchedule, channels,
-    pointResults: points.map((point, index) => evaluatePoint(point, allPairs[index], initialLook, readRepetitions)) };
+    pointResults: points.map((point, index) => evaluatePoint(point, allPairs[index], initialLook, readRepetitions, pointFrontier(point))) };
   return { source, load: (requested: string) => [...allPairs[points.map(pointName).indexOf(requested)]] };
 }
 
@@ -102,6 +111,34 @@ test('extension refuses historical trials without multi-Channel sender samples',
   assert.throws(() => planExtension(source, [name], () => historical), /missing multi-Channel sender samples/);
 });
 
+test('extension refuses missing trial evidence on both selected and carried points', () => {
+  const { source, load } = originalRun();
+  for (const index of [selected, other]) {
+    const changed = pointName(points[index], index);
+    const pairs = structuredClone(load(changed));
+    delete pairs[0].d.roles.senderBaseline;
+    assert.throws(() => planExtension(source, [name], key => key === changed ? pairs : load(key)), /missing runtime role evidence/);
+    pairs[0].d.roles.senderBaseline = { ...load(changed)[0].d.roles.senderBaseline, trackFunctions: 'pl' };
+    assert.throws(() => planExtension(source, [name], key => key === changed ? pairs : load(key)), /invalid track_functions setting/);
+  }
+});
+
+test('extension refuses missing, invalid or changed frontier evidence on selected and carried points', () => {
+  const { source, load } = originalRun();
+  for (const index of [selected, other]) {
+    const changed = pointName(points[index], index);
+    const withEvidence = (value: ReturnType<typeof frontierFor>) =>
+      () => planExtension(source, [name], load, key => key === changed ? value : frontierFor(source, key));
+    assert.throws(withEvidence(undefined), /missing frontier path evidence/);
+    const evidence = structuredClone(source.pointResults[index].frontierEvidence);
+    evidence.d.writer.after.bulk.calls = 0;
+    assert.throws(withEvidence(evidence), /invalid frontier path evidence/);
+    const changedCounters = structuredClone(source.pointResults[index].frontierEvidence);
+    changedCounters.eager.writer.after.perRow.calls++;
+    assert.throws(withEvidence(changedCounters), /historical frontier path evidence mismatch/);
+  }
+});
+
 test('extension refuses historical pairs that disagree with the recorded pair count or verdict', () => {
   const { source, load } = originalRun();
   const pairs = load(name);
@@ -136,6 +173,8 @@ test('extension continues repeat indices and arm order, evaluates all pairs, and
     { repeat: 8, order: ['d', 'eager'] }, { repeat: 9, order: ['eager', 'd'] },
   ]);
   const results = second.source.pointResults;
+  assert.deepEqual(results[selected].frontierEvidence, source.pointResults[selected].frontierEvidence);
+  assert.deepEqual(results[selected].eagerTrackingDiagnostic, { evidencePlMs: 125, timedNoneMedianMs: 10 });
   assert.equal(results[selected].verdict, 'inconclusive');
   assert.deepEqual(results[selected].multiChannel.affected.max.deltas, [1, ...Array(9).fill(0)]);
   for (const [index, result] of results.entries()) if (index !== selected) assert.equal(result, source.pointResults[index]);
@@ -153,7 +192,7 @@ test('re-extension accepts only still-inconclusive points selected by the parent
   const unselected = pointName(points[1], 1);
   const unresolved = load(unselected);
   unresolved[0].d.multiChannelSenders[0].addedWaitMs = 2;
-  source.pointResults[1] = evaluatePoint(points[1], unresolved, initialLook, readRepetitions);
+  source.pointResults[1] = evaluatePoint(points[1], unresolved, initialLook, readRepetitions, pointFrontier(points[1]));
   const second = advance(source, [name], load);
   assert.equal(planExtension(second.source, [name], second.load).jobs.length, 1);
   assert.throws(() => planExtension(second.source, [unselected], second.load), /extended by the parent run/);
@@ -181,7 +220,10 @@ test('the extension link records the next look and must match across saved artif
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const save = (file: string, value: unknown) => writeFileSync(join(dir, file), JSON.stringify(value));
   save('results.json', source);
-  save(`${name}-pairs.json`, load(name));
+  for (const key of points.map(pointName)) {
+    save(`${key}-pairs.json`, load(key));
+    save(`${key}-frontier.json`, frontierFor(source, key));
+  }
   assert.deepEqual(loadExtension(dir, name).link, { from: dir, points: [name], repeats: 5, look: lookSchedule[1] });
 
   const second = advance(source, [name], load);

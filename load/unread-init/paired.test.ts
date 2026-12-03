@@ -13,6 +13,7 @@ import { planFlags, type Plan } from './plans.ts';
 import { matrix, type Point } from './model.ts';
 import { orderProbeChannels } from './multi-channel.ts';
 import { readCells } from './reads.ts';
+import { pointFrontier, trialEvidence } from './fixtures/trial-evidence.ts';
 
 test('revision arm materializes and hashes all tracked migrations, grants and read sources', () => {
   const repo = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim();
@@ -51,9 +52,14 @@ test('each fresh pair has both arms and the starting arm alternates by repeat an
 });
 
 test('estimate charges another access change and clone budget per arm trial without doubling reads', () => {
-  const estimate = pairedEstimate([{ operation: 'join', topics: 10, members: 1 }], 5, 21);
+  const points = [{ operation: 'join', topics: 10, members: 1 }] as const;
+  const estimate = pairedEstimate([...points], 5, 21);
   assert.deepEqual(estimate, { pairs: 5, armTrials: 10, positionWrites: 1100, multiChannelTrials: 10,
-    multiChannelPositionWrites: 1100, minutes: 4 });
+    multiChannelPositionWrites: 1100, frontierWriterTrials: 4, frontierPositionWrites: 440, minutes: 5 });
+  const extension = pairedEstimate([...points], 5, 21, false);
+  assert.equal(extension.frontierWriterTrials, 0);
+  assert.equal(extension.frontierPositionWrites, 0);
+  assert.equal(extension.minutes, 4);
 });
 
 test('median confidence limits use exact one-sided sign coverage over clone pairs', () => {
@@ -140,6 +146,7 @@ const channelSamples = (point: Point) => orderProbeChannels(point, sortedChannel
 function pointPairs(point: Point, slowerTail = false, count: number = initialLook.cumulativePairs): TrialPair[] {
   const trial = (repeat: number, variant: Trial['variant'], slowerTail: boolean): Trial => ({
     ...point, repeat, variant, latencyMs: variant === 'eager' ? 100 : 60,
+    ...trialEvidence(),
     senderMs: variant === 'eager' ? 110 : 70, senderBaselineMs: 10,
     rows: 10_001_000, insertedRows: 10_001_000, buffers: 0, walBytes: 200, writerWal: { bytes: 100, records: 10, fpi: 1 },
     holdMs: variant === 'eager' ? { lower: 10, upper: 11 } : { lower: 8, upper: 9 }, flags: {}, readSession,
@@ -155,6 +162,120 @@ function pointPairs(point: Point, slowerTail = false, count: number = initialLoo
   }));
 }
 
+function scorePoint(point: Point, pairs: TrialPair[], look: Parameters<typeof evaluatePoint>[2], reads: number) {
+  return evaluatePoint(point, pairs, look, reads, pointFrontier(point));
+}
+
+test('formal and rehearsal scoring accept timed roles and separate frontier evidence', () => {
+  const formal = scorePoint(largestPublic, pointPairs(largestPublic), initialLook, 21);
+  const rehearsal = scorePoint(largestPublic, pointPairs(largestPublic, false, 2), null, 21);
+  for (const result of [formal, rehearsal]) {
+    assert.equal(result.runtimeRole.verdict, 'pass');
+    assert.equal(result.frontierPath.verdict, 'pass');
+    assert.equal(Object.keys(result.trialEvidence[0].roles).length, 16);
+    assert.deepEqual(result.frontierEvidence.d.writer.after.bulk, { exists: true, calls: 1 });
+    assert.deepEqual(result.eagerTrackingDiagnostic, { evidencePlMs: 125, timedNoneMedianMs: 100 });
+    assert.ok(result.latency.deltas.every(delta => delta === -40));
+  }
+});
+
+test('role gate refuses each disallowed role attribute in either arm', () => {
+  for (const fields of [{ user: 'postgres' }, { bypass: true }, { super: true }, { owns: 1 }]) {
+    for (const arm of ['eager', 'd'] as const) {
+      const pairs = pointPairs(largestPublic);
+      Object.assign(pairs.at(-1)![arm].roles.multiSender10, fields);
+      assert.throws(() => scorePoint(largestPublic, pairs, initialLook, 21),
+        new RegExp(`invalid runtime role evidence: .* ${arm} multiSender10`));
+    }
+  }
+});
+
+test('role gate refuses an omitted session or missing role attributes before scoring', () => {
+  const pairs = pointPairs(largestPublic, false, 2);
+  for (const key of Object.keys(pairs[0].eager.roles)) {
+    const missing = structuredClone(pairs);
+    delete missing[1].eager.roles[key];
+    assert.throws(() => scorePoint(largestPublic, missing, null, 21), /missing runtime role evidence/);
+  }
+  const { owns: _, ...missingField } = pairs[1].d.roles.writerReader;
+  pairs[1].d.roles.writerReader = missingField as Trial['roles'][string];
+  assert.throws(() => scorePoint(largestPublic, pairs, null, 21), /invalid runtime role evidence/);
+});
+
+test('timed sessions require an observed track_functions setting of none', () => {
+  for (const look of [initialLook, null]) {
+    const pairs = pointPairs(largestPublic, false, look?.cumulativePairs ?? 2);
+    for (const arm of ['eager', 'd'] as const) {
+      const roles = pairs.at(-1)![arm].roles;
+      for (const [key, role] of Object.entries(roles)) {
+        for (const tracking of [{ trackFunctions: 'pl' }, { trackFunctions: 'all' }, {}]) {
+          const { trackFunctions: _, ...attributes } = role;
+          roles[key] = { ...attributes, ...tracking } as typeof role;
+          assert.throws(() => scorePoint(largestPublic, pairs, look, 21),
+            new RegExp(`invalid track_functions setting: .* ${arm} ${key} expected none`));
+        }
+        roles[key] = role;
+      }
+    }
+    assert.equal(scorePoint(largestPublic, pairs, look, 21).runtimeRole.verdict, 'pass');
+  }
+});
+
+test('frontier gate refuses incorrect settings or call deltas for either writer', () => {
+  const point = { ...largestPublic, operation: 'join', members: 1 } as const;
+  for (const look of [initialLook, null]) for (const key of ['writer', 'multiWriter'] as const) {
+    const pairs = pointPairs(point, false, look?.cumulativePairs ?? 2);
+    const evidence = pointFrontier(point);
+    const evaluate = () => evaluatePoint(point, pairs, look, 21, evidence);
+    const eager = evidence.eager[key];
+    const d = evidence.d[key];
+    eager.before.bulk = { exists: true, calls: 0 };
+    eager.after.bulk = { exists: true, calls: 1 };
+    assert.throws(evaluate, /invalid frontier path evidence: .* eager /);
+    eager.before.bulk = eager.after.bulk = { exists: false, calls: 0 };
+    eager.after.perRow.calls = 0;
+    assert.throws(evaluate, /invalid frontier path evidence: .* eager /);
+    eager.after.perRow.calls = 1;
+    d.trackFunctions = 'none';
+    assert.throws(evaluate, /invalid frontier path evidence: .* d /);
+    d.trackFunctions = 'pl';
+    d.before.bulk.calls = 20;
+    for (const after of [20, 29, 31]) {
+      d.after.bulk.calls = after;
+      assert.throws(evaluate, /invalid frontier path evidence: .* d /);
+    }
+    d.after.bulk.calls = 30;
+    d.after.perRow.calls = 1;
+    assert.throws(evaluate, /invalid frontier path evidence: .* d /);
+    d.after.perRow.calls = 0;
+    assert.equal(evaluate().frontierPath.verdict, 'pass');
+  }
+});
+
+test('frontier gate refuses missing point evidence, writer evidence or a counter before scoring', () => {
+  for (const look of [initialLook, null]) {
+    const pairs = pointPairs(largestPublic, false, look?.cumulativePairs ?? 2);
+    const evaluate = (evidence: Parameters<typeof evaluatePoint>[4]) => evaluatePoint(largestPublic, pairs, look, 21, evidence);
+    assert.throws(() => evaluate(undefined), /missing frontier path evidence/);
+    for (const arm of ['eager', 'd'] as const) {
+      const evidence = pointFrontier(largestPublic);
+      Reflect.deleteProperty(evidence[arm], 'multiWriter');
+      assert.throws(() => evaluate(evidence), /missing frontier path evidence: .* multiWriter/);
+    }
+    const evidence = pointFrontier(largestPublic);
+    Reflect.deleteProperty(evidence.eager.writer.after, 'perRow');
+    assert.throws(() => evaluate(evidence), /missing frontier path evidence: .* writer/);
+  }
+});
+
+test('Eager tracking latency is diagnostic and can be unavailable', () => {
+  const evidence = pointFrontier(largestPublic);
+  Reflect.deleteProperty(evidence.eager.writer, 'latencyMs');
+  const result = evaluatePoint(largestPublic, pointPairs(largestPublic), initialLook, 21, evidence);
+  assert.equal(result.verdict, 'pass');
+  assert.ok(pairedSummary([result], false, 'pass', 1).includes('| public / 10000 × 1000 | — | 100.000 |'));
+});
+
 test('every bound uses the frozen alpha for the point’s current look', () => {
   assert.ok(Object.isFrozen(lookSchedule));
   assert.deepEqual(lookSchedule.map(look => look.cumulativePairs), [5, 10, 25, 100]);
@@ -163,7 +284,7 @@ test('every bound uses the frozen alpha for the point’s current look', () => {
   assert.ok(Math.abs(total - decisionAlpha) < Number.EPSILON);
   for (const look of lookSchedule) {
     assert.ok(Object.isFrozen(look));
-    const result = evaluatePoint(smallerPublic, pointPairs(smallerPublic, false, look.cumulativePairs), look, 21);
+    const result = scorePoint(smallerPublic, pointPairs(smallerPublic, false, look.cumulativePairs), look, 21);
     assert.deepEqual(result.look, look);
     const evidence = [
       result.latency.thresholdBounds, result.sender.thresholdBounds, result.walBytes.thresholdBounds,
@@ -191,7 +312,7 @@ test('the probe splits one affected Channel from nine controls and tracks Member
     const samples = channelSamples(point);
     assert.deepEqual(samples.map(s => s.acquisitionIndex), Array.from({ length: channels }, (_, i) => i + 1));
     assert.deepEqual(splitSenderWaits(point, samples), { affected: Array(channels).fill(1), controls: [] });
-    assert.equal(evaluatePoint(point, pointPairs(point), initialLook, 21).multiChannel.controls, null);
+    assert.equal(scorePoint(point, pointPairs(point), initialLook, 21).multiChannel.controls, null);
   }
 });
 
@@ -212,7 +333,7 @@ test('each multi-Channel maximum gates the point with zero tolerance', () => {
   for (const group of ['affected', 'controls'] as const) {
     const isControl = group === 'controls';
     const pairs = pointPairs(smallerPublic);
-    const evaluate = () => evaluatePoint(smallerPublic, pairs, initialLook, 21);
+    const evaluate = () => scorePoint(smallerPublic, pairs, initialLook, 21);
     const increase = (pair: TrialPair) => {
       pair.d.multiChannelSenders.find(s => (s.acquisitionIndex === null) === isControl)!.addedWaitMs = 2;
     };
@@ -233,17 +354,17 @@ test('each multi-Channel maximum gates the point with zero tolerance', () => {
 test('point evaluation keeps tail and oracle failures separate and refuses mispaired trials', () => {
   const point = largestPublic;
   const pairs = (slowerTail: boolean) => pointPairs(point, slowerTail);
-  assert.equal(evaluatePoint(point, pairs(false), initialLook, 21).verdict, 'pass');
-  assert.throws(() => evaluatePoint(point, pairs(false).slice(0, 4), initialLook, 21), /scheduled pairs/);
-  const tail = evaluatePoint(point, pairs(true), initialLook, 21);
+  assert.equal(scorePoint(point, pairs(false), initialLook, 21).verdict, 'pass');
+  assert.throws(() => scorePoint(point, pairs(false).slice(0, 4), initialLook, 21), /scheduled pairs/);
+  const tail = scorePoint(point, pairs(true), initialLook, 21);
   assert.equal(tail.verdict, 'fail');
   const cell = tail.reads.find(r => r.cell === 'sparse/counts/custom');
   assert.equal(cell?.medianGate.verdict, 'pass');
   assert.equal(cell?.p95Gate.verdict, 'fail');
   const badOracle = pairs(false);
   badOracle[0].oracleDifferences.push('sparse/projection');
-  assert.equal(evaluatePoint(point, badOracle, initialLook, 21).correctness.verdict, 'fail');
-  assert.throws(() => evaluatePoint(point, pairs(false).reverse(), initialLook, 21), /scheduled pairs/);
+  assert.equal(scorePoint(point, badOracle, initialLook, 21).correctness.verdict, 'fail');
+  assert.throws(() => scorePoint(point, pairs(false).reverse(), initialLook, 21), /scheduled pairs/);
 });
 
 test('largest public point fails with a 20% reduction in both write latencies', () => {
@@ -252,7 +373,7 @@ test('largest public point fails with a 20% reduction in both write latencies', 
     d.latencyMs = 80;
     d.senderMs = 90;
   }
-  const result = evaluatePoint(largestPublic, pairs, initialLook, 21);
+  const result = scorePoint(largestPublic, pairs, initialLook, 21);
   assert.equal(result.latency.gate.verdict, 'fail');
   assert.equal(result.sender.gate.verdict, 'fail');
   assert.equal(result.verdict, 'fail');
@@ -264,7 +385,7 @@ test('smaller public point passes with a 10% reduction in both write latencies',
     d.latencyMs = 90;
     d.senderMs = 100;
   }
-  const result = evaluatePoint(smallerPublic, pairs, initialLook, 21);
+  const result = scorePoint(smallerPublic, pairs, initialLook, 21);
   assert.equal(result.latency.gate.verdict, 'pass');
   assert.equal(result.sender.gate.verdict, 'pass');
   assert.equal(result.verdict, 'pass');
@@ -274,16 +395,16 @@ test('#135 hold gates every point with zero tolerance and accounts for bracket o
   for (const point of [smallerPublic, largestPublic]) {
     const pairs = pointPairs(point);
     for (const { d } of pairs) d.holdMs = { lower: 9, upper: 9.9 };
-    assert.equal(evaluatePoint(point, pairs, initialLook, 21).verdict, 'pass');
+    assert.equal(scorePoint(point, pairs, initialLook, 21).verdict, 'pass');
     for (const { d } of pairs) d.holdMs = { lower: 10.5, upper: 11.5 };
-    assert.equal(evaluatePoint(point, pairs, initialLook, 21).verdict, 'inconclusive');
+    assert.equal(scorePoint(point, pairs, initialLook, 21).verdict, 'inconclusive');
     for (const { d } of pairs) d.holdMs = { lower: 11.1, upper: 12 };
-    assert.equal(evaluatePoint(point, pairs, initialLook, 21).verdict, 'fail');
+    assert.equal(scorePoint(point, pairs, initialLook, 21).verdict, 'fail');
   }
 });
 
 test('a passing SQL oracle cannot clear the separate-transaction race gate', () => {
-  const point = evaluatePoint(largestPublic, pointPairs(largestPublic), initialLook, 21);
+  const point = scorePoint(largestPublic, pointPairs(largestPublic), initialLook, 21);
   assert.equal(point.correctness.verdict, 'pass');
   assert.equal(point.verdict, 'pass');
   assert.equal(evaluateRun([point]), 'inconclusive');
@@ -300,7 +421,7 @@ test('largest public point applies the 30% sender floor to added wait', () => {
     eager.senderMs = 200;
     d.senderMs = 165;
   }
-  const result = evaluatePoint(largestPublic, pairs, initialLook, 21);
+  const result = scorePoint(largestPublic, pairs, initialLook, 21);
   assert.equal(result.sender.gate.verdict, 'pass');
   assert.equal(result.sender.eager.median, 100);
   assert.equal(result.sender.d.median, 65);
@@ -315,7 +436,7 @@ test('summary reports the reason and pair count for inconclusive write and read 
   d.writerWal.bytes = eager.writerWal.bytes + 1;
   for (const read of d.reads) read.ms += 0.2;
   d.flags['baseline/counts/custom'] = [{ kind: 'temp-io', node: 'Sort', detail: 'wrote blocks' }];
-  const result = evaluatePoint(smallerPublic, pairs, initialLook, 21);
+  const result = scorePoint(smallerPublic, pairs, initialLook, 21);
   const summary = pairedSummary([result], false, result.verdict, 1);
   for (const metric of ['access change', 'sender added wait', 'WAL bytes']) {
     const row = summary.split('\n').find(line => line.includes(`| ${metric} |`));
@@ -329,7 +450,7 @@ test('summary reports the reason and pair count for inconclusive write and read 
 test('summary records the warm-cache condition and per-statement counters for each trial', () => {
   const pairs = pointPairs(smallerPublic);
   pairs[0].d.readSession = { ...readSession, preparedStatements: [{ name: 'projection', generic_plans: 41, custom_plans: 40 }] };
-  const result = evaluatePoint(smallerPublic, pairs, initialLook, 21);
+  const result = scorePoint(smallerPublic, pairs, initialLook, 21);
   const summary = pairedSummary([result], false, result.verdict, 1);
   assert.match(summary, /eager #1 \| Warm: one untimed execution per cell \| counts \(44 \/ 44\), projection \(43 \/ 42\)/);
   assert.match(summary, /d #1 \| Warm: one untimed execution per cell \| projection \(41 \/ 40\)/);

@@ -4,6 +4,8 @@ import type { Arm } from './paired-arms.ts';
 import { accessChannelCount, channels, lookSchedule, pilotPairs, type Look } from './paired-rules.ts';
 import type { PlanFlag } from './plans.ts';
 import { readCells, type ReadSessionEvidence } from './reads.ts';
+import { requirePointFrontier, type PointFrontierEvidence } from './frontier-evidence.ts';
+import { requireRuntimeRole, timedRoleKeys, type RuntimeRole } from './runtime-role.ts';
 
 export type Verdict = 'pass' | 'fail' | 'inconclusive';
 export interface Decision { verdict: Verdict; reason: string }
@@ -84,6 +86,7 @@ export interface Trial extends Sample {
   multiChannelSenders: ChannelSender[];
   flags: Record<string, PlanFlag[]>;
   readSession: ReadSessionEvidence;
+  roles: Record<string, RuntimeRole>;
 }
 export interface TrialPair {
   repeat: number;
@@ -110,13 +113,26 @@ export function splitSenderWaits(point: Point, samples: ChannelSender[]) {
   return { affected, controls };
 }
 
-export function evaluatePoint(point: Point, pairs: TrialPair[], look: Look | null, readRepetitions: number) {
+export function validatePointEvidence(point: Point, pairs: TrialPair[], look: Look | null) {
   if (pairs.length !== (look?.cumulativePairs ?? pilotPairs)
       || pairs.some(({ repeat, eager, d }, i) => repeat !== i || eager.repeat !== repeat || d.repeat !== repeat
       || eager.variant !== 'eager' || d.variant !== 'd'
       || [eager, d].some(t => t.operation !== point.operation || t.topics !== point.topics || t.members !== point.members))) {
     throw new Error('point trials must match the scheduled pairs');
   }
+  return pairs.flatMap(({ eager, d, repeat }) => [eager, d].map(({ variant, roles }) => {
+    const trial = `${point.operation} ${point.topics}×${point.members} repeat ${repeat + 1} ${variant}`;
+    for (const key of timedRoleKeys) requireRuntimeRole(roles?.[key], `${trial} ${key}`);
+    return { repeat, variant, roles };
+  }));
+}
+
+export function evaluatePoint(point: Point, pairs: TrialPair[], look: Look | null, readRepetitions: number,
+    frontierEvidence: PointFrontierEvidence | undefined) {
+  const trialEvidence = validatePointEvidence(point, pairs, look);
+  requirePointFrontier(point, frontierEvidence);
+  const runtimeRole = pass('every timed workload session used the restricted app role with track_functions=none');
+  const frontierPath = pass('both writers used the expected ordinal initialization path in separate evidence clones');
   const alpha = look?.alpha ?? lookSchedule[0].alpha;
   const describe = (data: Pair[]) => distribution(data, alpha);
   const values = (pick: (trial: Trial) => number) => pairs.map(({ eager, d }): Pair => [pick(eager), pick(d)]);
@@ -128,6 +144,10 @@ export function evaluatePoint(point: Point, pairs: TrialPair[], look: Look | nul
       gate: diagnostic(writeGate(data, alpha, floor)) };
   };
   const latency = write(t => t.latencyMs, reduction);
+  const eagerTrackingDiagnostic = {
+    evidencePlMs: frontierEvidence.eager.writer.latencyMs,
+    timedNoneMedianMs: latency.eager.median,
+  };
   const sender = write(t => t.senderMs - t.senderBaselineMs, reduction);
   const senderGroups = pairs.map(({ eager, d }) => [eager, d].map(t => splitSenderWaits(point, t.multiChannelSenders)));
   const multiChannelGroup = (group: 'affected' | 'controls') => {
@@ -175,7 +195,7 @@ export function evaluatePoint(point: Point, pairs: TrialPair[], look: Look | nul
   const multiChannelGates = [multiChannel.affected.gate, ...(multiChannel.controls ? [multiChannel.controls.gate] : [])];
   return { point, look, reduction, latency, sender, hold, multiChannel, walBytes, walFpi: describe(values(t => t.writerWal.fpi)),
     rowWrites: describe(values(t => t.rows)), insertedRows: describe(values(t => t.insertedRows)),
-    reads, readSessions, correctness, mismatches,
-    verdict: combined([latency.gate, sender.gate, hold.gate, ...multiChannelGates, walBytes.gate, correctness,
+    reads, readSessions, trialEvidence, frontierEvidence, eagerTrackingDiagnostic, runtimeRole, frontierPath, correctness, mismatches,
+    verdict: combined([latency.gate, sender.gate, hold.gate, ...multiChannelGates, walBytes.gate, runtimeRole, frontierPath, correctness,
       ...reads.map(r => ({ verdict: r.verdict, reason: r.cell }))]) };
 }

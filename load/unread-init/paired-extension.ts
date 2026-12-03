@@ -1,8 +1,9 @@
 import { readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
+import { requirePointFrontier, type PointFrontierEvidence } from './frontier-evidence.ts';
 import { matrix, type Point } from './model.ts';
-import { evaluatePoint, type TrialPair } from './paired-gates.ts';
+import { evaluatePoint, validatePointEvidence, type TrialPair } from './paired-gates.ts';
 import { armOrder, channels, fullMembers, fullReadRepetitions, fullTopics, lookSchedule, pilotPairs, type Look } from './paired-rules.ts';
 
 type PointResult = ReturnType<typeof evaluatePoint>;
@@ -21,15 +22,16 @@ export interface PairedResults {
 
 export const pointName = (point: Point, index: number) => `${index + 1}-${point.operation}-t${point.topics}-m${point.members}`;
 
-export function pointJob(point: Point, index: number, look: Look | null, pairs: TrialPair[] = []) {
-  return { point, index, name: pointName(point, index), look, pairs,
+export function pointJob(point: Point, index: number, look: Look | null, pairs: TrialPair[] = [], frontierEvidence?: PointFrontierEvidence) {
+  return { point, index, name: pointName(point, index), look, pairs, frontierEvidence,
     pending: Array.from({ length: (look?.cumulativePairs ?? pilotPairs) - pairs.length }, (_, offset) => {
       const repeat = pairs.length + offset;
       return { repeat, order: armOrder(index, repeat) };
     }) };
 }
 
-export function planExtension(source: PairedResults, names: string[], loadPairs: (name: string) => TrialPair[]) {
+export function planExtension(source: PairedResults, names: string[], loadPairs: (name: string) => TrialPair[],
+    loadFrontier: (name: string) => PointFrontierEvidence | undefined) {
   if (!source.complete) throw new Error('extension requires a complete run');
   if (source.pilot) throw new Error('extension requires a full run');
   if (!isDeepStrictEqual(source.lookSchedule, lookSchedule)) throw new Error('extension look schedule mismatch');
@@ -65,6 +67,15 @@ export function planExtension(source: PairedResults, names: string[], loadPairs:
   for (const name of names) if (!available.includes(name)) throw new Error(`unknown point: ${name}`);
   const look = lookSchedule.at(previous.index);
   if (!look) throw new Error('source has reached the final scheduled look');
+  const inheritedFrontier = expected.map((point, index) => {
+    const name = available[index];
+    const evidence = loadFrontier(name);
+    requirePointFrontier(point, evidence);
+    if (!isDeepStrictEqual(evidence, source.pointResults[index].frontierEvidence)) {
+      throw new Error(`historical frontier path evidence mismatch: ${name}`);
+    }
+    return evidence;
+  });
   const jobs = expected.flatMap((point, index) => {
     const name = available[index];
     if (!names.includes(name)) return [];
@@ -78,11 +89,20 @@ export function planExtension(source: PairedResults, names: string[], loadPairs:
     if (pairs.length !== previous.cumulativePairs || pairs.length !== result.latency.deltas.length) {
       throw new Error(`historical pair count mismatch: ${name}`);
     }
-    if (evaluatePoint(point, pairs, previous, source.readRepetitions).verdict !== result.verdict) {
+    const evidence = inheritedFrontier[index];
+    const historical = evaluatePoint(point, pairs, previous, source.readRepetitions, evidence);
+    if (!isDeepStrictEqual(historical.trialEvidence, result.trialEvidence)) throw new Error(`historical point evidence mismatch: ${name}`);
+    if (historical.verdict !== result.verdict) {
       throw new Error(`historical point verdict mismatch: ${name}`);
     }
-    return [pointJob(point, index, look, pairs)];
+    return [pointJob(point, index, look, pairs, evidence)];
   });
+  for (const [index, result] of source.pointResults.entries()) {
+    const name = available[index];
+    if (names.includes(name)) continue;
+    const evidence = validatePointEvidence(expected[index], loadPairs(name), result.look);
+    if (!isDeepStrictEqual(evidence, result.trialEvidence)) throw new Error(`historical point evidence mismatch: ${name}`);
+  }
   return { jobs, look, repeats: look.cumulativePairs - previous.cumulativePairs };
 }
 
@@ -90,10 +110,11 @@ export function loadExtension(dir: string, selection: string) {
   const from = realpathSync(dir);
   const points = selection.split(',').map(name => name.trim());
   const source = JSON.parse(readFileSync(join(from, 'results.json'), 'utf8')) as PairedResults;
-  const { jobs, look, repeats } = planExtension(source, points, name => JSON.parse(readFileSync(join(from, `${name}-pairs.json`), 'utf8')));
+  const read = (file: string) => JSON.parse(readFileSync(join(from, file), 'utf8'));
+  const { jobs, look, repeats } = planExtension(source, points, name => read(`${name}-pairs.json`), name => read(`${name}-frontier.json`));
   return { link: { from, points, repeats, look } satisfies ExtensionLink, source, jobs };
 }
 
 export function updatePoint(results: PointResult[], job: ReturnType<typeof pointJob>, readRepetitions: number) {
-  results[job.index] = evaluatePoint(job.point, job.pairs, job.look, readRepetitions);
+  results[job.index] = evaluatePoint(job.point, job.pairs, job.look, readRepetitions, job.frontierEvidence);
 }
