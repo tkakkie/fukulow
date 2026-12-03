@@ -142,6 +142,54 @@ it('recovers an expired staged page without waiting for subscribe confirmation',
   } finally { f.session.close() }
 })
 
+it('recovers a discarded staged page once and ignores late subscribe confirmation', async () => {
+  const f = await fixture()
+  try {
+    const onLines = vi.fn(() => f.lines())
+    f.session.topics.subscribe(onLines, 'a')
+    f.session.prefetchChannel('a')
+    f.select()
+    f.pending.resolve(timeline('a', 'staged page'))
+    await settle()
+    expect(f.net.subscribeCount('a')).toBe(1)
+    expect(f.session.topics.get('a').awaitingConfirmation).toBe(true)
+    expect(f.requests()).toEqual(['speculative'])
+    expect(f.lines()).toEqual([])
+
+    f.session.discardChannelPrefetch()
+    await settle()
+    expect(f.session.sync.get().channels.a.subscription?.confirmed).toBe(false)
+    expect(f.requests()).toEqual(['speculative', 'invalidation recovery'])
+    expect(f.session.topics.get('a').awaitingConfirmation).toBe(false)
+    expect(f.lines()).toEqual(['normal page'])
+
+    f.net.subscribed('a', 1)
+    await vi.advanceTimersByTimeAsync(3_001)
+    await settle()
+    expect(f.session.sync.get().channels.a.subscription?.confirmed).toBe(true)
+    expect(f.requests()).toEqual(['speculative', 'invalidation recovery'])
+    expect(f.lines()).toEqual(['normal page'])
+    expect(onLines.mock.results.flatMap(result => result.value)).not.toContain('staged page')
+  } finally { f.session.close() }
+})
+
+it('cancels queued staged page recovery when the Account Session is retired', async () => {
+  const f = await fixture()
+  try {
+    f.session.prefetchChannel('a')
+    f.select()
+    f.pending.resolve(timeline('a', 'staged page'))
+    await settle()
+    expect(f.session.topics.get('a').awaitingConfirmation).toBe(true)
+
+    f.session.discardChannelPrefetch()
+    f.account.abort()
+    await settle()
+    expect(f.requests()).toEqual(['speculative'])
+    expect(f.lines()).toEqual([])
+  } finally { f.session.close() }
+})
+
 it('skips speculative reads without browser globals', async () => {
   const f = await fixture({ injectLatency: false })
   try {

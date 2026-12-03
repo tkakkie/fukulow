@@ -130,6 +130,7 @@ export function createSession(options: SessionOptions) {
   const stopLatency = observeOrganizationLatency(organizationId, latency, () => prefetch.discard(), prefetch.backoff)
   const stopPrefetch = () => {
     options.accountSignal?.removeEventListener('abort', stopPrefetch)
+    prefetch.retire()
     stopLatency()
   }
   options.accountSignal?.addEventListener('abort', stopPrefetch, { once: true })

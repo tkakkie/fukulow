@@ -11,7 +11,7 @@ let speculativeTransportInFlight = false
 
 export type ChannelPrefetchRead = InitialRead<TimelinePage> & {
   current(): boolean
-  onExpire(callback: () => void): void
+  onDiscard(callback: () => void): void
   finish(): void
 }
 type Slot = {
@@ -24,7 +24,7 @@ type Slot = {
   claimed: boolean
   completed?: Result<TimelinePage>
   deliver?: (result?: Result<TimelinePage>) => void
-  onExpire?: () => void
+  onDiscard?: () => void
 }
 
 /** Owns the private page and the single speculative transport until confirmation. */
@@ -36,21 +36,24 @@ export function createChannelPrefetch({
   now?: () => number
 }) {
   let slot: Slot | undefined
+  let retired = false
   let backoffUntil = 0
 
-  function release(entry: Slot, reason: 'finished' | 'discarded' | 'expired' = 'discarded') {
+  function release(entry: Slot, reason: 'finished' | 'discarded' = 'discarded') {
     if (slot !== entry) return
     slot = undefined
     clearTimeout(entry.timer)
     entry.completed = undefined
     entry.deliver?.()
     entry.deliver = undefined
+    const onDiscard = entry.onDiscard
+    entry.onDiscard = undefined
     if (reason !== 'finished') {
       entry.abort.abort()
       prefetchEvidence()?.({ kind: 'invalidated' })
+      // Let the caller finish invalidating windows before asking them to recover.
+      if (onDiscard) queueMicrotask(() => { if (!retired) onDiscard() })
     }
-    if (reason === 'expired') entry.onExpire?.()
-    entry.onExpire = undefined
   }
   const current = (entry: Slot, result = entry.completed) =>
     slot === entry && now() < entry.expires && entry.valid(result)
@@ -70,20 +73,21 @@ export function createChannelPrefetch({
       return status === 'qualified'
     },
     discard, backoff,
-    prune() { if (slot && !current(slot)) release(slot, now() >= slot.expires ? 'expired' : 'discarded') },
+    retire() { retired = true; discard() },
+    prune() { if (slot && !current(slot)) release(slot) },
     select(channel: string | null) {
       if (!slot) return
       if (slot.channel === channel && current(slot)) slot.selected = true
       else discard()
     },
     start(channel: string, generation: string, valid: Slot['valid']) {
-      if (slot?.channel === channel || slot?.selected) return
+      if (retired || slot?.channel === channel || slot?.selected) return
       discard()
       if (gate.status() !== 'qualified' || speculativeTransportInFlight || now() < backoffUntil || !valid()) return
       const abort = new AbortController()
       const entry: Slot = {
         channel, abort, valid, expires: now() + INTENT_EXPIRY_MS,
-        timer: setTimeout(() => release(entry, 'expired'), INTENT_EXPIRY_MS),
+        timer: setTimeout(() => release(entry), INTENT_EXPIRY_MS),
         selected: false, claimed: false,
       }
       slot = entry
@@ -122,7 +126,7 @@ export function createChannelPrefetch({
         },
         signal: entry.abort.signal,
         current: () => current(entry),
-        onExpire(callback) { entry.onExpire = callback },
+        onDiscard(callback) { entry.onDiscard = callback },
         finish() { release(entry, 'finished') },
       }
     },

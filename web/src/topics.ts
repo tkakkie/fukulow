@@ -747,6 +747,8 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
     w.stagedMain = undefined
     w.main.loading = false
     options.prefetch?.discard(w.channel)
+    // DM discovery already switches recovery to unfiltered history.
+    if (options.isDm?.(w.channel)) { notify(w.channel); return }
     void loadMainPage(w.channel, false, false, false, 'invalidation recovery')
   }
 
@@ -803,9 +805,9 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
           const staged = { read: intent, watermark: result.data.as_of_seq, startedAt, generation }
           w.stagedMain = staged
           p.loading = true
-          intent.onExpire(() => queueMicrotask(() => {
+          intent.onDiscard(() => {
             if (current(channel, w) && w.stagedMain === staged) recoverStagedMain(w)
-          }))
+          })
           return result
         }
         commitMain(w, result.data, startedAt, query.as_of_seq === undefined)
