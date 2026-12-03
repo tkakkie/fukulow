@@ -98,12 +98,12 @@ pub(super) async fn websocket_delivery_next(client: &mut Client, _: Option<&[u8]
 `;
 }
 
-export function installProbe(worktree: string): void {
+export function installProbe(worktree: string, probeSource = source): void {
   const directory = join(worktree, tests);
   mkdirSync(join(worktree, 'web/dist'), { recursive: true });
   const module = join(directory, `${probe}.rs`);
-  cpSync(join(source, `${probe}.rs`), module);
-  cpSync(join(source, probe), join(directory, probe), { recursive: true });
+  cpSync(join(probeSource, `${probe}.rs`), module);
+  cpSync(join(probeSource, probe), join(directory, probe), { recursive: true });
   const parent = join(worktree, `${tests}.rs`);
   const contents = readFileSync(parent, 'utf8');
   if (!contents.includes(`mod ${probe};`)) writeFileSync(parent, `${contents}\nmod ${probe};\n`);

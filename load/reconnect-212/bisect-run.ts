@@ -2,11 +2,14 @@ import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'n
 import { constants, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { claimBisectLaunch } from './bisect-launch.ts';
+import { searchInterval, type IntervalVisit } from './bisect-interval.ts';
 import { measureCommit } from './bisect-probe.ts';
 import { probeProcesses } from './bisect-process.ts';
-import { searchBisect } from './bisect-search.ts';
+import { searchBisect, type BisectRole, type BisectStep } from './bisect-search.ts';
 
-export async function runBisect(root: string, commits: string[], out: string): Promise<number> {
+type IntervalProbe = { sampleStarts: string; probeSource: string };
+
+export async function runBisect(root: string, commits: string[], out: string, interval?: IntervalProbe): Promise<number> {
   const stop = new AbortController();
   let signalExit: number | undefined;
   const onSignal = (signal: 'SIGINT' | 'SIGTERM') => {
@@ -24,7 +27,7 @@ export async function runBisect(root: string, commits: string[], out: string): P
       try { launch.check(); } catch (error) { stop.abort(error); }
     }, 1_000);
     try {
-      const exit = await run(root, commits, out, stop.signal, launch.check, processes);
+      const exit = await run(root, commits, out, stop.signal, launch.check, processes, interval);
       return signalExit ?? exit;
     } finally {
       clearInterval(watchClaim);
@@ -47,7 +50,7 @@ function size(name: string, fallback: number): number {
 }
 
 async function run(root: string, commits: string[], out: string, signal: AbortSignal, checkLaunch: () => void,
-  processes: ReturnType<typeof probeProcesses>) {
+  processes: ReturnType<typeof probeProcesses>, interval?: IntervalProbe) {
   if (!process.env.DATABASE_URL) throw new Error('set DATABASE_URL to disposable PostgreSQL');
   const workers = size('WORKERS', 128);
   const rounds = size('ATTEMPTS', 40);
@@ -67,18 +70,31 @@ async function run(root: string, commits: string[], out: string, signal: AbortSi
   const scratch = mkdtempSync(join(tmpdir(), 'fukulow-reconnect-212-'));
   try {
     const worktree = join(scratch, 'checkout');
-    const result = await searchBisect(commits, (commit, role) => {
+    const measure = (commit: string, role: BisectRole, visit = 0) => {
       signal.throwIfAborted();
       checkLaunch();
-      return measureCommit(root, worktree, commit, role, { out, env, signal, workers, rounds, processes });
-    }, step => {
+      return measureCommit(root, worktree, commit, role, { out, env, signal, workers, rounds, processes },
+        interval && { ...interval, visit });
+    };
+    const record = (step: BisectStep | IntervalVisit) => {
       const row = JSON.stringify({ ...step, workers, rounds });
       appendFileSync(steps, `${row}\n`);
       console.log(row);
-    });
+    };
+    const emitResult = (result: unknown) => {
+      writeFileSync(join(out, 'result.json'), `${JSON.stringify(result, null, 2)}\n`, { flag: 'wx' });
+      console.log(JSON.stringify(result));
+    };
+    if (interval) {
+      const result = await searchInterval(commits, measure, record);
+      emitResult(result);
+      if (result.outcome === 'harness_error') return 1;
+      signal.throwIfAborted();
+      return 0;
+    }
+    const result = await searchBisect(commits, measure, record);
     if (result.outcome !== 'stopped') signal.throwIfAborted();
-    writeFileSync(join(out, 'result.json'), `${JSON.stringify(result, null, 2)}\n`, { flag: 'wx' });
-    console.log(JSON.stringify(result));
+    emitResult(result);
     if (result.suspect_intervals.length > 0) {
       console.log('Suspect intervals for maintainer review:');
       for (const { from, to, reason } of result.suspect_intervals) console.log(`${from}..${to} (${reason})`);
