@@ -5,7 +5,7 @@ import { createPassiveLatency } from './passive-latency'
 import { deferred } from './topic-test-helpers'
 
 const generation = '00000000-0000-4000-8000-000000000515'
-const page = { ok: true, data: { history_generation: generation, as_of_seq: 1, items: [], has_more: false } } as const
+const page = { ok: true, data: { history_generation: generation, as_of_seq: 1, items: [], has_more: false, authors: { identities: [] } } } satisfies Result<TimelinePage>
 
 beforeEach(() => vi.useFakeTimers())
 afterEach(() => vi.useRealTimers())

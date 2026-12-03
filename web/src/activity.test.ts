@@ -161,13 +161,13 @@ it('access gain during an empty Channel bootstrap subscribes from zero with only
   const c = topicClient(activity)
   const first = held<Result<import('./api').TimelinePage>>()
   try {
-    c.topicsApi.listTimeline.mockResolvedValue(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 0, items: [], has_more: false })).mockReturnValueOnce(first.promise)
+    c.topicsApi.listTimeline.mockResolvedValue(ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 0, items: [], has_more: false })).mockReturnValueOnce(first.promise)
     await c.sync.start(); c.handlers[0].onReady()
     const watching = c.sync.watch('A')
     await flush()
     expect(c.topicsApi.listTimeline).toHaveBeenCalledOnce()
     c.topics.activityAccess('A')
-    first.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 0, items: [], has_more: false }))
+    first.resolve(ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 0, items: [], has_more: false }))
     await watching
     c.handlers[0].onEvent({ history_generation: '00000000-0000-4000-8000-000000000515', type: 'subscribed', channel_id: 'A', caught_up_seq: 0 })
     await flush()
@@ -197,7 +197,7 @@ it.each(['unwatch', 'denial', 'close'] as const)('an empty access-fenced bootstr
     if (action === 'unwatch') await c.sync.unwatch('A')
     else if (action === 'denial') await c.sync.channelUnavailable('A')
     else await c.sync.close()
-    first.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 0, items: [], has_more: false }))
+    first.resolve(ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 0, items: [], has_more: false }))
     await watching; await flush()
     expect(c.topicsApi.listTimeline).toHaveBeenCalledOnce()
     expect(c.controls).not.toContainEqual({ history_generation: '00000000-0000-4000-8000-000000000515', type: 'subscribe', channel_id: 'A', after_seq: 0 })
@@ -493,7 +493,7 @@ it('initial summary reads and periodic and notice refetches share one bounded ta
   const c = createTopicSync({ selfId: 'me', activity, connect(h) { socket = h; return { send() {}, close() {} } },
     api: { listChannelEvents: async () => ({ ok: false, kind: 'network' }), listMessages: async () => ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 0,  messages: [], has_more: false }), sendMessage: async () => ({ ok: false, kind: 'network' }) },
     topicsApi: { getTopicSummary,
-      listTimeline: async () => ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 1, has_more: false, items: [{ kind: 'topic', topic: summary('T', 1) }] }),
+      listTimeline: async () => ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 1, has_more: false, items: [{ kind: 'topic', topic: summary('T', 1) }] }),
       listTopics: async () => ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 1, has_more: false, topics: [summary('T', 1, 1, 0)] }),
       listTopicMessages: async () => ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 0,  messages: [], has_more: false }),
     },
@@ -532,7 +532,7 @@ it('Session routing never borrows a fresh Topic position to cover the Channel ag
     channelsApi: { listChannels, createChannel: async () => ({ ok: false, kind: 'network' }) },
     unreadApi: { listChannels: async () => ok({ history_generation: '00000000-0000-4000-8000-000000000515', channels: [row({ unread_count: count })] }), getTopicSummary, markRead: async () => ({ ok: false, kind: 'network' }) },
     topicsApi: { getTopicSummary,
-      listTimeline: async () => ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 3, has_more: false, items: [{ kind: 'topic', topic: summary('T', 3, 2, 0) }] }),
+      listTimeline: async () => ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 3, has_more: false, items: [{ kind: 'topic', topic: summary('T', 3, 2, 0) }] }),
       listTopics: async () => ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 3, has_more: false, topics: [summary('T', 3, 2, 0)] }),
       listTopicMessages: async () => ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 0,  messages: [], has_more: false }),
     },
@@ -1247,7 +1247,7 @@ it('evicted Topic Unread resolves under continuous unrelated Channel traffic (#9
     channelsApi: { listChannels: async () => ok({ history_generation: gen, channels: [row({ as_of_seq: 410, unread_count: 1 })] }), createChannel: async () => ({ ok: false, kind: 'network' }) },
     topicsApi: {
       getTopicSummary,
-      listTimeline: async () => ok({ history_generation: gen, as_of_seq: 410, has_more: true, items: fullMain }),
+      listTimeline: async () => ok({ authors: { identities: [] }, history_generation: gen, as_of_seq: 410, has_more: true, items: fullMain }),
       listTopics: async () => ok({ history_generation: gen, as_of_seq: 410, has_more: false, topics: [] }),
       listTopicMessages: async () => ok({ history_generation: gen, as_of_seq: 410, messages: [msg(2, 'T')], has_more: false }),
     },
@@ -1291,7 +1291,7 @@ it('transient snapshot_expired on Edit does not terminally stop Topic Unread (#9
     channelsApi: { listChannels: async () => ok({ history_generation: gen, channels: [row({ as_of_seq: 11, unread_count: 2 })] }), createChannel: async () => ({ ok: false, kind: 'network' }) },
     topicsApi: {
       getTopicSummary,
-      listTimeline: async () => ok({ history_generation: gen, as_of_seq: 11, has_more: false, items: [{ kind: 'topic', topic: { ...summary('T', 10, 2, 0), unread_count: 2, mention_unread_count: 0 } }] }),
+      listTimeline: async () => ok({ authors: { identities: [] }, history_generation: gen, as_of_seq: 11, has_more: false, items: [{ kind: 'topic', topic: { ...summary('T', 10, 2, 0), unread_count: 2, mention_unread_count: 0 } }] }),
       listTopics: async () => ok({ history_generation: gen, as_of_seq: 11, has_more: false, topics: [{ ...summary('T', 10, 2, 0), unread_count: 2, mention_unread_count: 0 }] }),
       listTopicMessages: async () => ok({ history_generation: gen, as_of_seq: 11, messages: [msg(10, 'T')], has_more: false }),
     },
@@ -1343,7 +1343,7 @@ it('joined summary read flushes a queued read-position notice and updates evicte
     channelsApi: { listChannels: async () => ok({ history_generation: gen, channels: [row({ as_of_seq: 410, unread_count: 1 })] }), createChannel: async () => ({ ok: false, kind: 'network' }) },
     topicsApi: {
       getTopicSummary,
-      listTimeline: async () => ok({ history_generation: gen, as_of_seq: 410, has_more: true, items: fullMain }),
+      listTimeline: async () => ok({ authors: { identities: [] }, history_generation: gen, as_of_seq: 410, has_more: true, items: fullMain }),
       listTopics: async () => ok({ history_generation: gen, as_of_seq: 410, has_more: false, topics: [] }),
       listTopicMessages: async () => ok({ history_generation: gen, as_of_seq: 410, messages: [msg(2, 'T')], has_more: false }),
     },
@@ -1400,7 +1400,7 @@ it('pruning an evicted Topic with no active Topic window does not cancel a pendi
     channelsApi: { listChannels: async () => ok({ history_generation: gen, channels: [row({ as_of_seq: 410, unread_count: 1 })] }), createChannel: async () => ({ ok: false, kind: 'network' }) },
     topicsApi: {
       getTopicSummary,
-      listTimeline: async () => ok({ history_generation: gen, as_of_seq: 410, has_more: true, items: fullMain }),
+      listTimeline: async () => ok({ authors: { identities: [] }, history_generation: gen, as_of_seq: 410, has_more: true, items: fullMain }),
       listTopics: async () => ok({ history_generation: gen, as_of_seq: 410, has_more: false, topics: [] }),
       listTopicMessages: async () => ok({ history_generation: gen, as_of_seq: 410, messages: [msg(2, 'T'), msg(3, 'T')], has_more: false }),
     },
@@ -1468,7 +1468,7 @@ for (const failureKind of ['network', '429'] as const) {
       channelsApi: { listChannels: async () => ok({ history_generation: gen, channels: [row({ as_of_seq: 410, unread_count: 1 })] }), createChannel: async () => ({ ok: false, kind: 'network' }) },
       topicsApi: {
         getTopicSummary,
-        listTimeline: async () => ok({ history_generation: gen, as_of_seq: 410, has_more: true, items: fullMain }),
+        listTimeline: async () => ok({ authors: { identities: [] }, history_generation: gen, as_of_seq: 410, has_more: true, items: fullMain }),
         listTopics: async () => ok({ history_generation: gen, as_of_seq: 410, has_more: false, topics: [] }),
         listTopicMessages: async () => ok({ history_generation: gen, as_of_seq: 410, messages: [msg(2, 'T'), msg(3, 'T')], has_more: false }),
       },
@@ -1564,7 +1564,7 @@ it('delayed background summary below local confirmed read position does not hide
     channelsApi: { listChannels: async () => ok({ history_generation: gen, channels: [row({ as_of_seq: 410, unread_count: 1 })] }), createChannel: async () => ({ ok: false, kind: 'network' }) },
     topicsApi: {
       getTopicSummary,
-      listTimeline: async () => ok({ history_generation: gen, as_of_seq: 410, has_more: true, items: fullMain }),
+      listTimeline: async () => ok({ authors: { identities: [] }, history_generation: gen, as_of_seq: 410, has_more: true, items: fullMain }),
       listTopics: async () => ok({ history_generation: gen, as_of_seq: 410, has_more: false, topics: [] }),
       listTopicMessages: async () => ok({ history_generation: gen, as_of_seq: 410, messages: [msg(3, 'T'), { ...msg(4, 'T'), sender: 'other' }], has_more: false }),
     },

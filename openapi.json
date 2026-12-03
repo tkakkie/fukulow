@@ -10007,7 +10007,7 @@
             "format": "uuid"
           },
           "page": {
-            "$ref": "#/components/schemas/TimelinePage",
+            "$ref": "#/components/schemas/TimelineProjection",
             "description": "The initial subscription resumes from this page's generation and event watermark."
           }
         }
@@ -10113,6 +10113,25 @@
         }
       },
       "TimelinePage": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/TimelineProjection"
+          },
+          {
+            "type": "object",
+            "required": [
+              "authors"
+            ],
+            "properties": {
+              "authors": {
+                "$ref": "#/components/schemas/AuthorIdentities",
+                "description": "Readable display identities for distinct senders represented in this page."
+              }
+            }
+          }
+        ]
+      },
+      "TimelineProjection": {
         "type": "object",
         "required": [
           "history_generation",

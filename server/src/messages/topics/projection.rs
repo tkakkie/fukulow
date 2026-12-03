@@ -9,15 +9,16 @@ use sqlx::Row;
 use uuid::Uuid;
 
 use super::{
-    ListProjectionQuery, TimelineItem, TimelinePage, TopicPage, TopicSummary, TopicSummaryResponse,
+    ListProjectionQuery, TimelineItem, TimelinePage, TimelineProjection, TopicPage, TopicSummary,
+    TopicSummaryResponse,
 };
 use crate::{
     AppState,
-    auth::{Auth, ErrorBody},
+    auth::{Auth, ErrorBody, members::display_identities},
     channels,
     messages::{
-        MessageError, admission, check_visibility, history, mentions, no_store_json,
-        reject_dm_topics_scoped, row::message_from_row,
+        MessageError, admission, authors::AuthorIdentities, check_visibility, history, mentions,
+        no_store_json, reject_dm_topics_scoped, row::message_from_row,
     },
 };
 
@@ -279,12 +280,12 @@ pub(in crate::messages) async fn read_timeline<T>(
     auth: &Auth,
     channel: Uuid,
     query: ListProjectionQuery,
-    finish: impl AsyncFnOnce(&mut sqlx::PgConnection, TimelinePage) -> Result<T, MessageError>,
+    finish: impl AsyncFnOnce(&mut sqlx::PgConnection, TimelineProjection) -> Result<T, MessageError>,
 ) -> Result<T, MessageError> {
     read(state, auth, channel, query, false, None, async |tx, p| {
         finish(
             tx,
-            TimelinePage {
+            TimelineProjection {
                 history_generation: p.history_generation,
                 as_of_seq: p.w,
                 items: p.items,
@@ -316,7 +317,20 @@ pub async fn list_timeline(
 ) -> Result<Response, MessageError> {
     let Path((_, channel)) = path.map_err(|_| MessageError::InvalidInput)?;
     let Query(query) = query.map_err(|_| MessageError::InvalidInput)?;
-    let page = read_timeline(&state, &auth, channel, query, async |_, page| Ok(page)).await?;
+    let organization = auth.identity.organization.organization_id;
+    let page = read_timeline(&state, &auth, channel, query, async |tx, projection| {
+        let identities = if projection.items.is_empty() {
+            Vec::new()
+        } else {
+            // The authorized page proves which senders are readable in this snapshot.
+            display_identities(tx, organization, &projection.senders()).await?
+        };
+        Ok(TimelinePage {
+            projection,
+            authors: AuthorIdentities { identities },
+        })
+    })
+    .await?;
     Ok(no_store_json(page))
 }
 

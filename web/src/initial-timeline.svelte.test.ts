@@ -54,7 +54,7 @@ function stack(over: Partial<AuthDeps>, sessionOptions?: Partial<SessionOptions>
 }
 
 const initialPage = (as_of_seq: number, ...items: TimelinePage['items']) =>
-  ok<TimelinePage>({ history_generation: generation, as_of_seq, items, has_more: false })
+  ok<TimelinePage>({ authors: { identities: [] }, history_generation: generation, as_of_seq, items, has_more: false })
 
 function testNavigation(id: string, org = 'o') {
   const prefix = 'https://fukulow.invalid/o/' + org + '/c/'

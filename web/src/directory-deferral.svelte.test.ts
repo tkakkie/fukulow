@@ -51,6 +51,7 @@ function makeWorkspace(options: {
   const self: Member = { id: 'me', name: '自分', role: options.role ?? 'member' }
   if (options.timelineItems) {
     net.timelines.c1 = ok({
+      authors: { identities: [] },
       history_generation: '00000000-0000-4000-8000-000000000515',
       as_of_seq: options.timelineItems.length,
       has_more: false,

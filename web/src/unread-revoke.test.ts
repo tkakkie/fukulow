@@ -68,7 +68,7 @@ it('re-grant after A9 revoke discards a late pre-revoke Channel list baseline an
     c.unread.activityRevoke('A')
     expect(c.unread.get('A').unreadCount).toBeNull()
 
-    c.topicsApi.listTimeline.mockResolvedValueOnce(ok({ history_generation: generation, as_of_seq: 10, items: [], has_more: false }))
+    c.topicsApi.listTimeline.mockResolvedValueOnce(ok({ authors: { identities: [] }, history_generation: generation, as_of_seq: 10, items: [], has_more: false }))
     c.unreadApi.listChannels.mockResolvedValueOnce(ok({
       history_generation: generation,
       channels: [row({ id: 'A', as_of_seq: 10, read_seq: 10, main_unread_count: 0, unread_count: 0 })],

@@ -13,7 +13,7 @@ afterEach(() => vi.useRealTimers())
 it('Topic bootstrap trusts the event watermark with empty or older visible records', async () => {
   for (const items of [[], [{ kind: 'topic' as const, topic: summary('T', 3, 1) }]]) {
     const c = topicClient()
-    c.topicsApi.listTimeline.mockResolvedValueOnce(ok({ history_generation: generation, as_of_seq: 10, items, has_more: false }))
+    c.topicsApi.listTimeline.mockResolvedValueOnce(ok({ authors: { identities: [] }, history_generation: generation, as_of_seq: 10, items, has_more: false }))
     await c.boot()
     expect(c.sync.get().channels.A!.cursor).toBe(10)
     expect(c.sync.get().channels.A!.messages.map(m => m.created_seq)).toEqual(items.length ? [3] : [])
@@ -216,7 +216,7 @@ it('live Move, reconnect replay and gap fill converge on the same held projectio
     const move = { ...moveEvent(11, oldAnchor.id), source_topic_id: 'T' }
     const next = { type: 'message' as const, kind: 'create' as const, seq: 12, message: msg(12) }
     const destination = { ...summary('destination', 5, 1), latest_message: moved }
-    c.topicsApi.listTimeline.mockResolvedValue(ok({ history_generation: generation, as_of_seq: 12, has_more: false, items: [
+    c.topicsApi.listTimeline.mockResolvedValue(ok({ authors: { identities: [] }, history_generation: generation, as_of_seq: 12, has_more: false, items: [
       { kind: 'topic', topic: destination }, { kind: 'message', message: msg(12) },
     ] }))
     c.topicsApi.listTopics.mockResolvedValue(ok({ history_generation: generation, as_of_seq: 12, has_more: false, topics: [destination] }))
@@ -292,7 +292,7 @@ it('keeps deferred moveRefresh summaries when a second Move arrives before the f
   expect(c.topicsApi.getTopicSummary).toHaveBeenCalledTimes(1)
 
   c.handlers[0].onEvent(moveEvent(12, 'id10')); await flush()
-  secondMain.resolve(ok({ history_generation: generation, as_of_seq: 12, has_more: false, items: [] }))
+  secondMain.resolve(ok({ authors: { identities: [] }, history_generation: generation, as_of_seq: 12, has_more: false, items: [] }))
   await flush(); await flush()
 
   expect(c.topicsApi.getTopicSummary).toHaveBeenCalledTimes(2)
@@ -310,7 +310,7 @@ it('refreshes the Topic list on Move when main is held only through activity', a
   expect(c.topicsApi.listTopics).not.toHaveBeenCalled()
   expect(c.topics.get('A').list.asOfSeq).toBeUndefined()
 
-  c.topicsApi.listTimeline.mockResolvedValueOnce(ok({ history_generation: generation, as_of_seq: 11, has_more: false, items: [] }))
+  c.topicsApi.listTimeline.mockResolvedValueOnce(ok({ authors: { identities: [] }, history_generation: generation, as_of_seq: 11, has_more: false, items: [] }))
   c.topicsApi.listTopics.mockResolvedValueOnce(ok({ history_generation: generation, as_of_seq: 11, has_more: false, topics: [summary('T', 10, 4)] }))
   c.listMessages.mockResolvedValueOnce(ok({ history_generation: generation, as_of_seq: 11, has_more: false, messages: [] }))
 
@@ -331,7 +331,7 @@ it('still refreshes held summaries on Move when a page-loader promise rejects', 
   expect(c.topicsApi.getTopicSummary).toHaveBeenCalledTimes(1)
 
   const loadList = vi.spyOn(c.topics, 'loadList').mockRejectedValueOnce(new Error('list loader rejected'))
-  c.topicsApi.listTimeline.mockResolvedValueOnce(ok({ history_generation: generation, as_of_seq: 11, has_more: false, items: [] }))
+  c.topicsApi.listTimeline.mockResolvedValueOnce(ok({ authors: { identities: [] }, history_generation: generation, as_of_seq: 11, has_more: false, items: [] }))
   c.topicsApi.getTopicSummary.mockResolvedValueOnce(ok({ history_generation: generation, as_of_seq: 11, topic: summary('aux', 4, 2) }))
   c.listMessages.mockResolvedValueOnce(ok({ history_generation: generation, as_of_seq: 11, has_more: false, messages: [] }))
 

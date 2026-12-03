@@ -1,11 +1,11 @@
-import { isOrganizationUnavailable, isSessionEnded, type ChannelList, type DisplayIdentity, type getStartup, type listTimeline, type Result, type StartupResponse, type TimelinePage } from './api'
+import { isOrganizationUnavailable, isSessionEnded, type ChannelList, type getStartup, type listTimeline, type Result, type StartupResponse, type TimelinePage } from './api'
 import type { Navigation } from './navigation'
 import type { NavigationTarget } from './navigation-url'
 import { createRequestDeadlines } from './request-deadlines'
 import { completeCountFields } from './unread-counts'
 import { startStartupRead } from './startup-read'
 
-export type InitialRead<T> = { result: Promise<Result<T> | undefined>; completed?: Result<T>; current?(): boolean; signal: AbortSignal; accept?(data: T): void }
+export type InitialRead<T> = { result: Promise<Result<T> | undefined>; completed?: Result<T>; current?(): boolean; signal: AbortSignal }
 
 /** Owns one first-page request until the selected Channel's bootstrap claims it. */
 export function startInitialTimeline({ startup, channels, membershipConfirmed, ...options }: {
@@ -14,7 +14,6 @@ export function startInitialTimeline({ startup, channels, membershipConfirmed, .
   channels?: Promise<Result<ChannelList>>
   startup?: Promise<Result<StartupResponse> | undefined>
   membershipConfirmed?: Promise<boolean>
-  onAuthors?(identities: DisplayIdentity[]): void
   accountSignal: AbortSignal
   load: typeof listTimeline
   onEnded(): void
@@ -26,7 +25,6 @@ export function startInitialTimeline({ startup, channels, membershipConfirmed, .
   let channel = options.channelHint
   let discardedBeforePick = channel === null ? new Set<string>() : undefined
   let candidate: InitialRead<TimelinePage> | undefined
-  let snapshot: StartupResponse['timeline']
 
   function discard(id?: string) {
     if (id !== undefined && id !== channel) {
@@ -35,7 +33,6 @@ export function startInitialTimeline({ startup, channels, membershipConfirmed, .
     }
     discardedBeforePick = undefined
     candidate = undefined
-    snapshot = undefined
     startup = undefined
     channels = undefined
     membershipConfirmed = undefined
@@ -62,8 +59,8 @@ export function startInitialTimeline({ startup, channels, membershipConfirmed, .
     startup = undefined
     if (signal.aborted) return
     if (result?.ok && result.data.timeline?.channel_id === channel) {
-      snapshot = result.data.timeline
-      return { ok: true, data: snapshot.page } as const
+      const { page, authors } = result.data.timeline
+      return { ok: true, data: { ...page, authors } } as const
     }
     if (result && !result.ok) {
       if (isSessionEnded(result) || isOrganizationUnavailable(result)) return
@@ -91,13 +88,7 @@ export function startInitialTimeline({ startup, channels, membershipConfirmed, .
     if (!result || signal.aborted) discard()
     return result
   })
-  candidate = {
-    result: deadlines.wait(operation, undefined, { signal }), signal,
-    accept(page) {
-      if (!signal.aborted && snapshot?.page === page) options.onAuthors?.(snapshot.authors.identities)
-      snapshot = undefined
-    },
-  }
+  candidate = { result: deadlines.wait(operation, undefined, { signal }), signal }
   return {
     signal,
     discard,

@@ -8,10 +8,14 @@ import { deferred } from './topic-test-helpers'
 
 const GEN = '00000000-0000-4000-8000-000000000515'
 const NEXT = '00000000-0000-4000-8000-000000000516'
-const timeline = (ch: string, body: string, generation = GEN, seq = 1): Result<TimelinePage> => ok({
-  history_generation: generation, as_of_seq: seq, has_more: false,
-  items: [{ kind: 'message', message: { ...record(seq, ch), body } }],
-})
+function timeline(ch: string, body: string, generation = GEN, seq = 1): Result<TimelinePage> {
+  const message = { ...record(seq, ch), body }
+  return ok({
+    history_generation: generation, as_of_seq: seq, has_more: false,
+    items: [{ kind: 'message', message }],
+    authors: { identities: [{ id: message.sender, name: `Sender of ${body}`, deactivated: false }] },
+  })
+}
 
 beforeEach(() => vi.useFakeTimers())
 afterEach(() => vi.useRealTimers())
@@ -24,9 +28,10 @@ async function fixture({ slow = true, account = new AbortController(), organizat
   const listTimeline = vi.fn<TopicsApi['listTimeline']>(async (id, query, _signal, reason) =>
     reason === 'speculative' ? pending.promise : timeline(id, 'normal page', query?.history_generation ?? GEN))
   const onEnded = vi.fn()
+  const onTimelineAuthors = vi.fn()
   const options = net.options()
   const session = createSession({
-    ...options, organizationId, selfId: 'me', accountSignal: account.signal, onEnded,
+    ...options, organizationId, selfId: 'me', accountSignal: account.signal, onEnded, onTimelineAuthors,
     ...(injectLatency ? { prefetchLatency: gate } : {}),
     channelsApi: {
       listChannels: async () => ok({ history_generation: GEN, channels: ['start', 'a', 'b'].map(id => channel(id)) }),
@@ -39,10 +44,11 @@ async function fixture({ slow = true, account = new AbortController(), organizat
   net.subscribed('start', 1)
   await settle()
   expect(session.sync.get().historyGeneration).toBe(GEN)
+  onTimelineAuthors.mockClear()
   function select(id = 'a') { session.channels.select(id) }
   const requests = () => listTimeline.mock.calls.filter(([id]) => id === 'a').map(call => call[3] ?? 'normal')
   const lines = () => session.topics.get('a').lines.map(line => line.kind === 'message' && line.message.body)
-  return { session, net, gate, pending, listTimeline, onEnded, requests, select, lines, account }
+  return { session, net, gate, pending, listTimeline, onEnded, onTimelineAuthors, requests, select, lines, account }
 }
 
 for (const timing of ['in-flight', 'completed', 'immediate'] as const) {
@@ -60,6 +66,7 @@ for (const timing of ['in-flight', 'completed', 'immediate'] as const) {
       expect(f.session.sync.get().channels.a?.cursor ?? null).toBeNull()
       expect(f.net.markReads).toEqual([])
       expect(f.lines()).toEqual([])
+      expect(f.onTimelineAuthors).not.toHaveBeenCalled()
       expect(f.requests()).toEqual(['speculative'])
       f.select()
       cancel?.()
@@ -73,9 +80,11 @@ for (const timing of ['in-flight', 'completed', 'immediate'] as const) {
       f.net.subscribed('b', 1)
       await settle()
       expect(f.lines()).toEqual([])
+      expect(f.onTimelineAuthors).not.toHaveBeenCalled()
       f.net.subscribed('a', 1)
       await settle()
       expect(f.lines()).toEqual(['private page'])
+      expect(f.onTimelineAuthors).toHaveBeenCalledExactlyOnceWith([{ id: 'other', name: 'Sender of private page', deactivated: false }])
       expect(onLines.mock.results.filter(r => r.value?.includes('private page'))).toHaveLength(1)
       expect(f.requests()).toEqual(['speculative'])
       expect(f.net.topicHistory).toHaveLength(topicReads)
@@ -170,6 +179,7 @@ it('recovers a discarded staged page once and ignores late subscribe confirmatio
     expect(f.requests()).toEqual(['speculative', 'invalidation recovery'])
     expect(f.lines()).toEqual(['normal page'])
     expect(onLines.mock.results.flatMap(result => result.value)).not.toContain('staged page')
+    expect(f.onTimelineAuthors).toHaveBeenCalledExactlyOnceWith([{ id: 'other', name: 'Sender of normal page', deactivated: false }])
   } finally { f.session.close() }
 })
 
@@ -250,6 +260,7 @@ it('withholds a prefetched page on subscription denial', async () => {
     await settle()
     expect(f.session.topics.get('a').unavailable).toBe(true)
     expect(f.lines()).toEqual([])
+    expect(f.onTimelineAuthors).not.toHaveBeenCalled()
     expect(f.requests()).toEqual(['speculative'])
     f.select('b')
     await settle()
