@@ -1,10 +1,18 @@
 import { read1343Results, unexpectedReports } from './first-paint-1343-results.ts'
+import { check1343Host } from './first-paint-1343-host-check.ts'
+import { check1343RequestCapture } from './first-paint-1343-evidence-checks.ts'
 
 export function check1343Rehearsal(directory: string): string[] {
+  const results = read1343Results(directory, 'rehearsal')
+  const host = check1343Host(results)
+  const capture = check1343RequestCapture(results, 'rehearsal')
   return [
     ...unexpectedReports(directory, 'rehearsal').map(name => `${name}: unexpected results.json`),
-    ...read1343Results(directory, 'rehearsal').flatMap(({ invocation, failures }) =>
+    ...results.flatMap(({ invocation, failures }) =>
       failures.map(failure => `${invocation.directory}: ${failure}`)),
+    ...(host.status === 'UNVERIFIABLE' ? [`${host.id}: ${host.detail}`] : []),
+    ...Array.from(capture).flatMap(([id, { missing }]) =>
+      missing.length ? [`${id}: incomplete capture in ${missing.join(', ')}`] : []),
   ]
 }
 
@@ -18,7 +26,7 @@ if (import.meta.main) {
       for (const failure of failures) console.error(failure)
       process.exitCode = 1
     } else {
-      console.log('#1343 rehearsal passed current first-paint eligibility and rev-2 cancel capture checks')
+      console.log('#1343 rehearsal passed first-paint eligibility and evidence coverage checks')
     }
   }
 }

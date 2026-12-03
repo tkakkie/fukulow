@@ -4,7 +4,9 @@ import { isDeepStrictEqual, parseArgs } from 'node:util'
 import { firstPaintPercentile } from '../web/scripts/measure-stats.ts'
 import type { ChannelFirstVisitRunMetrics } from '../web/scripts/first-paint-scenarios-summary.ts'
 import { cells, type Arm, type Cell } from './first-paint-1343-cells.ts'
-import { capturedEvidence, checkLoad, summarizeTraffic, unrecordedLoadChecks, type Check } from './first-paint-1343-load.ts'
+import { capturedEvidence, checkLoad, summarizeTraffic, type Check } from './first-paint-1343-load.ts'
+import { check1343Host } from './first-paint-1343-host-check.ts'
+import { check1343Requests } from './first-paint-1343-evidence-checks.ts'
 import { read1343Results, readJson, record, unexpectedReports, type Result1343 } from './first-paint-1343-results.ts'
 
 type Pins = {
@@ -129,11 +131,8 @@ function evaluate(results: readonly Result1343[], pins: Pins) {
   const checks: Check[] = [
     { id: 'safety-ci', status: 'PASS', detail: `Runner asserts green CI at ${pins.candidateSha}. The registered Safety coverage is reviewed in CI by the runner.` },
     checkProvenance(results, pins),
-    {
-      id: 'browser-and-host-conditions', status: 'UNVERIFIABLE',
-      detail: 'The harness envelope has no Chromium build, CPU affinity, idle or HOST-BUSY record. The Ubuntu operator verifies those conditions in the run record.',
-    },
-    ...unrecordedLoadChecks,
+    check1343Host(results),
+    ...check1343Requests(results),
   ]
   const cellReports = cells.map(cell => {
     const entries = results.filter(entry => entry.invocation.cell.id === cell.id)

@@ -38,6 +38,19 @@ export function createChannelPrefetch({
   let slot: Slot | undefined
   let retired = false
   let backoffUntil = 0
+  const trace = prefetchEvidence()
+  const pending = trace && new Map<Slot, { inFlight: boolean; callbacks: number }>()
+  trace?.({ kind: 'controller', pending(channel) {
+    const work = { timers: 0, callbacks: 0, queuedFetches: 0, inFlight: 0 }
+    // start() either calls load immediately or returns without enqueueing a fetch.
+    for (const [entry, observation] of pending ?? []) {
+      if (entry.channel !== channel) continue
+      work.timers += Number(slot === entry)
+      work.callbacks += observation.callbacks + Number(Boolean(entry.deliver)) + Number(Boolean(entry.onDiscard))
+      work.inFlight += Number(observation.inFlight)
+    }
+    return work
+  } })
 
   function release(entry: Slot, reason: 'finished' | 'discarded' = 'discarded') {
     if (slot !== entry) return
@@ -52,8 +65,20 @@ export function createChannelPrefetch({
       entry.abort.abort()
       prefetchEvidence()?.({ kind: 'invalidated' })
       // Let the caller finish invalidating windows before asking them to recover.
-      if (onDiscard) queueMicrotask(() => { if (!retired) onDiscard() })
+      if (onDiscard) {
+        const observation = pending?.get(entry)
+        if (observation) observation.callbacks++
+        queueMicrotask(() => {
+          if (observation) {
+            observation.callbacks--
+            if (!observation.inFlight) pending?.delete(entry)
+          }
+          if (!retired) onDiscard()
+        })
+      }
     }
+    const observation = pending?.get(entry)
+    if (observation && !observation.inFlight && !observation.callbacks) pending?.delete(entry)
   }
   const current = (entry: Slot, result = entry.completed) =>
     slot === entry && now() < entry.expires && entry.valid(result)
@@ -91,11 +116,17 @@ export function createChannelPrefetch({
         selected: false, claimed: false,
       }
       slot = entry
+      const observation = pending && { inFlight: true, callbacks: 0 }
+      if (observation) pending.set(entry, observation)
       speculativeTransportInFlight = true
       void (async () => {
         let result: Result<TimelinePage>
         try { result = await load(channel, generation, abort.signal) }
         catch { result = { ok: false, kind: 'network' } }
+        if (observation) {
+          observation.inFlight = false
+          if (slot !== entry && !observation.callbacks) pending?.delete(entry)
+        }
         speculativeTransportInFlight = false
         const status = result.ok ? undefined : result.kind === 'http' ? result.status : result.serverStatus
         const retryAfter = result.ok ? undefined : result.retryAfterMs ?? (status === 503 ? OVERLOAD_BACKOFF_MS : undefined)

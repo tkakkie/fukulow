@@ -1,6 +1,7 @@
 /// <reference lib="dom" />
 import type { PrefetchCell } from './first-paint-prefetch-config.ts'
 import type { TimelineReadReason, PrefetchEvidence } from '../web/src/prefetch-evidence.ts'
+import type { FetchGet, PageCapture, PendingSnapshot, RequestStart, RunCapture } from './first-paint-1343-capture.ts'
 
 type CapturedCall = {
   path: string
@@ -28,20 +29,83 @@ type TimedEvidence = { time: number; event: PrefetchEvidence }
 type BrowserCapture = typeof globalThis & {
   __fp345: PhaseProbe
   __fpPrefetch: TimedEvidence[]
-  __fukulowPrefetchEvidence: (event: PrefetchEvidence) => void
+  __fukulowPrefetchEvidence: (event: PrefetchEvidence, request?: RequestInit) => void
+  __fp1343Capture?: {
+    begin(): void
+    cancel(at: number): void
+    pending(channel: string): PendingSnapshot
+    read(targetTimeline: string): Omit<PageCapture, 'cancel'>
+  }
 }
 
 export function installPrefetchEvidence() {
   const w = globalThis as BrowserCapture
   w.__fpPrefetch = []
-  w.__fukulowPrefetchEvidence = event => w.__fpPrefetch.push({ time: performance.now(), event })
+  const starts: RequestStart[] = []
+  const fetchGets: FetchGet[] = []
+  const requestIds = new WeakMap<RequestInit, number>()
+  const aborted = new Set<number>()
+  const controllers: Extract<PrefetchEvidence, { kind: 'controller' }>[] = []
+  // Each fresh page dispatches one measured intent. Keep that identity through the cancel window.
+  const intentId = 1
+  let startedAt = 0
+  let attempt = 0
+  let cancelledAt: number | null = null
+  w.__fukulowPrefetchEvidence = (event, request) => {
+    const time = performance.now()
+    w.__fpPrefetch.push({ time, event })
+    if (event.kind === 'controller') controllers.push(event)
+    if (event.kind === 'request' && event.state === 'aborted') aborted.add(event.id)
+    if (event.kind !== 'request' || event.state !== 'started') return
+    const url = new URL(event.path, location.href).href
+    if (request) requestIds.set(request, event.id)
+    starts.push({
+      id: event.id, url, reason: event.reason, purpose: event.purpose, at: time,
+      lineage: event.purpose === 'speculative' && startedAt > 0 ? { intentId, attempt: ++attempt } : null,
+      afterCancel: cancelledAt !== null, aborted: false,
+    })
+  }
+  w.__fp1343Capture = {
+    begin() { startedAt = performance.now() },
+    cancel(at) { cancelledAt = at },
+    pending(channel) {
+      const work = { timers: 0, callbacks: 0, queuedFetches: 0, inFlight: 0 }
+      for (const controller of controllers) {
+        const state = controller.pending(channel)
+        work.timers += state.timers
+        work.callbacks += state.callbacks
+        work.queuedFetches += state.queuedFetches
+        work.inFlight += state.inFlight
+      }
+      return { ...work, intentId, at: performance.now(), controllers: controllers.length }
+    },
+    read(targetTimeline) {
+      const endedAt = performance.now()
+      return { version: 1, intentId, startedAt, cancelledAt, endedAt, wallEndMs: performance.timeOrigin + endedAt,
+        targetTimeline: new URL(targetTimeline, location.href).href,
+        requests: starts.map(request => ({ ...request, aborted: aborted.has(request.id) })), fetchGets }
+    },
+  }
+  const fetch = w.fetch.bind(w)
+  w.fetch = (input, init) => {
+    const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase()
+    const url = new URL(input instanceof Request ? input.url : String(input), location.href)
+    if (method === 'GET' && /^https?:$/.test(url.protocol)) {
+      url.hash = ''
+      fetchGets.push({
+        url: url.href, requestId: (init && requestIds.get(init)) ?? null,
+        reason: url.origin === location.origin && /^\/assets\/fukulow_client_core_bg-[\w-]+\.wasm$/.test(url.pathname) ? 'wasm' : null,
+      })
+    }
+    return fetch(input, init)
+  }
 }
 
 export async function firstVisitIntentInPage({ org, channel, selector, cell }: {
   org: string; channel: string; selector: string; cell: PrefetchCell
 }) {
   const button = document.querySelector<HTMLButtonElement>(selector)
-  const probe = (globalThis as BrowserCapture).__fp345
+  const { __fp345: probe, __fp1343Capture: capture } = globalThis as BrowserCapture
   const moveTarget = cell.intentCancel === 'move'
     ? Array.from(document.querySelectorAll<HTMLButtonElement>('li.channel-list__item .ui-list-row-group:not(.ui-list-row-group--topic) > button.ui-list-row')).find(row => row !== button)
     : undefined
@@ -50,29 +114,38 @@ export async function firstVisitIntentInPage({ org, channel, selector, cell }: {
   const before = location.pathname
   const path = `/o/${org}/c/${channel}`
   const pointer = { isPrimary: true, button: 0, buttons: 1, pointerId: 1, pointerType: 'mouse' }
+  capture?.begin()
   const intentAt = performance.now()
   if (cell.intentControl === 'hover') button.dispatchEvent(new PointerEvent('pointerenter', pointer))
   else button.dispatchEvent(new PointerEvent('pointerdown', { ...pointer, bubbles: true, cancelable: true }))
   await new Promise(resolve => setTimeout(resolve, cell.intentDelayMs))
   if (!button.isConnected || (moveTarget && !moveTarget.isConnected)) return
   const actionAt = performance.now()
+  let atCancel: PendingSnapshot | undefined
   if (cell.intentCancel) {
+    capture?.cancel(actionAt)
     // Match rev 2's press/leave on the old row. Moving also enters another row.
     if (moveTarget) button.dispatchEvent(new PointerEvent('pointermove', { ...pointer, clientX: 20 }))
     button.dispatchEvent(new PointerEvent('pointerleave', { ...pointer, relatedTarget: moveTarget ?? null }))
     moveTarget?.dispatchEvent(new PointerEvent('pointerenter', { ...pointer, relatedTarget: button }))
+    atCancel = capture?.pending(channel)
   } else {
     probe.beginPhase({ expectedOrg: org, expectedChannel: channel, expectedUrlPrefix: path, snapshotPreviousRows: true })
     button.click()
   }
-  return { path, before, timeline: `/api/v1/orgs/${org}/channels/${channel}/timeline`, intentAt, actionAt, cancelled: Boolean(cell.intentCancel) }
+  return { path, before, timeline: `/api/v1/orgs/${org}/channels/${channel}/timeline`, intentAt, actionAt,
+    cancelled: Boolean(cell.intentCancel), channel, atCancel }
 }
 
-type Intent = NonNullable<Awaited<ReturnType<typeof firstVisitIntentInPage>>>
+type ScriptIntent = NonNullable<Awaited<ReturnType<typeof firstVisitIntentInPage>>>
+type Intent = Omit<ScriptIntent, 'channel' | 'atCancel'> & Partial<Pick<ScriptIntent, 'channel' | 'atCancel'>>
 
 export function readPrefetchEvidenceInPage(intent: Intent) {
   const w = globalThis as BrowserCapture
   const { __fp345: probe } = w
+  const capture = w.__fp1343Capture
+  const atEnd = intent.cancelled && intent.channel ? capture?.pending(intent.channel) : undefined
+  const pageCapture = capture && { ...capture.read(intent.timeline), cancel: intent.atCancel && atEnd ? { atCancel: intent.atCancel, atEnd } : null }
   const events = w.__fpPrefetch
   const started = events.flatMap(({ time, event }) => event.kind === 'request' && event.state === 'started' ? [{ time, ...event }] : [])
   const settled = new Map(events.flatMap(({ time, event }) =>
@@ -117,6 +190,7 @@ export function readPrefetchEvidenceInPage(intent: Intent) {
   const claims = afterIntent('claim')
   const commits = afterIntent('commit')
   return {
+    ...(pageCapture && { pageCapture }),
     counts, requests, completed, aborted, firstPages, pages, cancelledFirstPageCalls,
     intentToActionMs: +(intent.actionAt - intent.intentAt).toFixed(2),
     qualified: gates.filter(row => row.event.kind === 'gate' && row.event.status === 'qualified').length,
@@ -132,7 +206,7 @@ export function readPrefetchEvidenceInPage(intent: Intent) {
   }
 }
 
-export type PrefetchRunEvidence = ReturnType<typeof readPrefetchEvidenceInPage>
+export type PrefetchRunEvidence = Omit<ReturnType<typeof readPrefetchEvidenceInPage>, 'pageCapture'> & { capture?: RunCapture }
 
 export function summarizePrefetchRuns(runs: readonly { prefetchEvidence?: PrefetchRunEvidence }[]) {
   const evidence = runs.flatMap(run => run.prefetchEvidence ? [run.prefetchEvidence] : [])

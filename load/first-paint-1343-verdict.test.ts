@@ -19,13 +19,9 @@ function fixture(t: TestContext, edit?: Parameters<typeof writeResults>[2]) {
 test('all primary criteria must pass to be an adoption candidate', t => {
   const report = verdict1343(fixture(t), pins.candidateSha)
   assert.ok(!('refused' in report))
-  const unknown = report.checks.filter(check => check.status === 'UNVERIFIABLE')
-  assert.deepEqual(unknown.map(check => check.id), [
-    'browser-and-host-conditions', 'zero-probes', 'zero-speculative-retries', 'zero-queued-work-after-cancel',
-  ])
-  assert.equal(report.verdict, 'NOT ADOPTED')
-  assert.ok(report.checks.every(check => check.status === 'PASS' || check.status === 'UNVERIFIABLE'))
-  const allPass: Check[] = report.checks.map(check => ({ ...check, status: 'PASS' }))
+  assert.equal(report.verdict, 'ADOPTION CANDIDATE')
+  assert.ok(report.checks.every(check => check.status === 'PASS'))
+  const allPass: Check[] = report.checks
   assert.equal(adoptionVerdict(allPass), 'ADOPTION CANDIDATE')
   for (const [index, check] of allPass.entries()) {
     assert.equal(adoptionVerdict(allPass.with(index, { ...check, status: 'FAIL' })), 'NOT ADOPTED', check.id)
@@ -85,7 +81,7 @@ test('the reference is reported without gating its ratios or validity', t => {
     }
   }), pins.candidateSha)
   assert.ok(!('refused' in report))
-  assert.equal(report.verdict, 'NOT ADOPTED')
+  assert.equal(report.verdict, 'ADOPTION CANDIDATE')
   assert.deepEqual(report.cells.find(cell => cell.id === 'rtt80-d100')?.performance?.[0],
     { percentile: 50, ratio: 10, before: 100, after: 1_000, limit: null })
   assert.ok(!report.checks.some(check => check.id.startsWith('rtt250-d100/')))

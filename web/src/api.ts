@@ -9,7 +9,7 @@ export async function checkHealth(fetchFn: typeof fetch = fetch): Promise<boolea
 }
 
 import { startLatencySample } from './api-latency'
-import { prefetchEvidence, type TimelineReadReason } from './prefetch-evidence'
+import { tracePrefetchRequest, type TimelineReadReason } from './prefetch-evidence'
 import { rememberIdentityResponse } from './identity-order'
 import type { components } from './api-schema'
 import type { HistoryObservation } from './protocol-types'
@@ -99,8 +99,6 @@ async function readServerErrorCode(res: Response, signal?: AbortSignal | null): 
   }
 }
 
-let evidenceRequestId = 0
-
 async function call<T>(
   fetchFn: typeof fetch,
   path: string,
@@ -109,13 +107,11 @@ async function call<T>(
   successStatus?: number,
   reason: TimelineReadReason = 'normal',
 ): Promise<Result<T>> {
-  const trace = (init.method === undefined || init.method === 'GET') && prefetchEvidence()
-  const id = trace ? ++evidenceRequestId : 0
-  if (trace) trace({ kind: 'request', id, path, reason, state: 'started' })
+  const evidence = tracePrefetchRequest(path, init, reason)
   const sample = reason === 'normal' && startLatencySample(path, init)
   try {
     // Cookie auth only: the HttpOnly session cookie is sent by the browser; no token is stored.
-    const res = await fetchFn(path, { credentials: 'same-origin', ...init })
+    const res = await fetchFn(path, evidence?.request ?? { credentials: 'same-origin', ...init })
     if (res.status >= 500) {
       const status = reason === 'speculative' ? { serverStatus: res.status } : {}
       const header = res.headers.get('Retry-After')
@@ -147,7 +143,7 @@ async function call<T>(
   } catch {
     return { ok: false, kind: 'network' }
   } finally {
-    if (trace) trace({ kind: 'request', id, path, reason, state: init.signal?.aborted ? 'aborted' : 'completed' })
+    evidence?.settle()
   }
 }
 

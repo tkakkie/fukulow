@@ -11,6 +11,8 @@ import { connect as tlsConnect, type DetailedPeerCertificate } from 'node:tls'
 import { fileURLToPath } from 'node:url'
 import { chromium, request as pwRequest } from '@playwright/test'
 import { prefetchCell } from '../../load/first-paint-prefetch-config.ts'
+import { prefetchHostFilename, type RunHost } from '../../load/first-paint-1343-host-record.ts'
+import { readPrefetchBrowser, readPrefetchHostBoundary, readPrefetchPlacement } from './first-paint-prefetch-host.ts'
 import { applyChannelFirstVisitSetup, verifyChannelFirstVisitSetup } from './first-paint-channel-first-visit-setup.ts'
 import { collectAccessSwitchBackCells, validateAccessSwitchBackConfig } from './first-paint-switch-back-cells.ts'
 import { WASM_INIT_MARK, wasmInitDuration } from './first-paint-startup-init.ts'
@@ -1421,6 +1423,9 @@ async function main(): Promise<void> {
 `,
   )
 
+  const hostCommands = { external, compose: dc, docker }
+  const idleBefore = firstVisitPrefetch && readPrefetchHostBoundary(hostCommands)
+  let hostRun: Omit<RunHost, 'after'> | undefined
   try {
     const startMode = external ? 'Using disposable' : prebuiltImage ? `Starting prebuilt image ${image} in` : 'Building and starting'
     console.log(`${startMode} Compose stack (${project}, profile: ${profile})...`)
@@ -1807,6 +1812,8 @@ async function main(): Promise<void> {
           writeFileSync(resultsPath, JSON.stringify(report, null, 2))
         } else {
           const cell = firstVisitPrefetch
+          const browserObservation = cell && await readPrefetchBrowser(browser)
+          const placementBefore = browserObservation && readPrefetchPlacement(hostCommands, browserObservation.pid)
           const scenarioWarmups = cell ? warmupRuns : SCENARIO_WARMUP_RUNS
           const rawCells: Record<string, ChannelFirstVisitRunMetrics[]> = {}
           const summaries: ChannelFirstVisitCellSummary[] = []
@@ -1860,6 +1867,15 @@ async function main(): Promise<void> {
             rawCells,
           }
           writeFileSync(resultsPath, JSON.stringify(report, null, 2))
+          if (cell && browserObservation && placementBefore && idleBefore) {
+            hostRun = {
+              version: 1,
+              run: { measuredAt: report.measuredAt, commit: commitSha, sourceSha, imageDigest, arm: cell.arm },
+              browser: browserObservation.build,
+              before: idleBefore,
+              placement: { before: placementBefore, after: readPrefetchPlacement(hostCommands, browserObservation.pid) },
+            }
+          }
         }
         console.log(`Saved full measurement results to ${resultsPath}`)
       } finally {
@@ -1884,6 +1900,10 @@ async function main(): Promise<void> {
       // ignore
     }
     rmSync(overridePath, { force: true })
+    if (hostRun) {
+      const record: RunHost = { ...hostRun, after: readPrefetchHostBoundary(hostCommands) }
+      writeFileSync(join(outDir, prefetchHostFilename), JSON.stringify(record, null, 2) + '\n')
+    }
     rmSync(dockerConfigDir, { recursive: true, force: true })
   }
 }

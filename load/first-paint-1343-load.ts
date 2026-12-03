@@ -96,12 +96,6 @@ function observed(id: string, failingRuns: number[], evidence: string): Check {
   }
 }
 
-export const unrecordedLoadChecks: readonly Check[] = [
-  { id: 'zero-probes', status: 'UNVERIFIABLE', detail: 'Request reasons have no active-probe marker. Browser paths do not identify the purpose of a request.' },
-  { id: 'zero-speculative-retries', status: 'UNVERIFIABLE', detail: 'Speculative starts are counted. The report drops request IDs and has no retry lineage.' },
-  { id: 'zero-queued-work-after-cancel', status: 'UNVERIFIABLE', detail: 'The two-second cancel capture observes HTTP activity. It does not inspect pending timers, callbacks, queues, or later work.' },
-]
-
 function checkPaths(cell: Cell, before: readonly PrefetchRunEvidence[], after: readonly PrefetchRunEvidence[]): Check {
   const first = summarizeTraffic(before).counts
   const second = summarizeTraffic(after).counts

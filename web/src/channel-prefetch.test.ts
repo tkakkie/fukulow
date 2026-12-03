@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { listTimeline, type Result, type TimelinePage } from './api'
 import { createChannelPrefetch } from './channel-prefetch'
 import { createPassiveLatency } from './passive-latency'
+import type { PrefetchEvidence } from './prefetch-evidence'
 import { deferred } from './topic-test-helpers'
 
 const generation = '00000000-0000-4000-8000-000000000515'
@@ -9,12 +10,49 @@ const page = { ok: true, data: { history_generation: generation, as_of_seq: 1, i
 
 beforeEach(() => vi.useFakeTimers())
 afterEach(() => vi.useRealTimers())
+afterEach(() => vi.unstubAllGlobals())
 
 function qualified() {
   const gate = createPassiveLatency()
   for (let i = 0; i < 3; i++) gate.observe(gate.epoch, performance.now(), 80)
   return gate
 }
+
+it('reports an already-started transport until it settles, after the cancel clears its timer', async () => {
+  let observe: Extract<PrefetchEvidence, { kind: 'controller' }> | undefined
+  vi.stubGlobal('__fukulowPrefetchEvidence', (event: PrefetchEvidence) => {
+    if (event.kind === 'controller') observe = event
+  })
+  const response = deferred<Result<TimelinePage>>()
+  const pool = createChannelPrefetch({ gate: qualified(), load: () => response.promise })
+  const cancel = pool.start('a', generation, () => true)
+  expect(observe?.pending('a')).toEqual({ timers: 1, callbacks: 0, queuedFetches: 0, inFlight: 1 })
+  expect(observe?.pending('other')).toEqual({ timers: 0, callbacks: 0, queuedFetches: 0, inFlight: 0 })
+  cancel?.()
+  expect(observe?.pending('a')).toEqual({ timers: 0, callbacks: 0, queuedFetches: 0, inFlight: 1 })
+  response.resolve(page)
+  await Promise.resolve()
+  expect(observe?.pending('a')).toEqual({ timers: 0, callbacks: 0, queuedFetches: 0, inFlight: 0 })
+})
+
+it('reports a scheduled discard callback until the microtask runs', async () => {
+  let observe: Extract<PrefetchEvidence, { kind: 'controller' }> | undefined
+  vi.stubGlobal('__fukulowPrefetchEvidence', (event: PrefetchEvidence) => {
+    if (event.kind === 'controller') observe = event
+  })
+  const pool = createChannelPrefetch({ gate: qualified(), load: async () => page })
+  const callback = vi.fn()
+  pool.start('a', generation, () => true)
+  pool.select('a')
+  pool.take('a')?.onDiscard(callback)
+  await Promise.resolve()
+  pool.discard()
+  expect(observe?.pending('a')).toEqual({ timers: 0, callbacks: 1, queuedFetches: 0, inFlight: 0 })
+  expect(callback).not.toHaveBeenCalled()
+  await Promise.resolve()
+  expect(callback).toHaveBeenCalledTimes(1)
+  expect(observe?.pending('a')).toEqual({ timers: 0, callbacks: 0, queuedFetches: 0, inFlight: 0 })
+})
 
 it('joins one in-flight read and takes a completed read synchronously', async () => {
   const first = deferred<Result<TimelinePage>>()

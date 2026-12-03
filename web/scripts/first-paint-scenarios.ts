@@ -2,6 +2,7 @@
 import { setTimeout as delay } from 'node:timers/promises'
 import type { PrefetchCell } from '../../load/first-paint-prefetch-config.ts'
 import { firstVisitIntentInPage, installPrefetchEvidence, readPrefetchEvidenceInPage } from '../../load/first-paint-prefetch.ts'
+import { recordPrefetchNetwork } from './first-paint-prefetch-network.ts'
 import type { APIRequestContext, Browser, CDPSession, Page } from '@playwright/test'
 import {
   CHANNEL_FIRST_VISIT_ID,
@@ -565,6 +566,8 @@ export async function measureChannelFirstVisitRun(options: {
     })
     if (cell) await page.addInitScript(installPrefetchEvidence)
     const cdp = await context.newCDPSession(page)
+    const initialUrl = `${options.baseUrl}/o/${ORG_A_ID}/c/${HOT_CHANNEL_ID}`
+    const readNetwork = cell && recordPrefetchNetwork(cdp, initialUrl)
     await cdp.send('Network.enable')
     await cdp.send('Network.setCacheDisabled', { cacheDisabled: false })
 
@@ -573,7 +576,7 @@ export async function measureChannelFirstVisitRun(options: {
     } else if (cell && cell.intentControl !== 'fast-to-slow') await applyRttProfile(cdp, options.network)
 
     // Both prefetch arms settle the same starting view at the startup profile.
-    await page.goto(`${options.baseUrl}/o/${ORG_A_ID}/c/${HOT_CHANNEL_ID}`, {
+    await page.goto(initialUrl, {
       waitUntil: 'commit',
       timeout: SCENARIO_TIMEOUT_MS,
     })
@@ -598,11 +601,22 @@ export async function measureChannelFirstVisitRun(options: {
     const intent = cell && await page.evaluate(firstVisitIntentInPage, {
       cell, org: ORG_A_ID, channel: CHANNEL_FIRST_VISIT_ID, selector,
     })
+    const withNetworkEvidence = async ({ pageCapture, ...evidence }: ReturnType<typeof readPrefetchEvidenceInPage>) => {
+      // Drain pending Network events on this session before reconciling the capture window.
+      if (!pageCapture || !readNetwork) return evidence
+      try {
+        await cdp.send('Runtime.evaluate', { expression: 'void 0' })
+        return { ...evidence, capture: readNetwork(pageCapture) }
+      } catch {
+        return evidence
+      }
+    }
     if (cell && !intent) throw new Error('Target intent unavailable')
     if (intent?.cancelled) {
       await delay(2_000)
-      const evidence = await page.evaluate(readPrefetchEvidenceInPage, intent)
+      const pageEvidence = await page.evaluate(readPrefetchEvidenceInPage, intent)
       const stayed = new URL(page.url()).pathname === intent.before
+      const evidence = await withNetworkEvidence(pageEvidence)
       const result = classifyChannelFirstVisitRun({
         run: options.runNumber, targetChannelMatched: false, timelineVisibleMs: null,
         timelinePaintedMs: null, firstNamedRowMs: null, apiCalls: [],
@@ -697,7 +711,7 @@ export async function measureChannelFirstVisitRun(options: {
       settleTimeoutMs: failureReason ? 500 : 2_000,
       since: intent?.intentAt,
     })
-    const evidence = intent && await page.evaluate(readPrefetchEvidenceInPage, intent)
+    const evidence = intent && await withNetworkEvidence(await page.evaluate(readPrefetchEvidenceInPage, intent))
     return classifyChannelFirstVisitRun(
       {
         run: options.runNumber,

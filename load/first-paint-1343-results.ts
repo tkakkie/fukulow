@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { checkFirstPaintEligibility } from '../web/scripts/first-paint-eligibility.ts'
 import type { ChannelFirstVisitRunMetrics } from '../web/scripts/first-paint-scenarios-summary.ts'
 import { cellInvocations, phases, type Phase } from './first-paint-1343-cells.ts'
+import { prefetchHostFilename } from './first-paint-1343-host-record.ts'
 
 export function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -23,12 +24,14 @@ export function unexpectedReports(directory: string, phase: Phase): string[] {
 export function read1343Results(directory: string, phase: Phase) {
   return cellInvocations(phase).map(invocation => {
     const path = join(directory, invocation.directory, 'results.json')
+    let hostRun: unknown
+    try { hostRun = readJson(join(directory, invocation.directory, prefetchHostFilename)) } catch { /* Missing or malformed host evidence. */ }
     try {
       const result = readJson(path)
       if (!record(result)) throw new Error('Expected a results object')
-      return check1343Result(result, invocation, phase)
+      return { ...check1343Result(result, invocation, phase), hostRun }
     } catch (error) {
-      return { invocation, result: null, samples: null, failures: [String(error)] }
+      return { invocation, result: null, samples: null, failures: [String(error)], hostRun }
     }
   })
 }
