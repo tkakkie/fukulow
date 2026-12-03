@@ -95,8 +95,8 @@ function verifyBrowser(root: string, expected: string) {
   if (sha256File(executable) !== expected) throw new Error(`Pinned Chromium executable hash mismatch: ${executable}`)
 }
 
-export function verifyReceiveArtifacts(root: string, pins: Pins) {
-  const files = new Map(execFileSync('git', ['ls-tree', '-rz', parentSha, 'web/src'], { cwd: root, encoding: 'utf8' })
+export function verifyReceiveArtifacts(root: string, pins: Pins, sourceSha = parentSha) {
+  const files = new Map(execFileSync('git', ['ls-tree', '-rz', sourceSha, 'web/src'], { cwd: root, encoding: 'utf8' })
     .split('\0').filter(Boolean).map(line => {
       const entry = /^100(?:644|755) blob ([0-9a-f]{40})\t(web\/src\/.+)$/.exec(line)
       if (!entry) throw new Error('Unexpected entry in pinned P source tree')

@@ -6,7 +6,6 @@ import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { glueFile, readPilotPins, sha256File, verifyReceiveArtifacts, wasmDir, wasmFile } from '../web/scripts/wasm-cap-pilot/pins.ts'
-import { parentSha } from '../web/scripts/wasm-cap-pilot/plan.ts'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 
@@ -35,8 +34,19 @@ test('pilot setup checks the browser executable in PLAYWRIGHT_BROWSERS_PATH', t 
 
 test('receive provenance rejects source and artifact changes', async t => {
   const parentSource = mkdtempSync(join(tmpdir(), 'pilot-source-'))
-  t.after(() => rmSync(parentSource, { recursive: true, force: true }))
-  const archive = execFileSync('git', ['archive', parentSha, 'web/src'], { cwd: root, maxBuffer: 16 * 1024 * 1024 })
+  const repo = mkdtempSync(join(tmpdir(), 'pilot-repo-'))
+  t.after(() => { rmSync(parentSource, { recursive: true, force: true }); rmSync(repo, { recursive: true, force: true }) })
+  // A fixture repo keeps the test independent of the pinned P commit, which shallow CI checkouts lack.
+  const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=pilot', '-c', 'user.email=pilot@example.invalid',
+    '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], { cwd: repo, encoding: 'utf8' }).trim()
+  git('init', '-q', '--template=')
+  mkdirSync(join(repo, 'web/src/nested'), { recursive: true })
+  writeFileSync(join(repo, 'web/src/api.ts'), 'export const api = 1\n')
+  writeFileSync(join(repo, 'web/src/nested/view.ts'), 'export const view = 2\n')
+  git('add', 'web/src')
+  git('commit', '-q', '-m', 'fixture')
+  const sha = git('rev-parse', 'HEAD')
+  const archive = execFileSync('git', ['archive', sha, 'web/src'], { cwd: repo })
   execFileSync('tar', ['-xf', '-', '-C', parentSource], { input: archive })
   const wasm = join(parentSource, wasmDir, wasmFile)
   const glue = join(parentSource, wasmDir, glueFile)
@@ -44,32 +54,32 @@ test('receive provenance rejects source and artifact changes', async t => {
   writeFileSync(wasm, 'pinned wasm')
   writeFileSync(glue, 'pinned glue')
   const pins = { parentSource, wasmSha256: sha256File(wasm), glueSha256: sha256File(glue), browserSha256: '0'.repeat(64) }
-  assert.doesNotThrow(() => verifyReceiveArtifacts(root, pins))
+  assert.doesNotThrow(() => verifyReceiveArtifacts(repo, pins, sha))
 
   const source = join(parentSource, 'web/src/api.ts')
   const original = readFileSync(source)
   await t.test('modified web/src file', child => {
     child.after(() => writeFileSync(source, original))
     appendFileSync(source, '\n// changed\n')
-    assert.throws(() => verifyReceiveArtifacts(root, pins), /P source archive mismatch: api\.ts/)
+    assert.throws(() => verifyReceiveArtifacts(repo, pins, sha), /P source archive mismatch: api\.ts/)
   })
   await t.test('missing web/src file', child => {
     child.after(() => writeFileSync(source, original))
     rmSync(source)
-    assert.throws(() => verifyReceiveArtifacts(root, pins), /P source archive is incomplete/)
+    assert.throws(() => verifyReceiveArtifacts(repo, pins, sha), /P source archive is incomplete/)
   })
   await t.test('extra web/src file', child => {
     const extra = join(parentSource, 'web/src/pilot-extra.ts')
     child.after(() => rmSync(extra))
     writeFileSync(extra, 'export {}\n')
-    assert.throws(() => verifyReceiveArtifacts(root, pins), /P source archive mismatch: pilot-extra\.ts/)
+    assert.throws(() => verifyReceiveArtifacts(repo, pins, sha), /P source archive mismatch: pilot-extra\.ts/)
   })
   await t.test('mismatched wasmSha256', () => {
-    assert.throws(() => verifyReceiveArtifacts(root, { ...pins, wasmSha256: pins.glueSha256 }),
+    assert.throws(() => verifyReceiveArtifacts(repo, { ...pins, wasmSha256: pins.glueSha256 }, sha),
       /P receive artifact mismatch: fukulow_client_core_bg\.wasm/)
   })
   await t.test('mismatched glueSha256', () => {
-    assert.throws(() => verifyReceiveArtifacts(root, { ...pins, glueSha256: pins.wasmSha256 }),
+    assert.throws(() => verifyReceiveArtifacts(repo, { ...pins, glueSha256: pins.wasmSha256 }, sha),
       /P receive artifact mismatch: fukulow_client_core\.js/)
   })
 })
