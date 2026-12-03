@@ -14,6 +14,12 @@ import {
 
 type Fail = (message: string) => void
 
+const arms = [
+  { name: 'before', shaPrefix: '5a58456f' },
+  { name: 'after', shaPrefix: '4b6171da' },
+] as const
+const requiredCells = [0, 80, 250].map((rtt) => `channel-first-visit|rtt-${rtt}ms|warm`)
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
@@ -63,13 +69,13 @@ function checkCell(runs: unknown, summary: Record<string, unknown> | undefined, 
     return
   }
   if (!summary) fail('missing summary')
-  if (runs.length !== runsPerCell || (summary && runs.length !== summary.runs)) {
-    fail('raw run count must match runsPerCell and summary.runs')
-  }
+  if (runs.length !== runsPerCell) fail('runsPerCell disagrees with raw run count')
+  if (summary && runs.length !== summary.runs) fail('summary.runs disagrees with raw run count')
   const valid = runs.flatMap((run, index) => {
     const sample = checkRun(run, index, fail)
     return sample?.valid ? [sample] : []
   })
+  if (valid.length === 0) fail('expected at least one valid run')
   if (!summary) return
   if (summary.validRuns !== valid.length) fail('summary.validRuns disagrees with raw runs')
   if (!isRecord(summary.apiBodyBytes)) {
@@ -88,6 +94,9 @@ function checkCell(runs: unknown, summary: Record<string, unknown> | undefined, 
     if ('runCount' in expectedSizes && observed.runCount !== expectedSizes.runCount) {
       fail(`apiBodyBytes.${endpoint}.runCount must be ${expectedSizes.runCount} based on valid run call records`)
     }
+    if (!isDeepStrictEqual(observed.missingRuns, expectedSizes.missingRuns)) {
+      fail(`apiBodyBytes.${endpoint}.missingRuns disagrees with valid run call records`)
+    }
     for (const field of bodyByteFields) {
       if (!isDeepStrictEqual(observed[field], expectedSizes[field])) {
         fail(`apiBodyBytes.${endpoint}.${field} disagrees with call records`)
@@ -100,12 +109,18 @@ export function check1255ByteCompleteness(results: readonly { path: string; repo
   if (results.length < 2) return ['Supply results.json files for both arms.']
   const failures: string[] = []
   let harness: { path: string; commit: string } | undefined
+  const coverage = { before: new Map<string, string>(), after: new Map<string, string>() }
   for (const { path, report } of results) {
     const fail = (message: string) => failures.push(`${path}: ${message}`)
     if (!isRecord(report) || report.scenario !== 'channel-first-visit') {
       fail('expected a channel-first-visit results object')
       continue
     }
+
+    const sourceSha = typeof report.sourceSha === 'string' ? report.sourceSha : ''
+    const arm = arms.find(({ shaPrefix }) => sourceSha.startsWith(shaPrefix))
+    if (sourceSha.trim() === '') fail('missing sourceSha (top-level sourceSha)')
+    else if (!arm) fail(`unknown sourceSha ${JSON.stringify(sourceSha)} for #1255`)
 
     if (typeof report.commit !== 'string' || report.commit.trim() === '') {
       fail('missing harness commit (top-level commit)')
@@ -130,17 +145,19 @@ export function check1255ByteCompleteness(results: readonly { path: string; repo
       if (!Object.hasOwn(report.rawCells, key)) fail(`${key}: missing raw cell`)
       summaries.set(key, summary)
     }
-    const profiles = report.rttProfilesMs
-    if (profiles !== undefined) {
-      if (!Array.isArray(profiles) || profiles.length === 0 || !profiles.every((rtt) => Number.isInteger(rtt) && rtt >= 0)) {
-        fail('rttProfilesMs must list non-negative integer RTTs')
-      } else for (const rtt of profiles) {
-        const key = `${report.scenario}|rtt-${rtt}ms|warm`
-        if (!summaries.has(key) && !Object.hasOwn(report.rawCells, key)) fail(`${key}: missing cell`)
-      }
-    }
     for (const [key, runs] of Object.entries(report.rawCells)) {
+      if (arm) {
+        const cells = coverage[arm.name]
+        const previousPath = cells.get(key)
+        if (previousPath !== undefined) fail(`${key}: duplicate cell for ${arm.name} arm (${arm.shaPrefix}), already covered by ${previousPath}`)
+        else cells.set(key, path)
+      }
       checkCell(runs, summaries.get(key), report.runsPerCell, (message) => fail(`${key}: ${message}`))
+    }
+  }
+  for (const { name, shaPrefix } of arms) {
+    for (const key of requiredCells) {
+      if (!coverage[name].has(key)) failures.push(`${name} arm (${shaPrefix}), ${key}: missing cell`)
     }
   }
   return failures
