@@ -323,7 +323,7 @@ export type ChannelFirstVisitCellSummary = {
   authorLagP90: number | null
   targetChannelMatchedCount: number
   apiByPath: Record<string, ScenarioApiSummary>
-  apiBodyBytes?: FirstVisitBodyByteSummary
+  apiBodyBytes: FirstVisitBodyByteSummary
 }
 
 const ORG_B_CHANNEL_PATH_RE = new RegExp(
