@@ -18,6 +18,7 @@ import { collectStartupFaultCells, primeStartupCache, startupCaptureConfig } fro
 import { startStartupProxy } from './first-paint-startup-fault.ts'
 import type { StartupFetch } from './first-paint-startup-path.ts'
 import type { StartupReadAbort } from './first-paint-startup-requests.ts'
+import type { PaintPilot } from './wasm-cap-pilot/paint.ts'
 import { PRIVATE_CHANNEL_ID, SEED_OWNER_EMAIL } from './first-paint-switch-back-fixture.ts'
 import {
   classifyChannelReads,
@@ -263,11 +264,13 @@ export function installFirstPaintProbe({
   expectedChannel,
   trackAccessRefresh = false,
   notifyStartupTimeline = false,
+  markPilotTimeline = false,
 }: {
   expectedOrg: string
   expectedChannel: string
   trackAccessRefresh?: boolean
   notifyStartupTimeline?: boolean
+  markPilotTimeline?: boolean
 }): void {
   type RawApiCall = {
     seq: number
@@ -637,6 +640,7 @@ export function installFirstPaintProbe({
       const items = document.querySelectorAll('.timeline-list .timeline-list__item')
       if (Array.from(items).some((el) => !isIgnoredRow(el) && isVisibleRow(el))) {
         state.timelineVisibleMs = performance.now()
+        if (markPilotTimeline) performance.mark('fukulow:pilot:timeline-visible', { startTime: state.timelineVisibleMs })
         if (notifyStartupTimeline) window.dispatchEvent(new Event('first-paint-startup-timeline'))
         if (switchBackExpectedRowCount === null) {
           const epoch = phaseEpoch
@@ -1345,7 +1349,13 @@ async function measurePageLoad(
   }
 }
 
-async function main(): Promise<void> {
+export async function runFirstPaintPilot(pilot: PaintPilot): Promise<void> {
+  if (external || !prebuiltImage || pilot.out !== outDir) throw new Error('Pilot requires its prebuilt local stack')
+  await main(pilot)
+}
+
+async function main(pilot?: PaintPilot): Promise<void> {
+  const placement = pilot ? await import('./wasm-cap-pilot/placement.ts') : undefined
   const startupCapture = startupCaptureConfig(process.env)
   const scenario = startupCapture ? 'load' : parseScenario(process.env.FIRST_PAINT_SCENARIO)
   const accessSwitchBack = isAccessSwitchBackScenario(scenario) ? scenario : null
@@ -1392,7 +1402,7 @@ async function main(): Promise<void> {
   if (accessSwitchBack) validateAccessSwitchBackConfig(accessSwitchBack, sourceSha, networkProfiles)
   if (!external) writeFileSync(
     overridePath,
-    `services:
+    placement ? placement.placedComposeOverride() : `services:
   app:
     image: ${image}
   migrate:
@@ -1408,7 +1418,8 @@ async function main(): Promise<void> {
     console.log(`${startMode} Compose stack (${project}, profile: ${profile})...`)
     if (!external) {
       if (!prebuiltImage) dc(['build', 'app'])
-      dc(['up', '-d', '--no-build', '--wait', '--wait-timeout', '120'])
+      dc(['up', '-d', '--no-build', ...(pilot ? ['--pull', 'never'] : []), '--wait', '--wait-timeout', '120'])
+      placement?.recordComposePlacement(outDir, dc)
     }
 
     const portOutput = external ? process.env.FIRST_PAINT_PORT! : dc(['port', 'caddy', '443'])
@@ -1544,6 +1555,9 @@ async function main(): Promise<void> {
           { label: '/o/:org/c/:channel', path: directChannelPath },
         ]
         const unthrottledProfile: NetworkProfile = { label: 'unthrottled', rttMs: null, cdp: null }
+        const pilotPaint = pilot ? await import('./wasm-cap-pilot/paint.ts') : undefined
+        const pilotArtifacts = pilot ? await import('./wasm-cap-pilot/artifacts.ts') : undefined
+        const browserCdp = pilot && pilotPaint ? await pilotPaint.checkPilotBrowser(browser, pilot) : undefined
 
         const warmupMetrics: RunMetrics[] = []
         if (!accessSwitchBack) {
@@ -1552,7 +1566,10 @@ async function main(): Promise<void> {
           try {
             for (let w = 1; w <= warmupRuns; w++) {
               try {
-                warmupMetrics.push(await measurePageLoad(warmupCtx, navigationOrigin, '/', 'warm', unthrottledProfile, w, hotChannelId, !!startupCapture))
+                const start = pilotArtifacts?.stamp()
+                const metrics = await measurePageLoad(warmupCtx, navigationOrigin, '/', 'warm', unthrottledProfile, w, hotChannelId, !!startupCapture)
+                warmupMetrics.push(metrics)
+                pilotArtifacts?.appendRecord(join(outDir, 'warmups.jsonl'), { start, end: pilotArtifacts.stamp(), metrics })
               } catch (error) {
                 if (!startupCapture) throw error
                 console.warn(`Unscored startup warm-up ${w}: ${String(error)}`)
@@ -1561,6 +1578,19 @@ async function main(): Promise<void> {
           } finally {
             await warmupCtx.close()
           }
+        }
+
+        if (pilot && pilotPaint && browserCdp) {
+          await pilotPaint.collectPilotPaint({
+            pilot, origin: navigationOrigin, browserCdp,
+            prepare: async (page, cache, network, markPilotTimeline) => {
+              await page.addInitScript(installFirstPaintProbe, { expectedOrg: orgId, expectedChannel: hotChannelId, markPilotTimeline })
+              await configurePageNetwork(page.context(), page, cache, network)
+            },
+            measure: (page, runNumber) => collectRunMetrics(page, { runNumber, expectedOrg: orgId, expectedChannel: hotChannelId }),
+          }, browser, { viewport, storageState }, paths, networkProfiles)
+          placement?.recordComposePlacement(outDir, dc)
+          return
         }
 
         const reportEnvelope = {
@@ -1859,6 +1889,7 @@ async function main(): Promise<void> {
       if (!external) dc(['down', '-v', '--remove-orphans'])
     } catch (err) {
       console.error('Failed to tear down compose stack:', err)
+      if (pilot) throw err
       process.exitCode = 1
     }
     try {

@@ -82,7 +82,7 @@ const body155 = (seq: number, ch: string) => [...(`[${ch.slice(0, 8)}#${seq}] ` 
 const SELF_UUID = fixtureUuid('me'), OTHER_UUID = fixtureUuid('other'), MENTION_UUID = fixtureUuid('mention-member')
 const TOPIC_T_UUID = fixtureUuid('T'), TOPIC_U_UUID = fixtureUuid('U'), ROOT_MSG_UUID = fixtureUuid('id1')
 
-function makeMessage(seq: number, channelUuid: string, opts?: {
+export function makeMessage(seq: number, channelUuid: string, opts?: {
   sender?: string; clientMessageId?: string; bodyText?: string; mention?: boolean
   topicId?: string | null; replyTo?: string | null; replyRootId?: string | null
 }): Message {
@@ -703,4 +703,4 @@ async function main() {
   }
 }
 
-await main()
+if (import.meta.main) await main()
