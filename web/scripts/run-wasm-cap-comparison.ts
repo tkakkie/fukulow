@@ -190,16 +190,20 @@ export function validateCExtension(out: string) {
   return initial
 }
 
+// U is carried forward into the extended report, so its five rounds are checked too.
+export function assertFormalProvenance(out: string, images: Images) {
+  for (const arm of arms) {
+    for (let number = 1; number <= initialRounds; number++) {
+      assertFirstPaintProvenance(read(join(out, 'fp', arm, `round-${number}`, 'results.json')), images[arm])
+    }
+  }
+}
+
 function extendC(rehearsal: string, out: string) {
   const initial = validateCExtension(out)
   const images = rehearsedImages(rehearsal)
-  for (const arm of ['P', 'C'] as const) {
-    const image = images[arm]
-    for (let number = 1; number <= initialRounds; number++) {
-      assertFirstPaintProvenance(read(join(out, 'fp', arm, `round-${number}`, 'results.json')), image)
-    }
-    assertImageUnchanged(image)
-  }
+  assertFormalProvenance(out, images)
+  for (const arm of ['P', 'C'] as const) assertImageUnchanged(images[arm])
   for (let number = initialRounds + 1; number <= extendedRounds; number++) {
     firstPaintRound(out, images, number, cExtensionOrder(number))
   }

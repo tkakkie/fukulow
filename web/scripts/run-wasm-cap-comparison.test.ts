@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { compareDirectory } from './compare-wasm-cap.ts'
 import { startupCaptureConfig } from './first-paint-startup-cells.ts'
-import { assertHostIdle, cExtensionOrder, firstPaintEnv, roundOrder, validateCExtension } from './run-wasm-cap-comparison.ts'
+import { assertFormalProvenance, assertHostIdle, cExtensionOrder, firstPaintEnv, roundOrder, validateCExtension } from './run-wasm-cap-comparison.ts'
 import { withComparisonFixture } from './wasm-cap-comparison.test-fixture.ts'
 
 it('rejects an occupied host and prints orders with five receive rounds only', () => {
@@ -80,4 +80,24 @@ it('refuses the C extension when there are no formal receive rounds', () => {
     writeFileSync(join(directory, 'comparison-round-5.json'), JSON.stringify(initial))
     expect(() => validateCExtension(directory)).toThrow('C extension requires the five formal receive rounds')
   })
+})
+
+it('refuses the C extension when any arm, including the carried-forward U, has a substituted formal round', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wasm-cap-provenance-'))
+  try {
+    const images = Object.fromEntries((['P', 'C', 'U'] as const).map((arm, index) => [arm, {
+      image: `fukulow-wasm-cap:${arm}`, sha: String(index + 1).repeat(40), id: 'sha256:' + String(index + 1).repeat(64),
+    }])) as Parameters<typeof assertFormalProvenance>[1]
+    const writeRound = (arm: 'P' | 'C' | 'U', number: number, digest: string) => {
+      const round = join(dir, 'fp', arm, `round-${number}`)
+      mkdirSync(round, { recursive: true })
+      writeFileSync(join(round, 'results.json'), JSON.stringify({ imageDigest: digest, sourceSha: images[arm].sha }))
+    }
+    for (const arm of ['P', 'C', 'U'] as const) for (let number = 1; number <= 5; number++) writeRound(arm, number, images[arm].id)
+    expect(() => assertFormalProvenance(dir, images)).not.toThrow()
+    writeRound('U', 3, 'sha256:' + 'f'.repeat(64))
+    expect(() => assertFormalProvenance(dir, images)).toThrow('First-paint provenance mismatch')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
