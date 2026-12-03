@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Sql } from '../d3r/engine.ts';
 import { literal } from '../seed.ts';
@@ -7,6 +8,8 @@ import { withSession } from './session.ts';
 
 type Target = {kind: 'Edit' | 'Delete'; organization: string; message: string};
 const id = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
+export const editTermsPath = 'server/src/messages/search/edit_terms.sql';
+const editTermsSql = readFileSync(new URL(`../../../${editTermsPath}`, import.meta.url), 'utf8');
 
 export async function planModel(sql: Sql) {
   await sql('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;');
@@ -40,22 +43,52 @@ export async function planModel(sql: Sql) {
 }
 export type ModelPlan = Omit<Awaited<ReturnType<typeof planModel>>, 'targets'>;
 
-function modelSql(target: Target, body: string) {
+export function bindEditTerms(sql: string, values: readonly [string, string, string, string, string]) {
+  const seen = new Set<string>();
+  const bound = sql.replace(/\$\d+/g, placeholder => {
+    assert.match(placeholder, /^\$[1-5]$/, `Unexpected Edit term SQL placeholder ${placeholder}`);
+    seen.add(placeholder);
+    return values[Number(placeholder.slice(1)) - 1];
+  });
+  assert.equal(seen.size, values.length, 'Missing Edit term SQL placeholder');
+  assert.doesNotMatch(bound, /\$\d+/, 'Unbound Edit term SQL placeholder');
+  return bound;
+}
+
+export function modelSql(target: Target, body: string) {
   const edit = target.kind === 'Edit';
   const value = literal(body);
   const org = literal(target.organization);
-  const key = `organization_id = ${org} AND id = ${literal(target.message)}`;
+  const message = literal(target.message);
+  const key = `organization_id = ${org} AND id = ${message}`;
+  const termSql = edit ? bindEditTerms(editTermsSql, [
+    org,
+    `(SELECT channel_id FROM public.messages WHERE ${key})`,
+    `(SELECT created_at::text FROM public.messages WHERE ${key})`,
+    message,
+    `ARRAY(SELECT t.term FROM public.messages m CROSS JOIN LATERAL public.fukulow_search_terms(m.body) AS t(term) WHERE m.organization_id = ${org} AND m.id = ${message} AND NOT m.deleted)`,
+  ]) : `DELETE FROM public.message_search_terms WHERE organization_id = ${org} AND message_id = ${message};\n`;
   return `BEGIN;
 SELECT set_config('fukulow.organization_id', ${org}, true);
 UPDATE public.messages SET ${edit
     ? `body = CASE WHEN body = ${value} THEN ${value} || ' [edit model]' ELSE ${value} END`
     : "body = '', deleted = true"} WHERE ${key} AND NOT deleted RETURNING id;
-DELETE FROM public.message_search_terms WHERE organization_id = ${org} AND message_id = ${literal(target.message)};
-${edit ? `INSERT INTO public.message_search_terms (organization_id, channel_id, term, created_at, message_id)
-SELECT m.organization_id, m.channel_id, t.term, m.created_at, m.id
-FROM public.messages m CROSS JOIN LATERAL public.fukulow_search_terms(m.body) AS t(term)
-WHERE ${key} AND NOT m.deleted;` : ''}
+${termSql}
 COMMIT;`;
+}
+
+export function validateModelResult(target: Target, result: string) {
+  const updated = `${target.organization}\n${target.message}`;
+  if (target.kind === 'Delete') {
+    assert.equal(result, updated, 'MODEL did not update its selected Message');
+    return;
+  }
+  const [organization, message, counts, ...rest] = result.split('\n');
+  assert.equal(`${organization}\n${message}`, updated, 'MODEL did not update its selected Message');
+  const fields = counts?.split('|') ?? [];
+  assert.ok(rest.length === 0 && fields.length === 3 &&
+    fields.every(value => /^\d+$/.test(value) && Number.isSafeInteger(Number(value))),
+    'Missing or malformed MODEL Edit term row counts');
 }
 
 export function plannedSlot(index: number, operations: number) {
@@ -97,7 +130,7 @@ export async function runModel(container: string, targets: Target[], bodies: str
           const sql = available.pop()!;
           const task = (async () => {
             const result = await sql(modelSql(target, bodies[index % bodies.length]));
-            assert.equal(result, `${target.organization}\n${target.message}`, 'MODEL did not update its selected Message');
+            validateModelResult(target, result);
             achieved[target.kind === 'Edit' ? 'edit' : 'delete']++;
             achieved.total++;
           })().catch(error => { errors.push(error); }).finally(() => {

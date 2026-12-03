@@ -3,11 +3,12 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { readSource } from '../d3r/path.ts';
 import { receiptFile, snapshotFile, snapshotIdentity } from '../d3r/snapshot.ts';
 import { hash } from '../manifest.ts';
 import { loadArchive } from './archive.ts';
 import { fixtureInputs } from './fixture-inputs.ts';
-import { loadManifest, snapshot } from './manifest.ts';
+import { loadManifest } from './manifest.ts';
 
 const image = 'sha256:' + '1'.repeat(64);
 const inputs = fixtureInputs(100, image);
@@ -33,16 +34,23 @@ async function archive(t: TestContext) {
 }
 
 test('a harness-only manifest revision does not invalidate fixture reuse', async t => {
-  const {dir, stage, receipt} = await archive(t);
+  const {dir, stage, receipt, write} = await archive(t);
   const current = loadManifest();
-  const previous = snapshot();
-  const worker = previous.sourceHashes.find(({path}) => path.endsWith('/d3r-churn/worker.ts'))!;
-  worker.sha256 = '0'.repeat(64);
-  const previousHash = hash(JSON.stringify(previous));
-  assert.notEqual(previousHash, current.sha256);
-  assert.throws(() => loadManifest(JSON.stringify({sha256: previousHash, frozen: previous})), /source hashes differ/);
-  assert.ok(!inputs.sourceHashes.some(({path}) => path === worker.path));
-  assert.deepEqual(await loadArchive(dir, stage, fixtureInputs(100, image)), receipt);
+  const v30 = readSource('load/search-engines/manifest-d3r-churn-v30.json');
+  const previous: ReturnType<typeof loadManifest> = JSON.parse(v30);
+  assert.notEqual(previous.sha256, current.sha256);
+  assert.throws(() => loadManifest(v30), /source hashes differ/);
+  const priorHashes = new Map(previous.frozen.sourceHashes.map(({path, sha256}) => [path, sha256]));
+  assert.deepEqual(inputs.migrations.map(({path}) => path), previous.frozen.migrations);
+  for (const {path} of inputs.migrations) assert.equal(hash(readSource(path)), priorHashes.get(path), path);
+  const rehearsal9 = {...receipt, provenance: {fixtureInputs: {
+    ...inputs, seed: previous.frozen.phases.seed, productCommit: previous.frozen.sourceCommit,
+    postgres: {image, serverVersion: previous.frozen.postgres.serverVersion},
+    generatorHash: priorHashes.get('load/search-engines/seed.ts'),
+    sourceHashes: inputs.sourceHashes.map(({path}) => ({path, sha256: priorHashes.get(path)})),
+  }}};
+  write(rehearsal9);
+  assert.deepEqual(await loadArchive(dir, stage, fixtureInputs(100, image)), rehearsal9);
   assert.equal(readFileSync(join(stage, snapshotFile), 'utf8'), 'fake snapshot');
 });
 
