@@ -153,6 +153,7 @@ if (mode === 'hold') {
   }
   console.log(JSON.stringify(summary));
   if (invalid) process.exitCode = 101;
+  if (mode === 'late-exit' && count === 2) process.exitCode = 102;
 }
 `, { mode: 0o755 });
   const driver = new URL('./reconnect-212/bisect-run.ts', import.meta.url).href;
@@ -256,6 +257,21 @@ test('reconnect bisect records rejected probe outcome classes without retrying',
   assert.equal(step.invalid_sample.index, 2);
   assert.deepEqual(step.invalid_sample.outcome_classes, [{ unexplained_abnormal: { total: 1 } }]);
   assert.match(step.invalid_sample.reason, /incomplete or failed throughput sample \(cargo exited with 101\)/);
+  assert.equal(readFileSync(marker, 'utf8'), claim);
+  assert.equal(existsSync(driverLock), false);
+});
+
+test('reconnect bisect records a non-zero Cargo exit after a valid summary as the rejected sample', { timeout: 15_000 }, async t => {
+  const { start, from, marker, claim, driverLock } = probeFixture(t);
+  const { exited, out, calls, stderr } = start('late-exit');
+  assert.deepEqual(await exited, [1, null], stderr());
+  assert.deepEqual(readFileSync(calls, 'utf8').trim().split('\n'), [from, from]);
+  const [step, ...extra] = stepRows(out);
+  assert.deepEqual(extra, []);
+  assert.deepEqual(step.samples, [100]);
+  assert.equal(step.invalid_sample.index, 2);
+  assert.deepEqual(step.invalid_sample.outcome_classes, [{ unexplained_abnormal: { total: 0 } }]);
+  assert.equal(step.invalid_sample.reason, 'cargo exited with 102');
   assert.equal(readFileSync(marker, 'utf8'), claim);
   assert.equal(existsSync(driverLock), false);
 });

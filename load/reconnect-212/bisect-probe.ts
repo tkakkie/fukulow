@@ -27,7 +27,7 @@ export async function measureCommit(root: string, worktree: string, commit: stri
         const reason = failure ? `${rejection} (${failure})` : rejection;
         return { samples, invalid_sample: { index, log, reason, outcome_classes: outcomeClasses(text) } };
       }
-      if (failure) throw new Error(`${failure}, see ${log}`);
+      if (failure) return { samples, invalid_sample: { index, log, reason: failure, outcome_classes: outcomeClasses(text) } };
       samples.push(rate);
     }
     return { samples };
