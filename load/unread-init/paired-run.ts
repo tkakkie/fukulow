@@ -6,6 +6,8 @@
  * Ubuntu, idle and after pre-registration/go (no sudo):
  *   node load/unread-init/paired-run.ts --full --eager EAGER_SHA --candidate D_SHA --out /tmp/1330-formal
  * --repeats N sets the number of fresh pairs for a pre-registered full run.
+ * At five repeats, a single increase can leave a small-point zero-tolerance
+ * write gate inconclusive. Pre-register any extension of the repeat count.
  * Keep results outside Git. Check uptime, processes, Docker activity and free
  * space on both the Docker volume and output filesystem before launch.
  * SIGINT/SIGTERM stop at the next trial boundary. On hard kill, remove only
@@ -24,6 +26,7 @@ import { arms, grantsFile, pinnedReads, resolveArm, sha256, visibilityFile } fro
 import { combined, evaluatePoint, type Trial, type TrialPair } from './paired-gates.ts';
 import { armOrder, channels, fullMembers, fullReadRepetitions, fullTopics, initialRepeats, oracleDifferences, pairedEstimate } from './paired-rules.ts';
 import { pairedSummary } from './paired-summary.ts';
+import { queries } from './reads.ts';
 import { fixture } from './sql.ts';
 
 const { values: args } = parseArgs({ options: {
@@ -83,11 +86,10 @@ try {
   if (armPins.eager.files[visibilityFile] !== armPins.d.files[visibilityFile]) {
     throw new Error('ordinary-Channel visibility changed, review the projection SQL extraction');
   }
-  const eager = pinnedReads(join(temp, 'eager')), d = pinnedReads(join(temp, 'd'));
-  const reads = { eager, d: {
-    counts: d.counts === eager.counts ? eager.counts : d.counts,
-    projection: d.projection === eager.projection ? eager.projection : d.projection,
-  } };
+  const reads = { eager: pinnedReads(join(temp, 'eager')), d: pinnedReads(join(temp, 'd')) };
+  for (const query of queries) {
+    if (reads.eager[query] !== reads.d[query]) throw new Error(`read SQL differs between arms: ${query}`);
+  }
   save('read-sql.json', reads);
   const sourceFiles = readdirSync('load/unread-init').filter(n => /\.(ts|sql)$/.test(n) && !n.endsWith('.test.ts') && n !== 'lazy.sql' && n !== 'run.ts')
     .map(name => `load/unread-init/${name}`).concat('load/compose.yml');
@@ -180,7 +182,7 @@ try {
   writeFileSync(join(out, 'summary.md'), pairedSummary(pointResults, pilot, verdict, elapsedSeconds));
   save('results.json', { ...result, complete: true, elapsedSeconds, verdict });
   console.log(`${label} · ${verdict} · ${elapsedSeconds.toFixed(1)} s · ${join(out, 'summary.md')}`);
-  if (pilot ? pointResults.some(point => point.correctness.verdict === 'fail') : verdict === 'fail') process.exitCode = 1;
+  if (verdict === 'fail') process.exitCode = 1;
 } catch (error) {
   save('failure.json', { label, error: String(error), elapsedSeconds: (Date.now() - started) / 1000 });
   throw error;

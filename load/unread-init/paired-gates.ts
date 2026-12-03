@@ -58,10 +58,13 @@ export function writeGate(pairs: Pair[], reduction = 0): Decision {
   const bounds = medianBounds(shifted);
   if (!bounds) return inconclusive('too few independent clone pairs');
   if (bounds.lower > 0) return fail(reduction ? 'reproducibly misses the reduction floor' : 'reproducible increase');
+  if (bounds.upper > 0) return inconclusive(reduction
+    ? 'upper bound does not establish the reduction floor'
+    : 'upper bound allows an increase');
   const floorMet = reduction === 0 || median(pairs.map(([, d]) => d)) <= (1 - reduction) * median(pairs.map(([eager]) => eager));
-  return bounds.upper <= 0 && floorMet
+  return floorMet
     ? pass(reduction ? '30% reduction floor met' : 'no increase within the bound')
-    : inconclusive('unstable or insufficient precision at the write threshold');
+    : inconclusive('arm medians do not meet the reduction floor');
 }
 
 export function combined(decisions: Decision[]): Verdict {

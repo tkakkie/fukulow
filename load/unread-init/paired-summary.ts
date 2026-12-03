@@ -7,7 +7,8 @@ const point = (p: PointResult) => `${p.point.operation} / ${p.point.topics} × $
 const arm = (values: Distribution['eager']) => `${fmt(values.median)} / ${fmt(values.p95)}`;
 const bound = (data: Distribution) => data.bounds ? fmt(data.bounds.upper) : '—';
 const cells = (data: Distribution) => `${arm(data.eager)} | ${arm(data.d)} | ${arm(data.pairedDelta)}`;
-const status = (d: Decision) => `${d.verdict} (${d.reason})`;
+const status = (d: Decision, pairs: number) =>
+  `${d.verdict} (${d.reason}${d.verdict === 'inconclusive' ? `, ${pairs} paired repeats` : ''})`;
 
 export function pairedSummary(points: PointResult[], pilot: boolean, verdict: Verdict, elapsed: number) {
   const rows = [
@@ -20,8 +21,8 @@ export function pairedSummary(points: PointResult[], pilot: boolean, verdict: Ve
   ];
   for (const p of points) {
     const { latency, sender, hold } = p;
-    rows.push(`| ${point(p)} | access change | ${cells(latency)} | ${status(latency.gate)} |`,
-      `| ${point(p)} | sender added wait | ${cells(sender)} | ${status(sender.gate)} |`,
+    rows.push(`| ${point(p)} | access change | ${cells(latency)} | ${status(latency.gate, latency.deltas.length)} |`,
+      `| ${point(p)} | sender added wait | ${cells(sender)} | ${status(sender.gate, sender.deltas.length)} |`,
       `| ${point(p)} | #135 hold lower end | ${arm(hold.lower.eager)} | ${arm(hold.lower.d)} | ${arm(hold.pairedDeltaLower.pairedDelta)} | bracket |`,
       `| ${point(p)} | #135 hold upper end | ${arm(hold.upper.eager)} | ${arm(hold.upper.d)} | ${arm(hold.pairedDeltaUpper.pairedDelta)} | bracket |`);
   }
@@ -32,7 +33,7 @@ export function pairedSummary(points: PointResult[], pilot: boolean, verdict: Ve
   for (const p of points) rows.push(
     `| ${point(p)} | inserted positions | ${cells(p.insertedRows)} | equality asserted |`,
     `| ${point(p)} | position row writes | ${cells(p.rowWrites)} | equality asserted |`,
-    `| ${point(p)} | WAL bytes | ${cells(p.walBytes)} | ${status(p.walBytes.gate)} |`,
+    `| ${point(p)} | WAL bytes | ${cells(p.walBytes)} | ${status(p.walBytes.gate, p.walBytes.deltas.length)} |`,
     `| ${point(p)} | WAL FPI | ${cells(p.walFpi)} | supporting metric |`);
   rows.push('', '## Read gate', '',
     'Milliseconds. Each clone supplies its warmed median and p95. Entries list the median of each clone statistic across clone pairs. Δ is D minus Eager within each pair. The exact one-sided 95% upper bounds use clone pairs as independent samples. A positive lower bound fails regardless of the uncertainty allowance. Each plan and flag is retained in the artifacts.', '',
@@ -41,9 +42,10 @@ export function pairedSummary(points: PointResult[], pilot: boolean, verdict: Ve
   for (const p of points) for (const r of p.reads) {
     const pair = (stats: 'eager' | 'd' | 'pairedDelta') => `${fmt(r.median[stats].median)} / ${fmt(r.p95[stats].median)}`;
     const budget = (data: Distribution) => fmt(Math.max(0.05 * data.eager.median, 0.1));
-    rows.push(`| ${point(p)} | ${r.cell} | ${pair('eager')} | ${pair('d')} | ${pair('pairedDelta')} | ${bound(r.median)} / ${bound(r.p95)} | ${budget(r.median)} / ${budget(r.p95)} | ${status(r.medianGate)} / ${status(r.p95Gate)} / ${status(r.plansGate)} |`);
+    const repeats = r.median.deltas.length;
+    rows.push(`| ${point(p)} | ${r.cell} | ${pair('eager')} | ${pair('d')} | ${pair('pairedDelta')} | ${bound(r.median)} / ${bound(r.p95)} | ${budget(r.median)} / ${budget(r.p95)} | ${status(r.medianGate, repeats)} / ${status(r.p95Gate, repeats)} / ${status(r.plansGate, repeats)} |`);
   }
   rows.push('', '## Correctness gate', '', '| Operation / Topics × Members | Oracle | Point verdict |', '|---|---|---|');
-  for (const p of points) rows.push(`| ${point(p)} | ${status(p.correctness)}${p.mismatches.length ? ` (${JSON.stringify(p.mismatches)})` : ''} | ${p.verdict} |`);
+  for (const p of points) rows.push(`| ${point(p)} | ${status(p.correctness, p.latency.deltas.length)}${p.mismatches.length ? ` (${JSON.stringify(p.mismatches)})` : ''} | ${p.verdict} |`);
   return rows.join('\n') + '\n';
 }

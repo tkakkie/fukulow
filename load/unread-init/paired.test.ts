@@ -8,8 +8,9 @@ import { join } from 'node:path';
 import { grantsFile, pinnedReads, readSources, resolveArm } from './paired-arms.ts';
 import { armOrder, fullMembers, fullTopics, oracleDifferences, pairedEstimate } from './paired-rules.ts';
 import { evaluatePoint, medianBounds, readGate, writeGate, type Trial, type TrialPair } from './paired-gates.ts';
+import { pairedSummary } from './paired-summary.ts';
 import { planFlags, type Plan } from './plans.ts';
-import { matrix } from './model.ts';
+import { matrix, type Point } from './model.ts';
 import { readCells } from './reads.ts';
 
 test('revision arm materializes and hashes all tracked migrations, grants and read sources', () => {
@@ -100,8 +101,10 @@ test('count relation, repeated materialization and temp I/O flags retain plan ev
   assert.deepEqual(planFlags(plan, 'projection', 100, 1).map(f => f.kind), ['broad-rescan', 'temp-io']);
 });
 
-test('point evaluation keeps tail and oracle failures separate and refuses mispaired trials', () => {
-  const point = { operation: 'public', topics: 10_000, members: 1000 } as const;
+const largestPublic = { operation: 'public', topics: 10_000, members: 1_000 } as const;
+const smallerPublic = { operation: 'public', topics: 1_000, members: 1_000 } as const;
+
+function pointPairs(point: Point, slowerTail = false): TrialPair[] {
   const trial = (repeat: number, variant: Trial['variant'], slowerTail: boolean): Trial => ({
     ...point, repeat, variant, latencyMs: variant === 'eager' ? 100 : 60,
     senderMs: variant === 'eager' ? 110 : 70, senderBaselineMs: 10,
@@ -113,9 +116,14 @@ test('point evaluation keeps tail and oracle failures separate and refuses mispa
         ms: cell === 'sparse/counts/custom' && slowerTail && i >= 18 ? 1.05 : 1 }));
     }),
   });
-  const pairs = (slowerTail: boolean): TrialPair[] => Array.from({ length: 5 }, (_, repeat) => ({
+  return Array.from({ length: 5 }, (_, repeat) => ({
     repeat, eager: trial(repeat, 'eager', false), d: trial(repeat, 'd', slowerTail), oracleDifferences: [],
   }));
+}
+
+test('point evaluation keeps tail and oracle failures separate and refuses mispaired trials', () => {
+  const point = largestPublic;
+  const pairs = (slowerTail: boolean) => pointPairs(point, slowerTail);
   assert.equal(evaluatePoint(point, pairs(false), false, 21).verdict, 'pass');
   assert.equal(evaluatePoint(point, pairs(false).slice(0, 4), false, 21).verdict, 'inconclusive');
   const tail = evaluatePoint(point, pairs(true), false, 21);
@@ -127,4 +135,61 @@ test('point evaluation keeps tail and oracle failures separate and refuses mispa
   badOracle[0].oracleDifferences.push('sparse/projection');
   assert.equal(evaluatePoint(point, badOracle, false, 21).correctness.verdict, 'fail');
   assert.throws(() => evaluatePoint(point, pairs(false).reverse(), false, 21), /scheduled pairs/);
+});
+
+test('largest public point fails with a 20% reduction in both write latencies', () => {
+  const pairs = pointPairs(largestPublic);
+  for (const { d } of pairs) {
+    d.latencyMs = 80;
+    d.senderMs = 90;
+  }
+  const result = evaluatePoint(largestPublic, pairs, false, 21);
+  assert.equal(result.latency.gate.verdict, 'fail');
+  assert.equal(result.sender.gate.verdict, 'fail');
+  assert.equal(result.verdict, 'fail');
+});
+
+test('smaller public point passes with a 10% reduction in both write latencies', () => {
+  const pairs = pointPairs(smallerPublic);
+  for (const { d } of pairs) {
+    d.latencyMs = 90;
+    d.senderMs = 100;
+  }
+  const result = evaluatePoint(smallerPublic, pairs, false, 21);
+  assert.equal(result.latency.gate.verdict, 'pass');
+  assert.equal(result.sender.gate.verdict, 'pass');
+  assert.equal(result.verdict, 'pass');
+});
+
+test('largest public point applies the 30% sender floor to added wait', () => {
+  const pairs = pointPairs(largestPublic);
+  for (const { eager, d } of pairs) {
+    eager.senderBaselineMs = d.senderBaselineMs = 100;
+    eager.senderMs = 200;
+    d.senderMs = 165;
+  }
+  const result = evaluatePoint(largestPublic, pairs, false, 21);
+  assert.equal(result.sender.gate.verdict, 'pass');
+  assert.equal(result.sender.eager.median, 100);
+  assert.equal(result.sender.d.median, 65);
+  assert.equal(result.verdict, 'pass');
+});
+
+test('summary reports the reason and pair count for inconclusive write and read gates', () => {
+  const pairs = pointPairs(smallerPublic);
+  const { eager, d } = pairs[0];
+  d.latencyMs = eager.latencyMs + 0.05;
+  d.senderMs = eager.senderMs + 0.05;
+  d.writerWal.bytes = eager.writerWal.bytes + 1;
+  for (const read of d.reads) read.ms += 0.2;
+  d.flags['baseline/counts/custom'] = [{ kind: 'temp-io', node: 'Sort', detail: 'wrote blocks' }];
+  const result = evaluatePoint(smallerPublic, pairs, false, 21);
+  const summary = pairedSummary([result], false, result.verdict, 1);
+  for (const metric of ['access change', 'sender added wait', 'WAL bytes']) {
+    const row = summary.split('\n').find(line => line.includes(`| ${metric} |`));
+    assert.match(row ?? '', /inconclusive \(upper bound allows an increase, 5 paired repeats\)/);
+  }
+  const readRow = summary.split('\n').find(line => line.includes('| baseline/counts/custom |'));
+  const unresolvedRead = 'inconclusive (unstable or insufficient precision at the uncertainty allowance, 5 paired repeats)';
+  assert.ok(readRow?.endsWith(`${unresolvedRead} / ${unresolvedRead} / inconclusive (temp I/O requires plan review, 5 paired repeats) |`));
 });
