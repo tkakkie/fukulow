@@ -4,17 +4,18 @@ WITH new_terms AS (
     SELECT term COLLATE pg_catalog."C" AS term
     FROM unnest($5::text[]) AS terms(term)
 ), existing AS MATERIALIZED (
-    -- One maintenance-index scan per Edit; the lookup index would scan the Channel per term.
-    SELECT term
+    -- One maintenance-index scan per Edit drives both writes; the lookup index would scan the Channel per term.
+    SELECT ctid, term
     FROM public.message_search_terms
     WHERE organization_id = $1
         AND channel_id = $2
         AND message_id = $4
 ), deleted AS (
-    DELETE FROM public.message_search_terms AS existing
-    WHERE existing.organization_id = $1
-        AND existing.channel_id = $2
-        AND existing.message_id = $4
+    -- The locked Message keeps these row versions current, so delete them by ctid without a second scan.
+    DELETE FROM public.message_search_terms AS target
+    USING existing
+    WHERE target.ctid = existing.ctid
+        AND target.organization_id = $1
         AND NOT EXISTS (SELECT FROM new_terms WHERE new_terms.term = existing.term)
     RETURNING 1
 ), inserted AS (
