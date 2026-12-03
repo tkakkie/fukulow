@@ -240,7 +240,7 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
         }
       }
       if (w?.stagedMain) {
-        if (!after?.watched || after.state === 'unavailable' || revoked || !next.running ||
+        if (!after?.watched || after.state === 'unavailable' || revoked || !next.running || !next.connected ||
           next.organization !== 'available' || previous.historyEpoch !== next.historyEpoch ||
           (before?.cursor != null && after.cursor === null)) {
           dropWindow(id, w, true)
@@ -1002,8 +1002,7 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
         return sync.get().channels[channel]?.cursor !== null
       }
       const w = getWindow(channel), p = w.main
-      if (w.stagedMain) return false
-      if (w.awaitingConfirmation) {
+      if (w.stagedMain || w.awaitingConfirmation) {
         if (!current(channel, w)) return false
         dropWindow(channel, w, true)
         notify(channel)

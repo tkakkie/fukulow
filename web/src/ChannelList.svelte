@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy, tick } from 'svelte'
-  import { channelRowPointer } from './channel-row-pointer'
+  import { attachChannelRowPointer } from './channel-row-pointer'
   import type { Channel } from './channels.svelte'
   import {
     COLUMN_RECENT_TOPICS_MAX,
@@ -445,7 +445,7 @@
     mentionUnreadCount={channelMentionUnreadCount?.(c.id) ?? 0}
     expanded={isExpanded ? true : undefined}
     onclick={() => onselect(c.id)}
-    buttonAttachment={onchannelpointer && channelRowPointer(() => onchannelpointer?.(c.id))}
+    buttonAttachment={(button) => attachChannelRowPointer(button, () => onchannelpointer?.(c.id))}
   >
     {#snippet children()}
       {#each recentTopics as t (t.topicId)}

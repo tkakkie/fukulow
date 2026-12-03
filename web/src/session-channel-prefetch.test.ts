@@ -16,7 +16,7 @@ const timeline = (ch: string, body: string, generation = GEN, seq = 1): Result<T
 beforeEach(() => vi.useFakeTimers())
 afterEach(() => vi.useRealTimers())
 
-async function fixture({ slow = true, account = new AbortController(), organizationId = 'org' } = {}) {
+async function fixture({ slow = true, account = new AbortController(), organizationId = 'org', injectLatency = true } = {}) {
   const net = fakeNetwork()
   const gate = createPassiveLatency()
   if (slow) for (let i = 0; i < 3; i++) gate.observe(gate.epoch, performance.now(), 80)
@@ -26,7 +26,8 @@ async function fixture({ slow = true, account = new AbortController(), organizat
   const onEnded = vi.fn()
   const options = net.options()
   const session = createSession({
-    ...options, organizationId, selfId: 'me', accountSignal: account.signal, onEnded, prefetchLatency: gate,
+    ...options, organizationId, selfId: 'me', accountSignal: account.signal, onEnded,
+    ...(injectLatency ? { prefetchLatency: gate } : {}),
     channelsApi: {
       listChannels: async () => ok({ history_generation: GEN, channels: ['start', 'a', 'b'].map(id => channel(id)) }),
       createChannel: vi.fn(),
@@ -69,7 +70,6 @@ for (const timing of ['in-flight', 'completed', 'immediate'] as const) {
       expect(f.session.sync.get().channels.a.cursor).toBe(1)
       expect(f.session.sync.get().channels.a.messages).toEqual([])
       expect(f.lines()).toEqual([])
-      expect(await f.session.topics.loadMain('a')).toBe(false)
       f.net.subscribed('b', 1)
       await settle()
       expect(f.lines()).toEqual([])
@@ -84,6 +84,46 @@ for (const timing of ['in-flight', 'completed', 'immediate'] as const) {
     } finally { f.session.close() }
   })
 }
+
+it('drops the staged page immediately on disconnect', async () => {
+  const f = await fixture()
+  try {
+    f.session.prefetchChannel('a')
+    f.select()
+    f.pending.resolve(timeline('a', 'staged page'))
+    await settle()
+    expect(f.session.topics.get('a').awaitingConfirmation).toBe(true)
+    f.net.socket.onClose(1006)
+    await settle()
+    expect(f.session.topics.get('a').awaitingConfirmation).toBe(false)
+    expect(f.lines()).toEqual([])
+  } finally { f.session.close() }
+})
+
+it('retry replaces a staged page with an authorized read while confirmation is stalled', async () => {
+  const f = await fixture()
+  try {
+    f.session.prefetchChannel('a')
+    f.select()
+    f.pending.resolve(timeline('a', 'staged page'))
+    await settle()
+    expect(f.session.topics.get('a').awaitingConfirmation).toBe(true)
+    expect(await f.session.topics.loadMain('a')).toBe(true)
+    expect(f.requests()).toEqual(['speculative', 'invalidation recovery'])
+    expect(f.lines()).toEqual(['normal page'])
+    f.net.subscribed('a', 1)
+    await settle()
+    expect(f.lines()).toEqual(['normal page'])
+  } finally { f.session.close() }
+})
+
+it('skips speculative reads without browser globals', async () => {
+  const f = await fixture({ injectLatency: false })
+  try {
+    expect(f.session.prefetchChannel('a')).toBeUndefined()
+    expect(f.requests()).toEqual([])
+  } finally { f.session.close() }
+})
 
 for (const gate of ['unknown', 'fast'] as const) {
   it(`starts zero extra reads on a ${gate} link and uses the ordinary pre-confirmation path`, async () => {

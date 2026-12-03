@@ -1,7 +1,8 @@
 import type { PassiveLatency } from './passive-latency'
 
 let active: { prefix: string; gate: PassiveLatency; backoff(delay?: number): void } | undefined
-export const isForegroundOnline = () => document.visibilityState === 'visible' && navigator.onLine
+export const isForegroundOnline = () => typeof document !== 'undefined' && typeof navigator !== 'undefined' &&
+  document.visibilityState === 'visible' && navigator.onLine
 
 export function observeOrganizationLatency(organization: string, gate: PassiveLatency, cancel: () => void, backoff: (delay?: number) => void) {
   const observation = { prefix: `/api/v1/orgs/${encodeURIComponent(organization)}/`, gate, backoff }

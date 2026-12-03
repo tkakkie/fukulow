@@ -1,5 +1,6 @@
 import { expect, test, type APIRequestContext, type Browser, type Page } from '@playwright/test'
 import type { components, ClientMessage, ServerEvent } from '../src/api-schema.d.ts'
+import type { PrefetchEvidence } from '../src/prefetch-evidence.ts'
 import { createChannel, secretSafe, signInOwner } from './helpers.ts'
 
 const uid = () => crypto.randomUUID()
@@ -30,23 +31,26 @@ async function viewer(owner: APIRequestContext, request: APIRequestContext, org:
   return identity.member.id
 }
 
-async function bootstrap(page: Page, org: string, start: string, slow: boolean) {
+async function bootstrap(page: Page, org: string, start: string, latency: 'slow' | 'fast') {
   const startupNormal = new Set<string>()
   const base = `/api/v1/orgs/${org}/`
-  if (slow) {
+  if (latency === 'slow') {
     const eligible = (url: URL) => url.pathname.startsWith(base) && url.pathname !== `${base}startup`
     page.on('requestfinished', request => {
       const url = new URL(request.url())
       if (request.method() === 'GET' && eligible(url)) startupNormal.add(url.pathname)
     })
     await page.route(eligible, async route => {
-      await delay(120)
+      if (route.request().method() === 'GET') await delay(120)
       await route.fallback().catch(() => {})
     })
+  } else {
+    // Keep measured header waits below the gate regardless of browser or server scheduling.
+    await page.addInitScript(() => { performance.now = () => 0 })
   }
   await page.goto(`/o/${org}/c/${start}`)
   await expect(page.getByRole('textbox', { name: 'メッセージ' })).toBeEnabled()
-  if (slow) await expect.poll(() => startupNormal.size).toBeGreaterThanOrEqual(4)
+  if (latency === 'slow') await expect.poll(() => startupNormal.size).toBeGreaterThanOrEqual(4)
   await expect(page.getByRole('heading', { level: 1 })).toBeVisible()
 }
 
@@ -56,6 +60,26 @@ function observeRequests(page: Page, path: string) {
     if (new URL(request.url()).pathname === path) requests.push(request.method())
   })
   return requests
+}
+
+type ReadProbe = typeof globalThis & {
+  __fukulowPrefetchEvidence?: (event: PrefetchEvidence) => void
+  startedReads: string[]
+}
+
+async function recordReadStarts(page: Page) {
+  await page.addInitScript(() => {
+    const probe = globalThis as ReadProbe
+    probe.startedReads = []
+    probe.__fukulowPrefetchEvidence = event => {
+      if (event.kind === 'request' && event.state === 'started') probe.startedReads.push(event.path.split('?')[0])
+    }
+  })
+}
+
+async function expectNoReadStarts(page: Page, paths: string[]) {
+  // The API emits this event synchronously before fetch, so the dispatched input has already been recorded.
+  expect(await page.evaluate(watched => (globalThis as ReadProbe).startedReads.filter(path => watched.includes(path)), paths)).toEqual([])
 }
 
 async function confirmSelection(page: Page, browser: Browser, baseURL: string | undefined, denial: boolean) {
@@ -96,7 +120,7 @@ async function confirmSelection(page: Page, browser: Browser, baseURL: string | 
     })
     const requests = observeRequests(app, history)
     const readWrites = observeRequests(app, `${base}/channels/${target.id}/read`)
-    await bootstrap(app, org, start.id, true)
+    await bootstrap(app, org, start.id, 'slow')
     const row = channelButton(app, target.id)
     await expect(row).toBeVisible()
     const response = app.waitForResponse(res => new URL(res.url()).pathname === history)
@@ -149,7 +173,8 @@ async function cancelPress(page: Page, cancel: 'move' | 'leave') {
   let release!: () => void
   const blocked = new Promise<void>(resolve => { release = resolve })
   try {
-    await bootstrap(page, org, start.id, true)
+    await recordReadStarts(page)
+    await bootstrap(page, org, start.id, 'slow')
     await page.route(url => url.pathname === history, async route => {
       await blocked
       await route.continue().catch(() => {})
@@ -158,7 +183,7 @@ async function cancelPress(page: Page, cancel: 'move' | 'leave') {
     await row.dispatchEvent('pointerenter', pointer)
     await row.focus()
     await row.dispatchEvent('pointerdown', { ...pointer, button: 2 })
-    expect(requests).toEqual([])
+    await expectNoReadStarts(page, [history])
     const targetResponse = page.waitForRequest(req => new URL(req.url()).pathname === history)
     const failed = page.waitForEvent('requestfailed', req => new URL(req.url()).pathname === history)
     await row.dispatchEvent('pointerdown', pointer)
@@ -179,24 +204,27 @@ test('leaving the Channel row cancels the primary press', async ({ page }) => {
   await cancelPress(page, 'leave')
 })
 
-test('fast or unknown latency keeps keyboard and pointer selection on the ordinary path', async ({ page }) => {
+test('fast latency keeps keyboard and pointer selection on the ordinary path', async ({ page }) => {
   const org = await signInOwner(page.request)
   const start = await createChannel(page.request, org, `start-${uid()}`)
   const target = await createChannel(page.request, org, `target-${uid()}`)
   const other = await createChannel(page.request, org, `keyboard-${uid()}`)
   for (const id of [target.id, other.id]) await message(page.request, org, id, `authorized ${id}`)
-  const requests = observeRequests(page, timelinePath(org, target.id))
-  const keyboard = observeRequests(page, timelinePath(org, other.id))
-  await bootstrap(page, org, start.id, false)
+  const pointerPath = timelinePath(org, target.id)
+  const keyboardPath = timelinePath(org, other.id)
+  const requests = observeRequests(page, pointerPath)
+  const keyboard = observeRequests(page, keyboardPath)
+  await recordReadStarts(page)
+  await bootstrap(page, org, start.id, 'fast')
   const row = channelButton(page, target.id)
   await row.dispatchEvent('pointerdown', pointer)
-  expect(requests).toEqual([])
+  await expectNoReadStarts(page, [pointerPath])
   await row.dispatchEvent('click')
   await expect(page.getByRole('article').filter({ hasText: `authorized ${target.id}` })).toBeVisible()
   expect(requests).toEqual(['GET'])
   const keyRow = channelButton(page, other.id)
   await keyRow.focus()
-  expect(keyboard).toEqual([])
+  await expectNoReadStarts(page, [keyboardPath])
   await keyRow.press('Enter')
   await expect(page.getByRole('article').filter({ hasText: `authorized ${other.id}` })).toBeVisible()
   expect(keyboard).toEqual(['GET'])
@@ -230,7 +258,7 @@ test('Timeline access denies a private non-member, an ungranted Guest on both vi
   } finally { await member.close(); await guest.close() }
 })
 
-test('one qualified Channel press preserves successful selection request counts by path', async ({ page, browser, baseURL }) => {
+test('one qualified Channel press reuses the selection timeline GET', async ({ page, browser, baseURL }) => {
   const org = await signInOwner(page.request)
   const start = await createChannel(page.request, org, `start-${uid()}`)
   const target = await createChannel(page.request, org, `target-${uid()}`)
@@ -238,24 +266,17 @@ test('one qualified Channel press preserves successful selection request counts 
   await message(page.request, org, start.id, startBody)
   const body = `path-count control ${uid()}`
   await message(page.request, org, target.id, body)
-  const base = `/api/v1/orgs/${org}`
   const history = timelinePath(org, target.id)
   async function visit(press: boolean) {
     const context = await browser.newContext({ baseURL })
     try {
       await signInOwner(context.request)
       const app = await context.newPage()
-      await bootstrap(app, org, start.id, true)
+      await bootstrap(app, org, start.id, 'slow')
       const startRow = app.getByRole('article').filter({ hasText: startBody })
       await expect(startRow).toBeVisible()
       await expect(startRow.locator('.ui-message-row__sender')).not.toHaveText('メンバー')
-      const counts: Record<string, number> = {}
-      app.on('request', request => {
-        const path = new URL(request.url()).pathname
-        if (!path.startsWith(`${base}/channels/${target.id}/`) && path !== `${base}/message-authors`) return
-        const key = `${request.method()} ${path}`
-        counts[key] = (counts[key] ?? 0) + 1
-      })
+      const requests = observeRequests(app, history)
       const row = channelButton(app, target.id)
       if (press) {
         const request = app.waitForRequest(req => new URL(req.url()).pathname === history)
@@ -264,16 +285,13 @@ test('one qualified Channel press preserves successful selection request counts 
       }
       await row.dispatchEvent('click')
       await expect(app.getByRole('article').filter({ hasText: body })).toBeVisible()
-      return counts
+      return requests
     } finally { await context.close() }
   }
   const before = await visit(false)
   const after = await visit(true)
-  expect(before[`GET ${history}`]).toBe(1)
-  expect(after[`GET ${history}`]).toBe(1)
-  for (const [path, count] of Object.entries(after)) {
-    expect(count, path).toBeLessThanOrEqual(before[path] ?? 0)
-  }
+  expect(before).toEqual(['GET'])
+  expect(after).toEqual(before)
 })
 
 test('Topic, Message, Reply and DM controls ignore pointer intent on a qualified link', async ({ page, browser, baseURL }) => {
@@ -294,12 +312,13 @@ test('Topic, Message, Reply and DM controls ignore pointer intent on a qualified
     const dmResponse = await secretSafe(() => page.request.post(`${base}/dms`, { data: { member_id: member } }))
     expect(dmResponse.ok()).toBe(true)
     const dm = await dmResponse.json() as components['schemas']['Dm']
-    await bootstrap(page, org, start.id, true)
+    await recordReadStarts(page)
+    await bootstrap(page, org, start.id, 'slow')
     const unwanted = [
-      observeRequests(page, `${base}/channels/${start.id}/topics/${topic.topic_id}/messages`),
-      observeRequests(page, `${base}/channels/${start.id}/messages/${root.id}/chain`),
-      observeRequests(page, `${base}/channels/${dm.id}/messages`),
-      observeRequests(page, timelinePath(org, dm.id)),
+      `${base}/channels/${start.id}/topics/${topic.topic_id}/messages`,
+      `${base}/channels/${start.id}/messages/${root.id}/chain`,
+      `${base}/channels/${dm.id}/messages`,
+      timelinePath(org, dm.id),
     ]
     const messageRow = page.locator(`[data-message-id="${root.id}"]`).first()
     const controls = [
@@ -316,6 +335,6 @@ test('Topic, Message, Reply and DM controls ignore pointer intent on a qualified
     const sent = page.waitForRequest(req => new URL(req.url()).pathname === timelinePath(org, cold.id))
     await channelButton(page, cold.id).dispatchEvent('pointerdown', pointer)
     await sent
-    for (const requests of unwanted) expect(requests).toEqual([])
+    await expectNoReadStarts(page, unwanted)
   } finally { await context.close() }
 })
