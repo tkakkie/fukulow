@@ -3,6 +3,7 @@ import { constants, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { claimBisectLaunch } from './bisect-launch.ts';
 import { measureCommit } from './bisect-probe.ts';
+import { probeProcesses } from './bisect-process.ts';
 import { searchBisect } from './bisect-search.ts';
 
 export async function runBisect(root: string, commits: string[], out: string): Promise<number> {
@@ -17,11 +18,17 @@ export async function runBisect(root: string, commits: string[], out: string): P
   process.on('SIGTERM', onSignal);
   try {
     const launch = claimBisectLaunch(process.env);
+    const processes = probeProcesses();
+    const watchClaim = setInterval(() => {
+      if (stop.signal.aborted || processes.stopped) return;
+      try { launch.check(); } catch (error) { stop.abort(error); }
+    }, 1_000);
     try {
-      const exit = await run(root, commits, out, stop.signal, launch.check);
+      const exit = await run(root, commits, out, stop.signal, launch.check, processes);
       return signalExit ?? exit;
     } finally {
-      launch.release();
+      clearInterval(watchClaim);
+      if (processes.stopped) launch.release();
     }
   } catch (error) {
     if (!stop.signal.aborted) throw error;
@@ -39,7 +46,8 @@ function size(name: string, fallback: number): number {
   return value;
 }
 
-async function run(root: string, commits: string[], out: string, signal: AbortSignal, checkLaunch: () => void) {
+async function run(root: string, commits: string[], out: string, signal: AbortSignal, checkLaunch: () => void,
+  processes: ReturnType<typeof probeProcesses>) {
   if (!process.env.DATABASE_URL) throw new Error('set DATABASE_URL to disposable PostgreSQL');
   const workers = size('WORKERS', 128);
   const rounds = size('ATTEMPTS', 40);
@@ -62,12 +70,13 @@ async function run(root: string, commits: string[], out: string, signal: AbortSi
     const result = await searchBisect(commits, (commit, role) => {
       signal.throwIfAborted();
       checkLaunch();
-      return measureCommit(root, worktree, commit, role, { out, env, signal, workers, rounds });
+      return measureCommit(root, worktree, commit, role, { out, env, signal, workers, rounds, processes });
     }, step => {
       const row = JSON.stringify({ ...step, workers, rounds });
       appendFileSync(steps, `${row}\n`);
       console.log(row);
     });
+    if (result.outcome !== 'stopped') signal.throwIfAborted();
     writeFileSync(join(out, 'result.json'), `${JSON.stringify(result, null, 2)}\n`, { flag: 'wx' });
     console.log(JSON.stringify(result));
     if (result.suspect_intervals.length > 0) {
@@ -76,6 +85,6 @@ async function run(root: string, commits: string[], out: string, signal: AbortSi
     }
     return result.outcome === 'confirmed' ? 0 : 1;
   } finally {
-    rmSync(scratch, { recursive: true, force: true });
+    if (processes.stopped) rmSync(scratch, { recursive: true, force: true });
   }
 }

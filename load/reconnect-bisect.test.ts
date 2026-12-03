@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { constants, tmpdir } from 'node:os';
@@ -107,13 +107,15 @@ function probeFixture(t: TestContext) {
   const active: { child: ReturnType<typeof spawn>; ready: string }[] = [];
   t.after(() => {
     for (const { child, ready } of active) {
-      if (child.exitCode !== null || child.signalCode !== null) continue;
-      child.kill('SIGKILL');
-      if (!existsSync(ready)) continue;
-      try {
-        process.kill(-Number(readFileSync(ready, 'utf8')), 'SIGKILL');
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
+      // Also clean up if a regression puts fake Cargo in its own group.
+      const groups = [child.pid, existsSync(ready) ? Number(readFileSync(ready, 'utf8')) : undefined];
+      for (const pgid of groups) {
+        if (!pgid) continue;
+        try {
+          process.kill(-pgid, 'SIGKILL');
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
+        }
       }
     }
   });
@@ -124,15 +126,25 @@ function probeFixture(t: TestContext) {
   const scratch = join(directory, 'scratch');
   mkdirSync(bin);
   mkdirSync(scratch);
+  const psFailure = join(directory, 'ps-failure');
+  writeFileSync(join(bin, 'ps'), `#!/usr/bin/env bash
+set -euo pipefail
+if [[ -f "$PROBE_PS_FAILURE" ]]; then exit 1; fi
+exec /bin/ps "$@"
+`, { mode: 0o755 });
   writeFileSync(join(bin, 'cargo'), `#!/usr/bin/env node
-const { execFileSync } = require('node:child_process');
+const { execFileSync, spawn } = require('node:child_process');
 const { appendFileSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } = require('node:fs');
 const { PROBE_READY: ready, PROBE_CALLS: calls, PROBE_FROM: from, PROBE_MODE: mode,
   FUKULOW_HOST_BUSY: marker } = process.env;
 const head = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
 appendFileSync(calls, head + '\\n');
 const count = readFileSync(calls, 'utf8').trim().split('\\n').length;
-if (mode === 'hold') {
+if (mode === 'hold' || mode === 'hold-tree') {
+  if (mode === 'hold-tree') {
+    const leaf = spawn(process.execPath, ['-e', 'setTimeout(() => process.exit(99), 30_000)'], { stdio: 'ignore' });
+    writeFileSync(ready + '.leaf', String(leaf.pid));
+  }
   writeFileSync(ready + '.tmp', String(process.pid));
   renameSync(ready + '.tmp', ready);
   setTimeout(() => process.exit(99), 30_000);
@@ -160,14 +172,15 @@ if (mode === 'hold') {
   const script = `import { runBisect } from ${JSON.stringify(driver)};
 const [root, from, to, out] = process.argv.slice(1);
 process.exitCode = await runBisect(root, [from, to], out);`;
-  return { ...checkout, ...launch, scratch, start(mode: string, name = 'out') {
+  return { ...checkout, ...launch, scratch, psFailure, start(mode: string, name = 'out') {
     const out = join(directory, name);
     const ready = join(directory, `${name}.pid`);
     const calls = join(directory, `${name}.calls`);
     const child = spawn(process.execPath, ['--input-type=module', '--eval', script, repo, from, to, out], {
-      cwd: repo, stdio: ['ignore', 'ignore', 'pipe'],
+      cwd: repo, detached: true, stdio: ['ignore', 'ignore', 'pipe'],
       env: { ...process.env, ...launch.env, TMPDIR: scratch, DATABASE_URL: 'unused-by-fake-cargo', PROBE_READY: ready,
         PROBE_CALLS: calls, PROBE_FROM: from, PROBE_MODE: mode, WORKERS: '2', ATTEMPTS: '2',
+        PROBE_PS_FAILURE: psFailure,
         PATH: [bin, dirname(process.execPath), process.env.PATH].join(delimiter) },
     });
     active.push({ child, ready });
@@ -212,11 +225,13 @@ for (const { mode, message } of [
       const { exited, out, calls, stderr } = start(mode);
       assert.deepEqual(await exited, [1, null], stderr());
       assert.deepEqual(readFileSync(calls, 'utf8').trim().split('\n'), [from, from, from]);
-      assert.deepEqual(stepRows(out).map(step => step.role), ['endpoint_good']);
+      const steps = stepRows(out).map(step => step.role);
+      // The claim check can run while the last probe is still finishing or before the next commit.
+      assert.deepEqual(steps, steps.length ? ['endpoint_good'] : []);
       const result = JSON.parse(readFileSync(join(out, 'result.json'), 'utf8'));
       assert.equal(result.outcome, 'stopped');
-      assert.equal(result.stop.commit, to);
-      assert.equal(result.stop.role, 'endpoint_bad');
+      assert.equal(result.stop.commit, steps.length ? to : from);
+      assert.equal(result.stop.role, steps.length ? 'endpoint_bad' : 'endpoint_good');
       assert.ok(result.stop.reason.includes(message), result.stop.reason);
       if (mode === 'replace') assert.equal(readFileSync(marker, 'utf8'), claim);
       if (mode === 'remove') assert.equal(existsSync(marker), false);
@@ -294,7 +309,7 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   test(`reconnect bisect cleans up an active probe on ${signal}`, { timeout: 15_000 }, async t => {
     const { repo, scratch, marker, claim, driverLock, start } = probeFixture(t);
     const originalWorktrees = git(repo, 'worktree', 'list', '--porcelain');
-    const { child, out, ready, exited, stderr } = start('hold');
+    const { child, out, ready, exited, stderr } = start('hold-tree');
     await waitFor(() => existsSync(ready) || child.exitCode !== null);
     assert.ok(existsSync(ready), stderr());
     assert.equal(readFileSync(marker, 'utf8'), claim);
@@ -307,10 +322,59 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
     });
     assert.equal(readFileSync(marker, 'utf8'), claim);
     assert.throws(() => process.kill(Number(readFileSync(ready, 'utf8')), 0), { code: 'ESRCH' });
+    assert.throws(() => process.kill(Number(readFileSync(ready + '.leaf', 'utf8')), 0), { code: 'ESRCH' });
     const result = JSON.parse(readFileSync(join(out, 'result.json'), 'utf8'));
     assert.equal(result.stop.reason, `received ${signal}`);
   });
 }
+
+test('reconnect probe stays visible to the launcher after the driver is SIGKILLed', { timeout: 15_000 }, async t => {
+  const { driverLock, start } = probeFixture(t);
+  const { child, ready, exited, stderr } = start('hold-tree');
+  await waitFor(() => existsSync(ready) || child.exitCode !== null);
+  assert.ok(existsSync(ready), stderr());
+  assert.ok(child.pid);
+  assert.ok(child.kill('SIGKILL'));
+  assert.deepEqual(await exited, [null, 'SIGKILL']);
+
+  const leaf = readFileSync(ready + '.leaf', 'utf8');
+  const group = execFileSync('/bin/ps', ['-o', 'pgid=', '-p', leaf], { encoding: 'utf8' }).trim();
+  assert.equal(Number(group), child.pid);
+  assert.equal(process.kill(-child.pid, 0), true);
+  assert.equal(existsSync(driverLock), true);
+});
+
+test('reconnect bisect leaves its lock and checkout when probe stop cannot be confirmed', { timeout: 15_000 }, async t => {
+  const { driverLock, scratch, psFailure, start } = probeFixture(t);
+  const { child, ready, exited, out, stderr } = start('hold-tree');
+  await waitFor(() => existsSync(ready) || child.exitCode !== null);
+  assert.ok(existsSync(ready), stderr());
+  writeFileSync(psFailure, '');
+  assert.ok(child.kill('SIGTERM'));
+  assert.deepEqual(await exited, [128 + constants.signals.SIGTERM, null], stderr());
+  assert.ok(child.pid);
+  assert.equal(process.kill(-child.pid, 0), true);
+  assert.equal(existsSync(driverLock), true);
+  assert.equal(existsSync(join(scratch, readdirSync(scratch)[0], 'checkout', '.git')), true);
+  const result = JSON.parse(readFileSync(join(out, 'result.json'), 'utf8'));
+  assert.equal(result.outcome, 'stopped');
+  assert.match(result.stop.reason, /probe stop unconfirmed: cannot read process groups/);
+});
+
+test('reconnect bisect aborts its active probe tree when it loses the launcher claim', { timeout: 15_000 }, async t => {
+  const { marker, driverLock, start } = probeFixture(t);
+  const { child, ready, exited, out, stderr } = start('hold-tree');
+  await waitFor(() => existsSync(ready) || child.exitCode !== null);
+  assert.ok(existsSync(ready), stderr());
+  rmSync(marker);
+  assert.deepEqual(await exited, [1, null], stderr());
+  assert.throws(() => process.kill(Number(readFileSync(ready, 'utf8')), 0), { code: 'ESRCH' });
+  assert.throws(() => process.kill(Number(readFileSync(ready + '.leaf', 'utf8')), 0), { code: 'ESRCH' });
+  assert.equal(existsSync(driverLock), false);
+  const result = JSON.parse(readFileSync(join(out, 'result.json'), 'utf8'));
+  assert.equal(result.outcome, 'stopped');
+  assert.match(result.stop.reason, /HOST-BUSY marker is missing/);
+});
 
 test('backport removes the worktree when a patch fails after checkout', t => {
   const { directory, repo, hooks } = isolatedCheckout(t);

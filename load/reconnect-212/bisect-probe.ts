@@ -1,12 +1,14 @@
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
 import { closeSync, existsSync, openSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { git, installProbe, portedTest } from './backport.ts';
+import type { probeProcesses } from './bisect-process.ts';
 import { criterion, type BisectRole, type CommitSamples } from './bisect-search.ts';
 import { throughputRate } from './throughput.ts';
 
-type Probe = { out: string; env: NodeJS.ProcessEnv; workers: number; rounds: number; signal: AbortSignal };
+type Probe = {
+  out: string; env: NodeJS.ProcessEnv; workers: number; rounds: number; signal: AbortSignal;
+  processes: ReturnType<typeof probeProcesses>;
+};
 
 export async function measureCommit(root: string, worktree: string, commit: string, role: BisectRole,
   probe: Probe): Promise<CommitSamples> {
@@ -32,7 +34,7 @@ export async function measureCommit(root: string, worktree: string, commit: stri
     }
     return { samples };
   } finally {
-    if (existsSync(join(worktree, '.git'))) git(root, 'worktree', 'remove', '--force', worktree);
+    if (probe.processes.stopped && existsSync(join(worktree, '.git'))) git(root, 'worktree', 'remove', '--force', worktree);
   }
 }
 
@@ -47,34 +49,16 @@ function outcomeClasses(text: string): unknown[] {
   });
 }
 
-async function runProbe(worktree: string, log: string, { env, signal }: Probe): Promise<string | null> {
+async function runProbe(worktree: string, log: string, { env, signal, processes }: Probe): Promise<string | null> {
   signal.throwIfAborted();
   const fd = openSync(log, 'wx');
   try {
-    const cargo = spawn('cargo', ['test', '--release', '--locked', '-p', 'fukulow-server', '--lib',
-      portedTest, '--', '--ignored', '--exact', '--nocapture'], {
-      cwd: worktree, env, detached: true, stdio: ['ignore', fd, fd],
-    });
-    const stopCargo = () => {
-      if (!cargo.pid) return;
-      // Cargo can have compiler or test children using the checkout and the database.
-      try {
-        process.kill(-cargo.pid, 'SIGKILL');
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') console.error(error);
-      }
-    };
-    signal.addEventListener('abort', stopCargo, { once: true });
-    try {
-      const [status, terminatedBy] = await once(cargo, 'exit');
-      signal.throwIfAborted();
-      return status === 0 ? null : `cargo exited with ${status ?? terminatedBy}`;
-    } catch (error) {
-      signal.throwIfAborted();
-      throw new Error(`probe failed, see ${log}`, { cause: error });
-    } finally {
-      signal.removeEventListener('abort', stopCargo);
-    }
+    return await processes.run(['cargo', 'test', '--release', '--locked', '-p', 'fukulow-server', '--lib',
+      portedTest, '--', '--ignored', '--exact', '--nocapture'], { cwd: worktree, env, fd, signal });
+  } catch (error) {
+    if (!processes.stopped) throw error;
+    signal.throwIfAborted();
+    throw new Error(`probe failed, see ${log}`, { cause: error });
   } finally {
     closeSync(fd);
   }
