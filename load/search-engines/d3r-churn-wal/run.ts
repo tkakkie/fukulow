@@ -8,9 +8,10 @@ import { docker } from '../bench.ts';
 import { callerLock, checkIdle, hostPlacement } from '../d3r-leak/host.ts';
 import { cleanup, containers, names, type Names } from '../d3r-churn/cluster.ts';
 import { ownedPids } from '../d3r-churn/host-guard.ts';
-import { loadManifest } from '../d3r-churn/manifest.ts';
+import { git, loadManifest } from '../d3r-churn/manifest.ts';
 import { refuseLeftovers } from '../runtime.ts';
 import { scratchName } from './fixture.ts';
+import { editTermsPath } from './operation.ts';
 import { options, type Options } from './options.ts';
 import { jsonName, log, logPrefix, readProgress, temporaryName, writeProgress, writeReport, type Run } from './report.ts';
 import { reason, worker } from './worker.ts';
@@ -107,8 +108,10 @@ async function main(argv: string[]) {
     await worker(args, resources, session);
     return;
   }
+  const editTermsBlobSha = git('hash-object', '--no-filters', editTermsPath);
   mkdirSync(args.out, {mode: 0o700});
-  const run: Run = {mode: args.smoke ? 'smoke' : 'backfill', rows: args.rows, startedAt: new Date().toISOString(), phases: [], errors: []};
+  const run: Run = {mode: args.smoke ? 'smoke' : 'backfill', rows: args.rows, startedAt: new Date().toISOString(),
+    editTermsBlobSha, phases: [], errors: []};
   let lock: Lock | undefined;
   try {
     lock = args.smoke ? undefined : callerLock();

@@ -13,6 +13,7 @@ const unavailable = 'NOT EVALUATED';
 
 export type Run = {
   mode: 'smoke' | 'backfill'; rows: number; startedAt: string; finishedAt?: string; current?: string;
+  editTermsBlobSha: string;
   fixture?: Awaited<ReturnType<typeof fixture>>['info']; phases: Phase[]; errors: string[];
   host?: {guardChecks: number}; cleanupVerified?: boolean;
 };
@@ -23,10 +24,11 @@ export function log(message: string, error = false) {
 }
 
 const notes = [
-  'Phase A backfill state before W1 Sends. Edits use full term regeneration and replay the same targets and body pool in E2.',
+  'Phase A backfill state before W1 Sends. E2 replays the same Edit targets and body pool.',
   'WAL bytes use the cluster WAL LSN. FPI and record counts come from pg_stat_wal and include background work and any concurrent manual VACUUM. App sessions close before the after-operations sample to flush their pending statistics.',
   'FPI count × block size is an upper bound on FPI payload bytes. The share uses pg_stat_wal bytes as its denominator and the bound can exceed 100%.',
-  'Term row counts come from the unchanged DELETE and INSERT command results via psql ROW_COUNT. A Delete inserts zero rows.',
+  'Edits use the product term diff SQL (`server/src/messages/search/edit_terms.sql`). The JSON run header records its Git blob SHA as `editTermsBlobSha`. The SQL result row gives deleted, inserted and unchanged term counts.',
+  'Deletes still count deleted terms via psql ROW_COUNT and report zero inserted or unchanged terms.',
   'Ops/s counts completions inside the fixed dispatch plan. Lag measures dispatch delay from the original slot. Backlog counts planned starts still missing at the boundary. The scheduler skips elapsed slots and does not catch up.',
   'M2 splits the dispatch plan at the client-observed VACUUM completion. Per-op WAL uses the operations boundary if VACUUM is still running. The tail LSN delta is cluster-wide. VACUUM WAL records, FPI and bytes come from the VERBOSE relation summaries, including TOAST when reported.',
   'Autovacuum overlap uses 5 s progress samples and completed table statistics. An in-progress or cancelled autovacuum can be missed or have a lower-bound duration. Completed work can span a phase boundary.',
@@ -52,7 +54,7 @@ export function markdown(result: ReturnType<typeof report>) {
   const lines = [`# ${label}`, '', `#689 WAL attribution, ${result.mode}, ${result.rows} Messages`, ''];
   for (const note of result.notes) lines.push(`- ${note}`);
   lines.push('', '## Per phase', '',
-    '| Phase | Completed / planned | WAL bytes/op | FPI/op | FPI bytes share upper bound | Records/op | Terms deleted / inserted per op | Latency p50 / p95 / p99 / max (ms) | Ops/s vs plan | Max lag (ms) | Checkpoints timed / requested / completed |',
+    '| Phase | Completed / planned | WAL bytes/op | FPI/op | FPI bytes share upper bound | Records/op | Terms deleted / inserted / unchanged per op | Latency p50 / p95 / p99 / max (ms) | Ops/s vs plan | Max lag (ms) | Checkpoints timed / requested / completed |',
     '|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|');
   for (const {id, metrics: m} of result.phases) {
     if (!m) {
@@ -60,7 +62,8 @@ export function markdown(result: ReturnType<typeof report>) {
       continue;
     }
     const {operations, latencyMs: l, checkpoints: c} = m;
-    lines.push(`| ${id} | ${operations.completed} / ${operations.planned} | ${fmt(m.walBytesPerOp)} | ${fmt(m.fpiPerOp)} | ${pct(m.fpiBytesShareUpperBound)} | ${fmt(m.recordsPerOp)} | ${fmt(m.termRowsDeletedPerOp)} / ${fmt(m.termRowsInsertedPerOp)} | ${l ? [l.p50, l.p95, l.p99, l.max].map(fmt).join(' / ') : unavailable} | ${fmt(operations.withinPlan?.opsPerSecond)} / ${operations.plannedPerSecond} | ${fmt(operations.maxLagMs)} | ${[c.timed, c.requested, c.completed].map(fmt).join(' / ')} |`);
+    const terms = [m.termRowsDeletedPerOp, m.termRowsInsertedPerOp, m.termRowsUnchangedPerOp].map(fmt).join(' / ');
+    lines.push(`| ${id} | ${operations.completed} / ${operations.planned} | ${fmt(m.walBytesPerOp)} | ${fmt(m.fpiPerOp)} | ${pct(m.fpiBytesShareUpperBound)} | ${fmt(m.recordsPerOp)} | ${terms} | ${l ? [l.p50, l.p95, l.p99, l.max].map(fmt).join(' / ') : unavailable} | ${fmt(operations.withinPlan?.opsPerSecond)} / ${operations.plannedPerSecond} | ${fmt(operations.maxLagMs)} | ${[c.timed, c.requested, c.completed].map(fmt).join(' / ')} |`);
   }
   lines.push('', '### Autovacuum overlap', '');
   for (const {id, metrics} of result.phases) {

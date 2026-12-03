@@ -16,7 +16,8 @@ const sample = (boundary: Sample['boundary'], elapsedMs: number, bytes: number, 
 
 const op = (index: number, startedMs: number, latencyMs: number, kind: Operation['kind'] = 'Edit'): Operation =>
   ({index, kind, startedMs, latencyMs, completedMs: startedMs + latencyMs,
-    lagMs: startedMs - index * 20, termRowsDeleted: 25, termRowsInserted: kind === 'Edit' ? 30 : 0});
+    lagMs: startedMs - index * 20, termRowsDeleted: 25, termRowsInserted: kind === 'Edit' ? 30 : 0,
+    termRowsUnchanged: kind === 'Edit' ? 12 : 0});
 
 function phase(id: Phase['id'], bytes: number, fpi: number): Phase {
   const kinds: Operation['kind'][] = id === 'D1' ? ['Delete', 'Delete', 'Delete']
@@ -35,7 +36,9 @@ test('phase and derived attribution use the recorded WAL, latency, and operation
   assert.ok(m);
   assert.equal(m.fpiBytesShareUpperBound, 8192 * 10 / 120_000);
   assert.deepEqual(m.latencyMs, {p50: 3, p95: 4, p99: 4, max: 4});
-  assert.deepEqual([m.termRowsDeletedPerOp, m.termRowsInsertedPerOp], [25, 30]);
+  assert.deepEqual([m.termRowsDeletedPerOp, m.termRowsInsertedPerOp, m.termRowsUnchangedPerOp], [25, 30, 12]);
+  assert.equal(phaseMetrics(phase('M1', 105_000, 6))?.termRowsUnchangedPerOp, 8);
+  assert.equal(phaseMetrics(phase('D1', 30_000, 3))?.termRowsUnchangedPerOp, 0);
 });
 
 test('first touch is unavailable for interruptions, new checkpoints, counter resets and incomplete pairs', () => {

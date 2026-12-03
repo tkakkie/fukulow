@@ -63,6 +63,7 @@ export function phaseMetrics(phase: Phase) {
     fpiBytesUpperBound, fpiBytesShareUpperBound: ratio(fpiBytesUpperBound, wal.bytes ?? 0),
     termRowsDeletedPerOp: ratio(sum(ops.map(op => op.termRowsDeleted)), ops.length),
     termRowsInsertedPerOp: ratio(sum(ops.map(op => op.termRowsInserted)), ops.length),
+    termRowsUnchangedPerOp: ratio(sum(ops.map(op => op.termRowsUnchanged)), ops.length),
     latencyMs: latencies.length ? {p50: percentile(latencies, .5), p95: percentile(latencies, .95),
       p99: percentile(latencies, .99), max: max(latencies)} : null,
     checkpoints: checkpointers(before, after),
