@@ -137,11 +137,9 @@ Run `node load/hot-plans/fanout.ts <container> <database> <out>` on `load/hot-pl
 
 ## Rust/wasm sync core (#466, #487)
 
-2026-11-21. [Rust/wasm default](decisions/web.md#web-client) accepted despite throttled cold `/` Timeline p95 +16% (#466, `d2fc5ea`). #487 (`c02e1a78`): `step()` p95 426 → 346 µs, 100 msg/s p95 1.94 → 1.70 ms, 18.19 → 18.35 MiB. Bulk INCONCLUSIVE, slope HOLD (#489). #954 preload (#962) MISSED, early list (#978) MET ([records](../load/measurements-archive.md#wasm-preload-954-2026-11-25)). #488 Map MISSED (`ff681721`); fix `3482ee02` met gates (`step()` p50 +1.0%, bulk −6 to −17%) ([record](../load/measurements-archive.md#wasm-merge-map-488-2026-11-27-mac)). #727 receive path S1/S2 NOT MET ([record](../load/measurements-archive.md#js--wasm-receive-path-727-2026-11-28-mac)).
+2026-11-21. [Rust/wasm default](decisions/web.md#web-client) accepted despite throttled cold `/` Timeline p95 +16% (#466, `d2fc5ea`). #487 (`c02e1a78`): `step()` p95 426 → 346 µs, 100 msg/s p95 1.94 → 1.70 ms, 18.19 → 18.35 MiB. #489 (2026-12-03, vs TS core `117e75a1`, cross-harness): steady **MISSED** 15.74 vs 11.47 MiB (+37.2%, limit +10%), rest MET/PASS; PR 1273 −0.30 MiB ([record](../load/measurements-archive.md#wasm-memory-re-measurement-489-2026-12-03-mac)). #954 preload (#962) MISSED, early list (#978) MET ([records](../load/measurements-archive.md#wasm-preload-954-2026-11-25)). #488 Map MISSED (`ff681721`); fix `3482ee02` met gates (`step()` p50 +1.0%, bulk −6 to −17%) ([record](../load/measurements-archive.md#wasm-merge-map-488-2026-11-27-mac)). #727 receive path S1/S2 NOT MET ([record](../load/measurements-archive.md#js--wasm-receive-path-727-2026-11-28-mac)).
 
 Mac, Node 26.13.1. [Commands and record](../load/measurements-archive.md#rustwasm-sync-core-typed-deltas-487-2026-11-21-jst-mac)
-
-#491 Wasm vs. `55cba1a8` measured 573,681 → 573,507 B raw, 165,034 → 164,717 B gzip-6 (cap 196,608 B), and 125,194 → 124,788 B Brotli-11. Clean `--release` build median (3 each) 50.71 → 46.11 s on a shared M5 Mac. [#1128 commands](../load/measurements-archive.md#release-wasm-size-1128)
 
 ## Pool before and after PR #511 (#196 B)
 
@@ -180,6 +178,10 @@ Before any formal first-paint run, require `node web/scripts/first-paint-eligibi
 2026-11-26 Ubuntu, `b730f181`: 1,000 empty-pool acquisitions per state (TCP+SCRAM+startup). p50/p99.9/max 3.04/4.69/5.34 ms idle, 3.16/4.75/4.82 ms under #351 light load: option 3 ([accepted limit](decisions/process.md#product-stack-and-delivery)). VPS: #431.
 
 Run `load/conn-setup/queue.ts`, then `load/launch.ts`. [Record](../load/measurements-archive.md#readiness-connection-setup-1066-2026-11-26-ubuntu)
+
+## Receipt reclaim (#883)
+
+2026-12-03 Mac `bdf77824`: **PASS** (R1, R2 PASS; N0 control FAIL). 272 s: run threshold, no guarantee. [Record](../load/measurements-archive.md#receipt-reclaim-883-2026-12-03-mac)
 
 ## Archived only
 
