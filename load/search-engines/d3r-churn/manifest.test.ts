@@ -7,13 +7,13 @@ import { fileURLToPath } from 'node:url';
 import { readSource } from '../d3r/path.ts';
 import { hash } from '../manifest.ts';
 import { full } from './design.ts';
-import { loadManifest, manifestFile, verifyProduct } from './manifest.ts';
+import { git, loadManifest, manifestFile, verifyProduct } from './manifest.ts';
 import { options } from './options.ts';
 import { postgresArgs } from './postgres-settings.ts';
 
 test('the independent Phase A manifest pins sources, settings and registered workloads', () => {
   const {frozen} = loadManifest();
-  assert.equal(frozen.version, 30);
+  assert.equal(frozen.version, 31);
   assert.equal(frozen.postgres.required.autovacuum, 'on');
   assert.deepEqual(frozen.postgres.settings, {max_wal_size: '8GB'});
   assert.deepEqual(postgresArgs, ['-c', 'max_wal_size=8GB']);
@@ -22,6 +22,7 @@ test('the independent Phase A manifest pins sources, settings and registered wor
   for (const path of ['load/seed.ts', 'load/throughput.ts', 'load/search-m1.ts', 'load/search-m1-results.ts',
     'load/search-engines/manifest-v31.json', 'load/search-engines/manifest-d3r-leak-v35.json',
     'load/search-engines/d3r/backfill.ts', 'load/dms-storage.ts', 'server/src/messages/search/page.sql',
+    'server/src/messages/search/edit_terms.sql',
     'load/search-engines/d3r-churn/run.ts', 'load/search-engines/d3r-churn/session.ts',
     'load/search-engines/d3r-churn/search-scope.ts',
     'server/migrations/202611260620_create_from_messages.sql']) {
@@ -78,7 +79,8 @@ test('v29 preserves the v28 experiment settings with the approved Search and sch
 });
 
 test('v30 preserves the v29 experiment settings and repins the diagnostics changes', () => {
-  const {version, sourceHashes, ...settings} = loadManifest().frozen;
+  const {version, sourceHashes, ...settings}: ReturnType<typeof loadManifest>['frozen'] =
+    JSON.parse(readSource('load/search-engines/manifest-d3r-churn-v30.json')).frozen;
   const prior: ReturnType<typeof loadManifest>['frozen'] =
     JSON.parse(readSource('load/search-engines/manifest-d3r-churn-v29.json')).frozen;
   const {version: priorVersion, sourceHashes: priorHashes, ...priorSettings} = prior;
@@ -87,6 +89,25 @@ test('v30 preserves the v29 experiment settings and repins the diagnostics chang
   assert.deepEqual(sourceHashes.map(({path}) => path), priorHashes.map(({path}) => path));
   assert.deepEqual(sourceHashes.filter(({sha256}, i) => sha256 !== priorHashes[i].sha256).map(({path}) => path),
     ['cluster.ts', 'manifest.ts', 'run.ts', 'snapshot.ts'].map(file => `load/search-engines/d3r-churn/${file}`));
+});
+
+test('v31 preserves the v30 experiment settings and repins only MODEL Edit term maintenance', () => {
+  const {version, sourceHashes, ...settings} = loadManifest().frozen;
+  const prior: ReturnType<typeof loadManifest>['frozen'] =
+    JSON.parse(readSource('load/search-engines/manifest-d3r-churn-v30.json')).frozen;
+  const {version: priorVersion, sourceHashes: priorHashes, ...priorSettings} = prior;
+  assert.equal(version, priorVersion + 1);
+  assert.deepEqual(settings, priorSettings);
+  const productSql = 'server/src/messages/search/edit_terms.sql';
+  assert.deepEqual(sourceHashes.filter(({path}) => path !== productSql).map(({path}) => path),
+    priorHashes.map(({path}) => path));
+  const priorByPath = new Map(priorHashes.map(({path, sha256}) => [path, sha256]));
+  assert.deepEqual(sourceHashes.filter(({path, sha256}) => priorByPath.get(path) !== sha256).map(({path}) => path), [
+    'load/search-engines/d3r-churn/manifest.ts',
+    'load/search-engines/d3r-churn/model.ts',
+    productSql,
+  ]);
+  assert.equal(git('hash-object', '--no-filters', '--', productSql), 'f51a9780b316117bd5d3c6253a1500243895b29b');
 });
 
 test('the merged checkout still uses the pinned product migration and Search inputs', () => verifyProduct());
