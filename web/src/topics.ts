@@ -729,19 +729,25 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
     if (!current(channel, w) || w.stagedMain !== staged) return
     const state = sync.get(), subscription = state.channels[channel]?.subscription
     if (state.connection !== connection || !subscription?.confirmed || subscription.id !== subscriptionId) return
-    w.stagedMain = undefined
-    w.main.loading = false
     const result = staged.read.completed
     if (staged.read.current() && result?.ok && w.generation === staged.generation &&
       subscription.after === staged.watermark && subscription.watermark >= staged.watermark) {
+      w.stagedMain = undefined
+      w.main.loading = false
       staged.read.finish()
       commitMain(w, result.data, staged.startedAt, true)
       prefetchEvidence()?.({ kind: 'commit' })
       notify(channel)
     } else {
-      options.prefetch?.discard(channel)
-      void loadMainPage(channel, false, false, false, 'invalidation recovery')
+      recoverStagedMain(w)
     }
+  }
+
+  function recoverStagedMain(w: Window) {
+    w.stagedMain = undefined
+    w.main.loading = false
+    options.prefetch?.discard(w.channel)
+    void loadMainPage(w.channel, false, false, false, 'invalidation recovery')
   }
 
   async function loadMainPage(channel: string, bootstrap = false, latest = false, restarted = false, reason?: TimelineReadReason): Promise<Result<TimelinePage>> {
@@ -794,8 +800,12 @@ export function createTopics(sync: Sync, options: { api: TopicsApi; requestTimeo
         }
         early?.accept?.(result.data)
         if (intent && reused && intent.current()) {
-          w.stagedMain = { read: intent, watermark: result.data.as_of_seq, startedAt, generation }
+          const staged = { read: intent, watermark: result.data.as_of_seq, startedAt, generation }
+          w.stagedMain = staged
           p.loading = true
+          intent.onExpire(() => queueMicrotask(() => {
+            if (current(channel, w) && w.stagedMain === staged) recoverStagedMain(w)
+          }))
           return result
         }
         commitMain(w, result.data, startedAt, query.as_of_seq === undefined)

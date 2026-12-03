@@ -117,6 +117,31 @@ it('retry replaces a staged page with an authorized read while confirmation is s
   } finally { f.session.close() }
 })
 
+it('recovers an expired staged page without waiting for subscribe confirmation', async () => {
+  const f = await fixture()
+  try {
+    f.session.prefetchChannel('a')
+    f.select()
+    f.pending.resolve(timeline('a', 'staged page'))
+    await settle()
+    expect(f.net.subscribeCount('a')).toBe(1)
+    expect(f.session.topics.get('a').awaitingConfirmation).toBe(true)
+    expect(f.requests()).toEqual(['speculative'])
+    expect(f.lines()).toEqual([])
+
+    await vi.advanceTimersByTimeAsync(3_001)
+    expect(f.session.sync.get().channels.a.subscription?.confirmed).toBe(false)
+    expect(f.requests()).toEqual(['speculative', 'invalidation recovery'])
+    expect(f.session.topics.get('a').awaitingConfirmation).toBe(false)
+    expect(f.lines()).toEqual(['normal page'])
+
+    f.net.subscribed('a', 1)
+    await settle()
+    expect(f.requests()).toEqual(['speculative', 'invalidation recovery'])
+    expect(f.lines()).toEqual(['normal page'])
+  } finally { f.session.close() }
+})
+
 it('skips speculative reads without browser globals', async () => {
   const f = await fixture({ injectLatency: false })
   try {
