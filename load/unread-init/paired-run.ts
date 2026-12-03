@@ -6,8 +6,12 @@
  * Ubuntu, idle and after pre-registration/go (no sudo):
  *   node load/unread-init/paired-run.ts --full --eager EAGER_SHA --candidate D_SHA --out /tmp/1330-formal
  * --repeats N sets the number of fresh pairs for a pre-registered full run.
- * At five repeats, a single increase can leave a small-point zero-tolerance
- * write gate inconclusive. Pre-register any extension of the repeat count.
+ * #135 hold uses the zero-tolerance no-regression gate at every point. A
+ * positive lower bound fails, a nonpositive upper bound passes, and a bound
+ * that allows an increase leaves the gate inconclusive. Pre-register any
+ * extension of the repeat count.
+ * Check the separate-transaction race in the candidate's Rust integration
+ * test named in the summary. The SQL harness leaves that gate inconclusive.
  * Keep results outside Git. Check uptime, processes, Docker activity and free
  * space on both the Docker volume and output filesystem before launch.
  * SIGINT/SIGTERM stop at the next trial boundary. On hard kill, remove only
@@ -23,10 +27,10 @@ import { Database, docker, image } from './database.ts';
 import { measure, senderBaselineMethod } from './measure.ts';
 import { matrix, oracleDigest } from './model.ts';
 import { arms, grantsFile, pinnedReads, resolveArm, sha256, visibilityFile } from './paired-arms.ts';
-import { combined, evaluatePoint, type Trial, type TrialPair } from './paired-gates.ts';
+import { evaluatePoint, evaluateRun, separateTransactionRace, type Trial, type TrialPair } from './paired-gates.ts';
 import { armOrder, channels, fullMembers, fullReadRepetitions, fullTopics, initialRepeats, oracleDifferences, pairedEstimate } from './paired-rules.ts';
 import { pairedSummary } from './paired-summary.ts';
-import { queries } from './reads.ts';
+import { queries, stages } from './reads.ts';
 import { fixture } from './sql.ts';
 
 const { values: args } = parseArgs({ options: {
@@ -68,7 +72,7 @@ const repeats = pilot ? 2 : fullRepeats;
 const readRepetitions = pilot ? 3 : fullReadRepetitions;
 const label = pilot ? 'DIAGNOSTIC / NOT EVIDENCE' : 'PAIRED MEASUREMENT';
 const pointResults: ReturnType<typeof evaluatePoint>[] = [];
-const result = { label, pilot, complete: false, points, repeats, readRepetitions, channels, planning, pointResults };
+const result = { label, pilot, complete: false, points, repeats, readRepetitions, channels, planning, separateTransactionRace, pointResults };
 const started = Date.now();
 const db = new Database();
 const temp = mkdtempSync(join(tmpdir(), 'fukulow-1330-revisions-'));
@@ -143,10 +147,12 @@ try {
         check();
         db.clone('trial', `seed_${arm}`);
         try {
-          const { sample, oracle, lockSamples, readPlans, writerWal, holdMs, ...raw } =
-            await measure(db, 'trial', point, arm, repeat, { sql: reads[arm], repetitions: readRepetitions });
-          if (!writerWal || !holdMs) throw new Error('missing write metrics');
           const prefix = `${name}-r${repeat + 1}-${arm}`;
+          const topicPositionFiles = Object.fromEntries(stages.map(stage => [stage, `${prefix}-${stage}-topic-positions.jsonl.gz`]));
+          const { sample, oracle, lockSamples, readPlans, writerWal, holdMs, readSession, ...raw } =
+            await measure(db, 'trial', point, arm, repeat, { sql: reads[arm], repetitions: readRepetitions,
+              topicPositionPath: stage => join(out, topicPositionFiles[stage]) });
+          if (!writerWal || !holdMs || !readSession) throw new Error('missing paired trial evidence');
           const flags: Trial['flags'] = {};
           for (const plan of readPlans) {
             const key = `${plan.stage}/${plan.query}/${plan.mode}`;
@@ -156,9 +162,10 @@ try {
             }
           }
           const insertedRows = Object.values(raw.deltas).reduce((sum, table) => sum + table.insert, 0);
-          const trial = { ...sample, variant: arm, insertedRows, writerWal, holdMs, flags };
+          const trial = { ...sample, variant: arm, insertedRows, writerWal, holdMs, flags, readSession };
           save(`${prefix}.json`, { label, order, ...raw, sample: trial,
             oracle: compress(`${prefix}-oracle.json.gz`, oracle),
+            topicPositionFiles,
             locks: compress(`${prefix}-locks.json.gz`, lockSamples),
             readPlans: compress(`${prefix}-read-plans.json.gz`, readPlans) });
           trials.set(arm, { sample: trial, oracle });
@@ -177,7 +184,7 @@ try {
     for (const arm of arms) db.drop(`seed_${arm}`);
   }
   check();
-  const verdict = combined(pointResults.map(point => ({ verdict: point.verdict, reason: point.point.operation })));
+  const verdict = evaluateRun(pointResults);
   const elapsedSeconds = (Date.now() - started) / 1000;
   writeFileSync(join(out, 'summary.md'), pairedSummary(pointResults, pilot, verdict, elapsedSeconds));
   save('results.json', { ...result, complete: true, elapsedSeconds, verdict });

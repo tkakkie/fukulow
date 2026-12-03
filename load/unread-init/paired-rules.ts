@@ -25,7 +25,8 @@ export function pairedEstimate(points: Point[], repeats: number, readRepetitions
   return { pairs: armTrials / 2, armTrials, positionWrites, minutes };
 }
 
-const sections = ['baselines', 'baseline/counts', 'baseline/projection', 'sparse/baselines', 'sparse/counts', 'sparse/projection'];
+const sections = ['baselines', 'baseline/counts', 'baseline/projection', 'baseline/topic-positions',
+  'sparse/baselines', 'sparse/counts', 'sparse/projection', 'sparse/topic-positions'];
 export function oracleDifferences(eager: Record<string, unknown>, d: Record<string, unknown>): string[] {
   const keys = new Set([...sections, ...Object.keys(eager), ...Object.keys(d)]);
   return [...keys].filter(key => !Object.hasOwn(eager, key) || !Object.hasOwn(d, key) || !isDeepStrictEqual(eager[key], d[key]));

@@ -25,6 +25,7 @@ export async function measure(db:Database,name:string,p:Point,variant:string,rep
     db.drop(baselineName);
   }
   const writer=new Session(db.name,name),send=new Session(db.name,name),observer=new Session(db.name,name,'postgres');
+  let baselineReader: Session | undefined;
   try {
     await Promise.all([writer.query(`SET application_name='unread-grant';`),send.query(`SET application_name='unread-sender';`),observer.query(`SET application_name='unread-observer';`)]);
     const role=JSON.parse(await writer.query(`SELECT json_build_object('user',current_user,'bypass',rolbypassrls,'super',rolsuper,'owns',(SELECT count(*) FROM pg_class WHERE relnamespace='public'::regnamespace AND relowner=(SELECT oid FROM pg_roles WHERE rolname=current_user))) FROM pg_roles WHERE rolname=current_user;`));
@@ -83,7 +84,8 @@ export async function measure(db:Database,name:string,p:Point,variant:string,rep
     if (writerWal && (writerWal.bytes <= 0 || writerWal.fpi < 0 || writerWal.records <= 0)) throw new Error('writer WAL statistics did not advance');
     const commit = (grantDocs.find(doc => typeof doc === 'object' && doc !== null && 'commit' in doc) as { commit: number[] } | undefined)?.commit;
     const holdMs = lockTimes && commit && { lower: commit[0] - lockTimes[1], upper: commit[1] - lockTimes[0] };
-    if (paired && (!holdMs || !Number.isFinite(holdMs.upper) || holdMs.lower < 0 || holdMs.upper < holdMs.lower)) throw new Error('invalid #135 hold bracket');
+    if (paired && (!holdMs || ![holdMs.lower, holdMs.upper].every(Number.isFinite)
+      || holdMs.lower < 0 || holdMs.upper < holdMs.lower)) throw new Error('invalid #135 hold bracket');
     const deltas:Stats={};let rows=0;
     for(const table of Object.keys(before)){deltas[table]={};for(const key of ['insert','update','delete']){const n=after[table][key]-before[table][key];deltas[table][key]=n;rows+=n;}}
     const bufferAfter=JSON.parse(await observer.query(`SELECT json_build_object('hit',blks_hit,'read',blks_read) FROM pg_stat_database WHERE datname=current_database();`)) as {hit:number;read:number};
@@ -108,8 +110,10 @@ export async function measure(db:Database,name:string,p:Point,variant:string,rep
         }
       }
     }
-    const {oracle,reads,readPlans}=await measureReads(db,name,writer,p,initial,variant==='lazy',baselines,paired);
+    if (paired) baselineReader = new Session(db.name, name);
+    const {oracle,reads,readPlans,readSession}=await measureReads(db,name,writer,p,initial,variant==='lazy',baselines,
+      paired && baselineReader && { ...paired, baselineReader });
     return {sample:{...p,variant,repeat,latencyMs,walBytes,rows,buffers:bufferWindow.hit+bufferWindow.read,senderMs,senderBaselineMs,reads} satisfies Sample,
-      oracle,role,deltas,plans,bufferWindow,observedWait,lockSamples,readPlans,writerWal,holdMs};
-  } finally {await Promise.allSettled([writer.close(),send.close(),observer.close()]);}
+      oracle,role,deltas,plans,bufferWindow,observedWait,lockSamples,readPlans,writerWal,holdMs,readSession};
+  } finally {await Promise.allSettled([writer.close(),send.close(),observer.close(),baselineReader?.close()]);}
 }

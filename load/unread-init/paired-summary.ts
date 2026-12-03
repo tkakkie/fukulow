@@ -1,4 +1,4 @@
-import type { evaluatePoint, Decision, Verdict } from './paired-gates.ts';
+import { separateTransactionRace, type evaluatePoint, type Decision, type Verdict } from './paired-gates.ts';
 
 type PointResult = ReturnType<typeof evaluatePoint>;
 type Distribution = PointResult['rowWrites'];
@@ -24,7 +24,7 @@ export function pairedSummary(points: PointResult[], pilot: boolean, verdict: Ve
     rows.push(`| ${point(p)} | access change | ${cells(latency)} | ${status(latency.gate, latency.deltas.length)} |`,
       `| ${point(p)} | sender added wait | ${cells(sender)} | ${status(sender.gate, sender.deltas.length)} |`,
       `| ${point(p)} | #135 hold lower end | ${arm(hold.lower.eager)} | ${arm(hold.lower.d)} | ${arm(hold.pairedDeltaLower.pairedDelta)} | bracket |`,
-      `| ${point(p)} | #135 hold upper end | ${arm(hold.upper.eager)} | ${arm(hold.upper.d)} | ${arm(hold.pairedDeltaUpper.pairedDelta)} | bracket |`);
+      `| ${point(p)} | #135 hold upper end | ${arm(hold.upper.eager)} | ${arm(hold.upper.d)} | ${arm(hold.pairedDeltaUpper.pairedDelta)} | ${status(hold.gate, hold.upper.deltas.length)} |`);
   }
   rows.push('', '## Durable rows / WAL amplification', '',
     'D retains the eager rows, including 10,001,000 inserted positions at public 10,000 × 1,000. Regrant counts the cascade deletes and inserts. WAL and full-page images (FPI) cover the access writer through COMMIT. Raw results also retain the cluster WAL window, which includes the sender and background activity.', '',
@@ -45,7 +45,17 @@ export function pairedSummary(points: PointResult[], pilot: boolean, verdict: Ve
     const repeats = r.median.deltas.length;
     rows.push(`| ${point(p)} | ${r.cell} | ${pair('eager')} | ${pair('d')} | ${pair('pairedDelta')} | ${bound(r.median)} / ${bound(r.p95)} | ${budget(r.median)} / ${budget(r.p95)} | ${status(r.medianGate, repeats)} / ${status(r.p95Gate, repeats)} / ${status(r.plansGate, repeats)} |`);
   }
-  rows.push('', '## Correctness gate', '', '| Operation / Topics × Members | Oracle | Point verdict |', '|---|---|---|');
+  rows.push('', '## Read sessions', '',
+    '| Operation / Topics × Members | Trial | Cache condition | Prepared statement (generic plans / custom plans) |',
+    '|---|---|---|---|');
+  for (const p of points) for (const s of p.readSessions) {
+    const prepared = s.preparedStatements.map(({ name, generic_plans, custom_plans }) =>
+      `${name} (${generic_plans} / ${custom_plans})`).join(', ');
+    rows.push(`| ${point(p)} | ${s.variant} #${s.repeat + 1} | ${s.cacheCondition} | ${prepared} |`);
+  }
+  rows.push('', '## Correctness evidence', '',
+    `Separate-transaction revoke/regrant gate: **${separateTransactionRace.verdict}**. Run the candidate integration test \`${separateTransactionRace.test}\` for race evidence.`, '',
+    '| Operation / Topics × Members | SQL oracle gate | Harness point verdict |', '|---|---|---|');
   for (const p of points) rows.push(`| ${point(p)} | ${status(p.correctness, p.latency.deltas.length)}${p.mismatches.length ? ` (${JSON.stringify(p.mismatches)})` : ''} | ${p.verdict} |`);
   return rows.join('\n') + '\n';
 }

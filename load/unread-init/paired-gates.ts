@@ -1,7 +1,7 @@
 import { percentile, type Point, type Sample } from './model.ts';
 import type { Arm } from './paired-arms.ts';
 import type { PlanFlag } from './plans.ts';
-import { readCells } from './reads.ts';
+import { readCells, type ReadSessionEvidence } from './reads.ts';
 
 export type Verdict = 'pass' | 'fail' | 'inconclusive';
 export interface Decision { verdict: Verdict; reason: string }
@@ -78,12 +78,22 @@ export interface Trial extends Sample {
   writerWal: { bytes: number; fpi: number; records: number };
   holdMs: { lower: number; upper: number };
   flags: Record<string, PlanFlag[]>;
+  readSession: ReadSessionEvidence;
 }
 export interface TrialPair {
   repeat: number;
   eager: Trial;
   d: Trial;
   oracleDifferences: string[];
+}
+
+export const separateTransactionRace = {
+  ...inconclusive('requires Rust integration test evidence'),
+  test: 'server/src/messages/tests/unread/frontier/races.rs::revoke_regrant_fences_lifetimes',
+};
+
+export function evaluateRun(points: { verdict: Verdict; point: Point }[]): Verdict {
+  return combined([...points.map(({ point, verdict }) => ({ verdict, reason: point.operation })), separateTransactionRace]);
 }
 
 export function evaluatePoint(point: Point, pairs: TrialPair[], pilot: boolean, readRepetitions: number) {
@@ -123,13 +133,21 @@ export function evaluatePoint(point: Point, pairs: TrialPair[], pilot: boolean, 
       verdict: combined([medianGate, p95Gate, plansGate]) };
   });
   const mismatches = pairs.flatMap(pair => pair.oracleDifferences.map(section => ({ repeat: pair.repeat, section })));
-  const correctness = mismatches.length ? fail('normalized oracle differs') : pass('all paired oracles match');
+  const correctness = mismatches.length ? fail('normalized SQL oracle differs') : pass('all paired SQL oracles match');
+  const holdDeltaLower = pairs.map(({ eager, d }): Pair => [eager.holdMs.upper, d.holdMs.lower]);
+  const holdDeltaUpper = pairs.map(({ eager, d }): Pair => [eager.holdMs.lower, d.holdMs.upper]);
+  const lowerGate = writeGate(holdDeltaLower);
+  const upperGate = writeGate(holdDeltaUpper);
   const hold = {
     lower: distribution(values(t => t.holdMs.lower)), upper: distribution(values(t => t.holdMs.upper)),
-    pairedDeltaLower: distribution(pairs.map(({ eager, d }) => [eager.holdMs.upper, d.holdMs.lower])),
-    pairedDeltaUpper: distribution(pairs.map(({ eager, d }) => [eager.holdMs.lower, d.holdMs.upper])),
+    pairedDeltaLower: distribution(holdDeltaLower), pairedDeltaUpper: distribution(holdDeltaUpper),
+    gate: diagnostic(lowerGate.verdict === 'fail' ? lowerGate
+      : upperGate.verdict === 'fail' ? inconclusive('upper bound allows an increase') : upperGate),
   };
+  const readSessions = pairs.flatMap(({ repeat, eager, d }) => [eager, d].map(({ variant, readSession }) =>
+    ({ repeat, variant, ...readSession })));
   return { point, reduction, latency, sender, hold, walBytes, walFpi: distribution(values(t => t.writerWal.fpi)),
-    rowWrites: distribution(values(t => t.rows)), insertedRows: distribution(values(t => t.insertedRows)), reads, correctness, mismatches,
-    verdict: combined([latency.gate, sender.gate, walBytes.gate, correctness, ...reads.map(r => ({ verdict: r.verdict, reason: r.cell }))]) };
+    rowWrites: distribution(values(t => t.rows)), insertedRows: distribution(values(t => t.insertedRows)),
+    reads, readSessions, correctness, mismatches,
+    verdict: combined([latency.gate, sender.gate, hold.gate, walBytes.gate, correctness, ...reads.map(r => ({ verdict: r.verdict, reason: r.cell }))]) };
 }

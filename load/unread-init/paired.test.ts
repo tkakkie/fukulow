@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { grantsFile, pinnedReads, readSources, resolveArm } from './paired-arms.ts';
 import { armOrder, fullMembers, fullTopics, oracleDifferences, pairedEstimate } from './paired-rules.ts';
-import { evaluatePoint, medianBounds, readGate, writeGate, type Trial, type TrialPair } from './paired-gates.ts';
+import { evaluatePoint, evaluateRun, medianBounds, readGate, writeGate, type Trial, type TrialPair } from './paired-gates.ts';
 import { pairedSummary } from './paired-summary.ts';
 import { planFlags, type Plan } from './plans.ts';
 import { matrix, type Point } from './model.ts';
@@ -74,14 +74,16 @@ test('write gates enforce the 30% floor and flag WAL increases without a toleran
   assert.equal(writeGate([...five(100).slice(0, 4), [100, 101]]).verdict, 'inconclusive');
 });
 
-test('oracle compares Channel baselines, full projections and counts at both stages', () => {
+test('oracle requires Channel baselines, Topic positions, full projections and counts at both stages', () => {
   const oracle = {
     baselines: [{ initial_seq: 10 }],
     'baseline/counts': [{ unread: 2, mentions: 1 }],
     'baseline/projection': [[{ read_seq: 10 }]],
+    'baseline/topic-positions': { sha256: 'before' },
     'sparse/baselines': [{ initial_seq: 10 }],
     'sparse/counts': [{ unread: 1, mentions: 0 }],
     'sparse/projection': [[{ read_seq: 12 }]],
+    'sparse/topic-positions': { sha256: 'after' },
   };
   assert.deepEqual(oracleDifferences(oracle, structuredClone(oracle)), []);
   for (const key of Object.keys(oracle)) assert.deepEqual(oracleDifferences(oracle, { ...oracle, [key]: [] }), [key]);
@@ -103,13 +105,18 @@ test('count relation, repeated materialization and temp I/O flags retain plan ev
 
 const largestPublic = { operation: 'public', topics: 10_000, members: 1_000 } as const;
 const smallerPublic = { operation: 'public', topics: 1_000, members: 1_000 } as const;
+const readSession = {
+  cacheCondition: 'Warm: one untimed execution per cell',
+  preparedStatements: [{ name: 'counts', generic_plans: 44, custom_plans: 44 },
+    { name: 'projection', generic_plans: 43, custom_plans: 42 }],
+};
 
 function pointPairs(point: Point, slowerTail = false): TrialPair[] {
   const trial = (repeat: number, variant: Trial['variant'], slowerTail: boolean): Trial => ({
     ...point, repeat, variant, latencyMs: variant === 'eager' ? 100 : 60,
     senderMs: variant === 'eager' ? 110 : 70, senderBaselineMs: 10,
     rows: 10_001_000, insertedRows: 10_001_000, buffers: 0, walBytes: 200, writerWal: { bytes: 100, records: 10, fpi: 1 },
-    holdMs: { lower: 10, upper: 11 }, flags: {},
+    holdMs: variant === 'eager' ? { lower: 10, upper: 11 } : { lower: 8, upper: 9 }, flags: {}, readSession,
     reads: readCells.flatMap(cell => {
       const [stage, query, mode] = cell.split('/');
       return Array.from({ length: 21 }, (_, i) => ({ stage, query, mode, buffers: 0,
@@ -161,6 +168,29 @@ test('smaller public point passes with a 10% reduction in both write latencies',
   assert.equal(result.verdict, 'pass');
 });
 
+test('#135 hold gates every point with zero tolerance and accounts for bracket overlap', () => {
+  for (const point of [smallerPublic, largestPublic]) {
+    const pairs = pointPairs(point);
+    for (const { d } of pairs) d.holdMs = { lower: 9, upper: 9.9 };
+    assert.equal(evaluatePoint(point, pairs, false, 21).verdict, 'pass');
+    for (const { d } of pairs) d.holdMs = { lower: 10.5, upper: 11.5 };
+    assert.equal(evaluatePoint(point, pairs, false, 21).verdict, 'inconclusive');
+    for (const { d } of pairs) d.holdMs = { lower: 11.1, upper: 12 };
+    assert.equal(evaluatePoint(point, pairs, false, 21).verdict, 'fail');
+  }
+});
+
+test('a passing SQL oracle cannot clear the separate-transaction race gate', () => {
+  const point = evaluatePoint(largestPublic, pointPairs(largestPublic), false, 21);
+  assert.equal(point.correctness.verdict, 'pass');
+  assert.equal(point.verdict, 'pass');
+  assert.equal(evaluateRun([point]), 'inconclusive');
+  assert.equal(evaluateRun([{ ...point, verdict: 'fail' }]), 'fail');
+  const summary = pairedSummary([point], false, evaluateRun([point]), 1);
+  assert.match(summary, /Separate-transaction revoke\/regrant gate: \*\*inconclusive\*\*/);
+  assert.match(summary, /frontier\/races\.rs::revoke_regrant_fences_lifetimes/);
+});
+
 test('largest public point applies the 30% sender floor to added wait', () => {
   const pairs = pointPairs(largestPublic);
   for (const { eager, d } of pairs) {
@@ -192,4 +222,13 @@ test('summary reports the reason and pair count for inconclusive write and read 
   const readRow = summary.split('\n').find(line => line.includes('| baseline/counts/custom |'));
   const unresolvedRead = 'inconclusive (unstable or insufficient precision at the uncertainty allowance, 5 paired repeats)';
   assert.ok(readRow?.endsWith(`${unresolvedRead} / ${unresolvedRead} / inconclusive (temp I/O requires plan review, 5 paired repeats) |`));
+});
+
+test('summary records the warm-cache condition and per-statement counters for each trial', () => {
+  const pairs = pointPairs(smallerPublic);
+  pairs[0].d.readSession = { ...readSession, preparedStatements: [{ name: 'projection', generic_plans: 41, custom_plans: 40 }] };
+  const result = evaluatePoint(smallerPublic, pairs, false, 21);
+  const summary = pairedSummary([result], false, result.verdict, 1);
+  assert.match(summary, /eager #1 \| Warm: one untimed execution per cell \| counts \(44 \/ 44\), projection \(43 \/ 42\)/);
+  assert.match(summary, /d #1 \| Warm: one untimed execution per cell \| projection \(41 \/ 40\)/);
 });

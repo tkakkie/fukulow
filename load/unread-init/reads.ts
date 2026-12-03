@@ -2,6 +2,7 @@ import type { Database, Session } from './database.ts';
 import type { Point, ReadSample } from './model.ts';
 import { buffers, documents, planFlags, type Plan } from './plans.ts';
 import { begin, baselineRows, postGrant, sparse, readSetup, argsQuery, readArgs, readQueries } from './sql.ts';
+import { captureTopicPositions, snapshotTopicPositions } from './topic-positions.ts';
 
 export const stages = ['baseline', 'sparse'] as const;
 export const queries = ['counts', 'projection'] as const;
@@ -10,10 +11,16 @@ export const readCells = stages.flatMap(stage => queries.flatMap(query => modes.
 export interface PairedReads {
   sql: ReturnType<typeof readQueries>;
   repetitions: number;
+  topicPositionPath: (stage: typeof stages[number]) => string;
 }
 
-export async function measureReads(db: Database, name: string, writer: Session, point: Point, initial: number,
-    lazy: boolean, baselines: unknown, paired?: PairedReads) {
+export interface ReadSessionEvidence {
+  cacheCondition: string;
+  preparedStatements: { name: string; generic_plans: number; custom_plans: number }[];
+}
+
+export async function measureReads(db: Pick<Database, 'sql'>, name: string, writer: Pick<Session, 'query'>, point: Point, initial: number,
+    lazy: boolean, baselines: unknown, paired?: PairedReads & { baselineReader: Pick<Session, 'query'> }) {
   const sql = paired?.sql ?? readQueries(lazy);
   await writer.query(`${begin}${postGrant(point.topics, initial, !paired)} COMMIT;`);
   if (paired) db.sql('ANALYZE;', name);
@@ -26,6 +33,8 @@ export async function measureReads(db: Database, name: string, writer: Session, 
   const readPlans = [];
   for (const stage of stages) {
     if (stage === 'sparse') {
+      // Hold the pre-mark snapshot without scanning its Topic rows until both stages are timed.
+      if (paired) await snapshotTopicPositions(paired.baselineReader);
       await writer.query(`${begin}${sparse} COMMIT;${paired ? '' : ' ANALYZE;'}`);
       if (paired) {
         db.sql('ANALYZE;', name);
@@ -60,5 +69,15 @@ export async function measureReads(db: Database, name: string, writer: Session, 
       }
     }
   }
-  return { oracle, reads, readPlans };
+  const readSession: ReadSessionEvidence | undefined = paired && {
+    cacheCondition: 'Warm: one untimed EXPLAIN ANALYZE immediately before each timed stage/query/plan-mode cell. No cache flush.',
+    preparedStatements: JSON.parse(await writer.query(`SELECT coalesce(jsonb_agg(to_jsonb(p) ORDER BY name), '[]')
+FROM (SELECT name, generic_plans, custom_plans FROM pg_prepared_statements WHERE name IN ('counts', 'projection')) p;`)),
+  };
+  if (paired) {
+    oracle['baseline/topic-positions'] = await captureTopicPositions(paired.baselineReader, paired.topicPositionPath('baseline'));
+    await snapshotTopicPositions(writer);
+    oracle['sparse/topic-positions'] = await captureTopicPositions(writer, paired.topicPositionPath('sparse'));
+  }
+  return { oracle, reads, readPlans, readSession };
 }
