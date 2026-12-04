@@ -165,7 +165,7 @@ Use a valid signed-in Member’s cookie jar (0600, outside checkout) and a base6
 - Compose app/load runs `fukulow-server probe` every 10 s (1 s internal / 2 s Compose timeout, 3 failures, 10 s startup allowance). The binary probes readiness on `FUKULOW_ADDR` (default `0.0.0.0:8080`), mapping wildcard IPs to loopback and trying resolved addresses within one deadline. A separate current-thread runtime exits without waiting for stalled blocking DNS. No extra ports or changes to server runtime/shutdown.
 - Probes bypass both proxies, which 404 the exact `/api/v1/ready` path and still route `/api/v1/health`. Proxy depends on `service_started`. Unhealthy alone never restarts Compose, which retains #163 abnormal-exit recovery and `restart: unless-stopped`.
 - On graceful shutdown outer middleware rejects new API requests, including health and WebSocket handshakes, before auth, extraction or admission. It sends 503 JSON `ErrorBody` `shutting_down`, jittered `Retry-After` of 1–5 seconds and no-store.
-- Retry after `Retry-After`, keeping send `client_message_id` (C6). Capacity refusals affect one operation and have the same retry range/no-store: 503 `send admission unavailable` (full queue or 30 s wait expiry, before persistence) and 503 `projection admission unavailable`.
+- Retry after `Retry-After`, keeping send `client_message_id` (C6). Capacity refusals share the shutdown retry range and no-store. Send preflight acquisition timeout refuses before the charge. Send queue refusal or wait expiry refuses before persistence. For later receipt lookup failures, retry with the same key.
 
 ## Logs and aggregates (#198 B)
 

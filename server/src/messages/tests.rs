@@ -25,6 +25,7 @@ mod replay_plans;
 mod retention;
 pub(super) mod search;
 mod send_pools;
+pub(super) mod send_preflight;
 mod support;
 mod text_input;
 mod timeline_authors;
