@@ -11,6 +11,7 @@ pub(super) struct PoolSplit {
     pub(super) general: u32,
     pub(super) preflight: u32,
     pub(super) admitted: u32,
+    pub(super) channel_list_concurrency: usize,
 }
 
 impl PoolSplit {
@@ -18,6 +19,7 @@ impl PoolSplit {
         total: u32,
         send: Option<&str>,
         preflight: Option<&str>,
+        channel_list_concurrency: Option<&str>,
     ) -> Result<Self, &'static str> {
         fn share(value: &str) -> Option<u32> {
             value.parse().ok().filter(|value| (1..=8).contains(value))
@@ -38,10 +40,21 @@ impl PoolSplit {
             .and_then(|remaining| remaining.checked_sub(preflight))
             .filter(|&remaining| remaining >= 1)
             .ok_or("FUKULOW_DB_MAX_CONNECTIONS must leave at least one general connection after the send shares")?;
+        let channel_list_concurrency = match channel_list_concurrency {
+            None => general.saturating_sub(2).clamp(1, 6),
+            Some(value) => value
+                .parse::<u32>()
+                .ok()
+                .filter(|value| (1..=general).contains(value))
+                .ok_or(
+                    "FUKULOW_CHANNEL_LIST_CONCURRENCY must be an integer in 1..=general pool size",
+                )?,
+        };
         Ok(Self {
             general,
             preflight,
             admitted,
+            channel_list_concurrency: channel_list_concurrency as usize,
         })
     }
 }
@@ -51,6 +64,7 @@ pub struct AppPools {
     pub general: PgPool,
     pub send_preflight: PgPool,
     pub send_admitted: PgPool,
+    channel_list_concurrency: usize,
 }
 
 impl AppPools {
@@ -83,6 +97,10 @@ impl AppPools {
             + self.send_admitted.options().get_max_connections();
         (((total - total.div_ceil(5)).min(16) / 2).min(general)) as usize
     }
+
+    pub(crate) fn channel_list_concurrency(&self) -> usize {
+        self.channel_list_concurrency
+    }
 }
 
 impl PoolConfig {
@@ -104,6 +122,7 @@ impl PoolConfig {
             general,
             send_preflight,
             send_admitted,
+            channel_list_concurrency: self.split.channel_list_concurrency,
         })
     }
 
@@ -128,6 +147,7 @@ impl PoolConfig {
             general: lazy(self.split.general),
             send_preflight: lazy(self.split.preflight),
             send_admitted: lazy(self.split.admitted),
+            channel_list_concurrency: self.split.channel_list_concurrency,
         }
     }
 }

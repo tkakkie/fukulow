@@ -77,7 +77,7 @@ async fn saturated_list_admission_preserves_session_and_organization_denials(poo
     make_session_unusable(&pool, &revoked, false).await;
 
     let mut state = AppState::for_test(pool.clone()).await;
-    state.channel_list_admission = ChannelListAdmission::test_with_limit(1);
+    state.channel_list_admission = ChannelListAdmission::new(1);
     let gate = state.channel_list_admission.clone();
     let mut delivery = state.message_delivery.queue(org, (owner_id, 0), 256);
     delivery.subscribe(public);
@@ -230,7 +230,7 @@ async fn queued_list_keeps_private_channels_hidden_from_nonmembers(pool: PgPool)
         .unwrap();
 
     let mut state = AppState::for_test(pool).await;
-    state.channel_list_admission = ChannelListAdmission::test_with_limit(1);
+    state.channel_list_admission = ChannelListAdmission::new(1);
     let gate = state.channel_list_admission.clone();
     let app = crate::app(state, Default::default());
     let holder = gate.enter(org, owner_id).await.ok().unwrap();
@@ -261,7 +261,7 @@ async fn cancelling_queued_or_running_http_lists_releases_admission_and_discards
 ) {
     let (_, org, _, _, owner) = fixture(&pool).await;
     let mut state = AppState::for_test(pool.clone()).await;
-    state.channel_list_admission = ChannelListAdmission::test_with_limit(1);
+    state.channel_list_admission = ChannelListAdmission::new(1);
     let gate = state.channel_list_admission.clone();
     let app = crate::app(state, Default::default());
 
@@ -316,7 +316,7 @@ async fn cancelling_queued_or_running_http_lists_releases_admission_and_discards
 async fn shutdown_refuses_new_http_lists_and_lets_queued_lists_expire(pool: PgPool) {
     let (_, org, owner_id, _, owner) = fixture(&pool).await;
     let mut state = AppState::for_test(pool).await;
-    state.channel_list_admission = ChannelListAdmission::test_with_limit(1);
+    state.channel_list_admission = ChannelListAdmission::new(1);
     let gate = state.channel_list_admission.clone();
     let shutdown = state.shutdown.clone();
     let app = crate::app(state, Default::default());

@@ -25,7 +25,8 @@ async fn split_pool_defaults_clamp_and_explicit_overrides_validate() {
         );
         assert_eq!(pools.watermark_permits(), watermark);
     }
-    let config = PoolConfig::configured_split(Some("17"), None, Some("8"), Some("8")).unwrap();
+    let config =
+        PoolConfig::configured_split(Some("17"), None, Some("8"), Some("8"), None).unwrap();
     let pools = config.connect_lazy_split(PgConnectOptions::new(), None);
     assert_eq!(pools.watermark_permits(), 1);
     assert_eq!(
@@ -33,14 +34,40 @@ async fn split_pool_defaults_clamp_and_explicit_overrides_validate() {
         split::PoolSplit {
             general: 1,
             preflight: 8,
-            admitted: 8
+            admitted: 8,
+            channel_list_concurrency: 1,
         }
     );
     for (send, preflight) in [("4", "1"), ("1", "4"), ("2", "1"), ("0", "1"), ("1", "9")] {
         assert!(
-            PoolConfig::configured_split(Some("3"), None, Some(send), Some(preflight)).is_err()
+            PoolConfig::configured_split(Some("3"), None, Some(send), Some(preflight), None)
+                .is_err()
         );
     }
+}
+
+#[tokio::test]
+async fn channel_list_concurrency_defaults_to_general_capacity_with_headroom() {
+    for (total, general, limit) in [
+        (None, 14, 6),
+        (Some("3"), 1, 1),
+        (Some("5"), 3, 1),
+        (Some("7"), 5, 3),
+    ] {
+        let config = PoolConfig::configured(total, None).unwrap();
+        let pools = config.connect_lazy_split(PgConnectOptions::new(), None);
+        assert_eq!(pools.general.options().get_max_connections(), general);
+        assert_eq!(pools.channel_list_concurrency(), limit);
+    }
+}
+
+#[tokio::test]
+async fn channel_list_concurrency_override_can_use_the_whole_general_pool() {
+    let config =
+        PoolConfig::configured_split(Some("10"), None, Some("4"), Some("1"), Some("5")).unwrap();
+    let pools = config.connect_lazy_split(PgConnectOptions::new(), None);
+    assert_eq!(pools.general.options().get_max_connections(), 5);
+    assert_eq!(pools.channel_list_concurrency(), 5);
 }
 
 #[fukulow_test::test]

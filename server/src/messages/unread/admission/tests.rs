@@ -60,16 +60,17 @@ fn assert_empty(gate: &ChannelListAdmission) {
 
 #[tokio::test(start_paused = true)]
 async fn running_and_waiter_caps_are_exact_and_refusal_does_not_mutate_state() {
-    let gate = ChannelListAdmission::default();
+    let limit = 3;
+    let gate = ChannelListAdmission::new(limit);
     let hot = scope(1, 1);
-    let tickets: Vec<_> = (0..RUNNING_LIMIT).map(|_| immediate(&gate, hot)).collect();
+    let tickets: Vec<_> = (0..limit).map(|_| immediate(&gate, hot)).collect();
     let mut waiting = Vec::new();
 
     for _ in 0..MEMBER_WAITER_LIMIT {
         waiting.push(queued(&gate, hot));
     }
     assert_eq!(gate.begin(hot).err(), Some(Refusal::MemberQueue));
-    assert_eq!(gate.test_occupancy(), (RUNNING_LIMIT, MEMBER_WAITER_LIMIT));
+    assert_eq!(gate.test_occupancy(), (limit, MEMBER_WAITER_LIMIT));
 
     for index in MEMBER_WAITER_LIMIT..ORGANIZATION_WAITER_LIMIT {
         waiting.push(queued(&gate, scope(1, index as u128 + 1)));
@@ -78,10 +79,7 @@ async fn running_and_waiter_caps_are_exact_and_refusal_does_not_mutate_state() {
         gate.begin(scope(1, 1000)).err(),
         Some(Refusal::OrganizationQueue)
     );
-    assert_eq!(
-        gate.test_occupancy(),
-        (RUNNING_LIMIT, ORGANIZATION_WAITER_LIMIT)
-    );
+    assert_eq!(gate.test_occupancy(), (limit, ORGANIZATION_WAITER_LIMIT));
 
     for index in ORGANIZATION_WAITER_LIMIT..GLOBAL_WAITER_LIMIT {
         // Member identity is scoped by Organization.
@@ -91,7 +89,7 @@ async fn running_and_waiter_caps_are_exact_and_refusal_does_not_mutate_state() {
         ));
     }
     assert_eq!(gate.begin(scope(3, 1)).err(), Some(Refusal::GlobalQueue));
-    assert_eq!(gate.test_occupancy(), (RUNNING_LIMIT, GLOBAL_WAITER_LIMIT));
+    assert_eq!(gate.test_occupancy(), (limit, GLOBAL_WAITER_LIMIT));
     check_invariants(&gate, tickets.len());
 
     drop(waiting);
@@ -101,7 +99,7 @@ async fn running_and_waiter_caps_are_exact_and_refusal_does_not_mutate_state() {
 
 #[tokio::test(start_paused = true)]
 async fn waiters_rotate_organizations_then_members_with_fifo_inside_each_member() {
-    let gate = ChannelListAdmission::test_with_limit(1);
+    let gate = ChannelListAdmission::new(1);
     let hot = scope(1, 1);
     let holder = immediate(&gate, hot);
     let mut hot_queue: Vec<_> = (0..MEMBER_WAITER_LIMIT)
@@ -136,7 +134,7 @@ async fn waiters_rotate_organizations_then_members_with_fifo_inside_each_member(
 
 #[tokio::test(start_paused = true)]
 async fn granted_waiter_dropped_before_poll_passes_the_slot_on() {
-    let gate = ChannelListAdmission::test_with_limit(1);
+    let gate = ChannelListAdmission::new(1);
     let hot = scope(1, 1);
     let holder = immediate(&gate, hot);
     let first = queued(&gate, hot);
@@ -151,7 +149,7 @@ async fn granted_waiter_dropped_before_poll_passes_the_slot_on() {
 
 #[tokio::test(start_paused = true)]
 async fn closed_receiver_before_grant_still_releases_slot_on_guard_drop() {
-    let gate = ChannelListAdmission::test_with_limit(1);
+    let gate = ChannelListAdmission::new(1);
     let hot = scope(1, 1);
     let holder = immediate(&gate, hot);
     let Entry::Waiting { guard, signal, .. } = queued(&gate, hot) else {
@@ -169,7 +167,7 @@ async fn closed_receiver_before_grant_still_releases_slot_on_guard_drop() {
 
 #[tokio::test(start_paused = true)]
 async fn grant_racing_expiry_serves_or_releases() {
-    let gate = ChannelListAdmission::test_with_limit(1);
+    let gate = ChannelListAdmission::new(1);
     let hot = scope(1, 1);
     let holder = immediate(&gate, hot);
     let mut first = std::pin::pin!(queued(&gate, hot).wait());
@@ -192,7 +190,7 @@ async fn grant_racing_expiry_serves_or_releases() {
 
 #[tokio::test(start_paused = true)]
 async fn queued_cancellation_races_release_without_leaking_slots() {
-    let gate = ChannelListAdmission::test_with_limit(1);
+    let gate = ChannelListAdmission::new(1);
     let hot = scope(1, 1);
     for _ in 0..10 {
         let holder = immediate(&gate, hot);
@@ -215,7 +213,7 @@ async fn queued_cancellation_races_release_without_leaking_slots() {
 
 #[tokio::test(start_paused = true)]
 async fn panic_while_holding_ticket_releases_to_next_waiter() {
-    let gate = ChannelListAdmission::test_with_limit(1);
+    let gate = ChannelListAdmission::new(1);
     let hot = scope(1, 1);
     let ticket = immediate(&gate, hot);
     let next = queued(&gate, hot);
@@ -231,7 +229,7 @@ async fn panic_while_holding_ticket_releases_to_next_waiter() {
 
 #[tokio::test(start_paused = true)]
 async fn seeded_interleavings_never_leak_slots() {
-    let gate = ChannelListAdmission::default();
+    let gate = ChannelListAdmission::new(6);
     let mut rng = StdRng::seed_from_u64(1321);
     let mut tickets = Vec::new();
     let mut waiters = Vec::new();

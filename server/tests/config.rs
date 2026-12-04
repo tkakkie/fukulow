@@ -531,6 +531,10 @@ fn startup_rejects_invalid_pool_configuration_before_database_access() {
             "FUKULOW_DB_SEND_PREFLIGHT_CONNECTIONS",
             vec!["", "0", "-1", "9", "invalid"],
         ),
+        (
+            "FUKULOW_CHANNEL_LIST_CONCURRENCY",
+            vec!["", "0", "-1", "15", "invalid"],
+        ),
     ] {
         run_startup_cases(values, |value| {
             let error = startup_stderr(

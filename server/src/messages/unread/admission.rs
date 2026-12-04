@@ -17,7 +17,6 @@ use queue::Queue;
 #[cfg(test)]
 mod tests;
 
-const RUNNING_LIMIT: usize = 6;
 const GLOBAL_WAITER_LIMIT: usize = 128;
 const ORGANIZATION_WAITER_LIMIT: usize = 64;
 const MEMBER_WAITER_LIMIT: usize = 8;
@@ -35,15 +34,6 @@ struct Scope {
 pub struct ChannelListAdmission {
     limit: usize,
     state: Arc<Mutex<State>>,
-}
-
-impl Default for ChannelListAdmission {
-    fn default() -> Self {
-        Self {
-            limit: RUNNING_LIMIT,
-            state: Arc::default(),
-        }
-    }
 }
 
 #[derive(Default)]
@@ -93,6 +83,13 @@ impl Refusal {
 }
 
 impl ChannelListAdmission {
+    pub(crate) fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            state: Arc::default(),
+        }
+    }
+
     pub(in crate::messages) async fn enter(
         &self,
         organization: Uuid,
@@ -152,13 +149,6 @@ impl ChannelListAdmission {
 
 #[cfg(test)]
 impl ChannelListAdmission {
-    pub(in crate::messages) fn test_with_limit(limit: usize) -> Self {
-        Self {
-            limit,
-            ..Self::default()
-        }
-    }
-
     pub(in crate::messages) fn test_occupancy(&self) -> (usize, usize) {
         let state = lock_ignoring_poison(&self.state);
         (state.running, state.queue.len())

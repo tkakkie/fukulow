@@ -88,6 +88,9 @@ impl AppState {
         send_limit: messages::SendLimit,
     ) -> Self {
         let watermark = pools.watermark_permits();
+        let channel_list_admission = messages::unread::admission::ChannelListAdmission::new(
+            pools.channel_list_concurrency(),
+        );
         Self {
             pool: pools.general,
             send_preflight_pool: pools.send_preflight,
@@ -96,7 +99,7 @@ impl AppState {
             sign_in_throttle: Default::default(),
             account_security_throttle: Default::default(),
             message_delivery: messages::Delivery::new(pools.send_admitted, watermark, send_limit),
-            channel_list_admission: Default::default(),
+            channel_list_admission,
             session_changes: Default::default(),
             session_cleanup: Default::default(),
             shutdown: Default::default(),
