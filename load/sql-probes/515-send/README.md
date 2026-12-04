@@ -53,6 +53,16 @@ The artifact set below is supplemented by `comparison.json` and `comparison.md`.
 
 Each sample requires HTTP 201 responses matched to committed Messages and successful phase traces, zero drops, matching fixtures and settings, and zero checkpoint, autovacuum, watched autoanalyze or statistics-reset activity. The collector compares every S or R commit with its window's first commit using byte-sorted UTF-8 terms. It saves that exact reference set and the per-commit checks in `commits.json`, then requires S/R equality for each of the three bodies. Any failure marks the comparison INVALID. DIAGNOSTIC results carry no formal performance verdict.
 
+## DIAGNOSTIC relation WAL (#621)
+
+`--wal-breakdown` selects the pinned R probe for original, control and short. Use the Ubuntu launcher steps above with `--wal-breakdown` in place of `--p1-rust`. Preview the plan anywhere with `node load/sql-probes/515-send/run.ts --wal-breakdown --dry-run`. The preview accepts the optional flags and exits before checking images or opening fixtures.
+
+- Each `relation-wal.json` records cluster LSN bounds for the measured window, relation locators and raw PostgreSQL 18.6 `pg_waldump` stats. It reports bytes and records per verified commit and per verified term row. The same WAL record can match multiple filters. A change in relation identity or an unreadable range marks the run INVALID.
+- `--without-maintenance --w1-fixture DIR` pairs R with R-without-maintenance on fresh disposable stacks. `wal-summary.json` includes verified-commit WAL, term INSERT and lock-to-COMMIT percentiles. The W1 check restores the original synthetic W1 database from `DIR/fixture.dump` (custom-format pg_dump). `DIR/case.json` supplies the original page parameters `organization`, `channels`, `candidates`, `tokens`, `beforeAt`, `beforeId` and `pageSize`. Use UUID strings for IDs, string arrays for Channels, candidate terms and tokens, a timestamp or `infinity` for the cursor timestamp and an integer for page size. `w1-explain.json` compares the generic #1303 Search plan, logical work counters and returned rows before and after dropping the index. It retains raw EXPLAIN buffers and timings for context.
+- `--rebuild-index DUMP` restores the full-scale synthetic #689 fixture from a custom-format database dump in its own disposable cluster. It drops the restored index, checkpoints, then measures the original CREATE INDEX. `rebuild-index.json` reports elapsed milliseconds, index bytes and cluster WAL bytes.
+
+Both index options default to off and require their own measurement approval. Use a fresh output directory for each approved run. Check `status.json` for validity before interpreting the report.
+
 ## Stage 1 P2 repeat
 
 `--p2-repeat` uses the same B/S/R images, U2 fixture and #796 launcher setup. The P2 short order is B · S R · R S · S R · R S · B on fresh stacks. Each probe window uses 5 s warmup and 20 s at 100 sends/s. The rehearsal uses 1 s warmup, 2 s sampling and 25 prefilled Messages per Channel, as in `--p1-rust`. Each window reports the wait sampler's effective interval and CPU cost as diagnostic instrument overhead. Unavailable sampler CPU counters fail rehearsal and are recorded in probe mode.

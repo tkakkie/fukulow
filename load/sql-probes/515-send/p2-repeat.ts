@@ -6,7 +6,7 @@ export const p2Order = armOrder.map((arm, i) => ({
   arm, body: 'short' as const, id: `short-${String(i + 1).padStart(2, '0')}-${arm}`,
 }));
 
-export type WindowSpec = { arm: ProbeArm; body: Body; id: string };
+export type WindowSpec = { arm: ProbeArm; body: Body; id: string; withoutMaintenance?: boolean };
 type WindowResult = { arm: ProbeArm; termHex?: string[] | null; windowId?: string;
   appPhasesMs: { commit?: { p95: number | null } } };
 

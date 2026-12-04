@@ -115,6 +115,8 @@ Build, then run each night: `node load/slice5/run.ts --help`.
 
 Mac diagnostics only. Night 3 stands (3 FAIL, 1 INVALID). Replay SQL (2026-11-22 JST) put A's page statement +0.38–0.53 ms p50 over B. App path (2026-11-23 JST) put A − B HTTP p50 at 0.48–0.58 ms, almost all in the component sum. [515-replay steps](../load/sql-probes/515-replay/README.md#run) · [515-app steps](../load/sql-probes/515-app/README.md#run) · [§14 record](https://github.com/tkakkie/fukulow/issues/515#issuecomment-7196020425) · [F1 archive](../load/measurements-archive.md#replay-page-generic-plan-515-f1-2026-11-23-jst-mac-diagnostic)
 
+[#621 diagnostic WAL attribution and index-cost reproduction](../load/sql-probes/515-send/README.md#diagnostic-relation-wal-621).
+
 ## Unread candidate bounds (#355)
 
 2026-11-16 JST (PR #448). Against `1662d5d`, Auto execution fell 0.178 → 0.117 ms for visible list and 5.477 → 3.677 ms for counts. Evidence for [bounding the grant lookup and materializing Topic candidates](decisions/messages.md#topics-replies-and-unread-planned-spec-p1-p8).
