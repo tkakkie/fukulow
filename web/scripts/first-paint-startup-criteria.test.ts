@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
 import { compareStartupUpstreamMs, countStartupReads, parallelInitialReads, startupReadCountsPass, sumStartupUpstreamMs } from './first-paint-startup-criteria.ts'
 import type { ProxyRequest } from './first-paint-startup-fault.ts'
-import { CHANNEL_READ_MARK, followupEnd, STARTUP_LIST_SUPERSEDED, STARTUP_LIST_VISIBLE, STARTUP_SOCKET_READY, STARTUP_TIMELINE_REREAD,
+import { CHANNEL_READ_MARK, STARTUP_LIST_SUPERSEDED, STARTUP_SOCKET_READY, STARTUP_TIMELINE_REREAD,
   startupObservation, type ObservedRead, type StartupMark } from './first-paint-startup-observation.ts'
 
 const org = '/api/v1/orgs/a'
@@ -41,14 +41,6 @@ it.each([
   [{ channelsFallback: 1 }, false], [{ abortedL: 1 }, false], [{ timelineRereads: 1 }, false],
 ])('judges each C6 count independently (%j)', (counts, met) => {
   expect(startupReadCountsPass({ ...allZero, ...counts })).toBe(met)
-})
-
-it('ends observation only after all three events, bounded by twelve seconds from Timeline visible', () => {
-  const marks = [mark(STARTUP_LIST_VISIBLE, 250), mark(STARTUP_SOCKET_READY, 300), mark(CHANNEL_READ_MARK, 500, 'ch-1', ['reconcile'])]
-  expect(followupEnd(100, startupObservation('A′', 12_100, marks, [read(channels, 501, 'ch-1')]))).toBe(521)
-  expect(followupEnd(100, startupObservation('A′', 12_100, marks, [read(channels, 501, 'ch-1', null)]))).toBe(12_100)
-  expect(followupEnd(100, startupObservation('A′', 12_100, marks.slice(1), [read(channels, 501, 'ch-1')]))).toBe(12_100)
-  expect(followupEnd(700, startupObservation('A′', 12_700, marks, [read(channels, 501, 'ch-1')]))).toBe(700)
 })
 
 it('requires browser issuance of both L and T before either receives a response', () => {

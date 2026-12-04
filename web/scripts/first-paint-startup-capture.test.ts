@@ -337,11 +337,19 @@ it('keeps first Timeline timing and request counts while capturing the completed
   expect(beginTeardown).not.toHaveBeenCalled()
   page.emit('response', { request: () => channels, status: () => 200 })
   page.emit('requestfinished', channels)
-  await vi.advanceTimersByTimeAsync(4_600)
+  await vi.advanceTimersByTimeAsync(11_699)
+  expect(beginTeardown).not.toHaveBeenCalled()
+  marks([{ name: CHANNEL_READ_MARK, atMs: 12_099, id: 'ch-2', reasons: ['reconcile'] }])
+  page.emit('request', request('channels', 'GET', 'a', { 'x-fukulow-read-id': 'ch-2' }))
+  await vi.advanceTimersByTimeAsync(1)
+  expect(beginTeardown).toHaveBeenCalled()
   expect(await result).toMatchObject({
     timelineVisibleMs: 100, observationEndMs: 100, requestCountBeforeTimelineOrCap: 0,
-    observation: { cutoffMs: 400, listVisibleMs: 250, socketReadyMs: 270, reconcileEndMs: 400,
-      requests: [{ postReadyReconcile: true, reasons: ['reconcile'] }] },
+    observation: { cutoffMs: 12_100, listVisibleMs: 250, socketReadyMs: 270, reconcileEndMs: 400,
+      requests: [
+        { readId: 'ch-1', postReadyReconcile: true, endMs: 400 },
+        { readId: 'ch-2', postReadyReconcile: true, startMs: 12_099, endMs: null },
+      ] },
   })
 })
 

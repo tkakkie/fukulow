@@ -78,11 +78,8 @@ export function startupObservation(arm: StartupArm, cutoffMs: number, marks: Sta
 
 export type StartupObservation = ReturnType<typeof startupObservation>
 
-export function followupEnd(timelineMs: number, observation: StartupObservation) {
-  const deadline = timelineMs + STARTUP_FOLLOWUP_MS
-  const { listVisibleMs, socketReadyMs, reconcileEndMs } = observation
-  return listVisibleMs === null || socketReadyMs === null || reconcileEndMs === null
-    ? deadline : Math.min(deadline, Math.max(timelineMs, listVisibleMs, socketReadyMs, reconcileEndMs))
+export function followupEnd(timelineMs: number) {
+  return timelineMs + STARTUP_FOLLOWUP_MS
 }
 
 export function observationConfirmed(observation: StartupObservation, arm: StartupArm) {

@@ -26,7 +26,7 @@ function observationShape(run: Navigation, cell: StartupCell) {
       listAndTimelineRead(read.path, 'GET') && time(read.startMs) && nullableTime(read.headersMs) && nullableTime(read.endMs) &&
       nullableTime(read.abortedMs) && readId(read.readId))) return false
   const reconstructed = startupObservation(cell.arm, value.cutoffMs, value.marks, value.requests)
-  const end = run.timelineVisibleMs === null ? run.capMs : followupEnd(run.timelineVisibleMs, reconstructed)
+  const end = run.timelineVisibleMs === null ? run.capMs : followupEnd(run.timelineVisibleMs)
   return value.cutoffMs === end && isDeepStrictEqual(value, reconstructed)
 }
 

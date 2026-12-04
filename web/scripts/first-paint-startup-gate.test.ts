@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
+import { checkFirstPaintEligibility } from './first-paint-eligibility.ts'
 import { STARTUP_FAULT_REVISION, summarizeStartupCell, type StartupAttempt, validStartupRuns } from './first-paint-startup-cells.ts'
 import { parseStartupFault, type ProxyRequest, type StartupInjection } from './first-paint-startup-fault.ts'
 import { checkStartupRehearsal } from './first-paint-startup-gate.ts'
@@ -124,6 +125,12 @@ function matrix() {
   writeSummaries()
   return { dir, manifestPath, summaryPath, manifest, selected, writeSummaries }
 }
+
+it('accepts a rev 5 A′ rehearsal cell in the eligibility command', () => {
+  const result = report(aPrimeF0)
+  expect(checkStagedStartupReport(result, aPrimeF0, '--rehearsal', source['A′'], images['A′'])).toEqual([])
+  expect(checkFirstPaintEligibility([result])).toEqual({ ok: true, failures: [] })
+})
 
 it('checks all 56 rehearsal cells with formal scoring code and marks the criteria as rehearsal', () => {
   const { dir } = matrix()

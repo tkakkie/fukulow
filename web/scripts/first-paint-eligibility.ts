@@ -4,6 +4,7 @@ import { join } from 'node:path'
 const loadPaths = ['/', '/o/:org/c/:channel']
 // Keep the gate self-contained so runners can pin this file by hash (#1249).
 const STARTUP_FAULT_REVISION = 4
+const STAGED_STARTUP_FAULT_REVISION = 5
 const accessSwitchBackScenarios = ['switch-back-confirmed', 'switch-back-unconfirmed', 'switch-back-revoked'] as const
 type AccessSwitchBackScenario = typeof accessSwitchBackScenarios[number]
 function isAccessSwitchBackScenario(value: string): value is AccessSwitchBackScenario {
@@ -249,7 +250,7 @@ function startupValidEvidence(run: Record<string, unknown>, network: unknown, co
 }
 
 export function checkStartupFaultReport(value: unknown, requireComplete = true, staged = false): string[] {
-  const revision = staged ? 5 : STARTUP_FAULT_REVISION
+  const revision = staged ? STAGED_STARTUP_FAULT_REVISION : STARTUP_FAULT_REVISION
   if (!isRecord(value) || value.scenario !== 'startup-fault' || value.startupFaultRevision !== revision ||
       !oneOf(value.arm, staged ? ['A', 'A′', 'B'] : ['A', 'B']) || !isString(value.sourceSha) || !sha.test(value.sourceSha) ||
       !isString(value.imageDigest) || !digest.test(value.imageDigest) || !isString(value.image) ||
@@ -348,7 +349,8 @@ export function checkFirstPaintEligibility(results: readonly unknown[]): { ok: b
       continue
     }
     if (result.scenario === 'startup-fault' || Object.hasOwn(result, 'startupFaultRevision') || Object.hasOwn(result, 'startupFault')) {
-      for (const failure of checkStartupFaultReport(result)) fail(failure)
+      const staged = result.startupFaultRevision === STAGED_STARTUP_FAULT_REVISION
+      for (const failure of checkStartupFaultReport(result, true, staged)) fail(failure)
       continue
     }
     // The default load report has no scenario field.

@@ -10,7 +10,7 @@ import type { AppliedProfile } from './first-paint-startup-treatment.ts'
 import { screenSequence, STARTUP_REACH_CAP_MS, startupScreenScript, type ObservedAsset, type ScreenSample } from './first-paint-startup-screen.ts'
 
 import type { StartupArm } from './first-paint-startup-plan.ts'
-import { followupEnd, STARTUP_FOLLOWUP_MS, startupObservation, startupObservationScript, type StartupMark } from './first-paint-startup-observation.ts'
+import { followupEnd, startupObservation, startupObservationScript, type StartupMark } from './first-paint-startup-observation.ts'
 
 export type { StartupArm } from './first-paint-startup-plan.ts'
 
@@ -129,13 +129,13 @@ export async function captureStartupNavigation(options: {
   }
 
   async function observeAfterTimeline(timeOrigin: number, timelineMs: number) {
-    const deadline = timelineMs + STARTUP_FOLLOWUP_MS
-    while (true) {
-      const currentMs = now() - timeOrigin
-      const end = followupEnd(timelineMs, observationAt(timeOrigin, Math.min(currentMs, deadline)))
-      if (currentMs >= end || disconnect) return observationAt(timeOrigin, end)
-      await delay(Math.min(50, end - currentMs))
+    const deadline = followupEnd(timelineMs)
+    while (!disconnect) {
+      const remainingMs = deadline - (now() - timeOrigin)
+      if (remainingMs <= 0) break
+      await delay(Math.min(50, remainingMs))
     }
+    return observationAt(timeOrigin, deadline)
   }
 
   const navigation = options.proxy.beginNavigation()
