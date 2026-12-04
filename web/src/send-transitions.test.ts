@@ -28,7 +28,7 @@ async function boot(nextHistory?: Promise<Result<MessagePage>>) {
   const pending: ReturnType<typeof hold<Result<Message>>>[] = []
   const fills: ReturnType<typeof hold<Result<ChannelEventPage>>>[] = []
   let history = [record(100)]
-  const readHistory = async () => ok({ history_generation: generation, as_of_seq: 100, messages: history, has_more: false })
+  const readHistory = async () => ok({ history_generation: generation, as_of_seq: 100, observed_seq: 100, messages: history, has_more: false })
   const listMessages = vi.fn<TimelineApi['listMessages']>(readHistory)
   if (nextHistory) listMessages.mockImplementationOnce(readHistory).mockReturnValueOnce(nextHistory)
   const post = vi.fn<TimelineApi['sendMessage']>(() => {
@@ -205,7 +205,7 @@ it('clears a timely send deadline before waiting for history reset effects', asy
     await vi.advanceTimersByTimeAsync(timeoutMs / 2)
     expect(deadline).not.toHaveBeenCalled()
     expect(complete).not.toHaveBeenCalled()
-    history.resolve(ok({ history_generation: generation, as_of_seq: 100, messages: [record(100)], has_more: false }))
+    history.resolve(ok({ history_generation: generation, as_of_seq: 100, observed_seq: 100, messages: [record(100)], has_more: false }))
     await sent
     expect(complete).toHaveBeenCalledExactlyOnceWith(true)
   } finally {

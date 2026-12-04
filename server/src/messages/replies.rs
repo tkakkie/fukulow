@@ -42,9 +42,8 @@ pub struct ReplyChainPage {
     pub history_generation: Uuid,
     pub as_of_seq: i64,
     /// Committed Channel position observed in the same snapshot as this page.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schema(nullable = false, minimum = 0)]
-    pub observed_seq: Option<i64>,
+    #[schema(minimum = 0)]
+    pub observed_seq: i64,
     pub root_id: Uuid,
     /// Highest version among all chain Messages at this watermark, across all pages.
     #[schema(minimum = 1)]
@@ -177,7 +176,7 @@ pub async fn reply_chain(
             Ok(no_store_json(ReplyChainPage {
                 history_generation: window.generation,
                 as_of_seq: w,
-                observed_seq: Some(window.observed_seq),
+                observed_seq: window.observed_seq,
                 root_id,
                 chain_version,
                 messages,

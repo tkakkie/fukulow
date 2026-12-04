@@ -1254,7 +1254,7 @@ export interface components {
              * Format: int64
              * @description Committed Channel position seen by the page snapshot, even for a fixed as_of_seq.
              */
-            observed_seq?: number;
+            observed_seq: number;
         };
         /** @description A Reaction position carrying its original delta and the current aggregate. */
         MessageReactionEvent: {
@@ -1438,7 +1438,7 @@ export interface components {
              * Format: int64
              * @description Committed Channel position observed in the same snapshot as this page.
              */
-            observed_seq?: number;
+            observed_seq: number;
             /** Format: uuid */
             root_id: string;
         };
@@ -1657,7 +1657,7 @@ export interface components {
              * Format: int64
              * @description Committed Channel position observed in the same snapshot as this page.
              */
-            observed_seq?: number;
+            observed_seq: number;
         };
         TimelineTopic: {
             /**
@@ -1674,8 +1674,11 @@ export interface components {
             has_more: boolean;
             /** Format: uuid */
             history_generation: string;
-            /** Format: int64 */
-            observed_seq?: number;
+            /**
+             * Format: int64
+             * @description Committed Channel position observed in the same snapshot as this page.
+             */
+            observed_seq: number;
             /** @description Ascending W-relative positions. Continue older from the first or newer from the last. */
             topics: components["schemas"]["TopicSummary"][];
         };
@@ -1717,8 +1720,11 @@ export interface components {
             as_of_seq: number;
             /** Format: uuid */
             history_generation: string;
-            /** Format: int64 */
-            observed_seq?: number;
+            /**
+             * Format: int64
+             * @description Committed Channel position observed in the same snapshot as this summary.
+             */
+            observed_seq: number;
             topic: components["schemas"]["TopicSummary"];
         };
         UnreadChannel: components["schemas"]["Channel"] & {

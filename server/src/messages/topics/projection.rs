@@ -338,7 +338,7 @@ impl From<Projection> for TimelineProjection {
         Self {
             history_generation: projection.window.generation,
             as_of_seq: projection.window.as_of_seq,
-            observed_seq: Some(projection.window.observed_seq),
+            observed_seq: projection.window.observed_seq,
             items: projection.items,
             has_more: projection.has_more,
         }
@@ -417,7 +417,7 @@ pub async fn list_topics(
     Ok(no_store_json(TopicPage {
         history_generation: p.window.generation,
         as_of_seq: p.window.as_of_seq,
-        observed_seq: Some(p.window.observed_seq),
+        observed_seq: p.window.observed_seq,
         topics,
         has_more: p.has_more,
     }))
@@ -465,7 +465,7 @@ pub async fn topic_summary(
     Ok(no_store_json(TopicSummaryResponse {
         history_generation: p.window.generation,
         as_of_seq: p.window.as_of_seq,
-        observed_seq: Some(p.window.observed_seq),
+        observed_seq: p.window.observed_seq,
         topic,
     }))
 }

@@ -43,7 +43,7 @@ describe('Workspace search integration (#153)', () => {
 
   const historyGeneration = record(1).history_generation
   const messagePage = (messages: Message[]) =>
-    ok({ history_generation: historyGeneration, as_of_seq: 80, messages, has_more: false })
+    ok({ history_generation: historyGeneration, as_of_seq: 80, observed_seq: 80, messages, has_more: false })
   function hitSource(message: Message, channelKind: SearchHit['channel_kind'] = 'channel') {
     return createMockSearchSource({
       hits: [{ channel_kind: channelKind, message: { ...message, body: message.body ?? 'リリース' } }],
@@ -178,7 +178,7 @@ describe('Workspace search integration (#153)', () => {
     }
     const latest = { ...record(80, id), topic_id: hit.topic_id, topic_name: hit.topic_name }
     const history_generation = hit.history_generation
-    const page = (messages: Message[]) => ok({ history_generation, as_of_seq: 80, messages, has_more: false })
+    const page = (messages: Message[]) => ok({ history_generation, as_of_seq: 80, observed_seq: 80, messages, has_more: false })
     const read = async (query?: ListMessagesQuery) =>
       page(query?.after_seq === 36 ? [hit] : query?.before_seq === 37 ? [] : [latest])
     const readTimeline = vi.fn<NonNullable<SessionOptions['topicsApi']>['listTimeline']>()
@@ -205,7 +205,7 @@ describe('Workspace search integration (#153)', () => {
         options.topicsApi!.listTopicMessages = readTopicMessages
         if (replyRootId) {
           net.replyChains[`${id}:${hit.id}`] = ok(replyPage({
-            history_generation, as_of_seq: 80, root_id: replyRootId, messages: [hit], has_more: false,
+            history_generation, as_of_seq: 80, observed_seq: 80, root_id: replyRootId, messages: [hit], has_more: false,
           }))
         }
       },
@@ -397,9 +397,9 @@ describe('Workspace search integration (#153)', () => {
       searchSource: hitSource({ ...reply, body: 'リリース' }, 'dm'),
       setupNet(net) {
         net.unreadListResult = ok({ history_generation: historyGeneration, channels: [] })
-        net.pages[DM_ID] = ok({ history_generation: historyGeneration, as_of_seq: 2, messages: [root, reply], has_more: false })
+        net.pages[DM_ID] = ok({ history_generation: historyGeneration, as_of_seq: 2, observed_seq: 2, messages: [root, reply], has_more: false })
         net.replyChains[`${DM_ID}:${reply.id}`] = ok(replyPage({
-          history_generation: historyGeneration, as_of_seq: 2, root_id: root.id, messages: [root, reply], has_more: false,
+          history_generation: historyGeneration, as_of_seq: 2, observed_seq: 2, root_id: root.id, messages: [root, reply], has_more: false,
         }))
       },
     })
@@ -679,12 +679,14 @@ describe('Workspace search integration (#153)', () => {
         net.topicMessages[`${CH_ID}:${TOPIC_ID}`] = ok({
           history_generation: '00000000-0000-4000-8000-000000000515',
           as_of_seq: 1,
+          observed_seq: 1,
           messages: [topicMsg],
           has_more: false,
         })
         net.topicSummaries[`${CH_ID}:${TOPIC_ID}`] = ok({
           history_generation: '00000000-0000-4000-8000-000000000515',
           as_of_seq: 1,
+          observed_seq: 1,
           topic: {
             mention_unread_count: 0,
             id: TOPIC_ID,
@@ -763,12 +765,14 @@ describe('Workspace search integration (#153)', () => {
         net.topicMessages[`${CH_ID}:${TOPIC_ID}`] = ok({
           history_generation: '00000000-0000-4000-8000-000000000515',
           as_of_seq: 2,
+          observed_seq: 2,
           messages: [topicMsg1, topicMsg2],
           has_more: false,
         })
         net.topicSummaries[`${CH_ID}:${TOPIC_ID}`] = ok({
           history_generation: '00000000-0000-4000-8000-000000000515',
           as_of_seq: 2,
+          observed_seq: 2,
           topic: {
             mention_unread_count: 0,
             id: TOPIC_ID,
@@ -784,6 +788,7 @@ describe('Workspace search integration (#153)', () => {
         net.replyChains[`${CH_ID}:${topicMsg1.id}`] = ok({
           history_generation: '00000000-0000-4000-8000-000000000515',
           as_of_seq: 2,
+          observed_seq: 2,
           root_id: topicMsg1.id,
           chain_version: 2,
           messages: [topicMsg1, topicMsg2],
@@ -792,6 +797,7 @@ describe('Workspace search integration (#153)', () => {
         net.replyChains[`${CH_ID}:${topicMsg2.id}`] = ok({
           history_generation: '00000000-0000-4000-8000-000000000515',
           as_of_seq: 2,
+          observed_seq: 2,
           root_id: topicMsg1.id,
           chain_version: 2,
           messages: [topicMsg1, topicMsg2],
@@ -1074,6 +1080,7 @@ describe('Workspace search integration (#153)', () => {
         net.topicSummaries[`${CH_ID}:${TOPIC_ID}`] = ok({
           history_generation: historyGeneration,
           as_of_seq: 1,
+          observed_seq: 1,
           topic: {
             mention_unread_count: 0,
             id: TOPIC_ID,

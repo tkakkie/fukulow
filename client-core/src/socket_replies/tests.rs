@@ -41,7 +41,7 @@ fn watch(core: &mut Core, channel: Uuid) -> Token {
                 page: MessagePage {
                     history_generation: GENERATION,
                     as_of_seq: 0,
-                    observed_seq: Some(0),
+                    observed_seq: 0,
                     messages: vec![],
                     has_more: false,
                 },
@@ -319,7 +319,7 @@ fn subscribe_issuance_and_frames_are_fenced_by_connection() {
             page: MessagePage {
                 history_generation: GENERATION,
                 as_of_seq: 0,
-                observed_seq: Some(0),
+                observed_seq: 0,
                 messages: vec![],
                 has_more: false,
             },

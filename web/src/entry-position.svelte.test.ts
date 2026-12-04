@@ -58,10 +58,10 @@ async function openWithHeldBoundary(
     ...topicsApi,
     listTimeline: (c, q, signal) => q?.before_position === undefined ? listTimeline(c, q, signal) : new Promise((resolve) => {
       const message = { ...record(5, 'c1'), id: 'main-older-5', sender: 'other' }
-      olderReads.push(() => resolve(ok({ authors: { identities: [] }, history_generation: generation, as_of_seq: 9, has_more: true, items: [{ kind: 'message' as const, message }] })))
+      olderReads.push(() => resolve(ok({ authors: { identities: [] }, history_generation: generation, as_of_seq: 9, observed_seq: 9, has_more: true, items: [{ kind: 'message' as const, message }] })))
     }),
     listTopicMessages: (c, t, q, signal) => q?.before_seq === undefined ? listTopicMessages(c, t, q, signal) : new Promise((resolve) => {
-      olderReads.push(() => resolve(ok({ history_generation: generation, as_of_seq: 9, has_more: true, messages: [topicMsgs[3]] })))
+      olderReads.push(() => resolve(ok({ history_generation: generation, as_of_seq: 9, observed_seq: 9, has_more: true, messages: [topicMsgs[3]] })))
     }),
   }
   const rawSession = createSession({ selfId: 'me', organizationId: 'org-1', onEnded: () => {}, ...options })
@@ -99,7 +99,7 @@ async function openWithHeldBoundary(
     read_seq: 4,
     unread_count: 4,
   }
-  net.pages.c1 = ok({ history_generation: generation, as_of_seq: 9, messages: mainMsgs, has_more: false })
+  net.pages.c1 = ok({ history_generation: generation, as_of_seq: 9, observed_seq: 9, messages: mainMsgs, has_more: false })
   const shownMain = opts.emptyMain ? [] : opts.olderUnread || opts.latestOnly ? mainMsgs.slice(2) : mainMsgs
   const shownTopic = opts.olderUnread ? topicMsgs.slice(4) : opts.latestOnly ? topicMsgs.slice(5) : topicMsgs
   const mainItems = shownMain.map((message) => ({ kind: 'message' as const, message }))
@@ -107,13 +107,14 @@ async function openWithHeldBoundary(
     authors: { identities: [] },
     history_generation: generation,
     as_of_seq: 9,
+    observed_seq: 9,
     has_more: Boolean(opts.olderUnread || opts.latestOnly),
     items: opts.returnFromTopic ? [...mainItems, { kind: 'topic', topic: t1Summary }] : mainItems,
   })
-  const topicPage = ok({ history_generation: generation, as_of_seq: 9, messages: shownTopic, has_more: Boolean(opts.olderUnread || opts.latestOnly) })
+  const topicPage = ok({ history_generation: generation, as_of_seq: 9, observed_seq: 9, messages: shownTopic, has_more: Boolean(opts.olderUnread || opts.latestOnly) })
   net.timelines.c1 = mainPage
   // No projection carries t1, so its entry boundary can come only from the held summary.
-  net.topicLists.c1 = ok({ history_generation: generation, as_of_seq: 9, has_more: false, topics: [] })
+  net.topicLists.c1 = ok({ history_generation: generation, as_of_seq: 9, observed_seq: 9, has_more: false, topics: [] })
   net.topicMessages['c1:t1'] = topicPage
   let releaseHistory = () => {}
   let failHistory = () => {}
@@ -132,7 +133,7 @@ async function openWithHeldBoundary(
         failHistory = () => resolve(historyFailure)
       }) as unknown as typeof mainPage
       net.timelines.c1 = reopenMain
-        ? ok({ authors: { identities: [] }, history_generation: generation, as_of_seq: 2, has_more: false, items: mainItems.slice(0, 2) })
+        ? ok({ authors: { identities: [] }, history_generation: generation, as_of_seq: 2, observed_seq: 2, has_more: false, items: mainItems.slice(0, 2) })
         : heldMainPage
     }
   }
@@ -154,16 +155,16 @@ async function openWithHeldBoundary(
   const failure = { ok: false as const, kind: 'http' as const, status: 500, error: 'internal_error' }
   // Later reads of the boundary (the unread controller's retries) succeed at once.
   const succeedRetries = () => {
-    if (scope === 'topic') net.topicSummaries['c1:t1'] = ok({ history_generation: generation, as_of_seq: 9, topic: t1Summary })
+    if (scope === 'topic') net.topicSummaries['c1:t1'] = ok({ history_generation: generation, as_of_seq: 9, observed_seq: 9, topic: t1Summary })
     else net.unreadListResult = ok({ history_generation: generation, channels: [unreadRow] })
   }
   if (scope === 'topic') {
     net.topicSummaries['c1:t1'] = new Promise<Result<TopicSummaryResponse>>((resolve) => {
-      releaseBoundary = () => resolve(ok({ history_generation: generation, as_of_seq: 9, topic: t1Summary }))
+      releaseBoundary = () => resolve(ok({ history_generation: generation, as_of_seq: 9, observed_seq: 9, topic: t1Summary }))
       failBoundary = () => resolve(failure)
     }) as unknown as Result<TopicSummaryResponse>
   } else {
-    net.topicSummaries['c1:t1'] = ok({ history_generation: generation, as_of_seq: 9, topic: t1Summary })
+    net.topicSummaries['c1:t1'] = ok({ history_generation: generation, as_of_seq: 9, observed_seq: 9, topic: t1Summary })
     net.unreadListResult = new Promise<Result<{ history_generation: string; channels: UnreadChannel[] }>>((resolve) => {
       releaseBoundary = () => resolve(ok({ history_generation: generation, channels: [unreadRow] }))
       failBoundary = () => resolve(failure)

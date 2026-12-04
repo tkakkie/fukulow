@@ -199,6 +199,7 @@ describe('sync controllers wait for the core, REST reads do not (#466)', () => {
         authors: { identities: [] },
         history_generation: generation,
         as_of_seq: 1,
+        observed_seq: 1,
         items: [{ kind: 'message', message: record(1, 'target') }],
         has_more: false,
       })

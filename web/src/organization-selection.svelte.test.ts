@@ -557,7 +557,7 @@ it('C10 Organization re-selection restores Topic state and its retained draft', 
   const original = s.auth.session!
   const topicMessage = { ...record(101), topic_id: 'T' }
   net.event({ type: 'message', kind: 'create', seq: (topicMessage).created_seq, message: topicMessage })
-  net.topicMessages['A:T'] = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([topicMessage]).at(-1)?.created_seq ?? 0,  messages: [topicMessage], has_more: false })
+  net.topicMessages['A:T'] = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([topicMessage]).at(-1)?.created_seq ?? 0, observed_seq: ([topicMessage]).at(-1)?.created_seq ?? 0,  messages: [topicMessage], has_more: false })
   await original.topics('A').loadTopic('T')
   original.sync.channel('A').topic('T').setDraft('Topic draft survives C10')
   net.socket.onClose(4003); await settle()
@@ -567,8 +567,8 @@ it('C10 Organization re-selection restores Topic state and its retained draft', 
   await s.auth.selectOrganization('o')
   const recoveredNet = s.nets.at(-1)!
   const olderTopicMessage = { ...record(99), topic_id: 'T' }
-  recoveredNet.topicMessages['A:T'] = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([olderTopicMessage, topicMessage]).at(-1)?.created_seq ?? 0,  messages: [olderTopicMessage, topicMessage], has_more: false })
-  recoveredNet.pages.A = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([record(100), topicMessage]).at(-1)?.created_seq ?? 0,  messages: [record(100), topicMessage], has_more: false })
+  recoveredNet.topicMessages['A:T'] = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([olderTopicMessage, topicMessage]).at(-1)?.created_seq ?? 0, observed_seq: ([olderTopicMessage, topicMessage]).at(-1)?.created_seq ?? 0,  messages: [olderTopicMessage, topicMessage], has_more: false })
+  recoveredNet.pages.A = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([record(100), topicMessage]).at(-1)?.created_seq ?? 0, observed_seq: ([record(100), topicMessage]).at(-1)?.created_seq ?? 0,  messages: [record(100), topicMessage], has_more: false })
   recoveredNet.lists[0].resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', channels: [channel('A')] }))
   await settle(); recoveredNet.subscribed('A', 101); await settle()
   const recovered = s.auth.session!

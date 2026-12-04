@@ -421,6 +421,98 @@ async fn reaction_reads_replay_and_shared_refill_require_current_channel_access(
         for queue in [&mut denied_queue, &mut foreign_queue, &mut stale_queue] {
             assert!(queue.events.try_recv().is_err());
         }
+
+        if target == dm {
+            continue;
+        }
+        sqlx::query(
+            "INSERT INTO channel_members (organization_id,channel_id,member_id) VALUES ($1,$2,$3)",
+        )
+        .bind(org)
+        .bind(target)
+        .bind(denied_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        for (emoji, granted) in [("😮", true), ("❤️", false)] {
+            if !granted {
+                let removed = sqlx::query(
+                    "DELETE FROM channel_members WHERE organization_id=$1 AND channel_id=$2 AND member_id=$3",
+                )
+                .bind(org)
+                .bind(target)
+                .bind(denied_id)
+                .execute(&pool)
+                .await
+                .unwrap();
+                assert_eq!(removed.rows_affected(), 1);
+            }
+
+            // Publish a new Reaction to the same subscriptions on both sides of revocation.
+            let seq = seed_reaction(&pool, org, target, &root, sender, emoji).await;
+            let status = if granted {
+                StatusCode::OK
+            } else {
+                StatusCode::NOT_FOUND
+            };
+            for (suffix, pointer) in [
+                ("/messages", "/messages/0/reactions"),
+                ("/events?after_seq=0", "/events"),
+            ] {
+                let path = format!("{origin}{suffix}");
+                let response = read(&app, denied, &path, status).await;
+                let control = read(&app, allowed, &path, StatusCode::OK).await;
+                let control = control.pointer(pointer).unwrap();
+                assert!(
+                    control
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|entry| entry["emoji"] == emoji)
+                );
+                if granted {
+                    assert_eq!(response.pointer(pointer).unwrap(), control);
+                } else {
+                    assert_eq!(response["error"], "channel not found");
+                }
+            }
+
+            let replay =
+                authorized_replay_page(&app_pool, org, (denied_id, 0), target, seq - 1, seq).await;
+            if granted {
+                assert!(matches!(
+                    replay.unwrap()[0].clone().into_wire(),
+                    fukulow_api::ServerEvent::Reaction(event) if event.seq == seq
+                ));
+            } else {
+                assert!(matches!(replay, Err(MessageError::NotFound)));
+            }
+            let control =
+                authorized_replay_page(&app_pool, org, (allowed_id, 0), target, seq - 1, seq)
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .next()
+                    .unwrap();
+            delivery
+                .notification(org, target, seq)
+                .spawn(app_pool.clone(), control);
+            delivery.flush().await;
+            let control = control_queue.events.try_recv().unwrap();
+            let frame: fukulow_api::ServerEvent =
+                serde_json::from_str(control.frame.as_str()).unwrap();
+            assert!(matches!(
+                frame,
+                fukulow_api::ServerEvent::Reaction(event) if event.seq == seq && event.emoji == emoji
+            ));
+            if granted {
+                let frame = denied_queue.events.try_recv().unwrap();
+                assert_eq!(frame.frame.as_str(), control.frame.as_str());
+            } else {
+                assert!(denied_queue.events.try_recv().is_err());
+            }
+        }
     }
 
     let chain = format!("/channels/{private}/messages/{}/chain", public_id.unwrap());
@@ -428,37 +520,11 @@ async fn reaction_reads_replay_and_shared_refill_require_current_channel_access(
     assert_eq!(error["error"], "reply_chain_not_found");
     let original = chain.replace(&private.to_string(), &public.to_string());
     let control = read(&app, &author, &original, StatusCode::OK).await;
-    assert_eq!(control["messages"][0]["reactions"][0]["emoji"], "👍");
-    sqlx::query(
-        "INSERT INTO channel_members (organization_id,channel_id,member_id) VALUES ($1,$2,$3)",
-    )
-    .bind(org)
-    .bind(public)
-    .bind(guest_id)
-    .execute(&pool)
-    .await
-    .unwrap();
-    let control = read(
-        &app,
-        &guest,
-        &format!("/channels/{public}/messages"),
-        StatusCode::OK,
-    )
-    .await;
-    assert_eq!(control["messages"][0]["reactions"][0]["emoji"], "👍");
-    let control = read(
-        &app,
-        &guest,
-        &format!("/channels/{public}/events?after_seq=0"),
-        StatusCode::OK,
-    )
-    .await;
-    assert_eq!(control["events"][1]["kind"], "reaction");
-    let replay = authorized_replay_page(&app_pool, org, (guest_id, 0), public, 0, 3)
-        .await
-        .unwrap();
-    assert!(matches!(
-        replay[1].clone().into_wire(),
-        fukulow_api::ServerEvent::Reaction(_)
-    ));
+    assert_eq!(
+        control["messages"][0]["reactions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
 }

@@ -436,8 +436,9 @@ impl Step<'_> {
                 }
             }
             ServerEvent::Reaction(event) => {
-                if self.accept_generation(event.history_generation) {
-                    self.merge_reaction_position(event, Source::Stream);
+                if self.accept_generation(event.history_generation)
+                    && self.merge_reaction_position(event, Source::Stream)
+                {
                     self.reconcile(id, false);
                 }
             }

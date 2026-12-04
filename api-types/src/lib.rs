@@ -124,9 +124,8 @@ pub struct MessagePage {
     #[cfg_attr(feature = "openapi", schema(minimum = 0))]
     pub as_of_seq: i64,
     /// Committed Channel position seen by the page snapshot, even for a fixed as_of_seq.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "openapi", schema(nullable = false, minimum = 0))]
-    pub observed_seq: Option<i64>,
+    #[cfg_attr(feature = "openapi", schema(minimum = 0))]
+    pub observed_seq: i64,
     /// Always ascending created_seq (newest last), including latest and before_seq pages.
     pub messages: Vec<Message>,
     /// More messages exist in the queried direction (older for latest/before_seq,

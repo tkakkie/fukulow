@@ -53,9 +53,8 @@ pub struct TimelineProjection {
     pub history_generation: Uuid,
     pub as_of_seq: i64,
     /// Committed Channel position observed in the same snapshot as this page.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schema(nullable = false, minimum = 0)]
-    pub observed_seq: Option<i64>,
+    #[schema(minimum = 0)]
+    pub observed_seq: i64,
     /// Ascending W-relative positions. Continue older from the first or newer from the last.
     pub items: Vec<TimelineItem>,
     /// More items exist at W in the requested direction (older for the initial page).
@@ -90,9 +89,9 @@ pub struct TimelinePage {
 pub struct TopicPage {
     pub history_generation: Uuid,
     pub as_of_seq: i64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schema(nullable = false, minimum = 0)]
-    pub observed_seq: Option<i64>,
+    /// Committed Channel position observed in the same snapshot as this page.
+    #[schema(minimum = 0)]
+    pub observed_seq: i64,
     /// Ascending W-relative positions. Continue older from the first or newer from the last.
     pub topics: Vec<TopicSummary>,
     /// More Topics exist at W in the requested direction (older for the initial page).
@@ -103,9 +102,9 @@ pub struct TopicPage {
 pub struct TopicSummaryResponse {
     pub history_generation: Uuid,
     pub as_of_seq: i64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schema(nullable = false, minimum = 0)]
-    pub observed_seq: Option<i64>,
+    /// Committed Channel position observed in the same snapshot as this summary.
+    #[schema(minimum = 0)]
+    pub observed_seq: i64,
     pub topic: TopicSummary,
 }
 
@@ -306,7 +305,7 @@ pub async fn topic_history(
             Ok(no_store_json(MessagePage {
                 history_generation: window.generation,
                 as_of_seq: window.as_of_seq,
-                observed_seq: Some(window.observed_seq),
+                observed_seq: window.observed_seq,
                 messages,
                 has_more,
             }))

@@ -9291,6 +9291,7 @@
         "required": [
           "history_generation",
           "as_of_seq",
+          "observed_seq",
           "messages",
           "has_more"
         ],
@@ -9819,6 +9820,7 @@
         "required": [
           "history_generation",
           "as_of_seq",
+          "observed_seq",
           "root_id",
           "chain_version",
           "messages",
@@ -10515,6 +10517,7 @@
         "required": [
           "history_generation",
           "as_of_seq",
+          "observed_seq",
           "items",
           "has_more"
         ],
@@ -10569,6 +10572,7 @@
         "required": [
           "history_generation",
           "as_of_seq",
+          "observed_seq",
           "topics",
           "has_more"
         ],
@@ -10588,6 +10592,7 @@
           "observed_seq": {
             "type": "integer",
             "format": "int64",
+            "description": "Committed Channel position observed in the same snapshot as this page.",
             "minimum": 0
           },
           "topics": {
@@ -10660,6 +10665,7 @@
         "required": [
           "history_generation",
           "as_of_seq",
+          "observed_seq",
           "topic"
         ],
         "properties": {
@@ -10674,6 +10680,7 @@
           "observed_seq": {
             "type": "integer",
             "format": "int64",
+            "description": "Committed Channel position observed in the same snapshot as this summary.",
             "minimum": 0
           },
           "topic": {

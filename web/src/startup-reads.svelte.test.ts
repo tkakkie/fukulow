@@ -58,6 +58,7 @@ const timelinePage = (generation = GEN): TimelinePage => ({
   authors: { identities: [] },
   history_generation: generation,
   as_of_seq: 1,
+  observed_seq: 1,
   has_more: false,
   items: [{
     kind: 'message',

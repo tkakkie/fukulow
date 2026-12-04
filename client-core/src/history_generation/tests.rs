@@ -31,7 +31,7 @@ fn watch(core: &mut Core, channel: Uuid) {
             page: MessagePage {
                 history_generation: core.session().history_generation.unwrap_or(OLD),
                 as_of_seq: 10,
-                observed_seq: Some(10),
+                observed_seq: 10,
                 messages: vec![],
                 has_more: false,
             },

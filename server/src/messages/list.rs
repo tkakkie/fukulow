@@ -106,7 +106,7 @@ pub async fn list_messages(
             Ok(no_store_json(MessagePage {
                 history_generation: window.generation,
                 as_of_seq: window.as_of_seq,
-                observed_seq: Some(window.observed_seq),
+                observed_seq: window.observed_seq,
                 messages,
                 has_more,
             }))

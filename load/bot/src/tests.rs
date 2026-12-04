@@ -50,7 +50,7 @@ fn history(channel: Uuid, cursor: i64, generation: Option<Uuid>) -> HttpStep {
         format!("/channels/{channel}/messages?limit=50{filter}"),
         MessagePage {
             as_of_seq: cursor,
-            observed_seq: Some(cursor),
+            observed_seq: cursor,
             history_generation: GENERATION,
             messages: (cursor > 0)
                 .then(|| message(channel, cursor))

@@ -37,12 +37,14 @@ it('ReplyPanel トピックに移動 disables submit until chainVersion is ready
     authors: { identities: [] },
     history_generation: '00000000-0000-4000-8000-000000000515',
     as_of_seq: 5,
+    observed_seq: 5,
     has_more: false,
     items: [{ kind: 'message', message: rootMsg }, { kind: 'topic', topic: topicT }],
   })
   net.topicLists.A = ok({
     history_generation: '00000000-0000-4000-8000-000000000515',
     as_of_seq: 5,
+    observed_seq: 5,
     topics: [topicT],
     has_more: false,
   })
@@ -50,6 +52,7 @@ it('ReplyPanel トピックに移動 disables submit until chainVersion is ready
   net.replyChains[`A:${rootMsg.id}`] = ok({
     history_generation: '00000000-0000-4000-8000-000000000515',
     as_of_seq: 1,
+    observed_seq: 1,
     root_id: rootMsg.id,
     chain_version: 0,
     messages: [rootMsg],
@@ -111,6 +114,7 @@ it('ReplyPanel トピックに移動 disables submit until chainVersion is ready
     net.replyChains[`A:${rootMsg.id}`] = ok({
       history_generation: '00000000-0000-4000-8000-000000000515',
       as_of_seq: 5,
+      observed_seq: 5,
       root_id: rootMsg.id,
       chain_version: 5,
       messages: [rootMsg],
@@ -254,18 +258,21 @@ it('ReplyPanel reuses the saved Move POST on form resubmit after a timeout', asy
     authors: { identities: [] },
     history_generation: '00000000-0000-4000-8000-000000000515',
     as_of_seq: 10,
+    observed_seq: 10,
     has_more: false,
     items: [{ kind: 'message', message: rootMsg }],
   })
   net.topicLists.A = ok({
     history_generation: '00000000-0000-4000-8000-000000000515',
     as_of_seq: 10,
+    observed_seq: 10,
     topics: [],
     has_more: false,
   })
   net.replyChains[`A:${rootMsg.id}`] = ok({
     history_generation: '00000000-0000-4000-8000-000000000515',
     as_of_seq: 10,
+    observed_seq: 10,
     root_id: rootMsg.id,
     chain_version: 10,
     messages: [rootMsg],
@@ -402,18 +409,21 @@ it('ReplyPanel hides retained rows and the source Topic label and shows loading 
     authors: { identities: [] },
     history_generation: '00000000-0000-4000-8000-000000000515',
     as_of_seq: 10,
+    observed_seq: 10,
     has_more: false,
     items: [{ kind: 'topic', topic: topicA }],
   })
   net.topicLists.A = ok({
     history_generation: '00000000-0000-4000-8000-000000000515',
     as_of_seq: 10,
+    observed_seq: 10,
     topics: [topicA, topicB],
     has_more: false,
   })
   net.replyChains[`A:${replyMsg.id}`] = ok({
     history_generation: '00000000-0000-4000-8000-000000000515',
     as_of_seq: 10,
+    observed_seq: 10,
     root_id: rootMsg.id,
     chain_version: 10,
     messages: [rootMsg, replyMsg],
@@ -462,6 +472,7 @@ it('ReplyPanel hides retained rows and the source Topic label and shows loading 
     net.topicLists.A = ok({
       history_generation: '00000000-0000-4000-8000-000000000515',
       as_of_seq: 11,
+      observed_seq: 11,
       topics: [topicA, topicB],
       has_more: false,
     })
@@ -469,6 +480,7 @@ it('ReplyPanel hides retained rows and the source Topic label and shows loading 
       authors: { identities: [] },
       history_generation: '00000000-0000-4000-8000-000000000515',
       as_of_seq: 11,
+      observed_seq: 11,
       has_more: false,
       items: [{ kind: 'topic', topic: topicB }],
     })
@@ -499,6 +511,7 @@ it('ReplyPanel hides retained rows and the source Topic label and shows loading 
     delayedChain.resolve(ok({
       history_generation: '00000000-0000-4000-8000-000000000515',
       as_of_seq: 11,
+      observed_seq: 11,
       root_id: rootMsg.id,
       chain_version: 11,
       messages: [movedRoot, movedReply],
@@ -534,18 +547,21 @@ it('ReplyPanel migrates the Composer draft when an open chain with a descendant 
     authors: { identities: [] },
     history_generation: '00000000-0000-4000-8000-000000000515',
     as_of_seq: 10,
+    observed_seq: 10,
     has_more: false,
     items: [{ kind: 'topic', topic: topicA }],
   })
   net.topicLists.A = ok({
     history_generation: '00000000-0000-4000-8000-000000000515',
     as_of_seq: 10,
+    observed_seq: 10,
     topics: [topicA, topicB],
     has_more: false,
   })
   net.replyChains[`A:${descAnchor.id}`] = ok({
     history_generation: '00000000-0000-4000-8000-000000000515',
     as_of_seq: 10,
+    observed_seq: 10,
     root_id: rootMsg.id,
     chain_version: 10,
     messages: [rootMsg, descAnchor],
@@ -596,6 +612,7 @@ it('ReplyPanel migrates the Composer draft when an open chain with a descendant 
     net.replyChains[`A:${descAnchor.id}`] = ok({
       history_generation: '00000000-0000-4000-8000-000000000515',
       as_of_seq: 11,
+      observed_seq: 11,
       root_id: rootMsg.id,
       chain_version: 11,
       messages: [movedRoot, movedDesc],
@@ -648,18 +665,21 @@ it('ReplyPanel renders a refresh failure message and keyboard-reachable 再読�
     authors: { identities: [] },
     history_generation: '00000000-0000-4000-8000-000000000515',
     as_of_seq: 5,
+    observed_seq: 5,
     has_more: false,
     items: [{ kind: 'message', message: rootMsg }, { kind: 'topic', topic: topicT }],
   })
   net.topicLists.A = ok({
     history_generation: '00000000-0000-4000-8000-000000000515',
     as_of_seq: 5,
+    observed_seq: 5,
     topics: [topicT],
     has_more: false,
   })
   net.replyChains[`A:${rootMsg.id}`] = ok({
     history_generation: '00000000-0000-4000-8000-000000000515',
     as_of_seq: 5,
+    observed_seq: 5,
     root_id: rootMsg.id,
     chain_version: 5,
     messages: [rootMsg],
@@ -723,6 +743,7 @@ it('ReplyPanel renders a refresh failure message and keyboard-reachable 再読�
     net.replyChains[`A:${rootMsg.id}`] = ok({
       history_generation: '00000000-0000-4000-8000-000000000515',
       as_of_seq: 12,
+      observed_seq: 12,
       root_id: rootMsg.id,
       chain_version: 12,
       messages: [rootMsg],
@@ -771,16 +792,16 @@ async function mountReplyPanelForMove({ descendant = false, sourceTopic = null, 
     : rootMessage
   const messages = descendant ? [rootMessage, anchor] : [rootMessage]
   const chainPage = (chainVersion: number, topicId = sourceTopic) => ok({
-    history_generation: historyGeneration, as_of_seq: chainVersion, root_id: rootMessage.id, chain_version: chainVersion,
+    history_generation: historyGeneration, as_of_seq: chainVersion, observed_seq: chainVersion, root_id: rootMessage.id, chain_version: chainVersion,
     messages: messages.map(message => ({ ...message, topic_id: topicId, version: chainVersion })), has_more: false,
   })
   net.timelines.A = ok({
     authors: { identities: [] },
-    history_generation: historyGeneration, as_of_seq: topicListPage?.as_of_seq ?? 10, has_more: false,
+    history_generation: historyGeneration, as_of_seq: topicListPage?.as_of_seq ?? 10, observed_seq: topicListPage?.as_of_seq ?? 10, has_more: false,
     items: topicListPage ? [] : [{ kind: 'topic', topic: topicC }],
   })
   net.topicLists.A = ok(topicListPage ?? {
-    history_generation: historyGeneration, as_of_seq: 10, topics: [topicC, topicB], has_more: true,
+    history_generation: historyGeneration, as_of_seq: 10, observed_seq: 10, topics: [topicC, topicB], has_more: true,
   })
   net.replyChains[`A:${anchor.id}`] = chainPage(10)
   net.socket.onReady()
@@ -917,7 +938,7 @@ it('ReplyPanel preserves the selected Topic and its Move retry while the Topic l
     expect(buttonsByText(dialog, '再試行')).toHaveLength(1)
 
     pendingList.resolve(ok({
-      history_generation: c.historyGeneration, as_of_seq: 11, topics: [c.topicC, c.topicB], has_more: false,
+      history_generation: c.historyGeneration, as_of_seq: 11, observed_seq: 11, topics: [c.topicC, c.topicB], has_more: false,
     }))
     await refresh
     await settle()
@@ -1028,7 +1049,7 @@ it('ReplyPanel keeps a timed-out Move destination for retry after refresh remove
     expect(buttonsByText(dialog, '再試行')).toHaveLength(1)
 
     c.net.topicLists.A = ok({
-      history_generation: c.historyGeneration, as_of_seq: 11, topics: [c.topicC], has_more: false,
+      history_generation: c.historyGeneration, as_of_seq: 11, observed_seq: 11, topics: [c.topicC], has_more: false,
     })
     c.listTopics.mockResolvedValueOnce({ ok: false, kind: 'http', status: 409, error: 'snapshot_expired' })
     await c.topics.loadList()
@@ -1088,7 +1109,7 @@ it('ReplyPanel Move dialog loads a second page after 50 Topics, keeps focus, and
   const firstPage = Array.from({ length: 50 }, (_, i) => summary(`topic-${101 + i}`, 101 + i, 1))
   const secondPage = Array.from({ length: 50 }, (_, i) => summary(`topic-${51 + i}`, 51 + i, 1))
   const c = await mountReplyPanelForMove({
-    topicListPage: { history_generation: historyGeneration, as_of_seq: 150, topics: firstPage, has_more: true },
+    topicListPage: { history_generation: historyGeneration, as_of_seq: 150, observed_seq: 150, topics: firstPage, has_more: true },
   })
   try {
     buttonsByText(c.host, 'トピックに移動')[0].click()
@@ -1112,7 +1133,7 @@ it('ReplyPanel Move dialog loads a second page after 50 Topics, keeps focus, and
     expect(reached).toBe(true)
 
     c.listTopics.mockResolvedValueOnce(ok({
-      history_generation: historyGeneration, as_of_seq: 150, topics: secondPage, has_more: false,
+      history_generation: historyGeneration, as_of_seq: 150, observed_seq: 150, topics: secondPage, has_more: false,
     }))
     loadMore.click()
     await settle()
@@ -1146,7 +1167,7 @@ it('ReplyPanel Move dialog hides load-more when hasMore is false', async () => {
   const historyGeneration = '00000000-0000-4000-8000-000000000515'
   const c = await mountReplyPanelForMove({
     topicListPage: {
-      history_generation: historyGeneration, as_of_seq: 10, topics: [summary('topic-b', 9, 1)], has_more: false,
+      history_generation: historyGeneration, as_of_seq: 10, observed_seq: 10, topics: [summary('topic-b', 9, 1)], has_more: false,
     },
   })
   try {
@@ -1194,7 +1215,7 @@ it('ReplyPanel Move dialog shows Skeleton/aria-busy while loading, keeps select 
 
     const topicA = summary('topic-a', 7, 1)
     c.listTopics.mockResolvedValueOnce(ok({
-      history_generation: c.historyGeneration, as_of_seq: 10, topics: [topicA], has_more: true,
+      history_generation: c.historyGeneration, as_of_seq: 10, observed_seq: 10, topics: [topicA], has_more: true,
     }))
     const retryBtn = buttonsByText(dialog, '読み込みを再試行')[0]
     expect(retryBtn.getAttribute('aria-label')).toBe('以前のトピックの読み込みを再試行')
@@ -1238,7 +1259,7 @@ it('ReplyPanel Move dialog preserves selected Topic and pending Move retry after
 
     const topicA = summary('topic-a', 7, 1)
     c.listTopics.mockResolvedValueOnce(ok({
-      history_generation: c.historyGeneration, as_of_seq: 10, topics: [topicA], has_more: false,
+      history_generation: c.historyGeneration, as_of_seq: 10, observed_seq: 10, topics: [topicA], has_more: false,
     }))
     buttonsByText(dialog, '以前のトピックを読み込む')[0].click()
     await settle()
@@ -1263,7 +1284,7 @@ it('ReplyPanel Move dialog pins a page-two Topic and preserves Move retry across
   const secondPage = Array.from({ length: 50 }, (_, i) => summary(`topic-${51 + i}`, 51 + i, 1))
   const freshFirstPage = Array.from({ length: 50 }, (_, i) => summary(`topic-${102 + i}`, 102 + i, 1))
   const c = await mountReplyPanelForMove({
-    topicListPage: { history_generation: historyGeneration, as_of_seq: 150, topics: firstPage, has_more: true },
+    topicListPage: { history_generation: historyGeneration, as_of_seq: 150, observed_seq: 150, topics: firstPage, has_more: true },
   })
   try {
     buttonsByText(c.host, 'トピックに移動')[0].click()
@@ -1272,7 +1293,7 @@ it('ReplyPanel Move dialog pins a page-two Topic and preserves Move retry across
     const select = dialog.querySelector('select')!
 
     c.listTopics.mockResolvedValueOnce(ok({
-      history_generation: historyGeneration, as_of_seq: 150, topics: secondPage, has_more: true,
+      history_generation: historyGeneration, as_of_seq: 150, observed_seq: 150, topics: secondPage, has_more: true,
     }))
     buttonsByText(dialog, '以前のトピックを読み込む')[0].click()
     await settle()
@@ -1298,7 +1319,7 @@ it('ReplyPanel Move dialog pins a page-two Topic and preserves Move retry across
     c.listTopics
       .mockResolvedValueOnce({ ok: false, kind: 'http', status: 409, error: 'snapshot_expired' })
       .mockResolvedValueOnce(ok({
-        history_generation: historyGeneration, as_of_seq: 160, topics: freshFirstPage, has_more: true,
+        history_generation: historyGeneration, as_of_seq: 160, observed_seq: 160, topics: freshFirstPage, has_more: true,
       }))
     buttonsByText(dialog, '以前のトピックを読み込む')[0].click()
     await settle()
@@ -1444,7 +1465,7 @@ it('ReplyPanel Move dialog disables fresh Move and shows alert when selected Top
     c.listTopics
       .mockResolvedValueOnce({ ok: false, kind: 'http', status: 409, error: 'snapshot_expired' })
       .mockResolvedValueOnce(ok({
-        history_generation: c.historyGeneration, as_of_seq: 11, topics: [c.topicC], has_more: false,
+        history_generation: c.historyGeneration, as_of_seq: 11, observed_seq: 11, topics: [c.topicC], has_more: false,
       }))
     buttonsByText(dialog, '以前のトピックを読み込む')[0].click()
     await settle()
@@ -1508,7 +1529,7 @@ it('ReplyPanel Move dialog retries an unknown-outcome Move with the identical op
     c.listTopics
       .mockResolvedValueOnce({ ok: false, kind: 'http', status: 409, error: 'snapshot_expired' })
       .mockResolvedValueOnce(ok({
-        history_generation: c.historyGeneration, as_of_seq: 11, topics: [c.topicC], has_more: false,
+        history_generation: c.historyGeneration, as_of_seq: 11, observed_seq: 11, topics: [c.topicC], has_more: false,
       }))
     buttonsByText(dialog, '以前のトピックを読み込む')[0].click()
     await settle()
@@ -1533,7 +1554,7 @@ it('ReplyPanel Move dialog keeps selected Topic and allows fresh Move when it is
   const secondPage = Array.from({ length: 50 }, (_, i) => summary(`topic-${51 + i}`, 51 + i, 1))
   const freshFirstPage = Array.from({ length: 50 }, (_, i) => summary(`topic-${102 + i}`, 102 + i, 1))
   const c = await mountReplyPanelForMove({
-    topicListPage: { history_generation: historyGeneration, as_of_seq: 150, topics: firstPage, has_more: true },
+    topicListPage: { history_generation: historyGeneration, as_of_seq: 150, observed_seq: 150, topics: firstPage, has_more: true },
   })
   try {
     buttonsByText(c.host, 'トピックに移動')[0].click()
@@ -1543,7 +1564,7 @@ it('ReplyPanel Move dialog keeps selected Topic and allows fresh Move when it is
     const submit = buttonsByText(dialog, 'トピックに移動')[0]
 
     c.listTopics.mockResolvedValueOnce(ok({
-      history_generation: historyGeneration, as_of_seq: 150, topics: secondPage, has_more: true,
+      history_generation: historyGeneration, as_of_seq: 150, observed_seq: 150, topics: secondPage, has_more: true,
     }))
     buttonsByText(dialog, '以前のトピックを読み込む')[0].click()
     await settle()
@@ -1555,7 +1576,7 @@ it('ReplyPanel Move dialog keeps selected Topic and allows fresh Move when it is
     c.listTopics
       .mockResolvedValueOnce({ ok: false, kind: 'http', status: 409, error: 'snapshot_expired' })
       .mockResolvedValueOnce(ok({
-        history_generation: historyGeneration, as_of_seq: 160, topics: freshFirstPage, has_more: true,
+        history_generation: historyGeneration, as_of_seq: 160, observed_seq: 160, topics: freshFirstPage, has_more: true,
       }))
     buttonsByText(dialog, '以前のトピックを読み込む')[0].click()
     await settle()
@@ -1684,7 +1705,7 @@ it('ReplyPanel Move dialog does not steal focus from the still-focused select wh
     expect(dom.doc.activeElement).toBe(select)
 
     pendingPage.resolve(ok({
-      history_generation: c.historyGeneration, as_of_seq: 10, topics: [summary('topic-a', 7, 1)], has_more: true,
+      history_generation: c.historyGeneration, as_of_seq: 10, observed_seq: 10, topics: [summary('topic-a', 7, 1)], has_more: true,
     }))
     await settle()
 
@@ -1711,7 +1732,7 @@ it('ReplyPanel Move dialog treats a Topic missing from a partial list as unavail
     cFresh.listTopics
       .mockResolvedValueOnce({ ok: false, kind: 'http', status: 409, error: 'snapshot_expired' })
       .mockResolvedValueOnce(ok({
-        history_generation: cFresh.historyGeneration, as_of_seq: 11, topics: [cFresh.topicC], has_more: true,
+        history_generation: cFresh.historyGeneration, as_of_seq: 11, observed_seq: 11, topics: [cFresh.topicC], has_more: true,
       }))
     buttonsByText(dialog, '以前のトピックを読み込む')[0].click()
     await settle()
@@ -1787,7 +1808,7 @@ it('ReplyPanel Move dialog treats a Topic missing from a partial list as unavail
     cRetry.listTopics
       .mockResolvedValueOnce({ ok: false, kind: 'http', status: 409, error: 'snapshot_expired' })
       .mockResolvedValueOnce(ok({
-        history_generation: cRetry.historyGeneration, as_of_seq: 11, topics: [cRetry.topicC], has_more: true,
+        history_generation: cRetry.historyGeneration, as_of_seq: 11, observed_seq: 11, topics: [cRetry.topicC], has_more: true,
       }))
     buttonsByText(dialog, '以前のトピックを読み込む')[0].click()
     await settle()

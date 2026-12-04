@@ -113,7 +113,7 @@ async function expectReplyAbortAfterAccountFence(status: number) {
     .mockReturnValueOnce(response.promise)
     .mockImplementation(async () => {
       const anchor = record(100)
-      return Response.json(replyPage({ history_generation: anchor.history_generation, root_id: anchor.id, as_of_seq: 100, messages: [anchor], has_more: false }))
+      return Response.json(replyPage({ history_generation: anchor.history_generation, root_id: anchor.id, as_of_seq: 100, observed_seq: 100, messages: [anchor], has_more: false }))
     })
   const s = stack({}, false, fetch)
   await signInAs(s, 'first'); await openChannelA(s)
@@ -140,7 +140,7 @@ async function expectReplyAbortAfterAccountFence(status: number) {
 
   const oldReply = { ...record(101), reply_to: anchor.id, reply_root_id: anchor.id }
   response.resolve(Response.json(status === 200
-    ? replyPage({ history_generation: anchor.history_generation, root_id: anchor.id, as_of_seq: 101, messages: [anchor, oldReply], has_more: false })
+    ? replyPage({ history_generation: anchor.history_generation, root_id: anchor.id, as_of_seq: 101, observed_seq: 101, messages: [anchor, oldReply], has_more: false })
     : { error: status === 404 ? 'organization_unavailable' : 'unauthorized' }, { status }))
   await settle()
   expect(s.auth.view.screen).toBe('app')
@@ -372,7 +372,7 @@ describe('auth adapter: a new session never shows the old one', () => {
     expect(view.last).toMatchObject({ status: 'loading', messages: [], pending: [] })
     expect(s.auth.session!.sync.channel('A')).not.toBe(oldTimeline)
 
-    second.pages.A = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([record(500)]).at(-1)?.created_seq ?? 0,  messages: [record(500)], has_more: false })
+    second.pages.A = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([record(500)]).at(-1)?.created_seq ?? 0, observed_seq: ([record(500)]).at(-1)?.created_seq ?? 0,  messages: [record(500)], has_more: false })
     second.lists[0].resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', channels: [channel('A')] }))
     await settle()
     second.subscribed('A', 500)

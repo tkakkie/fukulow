@@ -125,6 +125,7 @@ describe('Timeline via TimelineFrame (#1127)', () => {
     net.pages.A = ok({
       history_generation: m1.history_generation,
       as_of_seq: 10,
+      observed_seq: 10,
       messages: [m1],
       has_more: true,
     })
@@ -132,6 +133,7 @@ describe('Timeline via TimelineFrame (#1127)', () => {
       authors: { identities: [] },
       history_generation: m1.history_generation,
       as_of_seq: 10,
+      observed_seq: 10,
       has_more: true,
       items: [{ kind: 'message', message: m1 }],
     })
@@ -367,6 +369,7 @@ describe('TopicView via TimelineFrame (#1127)', () => {
     net.pages.A = ok({
       history_generation: tm1.history_generation,
       as_of_seq: 10,
+      observed_seq: 10,
       messages: [mainMsg],
       has_more: false,
     })
@@ -374,12 +377,14 @@ describe('TopicView via TimelineFrame (#1127)', () => {
       authors: { identities: [] },
       history_generation: tm1.history_generation,
       as_of_seq: 10,
+      observed_seq: 10,
       has_more: false,
       items: [{ kind: 'message', message: mainMsg }],
     })
     net.topicLists.A = ok({
       history_generation: tm1.history_generation,
       as_of_seq: 10,
+      observed_seq: 10,
       has_more: false,
       topics: [],
     })
@@ -387,6 +392,7 @@ describe('TopicView via TimelineFrame (#1127)', () => {
     net.topicMessages['A:T'] = ok({
       history_generation: tm1.history_generation,
       as_of_seq: 10,
+      observed_seq: 10,
       messages: [tm1],
       has_more: true,
     })
@@ -528,10 +534,11 @@ describe('TopicView via TimelineFrame (#1127)', () => {
   it('renders load error, C9 and C10 banners with C10 > C9 precedence and wires view banner callbacks', async () => {
     const net = fakeNetwork()
     const m1 = record(1, 'A')
-    net.pages.A = ok({ history_generation: m1.history_generation, as_of_seq: 1, messages: [m1], has_more: false })
+    net.pages.A = ok({ history_generation: m1.history_generation, as_of_seq: 1, observed_seq: 1, messages: [m1], has_more: false })
     net.topicSummaries['A:T'] = ok({
       history_generation: m1.history_generation,
       as_of_seq: 1,
+      observed_seq: 1,
       topic: {
         mention_unread_count: 0,
         id: 'T',
@@ -627,7 +634,7 @@ describe('ReplyPanel via TimelineFrame (#1127)', () => {
   it('withholds ReplyPanel loadErrorMessage from TimelineFrame when the Organization is unavailable', async () => {
     const net = fakeNetwork()
     const root = record(1, 'A')
-    net.pages.A = ok({ history_generation: root.history_generation, as_of_seq: 1, messages: [root], has_more: false })
+    net.pages.A = ok({ history_generation: root.history_generation, as_of_seq: 1, observed_seq: 1, messages: [root], has_more: false })
     net.replyChains[`A:${root.id}`] = { ok: false, kind: 'network' }
     const session = await bootSession(net, 'A', 1)
     try {
@@ -660,6 +667,7 @@ describe('ReplyPanel via TimelineFrame (#1127)', () => {
     net.pages.A = ok({
       history_generation: rootMsg.history_generation,
       as_of_seq: 100,
+      observed_seq: 100,
       messages: [rootMsg, anchorReply],
       has_more: false,
     })
@@ -677,6 +685,7 @@ describe('ReplyPanel via TimelineFrame (#1127)', () => {
       replyPage({
         history_generation: rootMsg.history_generation,
         as_of_seq: 100,
+        observed_seq: 100,
         root_id: 'root-1',
         messages: [anchorReply],
         has_more: false,
@@ -686,6 +695,7 @@ describe('ReplyPanel via TimelineFrame (#1127)', () => {
       replyPage({
         history_generation: rootMsg.history_generation,
         as_of_seq: 100,
+        observed_seq: 100,
         root_id: 'root-1',
         messages: [rootMsg, anchorReply],
         has_more: false,
@@ -815,6 +825,7 @@ describe('ReplyPanel via TimelineFrame (#1127)', () => {
     net.pages.A = ok({
       history_generation: rootMsg.history_generation,
       as_of_seq: 1,
+      observed_seq: 1,
       messages: [rootMsg],
       has_more: false,
     })

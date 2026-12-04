@@ -81,7 +81,7 @@ it.each(sequences)('matches the previous controller decision for %s', (_name, ac
         const view = core.get().channels.A
         if (view.cursor === null) core.step({
           type: 'history_result', request: view.latest!,
-          page: { history_generation: generation, as_of_seq: 0, messages: [], has_more: false },
+          page: { history_generation: generation, as_of_seq: 0, observed_seq: 0, messages: [], has_more: false },
         })
         break
       }
@@ -148,7 +148,7 @@ it('records a subscribe before its transport can reply', async () => {
     },
     api: {
       listMessages: async () => ({ ok: true, data: {
-        history_generation: generation, as_of_seq: 0, messages: [], has_more: false,
+        history_generation: generation, as_of_seq: 0, observed_seq: 0, messages: [], has_more: false,
       } }),
       listChannelEvents: async () => ({ ok: false, kind: 'network' }),
       sendMessage: async () => ({ ok: false, kind: 'network' }),
