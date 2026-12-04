@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { partitionScenarios, runClientScenarioAsync } from '../scripts/realtime-fixtures'
+import { partitionScenarios, runClientScenarioAsync } from '../scripts/realtime-scenarios'
 import { scenarios as all, controllerClient, flush, ready, record } from './sync-test-helpers'
 import { connectRealtime, type SocketLike } from './realtime'
 import * as api from './api'

@@ -32,6 +32,32 @@ for(const retained of [0,50,200])test(`successful multi-page discovery and concu
   for(const lane of ['delta','coverage','browse','recovery',...(retained?['held']:[])])assert.ok(lanes.has(lane));
 });
 
+test('retained-zero O5 consumes a second recovery attempt only while its traversal can continue',()=>{
+  for(const exhaustedOnFirstPage of [true,false]) {
+    let state=stepDmList(dmListState(),{type:'demand',boundary:true,periodic:true,replace:[]}).state;
+    state=demandFormalMix(state,'own-member');
+    const lanes:string[]=[];
+    for(;;) {
+      state=stepDmList(state,{type:'wake',now:0}).state;
+      const request=state.request;
+      if(!request)break;
+      lanes.push(request.lane);
+      const discovery=request.lane==='delta'||request.lane==='coverage';
+      const data=discovery?{dms:[],next_cursor:'discovery-cursor',caught_up:true}:{
+        history_generation:'00000000-0000-4000-8000-000000000515',
+        dms:[dm('authorized-dm')],
+        next_cursor:request.lane==='recovery' && !exhaustedOnFirstPage && !request.cursor?'next-page':null,
+      };
+      state=stepDmList(state,{type:'result',request,data}).state;
+      state=retainFormalCohort(state,0);
+    }
+    assert.equal(state.recoveryAbsent,true);
+    assert.deepEqual(lanes,exhaustedOnFirstPage?
+      ['delta','coverage','browse','recovery']:['delta','coverage','browse','recovery','recovery']);
+    assert.equal(state.budget,exhaustedOnFirstPage?1:0);
+  }
+});
+
 test('main has exactly 100 DMs per Member and no supplemental empty pairs',async()=>{
   const {fixturePairs}=await import('./dms-formal-scenarios.ts');
   const {historical,supplemental}=fixturePairs('main');

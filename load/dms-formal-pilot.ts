@@ -2,6 +2,8 @@ import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { retainedLog, overheadResources } from './dms-formal-overhead-results.ts';
 import { productionPoolEvidence } from './dms-formal-pool.ts';
 import { scaledLoad } from './dms-formal-local.ts';
+import { o5MaxGapMs, o5Reasons } from './dms-formal-concurrency.ts';
+import { recordO5Point, type OfferedRound } from './dms-o5-evidence.ts';
 
 // A pilot diagnoses generator headroom and evidence capture. It has no latency
 // judgment, no baseline, and cannot be passed to the six-arm comparison.
@@ -12,6 +14,7 @@ export async function reportPilot(directory:string) {
   try {
     const context=read('overhead-context.json'),{from,to}=context.window;
     const targets=scaledLoad(context.loadScale);load=targets;
+    const o5From = to-from < o5MaxGapMs ? to-o5MaxGapMs : from;
     const seconds=context.generator?.settings?.seconds-5;
     if(!Number.isSafeInteger(seconds)||seconds!==15+(to-from)/1000)throw new Error('Missing/mismatched pilot timing');
     const offers=(base:number)=>Number((BigInt(base)*BigInt(targets.numerator)*BigInt(seconds)+BigInt(targets.denominator)-1n)/BigInt(targets.denominator));
@@ -26,6 +29,13 @@ export async function reportPilot(directory:string) {
       const points=readFileSync(directory+'/'+prefix+'metrics.json','utf8').trim().split('\n').map(line=>JSON.parse(line));
       const samples=points.filter(p=>p.type==='Point');
       if(!samples.length || samples.some(p=>typeof p.metric!=='string'||!p.data||!Number.isFinite(p.data.value)||!Number.isFinite(Date.parse(p.data.time))||!p.data.tags||typeof p.data.tags!=='object'))throw new Error('Missing/incomplete generator metric points');
+      if (shard < targets.organizations) {
+        const rounds = new Map<string, OfferedRound>();
+        for (const point of samples) {
+          if (point.metric === 'dm_o5_round_start_ms') recordO5Point(rounds,point.data,o5From,to);
+        }
+        reasons.push(...o5Reasons({from,to},rounds.values(),'main',targets,'Organization '+shard,o5From));
+      }
       // The browsing stream legitimately ends before the half-open core end
       // (its final scheduled arrival is earlier). Reconcile the full scheduled
       // workload instead of treating a last-point timestamp as a heartbeat.
