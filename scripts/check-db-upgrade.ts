@@ -122,7 +122,7 @@ async function check() {
   'organizations', (SELECT json_agg(to_jsonb(t) - 'history_generation' ORDER BY organization_id) FROM organizations t),
   'accounts', (SELECT json_agg(t ORDER BY id) FROM accounts t),
   'members', (SELECT json_agg(t ORDER BY organization_id, id) FROM users t),
-  'messages', (SELECT json_agg(to_jsonb(t) - 'version' - 'send_digest' - 'deleted' ORDER BY organization_id, id) FROM messages t),
+  'messages', (SELECT json_agg(to_jsonb(t) - 'version' - 'send_digest' - 'deleted' - 'reactions_version' ORDER BY organization_id, id) FROM messages t),
   'sessions', (SELECT json_agg(t ORDER BY token_hash) FROM account_sessions t))`))
 
   const archiveEnv = { PATH: env.PATH }
