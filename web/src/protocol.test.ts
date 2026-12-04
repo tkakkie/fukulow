@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { partitionScenarios, runClientScenario } from '../scripts/realtime-fixtures'
+import { partitionScenarios, runClientScenario } from '../scripts/realtime-scenarios'
 import { scenarios as all, protocolClient } from './protocol-test-helpers'
 
 // Proposed fixtures (not implemented yet) and controller-only ones (the client's own Membership check) are listed as skipped.
