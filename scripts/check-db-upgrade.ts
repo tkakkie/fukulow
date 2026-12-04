@@ -244,7 +244,9 @@ ${hasMigrate ? `  migrate:\n    image: ${oldImage}\n` : ''}volumes:
     const upgradedMessage = await request(url, `/orgs/${organization}/channels/${channel.id}/messages`,
       { body: 'Sent after read-only upgrade and restart', client_message_id: randomUUID() }, session.token, 201)
     const upgradedHistory = await request(url, `/orgs/${organization}/channels/${channel.id}/messages`, undefined, session.token)
-    assert.deepEqual(upgradedHistory.messages, [upgraded, upgradedMessage])
+    // The send response is not Reaction-hydrated; history reads are.
+    const hydrated = { reactions: [], my_reactions: [], reactions_version: 0, ...upgradedMessage }
+    assert.deepEqual(upgradedHistory.messages, [upgraded, hydrated])
     assert.equal(docker(['diff', dc('ps', '-q', 'app')]), '')
     for (const statement of [
       'ALTER TABLE users DISABLE TRIGGER protect_member_identity',
