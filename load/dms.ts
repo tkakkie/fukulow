@@ -121,6 +121,8 @@ export async function sockets() {
         let state = dmListState();
         let epoch = 0;
         const retained=formal?retainedAssignment(index,(__ENV.DM_FORMAL_SCENARIO || 'main') as MixedScenario):200;
+        const roundTags = { member: String(index), retained: String(retained) };
+        let pendingO5: number | undefined;
         let prepared=false;
         const prepare=async()=>{
           if(!formal || prepared)return;
@@ -139,23 +141,28 @@ export async function sockets() {
             await prepare();
             if(formal)state=demandFormalMix(state,member.id);
             const start = Date.now(), ownEpoch = epoch; let used = 0, failures=0;
-            const roundTags={member:String(index),retained:String(retained)};
-            if(formal)o5Offered.add(start,{...roundTags,lane:'start'});
+            const o5Start = pendingO5;
+            pendingO5 = undefined;
             const lanes=new Set<string>();
             for (;;) {
               state = stepDmList(state, { type: 'wake', now: Date.now() }).state;
               const request = state.request;
               if (!request) break;
               if(formal)assertFormalCohort(state,retained);
+              const firstRecovery = request.lane === 'recovery' && !lanes.has('recovery');
               used++; lanes.add(request.lane);
-              if(formal)o5Offered.add(start,{...roundTags,lane:request.lane});
+              if(o5Start !== undefined)o5Offered.add(o5Start,{...roundTags,lane:request.lane});
               try {
                 const discovery = request.lane === 'delta' || request.lane === 'coverage';
                 const path = discovery ? `/dms/changes?lane=${request.lane}${request.cursor ? `&cursor=${encodeURIComponent(request.cursor)}` : ''}`
                   : `/dms${request.ids ? '?' + request.ids.map(id => `channel_id=${id}`).join('&') : request.cursor ? '?cursor=' + encodeURIComponent(request.cursor) : ''}`;
                 const response = await get(path, member.token, discovery ? request.lane : 'refresh');
-                if(request.generation!==state.generation)failures++;
+                const current = request.generation === state.generation;
+                if(!current)failures++;
                 state = stepDmList(state, { type: 'result', request, data: response.json() as unknown as DmChanges | DmList }).state;
+                if(o5Start !== undefined && retained === 0 && firstRecovery && current && state.recoveryAbsent) {
+                  o5Offered.add(o5Start,{...roundTags,lane:'recovery-exhausted'});
+                }
                 if(formal) {
                   state=retainFormalCohort(state,retained);
                   assertFormalCohort(state,retained);
@@ -183,7 +190,15 @@ export async function sockets() {
         });
         activity.hold('dms', {
           invalidate(reason, delay) {
-            if (reason === 'periodic') epoch++;
+            // A round is due when O5 replenishes the allowance, even if its
+            // load issues zero requests. Notice loads cannot mint a round.
+            if (reason === 'periodic') {
+              epoch++;
+              if (formal) {
+                pendingO5 = Date.now();
+                o5Offered.add(pendingO5, { ...roundTags, lane: 'due' });
+              }
+            }
             state = stepDmList(state, { type: 'demand', boundary: reason !== 'notice', periodic: reason === 'periodic', replace: [] }).state;
             target.invalidate(reason, delay);
           }, close: target.close,
