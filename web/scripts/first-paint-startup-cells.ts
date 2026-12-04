@@ -3,22 +3,23 @@ import { mkdir } from 'node:fs/promises'
 import { errors, type Browser, type BrowserContext, type Page } from '@playwright/test'
 import type { NetworkProfile } from './first-paint.ts'
 import { captureStartupNavigation, type StartupArm } from './first-paint-startup-capture.ts'
-import { parseStartupFault, type startStartupProxy } from './first-paint-startup-fault.ts'
+import { parseStartupFault, type StartupFaultTarget, type startStartupProxy } from './first-paint-startup-fault.ts'
 import {
   STARTUP_PATHS, STARTUP_PROFILES,
   type StartupProfile,
 } from './first-paint-startup-treatment.ts'
 import { scoreStartupNavigation } from './first-paint-startup-outcome.ts'
+import { STARTUP_REHEARSAL_LABEL } from './first-paint-startup-plan.ts'
 import { cappedStartupTimes } from './first-paint-startup-stats.ts'
 
 type Path = { label: typeof STARTUP_PATHS[number]; path: string }
 type StartupRun = Awaited<ReturnType<typeof captureStartupNavigation>>
-export type StartupAttempt = (StartupRun & ReturnType<typeof scoreStartupNavigation>) |
-  { run: number; captureError: string; validityFailures: ['capture_failed'] }
+export type StartupAttempt = ((StartupRun & ReturnType<typeof scoreStartupNavigation>) |
+  { run: number; captureError: string; validityFailures: ['capture_failed'] }) & { interleaveIndex?: number }
 export const SCORED_NAVIGATIONS = 5
 export const STARTUP_WARMUPS = 12
 export const MAX_NAVIGATION_REPLACEMENTS = 5
-export const STARTUP_FAULT_REVISION = 4
+export const STARTUP_FAULT_REVISION = 5
 
 export function startupCaptureConfig(env: NodeJS.ProcessEnv) {
   const fault = parseStartupFault(env.FIRST_PAINT_STARTUP_FAULT)
@@ -32,9 +33,17 @@ export function startupCaptureConfig(env: NodeJS.ProcessEnv) {
   }
   if (env.FIRST_PAINT_RTT_MS?.trim()) throw new Error('Startup capture requires the standard CDP network profiles')
   const arm = env.FIRST_PAINT_STARTUP_ARM
-  if (arm !== undefined && arm !== 'A' && arm !== 'B') throw new Error('FIRST_PAINT_STARTUP_ARM must be A or B')
+  if (arm !== undefined && arm !== 'A' && arm !== 'B' && arm !== 'A′') throw new Error('FIRST_PAINT_STARTUP_ARM must be A, A′ or B')
+  const target = env.FIRST_PAINT_STARTUP_TARGET
+  if (target !== undefined && target !== 'startup' && target !== 'list' && target !== 'timeline') {
+    throw new Error('Invalid FIRST_PAINT_STARTUP_TARGET')
+  }
+  if ((arm === 'A′') !== (target === 'list' || target === 'timeline')) throw new Error('A′ requires a staged fault target')
+  const mode = env.FIRST_PAINT_STARTUP_MODE
+  if (mode !== undefined && mode !== '--rehearsal' && mode !== '--formal') throw new Error('Invalid FIRST_PAINT_STARTUP_MODE')
+  if ((target === undefined) !== (mode === undefined)) throw new Error('Startup matrix mode and fault target must be specified together')
   if (arm === 'B' && fault.kind !== 'none') throw new Error('Startup Arm B requires FIRST_PAINT_STARTUP_FAULT=none')
-  return { fault, path, profile, arm: (arm ?? 'A') as StartupArm }
+  return { fault, path, profile, arm: (arm ?? 'A') as StartupArm, target: target as StartupFaultTarget | undefined, mode }
 }
 
 export async function replaceStartupNavigations(target: number, navigate: (attempt: number) => Promise<StartupAttempt>) {
@@ -85,7 +94,7 @@ export async function primeStartupCache(context: BrowserContext, url: string, pr
   }
 }
 
-export async function collectStartupFaultCells(options: {
+export async function prepareStartupFaultCells(options: {
   config: NonNullable<ReturnType<typeof startupCaptureConfig>>
   paths: Path[]
   profiles: NetworkProfile[]
@@ -100,16 +109,11 @@ export async function collectStartupFaultCells(options: {
   const { config, profiles, paths, proxy } = options
   const screenshotDir = 'startup-screenshots'
   await mkdir(`${options.output}/${screenshotDir}`, { recursive: true })
-  const rawCells: Record<string, StartupAttempt[]> = {}
-  const summaries: Array<ReturnType<typeof summarizeStartupCell>> = []
-  for (const network of profiles) {
+  const cells = profiles.flatMap((network) => {
     const profile = STARTUP_PROFILES.find((value) => value === network.label)
-    if (!profile || (config.profile && config.profile !== profile)) continue
-    for (const path of paths) {
-      if (config.path && config.path !== path.label) continue
-      const key = `${path.label}|${profile}|warm`
-      console.log(`Measuring startup fault for ${key} (${options.runsPerCell} valid warm runs)...`)
-      const runs = await replaceStartupNavigations(options.runsPerCell, async (run) => {
+    if (!profile || (config.profile && config.profile !== profile)) return []
+    return paths.filter((path) => !config.path || config.path === path.label).map((path) => {
+      const navigate = async (run: number): Promise<StartupAttempt> => {
         let context: BrowserContext | undefined
         try {
           context = await options.browser.newContext(options.contextOptions)
@@ -118,21 +122,28 @@ export async function collectStartupFaultCells(options: {
           const cdp = await options.preparePage(page, network)
           const evidence = await captureStartupNavigation({
             page, cdp, url: `${proxy.origin}${path.path}`, run, output: options.output, proxy, appliedProfile: network.cdp,
+            observationArm: config.mode ? config.arm : undefined,
             screenshotPrefix: `${screenshotDir}/${path.label === '/' ? 'root' : 'channel'}-${profile}-${run}`,
           })
-          return { ...evidence, ...scoreStartupNavigation(evidence, config.fault, profile, config.arm) }
+          return { ...evidence, ...scoreStartupNavigation(evidence, config.fault, profile, config.arm, config.target) }
         } catch (error) {
           return { run, captureError: String(error), validityFailures: ['capture_failed'] }
         } finally {
           await context?.close()
         }
-      })
-      rawCells[key] = runs
-      summaries.push(summarizeStartupCell(path.label, path.path, profile, runs))
+      }
+      return { key: `${path.label}|${profile}|warm`, navigate,
+        summarize: (runs: StartupAttempt[]) => summarizeStartupCell(path.label, path.path, profile, runs) }
+    })
+  })
+
+  function envelope(rawCells: Record<string, StartupAttempt[]>) {
+    return {
+      scenario: 'startup-fault', startupFaultRevision: config.mode ? STARTUP_FAULT_REVISION : 4,
+      startupFault: config.fault, arm: config.arm, target: config.target, mode: config.mode,
+      label: config.mode === '--rehearsal' ? STARTUP_REHEARSAL_LABEL : undefined,
+      summaries: cells.map((cell) => cell.summarize(rawCells[cell.key])), rawCells,
     }
   }
-  return {
-    scenario: 'startup-fault', startupFaultRevision: STARTUP_FAULT_REVISION,
-    startupFault: config.fault, arm: config.arm, summaries, rawCells,
-  }
+  return { cells, envelope }
 }

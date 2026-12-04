@@ -26,6 +26,14 @@ export const startupNow = () => performance.timeOrigin + performance.now()
 export const isStartupRequest = (path: string, method: string) =>
   method === 'GET' && /^\/api\/v1\/orgs\/[^/]+\/startup(?:\?|$)/.test(path)
 
+export const isListRequest = (path: string, method: string) =>
+  isStartupRequest(path, method) && new URL(path, 'https://localhost').searchParams.get('timeline') === 'false'
+export const isInitialTimelineRequest = (path: string, method: string) =>
+  method === 'GET' && /^\/api\/v1\/orgs\/[^/]+\/initial-timeline(?:\?|$)/.test(path)
+const faultTargets = { startup: isStartupRequest, list: isListRequest, timeline: isInitialTimelineRequest }
+export type StartupFaultTarget = keyof typeof faultTargets
+export const matchesFaultTarget = (target: StartupFaultTarget, path: string, method: string) => faultTargets[target](path, method)
+
 export type ProxyRequest = {
   path: string
   method: string
@@ -56,7 +64,7 @@ export type ProxyEvidence = {
   heldRequests: number
 }
 
-export async function startStartupProxy(upstream: URL, fault: StartupFault) {
+export async function startStartupProxy(upstream: URL, fault: StartupFault, faultTarget: StartupFaultTarget = 'startup') {
   let active: ReturnType<typeof beginNavigation> | undefined
   const { key, cert, spkiHash } = startupProxyTls()
   const upstreamPool = startupUpstream(upstream)
@@ -225,7 +233,7 @@ export async function startStartupProxy(upstream: URL, fault: StartupFault) {
     const controller = new AbortController()
     const { signal } = controller
     const injection: StartupInjection | undefined = record && fault.kind !== 'none' &&
-      !record.injections.length && isStartupRequest(entry.path, entry.method)
+      !record.injections.length && matchesFaultTarget(faultTarget, entry.path, entry.method)
       ? { requestIndex: index, fault, outcome: 'pending', delayEndAt: null, heldMs: null }
       : undefined
     if (injection) record?.injections.push(injection)

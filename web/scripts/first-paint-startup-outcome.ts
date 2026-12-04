@@ -1,11 +1,18 @@
 import type { captureStartupNavigation, StartupArm } from './first-paint-startup-capture.ts'
-import type { StartupFault } from './first-paint-startup-fault.ts'
+import type { StartupFault, StartupFaultTarget } from './first-paint-startup-fault.ts'
 import { validateTreatment, type StartupProfile } from './first-paint-startup-treatment.ts'
+
+import { observationConfirmed } from './first-paint-startup-observation.ts'
+import { parallelInitialReads } from './first-paint-startup-criteria.ts'
 
 type Navigation = Awaited<ReturnType<typeof captureStartupNavigation>>
 
-export function scoreStartupNavigation(run: Navigation, fault: StartupFault, profile: StartupProfile, arm: StartupArm) {
-  const validityFailures = validateTreatment(run, fault, profile)
+export function scoreStartupNavigation(run: Navigation, fault: StartupFault, profile: StartupProfile, arm: StartupArm, target?: StartupFaultTarget) {
+  const validityFailures = validateTreatment(run, fault, profile, target)
+  if (target && (!run.observation || !observationConfirmed(run.observation, arm) ||
+      (arm === 'A′' && fault.kind === 'none' && !parallelInitialReads(run.observation)))) {
+    validityFailures.push('startup_observation_unconfirmed')
+  }
   const productOutcomes: string[] = []
   if (validityFailures.length) return { validityFailures, productOutcomes }
 

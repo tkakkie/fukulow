@@ -6,13 +6,13 @@ import { brotliCompressSync } from 'node:zlib'
 import type { Socket } from 'node:net'
 import { expect, it, vi } from 'vitest'
 import { startupCaptureConfig } from './first-paint-startup-cells.ts'
-import { parseStartupFault, startStartupProxy } from './first-paint-startup-fault.ts'
+import { parseStartupFault, startStartupProxy, type StartupFaultTarget } from './first-paint-startup-fault.ts'
 import { treatmentFailures } from './first-paint-startup-treatment.ts'
 
 const compressed = brotliCompressSync(Buffer.from('original Brotli bytes'))
 const path = '/api/v1/orgs/a/startup?channel_id=b'
 
-async function fixture(raw: string) {
+async function fixture(raw: string, target?: StartupFaultTarget) {
   const calls: string[] = []
   const requests: IncomingMessage[] = []
   let releaseHold = () => {}
@@ -56,7 +56,7 @@ async function fixture(raw: string) {
   if (!address || typeof address === 'string') throw new Error('Missing upstream address')
   const upstream = new URL(`http://127.0.0.1:${address.port}`)
   const fault = parseStartupFault(raw)!
-  const proxy = await startStartupProxy(upstream, fault)
+  const proxy = await startStartupProxy(upstream, fault, target)
   const client = connect(proxy.origin, { rejectUnauthorized: false })
   const open = (path: string, headers: OutgoingHttpHeaders = {}) => client.request({ ':path': path, ...headers })
   async function fetch(path: string, options: { method?: string; body?: string; headers?: OutgoingHttpHeaders } = {}) {
@@ -308,6 +308,25 @@ it('releases an unfinished delay when the observation ends with no Timeline', as
     expect(await reply).toBeInstanceOf(Error)
     expect(evidence).toMatchObject({ heldRequests: 0, injections: [{ outcome: 'applied', delayEndAt: null }] })
     expect(treatmentFailures(evidence, test.fault)).toEqual([])
+  } finally {
+    await test.close()
+  }
+})
+
+it.each(['', '?channel_id=b'])('injects a T delay only on the first matching GET (%s)', async (query) => {
+  const test = await fixture('delay:20', 'timeline')
+  try {
+    const nav = test.proxy.beginNavigation()
+    const timeline = `/api/v1/orgs/a/initial-timeline${query}`
+    await test.fetch('/api/v1/orgs/a/startup?timeline=false')
+    await test.fetch(timeline, { method: 'POST' })
+    await test.fetch(timeline)
+    await test.fetch(timeline)
+    const evidence = nav.end()
+    expect(evidence.injections).toHaveLength(1)
+    expect(evidence.injections[0]).toMatchObject({ requestIndex: 2, outcome: 'applied' })
+    expect(treatmentFailures(evidence, test.fault, 'timeline')).toEqual([])
+    expect(treatmentFailures(evidence, test.fault, 'list')).toEqual(['fault_not_applied'])
   } finally {
     await test.close()
   }

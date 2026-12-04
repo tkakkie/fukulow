@@ -1,4 +1,4 @@
-import { isStartupRequest, type ProxyEvidence, type StartupFault } from './first-paint-startup-fault.ts'
+import { matchesFaultTarget, type ProxyEvidence, type StartupFault, type StartupFaultTarget } from './first-paint-startup-fault.ts'
 
 export const STARTUP_PATHS = ['/', '/o/:org/c/:channel'] as const
 export const STARTUP_PROFILES = ['unthrottled', 'throttled'] as const
@@ -22,7 +22,7 @@ export function profileMatches(expected: StartupProfile, applied: AppliedProfile
 export const HARNESS_FAILURES = [
   'unexpected_injection', 'fault_not_applied', 'proxy_error', 'proxy_held_request',
   'browser_proxy_transport', 'warm_asset_cache_unconfirmed', 'cdp_profile_mismatch',
-  'capture_failed',
+  'capture_failed', 'startup_observation_unconfirmed',
 ] as const
 export type HarnessFailure = typeof HARNESS_FAILURES[number]
 
@@ -32,16 +32,16 @@ export function sameFault(left: StartupFault, right: StartupFault) {
     (left.kind !== 'status' || (right.kind === 'status' && left.status === right.status))
 }
 
-export function treatmentFailures(evidence: ProxyEvidence, fault: StartupFault): HarnessFailure[] {
+export function treatmentFailures(evidence: ProxyEvidence, fault: StartupFault, target: StartupFaultTarget = 'startup'): HarnessFailure[] {
   const failures: HarnessFailure[] = []
   const [injection] = evidence.injections
   if (fault.kind === 'none') {
     if (evidence.injections.length !== 0) failures.push('unexpected_injection')
   } else {
-    const first = evidence.proxyRequests.findIndex(({ path, method }) => isStartupRequest(path, method))
+    const first = evidence.proxyRequests.findIndex(({ path, method }) => matchesFaultTarget(target, path, method))
     const request = evidence.proxyRequests[first]
     const outcome = fault.kind === 'hang' ? 'released' : 'applied'
-    if ((first >= 0 || evidence.injections.length !== 0) && (evidence.injections.length !== 1 || !injection || !sameFault(injection.fault, fault) ||
+    if ((target !== 'startup' || first >= 0 || evidence.injections.length !== 0) && (evidence.injections.length !== 1 || !injection || !sameFault(injection.fault, fault) ||
         injection.outcome !== outcome || injection.requestIndex !== first || !request ||
         (fault.kind === 'delay' && request.outcome !== 'client-abort' && request.outcome !== 'released' &&
           (request.upstreamMs === null || injection.delayEndAt === null || injection.heldMs === null || injection.heldMs < fault.ms - 1)) ||
@@ -65,8 +65,8 @@ export type NavigationTreatment = ProxyEvidence & {
   navigationError: string | null
 }
 
-export function validateTreatment(run: NavigationTreatment, fault: StartupFault, profile: StartupProfile): HarnessFailure[] {
-  const failures = treatmentFailures(run, fault)
+export function validateTreatment(run: NavigationTreatment, fault: StartupFault, profile: StartupProfile, target?: StartupFaultTarget): HarnessFailure[] {
+  const failures = treatmentFailures(run, fault, target)
   const booted = run.reachedTimeline || run.apiRequestCountBeforeTimelineOrCap > 0
   if (!warmCacheConfirmed(run.assets, run.documentStatus === 200 && booted)) {
     failures.push('warm_asset_cache_unconfirmed')
