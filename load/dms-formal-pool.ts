@@ -23,6 +23,8 @@ export function productionPoolEvidence(lines:string[],from:number,to:number,rete
     if(/measure_(hold|pool)/.test(line))return fail('Rejected measure_hold/measure_pool instrumentation');
     const sample=parseProductionPoolLine(line);
     if(sample) {
+      // These budgets judge the whole single pool. A split needs its own evidence criteria.
+      if(sample.pool!=='general')return fail('Formal pool budgets require a single general pool');
       if(sample.fields.coverage!=='application_after_connect')return fail('Unsupported coverage: '+sample.fields.coverage);
       if(sample.fields.uncovered_paths!=='startup_connect,migration_commands')return fail('Unsupported uncovered_paths: '+sample.fields.uncovered_paths);
       samples.push(sample);

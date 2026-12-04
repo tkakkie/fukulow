@@ -1,6 +1,8 @@
 // #469: per-step app-side evidence from the app's existing structured events (server/src/observability.rs,
 // server/src/database/stats.rs). Only allowlisted aggregates leave this module: never a raw line, request
 // path, Account, credential or Message body. Missing or broken evidence is reported as incomplete.
+import { poolStatsLabel } from './pool-stats-schema.ts';
+
 const poolCounters = ['acquire_success', 'acquire_timeout', 'acquire_closed', 'acquire_io', 'acquire_database', 'acquire_other',
   'acquire_cancelled', 'wait_le_1000000_us', 'wait_count'] as const;
 const failureKinds = ['pool_timeout', 'pool_closed', 'deadline', 'io', 'database', 'other'] as const;
@@ -53,7 +55,12 @@ export function appEvidence(log: string, startedAt: number, endedAt: number, rea
     // Other targets are disabled in the app; an unreadable app line may be lost evidence.
     if (!row) { if (/"target":"fukulow"|pool_stats|database_failure|websocket_|http_completed/.test(line)) reasons.push('unparseable app event line'); continue; }
     const event = row.fields.event as string;
-    if (event === 'pool_stats') { samples.push(row); continue; }
+    if (event === 'pool_stats') {
+      const pool = poolStatsLabel(row.fields);
+      if (pool === 'general') samples.push(row);
+      else if (!pool) reasons.push('invalid pool_stats version or pool label');
+      continue;
+    }
     // Process-wide concurrency includes sockets opened before the window; count every transition.
     if (row.at < startedAt) {
       if (event === 'websocket_opened') active++;
@@ -104,6 +111,10 @@ function closeSeries(times: number[], reasons: string[]): Close {
 // The fresh stack's first sample is sequence 1: a later first sample means rotation or a restart lost evidence.
 function poolEvidence(samples: Row[], startedAt: number, endedAt: number, reasons: string[]): AppEvidence['pool'] {
   if (!samples.length) { reasons.push('missing pool_stats'); return null; }
+  if (samples.some(sample => sample.fields.version !== samples[0].fields.version)) {
+    reasons.push('mixed pool_stats versions');
+    return null;
+  }
   const sequence = (row: Row) => count(row.fields.sample_sequence);
   let broken = false;
   if (sequence(samples[0]) !== 1) { reasons.push('pool_stats does not start at sequence 1 (log rotation or app restart)'); broken = true; }

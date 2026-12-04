@@ -6,7 +6,7 @@ const t0 = Date.parse('2026-11-17T00:00:00Z');
 const at = (ms: number) => new Date(t0 + ms).toISOString().replace('Z', '123Z');
 const line = (ms: number, fields: Record<string, unknown>, span?: Record<string, unknown>) =>
   JSON.stringify({ timestamp: at(ms), level: 'INFO', fields, target: 'fukulow', ...(span ? { span } : {}) });
-const pool = (sequence: number, extra: Record<string, number> = {}) => line(sequence * 1000 - 500, { event: 'pool_stats', version: 1,
+const pool = (sequence: number, extra: Record<string, unknown> = {}) => line(sequence * 1000 - 500, { event: 'pool_stats', version: 1,
   sample_sequence: sequence, in_use: 1, idle: 19, waiting: 0, acquire_success: sequence * 10, acquire_timeout: 0, acquire_closed: 0,
   acquire_io: 0, acquire_database: 0, acquire_other: 0, acquire_cancelled: 0, wait_le_1000000_us: sequence * 10, wait_count: sequence * 10, ...extra });
 const pools = (n: number, extra: (i: number) => Record<string, number> = () => ({})) => Array.from({ length: n }, (_, i) => pool(i + 1, extra(i + 1)));
@@ -34,6 +34,19 @@ test('aggregates pool deltas, failure kinds, close codes with times and socket r
   assert.equal(evidence.http5xx, 1);
   // Only aggregates leave the module: no route, raw line or other field.
   assert.doesNotMatch(JSON.stringify(evidence), /api\/v1|not json/);
+});
+
+test('v3 app evidence uses general pool counters without mixing versions', () => {
+  const window = [t0 + 1000, t0 + 4000] as const;
+  const evidence = (rows: string[]) => appEvidence(rows.join('\n'), ...window);
+  const general = Array.from({ length: 6 }, (_, i) => pool(i + 1, { version: 3, pool: 'general' }));
+  const preflight = pool(1, { version: 3, pool: 'send_preflight', acquire_timeout: 100 });
+  const v2 = pools(6, () => ({ version: 2 }));
+  const result = evidence([general[0], preflight, ...general.slice(1)]);
+  assert.equal(result.complete, true);
+  assert.deepEqual(result.pool, evidence(v2).pool);
+  assert.match(evidence([v2[0], ...general.slice(1)]).reasons.join(), /mixed pool_stats versions/);
+  assert.match(evidence([...general, pool(7, { version: 3 })]).reasons.join(), /invalid pool_stats version or pool label/);
 });
 
 test('missing, rotated, restarted or late pool samples make the evidence incomplete', () => {

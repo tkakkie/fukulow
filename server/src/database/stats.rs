@@ -151,7 +151,7 @@ impl Stats {
         let span = tracing::info_span!(target: "fukulow", parent: None, "aggregates");
         let _entered = span.enter();
         tracing::info!(target: "fukulow", parent: None,
-            event = "pool_stats", version = 2, coverage = "application_after_connect",
+            event = "pool_stats", version = 3, pool = "general", coverage = "application_after_connect",
             uncovered_paths = "startup_connect,migration_commands", interval_ms = 1000,
             sample_sequence = sequence, sample_elapsed_ms = elapsed.as_millis() as u64,
             in_use = active, idle, waiting = self.waiting.load(Relaxed),
