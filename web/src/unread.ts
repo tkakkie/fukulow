@@ -266,9 +266,20 @@ export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Top
         const c = channels.get(id)
         return c && !c.stopped && c.token === token
       }))
+      const retry = retryable(r) && (discovering || affected.size > 0)
+      // The queued discovery retry also owns baselines first requested during the failed read.
+      if (retry && queuedList && discovering) {
+        for (const [id, c] of channels) {
+          if (!c.stopped && !c.main.baseline && accessSnapshot.isCurrent(id)) affected.set(id, c.token)
+        }
+      }
       affected.forEach((_, id) => { getChannel(id).error = true })
       notify(affected.keys())
-      if (retryable(r) && (discovering || affected.size > 0)) listTimer = setTimeout(() => { listTimer = undefined; void refresh(affected) }, retryDelay(listAttempt++, r))
+      if (retry) {
+        const retryScope = queuedList ? undefined : affected
+        queuedList = false
+        listTimer = setTimeout(() => { listTimer = undefined; void refresh(retryScope) }, retryDelay(listAttempt++, r))
+      }
     }
     if (queuedList) { queuedList = false; void refresh() }
   }
