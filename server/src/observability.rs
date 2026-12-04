@@ -170,6 +170,7 @@ pub(crate) enum Admission {
     SendChannel,
     SendGlobal,
     SendPreparation,
+    SendPreflightPool,
     WatermarkChannel,
     WatermarkGlobal,
     NotificationChannel,
@@ -184,12 +185,13 @@ pub(crate) enum Admission {
     ChannelListWaitExpired,
 }
 impl Admission {
-    const ALL: [Self; 17] = [
+    const ALL: [Self; 18] = [
         Self::SendChannelQueue,
         Self::SendGlobalQueue,
         Self::SendChannel,
         Self::SendGlobal,
         Self::SendPreparation,
+        Self::SendPreflightPool,
         Self::WatermarkChannel,
         Self::WatermarkGlobal,
         Self::NotificationChannel,
@@ -210,6 +212,7 @@ impl Admission {
             Self::SendChannel => "send_channel",
             Self::SendGlobal => "send_global",
             Self::SendPreparation => "send_preparation",
+            Self::SendPreflightPool => "send_preflight_pool",
             Self::WatermarkChannel => "watermark_channel",
             Self::WatermarkGlobal => "watermark_global",
             Self::NotificationChannel => "notification_channel",

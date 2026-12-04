@@ -142,7 +142,7 @@ use visibility::visible_channel_sql;
 #[cfg(test)]
 pub(crate) use visibility::visible_members;
 pub(crate) use visibility::{
-    ArchiveAccess, is_visible, is_visible_scoped, member_access, member_access_in,
+    ArchiveAccess, is_visible, is_visible_on, is_visible_scoped, member_access, member_access_in,
     member_visibility_sql, search_scopes, visible_archive_state,
 };
 #[cfg(test)]

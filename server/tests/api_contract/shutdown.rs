@@ -57,8 +57,15 @@ fn every_api_operation_documents_shutdown_retry_contract() {
                     "{method} {path}"
                 );
                 if method == "post" && path.ends_with("/messages") {
-                    assert!(description.contains("Send admission queue is full"));
-                    assert!(description.contains("persistence has not started"));
+                    assert!(description.contains("send admission unavailable before the charge"));
+                    assert!(description.contains("full send admission queue"));
+                    assert!(description.contains("Persistence has not started"));
+                    assert!(
+                        operation["responses"]["500"]["description"]
+                            .as_str()
+                            .unwrap()
+                            .contains("retry with the same client_message_id")
+                    );
                 } else if method == "get" && path == "/api/v1/orgs/{org}/channels" {
                     assert!(description.contains("channel list admission unavailable"));
                 } else if (path.contains("/timeline")

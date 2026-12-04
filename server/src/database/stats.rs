@@ -308,16 +308,22 @@ mod tests;
 
 #[cfg(test)]
 pub(crate) async fn test_acquisitions<T>(body: impl std::future::Future<Output = T>) -> (T, u64) {
+    let (result, successes) = test_acquisitions_by_pool(body).await;
+    (result, successes.into_iter().sum())
+}
+
+#[cfg(test)]
+pub(crate) async fn test_acquisitions_by_pool<T>(
+    body: impl std::future::Future<Output = T>,
+) -> (T, [u64; 3]) {
     let stats = std::sync::Arc::new(std::array::from_fn(|_| std::sync::Arc::new(Stats::new())));
     let result = TEST_STATS.scope(stats.clone(), body).await;
-    let successes = stats
-        .iter()
-        .map(|stats| {
-            assert_eq!(stats.waiting.load(Relaxed), 0);
-            assert_eq!(stats.peaks.current().checkout(), 0);
-            stats.success.load(Relaxed)
-        })
-        .sum();
+    let successes = std::array::from_fn(|index| {
+        let stats = &stats[index];
+        assert_eq!(stats.waiting.load(Relaxed), 0);
+        assert_eq!(stats.peaks.current().checkout(), 0);
+        stats.success.load(Relaxed)
+    });
     (result, successes)
 }
 

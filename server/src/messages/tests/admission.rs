@@ -137,7 +137,8 @@ async fn saturated_send_queue_preserves_organization_and_private_channel_denials
 #[fukulow_test::test]
 async fn send_admission_expiry_returns_503_without_persisting_and_releases_slot(pool: PgPool) {
     let (_, organization, sender, channel, _) = fixture(&pool).await;
-    let delivery = AppState::for_test(pool.clone()).await.message_delivery;
+    let state = AppState::for_test(pool.clone()).await;
+    let delivery = &state.message_delivery;
     let held = delivery
         .admission()
         .acquire(organization, channel, None)
@@ -150,8 +151,7 @@ async fn send_admission_expiry_returns_503_without_persisting_and_releases_slot(
         .unwrap();
     tokio::time::pause();
     let response = persist(
-        &pool,
-        &delivery,
+        &state,
         organization,
         (sender, 0),
         channel,
@@ -182,15 +182,15 @@ async fn send_admission_expiry_returns_503_without_persisting_and_releases_slot(
 #[fukulow_test::test]
 async fn queued_send_gets_its_full_work_deadline_after_admission(pool: PgPool) {
     let (_, organization, sender, channel, _) = fixture(&pool).await;
-    let delivery = AppState::for_test(pool.clone()).await.message_delivery;
+    let state = AppState::for_test(pool.clone()).await;
+    let delivery = &state.message_delivery;
     let held = delivery
         .admission()
         .acquire(organization, channel, None)
         .await
         .unwrap();
     let sending = persist(
-        &pool,
-        &delivery,
+        &state,
         organization,
         (sender, 0),
         channel,
@@ -232,14 +232,14 @@ async fn send_deadline_includes_pool_acquisition_and_releases_admission(pool: Pg
         .await
         .unwrap();
     let first = app_pool.acquire().await.unwrap();
-    let delivery = Delivery::new(app_pool.clone(), 0, Default::default());
+    let mut state = AppState::with_test_pool(pool.clone());
+    state.message_delivery = Delivery::new(app_pool.clone(), 0, Default::default());
+    let delivery = &state.message_delivery;
     let task = {
-        let pool = app_pool.clone();
-        let delivery = delivery.clone();
+        let state = state.clone();
         tokio::spawn(async move {
             persist(
-                &pool,
-                &delivery,
+                &state,
                 organization,
                 (sender, 0),
                 channel,
@@ -250,7 +250,8 @@ async fn send_deadline_includes_pool_acquisition_and_releases_admission(pool: Pg
                     client_message_id: Uuid::new_v4(),
                     body: "pool wait".into(),
                 },
-                delivery
+                state
+                    .message_delivery
                     .admission()
                     .reserve_send(organization, channel)
                     .unwrap(),
@@ -278,8 +279,7 @@ async fn send_deadline_includes_pool_acquisition_and_releases_admission(pool: Pg
     assert_eq!(delivery.admission().queued_sends(), 0);
     drop(first);
     let message = persist(
-        &app_pool,
-        &delivery,
+        &state,
         organization,
         (sender, 0),
         channel,
