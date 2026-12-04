@@ -121,17 +121,9 @@ export const pgbenchFormat = (page: string) => {
   return bound;
 };
 
-export function benchmarkScript(page: string, raw: string, recordOutcome = false) {
-  const boundPage = pgbenchFormat(page).replace(/\$([1-7])\b/g, (_, n: string) =>
-    [':organization', ':scopes', ':driving_candidates', ':tokens', ':before_at', ':before_id', ':size::bigint'][Number(n) - 1]);
-  return `${begin}
-${scopeContext(1)}
-${searchTimeout}
-SELECT scopes, current_member::int AS current_member, ${literal(trimQuery(raw))} AS raw_query
-  FROM (${scopeSql([1, 2])}) scope \\gset
-${genericPlan}
-WITH normalized AS MATERIALIZED (
-  ${normalizeSql.replace('$1', ':raw_query')} AS query
+export function benchmarkCandidateStep(normalizedQuery: string) {
+  return `WITH normalized(query) AS MATERIALIZED (
+  ${normalizedQuery}
 ), words AS (
   SELECT token, position
   FROM normalized CROSS JOIN LATERAL regexp_split_to_table(query COLLATE pg_catalog."C", ${whitespacePattern})
@@ -165,7 +157,19 @@ SELECT (:current_member::int = 1 AND cardinality(:scopes::uuid[]) > 0
         ORDER BY priority, digit DESC, spacing DESC, token_position, scalar_position LIMIT ${candidateLimit}) AS driving_candidates,
   ARRAY(SELECT token FROM words ORDER BY position) AS tokens,
   '${org(1)}' AS organization, '${firstPosition[0]}' AS before_at,
-  '${firstPosition[1]}' AS before_id, ${pageSize} AS size \\gset
+  '${firstPosition[1]}' AS before_id, ${pageSize} AS size`;
+}
+
+export function benchmarkScript(page: string, raw: string, recordOutcome = false) {
+  const boundPage = pgbenchFormat(page).replace(/\$([1-7])\b/g, (_, n: string) =>
+    [':organization', ':scopes', ':driving_candidates', ':tokens', ':before_at', ':before_id', ':size::bigint'][Number(n) - 1]);
+  return `${begin}
+${scopeContext(1)}
+${searchTimeout}
+SELECT scopes, current_member::int AS current_member, ${literal(trimQuery(raw))} AS raw_query
+  FROM (${scopeSql([1, 2])}) scope \\gset
+${genericPlan}
+${benchmarkCandidateStep(normalizeSql.replace('$1', ':raw_query'))} \\gset
 \\if :run_page
 ${boundPage};
 \\endif

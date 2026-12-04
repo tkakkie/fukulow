@@ -174,6 +174,8 @@ async fn search_driving_budget_excludes_a_rarer_ninth_gram(pool: PgPool) {
     let scope = [f.public];
     let tokens = ["abcdefghijklmnop", "uvw1xy", "開発"];
     let candidates = ranked(&tokens);
+    assert_eq!(candidates.len(), 8);
+    assert!(!candidates.contains(&"efg"));
     bulk(
         &f,
         f.public,
@@ -194,6 +196,12 @@ async fn search_driving_budget_excludes_a_rarer_ninth_gram(pool: PgPool) {
         over_budget.push("efg");
         assert_eq!(
             selection(tx, f.org, &scope, &tokens, &over_budget, FIRST)
+                .await?
+                .0,
+            "abc"
+        );
+        assert_eq!(
+            selection(tx, f.org, &scope, &tokens, &["abc", "efg"], FIRST)
                 .await?
                 .0,
             "efg"

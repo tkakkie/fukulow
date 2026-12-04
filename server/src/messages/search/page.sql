@@ -19,6 +19,7 @@ WITH driving AS MATERIALIZED (
             LIMIT 16384
         ) capped
     ) counted
+    WHERE candidate.rank <= 8
     ORDER BY counted.frequency, candidate.rank
     LIMIT 1
 ),

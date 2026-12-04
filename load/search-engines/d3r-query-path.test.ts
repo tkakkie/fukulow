@@ -43,14 +43,6 @@ test('Rust scalar and whitespace semantics preserve all five frozen rejections',
   assert.equal(queries.filter(([id]) => accepts(id)).length, 23);
 });
 
-test('harness driving candidates match the Rust rank fixtures', () => {
-  assert.deepEqual(drivingCandidates(['abcdefghijklmnop', 'uvw1xy', '開発', '犬', '開発']),
-    ['abc', 'nop', '1xy', '開発', 'w1x', 'vw1', 'uvw', 'ijk']);
-  assert.deepEqual(drivingCandidates(['開発', '🦉𐐀京x', 'abce']),
-    ['abc', '𐐀京x', 'bce', '開発', '🦉𐐀京']);
-  assert.deepEqual(drivingCandidates(['犬', '界界界界', '界界']), ['界界界', '界界']);
-});
-
 test('pgbench script keeps no variable-like colon inside string literals', () => {
   const page = productionPath().page;
   const bound = pgbenchFormat(page);

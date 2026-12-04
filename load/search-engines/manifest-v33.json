@@ -1,5 +1,5 @@
 {
-  "sha256": "cbfb5bad3289fade29d8e35d8517c9fbeb73f20280a8e73d8e3dde6bbd733bca",
+  "sha256": "9d0daae308a689c53543f627da21879594cf55784bdb833ccc690202029660b8",
   "frozen": {
     "version": 33,
     "date": "2026-12-03",
@@ -136,7 +136,7 @@
       },
       {
         "path": "load/search-engines/d3r/path.ts",
-        "sha256": "2fb86de004331863c73d2421e436e3d057f74ecc6fcd26c6ca11c52a4ad6ebfb"
+        "sha256": "30cd59390d5fd05c5c790d80c37959aa48a03a484f0174c8ab22d56f54716518"
       },
       {
         "path": "load/search-engines/d3r/rls.ts",
@@ -432,7 +432,7 @@
       },
       {
         "path": "server/src/messages/search/page.sql",
-        "sha256": "e73efa022439d9b04faaf2b09edb3230602a715cf9a88097382005893081226d"
+        "sha256": "11896bff97ad2cf97d7a137c949a22f83661ca097c848a151f369a7801a077dc"
       }
     ],
     "migrations": [
