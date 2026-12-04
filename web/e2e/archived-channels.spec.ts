@@ -84,7 +84,7 @@ async function withMockApp(
     if (path === '/api/v1/orgs/o/sections') return json({ sections: [] })
     if (path === '/api/v1/orgs/o/members') return json({ members: [member] })
     if (path === `/api/v1/orgs/o/channels/${active.id}/messages`) {
-      return json({ history_generation, as_of_seq: 0, messages: [], has_more: false })
+      return json({ history_generation, as_of_seq: 0, observed_seq: 0, messages: [], has_more: false })
     }
     const file = resolve(dist, path === '/' ? 'index.html' : `.${path}`)
     if (!file.startsWith(`${dist}/`)) { res.writeHead(404); res.end(); return }

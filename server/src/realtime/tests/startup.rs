@@ -168,10 +168,13 @@ async fn startup_matches_individual_reads(pool: PgPool) {
         timeline_authors,
         Some(snapshot["timeline"]["authors"].clone())
     );
-    assert_eq!(snapshot["timeline"]["page"]["items"][0]["message"], main);
+    assert_eq!(
+        snapshot["timeline"]["page"]["items"][0]["message"],
+        crate::test_support::with_empty_reactions(main)
+    );
     assert_eq!(
         snapshot["timeline"]["page"]["items"][1]["topic"]["latest_message"],
-        body(topic).await
+        crate::test_support::with_empty_reactions(body(topic).await)
     );
     assert_eq!(snapshot["timeline"]["authors"], body(authors).await);
     assert!(
@@ -340,7 +343,10 @@ async fn initial_timeline_default_uses_visible_active_channel_order(pool: PgPool
     let response = startup(&f, &token, Some(archived)).await;
     assert_eq!(response.status(), StatusCode::OK);
     let snapshot = body(response).await;
-    assert_eq!(snapshot["timeline"]["page"]["items"][0]["message"], message);
+    assert_eq!(
+        snapshot["timeline"]["page"]["items"][0]["message"],
+        crate::test_support::with_empty_reactions(message)
+    );
     assert_eq!(
         snapshot["timeline"]["authors"]["identities"][0]["id"],
         json!(f.member)
@@ -413,7 +419,7 @@ async fn startup_denies_private_nonmember(pool: PgPool) {
     assert_eq!(control.status(), StatusCode::OK);
     assert_eq!(
         body(control).await["timeline"]["page"]["items"][0]["message"],
-        secret
+        crate::test_support::with_empty_reactions(secret)
     );
 }
 
@@ -523,7 +529,10 @@ async fn startup_denies_dm_nonparticipant(pool: PgPool) {
     let control = startup(&f, &peer_token, Some(dm)).await;
     assert_eq!(control.status(), StatusCode::OK);
     let snapshot = body(control).await;
-    assert_eq!(snapshot["timeline"]["page"]["items"][0]["message"], message);
+    assert_eq!(
+        snapshot["timeline"]["page"]["items"][0]["message"],
+        crate::test_support::with_empty_reactions(message)
+    );
     assert_eq!(snapshot["timeline"]["authors"]["identities"], json!([]));
     let response = request(
         &f.app,
@@ -654,7 +663,10 @@ async fn startup_watermark_replays_later_message(pool: PgPool) {
     assert_eq!(response.status(), StatusCode::OK);
     let snapshot = body(response).await;
     let page = &snapshot["timeline"]["page"];
-    assert_eq!(page["items"][0]["message"], first);
+    assert_eq!(
+        page["items"][0]["message"],
+        crate::test_support::with_empty_reactions(first.clone())
+    );
     assert_eq!(page["as_of_seq"], first["created_seq"]);
     let response = initial_timeline(&f, &f.token, None, None).await;
     assert_eq!(response.status(), StatusCode::OK);

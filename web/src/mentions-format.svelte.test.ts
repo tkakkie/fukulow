@@ -169,6 +169,7 @@ it('MessageBody links follow the roving tabindex of their MessageRow across conf
     authors: { identities: [] },
     history_generation: '00000000-0000-4000-8000-000000000515',
     as_of_seq: 2,
+    observed_seq: 2,
     has_more: false,
     items: [
       { kind: 'message', message: m1 },
@@ -323,7 +324,7 @@ it('DM lists show shared Mention badges beside Unread and DM timelines render ac
   expect(host.querySelectorAll('.ui-badge--mention')).toHaveLength(0)
   await unmount(list)
   const c = fakeNetwork()
-  c.pages.D = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([{ ...record(1, 'D'), body: `@{member:${id}} @{member:${denied}}`, mentions: [{ member_id: id, name: '参加者' }] }]).at(-1)?.created_seq ?? 0,  messages: [{ ...record(1, 'D'), body: `@{member:${id}} @{member:${denied}}`, mentions: [{ member_id: id, name: '参加者' }] }], has_more: false })
+  c.pages.D = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([{ ...record(1, 'D'), body: `@{member:${id}} @{member:${denied}}`, mentions: [{ member_id: id, name: '参加者' }] }]).at(-1)?.created_seq ?? 0, observed_seq: ([{ ...record(1, 'D'), body: `@{member:${id}} @{member:${denied}}`, mentions: [{ member_id: id, name: '参加者' }] }]).at(-1)?.created_seq ?? 0,  messages: [{ ...record(1, 'D'), body: `@{member:${id}} @{member:${denied}}`, mentions: [{ member_id: id, name: '参加者' }] }], has_more: false })
   const sync = createSession({ selfId: id, organizationId: 'org', onEnded() {},
     channelsApi: { listChannels: async () => ok({ history_generation: '00000000-0000-4000-8000-000000000515', channels: [] }), createChannel: async () => ({ ok: false, kind: 'network' }) },
     dmsApi: { changes: async () => ok({ dms: [], next_cursor: 'cursor', caught_up: true }), list: async () => ok({ history_generation: '00000000-0000-4000-8000-000000000515', dms: [], next_cursor: null }), open: async () => ok(baseline) },
@@ -388,7 +389,7 @@ it('DM access loss hides both retained baseline badges until a renewed controlle
   const { dmsAdapter } = await import('./dms.svelte')
   let baseline = dm('D', { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 1, read_seq: 0, unread_count: 1, main_unread_count: 1, mention_unread_count: 1 })
   const net = fakeNetwork()
-  net.pages.D = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([{ ...record(1, 'D'), sender: 'peer', mentions: [{ member_id: 'me', name: 'Me' }] }]).at(-1)?.created_seq ?? 0,  messages: [{ ...record(1, 'D'), sender: 'peer', mentions: [{ member_id: 'me', name: 'Me' }] }], has_more: false })
+  net.pages.D = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([{ ...record(1, 'D'), sender: 'peer', mentions: [{ member_id: 'me', name: 'Me' }] }]).at(-1)?.created_seq ?? 0, observed_seq: ([{ ...record(1, 'D'), sender: 'peer', mentions: [{ member_id: 'me', name: 'Me' }] }]).at(-1)?.created_seq ?? 0,  messages: [{ ...record(1, 'D'), sender: 'peer', mentions: [{ member_id: 'me', name: 'Me' }] }], has_more: false })
   const options = net.options()
   const session = createSession({ ...options, selfId: 'me', organizationId: 'org', onEnded() {},
     channelsApi: { listChannels: async () => ok({ history_generation: '00000000-0000-4000-8000-000000000515', channels: [] }), createChannel: async () => ({ ok: false, kind: 'network' }) },

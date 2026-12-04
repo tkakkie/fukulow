@@ -1172,6 +1172,15 @@ export interface components {
             id: string;
             /** @description Persisted accepted ids, sorted by UUID, with current retained display names. */
             mentions?: components["schemas"]["Mention"][];
+            /** @description The authenticated viewer's emoji at the same Reaction version, on per-viewer reads. */
+            my_reactions?: components["schemas"]["ReactionEmoji"][];
+            /** @description Current Reaction counts for a live Message when hydrated. */
+            reactions?: components["schemas"]["ReactionCount"][];
+            /**
+             * Format: int64
+             * @description Last Reaction event position, or zero if the Message has never had a Reaction change.
+             */
+            reactions_version?: number;
             /**
              * Format: uuid
              * @description Stable root even when the parent is outside the loaded window; null for a non-Reply.
@@ -1191,11 +1200,11 @@ export interface components {
             topic_id: string | null;
             /**
              * Format: int64
-             * @description Last Channel event position affecting this state.
+             * @description Last Channel event position affecting the body, Topic or deleted state.
              */
             version: number;
         };
-        MessageEvent: (components["schemas"]["MessageStateEvent"] | components["schemas"]["MessageMoveEvent"]) & {
+        MessageEvent: (components["schemas"]["MessageStateEvent"] | components["schemas"]["MessageMoveEvent"] | components["schemas"]["MessageReactionEvent"]) & {
             /**
              * @description discriminator enum property added by openapi-typescript
              * @enum {string}
@@ -1241,6 +1250,37 @@ export interface components {
             history_generation: string;
             /** @description Always ascending created_seq (newest last), including latest and before_seq pages. */
             messages: components["schemas"]["Message"][];
+            /**
+             * Format: int64
+             * @description Committed Channel position seen by the page snapshot, even for a fixed as_of_seq.
+             */
+            observed_seq: number;
+        };
+        /** @description A Reaction position carrying its original delta and the current aggregate. */
+        MessageReactionEvent: {
+            /** Format: uuid */
+            actor_member_id: string;
+            /** Format: uuid */
+            channel_id: string;
+            deleted: boolean;
+            emoji: components["schemas"]["ReactionEmoji"];
+            /** Format: uuid */
+            history_generation: string;
+            kind: components["schemas"]["ReactionEventKind"];
+            /** Format: uuid */
+            message_id: string;
+            /** Format: uuid */
+            operation_id: string;
+            present: boolean;
+            reactions?: components["schemas"]["ReactionCount"][];
+            /**
+             * Format: int64
+             * @description The current Reaction version, which may be ahead of this replayed position.
+             */
+            reactions_version: number;
+            /** Format: int64 */
+            seq: number;
+            type: components["schemas"]["MessageEventType"];
         };
         /** @description Live and replayed messages have exactly the same canonical shape. */
         MessageStateEvent: {
@@ -1349,6 +1389,15 @@ export interface components {
             id: string;
             role: components["schemas"]["Role"];
         };
+        ReactionCount: {
+            /** Format: int64 */
+            count: number;
+            emoji: components["schemas"]["ReactionEmoji"];
+        };
+        /** @enum {string} */
+        ReactionEmoji: "👍" | "👎" | "❤️" | "😂" | "😮" | "😢" | "🎉" | "🙏" | "👀" | "✅" | "❌" | "🤔" | "👏" | "🙌" | "🔥" | "💯" | "🚀" | "⭐" | "⚠️" | "🆗";
+        /** @enum {string} */
+        ReactionEventKind: "reaction";
         ReadPosition: {
             /** Format: uuid */
             history_generation: string;
@@ -1385,6 +1434,11 @@ export interface components {
             history_generation: string;
             /** @description Root and all descendants, ascending by seq. Projection only: never moves the sync cursor. */
             messages: components["schemas"]["Message"][];
+            /**
+             * Format: int64
+             * @description Committed Channel position observed in the same snapshot as this page.
+             */
+            observed_seq: number;
             /** Format: uuid */
             root_id: string;
         };
@@ -1599,6 +1653,11 @@ export interface components {
             history_generation: string;
             /** @description Ascending W-relative positions. Continue older from the first or newer from the last. */
             items: components["schemas"]["TimelineItem"][];
+            /**
+             * Format: int64
+             * @description Committed Channel position observed in the same snapshot as this page.
+             */
+            observed_seq: number;
         };
         TimelineTopic: {
             /**
@@ -1615,6 +1674,11 @@ export interface components {
             has_more: boolean;
             /** Format: uuid */
             history_generation: string;
+            /**
+             * Format: int64
+             * @description Committed Channel position observed in the same snapshot as this page.
+             */
+            observed_seq: number;
             /** @description Ascending W-relative positions. Continue older from the first or newer from the last. */
             topics: components["schemas"]["TopicSummary"][];
         };
@@ -1656,6 +1720,11 @@ export interface components {
             as_of_seq: number;
             /** Format: uuid */
             history_generation: string;
+            /**
+             * Format: int64
+             * @description Committed Channel position observed in the same snapshot as this summary.
+             */
+            observed_seq: number;
             topic: components["schemas"]["TopicSummary"];
         };
         UnreadChannel: components["schemas"]["Channel"] & {
@@ -1768,6 +1837,7 @@ export type MessageEvent = components['schemas']['MessageEvent'];
 export type MessageEventType = components['schemas']['MessageEventType'];
 export type MessageMoveEvent = components['schemas']['MessageMoveEvent'];
 export type MessagePage = components['schemas']['MessagePage'];
+export type MessageReactionEvent = components['schemas']['MessageReactionEvent'];
 export type MessageStateEvent = components['schemas']['MessageStateEvent'];
 export type MessageStateKind = components['schemas']['MessageStateKind'];
 export type MoveChainRequest = components['schemas']['MoveChainRequest'];
@@ -1780,6 +1850,9 @@ export type OrdinaryChannelKind = components['schemas']['OrdinaryChannelKind'];
 export type Organization = components['schemas']['Organization'];
 export type OrganizationCapabilities = components['schemas']['OrganizationCapabilities'];
 export type OutstandingInvite = components['schemas']['OutstandingInvite'];
+export type ReactionCount = components['schemas']['ReactionCount'];
+export type ReactionEmoji = components['schemas']['ReactionEmoji'];
+export type ReactionEventKind = components['schemas']['ReactionEventKind'];
 export type ReadPosition = components['schemas']['ReadPosition'];
 export type ReadPositionChanged = components['schemas']['ReadPositionChanged'];
 export type RenameSection = components['schemas']['RenameSection'];

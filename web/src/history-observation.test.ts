@@ -115,7 +115,7 @@ it('the Session does not observe the generation carried by a stale late send ACK
   const options = net.options()
   const session = createSession({ ...options, selfId: 'me', onEnded() {}, sync: { ...options.sync, requestTimeoutMs: 100 } })
   try {
-    net.pages.A = ok({ history_generation: previous, as_of_seq: 100, messages: [record(100)], has_more: false })
+    net.pages.A = ok({ history_generation: previous, as_of_seq: 100, observed_seq: 100, messages: [record(100)], has_more: false })
     net.socket.onReady()
     await session.sync.watch('A')
     const timeline = session.sync.getTimeline('A')

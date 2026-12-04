@@ -98,7 +98,7 @@ async fn dm_mentions_participant_roles_replies_mark_read_and_renewal_share_batch
         assert_eq!(history["messages"][1], reply);
         assert_eq!(
             projection(&app, &reader, c, "timeline").await["items"][0]["message"],
-            first
+            crate::test_support::with_empty_reactions(first.clone())
         );
         mark(&app, &reader, c, 2).await;
         assert_eq!(
@@ -201,7 +201,7 @@ async fn denied_target(pool: PgPool, case: &str) {
     assert_eq!(list(&app, &reader, c, "").await["messages"][0], m);
     assert_eq!(
         projection(&app, &reader, c, "timeline").await["items"][0]["message"],
-        m
+        crate::test_support::with_empty_reactions(m.clone())
     );
     assert_eq!(sent(&app, &author, c, input(key, &text)).await, m);
     let app_pool = crate::test_support::TestPools::new(pool.clone()).await.app;

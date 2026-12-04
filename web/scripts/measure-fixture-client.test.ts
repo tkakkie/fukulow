@@ -35,7 +35,18 @@ describe('measurement fixture client', () => {
     const replay = (scenario: ClientScenario) => {
       const inputs: unknown[] = []
       let errs: string[] | string
-      try { errs = runClientScenario(scenario, makeProtocolClient((input) => inputs.push(input), driver)) } catch (e) { errs = `throw:${(e as Error).message}` }
+      try {
+        errs = runClientScenario(scenario, makeProtocolClient((input) => {
+          if (input.type !== 'history_result') {
+            inputs.push(input)
+            return
+          }
+          // The original copies predate the required snapshot observation.
+          const { observed_seq, ...page } = input.page
+          expect(observed_seq).toBe(page.as_of_seq)
+          inputs.push({ ...input, page })
+        }, driver))
+      } catch (e) { errs = `throw:${(e as Error).message}` }
       return { inputs, errs }
     }
     let compared = 0

@@ -8,7 +8,7 @@ afterEach(() => vi.useRealTimers())
 it('controller keeps admission 503 retryable and retries manually with the same key', async () => {
   const message = { ...record(101), sender: 'me', client_message_id: 'c1', body: 'hello' }
   const fetchMock = vi.fn<typeof fetch>()
-    .mockResolvedValueOnce(new Response(JSON.stringify({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([record(100)]).at(-1)?.created_seq ?? 0,  messages: [record(100)], has_more: true }), { status: 200 }))
+    .mockResolvedValueOnce(new Response(JSON.stringify({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([record(100)]).at(-1)?.created_seq ?? 0, observed_seq: ([record(100)]).at(-1)?.created_seq ?? 0,  messages: [record(100)], has_more: true }), { status: 200 }))
     .mockResolvedValueOnce(new Response(JSON.stringify({ error: 'send admission unavailable' }), {
       status: 503, headers: { 'Retry-After': '3' },
     }))

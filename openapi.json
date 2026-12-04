@@ -9143,6 +9143,28 @@
             },
             "description": "Persisted accepted ids, sorted by UUID, with current retained display names."
           },
+          "my_reactions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReactionEmoji"
+            },
+            "description": "The authenticated viewer's emoji at the same Reaction version, on per-viewer reads.",
+            "maxItems": 20
+          },
+          "reactions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReactionCount"
+            },
+            "description": "Current Reaction counts for a live Message when hydrated.",
+            "maxItems": 20
+          },
+          "reactions_version": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Last Reaction event position, or zero if the Message has never had a Reaction change.",
+            "minimum": 0
+          },
           "reply_root_id": {
             "type": [
               "string",
@@ -9174,7 +9196,7 @@
           "version": {
             "type": "integer",
             "format": "int64",
-            "description": "Last Channel event position affecting this state.",
+            "description": "Last Channel event position affecting the body, Topic or deleted state.",
             "minimum": 1
           }
         }
@@ -9188,6 +9210,9 @@
               },
               {
                 "$ref": "#/components/schemas/MessageMoveEvent"
+              },
+              {
+                "$ref": "#/components/schemas/MessageReactionEvent"
               }
             ]
           }
@@ -9266,6 +9291,7 @@
         "required": [
           "history_generation",
           "as_of_seq",
+          "observed_seq",
           "messages",
           "has_more"
         ],
@@ -9290,8 +9316,88 @@
               "$ref": "#/components/schemas/Message"
             },
             "description": "Always ascending created_seq (newest last), including latest and before_seq pages."
+          },
+          "observed_seq": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Committed Channel position seen by the page snapshot, even for a fixed as_of_seq.",
+            "minimum": 0
           }
         }
+      },
+      "MessageReactionEvent": {
+        "type": "object",
+        "description": "A Reaction position carrying its original delta and the current aggregate.",
+        "required": [
+          "type",
+          "kind",
+          "history_generation",
+          "channel_id",
+          "seq",
+          "message_id",
+          "actor_member_id",
+          "emoji",
+          "present",
+          "operation_id",
+          "reactions_version",
+          "deleted"
+        ],
+        "properties": {
+          "actor_member_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "channel_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "deleted": {
+            "type": "boolean"
+          },
+          "emoji": {
+            "$ref": "#/components/schemas/ReactionEmoji"
+          },
+          "history_generation": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ReactionEventKind"
+          },
+          "message_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "operation_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "present": {
+            "type": "boolean"
+          },
+          "reactions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReactionCount"
+            },
+            "maxItems": 20
+          },
+          "reactions_version": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The current Reaction version, which may be ahead of this replayed position.",
+            "minimum": 1
+          },
+          "seq": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "type": {
+            "$ref": "#/components/schemas/MessageEventType"
+          }
+        },
+        "additionalProperties": false
       },
       "MessageStateEvent": {
         "type": "object",
@@ -9597,6 +9703,54 @@
           }
         }
       },
+      "ReactionCount": {
+        "type": "object",
+        "required": [
+          "emoji",
+          "count"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "emoji": {
+            "$ref": "#/components/schemas/ReactionEmoji"
+          }
+        }
+      },
+      "ReactionEmoji": {
+        "type": "string",
+        "enum": [
+          "👍",
+          "👎",
+          "❤️",
+          "😂",
+          "😮",
+          "😢",
+          "🎉",
+          "🙏",
+          "👀",
+          "✅",
+          "❌",
+          "🤔",
+          "👏",
+          "🙌",
+          "🔥",
+          "💯",
+          "🚀",
+          "⭐",
+          "⚠️",
+          "🆗"
+        ]
+      },
+      "ReactionEventKind": {
+        "type": "string",
+        "enum": [
+          "reaction"
+        ]
+      },
       "ReadPosition": {
         "type": "object",
         "required": [
@@ -9666,6 +9820,7 @@
         "required": [
           "history_generation",
           "as_of_seq",
+          "observed_seq",
           "root_id",
           "chain_version",
           "messages",
@@ -9696,6 +9851,12 @@
               "$ref": "#/components/schemas/Message"
             },
             "description": "Root and all descendants, ascending by seq. Projection only: never moves the sync cursor."
+          },
+          "observed_seq": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Committed Channel position observed in the same snapshot as this page.",
+            "minimum": 0
           },
           "root_id": {
             "type": "string",
@@ -10356,6 +10517,7 @@
         "required": [
           "history_generation",
           "as_of_seq",
+          "observed_seq",
           "items",
           "has_more"
         ],
@@ -10378,6 +10540,12 @@
               "$ref": "#/components/schemas/TimelineItem"
             },
             "description": "Ascending W-relative positions. Continue older from the first or newer from the last."
+          },
+          "observed_seq": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Committed Channel position observed in the same snapshot as this page.",
+            "minimum": 0
           }
         }
       },
@@ -10404,6 +10572,7 @@
         "required": [
           "history_generation",
           "as_of_seq",
+          "observed_seq",
           "topics",
           "has_more"
         ],
@@ -10419,6 +10588,12 @@
           "history_generation": {
             "type": "string",
             "format": "uuid"
+          },
+          "observed_seq": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Committed Channel position observed in the same snapshot as this page.",
+            "minimum": 0
           },
           "topics": {
             "type": "array",
@@ -10490,6 +10665,7 @@
         "required": [
           "history_generation",
           "as_of_seq",
+          "observed_seq",
           "topic"
         ],
         "properties": {
@@ -10500,6 +10676,12 @@
           "history_generation": {
             "type": "string",
             "format": "uuid"
+          },
+          "observed_seq": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Committed Channel position observed in the same snapshot as this summary.",
+            "minimum": 0
           },
           "topic": {
             "$ref": "#/components/schemas/TopicSummary"

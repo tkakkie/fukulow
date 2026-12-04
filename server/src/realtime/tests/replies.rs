@@ -52,7 +52,13 @@ async fn reply_ack_history_live_replay_shared_gap_and_unloaded_parent_payloads_m
         let p: Value =
             serde_json::from_slice(&to_bytes(response.into_body(), 32 * 1024).await.unwrap())
                 .unwrap();
-        assert_eq!(p["messages"], json!([root, first, second]));
+        assert_eq!(
+            p["messages"],
+            json!(
+                [&root, &first, &second]
+                    .map(|message| crate::test_support::with_empty_reactions(message.clone()))
+            )
+        );
     }
     assert_eq!(reply_send(&f, &f.token, f.channel, key, &root).await, first);
     f.state.message_delivery.flush().await;

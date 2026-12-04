@@ -124,6 +124,25 @@ it('forwards a body-free Move and rejects Move frames carrying Message state', (
   expect(onEvent).toHaveBeenCalledExactlyOnceWith(move)
 })
 
+it('forwards Reaction frames with current aggregates or a tombstone', () => {
+  const socket: SocketLike = { send() {}, close() {}, onopen: null, onmessage: null, onclose: null }
+  const onEvent = vi.fn()
+  const connection = connectRealtime({ onReady() {}, onClose() {}, onEvent }, () => socket)
+  const delta = { type: 'message', kind: 'reaction', history_generation: 'generation', channel_id: 'A',
+    seq: 101, message_id: 'id1', actor_member_id: 'member', emoji: '👍', present: true, operation_id: 'operation',
+    reactions_version: 103 }
+  const live = { ...delta, deleted: false, reactions: [{ emoji: '👍', count: 2 }] }
+  const tombstone = { ...delta, deleted: true }
+  const receive = (event: unknown) => socket.onmessage?.({ data: JSON.stringify(event) })
+  for (const invalid of [{ ...live, reactions_version: 100 }, { ...live, deleted: true },
+    { ...live, my_reactions: ['👍'] }, { ...live, reactions: undefined }]) receive(invalid)
+  expect(onEvent).not.toHaveBeenCalled()
+  receive(live)
+  receive(tombstone)
+  expect(onEvent.mock.calls).toEqual([[live], [tombstone]])
+  connection.close()
+})
+
 it('forwards canonical section generations losslessly and refuses malformed or extended notices', () => {
   const socket: SocketLike = { send() {}, close() {}, onopen: null, onmessage: null, onclose: null }
   const onEvent = vi.fn()

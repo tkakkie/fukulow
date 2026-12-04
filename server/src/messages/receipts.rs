@@ -125,7 +125,8 @@ pub(crate) async fn record(
          ON CONFLICT (organization_id, actor, operation_id) DO UPDATE \
          SET kind = EXCLUDED.kind, channel_id = EXCLUDED.channel_id, target_id = EXCLUDED.target_id, \
          intent_digest = EXCLUDED.intent_digest, outcome_version = EXCLUDED.outcome_version, \
-         outcome_deleted = EXCLUDED.outcome_deleted, outcome_event_seq = EXCLUDED.outcome_event_seq, created_at = now() \
+         outcome_deleted = EXCLUDED.outcome_deleted, outcome_event_seq = EXCLUDED.outcome_event_seq, \
+         outcome_present = EXCLUDED.outcome_present, created_at = now() \
          WHERE r.created_at <= now() - $4::interval",
     )
     .bind(organization)

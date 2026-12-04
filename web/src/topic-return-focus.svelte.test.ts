@@ -51,21 +51,24 @@ describe('Topic summary lines, TopicList and TopicView states', () => {
     const sessionModel = createTopicWorkspaceSession(rawSession)
 
     const topicMsg1 = { ...record(1, 'c1'), id: 'm-1', sender: 'other', body: '遅延表示の初回本文', topic_id: 't-delayed' }
-    net.topicMessages['c1:t-delayed'] = ok({ history_generation: HISTORY_GENERATION, as_of_seq: ([topicMsg1]).at(-1)?.created_seq ?? 0, messages: [topicMsg1], has_more: false })
+    net.topicMessages['c1:t-delayed'] = ok({ history_generation: HISTORY_GENERATION, as_of_seq: ([topicMsg1]).at(-1)?.created_seq ?? 0, observed_seq: ([topicMsg1]).at(-1)?.created_seq ?? 0, messages: [topicMsg1], has_more: false })
     net.topicSummaries['c1:t-delayed'] = ok({ history_generation: HISTORY_GENERATION,
       as_of_seq: 1,
+      observed_seq: 1,
       topic: topicSummaryItem('t-delayed', '遅延表示トピック', topicMsg1),
     })
     const c2TopicMsg = { ...record(1, 'c2'), id: 'm-c2-1', sender: 'other', body: '旧トピック本文', topic_id: 't-absent' }
-    net.topicMessages['c2:t-absent'] = ok({ history_generation: HISTORY_GENERATION, as_of_seq: ([c2TopicMsg]).at(-1)?.created_seq ?? 0, messages: [c2TopicMsg], has_more: false })
+    net.topicMessages['c2:t-absent'] = ok({ history_generation: HISTORY_GENERATION, as_of_seq: ([c2TopicMsg]).at(-1)?.created_seq ?? 0, observed_seq: ([c2TopicMsg]).at(-1)?.created_seq ?? 0, messages: [c2TopicMsg], has_more: false })
     net.topicSummaries['c2:t-absent'] = ok({ history_generation: HISTORY_GENERATION,
       as_of_seq: 1,
+      observed_seq: 1,
       topic: topicSummaryItem('t-absent', '不在トピック', c2TopicMsg),
     })
     const c3TopicMsg = { ...record(1, 'c3'), id: 'm-c3-1', sender: 'other', body: 'エラーチャンネル本文', topic_id: 't-err' }
-    net.topicMessages['c3:t-err'] = ok({ history_generation: HISTORY_GENERATION, as_of_seq: ([c3TopicMsg]).at(-1)?.created_seq ?? 0, messages: [c3TopicMsg], has_more: false })
+    net.topicMessages['c3:t-err'] = ok({ history_generation: HISTORY_GENERATION, as_of_seq: ([c3TopicMsg]).at(-1)?.created_seq ?? 0, observed_seq: ([c3TopicMsg]).at(-1)?.created_seq ?? 0, messages: [c3TopicMsg], has_more: false })
     net.topicSummaries['c3:t-err'] = ok({ history_generation: HISTORY_GENERATION,
       as_of_seq: 1,
+      observed_seq: 1,
       topic: topicSummaryItem('t-err', 'エラートピック', c3TopicMsg),
     })
 
@@ -109,6 +112,7 @@ describe('Topic summary lines, TopicList and TopicView states', () => {
     resolveC1Timeline(
       ok({ authors: { identities: [] }, history_generation: HISTORY_GENERATION,
         as_of_seq: 1,
+        observed_seq: 1,
         has_more: false,
         items: [
           { kind: 'topic', topic: topicSummaryItem('t-delayed', '遅延表示トピック', topicMsg1) },
@@ -150,6 +154,7 @@ describe('Topic summary lines, TopicList and TopicView states', () => {
     resolveC2Timeline(
       ok({ authors: { identities: [] }, history_generation: HISTORY_GENERATION,
         as_of_seq: 2,
+        observed_seq: 2,
         has_more: true,
         items: [{ kind: 'message', message: c2RootMsg }],
       }),
@@ -205,14 +210,16 @@ describe('Topic summary lines, TopicList and TopicView states', () => {
     const topicMsg1 = { ...record(1, 'c1'), id: 'm-1', sender: 'me', body: 'キーボード初回投稿', topic_id: 't-kbd' }
     net.timelines.c1 = ok({ authors: { identities: [] }, history_generation: HISTORY_GENERATION,
       as_of_seq: 1,
+      observed_seq: 1,
       has_more: false,
       items: [
         { kind: 'topic', topic: topicSummaryItem('t-kbd', 'キーボード議題', topicMsg1) },
       ],
     })
-    net.topicMessages['c1:t-kbd'] = ok({ history_generation: HISTORY_GENERATION, as_of_seq: ([topicMsg1]).at(-1)?.created_seq ?? 0, messages: [topicMsg1], has_more: false })
+    net.topicMessages['c1:t-kbd'] = ok({ history_generation: HISTORY_GENERATION, as_of_seq: ([topicMsg1]).at(-1)?.created_seq ?? 0, observed_seq: ([topicMsg1]).at(-1)?.created_seq ?? 0, messages: [topicMsg1], has_more: false })
     net.topicSummaries['c1:t-kbd'] = ok({ history_generation: HISTORY_GENERATION,
       as_of_seq: 1,
+      observed_seq: 1,
       topic: topicSummaryItem('t-kbd', 'キーボード議題', topicMsg1),
     })
 
@@ -333,9 +340,10 @@ describe('Topic summary lines, TopicList and TopicView states', () => {
       ['c1', 't-1', m1],
       ['c2', 't-2', m2],
     ] as const) {
-      net.topicMessages[`${ch}:${tid}`] = ok({ history_generation: HISTORY_GENERATION, as_of_seq: ([msg]).at(-1)?.created_seq ?? 0, messages: [msg], has_more: false })
+      net.topicMessages[`${ch}:${tid}`] = ok({ history_generation: HISTORY_GENERATION, as_of_seq: ([msg]).at(-1)?.created_seq ?? 0, observed_seq: ([msg]).at(-1)?.created_seq ?? 0, messages: [msg], has_more: false })
       net.topicSummaries[`${ch}:${tid}`] = ok({ history_generation: HISTORY_GENERATION,
         as_of_seq: 1,
+        observed_seq: 1,
         topic: topicSummaryItem(tid, `トピック-${tid}`, msg),
       })
     }
@@ -377,6 +385,7 @@ describe('Topic summary lines, TopicList and TopicView states', () => {
     resolveC1Timeline(
       ok({ authors: { identities: [] }, history_generation: HISTORY_GENERATION,
         as_of_seq: 1,
+        observed_seq: 1,
         has_more: false,
         items: [
           { kind: 'topic', topic: topicSummaryItem('t-1', 'トピック-t-1', m1) },
@@ -412,6 +421,7 @@ describe('Topic summary lines, TopicList and TopicView states', () => {
     resolveC2Timeline(
       ok({ authors: { identities: [] }, history_generation: HISTORY_GENERATION,
         as_of_seq: 1,
+        observed_seq: 1,
         has_more: false,
         items: [
           { kind: 'topic', topic: topicSummaryItem('t-2', 'トピック-t-2', m2) },

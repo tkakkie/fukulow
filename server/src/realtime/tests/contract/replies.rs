@@ -24,7 +24,9 @@ impl Runner {
                 .seqs
                 .iter()
                 .flat_map(Seq::values)
-                .map(|seq| self.records[&(channel, seq)].clone())
+                .map(|seq| {
+                    crate::test_support::with_empty_reactions(self.records[&(channel, seq)].clone())
+                })
                 .collect::<Vec<_>>();
             assert!(Uuid::parse_str(page["history_generation"].as_str().unwrap()).is_ok());
             assert!(page["as_of_seq"].is_i64());
@@ -42,6 +44,7 @@ impl Runner {
                 .max();
             let expected = json!({
                 "history_generation": page["history_generation"], "as_of_seq": w, "root_id": root,
+                "observed_seq": self.recorded_position(channel),
                 "chain_version": version, "messages": records, "has_more": spec.expect.has_more
             });
             if status != spec.expect.status || page != expected {

@@ -7,7 +7,7 @@ import { deferred, topicClient } from './topic-test-helpers'
 const channel = 'c'
 const history_generation = '00000000-0000-4000-8000-000000000515'
 const list: ChannelList = { history_generation, channels: [] }
-const projection = { history_generation, as_of_seq: 7, items: [], has_more: false }
+const projection = { history_generation, as_of_seq: 7, observed_seq: 7, items: [], has_more: false }
 const page: TimelinePage = { ...projection, authors: { identities: [] } }
 const identities = [{ id: 'former-member', name: 'Author', deactivated: true }]
 

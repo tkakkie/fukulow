@@ -191,7 +191,7 @@ it('a cold child without a loaded root requests the root total through the same 
   const c = await client()
   const child = { ...reply(7), id: 'isolated-child', reply_root_id: 'isolated-root' }
   c.read.mockImplementationOnce(async (_channel, body) => ok({ history_generation: generation, as_of_seq: 20, counts: body.ids.map(id => ({ message_id: id, root_id: id, reply_count: 777 })) }))
-  c.listReplyChain.mockResolvedValueOnce(ok(replyPage({ history_generation: generation, as_of_seq: 20, root_id: 'isolated-root', messages: [child], has_more: false })))
+  c.listReplyChain.mockResolvedValueOnce(ok(replyPage({ history_generation: generation, as_of_seq: 20, observed_seq: 20, root_id: 'isolated-root', messages: [child], has_more: false })))
   await c.replies.open('A', child); await flush()
   expect(c.read).toHaveBeenLastCalledWith('A', { history_generation: generation, ids: ['isolated-root'] }, expect.any(AbortSignal))
   expect(c.counts.get('A')['isolated-root']).toBe(777)
@@ -240,14 +240,14 @@ it('Move refetches source and destination Topic counts once despite repeats', as
     const chain = [root('source'), reply(2, 'id1', 'source')]
     const before = source ? [...chain, resident] : [resident]
     const after = source ? [resident] : [...chain.map(m => ({ ...m, topic_id: topic, version: 11 })), resident]
-    const snapshot = (as_of_seq: number, messages: Message[]) => ok({ history_generation: generation, as_of_seq, messages, has_more: false })
+    const snapshot = (as_of_seq: number, messages: Message[]) => ok({ history_generation: generation, as_of_seq, observed_seq: as_of_seq, messages, has_more: false })
     c.topicsApi.listTimeline.mockImplementation(async () => ok({
       authors: { identities: [] },
-      history_generation: generation, as_of_seq: 10, items: [], has_more: false,
+      history_generation: generation, as_of_seq: 10, observed_seq: 10, items: [], has_more: false,
     }))
     c.topicsApi.listTopicMessages.mockResolvedValueOnce(snapshot(10, before)).mockResolvedValueOnce(snapshot(11, after))
     c.topicsApi.getTopicSummary.mockResolvedValue(ok({
-      history_generation: generation, as_of_seq: 11, topic: summary(topic, resident.created_seq, after.length),
+      history_generation: generation, as_of_seq: 11, observed_seq: 11, topic: summary(topic, resident.created_seq, after.length),
     }))
     const replies = createReplies(c.sync, { api: { listReplyChain: vi.fn() } })
     const started = deferred<void>(), pending = deferred<Result<ReplyCountPage>>()
@@ -275,7 +275,7 @@ it('Move refetches source and destination Topic counts once despite repeats', as
       const late = { ...moveEvent(9), destination_topic_id: 'source' }
       c.topicsApi.listTimeline.mockResolvedValueOnce(ok({
         authors: { identities: [] },
-        history_generation: generation, as_of_seq: 11, items: [], has_more: false,
+        history_generation: generation, as_of_seq: 11, observed_seq: 11, items: [], has_more: false,
       }))
       c.listMessages.mockResolvedValue(snapshot(11, []))
       c.handlers[0].onEvent(move)
@@ -398,7 +398,7 @@ it('Organization generation changes fence old count snapshots and converge below
   await vi.advanceTimersByTimeAsync(251)
   const signal = c.read.mock.calls.at(-1)![2]
   c.event(reply(403))
-  c.listMessages.mockResolvedValue(ok({ history_generation: nextGeneration, as_of_seq: 1,
+  c.listMessages.mockResolvedValue(ok({ history_generation: nextGeneration, as_of_seq: 1, observed_seq: 1,
     messages: [{ ...root(), history_generation: nextGeneration }], has_more: false }))
   c.sync.observeHistoryGeneration(nextGeneration); await flush()
   expect(signal.aborted).toBe(true)
@@ -441,7 +441,7 @@ it('Reply count snapshot expiry clears baseline evidence and floor and refetches
 
 it('a Reply count generation denial reuses Organization recovery and converges on a fresh lower baseline', async () => {
   const c = await client()
-  c.listMessages.mockResolvedValue(ok({ history_generation: nextGeneration, as_of_seq: 1,
+  c.listMessages.mockResolvedValue(ok({ history_generation: nextGeneration, as_of_seq: 1, observed_seq: 1,
     messages: [{ ...root(), history_generation: nextGeneration }], has_more: false }))
   c.read.mockResolvedValueOnce({ ok: false, kind: 'http', status: 409, error: 'history_generation_changed' })
     .mockResolvedValueOnce(ok({ ...page(1, 3), history_generation: nextGeneration }))
@@ -522,7 +522,7 @@ it('cold projections wait for latest history and a confirmed subscription before
   const watching = c.sync.watch('A'); await flush()
   expect(c.sync.get().channels.A.cursor).toBeNull()
   expect(read).not.toHaveBeenCalled()
-  latest.resolve(ok({ history_generation: generation, as_of_seq: 3, messages: [root(), reply(2), reply(3)], has_more: false }))
+  latest.resolve(ok({ history_generation: generation, as_of_seq: 3, observed_seq: 3, messages: [root(), reply(2), reply(3)], has_more: false }))
   await watching; await flush()
   expect(c.sync.get().channels.A.cursor).toBe(3)
   expect(read).not.toHaveBeenCalled()
@@ -546,7 +546,7 @@ it('C8 with an open panel waits for rewound latest history and resubscription be
   // Its projected root remains tracked after C8 releases the old panel history.
   expect(c.counts.get('A').id1).toBeNull()
   expect(c.read).toHaveBeenCalledTimes(starts)
-  latest.resolve(ok({ history_generation: generation, as_of_seq: 3, messages: [root(), reply(2), reply(3)], has_more: false })); await flush()
+  latest.resolve(ok({ history_generation: generation, as_of_seq: 3, observed_seq: 3, messages: [root(), reply(2), reply(3)], has_more: false })); await flush()
   expect(c.read).toHaveBeenCalledTimes(starts)
   c.read.mockResolvedValueOnce(ok(page(3, 53)))
   c.handlers.at(-1)!.onEvent({ type: 'subscribed', channel_id: 'A', caught_up_seq: 3, history_generation: generation }); await flush()
@@ -647,7 +647,7 @@ it('an open panel root takes priority over more than one batch of projected root
   c.read.mockReturnValueOnce(held.promise)
   c.project(Array.from({ length: 205 }, (_, i) => ({ ...root(), id: `a${i}` }))); await flush()
   const child = { ...reply(7), reply_root_id: 'z-panel' }
-  c.listReplyChain.mockResolvedValueOnce(ok(replyPage({ history_generation: generation, as_of_seq: 7, root_id: 'z-panel', messages: [child], has_more: false })))
+  c.listReplyChain.mockResolvedValueOnce(ok(replyPage({ history_generation: generation, as_of_seq: 7, observed_seq: 7, root_id: 'z-panel', messages: [child], has_more: false })))
   await c.replies.open('A', child); await flush()
   c.read.mockImplementation(async (_channel, body) => ok({ history_generation: generation, as_of_seq: 7, counts: body.ids.map(id => ({ message_id: id, root_id: id, reply_count: 8 })) }))
   const ids = c.read.mock.calls.at(-1)![1].ids
@@ -699,7 +699,7 @@ it('re-grant after A9 revoke discards a late pre-revoke Reply count response and
   c.sync.channelAccess.revoke('A')
   expect(c.counts.get('A')).toEqual({})
 
-  c.listMessages.mockResolvedValueOnce(ok({ history_generation: generation, as_of_seq: 5, messages: [root()], has_more: false }))
+  c.listMessages.mockResolvedValueOnce(ok({ history_generation: generation, as_of_seq: 5, observed_seq: 5, messages: [root()], has_more: false }))
   c.read.mockResolvedValueOnce(ok(page(5, 7)))
   c.sync.channelAccess.grant('A')
   await flush()

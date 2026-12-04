@@ -24,6 +24,7 @@ export const pageFor = (channelId: string, from: number, count: number, generati
     authors: { identities: [] },
     history_generation: generation,
     as_of_seq: from + count - 1,
+    observed_seq: from + count - 1,
     has_more: from > 1,
     items,
   }

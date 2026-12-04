@@ -22,6 +22,7 @@ describe('retained inactive projection windows (#1183)', () => {
         authors: { identities: [] },
         history_generation: GEN,
         as_of_seq: 10,
+        observed_seq: 10,
         has_more: true,
         items: [
           { kind: 'message' as const, message: channelMsg(ch, 8) },
@@ -55,6 +56,7 @@ describe('retained inactive projection windows (#1183)', () => {
       c.topicsApi.getTopicSummary.mockResolvedValueOnce(ok({
         history_generation: GEN,
         as_of_seq: 10,
+        observed_seq: 10,
         topic: { ...summary('T', 10, 3), latest_message: channelMsg('A', 10, 'T') },
       }))
       const replayed = channelMsg('A', 11)
@@ -300,6 +302,7 @@ describe('retained inactive projection windows (#1183)', () => {
         authors: { identities: [] },
         history_generation: GEN,
         as_of_seq: 2,
+        observed_seq: 2,
         has_more: false,
         items: [{ kind: 'message', message: channelMsg('A', 1) }, { kind: 'message', message: m2 }],
       }))
@@ -349,6 +352,7 @@ describe('retained inactive projection windows (#1183)', () => {
         authors: { identities: [] },
         history_generation: GEN,
         as_of_seq: 10,
+        observed_seq: 10,
         has_more: false,
         items: [
           { kind: 'message' as const, message: channelMsg(ch, 6) },
@@ -393,6 +397,7 @@ describe('retained inactive projection windows (#1183)', () => {
         authors: { identities: [] },
         history_generation: GEN,
         as_of_seq: 10,
+        observed_seq: 10,
         has_more: false,
         items: [
           { kind: 'message' as const, message: channelMsg(ch, 6) },
@@ -415,6 +420,7 @@ describe('retained inactive projection windows (#1183)', () => {
       c.topicsApi.getTopicSummary.mockResolvedValueOnce(ok({
         history_generation: GEN,
         as_of_seq: 11,
+        observed_seq: 11,
         topic: { ...summary('T2', 11, 4), latest_message: channelMsg('A', 11, 'T2') },
       }))
 
@@ -508,12 +514,14 @@ describe('retained inactive projection windows (#1183)', () => {
         authors: { identities: [] },
         history_generation: GEN,
         as_of_seq: 10,
+        observed_seq: 10,
         has_more: false,
         items: [],
       }))
       c.topicsApi.listTopics.mockResolvedValueOnce(ok({
         history_generation: GEN,
         as_of_seq: 10,
+        observed_seq: 10,
         has_more: false,
         topics: [{ ...summary('T_old', 9, 2), latest_message: channelMsg('A', 9, 'T_old') }],
       }))
@@ -534,6 +542,7 @@ describe('retained inactive projection windows (#1183)', () => {
       c.listMessages.mockResolvedValueOnce(ok({
         history_generation: GEN,
         as_of_seq: 12,
+        observed_seq: 12,
         has_more: false,
         messages: [channelMsg('A', 12)],
       }))
@@ -541,6 +550,7 @@ describe('retained inactive projection windows (#1183)', () => {
         authors: { identities: [] },
         history_generation: GEN,
         as_of_seq: 12,
+        observed_seq: 12,
         has_more: false,
         items: [{ kind: 'message', message: channelMsg('A', 12) }],
       }))
@@ -666,6 +676,7 @@ describe('retained inactive projection windows (#1183)', () => {
         authors: { identities: [] },
         history_generation: GEN,
         as_of_seq: 5,
+        observed_seq: 5,
         has_more: false,
         items: [
           { kind: 'topic', topic: { ...summary('T1', 3, 2), read_seq: 3, unread_count: 0, latest_message: channelMsg('c1', 3, 'T1') } },
@@ -720,6 +731,7 @@ describe('retained inactive projection windows (#1183)', () => {
             authors: { identities: [] },
             history_generation: GEN,
             as_of_seq: 5,
+            observed_seq: 5,
             has_more: false,
             items: [
               { kind: 'topic', topic: { ...summary('T1', 3, 2), latest_message: t1m3 } },
@@ -730,6 +742,7 @@ describe('retained inactive projection windows (#1183)', () => {
       c.topicsApi.getTopicSummary.mockResolvedValue(ok({
         history_generation: GEN,
         as_of_seq: 6,
+        observed_seq: 6,
         topic: { ...summary('T1', 3, 2), latest_message: { ...t1m3, body: 'refreshed' } },
       }))
 
@@ -812,6 +825,7 @@ describe('retained inactive projection windows (#1183)', () => {
     const summarySpy = vi.fn(async (ch: string, topicId: string): Promise<Result<TopicSummaryResponse>> => ok({
       history_generation: GEN,
       as_of_seq: 5,
+      observed_seq: 5,
       topic: { ...summary(topicId, topicId === 'T1' ? 3 : 5, 2), read_seq: 5, unread_count: 0, latest_message: channelMsg(ch, topicId === 'T1' ? 3 : 5, topicId) },
     }))
     const session = createSession({
@@ -829,6 +843,7 @@ describe('retained inactive projection windows (#1183)', () => {
         authors: { identities: [] },
         history_generation: GEN,
         as_of_seq: 5,
+        observed_seq: 5,
         has_more: false,
         items: [
           { kind: 'topic', topic: { ...summary('T1', 3, 2), read_seq: 1, unread_count: 1, latest_message: channelMsg('c1', 3, 'T1') } },
@@ -882,6 +897,7 @@ describe('retained inactive projection windows (#1183)', () => {
             authors: { identities: [] },
             history_generation: GEN,
             as_of_seq: 5,
+            observed_seq: 5,
             has_more: false,
             items: [{ kind: 'topic', topic: { ...summary('T1', 5, 2), latest_message: deletedLatest } }],
           })
@@ -889,6 +905,7 @@ describe('retained inactive projection windows (#1183)', () => {
       c.topicsApi.getTopicSummary.mockResolvedValueOnce(ok({
         history_generation: GEN,
         as_of_seq: 6,
+        observed_seq: 6,
         topic: { ...summary('T1', 3, 1), latest_message: olderSurviving },
       }))
 
@@ -940,6 +957,7 @@ describe('retained inactive projection windows (#1183)', () => {
             authors: { identities: [] },
             history_generation: GEN,
             as_of_seq: 5,
+            observed_seq: 5,
             has_more: false,
             items: [
               { kind: 'topic', topic: { ...summary('T1', 3, 1), latest_message: onlyMsg } },
@@ -989,7 +1007,7 @@ describe('retained inactive projection windows (#1183)', () => {
       { ...record(1, 'dm1'), id: 'dm1-m1', body: 'first dm', sender: 'peer' },
       { ...record(2, 'dm1'), id: 'dm1-m2', body: 'second dm', sender: 'peer' },
     ]
-    net.pages.dm1 = ok({ history_generation: GEN, as_of_seq: 2, has_more: false, messages: dmMsgs })
+    net.pages.dm1 = ok({ history_generation: GEN, as_of_seq: 2, observed_seq: 2, has_more: false, messages: dmMsgs })
     net.timelines.c1 = ok(pageFor('c1', 1, 2))
     const session = createSession({
       selfId: 'me',
@@ -1079,6 +1097,7 @@ describe('retained inactive projection windows (#1183)', () => {
     const summarySpy = vi.fn(async (ch: string, topicId: string): Promise<Result<TopicSummaryResponse>> => ok({
       history_generation: GEN,
       as_of_seq: 7,
+      observed_seq: 7,
       topic: { ...summary(topicId, topicId === 'T1' ? 3 : 7, 3), read_seq: 5, unread_count: topicId === 'T2' ? 1 : 0, latest_message: channelMsg(ch, topicId === 'T1' ? 3 : 7, topicId) },
     }))
     const timelineSpy = vi.fn(opts.topicsApi!.listTimeline)
@@ -1097,6 +1116,7 @@ describe('retained inactive projection windows (#1183)', () => {
         authors: { identities: [] },
         history_generation: GEN,
         as_of_seq: 5,
+        observed_seq: 5,
         has_more: false,
         items: [
           { kind: 'topic', topic: { ...summary('T1', 3, 2), read_seq: 3, unread_count: 0, latest_message: channelMsg('c1', 3, 'T1') } },
@@ -1171,6 +1191,7 @@ describe('retained inactive projection windows (#1183)', () => {
             authors: { identities: [] },
             history_generation: GEN,
             as_of_seq: 5,
+            observed_seq: 5,
             has_more: false,
             items: [
               { kind: 'topic', topic: { ...summary('T1', 3, 1), latest_message: onlyMsg } },

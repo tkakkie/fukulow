@@ -80,7 +80,13 @@ async fn topic_ack_history_live_reconnect_and_shared_gap_payloads_are_identical(
     .await;
     let history: Value =
         serde_json::from_slice(&to_bytes(history.into_body(), 32 * 1024).await.unwrap()).unwrap();
-    assert_eq!(history["messages"], json!([first, second]));
+    assert_eq!(
+        history["messages"],
+        json!(
+            [&first, &second]
+                .map(|message| crate::test_support::with_empty_reactions(message.clone()))
+        )
+    );
     assert_eq!(topic_send(&f, &f.token, f.channel, first_key).await, first);
     f.state.message_delivery.flush().await;
     silent(&mut live).await;

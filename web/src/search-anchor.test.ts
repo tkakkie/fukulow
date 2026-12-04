@@ -9,7 +9,7 @@ import { flushSearch, messageTimeline, searchTimelineFixture } from './search-ma
 
 const generation = record(1).history_generation
 const page = (messages: Message[], as_of_seq: number, has_more = false) =>
-  ({ ok: true as const, data: { history_generation: generation, as_of_seq, messages, has_more } })
+  ({ ok: true as const, data: { history_generation: generation, as_of_seq, observed_seq: as_of_seq, messages, has_more } })
 const target = { channelId: 'A', messageId: 'id40', createdSeq: 40 }
 
 function client(read: (query?: ListMessagesQuery) => Promise<Result<MessagePage>>, base = 100,
@@ -23,7 +23,7 @@ function client(read: (query?: ListMessagesQuery) => Promise<Result<MessagePage>
         if (!signal || !query) return options.topicsApi!.listTimeline(channel, query)
         if (query.limit === 1 && query.as_of_seq === undefined) {
           const { generation, watermark } = snapshot()
-          return ok({ authors: { identities: [] }, history_generation: generation, as_of_seq: watermark, items: [], has_more: false })
+          return ok({ authors: { identities: [] }, history_generation: generation, as_of_seq: watermark, observed_seq: watermark, items: [], has_more: false })
         }
         const result = await read({ history_generation: query.history_generation, as_of_seq: query.as_of_seq, limit: query.limit,
           ...(query.before_position !== undefined ? { before_seq: query.before_position } : { after_seq: query.after_position }) })
@@ -228,7 +228,7 @@ it.each(['generation change', 'cursor clamp'])('reopens the result after a %s an
   let readGeneration = generation
   let watermark = 100
   const currentPage = (messages: Message[], has_more = false) => ok({
-    history_generation: readGeneration, as_of_seq: watermark, has_more,
+    history_generation: readGeneration, as_of_seq: watermark, observed_seq: watermark, has_more,
     messages: messages.map(message => ({ ...message, history_generation: readGeneration })),
   })
   const read = vi.fn(async (query?: ListMessagesQuery) => {
@@ -259,7 +259,7 @@ it.each(['generation change', 'cursor clamp'])('reopens the result after a %s an
         channels: baseline.data.channels.map(row => ({ ...row, history_generation: readGeneration, as_of_seq: watermark, read_seq: watermark })),
       })
     }
-    net.timelines.A = ok({ authors: { identities: [] }, history_generation: readGeneration, as_of_seq: watermark, has_more: false,
+    net.timelines.A = ok({ authors: { identities: [] }, history_generation: readGeneration, as_of_seq: watermark, observed_seq: watermark, has_more: false,
       items: [{ kind: 'message', message: { ...record(80), history_generation: readGeneration } }],
     })
     if (reset === 'generation change') session.sync.observeHistoryGeneration(changedGeneration)
@@ -698,7 +698,7 @@ it('a Topic opened from Search keeps its displayed rows across A9 revoke and his
 
     // Re-grant reloads fresh Topic rows.
     phase = 'post'
-    net.timelines.A = ok({ authors: { identities: [] }, history_generation: generation, as_of_seq: 200, items: [], has_more: false })
+    net.timelines.A = ok({ authors: { identities: [] }, history_generation: generation, as_of_seq: 200, observed_seq: 200, items: [], has_more: false })
     net.event({ type: 'channel_access_gained', channel_id: 'A' })
     await flushSearch()
     net.subscribed('A', 200)

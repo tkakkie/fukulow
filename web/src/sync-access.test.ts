@@ -161,12 +161,12 @@ it('re-grant after A9 revoke resets sync history and discards a late pre-revoke 
     const freshLatest = client.allEffects.filter(e => e.type === 'fetch_history' && e.channel === 'A' && e.page === 'latest').at(-1)!
     expect(freshLatest).toBeDefined()
     const resolveFetch = (effect: typeof freshLatest, result: unknown) => (effect.resolve as (r: unknown) => void)(result)
-    resolveFetch(freshLatest, { ok: true, data: { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 110, messages: [record(110)], has_more: false } })
+    resolveFetch(freshLatest, { ok: true, data: { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 110, observed_seq: 110, messages: [record(110)], has_more: false } })
     await flush()
     expect(client.sync.getTimeline('A').get().messages.map(m => m.id)).toEqual(['id110'])
 
     // Late pre-revoke response is discarded after re-grant.
-    resolveFetch(preRevokeOlder, { ok: true, data: { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 100, messages: [record(99)], has_more: false } })
+    resolveFetch(preRevokeOlder, { ok: true, data: { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 100, observed_seq: 100, messages: [record(99)], has_more: false } })
     await flush()
     expect(client.sync.getTimeline('A').get().messages.map(m => m.id)).toEqual(['id110'])
   } finally {
@@ -205,7 +205,7 @@ it('an already-in-flight gap-fill page is discarded across A9 revoke and across 
     client.sync.channelAccess.grant('A')
     await flush()
     const freshLatest1 = client.allEffects.filter(e => e.type === 'fetch_history' && e.channel === 'A' && e.page === 'latest').at(-1)!
-    resolveFetch(freshLatest1, { ok: true, data: { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 100, messages: [record(100)], has_more: false } })
+    resolveFetch(freshLatest1, { ok: true, data: { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 100, observed_seq: 100, messages: [record(100)], has_more: false } })
     await flush()
     await client.feed({ history_generation: '00000000-0000-4000-8000-000000000515', type: 'subscribed', channel_id: 'A', caught_up_seq: 100 })
     await client.feed({ type: 'message', kind: 'create', seq: 105, channel: 'A', message: record(105) })
@@ -218,7 +218,7 @@ it('an already-in-flight gap-fill page is discarded across A9 revoke and across 
     client.sync.channelAccess.grant('A')
     await flush()
     const freshLatest2 = client.allEffects.filter(e => e.type === 'fetch_history' && e.channel === 'A' && e.page === 'latest').at(-1)!
-    resolveFetch(freshLatest2, { ok: true, data: { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 120, messages: [record(120)], has_more: false } })
+    resolveFetch(freshLatest2, { ok: true, data: { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 120, observed_seq: 120, messages: [record(120)], has_more: false } })
     await flush()
     expect(client.sync.getTimeline('A').get().messages.map(m => m.id)).toEqual(['id120'])
 
@@ -334,7 +334,7 @@ it('a late send refusal during the A9-C9 interval keeps the pending row frozen u
     const freshLatest = gainClient.allEffects.filter(e => e.type === 'fetch_history' && e.channel === 'A' && e.page === 'latest').at(-1)!
     ;(freshLatest.resolve as (r: unknown) => void)({
       ok: true,
-      data: { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 110, messages: [record(110)], has_more: false },
+      data: { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 110, observed_seq: 110, messages: [record(110)], has_more: false },
     })
     await flush()
 
@@ -364,7 +364,7 @@ it('repeated revoke and gain cycles remove completed and dropped requests from R
       client.sync.channelAccess.revoke('A')
       resolveEffect(staleOlder, {
         ok: true,
-        data: { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 100 + cycle, messages: [record(90 + cycle)], has_more: true },
+        data: { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 100 + cycle, observed_seq: 100 + cycle, messages: [record(90 + cycle)], has_more: true },
       })
       await flush()
       expect(client.sync.requestCount()).toBe(0)
@@ -374,7 +374,7 @@ it('repeated revoke and gain cycles remove completed and dropped requests from R
       const freshLatest = client.allEffects.filter(e => e.type === 'fetch_history' && e.channel === 'A' && e.page === 'latest').at(-1)!
       resolveEffect(freshLatest, {
         ok: true,
-        data: { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 100 + cycle, messages: [record(100 + cycle)], has_more: true },
+        data: { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 100 + cycle, observed_seq: 100 + cycle, messages: [record(100 + cycle)], has_more: true },
       })
       await flush()
       expect(client.sync.requestCount()).toBe(0)

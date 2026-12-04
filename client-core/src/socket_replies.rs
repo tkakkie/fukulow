@@ -65,7 +65,10 @@ impl SocketReplies {
                 "subscription_limit" => (*id, Reply::SubscriptionLimit),
                 _ => return Route::Sync(None),
             },
-            ServerEvent::Error { .. } | ServerEvent::Message { .. } | ServerEvent::Move(_) => {
+            ServerEvent::Error { .. }
+            | ServerEvent::Message { .. }
+            | ServerEvent::Move(_)
+            | ServerEvent::Reaction(_) => {
                 return Route::Sync(None);
             }
             ServerEvent::ActivityReady

@@ -56,6 +56,7 @@ impl<'a> MessageDelta<'a> {
             reply_to,
             reply_root_id,
             mentions,
+            ..
         } = message;
         Self {
             history_generation: *history_generation,

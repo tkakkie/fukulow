@@ -18,7 +18,7 @@ function setup() {
   const lookup = vi.fn<typeof lookupAuthors>(() => new Promise(resolve => { finishes.push(resolve) }))
   const authors = createAuthors('org', vi.fn(), vi.fn(), lookup)
   const stop = watchAuthorScope(session.channels, session.sync, authors)
-  net.pages.c1 = ok({ history_generation: historyGeneration, as_of_seq: 1, has_more: false, messages: [record(1, 'c1')] })
+  net.pages.c1 = ok({ history_generation: historyGeneration, as_of_seq: 1, observed_seq: 1, has_more: false, messages: [record(1, 'c1')] })
   net.socket.onReady()
   net.lists[0].resolve(ok({ history_generation: historyGeneration, channels: [channel('c1'), channel('c2')] }))
   return {

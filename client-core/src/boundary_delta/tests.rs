@@ -113,7 +113,7 @@ fn load_older_splices_prepend_and_trim_the_main_window_tail() -> serde_json::Res
     let page = |request: &Value, first, last, has_more| {
         json!({
             "type": "history_result", "request": request,
-            "page": { "history_generation": id, "as_of_seq": as_of, "has_more": has_more,
+            "page": { "history_generation": id, "as_of_seq": as_of, "observed_seq": as_of, "has_more": has_more,
                 "messages": (first..=last).map(|seq| message(seq, seq)).collect::<Vec<_>>() }
         })
     };
@@ -367,7 +367,7 @@ fn deltas_omit_unchanged_arrays_reuse_messages_and_intern_bodies_once() -> Resul
         message
     };
     let history = step(
-        json!({"type":"history_result", "request":3, "page":{"history_generation":Uuid::nil(),"as_of_seq":1,"messages":[message(1)], "has_more":false}}),
+        json!({"type":"history_result", "request":3, "page":{"history_generation":Uuid::nil(),"as_of_seq": 1, "observed_seq": 1,"messages":[message(1)], "has_more":false}}),
     )?;
     assert_eq!(history["bodies"], json!(["one body"]));
     assert_eq!(
