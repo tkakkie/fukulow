@@ -214,3 +214,11 @@ export function controllerClient(overrides: Partial<SyncOptions> = {}, withTopic
   }
   return client
 }
+
+export async function ready(client: ReturnType<typeof controllerClient>) {
+  await client.feed({ type: 'session_start' })
+  await client.feed({ type: 'connection_ready' })
+  const history = (await client.feed({ type: 'watch', channel: 'A' })).find(e => e.type === 'fetch_history')!
+  await client.feed({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([record(100)]).at(-1)?.created_seq ?? 0, type: 'history_result', respond_to: history, messages: [record(100)], has_more: true })
+  await client.feed({ history_generation: '00000000-0000-4000-8000-000000000515', type: 'subscribed', channel: 'A', caught_up_seq: 100 })
+}
