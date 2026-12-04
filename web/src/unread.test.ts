@@ -1062,10 +1062,15 @@ it('channel list 503 retry is not bypassed by a refresh queued during the failed
     await flush()
     expect(listChannels).toHaveBeenCalledOnce()
     c.rows.push(row({ id: 'B' }))
-    await c.unread.refresh()
+    await c.sync.watch('B')
+    await flush()
+    const onChange = vi.fn()
+    c.unread.subscribe(onChange, 'B')
     failed.resolve({ ok: false, kind: 'network', retryAfterMs: 5000 })
     await pending
 
+    expect(c.unread.get('B')).toMatchObject({ error: true, unreadCount: null })
+    expect(onChange).toHaveBeenCalledOnce()
     await vi.advanceTimersByTimeAsync(4999)
     expect(listChannels).toHaveBeenCalledOnce()
     expect(c.unread.get('A').unreadCount).toBeNull()
@@ -1073,6 +1078,60 @@ it('channel list 503 retry is not bypassed by a refresh queued during the failed
     expect(listChannels).toHaveBeenCalledTimes(2)
     expect(c.unread.get('A').unreadCount).toBe(3)
     expect(c.unread.get('B').unreadCount).toBe(3)
+  } finally { await c.sync.close() }
+})
+it('queued list waits for Retry-After after a Channel fence', async () => {
+  const c = unreadClient()
+  try {
+    await c.boot()
+    const visit = await c.enter()
+    const { listChannels } = c.unreadApi
+    const failed = deferred<Result<ChannelList>>()
+    listChannels.mockClear()
+    listChannels.mockReturnValueOnce(failed.promise)
+    const pending = c.unread.refresh()
+    await flush()
+    expect(listChannels).toHaveBeenCalledOnce()
+    const before = c.unread.get('A').generation
+    c.unread.leave(visit)
+    expect(c.unread.get('A').generation).not.toBe(before)
+    await c.unread.refresh()
+    failed.resolve({ ok: false, kind: 'network', retryAfterMs: 5000 })
+    await pending
+
+    await vi.advanceTimersByTimeAsync(4999)
+    expect(listChannels).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(listChannels).toHaveBeenCalledTimes(2)
+    expect(c.unread.get('A').unreadCount).toBe(3)
+  } finally { await c.sync.close() }
+})
+it('queued discovery reports missing baselines during a 503', async () => {
+  const c = unreadClient()
+  try {
+    const { listChannels } = c.unreadApi
+    const failed = deferred<Result<ChannelList>>()
+    listChannels.mockReturnValueOnce(failed.promise)
+    await c.sync.start()
+    await flush()
+    expect(listChannels).toHaveBeenCalledOnce()
+    expect(c.unread.get('A').generation).toBeNull()
+    await c.sync.watch('A')
+    await flush()
+    const onChange = vi.fn(() => {
+      if (c.unread.get('A').error) void c.unread.refresh()
+    })
+    c.unread.subscribe(onChange, 'A')
+    failed.resolve({ ok: false, kind: 'network', retryAfterMs: 5000 })
+    await flush()
+
+    expect(c.unread.get('A')).toMatchObject({ error: true, unreadCount: null })
+    expect(onChange).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(4999)
+    expect(listChannels).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(listChannels).toHaveBeenCalledTimes(2)
+    expect(c.unread.get('A')).toMatchObject({ error: false, unreadCount: 3 })
   } finally { await c.sync.close() }
 })
 it('Channel-list network failures retry once per backoff and close cancels their timers', async () => {
