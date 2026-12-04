@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { planFacts } from './plan.ts';
+import { assertPlantedCost, planFacts } from './plan.ts';
 
 const root = {'Node Type': 'Nested Loop', 'Actual Rows': 1, 'Actual Loops': 1, 'Shared Hit Blocks': 35, 'Shared Read Blocks': 2};
 const lookup = {'Node Type': 'Index Only Scan', 'Index Name': 'message_search_terms_lookup',
@@ -22,4 +22,15 @@ test('shared buffers and heap fetches are report-only', () => {
   assert.equal(a.shape, b.shape);
   assert.deepEqual([a.sharedHit, a.sharedRead, a.heapFetches], [35, 2, 3]);
   assert.deepEqual([b.sharedHit, b.sharedRead, b.heapFetches], [90, 7, 9]);
+});
+
+test('lookup rows sum every executed lookup row for the planted-cost guard', () => {
+  assert.equal(plan().lookupRows, 1);
+  assert.equal(plan({...lookup, 'Actual Rows': 27, 'Actual Loops': 5}).lookupRows, 135);
+});
+
+test('the planted-cost guard stops P when the many arm does not read K more lookup rows', () => {
+  assert.doesNotThrow(() => assertPlantedCost({lookupRows: 10}, {lookupRows: 138}, 128));
+  assert.throws(() => assertPlantedCost({lookupRows: 10}, {lookupRows: 137}, 128), /not on the page path/);
+  assert.throws(() => assertPlantedCost({lookupRows: 10}, {lookupRows: 12}, 128), /not on the page path/);
 });

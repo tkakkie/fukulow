@@ -4,9 +4,10 @@ import { join } from 'node:path';
 import { save } from '../bench.ts';
 import { readFixture, rlsAssertions, seedArm } from './fixture.ts';
 import { capturePlan, checkPage } from './page.ts';
+import { assertPlantedCost } from './plan.ts';
 import { clone, database } from './cluster.ts';
 import { measureBlock, preBlockGuard } from './block.ts';
-import type { Pair } from './arms.ts';
+import { expectedTermRows, type Pair } from './arms.ts';
 import { arms, queries, type Arm, type Design } from './design.ts';
 import { flagged } from './judge.ts';
 import { armStats, confidenceIntervals, ratios, type Block } from './samples.ts';
@@ -37,7 +38,7 @@ export async function runPair(client: string, pair: Pair, blocks: Arm[], design:
     const rls = rlsAssertions(db.app);
     onStage('fixture');
     const counts = readFixture(db.owner, spec, design);
-    assert.equal(seedResult.termRows, 5 * counts.messages);
+    assert.equal(seedResult.termRows, expectedTermRows(spec, counts.messages));
     const page = checkPage(db.app, path.page, query);
     const fingerprints = pair.id === 'V' ?
       {messages: counts.wholeBodyFingerprint, terms: readTermFingerprint(db.owner)} : null;
@@ -55,6 +56,12 @@ export async function runPair(client: string, pair: Pair, blocks: Arm[], design:
     assert.equal(few.seed.termRows, many.seed.termRows, 'Term-table row counts differ');
   }
   if (pair.id === 'A/A') assert.equal(few.counts.wholeBodyFingerprint, many.counts.wholeBodyFingerprint);
+  if (pair.id === 'P') {
+    // A setup failure, before any sample: a query change must not silently remove P's planted cost.
+    const [fewPlan, manyPlan] = fixtures.map(fixture => capturePlan(database(client, fixture.name).app, path.page, fixture.page.tx));
+    save(join(directory, 'planted-cost.json'), {few: fewPlan.lookupRows, many: manyPlan.lookupRows, k: pair.many.candidates});
+    assertPlantedCost(fewPlan, manyPlan, pair.many.candidates);
+  }
   const checkVVisibility = (phase: 'before' | 'after') => {
     onStage('fixture');
     const visibility = arms.map(arm => {

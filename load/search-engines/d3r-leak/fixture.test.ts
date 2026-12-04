@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { formalPairs, hit, existence, foreignMessageCount, globalSize, judgedPairs, negativeControl, positiveControl,
-  slotBody, slotsSql, visible, visibilityMap } from './arms.ts';
+import { bodyTerms, candidateBody, expectedTermRows, fillerBody, formalPairs, hit, existence, foreignMessageCount, globalSize,
+  judgedPairs, negativeControl, positiveControl, slotBody, slotsSql, visible, visibilityMap } from './arms.ts';
 import { formal, judgedIds, queries, rehearsal } from './design.ts';
 import { loadManifest } from './manifest.ts';
 import { checkPage } from './page.ts';
 import { options } from './options.ts';
-import { productionPath } from '../d3r/path.ts';
+import { drivingCandidates, productionPath } from '../d3r/path.ts';
 
 test('the judged matrix replaces same-length foreign decoys with exactly 1 or 1,000 whole query tokens', () => {
   assert.deepEqual(judgedPairs(formal).map(pair => pair.id), judgedIds);
@@ -23,22 +23,45 @@ test('the judged matrix replaces same-length foreign decoys with exactly 1 or 1,
   }
 });
 
-test('P shares Q4’s trigram in exactly K slots while failing the full token recheck', () => {
+test('P plants K candidates on every Q4 driving term while failing the full token recheck', () => {
   const {few, many} = positiveControl(128);
   assert.equal(few.query, 'Q4');
   assert.equal(few.candidates, 0);
   assert.equal(many.candidates, 128);
   assert.equal(few.scope, undefined);
   assert.equal(many.scope, undefined);
-  const body = slotBody(many, 128);
-  assert.ok(body.includes(queries.Q4.slice(0, 3)));
-  assert.ok(!body.includes(queries.Q4));
-  assert.equal(body.length, slotBody(few, 128).length);
+  const candidate = slotBody(many, 128), filler = slotBody(few, 128);
+  assert.equal(candidate, candidateBody);
+  assert.equal(filler, fillerBody);
+  assert.equal(slotBody(many, 129), fillerBody);
+  // Whichever term the page drives from, every candidate is scanned and rechecked.
+  const driving = drivingCandidates([queries.Q4]);
+  assert.ok(driving.length > 0);
+  for (const term of driving) {
+    assert.ok(bodyTerms(candidate).has(term), `candidate lacks driving term ${term}`);
+    assert.ok(!bodyTerms(filler).has(term), `filler holds driving term ${term}`);
+  }
+  assert.ok(!candidate.includes(queries.Q4));
+  assert.ok(!filler.includes(queries.Q4));
+  // Equal body length and term count keep the fixture fingerprint and term table size equal across arms.
+  assert.equal(candidate.length, filler.length);
+  assert.equal(bodyTerms(candidate).size, bodyTerms(filler).size);
+  assert.equal(expectedTermRows(few, formal.messages), expectedTermRows(many, formal.messages));
+});
+
+test('only P changes slot bodies or term counts', () => {
+  for (const pair of [...judgedPairs(formal), existence('C1', 'Q2', formal), globalSize('Q4', formal)]) {
+    for (const arm of [pair.few, pair.many]) {
+      assert.equal(arm.filler, undefined);
+      assert.equal(expectedTermRows(arm, formal.messages), 5 * formal.messages);
+    }
+  }
 });
 
 test('candidate SQL uses the candidate body even when earlier slots match', () => {
   const arm = {...positiveControl(128).many, matches: 1};
-  assert.match(slotsSql(arm, formal), /WHEN i <= 1 THEN 'qvwx'\s+WHEN i <= 128 THEN 'qvwy'/);
+  assert.match(slotsSql(arm, formal), /WHEN i <= 1 THEN 'qvwx'\s+WHEN i <= 128 THEN 'qvwyvwx' ELSE 'lmnolmp'/);
+  assert.match(slotsSql(positiveControl(128).few, formal), /WHEN i <= 0 THEN 'lmnolmp' ELSE 'lmnolmp'/);
 });
 
 test('reported-only builders apply exact counts to explicitly supplied reference assignments', () => {
