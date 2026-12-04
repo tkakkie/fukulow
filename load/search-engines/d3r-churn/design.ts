@@ -10,7 +10,7 @@ export const db = 'fukulow';
 export const modelLabel = 'W2 MODEL';
 export const sampleSeconds = 300;
 export const full = { rows: 1_000_000, rate: 50, sendSeconds: 3600, modelSeconds: 3600, idleSeconds: 1800,
-  editPercent: 10, deletePercent: 5, modelSessions: 8, clients: 5, transactions: 20, seed } as const;
+  editPercent: 10, deletePercent: 5, modelSessions: 16, clients: 5, transactions: 20, seed } as const;
 export const appSettings = { FUKULOW_SEARCH_ENGINE: 'disabled', FUKULOW_ADDR: '0.0.0.0:8080', FUKULOW_COOKIE_SECURE: 'false',
   FUKULOW_SEND_BURST: '1000000', FUKULOW_SEND_REFILL_PER_SECOND: '1000000' };
 export const sessionOverrides = { sqlApp: { jit: 'off', statement_timeout: '10s' },

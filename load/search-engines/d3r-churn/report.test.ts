@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { full, modelLabel, queries, sampleSeconds, stages } from './design.ts';
+import { modelTiming } from './model-timing.ts';
 import { report, reportText, type Evidence, type Exit } from './report.ts';
 import { runStages, snapshots } from './sequence.ts';
 
@@ -83,6 +84,38 @@ test('missing W1 drop telemetry is descriptive and leaves a sustained run valid'
   const result = report('formal', full.rows, values, exit);
   assert.equal(result.status, stages.formal);
   assert.deepEqual(result.send?.dropTelemetry, values.send!.dropTelemetry);
+});
+
+test('W2 MODEL timing rolls up as a diagnostic and has no effect on completion or validity', () => {
+  const values = evidence();
+  const baseline = report('rehearsal', full.rows, values, exit);
+  const timing = modelTiming(1000, full.modelSeconds, full.modelSessions);
+  timing.dispatch('Delete', 300_970, 301_000)(301_100);
+  timing.dispatch('Delete', 302_000, 302_050)(302_250);
+  values.modelTiming = timing.finish(3_601_000);
+  const result = report('rehearsal', full.rows, values, exit);
+  const diagnostic = result.modelTimingDiagnostic!;
+  assert.equal(result.status, baseline.status);
+  assert.deepEqual(result.invalid, baseline.invalid);
+  assert.deepEqual(result.findings, baseline.findings);
+  assert.deepEqual(result.execution, baseline.execution);
+  assert.deepEqual(result.model, baseline.model);
+  assert.equal(diagnostic.intervals.length, 12);
+  assert.equal(diagnostic.intervals[0].operations.Delete.count, 0);
+  assert.deepEqual(diagnostic.intervals[1], {fromSecond: 300, toSecond: 600, saturatedMs: 0, operations: {
+    Edit: {count: 0, peakLatencyP95Ms: null, maxLatencyMs: null, peakLatenessP95Ms: null, maxLatenessMs: null},
+    Delete: {count: 2, peakLatencyP95Ms: 200, maxLatencyMs: 200, peakLatenessP95Ms: 50, maxLatenessMs: 50},
+  }});
+  const text = reportText(result, '/evidence/report.json');
+  assert.match(text, /W2 MODEL DIAGNOSTIC \(16 sessions, 3600\.0 of 3600 s observed\)/);
+  assert.match(text, /300–600 s.*Delete 2 ops, latency p95\/max 200\.0\/200\.0 ms, lateness p95\/max 50\.0\/50\.0 ms/);
+
+  values.model!.achieved.delete--;
+  values.model!.achieved.total--;
+  const incomplete = report('rehearsal', full.rows, values, exit);
+  assert.equal(incomplete.status, 'INVALID');
+  assert.deepEqual(incomplete.invalid, ['Missing or incomplete W2 MODEL workload evidence']);
+  assert.deepEqual(incomplete.modelTimingDiagnostic, diagnostic);
 });
 
 test('an aborted W1 Search reports later stages as NOT RUN in JSON and text', () => {
