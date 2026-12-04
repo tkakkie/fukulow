@@ -17,7 +17,7 @@ export function enableForceRls(stack: Stack) {
   stack.sql(countRelations.map(name => `ALTER TABLE public.${name} FORCE ROW LEVEL SECURITY;`).join('\n'));
 }
 
-export function queryInputs(stack: Stack, data: Fixture, sql: string) {
+export function queryInputs(stack: Pick<Stack, 'sql'>, data: Pick<Fixture, 'organization' | 'channels'>, sql: string) {
   const organization = uuid(data.organization);
   // slice5.seed creates only active public Channels in this Organization. Use the product's
   // Channel order and the Part D reader's Member identity (the same Account also reads the other Organization).
@@ -41,7 +41,10 @@ export function queryInputs(stack: Stack, data: Fixture, sql: string) {
   const prepare = `PREPARE list_counts(uuid, uuid, bigint, uuid[]) AS\n${sql};`;
   const execute = `EXECUTE list_counts(${values.map(value => `'${value}'`).join(', ')});`;
   const bindings = bindNames.flatMap((name, i) => ['-D', `${name}=${values[i]}`]);
-  const benchSql = sql.replace(/\$([1-4])\b/g, (_, parameter: string) => ':' + bindNames[Number(parameter) - 1]);
+  const benchSql = sql.replace(/\$(\d+)/g, (_, parameter: string) => {
+    if (!/^[1-4]$/.test(parameter)) throw new Error(`Unexpected parameter $${parameter}`);
+    return ':' + bindNames[Number(parameter) - 1];
+  });
   const bench = `-- DIAGNOSTIC / NOT EVIDENCE
 BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
 SELECT set_config('fukulow.organization_id', :org, true);
@@ -56,7 +59,8 @@ type Inputs = ReturnType<typeof queryInputs>;
 export const roleCheck = (organization: string) => `SELECT json_build_object(
   'sessionUser', session_user, 'currentUser', current_user, 'rowSecurity', current_setting('row_security'),
   'organization', fukulow_current_org(), 'isolation', current_setting('transaction_isolation'),
-  'readOnly', current_setting('transaction_read_only'),
+  'readOnly', current_setting('transaction_read_only'), 'statementTimeout', current_setting('statement_timeout'),
+  'jit', current_setting('jit'),
   'foreignChannels', (SELECT count(*) FROM channels WHERE organization_id <> '${uuid(organization)}'),
   'tables', (SELECT json_agg(json_build_object('name', relname, 'force', relforcerowsecurity, 'active', row_security_active(oid))
     ORDER BY relname) FROM pg_class WHERE relnamespace = 'public'::regnamespace
@@ -65,10 +69,12 @@ export const roleCheck = (organization: string) => `SELECT json_build_object(
 export function checkRole(raw: string, organization: string) {
   const state = JSON.parse(raw) as {
     sessionUser: string; currentUser: string; rowSecurity: string; organization: string;
-    isolation: string; readOnly: string; foreignChannels: number; tables: { force: boolean; active: boolean }[];
+    isolation: string; readOnly: string; statementTimeout: string; jit: string; foreignChannels: number;
+    tables: { force: boolean; active: boolean }[];
   };
   if (state.sessionUser !== appRole || state.currentUser !== appRole || state.organization !== organization ||
     state.rowSecurity !== 'on' || state.isolation !== 'repeatable read' || state.readOnly !== 'on' ||
+    state.statementTimeout !== '10s' || state.jit !== 'off' ||
     state.foreignChannels !== 0 || state.tables.length !== countRelations.length ||
     state.tables.some(table => !table.force || !table.active)) throw new Error('Runtime role, RLS or transaction context differs');
   return state;
@@ -76,6 +82,13 @@ export function checkRole(raw: string, organization: string) {
 
 const explain = 'EXPLAIN (ANALYZE, BUFFERS, TIMING, VERBOSE, SETTINGS, FORMAT JSON)';
 const timed = (query: string) => `\\timing on\n${query}\n\\timing off`;
+
+export function autoExplainSql(query: Pick<Inputs, 'prepare' | 'begin' | 'execute'>) {
+  const transaction = `${query.begin}\n${query.execute}\nCOMMIT;\n`;
+  return `SET client_min_messages = warning;\nSET application_name = '519-auto-explain';\n${query.prepare}\n` +
+    transaction.repeat(5) + 'SET client_min_messages = log;\n' + transaction;
+}
+
 export function serialSql(query: Inputs, runs: number) {
   const transaction = (name: string, execute: string) =>
     `${query.begin}\n\\echo ${name}\n${execute}\n\\echo END\nCOMMIT;`;

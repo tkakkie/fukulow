@@ -12,17 +12,19 @@ import { plan } from '../../move/plan.ts';
 import { command, docker, startStack, type Stack } from '../../slice5/stack.ts';
 import { composePlacement, verifyContainer, type Placement, type VerifyPlacement } from '../../slice5/ubuntu-placement.ts';
 import { bench, exec, scope, type Artifacts } from './counts-explain-bench.ts';
+import { captureErrorDetail } from './counts-explain-error.ts';
 import { percentiles, summarizePlans } from './counts-explain-plan.ts';
-import { appOptions, appRole, checkRole, enableForceRls, parseSerial, queryInputs, roleCheck, serialSql } from './counts-explain-sql.ts';
+import { appOptions, appRole, autoExplainSql, checkRole, enableForceRls, parseSerial, queryInputs, roleCheck, serialSql } from './counts-explain-sql.ts';
 import { extractListCounts } from './probe.ts';
 
 const repo = fileURLToPath(new URL('../../..', import.meta.url));
 function psql(stack: Stack, input: string, signal: AbortSignal) {
   const child = exec('docker', [
-    'exec', '-i', '-e', `PGPASSWORD=${stack.env.LOAD_APP_PASSWORD}`, '-e', `PGOPTIONS=${appOptions}`,
+    'exec', '-i', '-e', 'PGPASSWORD', '-e', `PGOPTIONS=${appOptions}`,
     '-e', 'LC_ALL=C', stack.db, 'psql', '-h', '127.0.0.1', '-XqAt', '-v', 'ON_ERROR_STOP=1', '-U', appRole, '-d', 'fukulow',
     '-f', '/dev/stdin',
-  ], { signal, timeout: 120_000, maxBuffer: 32 * 1024 * 1024, encoding: 'utf8' });
+  ], { env: { ...process.env, PGPASSWORD: stack.env.LOAD_APP_PASSWORD },
+    signal, timeout: 120_000, maxBuffer: 32 * 1024 * 1024, encoding: 'utf8' });
   child.child.stdin!.on('error', () => {});
   child.child.stdin!.end(input);
   return child;
@@ -144,13 +146,15 @@ SELECT fukulow_current_org() IS NULL;
       'auto_explain.log_nested_statements': 'on', 'auto_explain.log_verbose': 'on',
       'auto_explain.log_settings': 'on', 'auto_explain.log_format': 'json',
     };
-    stack.sql(Object.entries(autoSettings).map(([key, value]) => `ALTER ROLE ${appRole} SET ${key} = '${value}';`).join('\n'));
-    const autoSql = `SET client_min_messages = log;\nSET application_name = '519-auto-explain';\n${query.prepare}\n${query.begin}\n${query.execute}\nCOMMIT;`;
-    const auto = (await runSql(autoSql)).stderr;
-    artifacts.text('auto-explain.log', auto);
-    if (!auto.includes('WITH unread_topics') || !auto.includes('Actual Total Time') || !auto.includes('Shared Hit Blocks'))
-      throw new Error('auto_explain did not capture the counts plan');
-    stack.sql(Object.keys(autoSettings).map(key => `ALTER ROLE ${appRole} RESET ${key};`).join('\n'));
+    try {
+      stack.sql(Object.entries(autoSettings).map(([key, value]) => `ALTER ROLE ${appRole} SET ${key} = '${value}';`).join('\n'));
+      const auto = (await runSql(autoExplainSql(query))).stderr;
+      artifacts.text('auto-explain.log', auto);
+      if (!auto.includes('WITH unread_topics') || !auto.includes('Actual Total Time') || !auto.includes('Shared Hit Blocks'))
+        throw new Error('auto_explain did not capture the counts plan');
+    } finally {
+      stack.sql(Object.keys(autoSettings).map(key => `ALTER ROLE ${appRole} RESET ${key};`).join('\n'));
+    }
     stage = 'pgbench';
     const levels = await bench(stack, pgImage, scratch, query, smoke ? 2 : 30, artifacts, abort.signal, verify);
     artifacts.json('host.json', { before, after: hostRecord(dir) });
@@ -174,7 +178,7 @@ One plain warm-up, then ${runs} EXPLAIN and plain pairs in alternating order on 
 | EXPLAIN (psql) | ${pair(explainClient)} |
 | Plain execution (psql) | ${pair(plainClient)} |
 
-The EXPLAIN/plain client median ratio is ${(explainClient.median / plainClient.median).toFixed(2)}×. It includes the different result payloads and planning. auto_explain.log captures one separate counts execution with per-node timings and nested statement logging.
+The EXPLAIN/plain client median ratio is ${(explainClient.median / plainClient.median).toFixed(2)}×. It includes the different result payloads and planning. auto_explain.log captures the sixth execution on a separate prepared connection, after five warm-ups, with per-node timings and nested statement logging. At that execution PostgreSQL can choose between a custom and a generic plan.
 
 ### Plan attribution
 
@@ -194,16 +198,14 @@ plan-summary.json has full paths and per-node buffer distributions. Paths that d
 
 ## pgbench
 
-Each transaction has one prepared counts call plus BEGIN, Organization context and COMMIT. CPU is the PostgreSQL container's cgroup usage delta across each run, including connection and client-container setup and teardown. The client runs separately from PostgreSQL${verify ? ' on the harness client cpuset' : ' in the unpinned Mac Docker VM'}.
+Each transaction has one prepared counts call plus BEGIN, Organization context and COMMIT. pgbench -M prepared binds each :var occurrence to a separate positional parameter, which can affect generic planning where the product query reuses parameters. CPU is the PostgreSQL container's cgroup usage delta across each run, including connection and client-container setup and teardown. The client runs separately from PostgreSQL${verify ? ' on the harness client cpuset' : ' in the unpinned Mac Docker VM'}.
 
 | Clients | TPS | Latency avg ms | p50 ms | p95 ms | PostgreSQL cores | CPU ms/call |
 |---:|---:|---:|---:|---:|---:|---:|
 ${levels.map(row => `| ${row.clients} | ${row.tps.toFixed(1)} | ${ms(row.latencyMs)} | ${ms(row.latency.median)} | ${ms(row.latency.p95)} | ${ms(row.dbCores)} | ${ms(row.cpuMsPerCall)} |`).join('\n')}
 `);
   } catch (error) {
-    // Docker command arguments can contain disposable credentials.
-    const stderr = (error as { stderr?: string }).stderr?.trim().split('\n').filter(line => /^(?:psql:[^:]+:\d+: )?(?:ERROR|FATAL):/.test(line)).slice(0, 1).join('');
-    const detail = stderr || ((error as { cmd?: unknown }).cmd ? 'command failed' : (error as Error).message);
+    const detail = captureErrorDetail(error);
     artifacts?.text('summary.md', `# ${scope}\n\nCapture stopped during ${stage}. ${detail}\n`);
     throw new Error(`${stage}: ${detail}`);
   } finally {
@@ -220,6 +222,6 @@ ${levels.map(row => `| ${row.clients} | ${row.tps.toFixed(1)} | ${ms(row.latency
 }
 
 await main().catch(error => {
-  console.error(`${scope} · ${error.message}`);
+  console.error(`${scope} · ${captureErrorDetail(error)}`);
   process.exitCode = 1;
 });

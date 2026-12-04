@@ -23,11 +23,28 @@ test('exclusive time subtracts loop-weighted child time and buffers are already 
   assert.deepEqual(range.exclusiveMs, { median: 3, p95: 3 });
   assert.deepEqual(range.loops, { median: 3, p95: 3 });
   assert.deepEqual(range.rlsExpressionFields, ['Filter']);
+  assert.deepEqual(summary.rlsHostingNodesMs, { median: 3, p95: 3 });
   assert.deepEqual(range.inclusiveBuffers['Shared Hit'], { median: 12, p95: 12 });
   assert.deepEqual(summary.buckets, [
     { bucket: 'Channel laterals', exclusiveMs: { median: 3, p95: 4 } },
     { bucket: 'Mention ranges', exclusiveMs: { median: 6, p95: 6 } },
   ]);
+});
+
+test('a materialized CTE with multiple consumers keeps its time at the InitPlan', () => {
+  const summary = summarizePlans([{
+    'Execution Time': 21,
+    Plan: {
+      'Node Type': 'Append', 'Actual Total Time': 20, 'Actual Loops': 1,
+      Plans: [
+        { 'Node Type': 'Result', 'Subplan Name': 'CTE unread_topics', 'Actual Total Time': 5, 'Actual Loops': 1 },
+        { 'Node Type': 'CTE Scan', 'CTE Name': 'unread_topics', 'Actual Total Time': 8, 'Actual Loops': 1 },
+        { 'Node Type': 'CTE Scan', 'CTE Name': 'unread_topics', 'Actual Total Time': 2, 'Actual Loops': 1 },
+      ],
+    },
+  }]);
+  assert.deepEqual(Object.fromEntries(summary.buckets.map(row => [row.bucket, row.exclusiveMs.median])),
+    { 'Other': 5, 'Unread Topic candidates': 5, 'Topic laterals': 10 });
 });
 
 test('flattened laterals are attributed and the materialized CTE is charged once', () => {
