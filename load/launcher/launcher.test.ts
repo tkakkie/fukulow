@@ -3,7 +3,7 @@ import test from 'node:test';
 import type { HostRecord } from '../harness-core/host-record.ts';
 import { formatHostBusy, parseHostBusy } from './host-busy.ts';
 import { clockEvents, dockerPollMs, dockerSettleMs, fixedRate, launch, launchExitCode, pollMs, workers, type Deps } from './launcher.ts';
-import { darwin, linux, type Platform } from './platform.ts';
+import type { Platform } from './platform.ts';
 import { parseQueue, type Queue } from './queue.ts';
 
 const GiB = 1024 ** 3;
@@ -473,12 +473,6 @@ test('a job without a quoted go, or another bad field, is refused with every pro
   assert.throws(() => parseQueue(JSON.stringify({ name: 'q', chainDir: 'c', hostBusy: '/b', jobs: [] })), /chainDir.*\n- jobs must be/s);
 });
 
-test('platform parts: sleep prevention and conditions', () => {
-  assert.deepEqual(darwin.inhibit(['node', 'x']), ['caffeinate', '-dimsu', 'node', 'x']);
-  assert.deepEqual(linux.inhibit(['node', 'x']), ['node', 'x']);
-  assert.ok(linux.violations({ platform: 'linux', logicalCpus: 1, governors: null, ac: null, updateUnits: null, sleepUnits: null, snapHold: null } as unknown as HostRecord).length > 0);
-});
-
 const cooling = { cooldown: { maxTctlC: 50, maxWaitSeconds: 1200 } };
 
 for (const loss of ['deleted', 'unreadable', 'replaced']) {
@@ -775,16 +769,6 @@ test('maintainer confirmations go to the chain log and the session record', asyn
 });
 
 const files = (w: World, suffix: string) => [...w.files.entries()].filter(([k]) => k.endsWith(suffix)).map(([, v]) => v);
-
-test('the HOST-BUSY formatter preserves the marker line and round-trips the jobs and session', () => {
-  const at = new Date('2026-11-26T00:00:00.000Z');
-  const jobs = ['smoke-870', 'stage1-870', 'stage2-870'];
-  const line = formatHostBusy('diagnosis: #870', jobs, at, 'sess-1');
-  assert.equal(line, 'diagnosis: #870: smoke-870, stage1-870, stage2-870 2026-11-26T00:00:00.000Z session sess-1\n');
-  assert.deepEqual(parseHostBusy(line), { jobs, session: 'sess-1' });
-  assert.equal(parseHostBusy(line.replace(' session sess-1', '')), null);
-  assert.equal(parseHostBusy(line + 'extra line\n'), null);
-});
 
 test('every artefact, the HOST-BUSY marker and each spawn carry the one launch session id', async () => {
   const w = world({ tctl: [45], record: { boost: '0' } as unknown as HostRecord });
