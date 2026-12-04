@@ -59,6 +59,8 @@ fn every_api_operation_documents_shutdown_retry_contract() {
                 if method == "post" && path.ends_with("/messages") {
                     assert!(description.contains("Send admission queue is full"));
                     assert!(description.contains("persistence has not started"));
+                } else if method == "get" && path == "/api/v1/orgs/{org}/channels" {
+                    assert!(description.contains("channel list admission unavailable"));
                 } else if (path.contains("/timeline")
                     || path.contains("/topics")
                     || path.ends_with("/chain")
