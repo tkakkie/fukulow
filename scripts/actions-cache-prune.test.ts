@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync, readdirSync } from 'node:fs'
 import { test } from 'node:test'
-import { prune, rustIdle, selectPrunable, type CacheEntry } from './actions-cache-prune.ts'
+import { prune, run, rustIdle, selectPrunable, type CacheEntry } from './actions-cache-prune.ts'
 
 const now = Date.parse('2026-11-24T12:00:00Z')
 const ago = (ms: number) => new Date(now - ms).toISOString()
@@ -49,6 +49,106 @@ test('an entry already gone does not stop the others; any other failure does', (
   assert.deepEqual(calls, [`repos/o/r/actions/caches/${a.id}`, `repos/o/r/actions/caches/${b.id}`])
   const denied = Object.assign(new Error('gh failed'), { stderr: 'gh: Forbidden (HTTP 403)' })
   assert.throws(() => prune(() => { throw denied }, 'o/r', [a, b], () => {}), /gh failed/)
+})
+
+const minute = 60_000
+const main = 'refs/heads/main'
+const branch = 'refs/heads/other'
+const applyBuildKit = ['--apply', '--apply-buildkit']
+const blob = (accessed: number, ref = main) => entry(`buildkit-blob-${id + 1}`, 100 * hour, accessed, ref)
+const index = (created: number, accessed = created, ref = main) =>
+  entry(`index-docker-${id + 1}`, created, accessed, ref)
+const exportBlobs = (created: number) =>
+  Array.from({ length: 30 }, (_, i) => blob(created + (i === 29 ? 10 * minute : i * minute / 3)))
+
+function fakeRun(entries: CacheEntry[], flags: string[]) {
+  const deleted: number[] = []
+  const lines: string[] = []
+  const path = 'repos/o/r/actions/caches'
+  run(flags, args => {
+    if (args.includes('--paginate')) {
+      assert.deepEqual(args, ['api', '--paginate', '--slurp', `${path}?per_page=100&sort=created_at&direction=desc`])
+      return JSON.stringify([{ actions_caches: entries.slice(0, 2) }, { actions_caches: entries.slice(2) }])
+    }
+    const target = args.at(-1)!
+    const cacheId = Number(target.slice(path.length + 1))
+    assert.deepEqual(args, ['api', '--method', 'DELETE', `${path}/${cacheId}`])
+    deleted.push(cacheId)
+    return ''
+  }, 'o/r', line => lines.push(line), () => now)
+  return { deleted, lines }
+}
+
+test('BuildKit deletes only old main blobs before the newest export window and superseded idle main indexes', () => {
+  const latest = index(48 * hour)
+  const old = { ...blob(48 * hour + 10 * minute + 1), size_in_bytes: 123 }
+  const superseded = { ...index(60 * hour, 30 * hour), size_in_bytes: 456 }
+  const entries = [superseded, old, { ...old }, blob(48 * hour - 1), latest, ...exportBlobs(48 * hour),
+    index(60 * hour, hour), index(60 * hour, 24 * hour), blob(70 * hour, branch),
+    index(70 * hour, 70 * hour, branch), index(hour, hour, 'refs/pull/9/merge')]
+  const { deleted, lines } = fakeRun(entries, applyBuildKit)
+  assert.deepEqual(deleted, [old.id, superseded.id])
+  assert.ok(lines.includes('BuildKit blobs selected 1 entries, 123 bytes'))
+  assert.ok(lines.includes('BuildKit indexes selected 1 entries, 456 bytes'))
+})
+
+test('BuildKit keeps blobs idle for 24 hours or less even before the export window', () => {
+  const latest = index(6 * hour)
+  const old = blob(24 * hour + 1)
+  const { deleted } = fakeRun([latest, ...exportBlobs(6 * hour), blob(23 * hour), blob(24 * hour), old], applyBuildKit)
+  assert.deepEqual(deleted, [old.id])
+})
+
+test('BuildKit skips blob pruning with fewer than 30 unique main blobs in the export window', () => {
+  const latest = index(48 * hour)
+  const superseded = index(60 * hour)
+  const inWindow = exportBlobs(48 * hour).slice(0, 29)
+  const entries = [latest, superseded, blob(60 * hour), ...inWindow, { ...inWindow[0] },
+    blob(48 * hour - 1), blob(48 * hour, branch)]
+  const { deleted, lines } = fakeRun(entries, applyBuildKit)
+  assert.deepEqual(deleted, [superseded.id])
+  assert.ok(lines.includes('BuildKit blob pruning skipped (29 blobs in newest export window, need 30)'))
+})
+
+test('BuildKit skips all pruning without a main index', () => {
+  const { deleted, lines } = fakeRun([index(hour, hour, branch), blob(60 * hour), ...exportBlobs(hour)], applyBuildKit)
+  assert.deepEqual(deleted, [])
+  assert.ok(lines.includes('BuildKit pruning skipped (no main index-docker-* entry)'))
+})
+
+test('BuildKit keeps indexes tied for newest creation time and skips pruning if that time cannot be established', () => {
+  const latest = index(48 * hour)
+  const tied = index(48 * hour)
+  const superseded = index(60 * hour)
+  const entries = [latest, tied, superseded, ...exportBlobs(48 * hour), blob(65 * hour)]
+  assert.deepEqual(fakeRun(entries, applyBuildKit).deleted, [entries.at(-1)!.id, superseded.id])
+  const unreadable = { ...index(70 * hour), created_at: '' }
+  const { deleted, lines } = fakeRun([...entries, unreadable], applyBuildKit)
+  assert.deepEqual(deleted, [])
+  assert.ok(lines.includes('BuildKit pruning skipped (unreadable main index creation time)'))
+})
+
+test('BuildKit reports counts, bytes and IDs unless both apply flags are set; Rust output stays the same', () => {
+  const latest = index(6 * hour)
+  const old = { ...blob(60 * hour), size_in_bytes: 300 }
+  const superseded = { ...index(50 * hour), size_in_bytes: 42 }
+  const rustOld = entry('v0-rust-lint-Linux-x64-e8cccbc8-1e211b3d', 48 * hour, 48 * hour)
+  const rustNewest = entry('v0-rust-lint-Linux-x64-e8cccbc8-8973a522', hour, hour)
+  const entries = [latest, old, superseded, ...exportBlobs(6 * hour), rustOld, rustNewest]
+  for (const flags of [[], ['--apply-buildkit'], ['--apply']]) {
+    const { deleted, lines } = fakeRun(entries, flags)
+    const rustApplied = flags.includes('--apply')
+    assert.deepEqual(deleted, rustApplied ? [rustOld.id] : [])
+    assert.deepEqual(lines, [
+      '35 entries, 0 MiB; superseded 1, 0 MiB',
+      `${rustOld.key} last restored ${rustOld.last_accessed_at}`,
+      ...(rustApplied ? [`deleted ${rustOld.key}`] : []),
+      'BuildKit blobs would delete 1 entries, 300 bytes',
+      `BuildKit candidate id=${old.id} ${old.key} 300 bytes`,
+      'BuildKit indexes would delete 1 entries, 42 bytes',
+      `BuildKit candidate id=${superseded.id} ${superseded.key} 42 bytes`,
+    ])
+  }
 })
 
 const workflows = new URL('../.github/workflows/', import.meta.url)
