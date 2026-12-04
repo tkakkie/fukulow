@@ -25,7 +25,8 @@ async fn split_pool_defaults_clamp_and_explicit_overrides_validate() {
         );
         assert_eq!(pools.watermark_permits(), watermark);
     }
-    let config = PoolConfig::configured_split(Some("17"), None, Some("8"), Some("8")).unwrap();
+    let config =
+        PoolConfig::configured_split(Some("17"), None, Some("8"), Some("8"), None).unwrap();
     let pools = config.connect_lazy_split(PgConnectOptions::new(), None);
     assert_eq!(pools.watermark_permits(), 1);
     assert_eq!(
@@ -33,12 +34,65 @@ async fn split_pool_defaults_clamp_and_explicit_overrides_validate() {
         split::PoolSplit {
             general: 1,
             preflight: 8,
-            admitted: 8
+            admitted: 8,
+            channel_list_concurrency: 1,
         }
     );
     for (send, preflight) in [("4", "1"), ("1", "4"), ("2", "1"), ("0", "1"), ("1", "9")] {
         assert!(
-            PoolConfig::configured_split(Some("3"), None, Some(send), Some(preflight)).is_err()
+            PoolConfig::configured_split(Some("3"), None, Some(send), Some(preflight), None)
+                .is_err()
+        );
+    }
+}
+
+#[tokio::test]
+async fn channel_list_concurrency_defaults_to_general_capacity_with_headroom() {
+    for (total, general, limit) in [
+        (None, 14, 6),
+        (Some("3"), 1, 1),
+        (Some("5"), 3, 1),
+        (Some("7"), 5, 3),
+    ] {
+        let config = PoolConfig::configured(total, None).unwrap();
+        let pools = config.connect_lazy_split(PgConnectOptions::new(), None);
+        assert_eq!(pools.general.options().get_max_connections(), general);
+        assert_eq!(pools.channel_list_concurrency(), limit);
+    }
+}
+
+#[tokio::test]
+async fn channel_list_concurrency_override_leaves_two_general_connections() {
+    // (total, send, preflight, accepted maximum): general 5 -> 3, small pools of
+    // general 1 and 2 -> 1, general 94 -> the 32 ceiling.
+    for (total, send, preflight, maximum) in [
+        ("10", "4", "1", 3u32),
+        ("3", "1", "1", 1),
+        ("4", "1", "1", 1),
+        ("100", "4", "2", 32),
+    ] {
+        let maximum_text = maximum.to_string();
+        let accepted = PoolConfig::configured_split(
+            Some(total),
+            None,
+            Some(send),
+            Some(preflight),
+            Some(&maximum_text),
+        )
+        .unwrap();
+        let pools = accepted.connect_lazy_split(PgConnectOptions::new(), None);
+        assert_eq!(pools.channel_list_concurrency(), maximum as usize);
+        let over = (maximum + 1).to_string();
+        assert!(
+            PoolConfig::configured_split(
+                Some(total),
+                None,
+                Some(send),
+                Some(preflight),
+                Some(&over)
+            )
+            .is_err(),
+            "{total}/{send}/{preflight} accepted {over}"
         );
     }
 }

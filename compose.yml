@@ -31,6 +31,7 @@ services:
       FUKULOW_DB_SEND_CONNECTIONS:
       FUKULOW_DB_SEND_PREFLIGHT_CONNECTIONS:
       FUKULOW_DB_ACQUIRE_TIMEOUT_MS: ${FUKULOW_DB_ACQUIRE_TIMEOUT_MS-5000}
+      FUKULOW_CHANNEL_LIST_CONCURRENCY:
     depends_on:
       migrate:
         condition: service_completed_successfully

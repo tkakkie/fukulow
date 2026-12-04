@@ -74,6 +74,7 @@ pub struct AppState {
     pub sign_in_throttle: auth::SignInThrottle,
     pub account_security_throttle: auth::AccountSecurityThrottle,
     pub message_delivery: messages::Delivery,
+    pub channel_list_admission: messages::unread::admission::ChannelListAdmission,
     pub session_changes: auth::SessionChanges,
     pub session_cleanup: auth::SessionCleanup,
     pub ws_allowed_origins: realtime::AllowedOrigins,
@@ -87,6 +88,9 @@ impl AppState {
         send_limit: messages::SendLimit,
     ) -> Self {
         let watermark = pools.watermark_permits();
+        let channel_list_admission = messages::unread::admission::ChannelListAdmission::new(
+            pools.channel_list_concurrency(),
+        );
         Self {
             pool: pools.general,
             send_preflight_pool: pools.send_preflight,
@@ -95,6 +99,7 @@ impl AppState {
             sign_in_throttle: Default::default(),
             account_security_throttle: Default::default(),
             message_delivery: messages::Delivery::new(pools.send_admitted, watermark, send_limit),
+            channel_list_admission,
             session_changes: Default::default(),
             session_cleanup: Default::default(),
             shutdown: Default::default(),

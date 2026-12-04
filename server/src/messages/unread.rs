@@ -1,3 +1,4 @@
+pub(crate) mod admission;
 mod counts;
 pub(crate) mod handlers;
 mod list;

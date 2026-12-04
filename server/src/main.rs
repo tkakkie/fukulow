@@ -125,8 +125,21 @@ async fn server_main(command: Vec<String>) -> Result<(), Box<dyn std::error::Err
         pool.clone(),
         shutdown.clone(),
     ));
-    let metrics = tokio::spawn(fukulow_server::observability::report_periodically());
     let revocation_holds_sampler = fukulow_server::spawn_revocation_holds_sampler();
+    let state = AppState {
+        shutdown,
+        cookie_secure: config.cookie_secure,
+        sign_in_throttle: config.sign_in_throttle,
+        ws_allowed_origins: config.ws_allowed_origins,
+        ..AppState::new(pools, config.setup_token, config.send_limit)
+    };
+    let list_admission = state.channel_list_admission.clone();
+    let metrics = tokio::spawn(async move {
+        tokio::join!(
+            fukulow_server::observability::report_periodically(),
+            list_admission.report_periodically(),
+        );
+    });
     let background_tasks = [
         (revocation_holds_sampler, false),
         (Some(invite_cleanup), true),
@@ -137,13 +150,7 @@ async fn server_main(command: Vec<String>) -> Result<(), Box<dyn std::error::Err
     ];
     let completed = fukulow_server::serve(
         listener.tap_io(move |stream| measurement_listener::apply(stream, config.send_buffer)),
-        AppState {
-            shutdown,
-            cookie_secure: config.cookie_secure,
-            sign_in_throttle: config.sign_in_throttle,
-            ws_allowed_origins: config.ws_allowed_origins,
-            ..AppState::new(pools, config.setup_token, config.send_limit)
-        },
+        state,
         config.serve_options,
         signal,
         fukulow_server::DRAIN_TIMEOUT,

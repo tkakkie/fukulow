@@ -18,6 +18,7 @@ pub(super) const HTTP_METHODS: [&str; 8] = [
 ];
 // Every operation documents the common shutdown response.
 pub(super) const EXPECTED_API_OPERATIONS: usize = 54;
+// Capacity refusals share the existing 503 Response Object with shutdown.
 const EXPECTED_RESPONSE_OBJECT_COUNT: usize = 405;
 
 pub(super) fn committed_openapi() -> Value {
