@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { prepare, planFacts } from '../../search-engines/d3r/engine.ts';
 import { begin, genericPlan, productionPath, searchTimeout } from '../../search-engines/d3r/path.ts';
 import { withSession } from '../../search-engines/d3r/session.ts';
+import { searchTables } from '../../search-engines/d3r/rls.ts';
 import { literal } from '../../search-engines/seed.ts';
 import { uuidPattern } from '../../sql-probes/515-send/client.ts';
 import { restoredRowCounts, withWalFixture, type RestoreOptions } from './wal-fixture.ts';
@@ -45,7 +46,7 @@ export async function checkW1(input: NonNullable<Awaited<ReturnType<typeof walIn
   return withWalFixture({ ...restore, dump: input.dump }, async ({ container, db, owner, psql }) => {
     const restoredRows = await restoredRowCounts(psql);
     owner(`GRANT USAGE ON SCHEMA public TO fukulow_app;
-      GRANT SELECT ON public.message_search_terms, public.messages TO fukulow_app;
+      GRANT SELECT ON ${searchTables.map(table => `public.${table}`).join(', ')} TO fukulow_app;
       ANALYZE public.messages, public.message_search_terms;`);
     const run = () => withSession(container, db, true, async app => {
       const role = JSON.parse(await app(`${begin}

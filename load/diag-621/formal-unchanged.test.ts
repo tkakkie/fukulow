@@ -19,7 +19,7 @@ const helperImports = new Set(['slice5/config.ts', 'slice5/fixture.ts', 'slice5/
 const walImports = new Set([
   'harness-core/frequency-container-args.ts', 'log-compare/diagnostics.ts',
   'search-engines/bench.ts', 'search-engines/runtime.ts', 'search-engines/seed.ts',
-  'search-engines/d3r/engine.ts', 'search-engines/d3r/manifest.ts', 'search-engines/d3r/path.ts',
+  'search-engines/d3r/engine.ts', 'search-engines/d3r/manifest.ts', 'search-engines/d3r/path.ts', 'search-engines/d3r/rls.ts',
   'search-engines/d3r/session.ts', 'slice5/child.ts', 'slice5/ubuntu-placement.ts',
   'sql-probes/515-send/client.ts', 'sql-probes/515-send/config.ts', 'sql-probes/515-send/window.ts',
 ]);

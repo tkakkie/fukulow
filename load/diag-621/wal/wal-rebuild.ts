@@ -22,7 +22,7 @@ export function rebuildCheckpointFailure(before: unknown, after: unknown, logs: 
 
 export function rebuildMaintenanceIndex(restore: RestoreOptions) {
   // The archived #689 maintenance index was 2.3 GB and the build WAL-logs its pages.
-  const postgresOptions = ['-c', 'max_wal_size=8GB', '-c', 'lc_messages=C'];
+  const postgresOptions = ['-c', 'max_wal_size=8GB', '-c', 'lc_messages=C', '-c', 'log_checkpoints=on'];
   return withWalFixture(restore, async ({ owner, psql, logs }) => {
     const definition = owner(`SET search_path = pg_catalog; SELECT pg_get_indexdef('${maintenance}'::regclass);`)
       .split('\n').at(-1);
