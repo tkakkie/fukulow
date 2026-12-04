@@ -80,8 +80,9 @@ const unread: UnreadAdapter = {
 const timeline = { status: 'ready' as const, messages, pending: [], hasOlder: false, loadingOlder: false, olderError: false }
 const composer = { draft: '', topicDraft: '', composerError: null }
 const channel: Pick<ChannelSync, 'timeline' | 'composer' | 'loadLatest' | 'loadOlder' | 'setDraft' | 'setTopicDraft' |
-  'submit' | 'retry' | 'restore' | 'discard'> = {
+  'observeViewport' | 'submit' | 'retry' | 'restore' | 'discard'> = {
   timeline, composer,
+  observeViewport: () => () => {},
   loadLatest: async () => {}, loadOlder: async () => {}, setDraft: () => {}, setTopicDraft: () => {},
   submit: async () => false, retry: async () => {}, restore: () => false, discard: () => {},
 }

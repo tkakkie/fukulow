@@ -73,15 +73,25 @@ async function flushAnimationFrames(page: Page): Promise<void> {
 }
 
 async function scrollToBottom(scrollEl: Locator): Promise<void> {
-  await scrollEl.evaluate(async (el) => {
-    const step = Math.max(100, Math.floor(el.clientHeight * 0.7))
-    while (el.scrollTop + el.clientHeight < el.scrollHeight - 1) {
-      el.scrollTop = Math.min(el.scrollHeight, el.scrollTop + step)
-      el.dispatchEvent(new Event('scroll'))
-      await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
-      el.dispatchEvent(new Event('scroll'))
-    }
-  })
+  await expect(scrollEl).not.toHaveClass(/--positioning/)
+  await scrollEl.hover()
+  const page = scrollEl.page()
+  for (;;) {
+    const { top, max, step } = await scrollEl.evaluate(el => ({
+      top: el.scrollTop, max: el.scrollHeight - el.clientHeight, step: Math.floor(el.clientHeight * 0.7),
+    }))
+    if (max - top < 1) break
+    await page.mouse.wheel(0, Math.max(1, step))
+    await expect.poll(() => scrollEl.evaluate(el => el.scrollTop)).toBeGreaterThan(top)
+    await flushAnimationFrames(page)
+  }
+}
+
+async function scrollToTop(scrollEl: Locator): Promise<void> {
+  await scrollEl.hover()
+  await scrollEl.page().mouse.wheel(0, -(await scrollEl.evaluate(el => el.scrollHeight)))
+  await expect.poll(() => scrollEl.evaluate(el => el.scrollTop)).toBeLessThanOrEqual(1)
+  await flushAnimationFrames(scrollEl.page())
 }
 
 async function trackReadMarks(page: Page, orgId: string, channelId: string): Promise<ReadMark[]> {
@@ -917,10 +927,7 @@ test('phone 375px: keeps following the bottom when a live Message arrives while 
     })
 
     // Read marker stays at mainMsgs[0] after reopening
-    await mainScroll.evaluate((el) => {
-      el.scrollTop = 0
-      el.dispatchEvent(new Event('scroll'))
-    })
+    await scrollToTop(mainScroll)
     await expect(mainFirstUnread.locator('[data-read-marker="true"]')).toHaveText('未読')
 
     // 3. Same scenario in TopicView: open Topic -> positions at first Unread -> scroll to bottom -> open panel -> live Topic Message while hidden -> close panel
@@ -969,10 +976,7 @@ test('phone 375px: keeps following the bottom when a live Message arrives while 
     })
 
     // Read marker stays at topicMsgs[0] after reopening
-    await topicScroll.evaluate((el) => {
-      el.scrollTop = 0
-      el.dispatchEvent(new Event('scroll'))
-    })
+    await scrollToTop(topicScroll)
     await expect(topicFirstUnread.locator('[data-read-marker="true"]')).toHaveText('未読')
   } finally {
     await bobContext.close()

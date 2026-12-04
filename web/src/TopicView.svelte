@@ -12,7 +12,6 @@
   import { foldTopicName, type ChannelSync } from './sync.svelte'
   import { createTimelineDraftController } from './timeline-draft'
   import {
-    applyTimelineScrollAction,
     createTimelineScrollController,
     handleTimelineContainerScroll,
     isTimelineDisplayed,
@@ -20,6 +19,9 @@
     type ScrollAnchor,
   } from './timeline-scroll'
   import { isDocumentVisible } from './timeline-presentation'
+  import { viewportAdapter } from './viewport.svelte'
+  import { timelineSendAdapter } from './timeline-send.svelte'
+  import type { ViewportTicket } from './viewport-controller'
   import { createTimelineViewController, type TimelineRowWindow } from './timeline-view'
   import type { TopicsAdapter } from './topics.svelte'
   import type { SearchPresentation } from './search-anchor.svelte'
@@ -98,7 +100,7 @@
   const tState = $derived(topics.state)
   const rState = $derived(replies ? replies.state : null)
   const searchId = $derived(search?.target.messageId)
-  const searchVisit = $derived(search?.view?.visit)
+  const searchVisit = $derived(search?.route?.visit ?? search?.view?.visit)
   const uState = $derived(unread ? unread.state : null)
   const topicView = $derived(tState.topic(currentTopicId))
   const view = $derived(search ? {
@@ -169,11 +171,16 @@
     ),
   )
 
-  const scrollController = createTimelineScrollController({
-    setProjectionPinned: (pinned) => {
-      if (!search) topics.setTopicPinned(topicId, pinned)
+  const scrollController = createTimelineScrollController()
+  const pin = viewportAdapter({
+    onGeometry(element) {
+      untrack(() => {
+        handleTimelineContainerScroll(element, scrollController, viewport.pinned)
+        reportPresented()
+      })
     },
   })
+  const viewport = pin.controller
   const subscribeScroll = createSubscriber((update) => scrollController.subscribe(update))
   const scrollView = $derived.by(() => {
     subscribeScroll()
@@ -186,7 +193,7 @@
   let activeRowId = $state<string | null>(null)
   let requestedHistoryFor = ''
   let initialScrollApplied = $state(false)
-  let pendingScrollAction: { action: ScrollAction; anchor: ScrollAnchor | null } | null = null
+  let pendingScrollAction: { action: ScrollAction; anchor: ScrollAnchor | null; ticket: ViewportTicket } | null = null
   let lastScrollScopeKey = ''
   let lastScrollEntryId: symbol | null = null
   let currentVisitId: symbol | undefined
@@ -196,17 +203,39 @@
   let mountedIds = $state<string[]>([])
   const rovingRowId = $derived(resolveRovingMessageId(focusableMessageIds.filter(id => mountedIds.includes(id)), activeRowId))
 
+  const viewportTarget = $derived(`${channelId}/topic:${topicId}`)
+  const viewportDisplayed = $derived(!awaitingInitialSenders && viewSelected)
+  const sends = timelineSendAdapter({
+    viewport,
+    getTarget: () => viewportTarget,
+    getChannel: () => channel,
+    getSearch: () => search?.route,
+    afterUpdate: tick,
+    onPlacement: leaveSearch => {
+      if (!initialScrollApplied || leaveSearch) entryPositionAbandoned = true
+      if (leaveSearch) skipUnreadVisit = true
+      initialScrollApplied = true
+      pendingScrollAction = null
+    },
+    hasNewer: () => view.hasNewer,
+    loadLatest: isCurrent => topics.loadTopicLatest(topicId, isCurrent),
+    getVisit: () => searchVisit,
+    bindPin: pinned => topics.bindTopicPin(topicId, pinned),
+    getRows: () => view.messages.map(message => ({ id: message.id, message })),
+    getPending: () => pending,
+  })
+  const jumpToBottom = sends.latest
+
   const {
     reportPresented,
     focusMessage,
     handleRowKeydown,
-    revealScrollTarget,
     captureCurrentAnchor,
     applyScrollAction,
-    jumpToBottom,
     loadOlderWithAnchor,
   } = createTimelineViewController({
     scrollController,
+    viewport,
     getScrollEl: () => scrollEl,
     getRowWindow: () => rowWindow,
     getFocusableMessageIds: () => focusableMessageIds,
@@ -234,26 +263,16 @@
     },
     search: {
       isActive: () => Boolean(search),
-      jumpToLatest: () => {
-        skipUnreadVisit = true
-        search?.latest()
-      },
       loadOlder: () => {
         void search?.loadOlder()
       },
     },
-    hasNewer: () => Boolean(view.hasNewer),
-    loadLatest: () => topics.loadTopicLatest(topicId),
     loadOlder: () => {
       void topics.loadTopic(topicId).catch(console.error)
     },
   })
 
-  function handleScroll() {
-    if (awaitingInitialSenders) return
-    handleTimelineContainerScroll(scrollEl, scrollController)
-    reportPresented()
-  }
+
 
   function retryInitial() {
     scrollController.resetLoadingTimeout()
@@ -392,7 +411,7 @@
       scopeKey !== lastScrollScopeKey ||
       (currentEntryId !== null && currentEntryId !== lastScrollEntryId)
     ) {
-      if (searchId) skipUnreadVisit = false
+      if (searchId && currentEntryId !== lastScrollEntryId) skipUnreadVisit = false
       lastScrollScopeKey = scopeKey
       lastScrollEntryId = currentEntryId
       initialScrollApplied = false
@@ -400,7 +419,7 @@
       entryPositionAbandoned = false
       pendingScrollAction = null
     }
-    const displayed = !awaitingInitialSenders && isTimelineDisplayed(scrollEl, viewSelected)
+    const displayed = viewportDisplayed && scrollEl !== null
     const messages = view.messages
     const pendingIds = pending.map((p) => p.clientMessageId)
     // Positioning counts as loading so the controller's loading timeout bounds it; a hidden view defers positioning
@@ -416,16 +435,17 @@
       messages,
       pendingIds,
       selfId,
+      viewport: { pinned: viewport.pinned, followsTail: false },
       firstUnreadMessageId: targetFirstUnreadId,
       awaitingFirstUnread,
       searchAnchorId: searchId,
       searchAsOfSeq: search?.view?.asOfSeq,
     })
-    if (action !== 'none') {
-      pendingScrollAction = { action, anchor }
+    if (action !== 'none' && action !== 'preserve_anchor') {
+      pendingScrollAction = { action, anchor, ticket: viewport.snapshot() }
     }
     const revealVisit = searchVisit
-    void tick().then(() => {
+    void tick().then(async () => {
       if (searchVisit !== revealVisit) return
       if (awaitingInitialSenders || !isTimelineDisplayed(scrollEl, viewSelected)) {
         if (
@@ -443,16 +463,25 @@
       if (pendingScrollAction) {
         const deferred = pendingScrollAction
         pendingScrollAction = null
+        if (!viewport.isCurrent(deferred.ticket)) return
         if (deferred.action === 'scroll_search_anchor') {
-          void revealScrollTarget(deferred.action, null, searchId).then(() => {
-            if (searchVisit !== revealVisit || !isTimelineDisplayed(scrollEl, viewSelected)) return
-            applyTimelineScrollAction(scrollEl, scrollController, deferred.action, null, searchId)
+          if (searchId) void rowWindow?.reveal(searchId, false, 'start', deferred.ticket).then(() => {
+            if (searchVisit !== revealVisit || !viewport.canWrite(deferred.ticket)) return
             initialScrollApplied = true
             reportPresented()
           }).catch(console.error)
           return
         }
-        applyScrollAction(deferred.action, deferred.anchor, targetFirstUnreadId)
+        if (deferred.action === 'scroll_first_unread') {
+          await applyScrollAction(deferred.action, deferred.anchor, targetFirstUnreadId, deferred.ticket)
+          if (entryId !== currentEntryId) return
+          if (!viewport.canWrite(deferred.ticket)) {
+            if (!initialScrollApplied) scrollController.resetInitialScroll()
+            return
+          }
+        } else {
+          applyScrollAction(deferred.action, deferred.anchor, targetFirstUnreadId, deferred.ticket)
+        }
         if (deferred.action === 'scroll_first_unread' && targetFirstUnreadId) {
           scrolledFirstUnreadId = targetFirstUnreadId
         }
@@ -519,16 +548,7 @@
 
   async function handleSubmit(): Promise<boolean> {
     if (!topicName) return false
-    const ok = await tc.submit(topicName)
-    if (!ok) return false
-    if (search) { await jumpToBottom(); return true }
-    if (view.hasNewer) await topics.loadTopicLatest(topicId)
-    if (positioning) entryPositionAbandoned = true
-    const action = scrollController.onUserSubmit()
-    void tick().then(() => {
-      applyScrollAction(action, null)
-    }).catch(console.error)
-    return true
+    return sends.submit(observer => tc.submitObserved(observer, topicName))
   }
 </script>
 
@@ -557,12 +577,13 @@
   {positioning}
   positioningLabel="トピックを読み込み中"
   bind:scrollEl
-  onscroll={handleScroll}
+  {viewport}
+  {viewportDisplayed}
   showOlder={showTopicBody && view.initialized && view.hasMore && !targetUnavailable}
   olderDisabled={view.loading}
   olderError={view.error}
   onloadolder={loadOlderWithAnchor}
-  pinned={scrollView.pinned}
+  pinned={pin.pinned}
   newerCount={Math.max(scrollView.belowCount, view.newerCount ?? 0)}
   onjumptobottom={() => void jumpToBottom().catch(console.error)}
   {confirmReplaceId}
@@ -601,8 +622,9 @@
         itemClass="topic-view__item"
         container={scrollEl}
         label="メッセージ一覧"
-        followBottom={scrollView.pinned && initialScrollApplied}
-        onmounted={(ids) => { mountedIds = ids }}
+        {viewport}
+      rowCauses={sends.rowCauses}
+        onmounted={(ids) => { mountedIds = ids; reportPresented() }}
         onvisible={reportPresented}
         onfocuslost={() => focusTarget(composerRef)}
       >

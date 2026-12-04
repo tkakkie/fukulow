@@ -32,7 +32,7 @@ describe('timeline-scroll: follow-only-at-bottom and scroll anchoring (docs/ui.m
     expect(isPinnedToBottom({ scrollTop: 435, scrollHeight: 1000, clientHeight: 500 })).toBe(false)
   })
 
-  it.each(['onScroll', 'sync', 'jumpToBottom', 'onUserSubmit', 'resetInitialScroll'] as const)(
+  it.each(['onScroll', 'jumpToBottom', 'resetInitialScroll'] as const)(
     '%s immediately publishes the changed pin to the projection',
     (method) => {
       const setProjectionPinned = vi.fn()
@@ -44,7 +44,6 @@ describe('timeline-scroll: follow-only-at-bottom and scroll anchoring (docs/ui.m
       setProjectionPinned.mockClear()
 
       if (method === 'onScroll') scroll.onScroll(metrics, [])
-      else if (method === 'sync') scroll.sync({ ...input, pendingIds: ['own-send'] })
       else scroll[method]()
 
       const pinned = method !== 'onScroll'
@@ -248,7 +247,7 @@ describe('timeline-scroll: follow-only-at-bottom and scroll anchoring (docs/ui.m
     expect(s.pinned).toBe(false)
     expect(s.belowCount).toBe(1)
 
-    // Own pending send added -> scrolls to bottom and clears belowCount
+    // Only the send controller can turn proof into a placement.
     const onSend = stepTimelineScroll(s, {
       type: 'sync',
       channelId: 'c1',
@@ -257,9 +256,17 @@ describe('timeline-scroll: follow-only-at-bottom and scroll anchoring (docs/ui.m
       pendingIds: ['client-1'],
       selfId: 'me',
     })
-    expect(onSend.action).toBe('scroll_bottom')
-    expect(onSend.state.pinned).toBe(true)
-    expect(onSend.state.belowCount).toBe(0)
+    expect(onSend.action).toBe('none')
+    expect(onSend.state.pinned).toBe(false)
+    expect(onSend.state.belowCount).toBe(1)
+    const confirmed = stepTimelineScroll(onSend.state, {
+      type: 'sync', channelId: 'c1', status: 'ready',
+      messages: [msg(10), msg(11), msg(12, 'alice'), msg(13, 'me')], pendingIds: [], selfId: 'me',
+    })
+    expect(confirmed.action).toBe('none')
+    expect(confirmed.state.pinned).toBe(false)
+    // A confirmed placement arrives as an explicit jump request.
+    expect(stepTimelineScroll(confirmed.state, { type: 'jump_to_bottom' }).action).toBe('scroll_bottom')
   })
 
   it('preserves the first visible Message offset when older pages, gap fills or reordered Messages insert above', () => {

@@ -18,7 +18,7 @@ export type TimelineRowWindow = {
 
 export type TimelineSearchControl = {
   isActive: () => boolean
-  jumpToLatest: () => void
+  jumpToLatest?: () => void
   loadOlder: () => void
 }
 
@@ -107,7 +107,7 @@ export function createTimelineViewController(options: TimelineViewControllerOpti
     anchor: ScrollAnchor | null,
     targetId?: string | null,
     ticket = options.viewport?.snapshot(),
-  ): void {
+  ): void | Promise<void> {
     const viewport = options.viewport
     if (ticket && viewport && action === 'scroll_bottom') {
       viewport.placeBottom(ticket)
@@ -119,7 +119,10 @@ export function createTimelineViewController(options: TimelineViewControllerOpti
       const geometry = viewport ? { captureAnchor: scroll.captureAnchor } : scroll
       applyTimelineScrollAction(
         options.getScrollEl(), geometry, action, anchor, targetId,
-        ticket && viewport ? (_, top) => { viewport.write(ticket, top) } : undefined,
+        ticket && viewport ? (_, top) => {
+          if (action === 'scroll_first_unread') viewport.placeFirstUnread(ticket, top)
+          else viewport.write(ticket, top)
+        } : undefined,
       )
       return true
     }
@@ -131,7 +134,7 @@ export function createTimelineViewController(options: TimelineViewControllerOpti
       id &&
       !scrollEl?.querySelector(`[data-message-id="${CSS.escape(id)}"]`)
     ) {
-      void revealScrollTarget(action, anchor, targetId, ticket)
+      return revealScrollTarget(action, anchor, targetId, ticket)
         .then(() => { if (apply()) reportPresented() })
         .catch(console.error)
     } else {
@@ -154,7 +157,7 @@ export function createTimelineViewController(options: TimelineViewControllerOpti
       return
     }
     if (options.search?.isActive()) {
-      options.search.jumpToLatest()
+      options.search.jumpToLatest?.()
       await options.afterUpdate()
       if (options.search.isActive()) return
       await options.loadLatest?.()

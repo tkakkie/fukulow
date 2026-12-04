@@ -39,7 +39,6 @@ export type TimelineScrollState = {
 export type TimelineScrollInput =
   | { type: 'scroll'; metrics: ScrollMetrics; pinned?: boolean }
   | { type: 'jump_to_bottom' }
-  | { type: 'user_submit' }
   | {
       type: 'sync'
       channelId: string
@@ -138,8 +137,7 @@ export function stepTimelineScroll(
       }
       return { state: { ...prev, pinned, belowCount }, action: 'none' }
     }
-    case 'jump_to_bottom':
-    case 'user_submit': {
+    case 'jump_to_bottom': {
       if (prev.pinned && prev.belowCount === 0) {
         return { state: prev, action: 'scroll_bottom' }
       }
@@ -152,7 +150,7 @@ export function stepTimelineScroll(
       const minSeq = input.messages[0]?.created_seq ?? null
       const maxSeq = input.messages.at(-1)?.created_seq ?? null
       const messageSeqs = input.messages.map((m) => m.created_seq)
-      const hasContent = input.messages.length > 0 || (!input.viewport && input.pendingIds.length > 0)
+      const hasContent = input.messages.length > 0
       const searchAnchorId = input.searchAnchorId
       const hasSearchAnchor = Boolean(searchAnchorId && input.messages.some(m => m.id === searchAnchorId))
       const targetUnreadId = searchAnchorId ? null : input.firstUnreadMessageId ?? null
@@ -261,7 +259,6 @@ export function stepTimelineScroll(
 
       const seenSeqs = seqsUnchanged ? prev.seenSeqs : new Set(messageSeqs)
       const pendingIds = pendingUnchanged ? prev.pendingIds : new Set(input.pendingIds)
-      const newPendingAdded = !pendingUnchanged && input.pendingIds.some((id) => !prev.pendingIds.has(id))
       const addedMessages = seqsUnchanged ? [] : input.messages.filter((m) => !prev.seenSeqs.has(m.created_seq))
       const insertedAboveTail = addedMessages.filter((m) => prev.maxSeq !== null && m.created_seq < prev.maxSeq)
       const removedAboveTail =
@@ -272,24 +269,6 @@ export function stepTimelineScroll(
       const searchAsOfSeq = input.searchAsOfSeq
       const liveTail = searchAsOfSeq === undefined ? appendedAtTail
         : appendedAtTail.filter(m => m.created_seq > searchAsOfSeq)
-      const ownSendAtTail =
-        newPendingAdded || (liveTail.length > 0 && liveTail.every((m) => m.sender === input.selfId))
-
-      if (!input.viewport && ownSendAtTail) {
-        return {
-          state: {
-            ...prev,
-            pinned: true,
-            belowCount: 0,
-            minSeq,
-            maxSeq,
-            seenSeqs,
-            pendingIds,
-          },
-          action: 'scroll_bottom',
-        }
-      }
-
       if ((insertedAboveTail.length > 0 || removedAboveTail) && liveTail.length === 0) {
         return {
           state: {
@@ -447,11 +426,6 @@ export function createTimelineScrollController(options: TimelineScrollController
     },
     jumpToBottom(): ScrollAction {
       const next = stepTimelineScroll(state, { type: 'jump_to_bottom' })
-      updateScrollState(next.state)
-      return next.action
-    },
-    onUserSubmit(): ScrollAction {
-      const next = stepTimelineScroll(state, { type: 'user_submit' })
       updateScrollState(next.state)
       return next.action
     },

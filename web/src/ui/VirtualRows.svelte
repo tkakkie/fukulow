@@ -93,7 +93,9 @@
       await controller.reveal(placement, {
         mount: () => window.reveal(id, align, placement),
         find: () => messageRow(id),
+        finish: () => window.finishReveal(placement),
         afterUpdate: tick,
+        align,
       }, focus)
       return
     }

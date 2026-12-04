@@ -122,6 +122,21 @@ it('defers bottom writes while hidden and resumes with the current layout', asyn
   expect(root.scrollTop).toBe(1300)
 })
 
+it('keeps the first Unread placement when initial row measurement queued a bottom correction', async () => {
+  const { controller, root, emit } = viewportFixture()
+  root.scrollTop = 800
+  emit('scroll')
+  const ticket = controller.snapshot()
+  expect(controller.planBatchFollow([{ kind: 'layout' }])?.(ticket)).toBe(true)
+  expect(controller.placeFirstUnread(ticket, 125)).toBe(true)
+  expect(controller.pinned).toBe(false)
+  expect(controller.planBatchFollow([{ kind: 'layout' }])).toBeUndefined()
+
+  await vi.advanceTimersByTimeAsync(32)
+  expect(root.scrollTop).toBe(125)
+  expect(root.scrollTo).toHaveBeenCalledExactlyOnceWith({ top: 125, behavior: 'instant' })
+})
+
 it('takes only actionable wheel keyboard and touch input owned by the viewport', () => {
   const { controller, root, emit, addChild } = viewportFixture()
   const nested = addChild()
@@ -253,7 +268,7 @@ it('reveals without stealing focus or scrolling to focus', async () => {
   expect(node.focus).not.toHaveBeenCalled()
   await vi.advanceTimersByTimeAsync(16)
   await move
-  expect(mount).toHaveBeenCalledTimes(2)
+  expect(mount).toHaveBeenCalledTimes(1)
   expect(node.focus).toHaveBeenCalledWith({ preventScroll: true })
   expect(root.scrollTo).not.toHaveBeenCalled()
 
@@ -263,7 +278,7 @@ it('reveals without stealing focus or scrolling to focus', async () => {
   doc.activeElement = composer
   await vi.advanceTimersByTimeAsync(16)
   await nextMove
-  expect(mount).toHaveBeenCalledTimes(3)
+  expect(mount).toHaveBeenCalledTimes(2)
   expect(doc.activeElement).toBe(composer)
   expect(node.focus).not.toHaveBeenCalled()
 })
