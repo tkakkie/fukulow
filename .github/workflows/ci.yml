@@ -411,6 +411,9 @@ jobs:
           POSTGRES_APP_PASSWORD: ci-compose-app-only
           FUKULOW_SETUP_TOKEN: ci-compose-setup-only
         run: docker compose --env-file /dev/null -f compose.yml -f compose.dev.yml --profile caddy up -d --no-build --wait --wait-timeout 60
+      - name: Wait for Caddy HTTPS readiness
+        # The Compose healthcheck probes port 80; the smoke test starts on HTTPS.
+        run: test "$(curl --insecure --retry 10 --retry-connrefused --retry-delay 1 -fsS https://localhost/api/v1/health)" = ok
       - name: Run the Compose smoke test
         env:
           E2E_SETUP_TOKEN: ci-compose-setup-only
