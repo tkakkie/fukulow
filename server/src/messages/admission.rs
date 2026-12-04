@@ -127,13 +127,20 @@ struct Permit {
 
 pub(super) struct SendPermit(Permit);
 
+pub(super) struct CheckedOutSendPermit {
+    _permit: Permit,
+}
+
 impl SendPermit {
-    pub(super) async fn checkout(&self) -> Result<crate::database::Checkout, sqlx::Error> {
-        crate::database::acquire_from(
+    pub(super) async fn checkout(
+        self,
+    ) -> Result<(crate::database::Checkout, CheckedOutSendPermit), sqlx::Error> {
+        let connection = crate::database::acquire_from(
             &self.0.admission.send_admitted,
             crate::database::PoolKind::SendAdmitted,
         )
-        .await
+        .await?;
+        Ok((connection, CheckedOutSendPermit { _permit: self.0 }))
     }
 }
 
@@ -556,6 +563,25 @@ mod tests {
         assert_eq!(started.elapsed(), SEND_ADMISSION_WAIT);
         assert_eq!(admission.queued.lock().unwrap().total, 0);
         drop(held);
+        assert_queue_empty(&admission);
+    }
+
+    #[tokio::test]
+    async fn send_checkout_failure_releases_admission() {
+        let admission = Admission::for_test(4, 8);
+        admission.close_admitted_pool().await;
+        let permit = admission
+            .reserve_send(Uuid::new_v4(), Uuid::new_v4())
+            .unwrap()
+            .acquire()
+            .await
+            .unwrap();
+
+        assert!(matches!(
+            permit.checkout().await,
+            Err(sqlx::Error::PoolClosed)
+        ));
+        assert_eq!(admission.send.available_permits(), 4);
         assert_queue_empty(&admission);
     }
 

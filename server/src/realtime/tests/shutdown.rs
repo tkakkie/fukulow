@@ -307,10 +307,8 @@ async fn send_load_child(pool: PgPool, sends: usize) {
         .await
         .unwrap();
     let f = fixture(&pool).await;
-    let admitted = crate::test_support::app_pools(f.state.pool.clone())
-        .send_admitted
-        .options()
-        .get_max_connections() as usize;
+    let pools = crate::test_support::app_pools(f.state.pool.clone());
+    let admitted = pools.send_admitted.options().get_max_connections() as usize;
     let mut channels = vec![f.channel];
     for _ in 1..8 {
         channels.push(channel(&pool, f.organization, f.member, false).await);
@@ -401,6 +399,8 @@ async fn send_load_child(pool: PgPool, sends: usize) {
     assert!(completed.unwrap());
     let elapsed = finished.duration_since(started);
     assert!(f.state.pool.is_closed());
+    assert!(pools.send_preflight.is_closed());
+    assert!(pools.send_admitted.is_closed());
     assert_eq!(committed.len(), sends);
     println!(
         "MEASURE shutdown_send_load sends={sends} channels={} in_flight={admitted} queued={} drain_ms={:.3} completed={} pool_closed=true deadline_s=60",

@@ -1,4 +1,4 @@
-use super::admission::{SendPermit, WatermarkPermit};
+use super::admission::{CheckedOutSendPermit, SendPermit, WatermarkPermit};
 use crate::database::{Checkout, InternalError};
 use sqlx::{Executor, PgConnection};
 use uuid::Uuid;
@@ -12,7 +12,7 @@ pub(crate) struct Transaction {
 }
 
 enum TransactionPermit {
-    Send { _permit: SendPermit },
+    Send { _permit: CheckedOutSendPermit },
     Watermark { _permit: WatermarkPermit },
 }
 
@@ -34,7 +34,7 @@ impl Transaction {
         sql: &str,
         organization: Option<Uuid>,
     ) -> Result<Self, InternalError> {
-        let connection = permit.checkout().await?;
+        let (connection, permit) = permit.checkout().await?;
         Self::start(
             connection,
             TransactionPermit::Send { _permit: permit },
