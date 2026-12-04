@@ -12,11 +12,16 @@ const credentials = /ACTIONS_(?:RUNTIME_TOKEN|RESULTS_URL)/
 const privilegedAction = /actions\/github-script/
 const action = 'actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3'
 const allowed = new Set(['ci.yml/docker-proxy/build-image', 'ci.yml/docker-ops/build-image',
-  'ci.yml/docker-ops/build-upgrade-image', 'e2e-compose.yml/acceptance/build-image', 'docker-cache.yml/export/build-image'])
+  'ci.yml/docker-ops/build-upgrade-image', 'ci.yml/compose-smoke/build-image',
+  'e2e-compose.yml/acceptance/build-image', 'docker-cache.yml/export/build-image'])
 // #926: the one step that writes scope=docker; every other credential step only reads it.
 const writer = 'docker-cache.yml/export/build-image'
 // Jobs that hold a credential build step, per workflow.
-const credentialJobs: Record<string, string[]> = { 'ci.yml': ['docker-proxy', 'docker-ops'], 'e2e-compose.yml': ['acceptance'], 'docker-cache.yml': ['export'] }
+const credentialJobs: Record<string, string[]> = {
+  'ci.yml': ['docker-proxy', 'docker-ops', 'compose-smoke'],
+  'e2e-compose.yml': ['acceptance'],
+  'docker-cache.yml': ['export'],
+}
 // Each variant replaces exactly one occurrence, so every credential step is mutated on its own.
 function eachReplacement(text: string, from: string, to: string) {
   const variants: string[] = []
@@ -24,11 +29,12 @@ function eachReplacement(text: string, from: string, to: string) {
   assert.ok(variants.length > 0, `missing ${JSON.stringify(from)}`)
   return variants
 }
-// Replaces the first match at or after the job header, so identical blocks in other jobs stay untouched.
-function replaceInJob(text: string, job: string, from: string, to: string) {
-  const at = text.indexOf(from, text.indexOf(`  ${job}:\n`))
-  assert.ok(text.indexOf(`  ${job}:\n`) >= 0 && at >= 0, `missing ${JSON.stringify(from)} in ${job}`)
-  return text.slice(0, at) + to + text.slice(at + from.length)
+// Mutate the job's own env, including jobs that only define step env.
+function withJobEnv(text: string, job: string, env: string) {
+  const header = text.match(new RegExp(`^  ${job}:\n(?:^ {4,}[^\n]*\n)*?^    steps:\n`, 'm'))?.[0]
+  assert.ok(header, `missing job header for ${job}`)
+  const withoutEnv = header.replace(/^    env:[^\n]*\n(?:^ {6}[^\n]*\n)*/m, '')
+  return text.replace(header, () => withoutEnv.replace('    steps:\n', () => `${env.trimEnd()}\n    steps:\n`))
 }
 const guard = 'if (!process.env.ACTIONS_RESULTS_URL || !process.env.ACTIONS_RUNTIME_TOKEN) {'
 const inheritedEnvKeys = new Set(['COMPOSE_PROJECT_NAME', 'COMPOSE_PROFILES', 'POSTGRES_PASSWORD',
@@ -153,7 +159,7 @@ test('rejects job/workflow env, unrelated steps, renamed actions, and credential
   for (const variable of ['ACTIONS_RUNTIME_TOKEN', 'ACTIONS_RESULTS_URL']) {
     for (const source of [
       workflow.replace('jobs:', `env: { ${variable}: test-only }\njobs:`),
-      ...credentialJobs['ci.yml'].map(job => workflow.replace(`  ${job}:\n`, `  ${job}:\n    env: { ${variable}: test-only }\n`)),
+      ...credentialJobs['ci.yml'].map(job => withJobEnv(workflow, job, `    env: { ${variable}: test-only }`)),
       workflow + `\n      - run: node scripts/check-db-upgrade.ts\n        env: { ${variable}: test-only }\n`,
       workflow + `\n      - uses: actions/github-script@v9\n        with:\n          script: console.log(process.env.${variable})\n`,
       ...eachReplacement(workflow, guard, `${guard}\n              console.log(process.env.${variable});`),
@@ -184,8 +190,6 @@ test('credential actions reject startup env at every scope and inputs other than
   ]
   for (const file of ['ci.yml', 'e2e-compose.yml']) for (const job of credentialJobs[file]) {
     const workflow = read(`.github/workflows/${file}`)
-    const jobEnv = workflow.slice(workflow.indexOf(`  ${job}:\n`))
-      .match(/^    env:[^\n]*(?:\n(?: {6}[^\n]*|[ \t]*$))*/m)![0]
     for (const [variable, value] of preloads) {
       for (const env of [`env:\n          ${variable}: ${value}`, `env: { ${variable}: "${value}" }`]) {
         for (const id of file === 'ci.yml' ? ['build-image', 'build-upgrade-image'] : ['build-image']) {
@@ -197,7 +201,7 @@ test('credential actions reject startup env at every scope and inputs other than
         assert.throws(() => checkWorkflow(file, workflow.replace('jobs:', `${env}jobs:`)), /inherited environment/)
       }
       for (const env of [`env:\n      ${variable}: ${value}\n`, `env: { ${variable}: "${value}" }\n`]) {
-        assert.throws(() => checkWorkflow(file, replaceInJob(workflow, job, jobEnv, `    ${env}`)), /inherited environment/)
+        assert.throws(() => checkWorkflow(file, withJobEnv(workflow, job, `    ${env}`)), /inherited environment/)
       }
     }
     for (const extra of ['env: {}', 'env: *startup', 'env: ${{ vars.STARTUP }}',
@@ -213,8 +217,8 @@ test('credential actions reject startup env at every scope and inputs other than
       'env:\n  "NODE_OPTIONS": --import ./scripts/check-db-upgrade.ts',
       '"env": { NODE_OPTIONS: "--import ./scripts/check-db-upgrade.ts" }', '<<: *startup']) {
       assert.throws(() => checkWorkflow(file, workflow.replace('jobs:', `${env}\njobs:`)), /inherited environment/)
-      assert.throws(() => checkWorkflow(file, replaceInJob(workflow, job, jobEnv,
-        `    ${env.replaceAll('\n', '\n    ')}\n`)), /inherited environment/)
+      assert.throws(() => checkWorkflow(file, withJobEnv(workflow, job,
+        `    ${env.replaceAll('\n', '\n    ')}`)), /inherited environment/)
     }
   }
 })
@@ -226,20 +230,18 @@ test('startup restrictions leave unrelated steps and jobs alone and allow known 
     .replace('    steps:\n', '    steps:\n      - uses: unrelated/action@v1\n        env: { NODE_PATH: ./scripts }\n        with: { require: ./scripts/unrelated.ts }\n')
     .replace('      - name: Fetch upgrade source\n',
       '      - run: node scripts/unrelated.ts\n        env: { BASH_ENV: ./unrelated.sh }\n      - name: Fetch upgrade source\n')
-  assert.equal(checkWorkflow('ci.yml', workflow).size, 3)
+  assert.equal(checkWorkflow('ci.yml', workflow).size, 4)
 })
 
 test('inherited env scans past comments at every indent and fails closed on unclassified lines', () => {
   for (const file of ['ci.yml', 'e2e-compose.yml']) for (const job of credentialJobs[file]) {
     const workflow = read(`.github/workflows/${file}`)
-    const jobEnv = workflow.slice(workflow.indexOf(`  ${job}:\n`))
-      .match(/^    env:[^\n]*(?:\n(?: {6}[^\n]*|[ \t]*$))*/m)![0]
     const expected = [...checkWorkflow(file, workflow).keys()]
     for (const indent of [0, 4]) {
       const prefix = ' '.repeat(indent)
       const insert = (env: string) => indent === 0
         ? workflow.replace('jobs:', `${env}jobs:`)
-        : replaceInJob(workflow, job, jobEnv, env)
+        : withJobEnv(workflow, job, env)
       // Cover workflow/job parent indentation, env indentation and entry indentation.
       for (const commentIndent of new Set([0, Math.max(0, indent - 2), indent, indent + 2])) {
         for (const betweenEntries of [false, true]) {
@@ -317,8 +319,10 @@ test('child-environment guard rejects implicit credentials on archive helpers an
   const scripts = checkWorkflow('ci.yml', read('.github/workflows/ci.yml'))
   const oldBuild = scripts.get('ci.yml/docker-ops/build-upgrade-image')!
   await assert.rejects(() => buildCalls(oldBuild.replaceAll(', { env });', ');'), 'push'), /only docker builds/)
-  const mainBuild = scripts.get('ci.yml/docker-ops/build-image')!
-  await assert.rejects(() => buildCalls(mainBuild.replace('"buildx", "bake"', '"compose", "up"'), 'push'), /buildx/)
+  for (const [key, script] of scripts) {
+    if (!key.endsWith('/build-image')) continue
+    await assert.rejects(() => buildCalls(script.replace('"buildx", "bake"', '"compose", "up"'), 'push'), /buildx/, key)
+  }
 })
 
 test('PR and push builds retain cache policy; old-image helpers never receive credentials', async () => {

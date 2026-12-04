@@ -382,19 +382,12 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    env:
-      COMPOSE_PROJECT_NAME: fukulow-smoke-${{ github.run_id }}-${{ github.run_attempt }}
-      FUKULOW_VERSION: 0.0.0-dev
-      FUKULOW_DOMAIN: localhost
-      POSTGRES_PASSWORD: ci-compose-only
-      POSTGRES_APP_PASSWORD: ci-compose-app-only
-      FUKULOW_SETUP_TOKEN: ci-compose-setup-only
-      E2E_SETUP_TOKEN: ci-compose-setup-only
     steps:
       - uses: actions/checkout@v7
         with: { persist-credentials: false }
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build image with GitHub Actions layer cache
+        id: build-image
         # Only docker-cache.yml writes scope=docker (#926).
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
@@ -410,8 +403,17 @@ jobs:
       - run: npm exec -- playwright install --with-deps chromium
         working-directory: web
       - name: Start the Caddy Compose stack
+        env:
+          COMPOSE_PROJECT_NAME: fukulow-smoke-${{ github.run_id }}-${{ github.run_attempt }}
+          FUKULOW_VERSION: 0.0.0-dev
+          FUKULOW_DOMAIN: localhost
+          POSTGRES_PASSWORD: ci-compose-only
+          POSTGRES_APP_PASSWORD: ci-compose-app-only
+          FUKULOW_SETUP_TOKEN: ci-compose-setup-only
         run: docker compose --env-file /dev/null -f compose.yml -f compose.dev.yml --profile caddy up -d --no-build --wait --wait-timeout 60
       - name: Run the Compose smoke test
+        env:
+          E2E_SETUP_TOKEN: ci-compose-setup-only
         run: npm --prefix web run e2e:compose -- smoke.spec.ts
       - name: Upload restricted Compose smoke failure diagnostics
         if: failure()
@@ -423,4 +425,11 @@ jobs:
           if-no-files-found: ignore
       - name: Remove stack and all disposable volumes
         if: always()
+        env:
+          COMPOSE_PROJECT_NAME: fukulow-smoke-${{ github.run_id }}-${{ github.run_attempt }}
+          FUKULOW_VERSION: 0.0.0-dev
+          FUKULOW_DOMAIN: localhost
+          POSTGRES_PASSWORD: ci-compose-only
+          POSTGRES_APP_PASSWORD: ci-compose-app-only
+          FUKULOW_SETUP_TOKEN: ci-compose-setup-only
         run: docker compose --env-file /dev/null -f compose.yml -f compose.dev.yml --profile caddy down -v --remove-orphans
