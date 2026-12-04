@@ -33,7 +33,7 @@ function aggregates(sequence: number) {
   ];
 }
 
-test('candidate admission uses retained cumulative samples for each pool and actual lists executed', () => {
+test('candidate admission uses retained cumulative samples for each pool and Channel-list admissions', () => {
   const lines = [1, 2, 3, 4].flatMap(aggregates).map(line => `${JSON.parse(line).timestamp} ${line}`);
   const anchor = { at: at - 1000, line: `${stamp(at - 1000)} {"fields":{"event":"ready"}}` };
   const app = retainedAppLog([anchor.line, ...lines].join('\n'), anchor, { start: at, end: at + 4000 }, organizations);
@@ -50,7 +50,7 @@ test('candidate admission uses retained cumulative samples for each pool and act
   });
   assert.equal(result.pools.general?.acquires, 200);
   assert.equal(result.pools.send_preflight?.acquires, 400);
-  assert.deepEqual(result.channelList, { window: sampleWindow, elapsedMs: 2000, executed: 900, executedPerSecond: 450 });
+  assert.deepEqual(result.channelList, { window: sampleWindow, elapsedMs: 2000, admitted: 900, admittedPerSecond: 450 });
 });
 
 test('baseline telemetry is not applicable, and missing candidate intervals stay unavailable', () => {

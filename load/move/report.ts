@@ -100,8 +100,8 @@ function renderAdmission(admission?: ArmDiagnostics['admission']) {
     const waited = pool === 'send_admitted' ? `, ${sample.waitedOver1ms} waits over 1 ms` : '';
     return `- ${pool} acquire wait p50/p95/p99 (histogram bounds) · ${number(sample.p50Us)}/${number(sample.p95Us)}/${number(sample.p99Us)} µs (${sample.acquires} acquires${waited}).`;
   });
-  return [...poolRows, `- Channel-list execution across both Organizations · ${admission.channelList ?
-    admission.channelList.executedPerSecond.toFixed(2) + '/s in complete steady sample intervals' : 'unavailable'}.`];
+  return [...poolRows, `- Channel-list admissions across both Organizations (tickets granted, not completed executions) · ${admission.channelList ?
+    admission.channelList.admittedPerSecond.toFixed(2) + '/s in complete steady sample intervals' : 'unavailable'}.`];
 }
 
 function renderArmDiagnostics(id: string, diagnostics: ArmDiagnostics, server?: ServerPhases, workload?: DiagnosticSummary) {

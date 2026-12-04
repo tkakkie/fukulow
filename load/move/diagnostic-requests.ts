@@ -34,6 +34,9 @@ function indexRecords<T extends { id: string }>(records: readonly T[], duplicate
   return byId;
 }
 
+// k6 and the server log on the same host clock; allow only their millisecond rounding.
+const timeoutOrderToleranceMs = 1;
+
 function classify(client?: ClientOutcome, server?: ServerOutcome, dispatch?: Dispatch): Exclude<RequestClass, 'duplicate ID'> {
   if (!server) return 'client-only';
   if (!client) return 'server-only';
@@ -44,9 +47,10 @@ function classify(client?: ClientOutcome, server?: ServerOutcome, dispatch?: Dis
   if (client.status > 0) return 'mismatched status';
   if (client.terminal === 'cancelled' && server.status === 0) return 'matched';
   // A send can keep running in its detached task after k6 closes the HTTP request.
-  // The handler drop accounts for the HTTP timeout, while PostgreSQL counts later commits.
+  // The handler drop accounts for the HTTP timeout only if it follows the timeout; PostgreSQL counts later commits.
   if (client.terminal === 'timeout' && client.scenario === 'send' && server.status === 0 &&
-      server.reason === 'handler_dropped' && dispatch?.scenario === 'send' && dispatch.at <= server.at)
+      server.reason === 'handler_dropped' && dispatch?.scenario === 'send' && dispatch.at <= client.at &&
+      client.at + client.durationMs <= server.at + timeoutOrderToleranceMs)
     return 'matched';
   return 'server-only';
 }

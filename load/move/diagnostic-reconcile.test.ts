@@ -181,6 +181,13 @@ test('channels-only sends match k6 timeouts to the same app handler drop', async
   assert.ok(check().problems.includes(mismatch));
   capture.app.requests[capture.app.requests.length - 1] = { ...cancelled, status: 201, reason: 'response' };
   assert.ok(check().problems.includes(mismatch));
+
+  // A drop logged before k6's timeout cannot explain that timeout.
+  const client = capture.k6.requestOutcomes.find(row => row.id === id)!;
+  capture.app.requests[capture.app.requests.length - 1] = { ...cancelled, at: client.at + client.durationMs - 2 };
+  assert.ok(check().problems.includes(mismatch));
+  capture.app.requests[capture.app.requests.length - 1] = { ...cancelled, at: client.at + client.durationMs - 1 };
+  assert.deepEqual(check().problems, []);
 });
 
 test('an equal-status 503 on the wrong lane is a mismatch', async () => {

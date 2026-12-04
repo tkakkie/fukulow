@@ -34,11 +34,12 @@ function poolWait(samples: PoolSample[], window: Window) {
     waitedOver1ms: acquires - interval.delta('wait_le_1000_us') };
 }
 
-function listExecution(samples: ChannelListAdmissionSample[], window: Window) {
+// Admissions, not completed executions: a request cancelled after its ticket is granted still counts.
+function listAdmission(samples: ChannelListAdmissionSample[], window: Window) {
   const interval = steadySamples(samples, window, ['admitted_immediate', 'admitted_after_wait']);
   if (!interval) return null;
-  const executed = interval.delta('admitted_immediate') + interval.delta('admitted_after_wait');
-  return { window: interval.window, elapsedMs: interval.elapsedMs, executed, executedPerSecond: executed * 1000 / interval.elapsedMs };
+  const admitted = interval.delta('admitted_immediate') + interval.delta('admitted_after_wait');
+  return { window: interval.window, elapsedMs: interval.elapsedMs, admitted, admittedPerSecond: admitted * 1000 / interval.elapsedMs };
 }
 
 export function admissionEvidence(splitPools: boolean, app?: ReturnType<typeof appEvidence> | null, window?: Window) {
@@ -47,5 +48,5 @@ export function admissionEvidence(splitPools: boolean, app?: ReturnType<typeof a
   const pools = Object.fromEntries((['general', 'send_preflight', 'send_admitted'] as const).map(pool =>
     [pool, window ? poolWait(poolStats.filter(row => row.pool === pool), window) : null]));
   return { status: 'applicable', pools,
-    channelList: window ? listExecution(app?.channelListAdmission ?? [], window) : null } as const;
+    channelList: window ? listAdmission(app?.channelListAdmission ?? [], window) : null } as const;
 }
