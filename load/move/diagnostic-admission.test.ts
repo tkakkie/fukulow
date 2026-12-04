@@ -62,6 +62,7 @@ test('baseline telemetry is not applicable, and missing candidate intervals stay
     status: 'applicable', pools: { general: null, send_preflight: null, send_admitted: null }, channelList: null,
   });
   assert.equal(appEvidence(event(at + 1000, { event: 'pool_stats', version: 3 })).invalidLines, 1);
+  for (const version of [undefined, 4, 'x']) assert.equal(appEvidence(event(at + 1000, { event: 'pool_stats', version })).invalidLines, 1);
   assert.equal(appEvidence(event(at + 1000, { event: 'channel_list_admission', version: 1 })).invalidLines, 1);
 });
 

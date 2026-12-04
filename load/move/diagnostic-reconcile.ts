@@ -257,7 +257,7 @@ export function reconcileDiagnostic(p: Plan, step: Step, selection: DiagnosticSe
   check('Container CPU and memory', [...clockProblems, ...(!containers ? ['missing cgroup samples'] :
     Object.entries(containers.summary).filter(([, sample]) => sample.samples < minimumCgroupSamples)
       .map(([name, sample]) => `insufficient ${name} cgroup samples (${sample.samples} of ${minimumCgroupSamples} required)`))]);
-  // Report-only. The original completion mismatch still participates in every completeness check above.
+  // Report-only. Unmatched send timeouts still fail the completeness checks above; exact timeout/handler_dropped pairs do not.
   const reportedTimeouts = summary?.lanes.send?.clientTimeouts;
   const sendTimeout = sendTimeoutState({
     clientTimeouts: reportedTimeouts !== undefined && Number.isSafeInteger(reportedTimeouts) && reportedTimeouts >= 0 ? reportedTimeouts : null,

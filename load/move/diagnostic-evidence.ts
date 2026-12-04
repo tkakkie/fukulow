@@ -148,7 +148,9 @@ export function appEvidence(log: string, organizations?: Organizations, window?:
     const at = time(entry.timestamp);
     const { event, version, lane: tagged, organization, phase, us, interrupted, reason, request_id, diagnostic_id, send_children } = object(entry.fields);
     if (event === 'pool_stats' || event === 'channel_list_admission') {
-      if (event === 'pool_stats' && version !== 3) continue;
+      // Legacy single-pool records (v1/v2) carry no per-pool data; any other non-v3 version is invalid evidence.
+      if (event === 'pool_stats' && (version === 1 || version === 2)) continue;
+      if (event === 'pool_stats' && version !== 3) { invalidLines++; continue; }
       if (!Number.isFinite(at)) { invalidLines++; continue; }
       if (!inside(at, window)) continue;
       if (event === 'pool_stats') {
