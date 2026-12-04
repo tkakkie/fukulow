@@ -154,10 +154,30 @@ async fn send_auth_preserves_denials_while_general_and_admitted_pools_are_full(p
 
 #[fukulow_test::test]
 async fn saturated_preflight_share_fails_closed_after_pre_database_denials(pool: PgPool) {
-    let (_, org, sender, public, token) = fixture(&pool).await;
+    let (setup, org, sender, public, token) = fixture(&pool).await;
     let private = Uuid::new_v4();
     channel(&pool, org, private, sender, true).await;
     let outsider = member(&pool, org, Uuid::new_v4()).await;
+    let peer = Uuid::new_v4();
+    member(&pool, org, peer).await;
+    let response = request(
+        &setup,
+        "POST",
+        "/api/v1/dms",
+        &token,
+        json!({"member_id": peer}),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let dm = Uuid::parse_str(body(response).await["id"].as_str().unwrap()).unwrap();
+    let archived = Uuid::new_v4();
+    channel(&pool, org, archived, sender, false).await;
+    sqlx::query("UPDATE channels SET archived_at=now() WHERE organization_id=$1 AND id=$2")
+        .bind(org)
+        .bind(archived)
+        .execute(&pool)
+        .await
+        .unwrap();
     let revoked = member(&pool, org, Uuid::new_v4()).await;
     expire_or_revoke(&pool, &revoked, false).await;
     let other_org = organization(&pool).await;
@@ -261,6 +281,18 @@ async fn saturated_preflight_share_fails_closed_after_pre_database_denials(pool:
             &guest,
             StatusCode::NOT_FOUND,
             "channel not found",
+        ),
+        (
+            send_path(org, dm),
+            &outsider,
+            StatusCode::NOT_FOUND,
+            "channel not found",
+        ),
+        (
+            send_path(org, archived),
+            &token,
+            StatusCode::CONFLICT,
+            "channel_archived",
         ),
         (
             send_path(org, "bad-channel"),

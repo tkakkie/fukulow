@@ -107,8 +107,29 @@ function pinnedV33(): ReturnType<typeof loadManifest>['frozen'] {
   return doc.frozen;
 }
 
-test('v34 records the send Auth pool split with v33 conditions', () => {
+function pinnedV34(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('./manifest-v34.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '90f9421f86c01cfbba63ef55e0e4e8910cb8dcf5209f957551a944741ab2e8f0');
+  const doc = JSON.parse(text);
+  assert.equal(doc.frozen.version, 34);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+test('v35 records consolidated send preflight and pre-charge 503 with v34 conditions', () => {
   const {version, date, sourceHashes, ...conditions} = loadManifest().frozen;
+  const {version: previousVersion, date: previousDate, sourceHashes: previousSources, ...previousConditions} = pinnedV34();
+  assert.equal(version, previousVersion + 1);
+  assert.deepEqual([previousDate, date], ['2026-12-04', '2026-12-04']);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path), previousSources.map(source => source.path));
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r/manifest.ts', sources.auth, sources.channels, sources.channelVisibility]);
+});
+
+test('v34 records the send Auth pool split with v33 conditions', () => {
+  const {version, date, sourceHashes, ...conditions} = pinnedV34();
   const {version: previousVersion, date: previousDate, sourceHashes: previousSources, ...previousConditions} = pinnedV33();
   assert.equal(version, previousVersion + 1);
   assert.deepEqual([previousDate, date], ['2026-12-03', '2026-12-04']);
