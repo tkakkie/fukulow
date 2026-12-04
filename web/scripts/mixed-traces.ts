@@ -3,7 +3,7 @@ import type { Message } from '../src/api-schema.d.ts'
 import type { Effect, Input } from '../src/protocol-types.ts'
 import { FIXTURE_GENERATION, fixtureUuid, normalizeInput } from './client-core-ids.ts'
 import { loadClientScenarios, makeProtocolClient } from './measure-fixture-client.ts'
-import { partitionScenarios, runClientScenario, type ClientScenario } from './realtime-fixtures.ts'
+import { partitionScenarios, runClientScenario, type ClientScenario } from './realtime-scenarios.ts'
 
 const scenarioIdFields = new Set(['id', 'channel', 'channel_id', 'sender', 'client_message_id', 'member_id', 'topic', 'topic_id',
   'reply_to', 'reply_root_id', 'root_id', 'source_topic_id', 'destination_topic_id', 'operation_id', 'history_generation'])

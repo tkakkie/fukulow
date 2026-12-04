@@ -112,13 +112,26 @@ Attribution requires diagnostic sends-only. Formal v3 supplies the Ubuntu placem
 
 The probe checks for 40 GiB free on PostgreSQL's WAL filesystem and retains at least 8 GiB of recent WAL. It writes `block*/attribution.json` plus `attribution-summary.json` and `attribution-summary.md`. Unavailable WAL marks attribution incomplete and preserves the block's statement and function data.
 
+## Channel-list counts plans (`counts-explain.ts`)
+
+DIAGNOSTIC / NOT EVIDENCE. On the idle D-100 r1 baseline, the capture runs serial EXPLAIN/plain pairs, logs the sixth prepared execution with `auto_explain`, and runs pgbench at 1, 4, 8 and 16 clients. It uses `fukulow_app` with FORCE RLS.
+
+From the checkout root, use mise, Docker with Compose and an idle Ubuntu host with the [#796 placement setup](../../harness-core/README.md#796-frequency-validity-v3). Set `RUNS_DIR` to an existing writable directory outside the checkout. The runner claims `HOST-BUSY` there and requires no running containers.
+
+```sh
+docker build --label "org.opencontainers.image.revision=$(git rev-parse HEAD)" -t fukulow-519-counts-explain:local .
+mise exec node@26.13.1 -- node load/sql-probes/519-unread-counts/counts-explain.ts --runs-dir "$RUNS_DIR" --image fukulow-519-counts-explain:local
+```
+
+On Mac, append `--smoke` for a short check. Each run writes `summary.md`, `plan-NN.json`, `plan-summary.json`, `auto-explain.log`, `pgbench-*.log`, `pgbench.json`, `host.json` and `placement.json` in its own directory under `RUNS_DIR`.
+
 ## Direction 3 set-wise Topic counts
 
 **DIAGNOSTIC / NOT EVIDENCE.** From the repository root on the Mac with the pinned
 Node version and local Docker, run:
 
 ```sh
-node load/sql-probes/519-unread-counts/setwise-run.ts /private/tmp/519-setwise-local
+node load/sql-probes/519-unread-counts/setwise-run.ts /absolute/new/dir/outside/checkout
 ```
 
 Pass `--smoke` for three serial pairs and two seconds per pgbench level.

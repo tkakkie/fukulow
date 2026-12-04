@@ -6,9 +6,9 @@
 import type { components } from '../src/api-schema.d.ts'
 import type { Input, SyncView } from '../src/protocol-types.ts'
 import { FIXTURE_GENERATION, fixtureUuid } from './client-core-ids.ts'
-import { fixtureEvents, fixtureMove, type Effect as FixtureEffect, type Observed, type ResolvedInput } from './realtime-fixtures.ts'
+import { fixtureEvents, fixtureMove, type Effect as FixtureEffect, type Observed, type ResolvedInput } from './realtime-scenarios.ts'
 
-export { loadClientScenarios } from './realtime-fixtures.ts'
+export { loadClientScenarios } from './realtime-scenarios.ts'
 
 type Message = components['schemas']['Message']
 

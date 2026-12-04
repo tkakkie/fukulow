@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { loadClientScenarios, makeProtocolClient } from './measure-fixture-client.ts'
-import { partitionScenarios, runClientScenario, type ClientScenario } from './realtime-fixtures.ts'
+import { partitionScenarios, runClientScenario, type ClientScenario } from './realtime-scenarios.ts'
 
 // The measurement smoke records traces by replaying every running protocol fixture.
 // A fixture input type the harness cannot map must fail here, not abort a measurement (#545).
