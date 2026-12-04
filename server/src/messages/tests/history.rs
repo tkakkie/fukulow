@@ -19,6 +19,61 @@ pub(crate) async fn pause(channel: Uuid, phase: &'static str) {
 }
 
 #[fukulow_test::test]
+async fn initial_timeline_rechecks_session_after_commit_barrier(pool: PgPool) {
+    let (app, org, _, channel, _) = fixture(&pool).await;
+    for selection in [String::new(), format!("?channel_id={channel}")] {
+        let token = member(&pool, org, Uuid::new_v4()).await;
+        let path = format!("/api/v1/orgs/{org}/initial-timeline{selection}");
+        let gate = GATES.register((channel, "barrier"));
+        let read = {
+            let (app, token) = (app.clone(), token.clone());
+            tokio::spawn(async move { request(&app, "GET", &path, &token, Value::Null).await })
+        };
+        gate.entered().await;
+        let ended = request(&app, "DELETE", "/api/v1/session", &token, Value::Null).await;
+        assert_eq!(ended.status(), StatusCode::NO_CONTENT);
+        gate.release();
+        let response = read.await.unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(body(response).await, json!({"error":"invalid credentials"}));
+    }
+}
+
+#[fukulow_test::test]
+async fn initial_timeline_default_rechecks_order_after_commit_barrier(pool: PgPool) {
+    let (app, org, sender, first, token) = fixture(&pool).await;
+    let replacement = Uuid::new_v4();
+    channel(&pool, org, replacement, sender, false).await;
+    sqlx::query("UPDATE channels SET name='Z replacement' WHERE organization_id=$1 AND id=$2")
+        .bind(org)
+        .bind(replacement)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let gate = GATES.register((first, "barrier"));
+    let replacement_gate = GATES.register((replacement, "barrier"));
+    let read = tokio::spawn(async move {
+        let path = format!("/api/v1/orgs/{org}/initial-timeline");
+        request(&app, "GET", &path, &token, Value::Null).await
+    });
+    gate.entered().await;
+    sqlx::query("UPDATE channels SET archived_at=now() WHERE organization_id=$1 AND id=$2")
+        .bind(org)
+        .bind(first)
+        .execute(&pool)
+        .await
+        .unwrap();
+    gate.release();
+    replacement_gate.entered().await;
+    replacement_gate.release();
+    let response = read.await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let snapshot = body(response).await;
+    assert_eq!(snapshot["timeline"]["channel_id"], json!(replacement));
+    assert_eq!(snapshot["timeline"]["channel"]["name"], "Z replacement");
+}
+
+#[fukulow_test::test]
 async fn page_watermarks_share_the_mutation_snapshot_after_the_commit_barrier(pool: PgPool) {
     let (app, org, _, channel, token) = fixture(&pool).await;
     let root = sent(

@@ -40,6 +40,7 @@ Each client implements this observable contract independently (#91). Keys and de
   - At most 16 waiters per key, 10,000 tracked keys and 100,000 buckets. Reclaim only full buckets. At any cap, return uncharged 503 with Retry-After 1 s and no admission slot.
 - **Event pages.** Continue exclusively from the last envelope `seq` to the #135 committed watermark. REST, subscribe and gap fill share ordered replay. Reject missing or duplicate positions, unsupported kinds or unhydratable state before acknowledging the page. Access and replay share a fresh snapshot.
 - **Message history.** Latest is ascending over the newest Messages visible in the query snapshot, with 50 default and 200 maximum. Creation continuations are exclusive. `has_more` means older for latest/before and newer for after. See #160 for fixed-W expiry.
+- **Startup (#1367).** The Channel list keeps its counts and generation when the Timeline is disabled. The two reads can run in parallel. The initial Timeline checks the Account Session and Membership before returning data. Its default is the first visible active ordinary Channel in Channel-list order, with an empty selection if none is visible. Selection, header, page and authors share a snapshot. Only listed active ordinary Channels use the page itself as proof of authorship. Other Channels use the independent readable-author rule.
 
 ### Client rules
 

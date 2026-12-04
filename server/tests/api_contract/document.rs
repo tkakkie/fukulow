@@ -17,9 +17,9 @@ pub(super) const HTTP_METHODS: [&str; 8] = [
     "get", "put", "post", "delete", "options", "head", "patch", "trace",
 ];
 // Every operation documents the common shutdown response.
-pub(super) const EXPECTED_API_OPERATIONS: usize = 54;
+pub(super) const EXPECTED_API_OPERATIONS: usize = 55;
 // Capacity refusals share the existing 503 Response Object with shutdown.
-const EXPECTED_RESPONSE_OBJECT_COUNT: usize = 405;
+const EXPECTED_RESPONSE_OBJECT_COUNT: usize = 412;
 
 pub(super) fn committed_openapi() -> Value {
     serde_json::from_str(include_str!("../../../openapi.json")).unwrap()
