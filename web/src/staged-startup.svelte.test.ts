@@ -1,0 +1,467 @@
+import { flushSync, mount, unmount } from 'svelte'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { channel, fakeNetwork, ok, record, settle } from './adapter-test-helpers.svelte'
+import { getInitialTimeline, getStartupChannels, CHANNEL_READ_ID_HEADER, type ChannelList, type Identity, type InitialTimelineResponse, type Result } from './api'
+import type { StartupResponse } from './api-schema'
+import { createAuth, type AuthDeps } from './auth.svelte'
+import { CHANNEL_READ_MARK, STARTUP_MARKS } from './channels'
+import { channelsAdapter } from './channels.svelte'
+import { createNavigation, type NavigationBrowser } from './navigation'
+import { createSession } from './session'
+import { installMiniDom, queryFirst } from './svelte-dom-test-helpers'
+import { syncAdapter } from './sync.svelte'
+import { deferred } from './topic-test-helpers'
+import { topicsAdapter } from './topics.svelte'
+import { unreadAdapter } from './unread.svelte'
+import Workspace from './Workspace.svelte'
+
+const dom = installMiniDom({ observers: true })
+const generation = record(1, 'A').history_generation
+const rotated = '00000000-0000-4000-8000-000000001367'
+const body = 'Message from the initial Timeline'
+const organization: Identity['organization'] = { organization_id: 'o', name: 'Acme', capabilities: {
+  can_create_channels: { allowed: false }, can_invite: { allowed: false },
+  can_manage_roles: { allowed: false }, can_deactivate_members: { allowed: false },
+} }
+const member: Identity['member'] = { id: 'me', role: 'member', name: 'Reader' }
+const identity = ok<Identity>({ member, organization })
+const network = { ok: false, kind: 'network' } as const
+const denied = (status: number, error: string) => ({ ok: false, kind: 'http', status, error } as const)
+const list = (ids: string[], gen = generation): ChannelList => ({
+  history_generation: gen,
+  channels: ids.map(id => ({
+    ...channel(id, `Channel ${id}`), history_generation: gen, as_of_seq: 7, read_seq: 7,
+    unread_count: 0, main_unread_count: 0, mention_unread_count: 0, main_mention_unread_count: 0,
+  })),
+})
+const listOnly = (ids: string[], gen = generation) => ok<StartupResponse>({ channel_list: list(ids, gen), timeline: null })
+const snapshot = (id = 'A', gen = generation) => ok<InitialTimelineResponse>({
+  timeline: {
+    channel_id: id, channel: { name: `Channel ${id}`, kind: 'channel', archived: false },
+    page: { history_generation: gen, as_of_seq: 7, has_more: false, items: [{
+      kind: 'message', message: { ...record(7, id), history_generation: gen, sender: member.id, body },
+    }] },
+    authors: { identities: [] },
+  },
+})
+
+function harness(route: string | null = null) {
+  const location = { href: route ? `https://fukulow.invalid/o/o/c/${route}` : 'https://fukulow.invalid/' }
+  const browser = Object.assign(new EventTarget(), { location, history: {
+    replaceState(_state: unknown, _title: string, url: string) { location.href = new URL(url, location.href).href },
+    pushState(_state: unknown, _title: string, url: string) { location.href = new URL(url, location.href).href },
+  } })
+  const navigation = createNavigation(browser as unknown as NavigationBrowser)
+  const me = deferred<Result<Identity>>()
+  const core = deferred<void>()
+  const l = deferred<Result<StartupResponse>>()
+  const t = deferred<Result<InitialTimelineResponse>>()
+  const getOrganization = vi.fn(() => me.promise)
+  const coreReady = vi.fn(() => core.promise)
+  const readStartup = vi.fn<NonNullable<AuthDeps['readStartup']>>(() => l.promise)
+  const readStartupTimeline = vi.fn<NonNullable<AuthDeps['readStartupTimeline']>>(() => t.promise)
+  const readInitialChannels = vi.fn(async () => ok(list(['A'])))
+  const readInitialTimeline = vi.fn<NonNullable<AuthDeps['readInitialTimeline']>>(async (_org, id) => {
+    const result = snapshot(id)
+    if (!result.ok || !result.data.timeline) throw new Error('Missing Timeline fixture')
+    return ok({ ...result.data.timeline.page, authors: result.data.timeline.authors })
+  })
+  const net = fakeNetwork()
+  const options = net.options()
+  const listChannels = vi.fn<NonNullable<typeof options.unreadApi>['listChannels']>(async () => ok(list(['A'])))
+  const loadTimeline = vi.fn(options.topicsApi!.listTimeline)
+  const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response(JSON.stringify(identity.ok && identity.data), { status: 200, headers: { 'content-type': 'application/json' } }))
+  vi.stubGlobal('fetch', fetch)
+  let raw: ReturnType<typeof createSession> | undefined
+  const openSession = vi.fn<AuthDeps['openSession']>((selfId, onEnded, organizationId, _drafts, _onIdentity,
+    initialRole, accountSignal, _initialCanCreateChannels, initialChannels, initialSelection) => {
+    raw = createSession({
+      ...options, selfId, onEnded, organizationId, initialRole, accountSignal, initialChannels, ...initialSelection,
+      sync: { ...options.sync, random: () => 0.5 }, channelsApi: undefined,
+      topicsApi: { ...options.topicsApi!, listTimeline: loadTimeline },
+      unreadApi: { ...options.unreadApi!, listChannels },
+      dmsApi: {
+        changes: async () => ok({ dms: [], next_cursor: 'done', caught_up: true }),
+        list: async () => ok({ history_generation: generation, dms: [], next_cursor: null }), open: vi.fn(),
+      },
+    })
+    const session = raw
+    return {
+      channels: channelsAdapter(session.channels), sync: syncAdapter(session.sync),
+      topics: id => topicsAdapter(session.topics, id), unread: id => unreadAdapter(session.unread, id), close: session.close,
+    }
+  })
+  const auth = createAuth({
+    restore: async () => ({ screen: 'app', identity: {
+      account: { id: 'reader', email: 'reader@example.com' }, organizations: [{ ...organization, role: member.role }],
+    } }),
+    signIn: vi.fn(), signOut: async () => true, setupAndSignIn: vi.fn(),
+    getOrganization, coreReady, readStartup, readStartupTimeline, readInitialChannels, readInitialTimeline, openSession,
+  }, navigation)
+  const loading = auth.load()
+  const root = dom.doc.createElement('div')
+  dom.doc.body.appendChild(root)
+  let workspace: Parameters<typeof unmount>[0] | undefined
+  function renderWorkspace() {
+    if (auth.session && !workspace) {
+      workspace = mount(Workspace, {
+        target: root as unknown as Element,
+        props: { session: auth.session, organization: auth.organization, navigation, resolveSenderName: id => id },
+      })
+    }
+    flushSync()
+    return root
+  }
+  return {
+    auth, net, me, core, l, t, loading, readStartup, readStartupTimeline, readInitialChannels, readInitialTimeline,
+    getOrganization, coreReady, openSession, listChannels, loadTimeline, navigation, fetch, renderWorkspace,
+    get session() { return raw! },
+    ready() { net.socket.onReady(); net.event({ type: 'activity_ready' }) },
+    async close() {
+      if (workspace) await unmount(workspace)
+      navigation.destroy()
+      await auth.signOut()
+      await loading
+    },
+  }
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+  vi.stubGlobal('getComputedStyle', () => ({ overflowY: 'visible' }))
+})
+afterEach(() => {
+  vi.unstubAllGlobals()
+  for (const mark of [...Object.values(STARTUP_MARKS), CHANNEL_READ_MARK]) performance.clearMarks(mark)
+})
+
+it('reads L without a Timeline and sends only T selection parameters', async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response('{}', { headers: { 'content-type': 'application/json' } }))
+  const signal = new AbortController().signal
+  await getStartupChannels('o /', fetch, signal, 'ch-test')
+  await getInitialTimeline('o /', {}, fetch, signal)
+  await getInitialTimeline('o /', { channel_id: 'A /', history_generation: generation }, fetch, signal)
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+    '/api/v1/orgs/o%20%2F/startup?timeline=false',
+    '/api/v1/orgs/o%20%2F/initial-timeline',
+    `/api/v1/orgs/o%20%2F/initial-timeline?channel_id=A+%2F&history_generation=${generation}`,
+  ])
+  expect(new Headers(fetch.mock.calls[0][1]?.headers).get(CHANNEL_READ_ID_HEADER)).toBe('ch-test')
+})
+
+it.each([null, 'A'])('renders and claims T before L and gates only the socket on route %s', async route => {
+  const h = harness(route)
+  try {
+    await settle()
+    for (const start of [h.getOrganization, h.coreReady, h.readStartup, h.readStartupTimeline]) expect(start).toHaveBeenCalledOnce()
+    h.me.resolve(identity); h.core.resolve()
+    await settle()
+    expect(h.openSession).not.toHaveBeenCalled()
+    h.t.resolve(snapshot())
+    await h.loading; await settle()
+
+    const host = h.renderWorkspace()
+    await settle()
+    expect(h.session.sync.get().channels.A).toMatchObject({ watched: true, cursor: 7 })
+    expect(h.session.channels.get()).toMatchObject({ status: 'loading', selectedId: 'A', channels: [] })
+    expect(queryFirst(host, 'h1')?.textContent?.trim()).toBe('Channel A')
+    expect(queryFirst(host, 'article')?.textContent).toContain(body)
+    expect(queryFirst(host, '.timeline-positioning')).toBeNull()
+    expect(h.loadTimeline).not.toHaveBeenCalled()
+    expect(h.net.sockets).toHaveLength(0)
+    expect(h.listChannels).not.toHaveBeenCalled()
+    expect(performance.getEntriesByName(STARTUP_MARKS.stage1)).toHaveLength(1)
+    expect(performance.getEntriesByName(STARTUP_MARKS.sessionOpen)).toHaveLength(1)
+    expect(performance.getEntriesByName(STARTUP_MARKS.listVisible)).toHaveLength(0)
+
+    await vi.advanceTimersByTimeAsync(999)
+    expect(h.net.sockets).toHaveLength(0)
+    h.l.resolve(listOnly(['A']))
+    await settle()
+    expect(h.net.sockets).toHaveLength(1)
+    expect(h.session.channels.get().status).toBe('ready')
+    expect(performance.getEntriesByName(STARTUP_MARKS.listVisible)).toHaveLength(1)
+    expect(h.renderWorkspace().textContent).toContain(body)
+    h.ready()
+    await vi.advanceTimersByTimeAsync(500)
+    expect(h.net.socket.sent).toContainEqual({ type: 'subscribe', channel_id: 'A', after_seq: 7, history_generation: generation })
+    expect(h.listChannels).toHaveBeenCalledOnce()
+    expect(h.readInitialChannels).not.toHaveBeenCalled()
+    expect(performance.getEntriesByName(STARTUP_MARKS.listSuperseded)).toHaveLength(0)
+  } finally { await h.close() }
+})
+
+it('supersedes L at 1,000 ms and waits for A11 without a list error or a retry', async () => {
+  const h = harness()
+  try {
+    h.me.resolve(identity); h.core.resolve(); h.t.resolve(snapshot())
+    await h.loading; await settle()
+    h.renderWorkspace()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(h.net.sockets).toHaveLength(1)
+    expect(h.readStartup.mock.calls[0][2]?.aborted).toBe(true)
+    expect(h.session.channels.get().status).toBe('loading')
+    expect(h.session.channels.activityTarget?.failure()).toBeUndefined()
+    expect(h.listChannels).not.toHaveBeenCalled()
+    const [mark] = performance.getEntriesByName(STARTUP_MARKS.listSuperseded) as PerformanceMark[]
+    expect(mark.detail).toEqual({ id: h.readStartup.mock.calls[0][3], reasons: ['superseded'] })
+    h.l.resolve(listOnly(['late-list']))
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(h.session.channels.get().status).toBe('loading')
+    expect(h.listChannels).not.toHaveBeenCalled()
+    expect(h.readInitialChannels).not.toHaveBeenCalled()
+    h.ready()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(h.listChannels).toHaveBeenCalledOnce()
+    expect(h.session.channels.get().channels.map(row => row.id)).toEqual(['A'])
+    expect((performance.getEntriesByName(CHANNEL_READ_MARK).at(-1) as PerformanceMark).detail.reasons).toEqual(['reconcile'])
+    expect(h.readInitialChannels).not.toHaveBeenCalled()
+  } finally { await h.close() }
+})
+
+it('uses the Channel-list fallback when L fails without delaying the displayed Timeline', async () => {
+  const h = harness()
+  const fallback = deferred<Result<ChannelList>>()
+  h.readInitialChannels.mockReturnValueOnce(fallback.promise)
+  try {
+    h.me.resolve(identity); h.core.resolve(); h.t.resolve(snapshot())
+    await h.loading; await settle()
+    h.l.resolve(network)
+    await settle()
+    expect(h.readInitialChannels).toHaveBeenCalledExactlyOnceWith('o', expect.any(AbortSignal), true)
+    expect(h.net.sockets).toHaveLength(1)
+    const host = h.renderWorkspace()
+    await settle()
+    expect(queryFirst(host, 'article')?.textContent).toContain(body)
+    fallback.resolve(ok(list(['A'])))
+    await settle()
+    expect(h.session.channels.get().status).toBe('ready')
+    expect(h.readStartup.mock.calls[0][2]?.aborted).toBe(false)
+  } finally { await h.close() }
+})
+
+it.each([false, true])('rereads T once against L before the claim with a generation conflict = %s', async conflict => {
+  const h = harness('A')
+  const reread = deferred<Result<InitialTimelineResponse>>()
+  h.readStartupTimeline.mockReturnValueOnce(h.t.promise).mockReturnValueOnce(reread.promise)
+  try {
+    h.me.resolve(identity); h.l.resolve(listOnly(['A'], rotated)); h.t.resolve(snapshot())
+    await settle()
+    expect(h.readStartupTimeline).toHaveBeenCalledOnce()
+    h.core.resolve()
+    await settle()
+    expect(h.readStartupTimeline).toHaveBeenCalledTimes(2)
+    expect(h.readStartupTimeline.mock.calls[1][1]).toEqual({ channel_id: 'A', history_generation: rotated })
+    expect(h.openSession).not.toHaveBeenCalled()
+    expect(performance.getEntriesByName(STARTUP_MARKS.timelineReread)).toHaveLength(1)
+    reread.resolve(conflict ? denied(409, 'history_generation_changed') : snapshot('A', rotated))
+    await h.loading; await settle()
+    expect(h.readStartupTimeline).toHaveBeenCalledTimes(2)
+    if (conflict) {
+      expect(h.session.sync.get().historyEpoch).toBeGreaterThan(0)
+      expect(h.loadTimeline).toHaveBeenCalled()
+    } else {
+      expect(h.session.sync.get().historyGeneration).toBe(rotated)
+      expect(h.session.sync.get().channels.A.cursor).toBe(7)
+      expect(h.loadTimeline).not.toHaveBeenCalled()
+    }
+  } finally { await h.close() }
+})
+
+it.each([false, true])('classifies mismatched L as Stale after claim and lets C8 handle a fresh conflict = %s', async conflict => {
+  const h = harness()
+  if (conflict) h.listChannels.mockResolvedValueOnce(denied(409, 'history_generation_changed'))
+  else h.listChannels.mockResolvedValueOnce(ok(list(['A'], rotated)))
+  try {
+    const claimed = conflict ? generation : rotated
+    h.me.resolve(identity); h.core.resolve(); h.t.resolve(snapshot('A', claimed))
+    await h.loading; await settle()
+    const epoch = h.session.sync.get().historyEpoch
+    expect(h.session.sync.get().channels.A.cursor).toBe(7)
+    h.l.resolve(listOnly(['stale'], conflict ? rotated : generation))
+    await settle()
+    expect(h.readStartupTimeline).toHaveBeenCalledOnce()
+    expect(h.listChannels).toHaveBeenCalledOnce()
+    expect(h.session.channels.get().channels.some(c => c.id === 'stale')).toBe(false)
+    if (conflict) {
+      expect(h.session.sync.get().historyEpoch).toBeGreaterThan(epoch)
+      expect(h.loadTimeline).toHaveBeenCalled()
+    } else {
+      expect(h.session.sync.get().historyGeneration).toBe(rotated)
+      expect(h.session.sync.get().channels.A.cursor).toBe(7)
+      expect(h.session.sync.get().historyEpoch).toBe(epoch)
+      expect(h.loadTimeline).not.toHaveBeenCalled()
+    }
+  } finally { await h.close() }
+})
+
+it.each([
+  { source: 'L', ids: ['B'], switched: false, want: 'B' },
+  { source: 'A11', ids: ['B'], switched: false, want: 'B' },
+  { source: 'L', ids: [], switched: false, want: null },
+  { source: 'L', ids: ['C', 'B'], switched: true, want: 'B' },
+])('checks default-Channel drift on the first accepted $source list with $ids and switch = $switched', async ({ source, ids, switched, want }) => {
+  const h = harness()
+  try {
+    h.me.resolve(identity); h.core.resolve(); h.t.resolve(snapshot())
+    await h.loading; await settle()
+    const host = h.renderWorkspace()
+    await settle()
+    expect(queryFirst(host, 'article')?.textContent).toContain(body)
+    if (switched) {
+      h.navigation.navigate({ type: 'channel', organizationId: 'o', channelId: 'B' })
+      await settle()
+      expect(h.session.channels.get().selectedId).toBe('B')
+    }
+    if (source === 'L') h.l.resolve(listOnly(ids))
+    else {
+      h.listChannels.mockResolvedValueOnce(ok(list(ids)))
+      await vi.advanceTimersByTimeAsync(1_000)
+      h.ready()
+      await vi.advanceTimersByTimeAsync(500)
+    }
+    await settle()
+    expect(h.session.channels.get().selectedId).toBe(want)
+    expect(h.session.topics.get('A').lines).toHaveLength(0)
+    expect(h.fetch.mock.calls.some(([url]) => String(url).includes('/channels/A'))).toBe(false)
+    expect(host.textContent).not.toContain(body)
+  } finally { await h.close() }
+})
+
+it.each([null, 'A'])('handles a failed T on route %s without waiting for L', async route => {
+  const h = harness(route)
+  try {
+    h.me.resolve(identity); h.core.resolve(); h.t.resolve(network)
+    await h.loading; await settle()
+    expect(h.openSession).toHaveBeenCalledOnce()
+    expect(h.session.channels.get().selectedId).toBe(route)
+    expect(h.net.sockets).toHaveLength(0)
+    expect(h.readInitialTimeline).toHaveBeenCalledTimes(route ? 1 : 0)
+    expect(h.loadTimeline).not.toHaveBeenCalled()
+    h.l.resolve(listOnly(['A']))
+    await settle()
+    expect(h.session.channels.get().selectedId).toBe('A')
+  } finally { await h.close() }
+})
+
+it.each([
+  { route: null, deniedRead: '/me', status: 401, error: 'invalid credentials' },
+  { route: null, deniedRead: '/me', status: 403, error: 'forbidden' },
+  { route: null, deniedRead: '/me', status: 404, error: 'organization_unavailable' },
+  { route: null, deniedRead: 'T', status: 401, error: 'invalid credentials' },
+  { route: null, deniedRead: 'T', status: 403, error: 'forbidden' },
+  { route: null, deniedRead: 'T', status: 404, error: 'organization_unavailable' },
+  { route: 'A', deniedRead: '/me', status: 401, error: 'invalid credentials' },
+  { route: 'A', deniedRead: '/me', status: 403, error: 'forbidden' },
+  { route: 'A', deniedRead: '/me', status: 404, error: 'organization_unavailable' },
+  { route: 'A', deniedRead: 'T', status: 401, error: 'invalid credentials' },
+  { route: 'A', deniedRead: 'T', status: 403, error: 'forbidden' },
+  { route: 'A', deniedRead: 'T', status: 404, error: 'organization_unavailable' },
+])('does not open Stage 1 when $deniedRead denies route $route with $status', async ({ route, deniedRead, status, error }) => {
+  const h = harness(route)
+  try {
+    h.core.resolve(); h.l.resolve(listOnly(['A']))
+    if (deniedRead === 'T') {
+      h.me.resolve(identity)
+      await settle()
+      expect(h.openSession).not.toHaveBeenCalled()
+      h.t.resolve(denied(status, error))
+    } else {
+      h.t.resolve(snapshot())
+      await settle()
+      expect(h.openSession).not.toHaveBeenCalled()
+      expect(h.renderWorkspace().textContent).not.toContain(body)
+      h.me.resolve(denied(status, error))
+    }
+    await h.loading; await settle()
+    expect(h.openSession).not.toHaveBeenCalled()
+    expect(h.auth.session).toBeNull()
+    expect(h.renderWorkspace().textContent).not.toContain(body)
+    expect(h.net.sockets).toHaveLength(0)
+    expect(h.readInitialTimeline).not.toHaveBeenCalled()
+    expect(h.readInitialChannels).not.toHaveBeenCalled()
+    expect(performance.getEntriesByName(STARTUP_MARKS.stage1)).toHaveLength(0)
+  } finally { await h.close() }
+})
+
+it.each([
+  'foreign Channel', 'unknown Channel', 'private non-member', 'revoked private grant',
+  'stale private grant after reactivation', 'ungranted Guest', 'DM non-participant', 'lapsed DM grant',
+])('keeps a scoped denial private for %s and accepts the authorized default', async () => {
+  const explicit = harness('A')
+  try {
+    explicit.me.resolve(identity); explicit.core.resolve(); explicit.l.resolve(listOnly(['B']))
+    explicit.t.resolve(denied(404, 'channel not found'))
+    await explicit.loading; await settle()
+    expect(explicit.openSession).toHaveBeenCalledOnce()
+    expect(explicit.session.sync.get().channels.A.state).toBe('unavailable')
+    expect(explicit.renderWorkspace().textContent).toContain('このチャンネルは利用できません')
+    expect(explicit.renderWorkspace().textContent).not.toContain(body)
+    expect(explicit.readInitialTimeline).not.toHaveBeenCalled()
+    expect(explicit.loadTimeline).not.toHaveBeenCalled()
+  } finally { await explicit.close() }
+
+  const fallback = harness()
+  try {
+    fallback.me.resolve(identity); fallback.core.resolve(); fallback.l.resolve(listOnly(['B'])); fallback.t.resolve(snapshot('B'))
+    await fallback.loading; await settle()
+    expect(fallback.session.channels.get().selectedId).toBe('B')
+    expect(fallback.session.sync.get().channels.A).toBeUndefined()
+  } finally { await fallback.close() }
+})
+
+it('recovers a default Timeline reread conflict through C8 before choosing a Channel from a fresh list', async () => {
+  const h = harness()
+  h.readStartupTimeline.mockReturnValueOnce(h.t.promise).mockResolvedValueOnce(denied(409, 'history_generation_changed'))
+  const fresh = deferred<Result<ChannelList>>()
+  h.listChannels.mockReturnValueOnce(fresh.promise)
+  try {
+    h.me.resolve(identity); h.l.resolve(listOnly(['stale'], rotated)); h.t.resolve(snapshot())
+    await settle()
+    h.core.resolve()
+    await h.loading; await settle()
+    expect(h.readStartupTimeline).toHaveBeenCalledTimes(2)
+    expect(h.session.sync.get().historyEpoch).toBeGreaterThan(0)
+    expect(h.session.channels.get().selectedId).toBeNull()
+    h.ready()
+    await vi.advanceTimersByTimeAsync(500)
+    expect(h.listChannels).toHaveBeenCalledOnce()
+    fresh.resolve(ok(list(['B'])))
+    await settle()
+    expect(h.session.channels.get().selectedId).toBe('B')
+  } finally { await h.close() }
+})
+
+it('fences a pending L and deferred socket on sign-out', async () => {
+  const h = harness()
+  try {
+    h.me.resolve(identity); h.core.resolve(); h.t.resolve(snapshot())
+    await h.loading; await settle()
+    expect(h.session.channels.get().selectedId).toBe('A')
+    expect(h.net.sockets).toHaveLength(0)
+    await h.auth.signOut()
+    expect(h.readStartup.mock.calls[0][2]?.aborted).toBe(true)
+    h.l.resolve(listOnly(['B']))
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(h.auth.session).toBeNull()
+    expect(h.net.sockets).toHaveLength(0)
+    expect(h.listChannels).not.toHaveBeenCalled()
+    expect(h.readInitialChannels).not.toHaveBeenCalled()
+  } finally { await h.close() }
+})
+
+it('drops T when the Channel route changes before the claim', async () => {
+  const h = harness('A')
+  try {
+    h.me.resolve(identity)
+    await settle()
+    h.navigation.navigate({ type: 'channel', organizationId: 'o', channelId: 'B' })
+    h.t.resolve(snapshot('A'))
+    h.core.resolve()
+    await h.loading; await settle()
+    expect(h.session.channels.get().selectedId).toBe('B')
+    expect(h.session.sync.get().channels.A).toBeUndefined()
+    expect(h.session.topics.get('A').lines).toHaveLength(0)
+    expect(h.readInitialTimeline).toHaveBeenCalledExactlyOnceWith('o', 'B', { history_generation: undefined }, undefined, expect.any(AbortSignal))
+  } finally { await h.close() }
+})

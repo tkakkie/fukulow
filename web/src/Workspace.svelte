@@ -112,9 +112,11 @@
   const replies = workspaceRepliesAdapter()
   const nav = navigationAdapter(() => navigation)
   const route = $derived(nav.state.target)
-  const routeChannelId = $derived(route?.organizationId === currentOrganizationId ? route.channelId : s.selectedId)
+  const routeChannelId = $derived(workspace.channelForRoute(s, route, currentOrganizationId))
+  const startupHeader = $derived(s.startupChannel?.channel_id === routeChannelId ? s.startupChannel?.channel : undefined)
   const selected = $derived<Channel | DmDiscovery | undefined>(dmState?.rows.find(row => row.identity.id === routeChannelId)?.identity ?? s.channels.find((c) => c.id === routeChannelId) ?? (s.openChannel?.id === routeChannelId ? s.openChannel : undefined) ?? s.archivedList?.channels.find((c) => c.id === routeChannelId) ?? (routeChannelId ? {
-    id: routeChannelId, kind: 'channel', archived: false, name: 'チャンネル', visibility: 'public',
+    id: routeChannelId, kind: 'channel', archived: startupHeader?.archived ?? false,
+    name: startupHeader?.name ?? (startupHeader?.kind === 'dm' ? 'ダイレクトメッセージ' : 'チャンネル'), visibility: 'public',
     capabilities: { can_add_members: { allowed: false }, can_remove_members: { allowed: false }, can_manage_managers: { allowed: false }, can_leave: { allowed: false }, can_rename: { allowed: false }, can_archive: { allowed: false } },
   } : undefined))
   const conversationName = $derived(selected?.kind === 'dm' ? selected.peer.name : selected?.name ?? '')
@@ -423,6 +425,11 @@
   })
 
   $effect(() => {
+    workspace.observeListDisplay(s, Boolean(sectionsState && sectionsState.generation === undefined &&
+      !sectionsState.reconnecting && !sectionsState.error))
+  })
+
+  $effect(() => {
     workspace.initialize(s.status, () => currentOrganizationId, () => isPhone ? null : s.selectedId, nav.initialize)
   })
 
@@ -434,6 +441,7 @@
       // Follow URL changes without reselecting the old Channel during creation.
       () => untrack(() => s.selectedId),
       channelId => channels.selectHint(channelId),
+      s.startupPending,
     )
   })
 
@@ -593,7 +601,7 @@
   $effect(() => {
     announcements.syncView({
       selected,
-      isChannelListLoading: () => s.status === 'loading',
+      isChannelListLoading: () => s.status === 'loading' && !startupHeader,
       topicId: () => route?.topicId,
       topicName: () => resolvedTopicName,
       isTopicLoading: () => session.navigationTargets?.state.topic.status === 'loading',
@@ -1083,6 +1091,7 @@
       {panelOpen}
       {mainViewSelected}
       {awaitingInitialSenders}
+      openBeforeUnread={s.startupPending && routeChannelId === s.selectedId}
       members={members?.state.members ?? []}
       resolveSenderName={resolveSender}
       {resolveSearchContext}

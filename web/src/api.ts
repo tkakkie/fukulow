@@ -167,10 +167,15 @@ const querySuffix = (query: object) => {
 export const getOrganizationMe = (organizationId: string, f: typeof fetch = fetch, signal?: AbortSignal) =>
   call<Identity>(f, `${orgPath(organizationId)}/me`, { cache: 'no-store', ...(signal ? { signal } : {}) }, true)
 
-export type { StartupResponse } from './api-schema'
-export const getStartup = (organizationId: string, channelId: string | null, f: typeof fetch = fetch, signal?: AbortSignal) =>
-  call<components['schemas']['StartupResponse']>(f,
-    `${orgPath(organizationId)}/startup${querySuffix({ channel_id: channelId ?? undefined })}`, { cache: 'no-store', signal }, true)
+export const getStartupChannels = (organizationId: string, f: typeof fetch = fetch, signal?: AbortSignal, readId?: string) =>
+  call<components['schemas']['StartupResponse']>(f, `${orgPath(organizationId)}/startup?timeline=false`,
+    { cache: 'no-store', signal, ...(readId ? { headers: { [CHANNEL_READ_ID_HEADER]: readId } } : {}) }, true)
+
+export type { InitialTimeline as InitialTimelineSnapshot, InitialTimelineResponse } from './api-schema'
+export type InitialTimelineQuery = NonNullable<import('./api-schema').operations['get_initial_timeline']['parameters']['query']>
+export const getInitialTimeline = (organizationId: string, query: InitialTimelineQuery, f: typeof fetch = fetch, signal?: AbortSignal) =>
+  call<components['schemas']['InitialTimelineResponse']>(f, `${orgPath(organizationId)}/initial-timeline${querySuffix(query)}`,
+    { cache: 'no-store', signal }, true)
 
 export const isSessionEnded = (r: Result<unknown>) =>
   !r.ok && r.kind === 'http' && r.status === 401

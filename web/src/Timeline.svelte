@@ -45,6 +45,7 @@
     selfId = '',
     viewSelected = true,
     awaitingInitialSenders = false,
+    openBeforeUnread = false,
     organizationUnavailable = false,
     reconnecting = false,
     sendDisabled = false,
@@ -71,6 +72,7 @@
     selfId?: string
     viewSelected?: boolean
     awaitingInitialSenders?: boolean
+    openBeforeUnread?: boolean
     organizationUnavailable?: boolean
     reconnecting?: boolean
     sendDisabled?: boolean
@@ -181,7 +183,7 @@
   const mainHistoryPending = $derived(Boolean(tState && tState.main.asOfSeq === undefined && !tState.main.error))
   const awaitingEntryPosition = $derived(
     !search && !skipUnreadVisit && !entryPositionAbandoned &&
-      (awaitingEntryBoundary || Boolean(needsOlderUnreadPage && (hasOlder || mainHistoryPending) && !olderError)),
+      ((!openBeforeUnread && awaitingEntryBoundary) || Boolean(needsOlderUnreadPage && (hasOlder || mainHistoryPending) && !olderError)),
   )
   let initialScrollApplied = $state(false)
   const loadFailed = $derived(effectiveStatus === 'error' || (effectiveStatus === 'loading' && scrollView.loadingTimedOut))

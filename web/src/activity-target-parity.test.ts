@@ -4,7 +4,7 @@ import { createActivityTarget } from './activity-target'
 import type { ActivityRead } from './activity-target'
 import type { Result } from './api'
 
-type CreateTarget = typeof createActivityTarget<number>
+type CreateTarget = (options: Parameters<typeof createReference<number>>[0]) => ReturnType<typeof createActivityTarget<number>>
 type Settings = Pick<Parameters<CreateTarget>[0], 'manualRetry' | 'retryQueuedTerminal' | 'acceptBelowFloor'> & {
   terminalStatuses?: readonly number[]
 }
