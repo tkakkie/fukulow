@@ -1,11 +1,16 @@
 //! Discovery authority for one Organization's DM list.
 
 mod rows;
+mod schedule;
 
 use rows::Rows;
-pub use rows::{Baseline, BaselineChange, Block, Entry, Recovery, Slot};
+pub use rows::{Baseline, BaselineChange, Block, Entry, Slot};
+
+use schedule::Schedule;
+pub use schedule::{HELD, RECOVERY, Retry};
 
 pub type Token = f64;
+pub(crate) const MAX_TOKEN: Token = 9_007_199_254_740_991.0;
 
 #[derive(Clone, Copy)]
 pub enum RequestKind {
@@ -20,7 +25,15 @@ struct Request {
 }
 
 pub enum Input<'a> {
-    Boundary(&'a [Slot]),
+    View,
+    Demand {
+        replace: Option<&'a [Slot]>,
+        periodic: bool,
+        notice: bool,
+    },
+    Browse,
+    Recover(Slot, bool),
+    Wake(Token),
     Select(Slot),
     PeerRefusal(Slot, Block),
     Access {
@@ -31,11 +44,12 @@ pub enum Input<'a> {
     Resume,
     Close,
     Reset,
-    Start(RequestKind),
+    StartOpen,
     Page {
         id: Token,
         entries: &'a [Entry],
-        held: &'a [Slot],
+        cursor: Token,
+        done: bool,
     },
     Opened {
         id: Token,
@@ -46,6 +60,7 @@ pub enum Input<'a> {
         kind: RequestKind,
         id: Token,
         terminal: bool,
+        retry: Option<Retry>,
     },
 }
 
@@ -97,6 +112,7 @@ pub struct DmFence {
     paused: bool,
     closed: bool,
     rows: Rows,
+    schedule: Schedule,
 }
 
 impl DmFence {
@@ -109,6 +125,7 @@ impl DmFence {
             paused,
             closed: false,
             rows: Rows::default(),
+            schedule: Schedule::default(),
         }
     }
 
@@ -136,10 +153,37 @@ impl DmFence {
         request.generation == self.generation && !self.paused
     }
 
+    pub fn next_wake(&self, now: Token) -> Token {
+        if self.closed || self.paused || self.list.is_some() {
+            return f64::INFINITY;
+        }
+        self.schedule.next_wake(now, !self.rows.is_empty())
+    }
+
+    pub fn paused(&self) -> bool {
+        self.paused
+    }
+
+    pub fn schedule(&self) -> &Schedule {
+        &self.schedule
+    }
+
     fn close(&mut self) {
         self.closed = true;
         self.list = None;
         self.open = None;
+    }
+
+    fn issue_request(&mut self, kind: RequestKind) -> Effects {
+        let id = self.next_token();
+        *self.request(kind) = Some(Request {
+            id,
+            generation: self.generation,
+        });
+        Effects {
+            ticket: id,
+            ..Effects::new(Decision::Apply)
+        }
     }
 
     pub fn step(&mut self, input: Input<'_>) -> Effects {
@@ -148,12 +192,36 @@ impl DmFence {
             return Effects::new(Ignore);
         }
         match input {
-            Input::Boundary(slots) => {
-                self.generation += 1.0;
+            Input::View => Effects::new(Apply),
+            Input::Demand {
+                replace,
+                periodic,
+                notice,
+            } => {
                 let mut effects = Effects::new(Apply);
-                self.rows
-                    .invalidate(slots, &mut self.serial, &mut effects.changes);
+                if let Some(slots) = replace {
+                    self.generation += 1.0;
+                    self.rows
+                        .invalidate(slots, &mut self.serial, &mut effects.changes);
+                }
+                self.schedule.demand(periodic, notice, self.list.is_some());
                 effects
+            }
+            Input::Browse => {
+                self.schedule.browse();
+                Effects::new(Apply)
+            }
+            Input::Recover(peer, renewed) => {
+                if self.schedule.recover(peer, renewed) {
+                    self.generation += 1.0;
+                }
+                Effects::new(Apply)
+            }
+            Input::Wake(now) => {
+                if self.paused || self.list.is_some() || !self.schedule.wake(now, &self.rows) {
+                    return Effects::new(Ignore);
+                }
+                self.issue_request(RequestKind::List)
             }
             Input::Select(slot) => {
                 let mut effects = Effects::new(Apply);
@@ -167,6 +235,7 @@ impl DmFence {
             }
             Input::Access { slot, revoked } => {
                 self.generation += 1.0;
+                self.schedule.demand(false, false, self.list.is_some());
                 if revoked {
                     let mut effects = Effects::new(Drop);
                     self.rows.drop(slot, &mut effects.changes);
@@ -182,11 +251,13 @@ impl DmFence {
                 self.paused = true;
                 self.generation += 1.0;
                 self.list = None;
+                self.schedule.queued = false;
                 Effects::new(Apply)
             }
             Input::Resume => {
                 self.paused = false;
                 self.generation += 1.0;
+                self.schedule.demand(false, false, self.list.is_some());
                 Effects::new(Apply)
             }
             Input::Close => {
@@ -198,36 +269,55 @@ impl DmFence {
                 self.generation += 1.0;
                 self.list = None;
                 self.open = None;
+                self.schedule = Schedule::default();
                 let mut effects = Effects::new(Reset);
                 self.rows.reset(&mut effects.changes);
                 effects
             }
-            Input::Start(kind) => {
-                if (matches!(kind, RequestKind::List) && self.paused)
-                    || self.request(kind).is_some()
-                {
+            Input::StartOpen => {
+                if self.open.is_some() {
                     return Effects::new(Ignore);
                 }
-                let id = self.next_token();
-                *self.request(kind) = Some(Request {
-                    id,
-                    generation: self.generation,
-                });
-                Effects {
-                    ticket: id,
-                    ..Effects::new(Apply)
-                }
+                self.issue_request(RequestKind::Open)
             }
-            Input::Page { id, entries, held } => {
+            Input::Page {
+                id,
+                entries,
+                cursor,
+                done,
+            } => {
                 let Some(request) = self.take(RequestKind::List, id) else {
                     return Effects::new(Ignore);
                 };
                 if !self.current(request) {
+                    self.schedule.queued = true;
                     return Effects::new(Stale);
                 }
                 let mut effects = Effects::new(Apply);
-                self.rows
-                    .page(id, entries, held, &mut self.serial, &mut effects.changes);
+                let schedule = &mut self.schedule;
+                let held = if schedule.lane == HELD {
+                    &schedule.batch[..]
+                } else {
+                    &[]
+                };
+                let recovery = if schedule.lane == RECOVERY {
+                    (schedule.peer, schedule.renewed)
+                } else {
+                    (0, false)
+                };
+                self.rows.page(
+                    id,
+                    entries,
+                    held,
+                    recovery,
+                    &mut self.serial,
+                    &mut effects.changes,
+                );
+                schedule.accept(
+                    if schedule.lane == HELD { 0.0 } else { cursor },
+                    done,
+                    &effects.changes,
+                );
                 effects
             }
             Input::Opened { id, entry, renewed } => {
@@ -238,15 +328,24 @@ impl DmFence {
                     return Effects::new(Stale);
                 }
                 let mut effects = Effects::new(Apply);
+                self.schedule.needs_round = true;
                 self.rows
                     .opened(entry, renewed, &mut self.serial, &mut effects.changes);
                 effects
             }
-            Input::Failed { kind, id, terminal } => {
+            Input::Failed {
+                kind,
+                id,
+                terminal,
+                retry,
+            } => {
                 // A boundary can stale the data while leaving its attempt live. Retirement clears
                 // that slot. Account-wide 401 reporting is handled by the session owner.
                 if self.take(kind, id).is_none() {
                     return Effects::new(Ignore);
+                }
+                if let Some(retry) = retry {
+                    self.schedule.fail(retry);
                 }
                 if terminal {
                     self.close();

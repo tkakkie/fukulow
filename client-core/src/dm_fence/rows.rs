@@ -31,14 +31,7 @@ pub struct Entry {
     pub slot: Slot,
     pub active: bool,
     pub baseline: Option<Baseline>,
-    pub recovery: Recovery,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Recovery {
-    None,
-    Match,
-    Renewed,
+    pub peer: Slot,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,6 +68,21 @@ pub(super) struct Rows {
 impl Rows {
     fn index(&self, slot: Slot) -> Option<usize> {
         self.rows.iter().position(|row| row.slot == slot)
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    pub(super) fn copy_slots(&self, slots: &mut Vec<Slot>) {
+        slots.reserve(self.rows.len());
+        for row in &self.rows {
+            slots.push(row.slot);
+        }
+    }
+
+    pub(super) fn contains(&self, slot: Slot) -> bool {
+        self.index(slot).is_some()
     }
 
     pub fn select(&mut self, slot: Slot) -> Effect {
@@ -136,19 +144,17 @@ impl Rows {
         id: Token,
         entries: &[Entry],
         held: &[Slot],
+        recovery: (Slot, bool),
         serial: &mut Token,
         effects: &mut Vec<Effect>,
     ) {
         for (offset, &entry) in entries.iter().enumerate() {
             let index = self.index(entry.slot);
-            if entry.recovery != Recovery::None {
+            if recovery.0 != 0 && entry.peer == recovery.0 {
                 // Match authorized recovery before eviction and independently of row freshness.
                 self.selected = entry.slot;
                 effects.push(Effect::Recovered(entry.slot));
-                if entry.recovery == Recovery::Renewed
-                    && entry.active
-                    && self.clear_block(entry.slot, false)
-                {
+                if recovery.1 && entry.active && self.clear_block(entry.slot, false) {
                     effects.push(Effect::Block(entry.slot, None));
                 }
             }
