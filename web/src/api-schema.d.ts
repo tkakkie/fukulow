@@ -1046,6 +1046,11 @@ export interface components {
             channel_id: string;
             /** @description Subscribe after this page's event watermark in its history generation. */
             page: components["schemas"]["TimelineProjection"];
+            /**
+             * Format: int64
+             * @description The requesting Member's read position for this Channel, equal to the Channel list's `read_seq` in the same snapshot.
+             */
+            read_seq: number;
         };
         InitialTimelineChannel: {
             archived: boolean;
@@ -4480,7 +4485,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Initial Timeline, Channel header and readable authors in one snapshot; null for an empty default selection */
+            /** @description Initial Timeline, Channel header, Channel read position and readable authors in one snapshot; null for an empty default selection */
             200: {
                 headers: {
                     [name: string]: unknown;

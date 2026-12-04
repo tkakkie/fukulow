@@ -19,6 +19,7 @@ use crate::messages::{
         TimelineProjection,
         projection::{read_initial_page, read_timeline},
     },
+    unread::channel_read_position,
     watermark,
 };
 
@@ -83,12 +84,19 @@ pub(super) async fn initial_timeline(
                 }
                 let page =
                     read_initial_page(tx, auth, channel_id, query.history_generation).await?;
+                // The initial page's watermark is the committed Channel sequence in
+                // this snapshot, which is also the list's missing-position fallback.
+                let read_seq = channel_read_position(tx, auth, channel_id)
+                    .await
+                    .map_err(MessageError::from)?
+                    .unwrap_or(page.as_of_seq);
                 let listed =
                     matches!(channel.kind, channels::ChannelKind::Channel) && !channel.archived;
                 let authors = timeline_authors(tx, auth, &page, listed).await?;
                 Ok(Break(Some(InitialTimeline {
                     channel_id,
                     channel,
+                    read_seq,
                     page,
                     authors,
                 })))

@@ -57,6 +57,8 @@ pub struct InitialTimelineQuery {
 pub struct InitialTimeline {
     pub channel_id: Uuid,
     pub channel: InitialTimelineChannel,
+    /// The requesting Member's read position for this Channel, equal to the Channel list's `read_seq` in the same snapshot.
+    pub read_seq: i64,
     /// Subscribe after this page's event watermark in its history generation.
     pub page: TimelineProjection,
     pub authors: AuthorIdentities,
@@ -133,7 +135,7 @@ pub async fn get_startup(
 #[utoipa::path(get, path = "/api/v1/orgs/{org}/initial-timeline",
     params(("org" = Uuid, Path), InitialTimelineQuery),
     security(("cookie" = []), ("bearer" = [])),
-    responses((status = 200, description = "Initial Timeline, Channel header and readable authors in one snapshot; null for an empty default selection", body = InitialTimelineResponse),
+    responses((status = 200, description = "Initial Timeline, Channel header, Channel read position and readable authors in one snapshot; null for an empty default selection", body = InitialTimelineResponse),
         (status = 400, description = "Invalid Organization id or query parameters", body = ErrorBody),
         (status = 401, description = "Account Session unavailable", body = ErrorBody),
         (status = 404, description = "organization_unavailable or channel not found; inaccessible and unknown Channels are identical", body = ErrorBody),

@@ -4146,7 +4146,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Initial Timeline, Channel header and readable authors in one snapshot; null for an empty default selection",
+            "description": "Initial Timeline, Channel header, Channel read position and readable authors in one snapshot; null for an empty default selection",
             "content": {
               "application/json": {
                 "schema": {
@@ -8786,6 +8786,7 @@
         "required": [
           "channel_id",
           "channel",
+          "read_seq",
           "page",
           "authors"
         ],
@@ -8803,6 +8804,11 @@
           "page": {
             "$ref": "#/components/schemas/TimelineProjection",
             "description": "Subscribe after this page's event watermark in its history generation."
+          },
+          "read_seq": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The requesting Member's read position for this Channel, equal to the Channel list's `read_seq` in the same snapshot."
           }
         }
       },

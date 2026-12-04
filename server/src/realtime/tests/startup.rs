@@ -53,6 +53,7 @@ async fn assert_timeline_parity(
     channel: Option<Uuid>,
     startup: &Value,
     header: Value,
+    read_seq: &Value,
 ) {
     let generation =
         serde_json::from_value(startup["channel_list"]["history_generation"].clone()).unwrap();
@@ -61,13 +62,16 @@ async fn assert_timeline_parity(
     assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
     let mut expected = startup["timeline"].clone();
     expected["channel"] = header;
+    expected["read_seq"] = read_seq.clone();
     assert_eq!(body(response).await, json!({"timeline":expected}));
 }
 
 async fn assert_startup_error(response: Response, status: StatusCode, error: &str) {
     assert_eq!(response.status(), status);
     assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
-    assert_eq!(body(response).await, json!({"error":error}));
+    let payload = body(response).await;
+    assert!(payload.get("read_seq").is_none(), "{payload}");
+    assert_eq!(payload, json!({"error":error}));
 }
 
 async fn assert_channel_denial(f: &Fixture, token: &str, channel: Uuid) {
@@ -189,7 +193,15 @@ async fn startup_matches_individual_reads(pool: PgPool) {
     let channel = &snapshot["channel_list"]["channels"][0];
     let header = json!({"name":channel["name"], "kind":"channel", "archived":false});
     for selection in [None, Some(f.channel)] {
-        assert_timeline_parity(&f, &f.token, selection, &snapshot, header.clone()).await;
+        assert_timeline_parity(
+            &f,
+            &f.token,
+            selection,
+            &snapshot,
+            header.clone(),
+            &channel["read_seq"],
+        )
+        .await;
     }
     for query in [
         "timeline=false".to_owned(),
@@ -209,6 +221,68 @@ async fn startup_matches_individual_reads(pool: PgPool) {
             body(response).await,
             json!({"channel_list":snapshot["channel_list"], "timeline":null})
         );
+    }
+}
+
+#[fukulow_test::test]
+async fn initial_timeline_read_seq_matches_channel_list(pool: PgPool) {
+    let app_pool = crate::test_app_pool(pool.clone()).await;
+    let f = fixture_with_app_pool(&pool, &app_pool).await;
+    let (_, sender) = member(&pool, f.organization).await;
+    let first = send(&f, &sender, f.channel, Uuid::new_v4(), "first").await;
+    let second = send(&f, &sender, f.channel, Uuid::new_v4(), "second").await;
+    let assert_positions = async |read_seq: Value, unread: i64| {
+        let response = request(
+            &f.app,
+            "GET",
+            &format!("/api/v1/orgs/{}/startup?timeline=false", f.organization),
+            &f.token,
+            Value::Null,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let list = body(response).await;
+        let row = &list["channel_list"]["channels"][0];
+        assert_eq!(row["id"], json!(f.channel));
+        assert_eq!(row["read_seq"], read_seq);
+        assert_eq!(row["main_unread_count"], unread);
+        let generation =
+            serde_json::from_value(list["channel_list"]["history_generation"].clone()).unwrap();
+        for selection in [None, Some(f.channel)] {
+            let response = initial_timeline(&f, &f.token, selection, Some(generation)).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let timeline = &body(response).await["timeline"];
+            assert_eq!(timeline["channel_id"], row["id"]);
+            assert_eq!(timeline["read_seq"], row["read_seq"]);
+        }
+    };
+
+    assert_positions(json!(0), 2).await;
+    let response = request(
+        &f.app,
+        "PUT",
+        &format!("/api/v1/channels/{}/read", f.channel),
+        &f.token,
+        json!({"read_seq": first["created_seq"]}),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body(response).await["read_seq"], first["created_seq"]);
+    assert_positions(first["created_seq"].clone(), 1).await;
+
+    for sql in [
+        "UPDATE channel_read_positions SET membership_revision = membership_revision + 1 WHERE organization_id=$1 AND channel_id=$2 AND member_id=$3",
+        "DELETE FROM channel_read_positions WHERE organization_id=$1 AND channel_id=$2 AND member_id=$3",
+    ] {
+        let written = sqlx::query(sql)
+            .bind(f.organization)
+            .bind(f.channel)
+            .bind(f.member)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(written.rows_affected(), 1);
+        assert_positions(second["created_seq"].clone(), 0).await;
     }
 }
 
@@ -283,6 +357,7 @@ async fn initial_timeline_default_uses_visible_active_channel_order(pool: PgPool
         Some(archived),
         &snapshot,
         json!({"name":"B archived", "kind":"channel", "archived":true}),
+        &json!(0),
     )
     .await;
 
@@ -459,12 +534,27 @@ async fn startup_denies_dm_nonparticipant(pool: PgPool) {
         crate::test_support::with_empty_reactions(message)
     );
     assert_eq!(snapshot["timeline"]["authors"]["identities"], json!([]));
+    let response = request(
+        &f.app,
+        "GET",
+        &format!("/api/v1/orgs/{}/dms", f.organization),
+        &peer_token,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let list = body(response).await;
+    let row = &list["dms"][0];
+    assert_eq!(row["id"], json!(dm));
+    assert_eq!(row["read_seq"], 0);
+    assert_eq!(row["main_unread_count"], 1);
     assert_timeline_parity(
         &f,
         &peer_token,
         Some(dm),
         &snapshot,
         json!({"name":null, "kind":"dm", "archived":false}),
+        &row["read_seq"],
     )
     .await;
 }
