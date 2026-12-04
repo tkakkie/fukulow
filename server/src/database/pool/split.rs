@@ -41,13 +41,15 @@ impl PoolSplit {
             .filter(|&remaining| remaining >= 1)
             .ok_or("FUKULOW_DB_MAX_CONNECTIONS must leave at least one general connection after the send shares")?;
         let channel_list_concurrency = match channel_list_concurrency {
+            // Explicit values never take the last two general connections (pools of
+            // 1 or 2 still allow 1); the default stays at 6 or less.
             None => general.saturating_sub(2).clamp(1, 6),
             Some(value) => value
                 .parse::<u32>()
                 .ok()
-                .filter(|value| (1..=general.min(32)).contains(value))
+                .filter(|value| (1..=general.saturating_sub(2).clamp(1, 32)).contains(value))
                 .ok_or(
-                    "FUKULOW_CHANNEL_LIST_CONCURRENCY must be an integer in 1..=32 and at most the general pool size",
+                    "FUKULOW_CHANNEL_LIST_CONCURRENCY must be an integer in 1..=32 that leaves two general connections",
                 )?,
         };
         Ok(Self {

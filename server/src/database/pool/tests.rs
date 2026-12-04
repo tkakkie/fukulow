@@ -62,23 +62,39 @@ async fn channel_list_concurrency_defaults_to_general_capacity_with_headroom() {
 }
 
 #[tokio::test]
-async fn channel_list_concurrency_override_can_use_the_whole_general_pool() {
-    let config =
-        PoolConfig::configured_split(Some("10"), None, Some("4"), Some("1"), Some("5")).unwrap();
-    let pools = config.connect_lazy_split(PgConnectOptions::new(), None);
-    assert_eq!(pools.general.options().get_max_connections(), 5);
-    assert_eq!(pools.channel_list_concurrency(), 5);
-}
-
-#[tokio::test]
-async fn channel_list_concurrency_override_is_capped_at_32() {
-    let accepted =
-        PoolConfig::configured_split(Some("100"), None, Some("4"), Some("2"), Some("32")).unwrap();
-    let pools = accepted.connect_lazy_split(PgConnectOptions::new(), None);
-    assert_eq!(pools.channel_list_concurrency(), 32);
-    assert!(
-        PoolConfig::configured_split(Some("100"), None, Some("4"), Some("2"), Some("33")).is_err()
-    );
+async fn channel_list_concurrency_override_leaves_two_general_connections() {
+    // (total, send, preflight, accepted maximum): general 5 -> 3, small pools of
+    // general 1 and 2 -> 1, general 94 -> the 32 ceiling.
+    for (total, send, preflight, maximum) in [
+        ("10", "4", "1", 3u32),
+        ("3", "1", "1", 1),
+        ("4", "1", "1", 1),
+        ("100", "4", "2", 32),
+    ] {
+        let maximum_text = maximum.to_string();
+        let accepted = PoolConfig::configured_split(
+            Some(total),
+            None,
+            Some(send),
+            Some(preflight),
+            Some(&maximum_text),
+        )
+        .unwrap();
+        let pools = accepted.connect_lazy_split(PgConnectOptions::new(), None);
+        assert_eq!(pools.channel_list_concurrency(), maximum as usize);
+        let over = (maximum + 1).to_string();
+        assert!(
+            PoolConfig::configured_split(
+                Some(total),
+                None,
+                Some(send),
+                Some(preflight),
+                Some(&over)
+            )
+            .is_err(),
+            "{total}/{send}/{preflight} accepted {over}"
+        );
+    }
 }
 
 #[fukulow_test::test]

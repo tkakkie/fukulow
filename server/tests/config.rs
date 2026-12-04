@@ -533,7 +533,7 @@ fn startup_rejects_invalid_pool_configuration_before_database_access() {
         ),
         (
             "FUKULOW_CHANNEL_LIST_CONCURRENCY",
-            vec!["", "0", "-1", "15", "invalid"],
+            vec!["", "0", "-1", "13", "invalid"],
         ),
     ] {
         run_startup_cases(values, |value| {
