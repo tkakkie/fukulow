@@ -46,7 +46,7 @@ for(const fault of [...['app','db','generator'].flatMap(role=>['empty','short','
     const dir=command.args.at(-1)!;
     const latencies=Object.fromEntries(Object.values(overheadClasses).map(([,key])=>[key,{samples:100,p95:1,p99:2}]));
     if(fault==='class')delete latencies['dm_latency_ms:renew'];
-    const offeredWork={bucketMs:60000,buckets:Array.from({length:5},(_,i)=>({from:from+i*60000,to:from+(i+1)*60000,offered:{send:fault==='offered'?11998:12000,resolve:60,create:30,renew:30,first:3000,deep:3000},rounds:Array.from({length:1000},(_,member)=>[0,30000].map(offset=>({member,at:from+i*60000+offset,retained:member%2?50:0,lanes:['delta','coverage','browse','recovery',member%2?'held':'delta']}))).flat()}))};
+    const offeredWork={bucketMs:60000,buckets:Array.from({length:5},(_,i)=>({from:from+i*60000,to:from+(i+1)*60000,offered:{send:fault==='offered'?11998:12000,resolve:60,create:30,renew:30,first:3000,deep:3000},rounds:Array.from({length:1000},(_,member)=>[0,30000].map(offset=>({member,at:from+i*60000+offset,retained:member%2?50:0,lanes:['delta','coverage','browse','recovery',member%2?'held':'recovery']}))).flat()}))};
     writeFileSync(dir+'/combined.json',JSON.stringify({latencies,fullIntervals:[{start:from,end:to}],offeredWork}));return {code:0,stdout:''};
   });
   if(fault==='none' || (arm==='B' && fault==='pool_stats')){assert.deepEqual(result.reasons,[]);assert.equal(result.metrics['send.p95'],1);assert.equal(result.samples.send,1000);}

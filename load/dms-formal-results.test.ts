@@ -114,7 +114,7 @@ test('Q4 reduction checks concurrent connection/send/open/O5 evidence and keeps 
       const counters={'dm_offered:send':fault==='send-rate'?359999:360000,'dm_offered:resolve':1800,'dm_offered:create':900,'dm_offered:renew':fault==='open-rate'?899:900};
       const buckets=Array.from({length:30},(_,i)=>{
         const start=from+i*60000;
-        const rounds=browser?[]:Array.from({length:1000},(_,member)=>[0,30000].map(offset=>({member,retained:member%2?50:0,at:start+offset,lanes:['delta','coverage','browse','recovery',...(member%2?['held']:['delta'])]}))).flat();
+        const rounds=browser?[]:Array.from({length:1000},(_,member)=>[0,30000].map(offset=>({member,retained:member%2?50:0,at:start+offset,lanes:['delta','coverage','browse','recovery',...(member%2?['held']:['recovery'])]}))).flat();
         if(fault==='sparse-O5')rounds.splice(i===0?1000:0);
         return {from:start,to:start+60000,offered:{send:12000,resolve:fault==='open-mix'?120:60,create:fault==='open-mix'?0:30,renew:fault==='open-mix'?0:30,first:fault==='browsing-rate'?1500:fault==='browsing-split'?6000:['browsing-99-rate','browsing-99-split'].includes(fault)?2970:3000,deep:fault==='browsing-rate'?1500:fault==='browsing-99-rate'?2970:fault==='browsing-99-split'?3030:3000},rounds};
       });
