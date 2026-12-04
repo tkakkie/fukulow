@@ -484,13 +484,7 @@ async fn startup_denies_other_organization(pool: PgPool) {
     let foreign = organization(&pool).await;
     let (other, token) = member(&pool, foreign).await;
     let foreign_channel = channel(&pool, foreign, other, false).await;
-    assert_startup_error(
-        startup(&f, &token, None).await,
-        StatusCode::NOT_FOUND,
-        "organization_unavailable",
-    )
-    .await;
-    assert_initial_auth_denial(
+    assert_auth_denial(
         &f,
         &token,
         StatusCode::NOT_FOUND,
@@ -526,7 +520,7 @@ async fn startup_denies_lost_membership(pool: PgPool) {
         "organization_unavailable",
     )
     .await;
-    assert_initial_auth_denial(
+    assert_auth_denial(
         &f,
         &token,
         StatusCode::NOT_FOUND,
@@ -542,17 +536,16 @@ async fn startup_denies_ended_session(pool: PgPool) {
     assert_eq!(startup(&f, &token, None).await.status(), StatusCode::OK);
     let ended = request(&f.app, "DELETE", "/api/v1/session", &token, Value::Null).await;
     assert_eq!(ended.status(), StatusCode::NO_CONTENT);
-    assert_startup_error(
-        startup(&f, &token, None).await,
-        StatusCode::UNAUTHORIZED,
-        "invalid credentials",
-    )
-    .await;
-    assert_initial_auth_denial(&f, &token, StatusCode::UNAUTHORIZED, "invalid credentials").await;
+    assert_auth_denial(&f, &token, StatusCode::UNAUTHORIZED, "invalid credentials").await;
     assert_eq!(startup(&f, &f.token, None).await.status(), StatusCode::OK);
 }
 
-async fn assert_initial_auth_denial(f: &Fixture, token: &str, status: StatusCode, error: &str) {
+async fn assert_auth_denial(f: &Fixture, token: &str, status: StatusCode, error: &str) {
+    for query in ["", "?timeline=false"] {
+        let path = format!("/api/v1/orgs/{}/startup{query}", f.organization);
+        let response = request(&f.app, "GET", &path, token, Value::Null).await;
+        assert_startup_error(response, status, error).await;
+    }
     for selection in [None, Some(f.channel)] {
         assert_startup_error(
             initial_timeline(f, token, selection, None).await,
