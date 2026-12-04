@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { freeze } from './manifest.ts';
 import { assertPlantedCost, planFacts } from './plan.ts';
 
 const root = {'Node Type': 'Nested Loop', 'Actual Rows': 1, 'Actual Loops': 1, 'Shared Hit Blocks': 35, 'Shared Read Blocks': 2};
@@ -30,7 +31,10 @@ test('lookup rows sum every executed lookup row for the planted-cost guard', () 
 });
 
 test('the planted-cost guard stops P when the many arm does not read K more lookup rows', () => {
-  assert.doesNotThrow(() => assertPlantedCost({lookupRows: 10}, {lookupRows: 138}, 128));
-  assert.throws(() => assertPlantedCost({lookupRows: 10}, {lookupRows: 137}, 128), /not on the page path/);
-  assert.throws(() => assertPlantedCost({lookupRows: 10}, {lookupRows: 12}, 128), /not on the page path/);
+  const few = {lookupRows: 10};
+  for (const k of freeze.smokeCandidates) {
+    assert.doesNotThrow(() => assertPlantedCost(few, {lookupRows: few.lookupRows + k}, k));
+    assert.throws(() => assertPlantedCost(few, {lookupRows: few.lookupRows + k - 1}, k), /not on the page path/);
+  }
+  assert.throws(() => assertPlantedCost(few, {lookupRows: 12}, 128), /not on the page path/);
 });

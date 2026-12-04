@@ -141,17 +141,20 @@ function pinnedV41(): ReturnType<typeof loadManifest>['frozen'] {
 }
 
 test('leak v42 replans P on every Q4 driving term with v41 conditions and K pending a smoke run', () => {
-  const {version, sourceHashes, positiveK, ...conditions} = loadManifest().frozen;
-  const {version: previousVersion, sourceHashes: previousSources, positiveK: previousK, ...previousConditions} = pinnedV41();
+  const {version, sourceHashes, positiveK, freeze, ...conditions} = loadManifest().frozen;
+  const {version: previousVersion, sourceHashes: previousSources, positiveK: previousK, freeze: previousFreeze,
+    ...previousConditions} = pinnedV41();
   assert.equal(version, previousVersion + 1);
   assert.equal(previousK, 128);
   assert.equal(positiveK, null);
   assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(freeze, {...previousFreeze, smoke: {...previousFreeze.smoke, messages: 2_560},
+    smokeCandidates: [...previousFreeze.smokeCandidates, 1_024, 2_048]});
   assert.deepEqual(sourceHashes.map(source => source.path), previousSources.map(source => source.path));
   const before = new Map(previousSources.map(source => [source.path, source.sha256]));
   assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
-    ['load/search-engines/d3r-leak/arms.ts', 'load/search-engines/d3r-leak/manifest.ts', 'load/search-engines/d3r-leak/pair.ts',
-      'load/search-engines/d3r-leak/plan.ts']);
+    ['load/search-engines/d3r-leak/arms.ts', 'load/search-engines/d3r-leak/design.ts', 'load/search-engines/d3r-leak/manifest.ts',
+      'load/search-engines/d3r-leak/pair.ts', 'load/search-engines/d3r-leak/plan.ts']);
 });
 
 test('leak v41 records the Reaction grants with v40 schema and conditions', () => {

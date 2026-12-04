@@ -1,5 +1,5 @@
 {
-  "sha256": "d511223e680326404ea0a091ff2bec4df4dbb7a9c060396f40c6da52145d9798",
+  "sha256": "2297413121482a3788e2c4d1db69385ceff75d136d3f67c65ebb5906a4486eda",
   "frozen": {
     "version": 42,
     "schemaCommit": "66e6e266477b1a860358b1d735ad271e7d4f6489",
@@ -40,7 +40,7 @@
         "blocksPerArm": 2,
         "clients": 2,
         "measuredPerClient": 8,
-        "messages": 600,
+        "messages": 2560,
         "many": 40
       },
       "rehearsal": {
@@ -59,7 +59,9 @@
       "smokeCandidates": [
         32,
         128,
-        512
+        512,
+        1024,
+        2048
       ],
       "initialSeed": 689202610
     },
@@ -225,7 +227,7 @@
       },
       {
         "path": "load/search-engines/d3r-leak/design.ts",
-        "sha256": "5e493e942c11c9703695aaa1aba67e61387a1342fbf3d50e8223eb2ee30d815d"
+        "sha256": "50f30d46e948c131284425f271c7af4fd5b529fc79cdef8bcb0fd5f0b7c2f36c"
       },
       {
         "path": "load/search-engines/d3r-leak/fixture.ts",
@@ -241,7 +243,7 @@
       },
       {
         "path": "load/search-engines/d3r-leak/manifest.ts",
-        "sha256": "d076934e19b10f4b8e4a60ed96b0249d6198b75c86e164bb96da618bc2a90b33"
+        "sha256": "86bef53fe673620b00660f0744783f88417ac888878d4713bd10210f3e11f281"
       },
       {
         "path": "load/search-engines/d3r-leak/options.ts",

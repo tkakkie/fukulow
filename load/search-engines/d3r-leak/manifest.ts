@@ -17,7 +17,7 @@ export const schemaCommit = '66e6e266477b1a860358b1d735ad271e7d4f6489';
 export const manifestFile = 'load/search-engines/manifest-d3r-leak-v42.json';
 const d3rManifest = 'load/search-engines/manifest-v18.json';
 const harness = 'load/search-engines/d3r-leak';
-const smokeCandidates = [32, 128, 512];
+const smokeCandidates = [32, 128, 512, 1_024, 2_048];
 export const initialSeed = 689_202_610;
 
 export const base = JSON.parse(readSource(d3rManifest)).frozen as {

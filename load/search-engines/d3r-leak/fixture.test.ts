@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { bodyTerms, candidateBody, expectedTermRows, fillerBody, formalPairs, hit, existence, foreignMessageCount, globalSize,
-  judgedPairs, negativeControl, positiveControl, slotBody, slotsSql, visible, visibilityMap } from './arms.ts';
-import { formal, judgedIds, queries, rehearsal } from './design.ts';
+import { allScopes, backgroundCount, bodyTerms, candidateBody, expectedTermRows, fillerBody, formalPairs, hit, existence,
+  foreignMessageCount, globalSize, judgedPairs, negativeControl, positiveControl, slotBody, slotsSql, visible, visibilityMap } from './arms.ts';
+import { formal, judgedIds, queries, rehearsal, smoke } from './design.ts';
 import { loadManifest } from './manifest.ts';
 import { checkPage } from './page.ts';
 import { options } from './options.ts';
@@ -47,6 +47,18 @@ test('P plants K candidates on every Q4 driving term while failing the full toke
   assert.equal(candidate.length, filler.length);
   assert.equal(bodyTerms(candidate).size, bodyTerms(filler).size);
   assert.equal(expectedTermRows(few, formal.messages), expectedTermRows(many, formal.messages));
+});
+
+test('every smoke candidate leaves background Messages in every scope of each fixture', () => {
+  const {ks} = options(['--smoke', '--out=out']);
+  for (const k of ks) {
+    const {few, many} = positiveControl(k);
+    for (const [mode, design] of Object.entries({smoke, rehearsal, formal})) {
+      for (const arm of [few, many]) {
+        assert.ok(backgroundCount(arm, design) >= allScopes.length, `${mode} fixture needs background Messages at K=${k}`);
+      }
+    }
+  }
 });
 
 test('only P changes slot bodies or term counts', () => {
