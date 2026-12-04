@@ -104,7 +104,7 @@ pub struct TopicSummaryResponse {
 }
 
 /// A fixed immutable-Message projection; never an unfiltered sync-cursor page.
-#[derive(Debug, Serialize, Deserialize, IntoParams, ToSchema)]
+#[derive(Debug, Default, Serialize, Deserialize, IntoParams, ToSchema)]
 #[into_params(parameter_in = Query)]
 pub struct ListProjectionQuery {
     pub history_generation: Option<Uuid>,
@@ -128,8 +128,12 @@ pub struct ListProjectionQuery {
 }
 
 impl ListProjectionQuery {
+    fn page_limit(&self) -> u16 {
+        self.limit.unwrap_or(50)
+    }
+
     fn validate(&self) -> Result<u16, MessageError> {
-        let limit = self.limit.unwrap_or(50);
+        let limit = self.page_limit();
         if !valid_page_limit(limit)
             || self.as_of_seq.is_some_and(|w| w < 0)
             || self.before_position.is_some_and(|p| p < 1)

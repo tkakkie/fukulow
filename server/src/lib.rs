@@ -202,6 +202,10 @@ pub fn app(
             "/api/v1/orgs/{org}/startup",
             get(messages::startup::get_startup),
         )
+        .route(
+            "/api/v1/orgs/{org}/initial-timeline",
+            get(messages::startup::get_initial_timeline),
+        )
         .merge(channels::sections::router(
             state.message_delivery.channel_access.activity.clone(),
         ))
