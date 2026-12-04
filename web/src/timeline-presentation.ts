@@ -56,6 +56,7 @@ export function reportTimelinePresented(
   } else if (!source.isSkipUnreadVisit()) {
     if (currentEntry.boundary === null || source.needsOlderUnreadPage()) return
     // A visit that opened at the bottom without a marker presents what is visible, as with no Unread.
+    // The guard above handles older-page waits before the seeded entry checks firstUnread alone.
     const hasUnread = currentEntry.unreadAtEntry === null ? Boolean(currentEntry.firstUnread) : (currentEntry.unreadAtEntry ?? 0) > 0
     if (hasUnread && !source.isEntryPositionAbandoned()) {
       const firstUnreadId = source.getFirstUnreadMessageId()

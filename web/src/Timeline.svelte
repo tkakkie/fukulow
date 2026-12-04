@@ -112,15 +112,16 @@
   const entry = $derived(uState?.entry?.scope.topicId === null ? uState.entry : null)
   const uGeneration = $derived(uState?.generation ?? null)
   const entryId = $derived(entry?.id ?? null)
-  const hasUnreadAtEntry = $derived(entry && (entry.unreadAtEntry === null
-    ? Boolean(entry.firstUnread || entry.needsOlder)
-    : entry.unreadAtEntry > 0))
   const hasFirstUnreadInView = $derived(
     Boolean(
       entry?.firstUnread &&
         lines.some((l) => l.kind === 'message' && l.message.id === entry.firstUnread!.id),
     ),
   )
+  // Before the list count arrives, T can position only at a first Unread already in the view.
+  const hasUnreadAtEntry = $derived(Boolean(entry && (entry.unreadAtEntry === null
+    ? hasFirstUnreadInView || (uState?.main.unreadCount != null && (entry.firstUnread || entry.needsOlder))
+    : entry.unreadAtEntry > 0)))
   const needsOlderUnreadPage = $derived(
     Boolean(
       entry &&

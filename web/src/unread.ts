@@ -328,9 +328,10 @@ export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Top
     return ranges
   }
   function confirmInitialEntryRead(v: Visit, baseline?: ScopeBaseline): boolean {
-    // An exact list count can close the search without paging T's older history.
-    if (v.firstUnread || v.boundary === null || v.initialThrough === undefined || v.initialThrough <= v.boundary ||
-      baseline?.asOfSeq !== v.initialThrough || baseline.readSeq !== v.boundary || baseline.count !== 0) return false
+    // Zero Unread from the same position covers T when the list watermark reaches T's.
+    if (v.firstUnread || v.boundary === null || v.initialThrough === undefined || v.initialThrough <= v.boundary) return false
+    const coversInitial = baseline?.readSeq === v.boundary && baseline.count === 0 && baseline.asOfSeq >= v.initialThrough
+    if (!coversInitial) return false
     v.initialThrough = v.boundary
     return true
   }

@@ -49,6 +49,14 @@ const snapshot = (id = 'A', gen = generation, readSeq = watermark) => ok<Initial
   },
 })
 
+function ownTimelineWithOlderHistory() {
+  const t = snapshot('A', generation, 0)
+  if (!t.ok || !t.data.timeline) throw new Error('Missing Timeline fixture')
+  t.data.timeline.page.has_more = true
+  t.data.timeline.page.items = [{ kind: 'message', message: { ...record(watermark, 'A'), sender: member.id, body } }]
+  return t
+}
+
 function harness(route: string | null = null) {
   const location = { href: route ? `https://fukulow.invalid/o/o/c/${route}` : 'https://fukulow.invalid/' }
   const browser = Object.assign(new EventTarget(), { location, history: {
@@ -293,6 +301,124 @@ it('keeps older history for manual paging when L proves there is no Unread in Tâ
   } finally { await h.close() }
 })
 
+it('shows T without a Skeleton or older read before L confirms zero main Unread at W+1', async () => {
+  const h = harness('A')
+  try {
+    h.me.resolve(identity); h.core.resolve(); h.t.resolve(ownTimelineWithOlderHistory())
+    await h.loading; await settle()
+    const host = h.renderWorkspace()
+    await settle()
+
+    const entry = h.session.unread.get('A').entry
+    const timeline = host.querySelector('.timeline-section')!
+    expect(h.session.channels.get().status).toBe('loading')
+    expect(entry).toMatchObject({ boundary: 0, unreadAtEntry: null, firstUnread: null, needsOlder: true })
+    expect(timeline.querySelector('article')?.textContent).toContain(body)
+    expect(timeline.querySelector('.ui-skeleton')).toBeNull()
+    expect(h.loadTimeline).not.toHaveBeenCalled()
+    expect(h.net.history).toEqual([])
+
+    const channels = list(['A'])
+    Object.assign(channels.channels[0], { read_seq: 0, as_of_seq: watermark + 1 })
+    h.l.resolve(ok({ channel_list: channels, timeline: null }))
+    await settle()
+
+    expect(h.session.unread.get('A')).toMatchObject({
+      asOfSeq: watermark + 1, main: { unreadCount: 0 },
+      entry: { id: entry?.id, boundary: 0, firstUnread: null, needsOlder: false },
+    })
+    expect(h.session.topics.get('A').main.hasMore).toBe(true)
+    expect(host.querySelector('[data-read-marker="true"]')).toBeNull()
+    expect(h.loadTimeline).not.toHaveBeenCalled()
+    expect(h.net.history).toEqual([])
+  } finally { await h.close() }
+})
+
+it.each([
+  { readSeq: 1, mainCount: 0 },
+  { readSeq: 0, mainCount: 1 },
+])('keeps Tâ€™s boundary and unresolved older history when L has read_seq=$readSeq and main Unread=$mainCount', async ({ readSeq, mainCount }) => {
+  const h = harness('A')
+  try {
+    h.me.resolve(identity); h.core.resolve(); h.t.resolve(ownTimelineWithOlderHistory())
+    await h.loading; await settle()
+    h.renderWorkspace()
+    await settle()
+    const entry = h.session.unread.get('A').entry
+    expect(entry).toMatchObject({ boundary: 0, needsOlder: true })
+
+    const channels = list(['A'])
+    Object.assign(channels.channels[0], { read_seq: readSeq, as_of_seq: watermark + 1,
+      unread_count: mainCount + 1, main_unread_count: mainCount })
+    h.l.resolve(ok({ channel_list: channels, timeline: null }))
+    await settle()
+
+    expect(h.session.unread.get('A')).toMatchObject({
+      asOfSeq: watermark + 1, unreadCount: mainCount + 1, main: { position: readSeq, unreadCount: mainCount },
+      entry: { id: entry?.id, boundary: 0, needsOlder: true },
+    })
+  } finally { await h.close() }
+})
+
+it('drops the unused T boundary when switching Channels and returning before L', async () => {
+  const h = harness('A')
+  try {
+    h.me.resolve(identity); h.core.resolve(); h.t.resolve(snapshot('A', generation, watermark - 1))
+    await h.loading; await settle()
+    expect(h.session.sync.get().channels.A).toMatchObject({ watched: true, cursor: watermark })
+    expect(h.session.unread.get('A').entry).toBeNull()
+
+    h.session.channels.selectHint('B')
+    await settle()
+    expect(h.session.sync.get().channels.A?.watched).toBe(false)
+    expect(h.session.sync.get().channels.B?.watched).toBe(true)
+    h.session.channels.selectHint('A')
+    await settle()
+    expect(h.session.sync.get().channels.A).toMatchObject({ watched: true, cursor: watermark })
+
+    h.renderWorkspace()
+    await settle()
+    expect(h.session.unread.get('A').entry).toMatchObject({ boundary: null })
+    h.l.resolve(listOnly(['A', 'B']))
+    await settle()
+    expect(h.session.unread.get('A').entry).toMatchObject({ boundary: watermark, unreadAtEntry: 0 })
+  } finally { await h.close() }
+})
+
+it('clears the unused T boundary after a Move', async () => {
+  const h = harness('A')
+  try {
+    h.me.resolve(identity); h.core.resolve(); h.t.resolve(snapshot('A', generation, watermark - 1))
+    await h.loading; await settle()
+    h.l.resolve(listOnly(['A']))
+    await settle()
+    h.ready()
+    h.net.subscribed('A', watermark)
+    await settle()
+    expect(h.session.unread.get('A').entry).toBeNull()
+
+    const moveSeq = watermark + 1
+    const root = record(watermark, 'A')
+    const moved = { ...root, topic_id: 'T', version: moveSeq }
+    h.net.pages.A = ok({ history_generation: generation, as_of_seq: moveSeq, has_more: false, messages: [moved] })
+    const channels = list(['A'])
+    channels.channels[0].as_of_seq = moveSeq
+    h.listChannels.mockResolvedValue(ok(channels))
+    h.net.event({ type: 'message', kind: 'move', channel_id: 'A', seq: moveSeq, version: moveSeq,
+      history_generation: generation, operation_id: '00000000-0000-4000-8000-000000001401',
+      root_id: root.id, source_topic_id: null, destination_topic_id: 'T' })
+    await settle()
+    expect(h.session.sync.get().channels.A).toMatchObject({ moveSeq })
+
+    h.renderWorkspace()
+    await settle()
+    expect(h.session.unread.get('A')).toMatchObject({
+      asOfSeq: moveSeq, main: { position: watermark, unreadCount: 0 },
+      entry: { boundary: watermark, unreadAtEntry: 0 },
+    })
+  } finally { await h.close() }
+})
+
 it('supersedes L at 1,000 ms and waits for A11 without a list error or a retry', async () => {
   const h = harness()
   try {
@@ -443,6 +569,32 @@ it.each([null, 'A'])('handles a failed T on route %s without waiting for L', asy
     h.l.resolve(listOnly(['A']))
     await settle()
     expect(h.session.channels.get().selectedId).toBe('A')
+  } finally { await h.close() }
+})
+
+it.each([undefined, -1, 1.5, Number.MAX_SAFE_INTEGER + 1])('uses the per-Channel Timeline when T has read_seq=%s', async readSeq => {
+  const h = harness('A')
+  try {
+    const t = snapshot()
+    if (!t.ok || !t.data.timeline) throw new Error('Missing Timeline fixture')
+    const discardedBody = 'Message from rejected T'
+    t.data.timeline.page.items = [{ kind: 'message', message: { ...record(watermark, 'A'), body: discardedBody } }]
+    if (readSeq === undefined) Reflect.deleteProperty(t.data.timeline, 'read_seq')
+    else t.data.timeline.read_seq = readSeq
+    h.me.resolve(identity); h.core.resolve(); h.t.resolve(t)
+    await h.loading; await settle()
+
+    expect(h.readInitialTimeline).toHaveBeenCalledExactlyOnceWith('o', 'A', { history_generation: undefined }, undefined, expect.any(AbortSignal))
+    expect(h.session.topics.get('A').lines).toMatchObject([{ kind: 'message', message: { body } }])
+    h.renderWorkspace()
+    await settle()
+    expect(h.session.unread.get('A').entry).toMatchObject({ boundary: null })
+
+    h.l.resolve(listOnly(['A']))
+    await settle()
+    expect(h.session.unread.get('A').entry).toMatchObject({ boundary: watermark, unreadAtEntry: 0 })
+    expect(h.renderWorkspace().textContent).toContain(body)
+    expect(h.renderWorkspace().textContent).not.toContain(discardedBody)
   } finally { await h.close() }
 })
 
