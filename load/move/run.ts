@@ -5,6 +5,7 @@ import { arch, cpus, loadavg, platform, release, tmpdir, totalmem } from 'node:o
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { admissionEvidence } from './diagnostic-admission.ts';
 import { diagnosticScope, k6CeilingWarnings, steadyChannelListTimings, steadyRequestRates } from './diagnostic-evidence.ts';
 import { captureUbuntuHost } from './diagnostic-host.ts';
 import type { DiagnosticSummary } from './diagnostic-integrity.ts';
@@ -97,7 +98,7 @@ export async function generator(stack: Stack, seeded: Seeded, p: Plan, step: Ste
     if (capture && dbLog) postgres = await capturePostgresArm(stack, committedMessagesSql(seeded.data, prior), dbLog);
   } catch { /* An unavailable supplemental capture is reported separately. */ }
   const finishPrevention = async () => capture && dbLog ? {
-    postgres: await postgres?.finish().catch(() => undefined), host: host?.finish(),
+    postgres: await postgres?.finish().catch(() => undefined), host: host?.finish(), hotChannel: seeded.data.chain.channel,
   } : undefined;
   const seconds = step.part === 'E' ? p.replaySeconds : p.seconds;
   let stdout = '', stderr = '';
@@ -305,7 +306,8 @@ export async function main(args?: string[]) {
         'load/slice5/ubuntu-host.ts', 'load/harness-core/boot-796.ts', 'load/harness-core/boot-796-files.ts',
         'load/harness-core/cpusets.ts', 'load/harness-core/frequency-container-args.ts', 'load/harness-core/frequency-layout.ts',
         'load/launcher/host-busy.ts'] : []),
-      ...(ubuntu || selection ? ['load/harness-core/host-record.ts', 'load/harness-core/thermal.ts'] : []), ...harnessFiles];
+      ...(ubuntu || selection ? ['load/harness-core/host-record.ts', 'load/harness-core/thermal.ts'] : []),
+      ...(selection ? ['load/pool-stats-schema.ts', 'load/channel-list-admission-schema.ts'] : []), ...harnessFiles];
     save(join(output, selection ? 'DIAGNOSTIC-metadata.json' : 'metadata.json'), {
       // Formal metadata keeps its pre-diagnostic key order; a rehearsal says so first.
       ...(selection ? { mode: diagnosticMode, evidence: false, ...(p.rehearsal && { rehearsal: true }),
@@ -375,13 +377,18 @@ export async function main(args?: string[]) {
             const capture = captured?.extra;
             const { checks, windows, clock, problems, sendTimeout, utilisation, requestOutcomes } =
               reconciliation ?? reconcileDiagnostic(p, step, selection, captured?.summary, capture, attempt.problem);
-            const { postgres, host } = captured?.prevention ?? {};
+            const { postgres, host, hotChannel } = captured?.prevention ?? {};
             const steadyCpu = capture?.containers.steadyCpu;
             const steadyRates = steadyCpu && capture?.k6 && steadyRequestRates(steadyCpu.window,
               capture.k6.requestDispatches, capture.k6.requestOutcomes);
             const steadyChannelList = steadyCpu && capture?.app && steadyChannelListTimings(steadyCpu.window, capture.app.timing);
+            const steadyWindow = captured?.started ? { start: captured.started, end: captured.started + p.seconds * 1000 } : undefined;
+            const admission = selection.splitPools === undefined ? undefined : admissionEvidence(selection.splitPools, capture?.app, steadyWindow);
+            const latencies = capture?.k6?.stream.latencies;
             const diagnostics = { sendTimeout, utilisation, requestOutcomes: { counts: requestOutcomes.counts },
-              committedMessages: postgres?.committed, steadyCpu, steadyRates, steadyChannelList,
+              committedMessages: postgres?.committed && { ...postgres.committed, channel: hotChannel },
+              steadyCpu, steadyRates, steadyChannelList, admission,
+              servedListLatencyMs: { channels: latencies?.channels, reader: latencies?.reader },
               k6CeilingWarnings: capture?.k6CeilingWarnings,
               postgres: postgres && { tableSnapshots: Number(postgres.before !== null) + Number(postgres.after !== null),
                 logAutovacuumMinDurationMs: postgres.before?.logAutovacuumMinDurationMs ?? null,

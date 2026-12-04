@@ -162,7 +162,7 @@ export function reconcileDiagnostic(p: Plan, step: Step, selection: DiagnosticSe
       row[rank] === null || Math.abs(row[rank] - clientLatency[rank]) > 4 * Number.EPSILON * Math.max(1, clientLatency[rank])))
       problems.push('summary and stream latency percentiles disagree');
     if (app && !legacyReads && !problems.length)
-      explainedRead503[lane] = reconciliation.queueFullByLane[lane] ?? 0;
+      explainedRead503[lane] = reconciliation.explained503ByLane[lane] ?? 0;
     if (app?.timing.some(point => point.lane === lane && !inside(point.at, scenarioWindow))) problems.push('app timings outside the lane window');
     failures[lane] = problems;
   }
@@ -181,6 +181,7 @@ export function reconcileDiagnostic(p: Plan, step: Step, selection: DiagnosticSe
   if (unexpectedServer) appProblems.push('server request ID belongs to an unexpected arm or lane');
 
   const completionProblem = (lane: DiagnosticLane) => `app request outcomes disagree with k6 for ${diagnosticLaneLabels[lane]}`;
+  const timeouts = clients.filter(client => client.scenario === 'send' && client.terminal === 'timeout');
   for (const lane of lanes) {
     if (lateLanes.has(lane)) {
       failures[lane]?.push('app request outcomes outside the lane window');
@@ -188,12 +189,13 @@ export function reconcileDiagnostic(p: Plan, step: Step, selection: DiagnosticSe
     }
     if (misplacedLanes.has(lane)) failures[lane]?.push('app request IDs for another lane');
     if (reconciliation.exceptions.some(row => row.lane === lane) || misplacedLanes.has(lane) ||
-        clients.some(client => client.status === 0 && requestLane(client.scenario) === lane)) {
+        (lane === 'send' && timeouts.length !== summary?.lanes.send?.clientTimeouts) ||
+        clients.some(client => client.status === 0 && requestLane(client.scenario) === lane &&
+          !(lane === 'send' && client.terminal === 'timeout'))) {
       failures[lane]?.push(completionProblem(lane));
       delete explainedRead503[lane];
     }
   }
-  const timeouts = clients.filter(client => client.scenario === 'send' && client.terminal === 'timeout');
   const duplicateIds = new Set(reconciliation.exceptions.filter(row => row.classification === 'duplicate ID').map(row => row.id));
   const sendNonTimeoutCompletionMismatch = timeouts.length !== summary?.lanes.send?.clientTimeouts ||
     reconciliation.exceptions.some(row => row.lane === 'send' &&

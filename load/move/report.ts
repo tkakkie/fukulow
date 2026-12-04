@@ -1,5 +1,6 @@
 import { diagnosticScope, type appEvidence, type k6CeilingWarnings, type steadyChannelListTimings,
   type steadyRequestRates } from './diagnostic-evidence.ts';
+import type { admissionEvidence } from './diagnostic-admission.ts';
 import type { DiagnosticSummary } from './diagnostic-integrity.ts';
 import type { ReadLanes } from './diagnostic-mode.ts';
 import { diagnosticLaneLabels, type DiagnosticCheck, type reconcileDiagnostic } from './diagnostic-reconcile.ts';
@@ -46,7 +47,9 @@ export function render(p: Plan, results: Result[], complete: boolean) {
 type DiagnosticReconciliation = ReturnType<typeof reconcileDiagnostic>;
 type ArmDiagnostics = Pick<DiagnosticReconciliation, 'sendTimeout' | 'utilisation'> & {
   requestOutcomes?: Pick<DiagnosticReconciliation['requestOutcomes'], 'counts'>;
-  committedMessages?: { at: number; count: number } | null;
+  committedMessages?: { at: number; count: number; channel?: string } | null;
+  admission?: ReturnType<typeof admissionEvidence>;
+  servedListLatencyMs?: Partial<Record<'channels' | 'reader', { p50: number; p95: number }>>;
   steadyCpu?: SteadyCpu;
   steadyRates?: ReturnType<typeof steadyRequestRates> | null;
   steadyChannelList?: ReturnType<typeof steadyChannelListTimings> | null;
@@ -76,7 +79,7 @@ function renderChannelListTimings(server?: ServerPhases, steady?: ArmDiagnostics
     const auth = phases.channel_list_auth_hold, data = phases.channel_list_data_hold, counts = phases.channel_counts_sql;
     const hold = (phase: typeof auth) => phase?.mean == null ? 'unavailable' : `${(phase.mean / 1000).toFixed(3)} ms (n=${phase.count})`;
     return `- ${diagnosticLaneLabels[lane]} (${scope}) · Auth checkout mean ${hold(auth)}, data checkout mean ${hold(data)}. ` +
-      `Sampled count SQL p50/p95 ${counts?.p50?.toFixed(1) ?? 'unavailable'}/${counts?.p95?.toFixed(1) ?? 'unavailable'} µs (n=${counts?.count ?? 0}).`;
+      `Sampled count SQL mean ${counts?.mean?.toFixed(1) ?? 'unavailable'} µs, p50/p95 ${counts?.p50?.toFixed(1) ?? 'unavailable'}/${counts?.p95?.toFixed(1) ?? 'unavailable'} µs (n=${counts?.count ?? 0}).`;
   };
   return (['channels', 'reader'] as const).flatMap(lane => {
     const phases = server?.[lane]?.phasesUs;
@@ -86,15 +89,41 @@ function renderChannelListTimings(server?: ServerPhases, steady?: ArmDiagnostics
   });
 }
 
+function renderAdmission(admission?: ArmDiagnostics['admission']) {
+  if (!admission) return [];
+  if (admission.status === 'not applicable') return [
+    '- Per-pool acquire waits and Channel-list admission execution rate · not applicable.',
+  ];
+  const number = (us: number | string | null) => us ?? 'unavailable';
+  const poolRows = Object.entries(admission.pools).map(([pool, sample]) => {
+    if (!sample) return `- ${pool} acquire waits · unavailable.`;
+    const waited = pool === 'send_admitted' ? `, ${sample.waitedOver1ms} waits over 1 ms` : '';
+    return `- ${pool} acquire wait p50/p95/p99 (histogram bounds) · ${number(sample.p50Us)}/${number(sample.p95Us)}/${number(sample.p99Us)} µs (${sample.acquires} acquires${waited}).`;
+  });
+  return [...poolRows, `- Channel-list execution across both Organizations · ${admission.channelList ?
+    admission.channelList.executedPerSecond.toFixed(2) + '/s in complete steady sample intervals' : 'unavailable'}.`];
+}
+
 function renderArmDiagnostics(id: string, diagnostics: ArmDiagnostics, server?: ServerPhases, workload?: DiagnosticSummary) {
   const { sendTimeout, utilisation, committedMessages, postgres, host, steadyCpu, steadyRates, k6CeilingWarnings } = diagnostics;
   const { clientTimeouts, longWaits, matches, collectorFault } = sendTimeout;
+  const send = workload?.lanes.send;
+  const channelWait = server?.send?.phasesUs.channel_admission_wait;
   return [
     '**Report only**',
     '',
     `- Main-timeline send lane · ${sendTimeout.state}. Client timeouts ${clientTimeouts ?? 'unavailable'}, sampled admission waits over 10 s ${longWaits}, request ID matches ${matches.length}.` +
       (collectorFault && sendTimeout.state !== 'collector fault' ? ' A separate collector fault was observed.' : ''),
-    `- Committed Messages in the hot Channel observed after the arm · ${committedMessages?.count ?? 'unavailable'}.`,
+    ...(send ? [`- Main-timeline sends · ${send.accepted} HTTP 201, ${send.rejected503} HTTP 503.`] : []),
+    ...(channelWait ? [`- Sampled Channel permit wait p50/p95/p99 · ${channelWait.p50 ?? 'unavailable'}/${channelWait.p95 ?? 'unavailable'}/${channelWait.p99 ?? 'unavailable'} µs (n=${channelWait.count}).`] : []),
+    `- Committed Messages in the hot Channel${committedMessages?.channel ? ' ' + committedMessages.channel : ''} observed after the arm · ${committedMessages?.count ?? 'unavailable'}.`,
+    ...renderAdmission(diagnostics.admission),
+    ...(['channels', 'reader'] as const).flatMap(lane => {
+      const latency = diagnostics.servedListLatencyMs?.[lane], row = workload?.lanes[lane];
+      if (!row) return [];
+      return [`- ${diagnosticLaneLabels[lane]} · ${row.accepted} successful, ${row.rejected503} HTTP 503, ${row.clientTimeouts} client timeouts. Served-list p50/p95 ${latency ?
+        `${latency.p50.toFixed(2)}/${latency.p95.toFixed(2)} ms` : 'unavailable'}.`];
+    }),
     ...renderChannelListTimings(server, diagnostics.steadyChannelList),
     ...(steadyCpu ? [
       `- Steady CPU · app ${steadyCpu.app?.meanCores.toFixed(3) ?? 'unavailable'}, PostgreSQL ${steadyCpu.postgres?.meanCores.toFixed(3) ?? 'unavailable'} mean cores over ${(steadyCpu.window.end - steadyCpu.window.start) / 1000} s.`,

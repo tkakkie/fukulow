@@ -34,7 +34,7 @@ function indexRecords<T extends { id: string }>(records: readonly T[], duplicate
   return byId;
 }
 
-function classify(client?: ClientOutcome, server?: ServerOutcome): Exclude<RequestClass, 'duplicate ID'> {
+function classify(client?: ClientOutcome, server?: ServerOutcome, dispatch?: Dispatch): Exclude<RequestClass, 'duplicate ID'> {
   if (!server) return 'client-only';
   if (!client) return 'server-only';
   if (requestLane(client.scenario) !== server.lane) return 'mismatched status';
@@ -43,8 +43,16 @@ function classify(client?: ClientOutcome, server?: ServerOutcome): Exclude<Reque
   }
   if (client.status > 0) return 'mismatched status';
   if (client.terminal === 'cancelled' && server.status === 0) return 'matched';
+  // A send can keep running in its detached task after k6 closes the HTTP request.
+  // The handler drop accounts for the HTTP timeout, while PostgreSQL counts later commits.
+  if (client.terminal === 'timeout' && client.scenario === 'send' && server.status === 0 &&
+      server.reason === 'handler_dropped' && dispatch?.scenario === 'send' && dispatch.at <= server.at)
+    return 'matched';
   return 'server-only';
 }
+
+export const channelList503Reasons = ['channel_list_global_queue', 'channel_list_organization_queue',
+  'channel_list_member_queue', 'channel_list_wait_expired'] as const;
 
 export function reconcileRequests(dispatches: readonly Dispatch[], clients: readonly ClientOutcome[], servers: readonly ServerOutcome[]) {
   const duplicateIds = new Set<string>();
@@ -54,12 +62,12 @@ export function reconcileRequests(dispatches: readonly Dispatch[], clients: read
   const ids = new Set([...dispatchById.keys(), ...clientById.keys(), ...serverById.keys()]);
   const counts = new Map<string, RequestCount>();
   const exceptions: RequestException[] = [];
-  const queueFullByLane: Partial<Record<DiagnosticLane, number>> = {};
+  const explained503ByLane: Partial<Record<DiagnosticLane, number>> = {};
   for (const id of ids) {
     const dispatch = dispatchById.get(id), client = clientById.get(id), server = serverById.get(id);
     const scenario = client?.scenario ?? dispatch?.scenario ?? requestScenario(id);
     const lane = scenario ? requestLane(scenario) : server!.lane;
-    const classification = duplicateIds.has(id) ? 'duplicate ID' : classify(client, server);
+    const classification = duplicateIds.has(id) ? 'duplicate ID' : classify(client, server, dispatch);
     const clientStatus = client?.terminal === 'response' ? String(client.status)
       : client?.terminal ?? (dispatch ? 'no terminal outcome' : 'missing');
     const serverStatus = server ? server.status ? String(server.status) : 'cancelled' : 'missing';
@@ -71,9 +79,10 @@ export function reconcileRequests(dispatches: readonly Dispatch[], clients: read
     if (classification !== 'matched') {
       exceptions.push({ id, lane, classification, client, server, dispatch });
       if (row.exampleIds.length < 5) row.exampleIds.push(id);
-    } else if (server?.status === 503 && server.reason === 'channel_queue_full') {
-      queueFullByLane[lane] = (queueFullByLane[lane] ?? 0) + 1;
+    } else if (server?.status === 503 && (server.reason === 'channel_queue_full' ||
+        ((lane === 'channels' || lane === 'reader') && channelList503Reasons.some(reason => reason === server.reason)))) {
+      explained503ByLane[lane] = (explained503ByLane[lane] ?? 0) + 1;
     }
   }
-  return { counts: [...counts.values()], exceptions, queueFullByLane };
+  return { counts: [...counts.values()], exceptions, explained503ByLane };
 }
