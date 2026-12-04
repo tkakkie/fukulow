@@ -56,7 +56,7 @@ export async function runPair(client: string, pair: Pair, blocks: Arm[], design:
     assert.equal(few.seed.termRows, many.seed.termRows, 'Term-table row counts differ');
   }
   if (pair.id === 'A/A') assert.equal(few.counts.wholeBodyFingerprint, many.counts.wholeBodyFingerprint);
-  if (pair.id === 'P') {
+  if (pair.many.candidates > 0) {
     // A setup failure, before any sample: a query change must not silently remove P's planted cost.
     const [fewPlan, manyPlan] = fixtures.map(fixture => capturePlan(database(client, fixture.name).app, path.page, fixture.page.tx));
     save(join(directory, 'planted-cost.json'), {few: fewPlan.lookupRows, many: manyPlan.lookupRows, k: pair.many.candidates});

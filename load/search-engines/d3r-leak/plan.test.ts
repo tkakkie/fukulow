@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { freeze } from './manifest.ts';
+import { freeze, loadManifest } from './manifest.ts';
 import { assertPlantedCost, planFacts } from './plan.ts';
 
 const root = {'Node Type': 'Nested Loop', 'Actual Rows': 1, 'Actual Loops': 1, 'Shared Hit Blocks': 35, 'Shared Read Blocks': 2};
@@ -37,4 +37,27 @@ test('the planted-cost guard stops P when the many arm does not read K more look
     assert.throws(() => assertPlantedCost(few, {lookupRows: few.lookupRows + k - 1}, k), /not on the page path/);
   }
   assert.throws(() => assertPlantedCost(few, {lookupRows: 12}, 128), /not on the page path/);
+});
+
+test('the planted-cost guard ignores driving CTE rows and counts page lookups', () => {
+  const k = loadManifest().frozen.positiveK!;
+  const facts = (extraDriving: number, extraPage: number) => planFacts([{Plan: {...root, Plans: [
+    {...root, 'Subplan Name': 'CTE driving', Plans: [{...root, Plans: [
+      {...lookup, 'Actual Rows': 2 + extraDriving, 'Actual Loops': 1},
+    ]}]},
+    {...root, 'Subplan Name': 'CTE candidates', Plans: [
+      {...lookup, 'Actual Rows': 1 + extraPage, 'Actual Loops': 1},
+    ]},
+  ]}}]);
+  const few = facts(0, 0);
+  assert.equal(few.lookupRows, 1);
+  for (const extraDriving of [k, 2 * k]) {
+    const many = facts(extraDriving, 0);
+    assert.equal(many.lookupRows, few.lookupRows);
+    assert.notEqual(many.shape, few.shape);
+    assert.throws(() => assertPlantedCost(few, many, k), /not on the page path/);
+  }
+  const many = facts(2 * k, k);
+  assert.equal(many.lookupRows, 1 + k);
+  assert.doesNotThrow(() => assertPlantedCost(few, many, k));
 });
