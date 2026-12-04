@@ -140,13 +140,13 @@ function pinnedV41(): ReturnType<typeof loadManifest>['frozen'] {
   return doc.frozen;
 }
 
-test('leak v42 replans P on every Q4 driving term with v41 conditions and K pending a smoke run', () => {
+test('leak v42 replans P on every Q4 driving term with v41 conditions and the smoke-chosen K = 512', () => {
   const {version, sourceHashes, positiveK, freeze, ...conditions} = loadManifest().frozen;
   const {version: previousVersion, sourceHashes: previousSources, positiveK: previousK, freeze: previousFreeze,
     ...previousConditions} = pinnedV41();
   assert.equal(version, previousVersion + 1);
   assert.equal(previousK, 128);
-  assert.equal(positiveK, null);
+  assert.equal(positiveK, 512);
   assert.deepEqual(conditions, previousConditions);
   assert.deepEqual(freeze, {...previousFreeze, smoke: {...previousFreeze.smoke, messages: 2_560},
     smokeCandidates: [...previousFreeze.smokeCandidates, 1_024, 2_048]});

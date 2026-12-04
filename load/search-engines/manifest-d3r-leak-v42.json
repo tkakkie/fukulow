@@ -1,5 +1,5 @@
 {
-  "sha256": "2297413121482a3788e2c4d1db69385ceff75d136d3f67c65ebb5906a4486eda",
+  "sha256": "3179da82af21851666618eb818c9fcb2ca63ba8041d02e7ab7ea6b1a64a6a925",
   "frozen": {
     "version": 42,
     "schemaCommit": "66e6e266477b1a860358b1d735ad271e7d4f6489",
@@ -86,7 +86,7 @@
       },
       "negative": "C2-Q4"
     },
-    "positiveK": null,
+    "positiveK": 512,
     "migrations": [
       "server/migrations/202611080001_auth.sql",
       "server/migrations/202611090001_channels.sql",
