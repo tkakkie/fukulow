@@ -164,6 +164,8 @@ async fn bulk(
     deleted: bool,
 ) {
     crate::database::organization(&f.pools.app, f.org, async |tx: &mut sqlx::PgConnection| {
+        // Bulk fixture setup can take longer than an application statement.
+        sqlx::query("SET LOCAL statement_timeout = 0").execute(&mut *tx).await?;
         let messages = sqlx::query_scalar(
             "INSERT INTO messages (organization_id, channel_id, sender, seq, id, client_message_id, body, created_at, deleted)
              SELECT $1, $2, $3, n, gen_random_uuid(), gen_random_uuid(), $6, $9::text::timestamptz - $7::text::interval, $8

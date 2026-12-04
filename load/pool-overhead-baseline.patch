@@ -1,20 +1,20 @@
 diff --git a/server/src/database.rs b/server/src/database.rs
-index eae11ec1..f2839d45 100644
+index eb9b694a..bdfa7360 100644
 --- a/server/src/database.rs
 +++ b/server/src/database.rs
-@@ -15,6 +15,7 @@ pub use context::{account, account_read_only, organization, organization_read_on
+@@ -16,6 +16,7 @@ pub use context::{account, account_read_only, organization, organization_read_on
  pub(crate) use context::{organization_statement, organization_statement_sql};
  pub use error::InternalError;
- pub use pool::PoolConfig;
+ pub use pool::{AppPools, PoolConfig};
 +#[cfg(test)]
- pub use stats::report_pool_periodically;
- pub(crate) use stats::{Checkout, acquire};
+ pub use stats::report_app_pools_periodically;
+ pub(crate) use stats::{Checkout, PoolKind, acquire, acquire_from};
  #[cfg(test)]
 diff --git a/server/src/database/stats.rs b/server/src/database/stats.rs
-index e2754a75..a263999a 100644
+index 928305c7..998099b6 100644
 --- a/server/src/database/stats.rs
 +++ b/server/src/database/stats.rs
-@@ -1,22 +1,29 @@
+@@ -1,22 +1,27 @@
  //! All application pool entry points route here, including formerly implicit
  //! executors. Owner commands and SQLx's initial connect are deliberately separate.
  use sqlx::PgPool;
@@ -31,11 +31,11 @@ index e2754a75..a263999a 100644
  use peaks::Peaks;
 +#[cfg(any(test, feature = "internal-bench"))]
  use std::{
-     sync::{
+-    sync::{
 -        LazyLock,
 -        atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
-+        atomic::{AtomicU64, Ordering::Relaxed},
-     },
+-    },
++    sync::atomic::{AtomicU64, Ordering::Relaxed},
      time::{Duration, Instant, SystemTime, UNIX_EPOCH},
  };
 
@@ -46,32 +46,43 @@ index e2754a75..a263999a 100644
  const WAIT_US: &[u64; 12] = &[
      100,
      500,
-@@ -31,7 +38,9 @@ const WAIT_US: &[u64; 12] = &[
+@@ -31,7 +36,9 @@ const WAIT_US: &[u64; 12] = &[
      5_000_000,
      u64::MAX,
  ];
 +#[cfg(any(test, feature = "internal-bench"))]
  const ACTIVE: &[u64; 12] = &[0, 1, 2, 4, 8, 16, 24, 32, 48, 64, 100, u64::MAX];
 +#[cfg(test)]
- static STATS: LazyLock<Stats> = LazyLock::new(Stats::new);
+ static STATS: LazyLock<[Stats; 3]> = LazyLock::new(|| std::array::from_fn(|_| Stats::new()));
 
- pub(crate) async fn acquire(pool: &PgPool) -> Result<Checkout, sqlx::Error> {
-@@ -39,9 +48,13 @@ pub(crate) async fn acquire(pool: &PgPool) -> Result<Checkout, sqlx::Error> {
+ #[derive(Clone, Copy)]
+@@ -41,6 +48,7 @@ pub(crate) enum PoolKind {
+     SendAdmitted,
+ }
+
++#[cfg(any(test, feature = "internal-bench"))]
+ impl PoolKind {
+     fn label(self) -> &'static str {
+         match self {
+@@ -60,9 +68,16 @@ pub(crate) async fn acquire_from(pool: &PgPool, kind: PoolKind) -> Result<Checko
      if let Ok(stats) = TEST_STATS.try_with(std::sync::Arc::clone) {
-         return acquire_with(StatsHandle::Test(stats), pool).await;
+         return acquire_with(StatsHandle::Test(stats[kind as usize].clone()), pool).await;
      }
--    acquire_with(StatsHandle::Process, pool).await
+-    acquire_with(StatsHandle::Process(kind), pool).await
 +    #[cfg(test)]
-+    return acquire_with(StatsHandle::Process, pool).await;
++    return acquire_with(StatsHandle::Process(kind), pool).await;
 +    #[cfg(not(test))]
-+    pool.acquire().await.map(Checkout::unmeasured)
++    {
++        let _ = kind;
++        pool.acquire().await.map(Checkout::unmeasured)
++    }
  }
 
 +#[cfg(test)]
  async fn acquire_with(stats: StatsHandle, pool: &PgPool) -> Result<Checkout, sqlx::Error> {
      let mut in_flight = stats.enter();
      let mut wait = stats.wait();
-@@ -54,7 +67,9 @@ async fn acquire_with(stats: StatsHandle, pool: &PgPool) -> Result<Checkout, sql
+@@ -75,7 +90,9 @@ async fn acquire_with(stats: StatsHandle, pool: &PgPool) -> Result<Checkout, sql
      Ok(Checkout::new(stats, armed, connection))
  }
 
@@ -81,7 +92,7 @@ index e2754a75..a263999a 100644
  impl Histogram {
      fn new(edges: &[u64]) -> Self {
          Self(edges.iter().map(|_| AtomicU64::new(0)).collect())
-@@ -75,6 +90,7 @@ impl Histogram {
+@@ -96,6 +113,7 @@ impl Histogram {
      }
  }
 
@@ -89,7 +100,7 @@ index e2754a75..a263999a 100644
  struct Stats {
      wait: Histogram,
      occupancy: Histogram,
-@@ -87,8 +103,10 @@ struct Stats {
+@@ -108,8 +126,10 @@ struct Stats {
      cancelled: AtomicU64,
      waiting: AtomicU64,
      peaks: Peaks,
@@ -100,7 +111,7 @@ index e2754a75..a263999a 100644
  impl Stats {
      fn new() -> Self {
          Self {
-@@ -103,6 +121,7 @@ impl Stats {
+@@ -124,6 +144,7 @@ impl Stats {
              cancelled: AtomicU64::new(0),
              waiting: AtomicU64::new(0),
              peaks: Peaks::default(),
@@ -108,7 +119,7 @@ index e2754a75..a263999a 100644
              reporting: AtomicBool::new(false),
          }
      }
-@@ -173,11 +192,13 @@ impl Stats {
+@@ -195,11 +216,13 @@ impl Stats {
      }
  }
 
@@ -122,7 +133,7 @@ index e2754a75..a263999a 100644
  impl Wait<'_> {
      fn complete(&mut self, error: Option<&sqlx::Error>) {
          let counter = match error {
-@@ -193,17 +214,20 @@ impl Wait<'_> {
+@@ -215,17 +238,20 @@ impl Wait<'_> {
      }
  }
 
@@ -143,7 +154,7 @@ index e2754a75..a263999a 100644
  impl Drop for InFlight<'_> {
      fn drop(&mut self) {
          if self.armed {
-@@ -212,6 +236,7 @@ impl Drop for InFlight<'_> {
+@@ -234,6 +260,7 @@ impl Drop for InFlight<'_> {
      }
  }
 
@@ -151,23 +162,31 @@ index e2754a75..a263999a 100644
  impl Drop for Wait<'_> {
      fn drop(&mut self) {
          self.stats
-@@ -224,6 +249,7 @@ impl Drop for Wait<'_> {
+@@ -246,6 +273,7 @@ impl Drop for Wait<'_> {
      }
  }
 
 +#[cfg(test)]
- pub async fn report_pool_periodically(pool: PgPool, snapshot: impl Fn() -> String) {
+ pub async fn report_app_pools_periodically(pools: super::AppPools, snapshot: impl Fn() -> String) {
      #[cfg(test)]
      if let Ok(stats) = TEST_STATS.try_with(std::sync::Arc::clone) {
-@@ -232,6 +258,7 @@ pub async fn report_pool_periodically(pool: PgPool, snapshot: impl Fn() -> Strin
-     report(&STATS, &pool, snapshot).await;
+@@ -259,6 +287,7 @@ pub async fn report_app_pools_periodically(pools: super::AppPools, snapshot: imp
+     report_split(&pools, STATS.each_ref(), snapshot).await;
  }
 
 +#[cfg(test)]
- async fn report(stats: &Stats, pool: &PgPool, snapshot: impl Fn() -> String) {
+ async fn report_split(pools: &super::AppPools, stats: [&Stats; 3], snapshot: impl Fn() -> String) {
+     let [(general, pg), (preflight, pp), (admitted, pa)] = pools.labelled();
+     tokio::join!(
+@@ -277,6 +306,7 @@ pub(crate) async fn report_pool_periodically(pool: PgPool, snapshot: impl Fn() -
+     report(&STATS[kind as usize], &pool, kind, snapshot).await;
+ }
+
++#[cfg(test)]
+ async fn report(stats: &Stats, pool: &PgPool, kind: PoolKind, snapshot: impl Fn() -> String) {
      if stats.reporting.swap(true, Relaxed) {
          return;
-@@ -249,6 +276,7 @@ async fn report(stats: &Stats, pool: &PgPool, snapshot: impl Fn() -> String) {
+@@ -294,6 +324,7 @@ async fn report(stats: &Stats, pool: &PgPool, kind: PoolKind, snapshot: impl Fn(
      }
  }
 
@@ -176,12 +195,12 @@ index e2754a75..a263999a 100644
      (elapsed.as_nanos().saturating_add(999) / 1000).min(u128::from(u64::MAX)) as u64
  }
 diff --git a/server/src/database/stats/checkout.rs b/server/src/database/stats/checkout.rs
-index c8097d70..5d9033e1 100644
+index f84e83e4..f252647f 100644
 --- a/server/src/database/stats/checkout.rs
 +++ b/server/src/database/stats/checkout.rs
 @@ -1,3 +1,4 @@
 +#[cfg(test)]
- use super::{STATS, Stats};
+ use super::{PoolKind, STATS, Stats};
  use sqlx::{PgConnection, Postgres, pool::PoolConnection};
  use std::{
 @@ -5,12 +6,14 @@ use std::{
@@ -190,7 +209,7 @@ index c8097d70..5d9033e1 100644
 
 +#[cfg(test)]
  pub(super) enum StatsHandle {
-     Process,
+     Process(PoolKind),
      #[cfg(test)]
      Test(std::sync::Arc<Stats>),
  }
@@ -250,21 +269,21 @@ index c8097d70..5d9033e1 100644
      fn drop(&mut self) {
          if self.armed {
 diff --git a/server/src/main.rs b/server/src/main.rs
-index 4913a35d..92bcc6b9 100644
+index e52628fd..f186da83 100644
 --- a/server/src/main.rs
 +++ b/server/src/main.rs
-@@ -94,10 +94,6 @@ async fn server_main(command: Vec<String>) -> Result<(), Box<dyn std::error::Err
-         .map_err(database_connection_error)?;
-     fukulow_server::messages::search::validate_writer_metadata(&pool).await?;
-     PoolConfig::validate_app_role(&pool).await?;
--    let pool_metrics = tokio::spawn(fukulow_server::database::report_pool_periodically(
--        pool.clone(),
+@@ -95,10 +95,6 @@ async fn server_main(command: Vec<String>) -> Result<(), Box<dyn std::error::Err
+     let pool = &pools.general;
+     fukulow_server::messages::search::validate_writer_metadata(pool).await?;
+     pools.validate_app_roles().await?;
+-    let pool_metrics = tokio::spawn(fukulow_server::database::report_app_pools_periodically(
+-        pools.clone(),
 -        fukulow_server::observability::watermark_timing_snapshot,
 -    ));
-     fukulow_server::database::validate_migrations(&pool).await?;
-     fukulow_server::messages::search::validate_writer_parity(&pool).await?;
+     fukulow_server::database::validate_migrations(pool).await?;
+     fukulow_server::messages::search::validate_writer_parity(pool).await?;
      let listener = tokio::net::TcpListener::bind(&config.addr)
-@@ -132,7 +128,6 @@ async fn server_main(command: Vec<String>) -> Result<(), Box<dyn std::error::Err
+@@ -133,7 +129,6 @@ async fn server_main(command: Vec<String>) -> Result<(), Box<dyn std::error::Err
          (Some(receipt_expiry), true),
          (Some(reclamation), true),
          (Some(metrics), false),

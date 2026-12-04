@@ -8,7 +8,7 @@ use super::failure::Failures;
 use crate::channels;
 use notification::{MAX_PENDING_NOTIFICATIONS, OrganizationReservations};
 use registry::ChannelRegistry;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 #[cfg(test)]
 use std::{collections::HashSet, sync::Mutex};
 use tokio::sync::Semaphore;
@@ -25,8 +25,7 @@ pub(crate) use publication::pause_publication;
 pub(crate) use registry::{LIVE_QUEUE_CAPACITY, LiveQueue};
 
 /// Process-local fan-out of canonical committed messages, with one shared payload per send.
-/// Use exactly one Delivery and its clones per application pool; admission is sized
-/// once from that pool on first use.
+/// Use one Delivery and its clones per application pool split.
 #[derive(Clone)]
 pub struct Delivery {
     pub channel_access: channels::AccessChanges,
@@ -35,7 +34,7 @@ pub struct Delivery {
     notifications: Arc<Semaphore>,
     pending_notifications: Arc<Semaphore>,
     organization_notifications: OrganizationReservations,
-    admission: Arc<OnceLock<Arc<Admission>>>,
+    admission: Arc<Admission>,
     failures: Failures,
     pub(super) send_limiter: super::limiter::SendLimiter,
     pub(super) send_preparation: super::send::preparation::Preparation,
@@ -50,17 +49,16 @@ pub struct Delivery {
 }
 
 impl Delivery {
-    /// Delivery with an operator-configured send limit (`docs/decisions/messages.md`).
-    pub fn with_send_limit(limit: super::SendLimit) -> Self {
-        Self {
-            send_limiter: super::limiter::SendLimiter::new(limit),
-            ..Self::default()
-        }
+    pub(crate) fn new(
+        send_admitted: sqlx::PgPool,
+        watermark: usize,
+        limit: super::SendLimit,
+    ) -> Self {
+        let admission = Admission::new(send_admitted, watermark);
+        Self::with_admission(admission, limit)
     }
-}
 
-impl Default for Delivery {
-    fn default() -> Self {
+    fn with_admission(admission: Arc<Admission>, limit: super::SendLimit) -> Self {
         Self {
             channel_access: Default::default(),
             work: Default::default(),
@@ -68,9 +66,9 @@ impl Default for Delivery {
             notifications: Arc::new(Semaphore::new(MAX_IN_FLIGHT_NOTIFICATIONS)),
             pending_notifications: Arc::new(Semaphore::new(MAX_PENDING_NOTIFICATIONS)),
             organization_notifications: Default::default(),
-            admission: Default::default(),
+            admission,
             failures: Default::default(),
-            send_limiter: Default::default(),
+            send_limiter: super::limiter::SendLimiter::new(limit),
             send_preparation: Default::default(),
             #[cfg(test)]
             live_refills: Default::default(),
@@ -84,6 +82,13 @@ impl Default for Delivery {
     }
 }
 
+#[cfg(test)]
+impl Default for Delivery {
+    fn default() -> Self {
+        Self::with_admission(Admission::for_test(4, 8), Default::default())
+    }
+}
+
 impl Delivery {
     pub async fn drained(&self) {
         self.work.drained().await;
@@ -94,46 +99,47 @@ impl Delivery {
         self.failures.wait_polls((organization, channel))
     }
 
-    // Exactly one Delivery (and its clones) belongs to one application pool.
-    // Lazily size its shared budget from that pool, including in small test pools.
-    pub(super) fn admission(&self, pool: &sqlx::PgPool) -> &Arc<Admission> {
-        self.admission
-            .get_or_init(|| Admission::new(pool.options().get_max_connections()))
+    pub(super) fn admission(&self) -> &Arc<Admission> {
+        &self.admission
+    }
+
+    pub(crate) async fn close_admitted_pool(&self) {
+        self.admission.close_admitted_pool().await;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_send_limit(&mut self, limit: super::SendLimit) {
+        self.send_limiter = super::limiter::SendLimiter::new(limit);
     }
 
     #[cfg(test)]
     pub(crate) fn record_watermark_caller(
         &self,
-        pool: &sqlx::PgPool,
         organization: Uuid,
         channel: Uuid,
         caller: &'static str,
     ) {
-        self.admission(pool)
+        self.admission()
             .record_watermark_event(organization, channel, caller);
     }
 
     #[cfg(test)]
-    pub(crate) fn take_watermark_events(
-        &self,
-        pool: &sqlx::PgPool,
-    ) -> Vec<(Uuid, Uuid, &'static str)> {
-        self.admission(pool).take_watermark_events()
+    pub(crate) fn take_watermark_events(&self) -> Vec<(Uuid, Uuid, &'static str)> {
+        self.admission().take_watermark_events()
     }
 
     #[cfg(test)]
-    pub(crate) fn hold_watermark_admission_timeouts(&self, pool: &sqlx::PgPool) {
-        self.admission(pool).hold_watermark_timeouts();
+    pub(crate) fn hold_watermark_admission_timeouts(&self) {
+        self.admission().hold_watermark_timeouts();
     }
 
     #[cfg(test)]
     pub(crate) async fn hold_watermark_permit(
         &self,
-        pool: &sqlx::PgPool,
         organization: Uuid,
         channel: Uuid,
     ) -> impl Drop {
-        self.admission(pool)
+        self.admission()
             .acquire(
                 organization,
                 channel,

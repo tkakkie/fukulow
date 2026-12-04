@@ -83,11 +83,7 @@ pub(super) fn admission_rejections(
 ) -> (Option<usize>, Option<usize>) {
     let mut storm = 0;
     let mut sampler = 0;
-    for (org, chan, event) in f
-        .state
-        .message_delivery
-        .take_watermark_events(&f.state.pool)
-    {
+    for (org, chan, event) in f.state.message_delivery.take_watermark_events() {
         if matches!(event, "channel_rejection" | "global_rejection") {
             storm += usize::from((org, chan) == (f.organization, f.channel));
             sampler += usize::from((org, chan) == (organization, channel));
@@ -173,7 +169,7 @@ async fn reconnect_probe_matches_real_watermark_rejection_to_its_connection(pool
         held.push(
             f.state
                 .message_delivery
-                .hold_watermark_permit(&f.state.pool, f.organization, f.channel)
+                .hold_watermark_permit(f.organization, f.channel)
                 .await,
         );
     }

@@ -247,11 +247,11 @@ enum Prepared {
 async fn persist(
     state: &AppState,
     request: &Move,
-    permit: admission::Permit,
+    permit: admission::SendPermit,
 ) -> Result<MoveChainResponse, MessageError> {
     let org = request.organization;
     let channel = request.channel;
-    let mut tx = commit::Transaction::begin(&state.pool, permit, "BEGIN", Some(org)).await?;
+    let mut tx = commit::Transaction::begin(permit, "BEGIN", Some(org)).await?;
     let (outcome, event) = match prepare(tx.connection_mut()?, request).await {
         Err(error) => {
             tx.rollback().await?;

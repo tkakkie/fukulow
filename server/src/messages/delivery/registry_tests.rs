@@ -1,8 +1,8 @@
 use super::*;
 use std::time::Duration;
 
-#[test]
-fn channel_registry_retains_notifications_and_cleans_concurrent_last_exits() {
+#[tokio::test]
+async fn channel_registry_retains_notifications_and_cleans_concurrent_last_exits() {
     let delivery = Delivery::default();
     let key = (Uuid::new_v4(), Uuid::new_v4());
     for _ in 0..64 {
@@ -31,8 +31,8 @@ fn channel_registry_retains_notifications_and_cleans_concurrent_last_exits() {
     }
 }
 
-#[test]
-fn holding_one_channels_recipients_does_not_lock_the_registry_or_another_channel() {
+#[tokio::test]
+async fn holding_one_channels_recipients_does_not_lock_the_registry_or_another_channel() {
     let delivery = Delivery::default();
     let org = Uuid::new_v4();
     let channel = Uuid::new_v4();

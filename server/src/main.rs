@@ -87,24 +87,25 @@ async fn server_main(command: Vec<String>) -> Result<(), Box<dyn std::error::Err
         _ => return Err(USAGE.into()),
     }
     let config = ServerConfig::from_env()?;
-    let pool = config
+    let pools = config
         .pool_config
-        .connect(&config.database_url)
+        .connect_app_pools(&config.database_url)
         .await
         .map_err(database_connection_error)?;
-    fukulow_server::messages::search::validate_writer_metadata(&pool).await?;
-    PoolConfig::validate_app_role(&pool).await?;
-    let pool_metrics = tokio::spawn(fukulow_server::database::report_pool_periodically(
-        pool.clone(),
+    let pool = &pools.general;
+    fukulow_server::messages::search::validate_writer_metadata(pool).await?;
+    pools.validate_app_roles().await?;
+    let pool_metrics = tokio::spawn(fukulow_server::database::report_app_pools_periodically(
+        pools.clone(),
         fukulow_server::observability::watermark_timing_snapshot,
     ));
-    fukulow_server::database::validate_migrations(&pool).await?;
-    fukulow_server::messages::search::validate_writer_parity(&pool).await?;
+    fukulow_server::database::validate_migrations(pool).await?;
+    fukulow_server::messages::search::validate_writer_parity(pool).await?;
     let listener = tokio::net::TcpListener::bind(&config.addr)
         .await
         .map_err(|_| "Listener bind failed; set FUKULOW_ADDR to a local host and available port")?;
     // Before serving; kept after the bind so the #151 baseline patch context is unchanged.
-    PoolConfig::validate_session(&pool).await?;
+    pools.validate_sessions().await?;
     tracing::info!(target: "fukulow", event = "server_listening");
     let signal = fukulow_server::signal()?;
     let shutdown = fukulow_server::shutdown::Shutdown::default();
@@ -137,19 +138,11 @@ async fn server_main(command: Vec<String>) -> Result<(), Box<dyn std::error::Err
     let completed = fukulow_server::serve(
         listener.tap_io(move |stream| measurement_listener::apply(stream, config.send_buffer)),
         AppState {
-            pool,
             shutdown,
             cookie_secure: config.cookie_secure,
-            setup_token: config.setup_token,
             sign_in_throttle: config.sign_in_throttle,
-            account_security_throttle: Default::default(),
-            message_delivery: fukulow_server::messages::Delivery::with_send_limit(
-                config.send_limit,
-            ),
-            session_changes: Default::default(),
-            session_cleanup: Default::default(),
             ws_allowed_origins: config.ws_allowed_origins,
-            socket_gate: Default::default(),
+            ..AppState::new(pools, config.setup_token, config.send_limit)
         },
         config.serve_options,
         signal,

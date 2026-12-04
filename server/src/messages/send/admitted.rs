@@ -79,9 +79,9 @@ async fn persist_admitted(
     sender: (Uuid, i64),
     channel_id: Uuid,
     prepared: PreparedSend,
-    permit: admission::Permit,
+    permit: admission::SendPermit,
 ) -> Result<Message, MessageError> {
-    let mut tx = commit::Transaction::begin(pool, permit, "BEGIN", Some(organization_id)).await?;
+    let mut tx = commit::Transaction::begin(permit, "BEGIN", Some(organization_id)).await?;
     let PreparedSend {
         input,
         terms,

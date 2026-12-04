@@ -126,12 +126,7 @@ async fn reply_rest_denial_matrix_retry_and_chain_have_positive_controls_before_
         queue.subscribe(channel);
         let before = counts(&pool, org, channel).await;
         let waiters = (0..CHANNEL_QUEUE_CAP)
-            .map(|_| {
-                delivery
-                    .admission(&pool)
-                    .reserve_send(org, channel)
-                    .unwrap()
-            })
+            .map(|_| delivery.admission().reserve_send(org, channel).unwrap())
             .collect::<Vec<_>>();
         let expected = if denial == "deactivated" {
             "organization_unavailable"
@@ -174,7 +169,7 @@ async fn reply_rest_denial_matrix_retry_and_chain_have_positive_controls_before_
                 .await;
             }
         }
-        assert_eq!(delivery.admission(&pool).queued_sends(), CHANNEL_QUEUE_CAP);
+        assert_eq!(delivery.admission().queued_sends(), CHANNEL_QUEUE_CAP);
         assert_eq!(counts(&pool, org, channel).await, before);
         delivery.flush().await;
         assert!(queue.events.try_recv().is_err());
@@ -229,7 +224,7 @@ async fn reply_stale_member_and_queued_access_loss_deny_send_retry_and_chain(poo
         let send_auth = super::super::membership::captured_auth(&pool, &token).await;
         let chain_auth = super::super::membership::captured_auth(&pool, &token).await;
         let held = delivery
-            .admission(&pool)
+            .admission()
             .acquire(org, channel, None)
             .await
             .unwrap();
@@ -244,7 +239,7 @@ async fn reply_stale_member_and_queued_access_loss_deny_send_retry_and_chain(poo
             tokio::spawn(async move { send(&app, &token, channel, intent).await })
         };
         eventually(Duration::from_secs(2), || {
-            delivery.admission(&pool).queued_sends() > 0
+            delivery.admission().queued_sends() > 0
         })
         .await;
         if denial == "grant" {
@@ -279,7 +274,7 @@ async fn reply_stale_member_and_queued_access_loss_deny_send_retry_and_chain(poo
         error(queued.await.unwrap(), StatusCode::NOT_FOUND, expected).await;
         let response = send_message(
             State(state.clone()),
-            DeferredOrganizationAuth(Some(new_auth)),
+            crate::auth::SendAuth(Some(new_auth)),
             Ok(Path((org, channel))),
             ApiJson(serde_json::from_value(reply_input(Uuid::new_v4(), &root)).unwrap()),
         )
@@ -289,7 +284,7 @@ async fn reply_stale_member_and_queued_access_loss_deny_send_retry_and_chain(poo
         error(response, StatusCode::NOT_FOUND, expected).await;
         let response = send_message(
             State(state.clone()),
-            DeferredOrganizationAuth(Some(send_auth)),
+            crate::auth::SendAuth(Some(send_auth)),
             Ok(Path((org, channel))),
             ApiJson(serde_json::from_value(intent).unwrap()),
         )

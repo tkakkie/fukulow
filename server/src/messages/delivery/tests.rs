@@ -302,8 +302,8 @@ async fn organization_cap_snapshot_and_later_send_require_held_notification_time
     }
 }
 
-#[test]
-fn organization_reservations_reclaim_concurrent_last_exits_and_replacements() {
+#[tokio::test]
+async fn organization_reservations_reclaim_concurrent_last_exits_and_replacements() {
     let delivery = Delivery::default();
     let organization = Uuid::new_v4();
     let reserve = || {
@@ -386,8 +386,15 @@ async fn notification_panic_releases_organization_reservation_and_latches_failur
 
 #[test]
 fn notification_drop_without_runtime_latches_failure_without_panicking() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let delivery = {
+        let _entered = runtime.enter();
+        Delivery::default()
+    };
     assert!(tokio::runtime::Handle::try_current().is_err());
-    let delivery = Delivery::default();
     let organization = Uuid::new_v4();
     let channel = Uuid::new_v4();
     let mut queue = delivery.queue(organization, (Uuid::new_v4(), 0), 1);
@@ -415,7 +422,7 @@ async fn watermark_capacity_covers_pool_wait_and_releases_on_every_exit(pool: sq
         .connect_with((*pool.connect_options()).clone())
         .await
         .unwrap();
-    let delivery = Delivery::default();
+    let delivery = Delivery::with_admission(Admission::for_test(1, 1), Default::default());
     let organization = Uuid::new_v4();
     let channel = Uuid::new_v4();
     for cancel in [true, false] {
@@ -437,7 +444,7 @@ async fn watermark_capacity_covers_pool_wait_and_releases_on_every_exit(pool: sq
             })
         };
         tokio::time::timeout(Duration::from_secs(2), async {
-            while delivery.admission(&pool).available_permits() != 1 {
+            while delivery.admission().available_permits() != 1 {
                 tokio::task::yield_now().await;
             }
         })
@@ -468,7 +475,7 @@ async fn watermark_capacity_covers_pool_wait_and_releases_on_every_exit(pool: sq
                 Err(crate::database::InternalError::Deadline)
             ));
         }
-        assert_eq!(delivery.admission(&pool).available_permits(), 2);
+        assert_eq!(delivery.admission().available_permits(), 2);
         drop((first, second, third));
         assert_eq!(
             delivery
@@ -482,7 +489,7 @@ async fn watermark_capacity_covers_pool_wait_and_releases_on_every_exit(pool: sq
                 .unwrap(),
             0
         );
-        assert_eq!(delivery.admission(&pool).available_permits(), 2);
+        assert_eq!(delivery.admission().available_permits(), 2);
     }
     pool.close().await;
     assert!(matches!(
@@ -496,7 +503,7 @@ async fn watermark_capacity_covers_pool_wait_and_releases_on_every_exit(pool: sq
             .await,
         Err(crate::database::InternalError::Db(sqlx::Error::PoolClosed))
     ));
-    assert_eq!(delivery.admission(&pool).available_permits(), 2);
+    assert_eq!(delivery.admission().available_permits(), 2);
 }
 
 #[tokio::test(start_paused = true)]

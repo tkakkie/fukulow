@@ -98,8 +98,29 @@ function pinnedV32(): ReturnType<typeof loadManifest>['frozen'] {
   return doc.frozen;
 }
 
-test('v33 records scoped driving-term selection with v32 conditions', () => {
+function pinnedV33(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('./manifest-v33.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '275fca73dc1d4fe4f7dfdc1862597b4d5046437df49a0c27f55cbfa82e7f3846');
+  const doc = JSON.parse(text);
+  assert.equal(doc.frozen.version, 33);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+test('v34 records the send Auth pool split with v33 conditions', () => {
   const {version, date, sourceHashes, ...conditions} = loadManifest().frozen;
+  const {version: previousVersion, date: previousDate, sourceHashes: previousSources, ...previousConditions} = pinnedV33();
+  assert.equal(version, previousVersion + 1);
+  assert.deepEqual([previousDate, date], ['2026-12-03', '2026-12-04']);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path), previousSources.map(source => source.path));
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r/manifest.ts', sources.auth]);
+});
+
+test('v33 records scoped driving-term selection with v32 conditions', () => {
+  const {version, date, sourceHashes, ...conditions} = pinnedV33();
   const {version: previousVersion, date: previousDate, sourceHashes: previousSources, ...previousConditions} = pinnedV32();
   assert.equal(version, previousVersion + 1);
   assert.deepEqual([previousDate, date], ['2026-12-02', '2026-12-03']);

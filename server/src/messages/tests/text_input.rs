@@ -42,7 +42,7 @@ async fn nul_message_fields_skip_operation_database_after_authentication(pool: P
     let app = Router::new()
         .route(
             "/api/v1/orgs/{org}/channels",
-            axum::routing::get(move |auth: DeferredOrganizationAuth| async move {
+            axum::routing::get(move |auth: crate::auth::SendAuth| async move {
                 observed.lock().unwrap().push(auth);
                 StatusCode::NO_CONTENT
             }),

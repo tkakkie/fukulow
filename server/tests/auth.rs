@@ -17,8 +17,11 @@ const PASSWORD: &str = "correct horse battery staple";
 mod support;
 #[path = "support/pools.rs"]
 mod test_support;
-use support::app_state;
 use test_support::TestPools;
+
+fn app_state(pool: PgPool) -> AppState {
+    support::app_state(test_support::app_pools(pool))
+}
 
 fn router(app_pool: &PgPool) -> Router {
     app(app_state(app_pool.clone()), Default::default())

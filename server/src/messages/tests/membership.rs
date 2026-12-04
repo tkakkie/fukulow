@@ -82,7 +82,7 @@ async fn deactivation_after_auth_is_organization_unavailable_for_history_and_sen
         );
         let response = send_message(
             State(state),
-            DeferredOrganizationAuth(Some(send_auth)),
+            crate::auth::SendAuth(Some(send_auth)),
             Ok(Path((organization, channel))),
             ApiJson(SendMessageRequest {
                 history_generation: None,
@@ -122,9 +122,9 @@ async fn queued_send_rechecks_member_revision_and_private_grant_after_begin(pool
         .execute(&pool)
         .await
         .unwrap();
-        let delivery = Delivery::default();
+        let delivery = AppState::for_test(pool.clone()).await.message_delivery;
         let held = delivery
-            .admission(&pool)
+            .admission()
             .acquire(organization, channel, None)
             .await
             .unwrap();
@@ -146,7 +146,7 @@ async fn queued_send_rechecks_member_revision_and_private_grant_after_begin(pool
                 body: "must not commit".into(),
             },
             delivery
-                .admission(&pool)
+                .admission()
                 .reserve_send(organization, channel)
                 .unwrap(),
         );
@@ -195,7 +195,7 @@ async fn queued_send_rechecks_member_revision_and_private_grant_after_begin(pool
         let counters: i64 = sqlx::query_scalar("SELECT count(*) FROM channel_message_sequences WHERE organization_id=$1 AND channel_id=$2")
             .bind(organization).bind(channel).fetch_one(&pool).await.unwrap();
         assert_eq!(counters, 0);
-        assert_eq!(delivery.admission(&pool).queued_sends(), 0);
+        assert_eq!(delivery.admission().queued_sends(), 0);
     }
 }
 

@@ -22,7 +22,7 @@ async fn send_queue_cap_returns_503_and_same_key_retry_is_idempotent(pool: PgPoo
     for _ in 0..super::super::admission::CHANNEL_QUEUE_CAP {
         queued.push(
             delivery
-                .admission(&pool)
+                .admission()
                 .reserve_send(organization, channel)
                 .unwrap(),
         );
@@ -53,7 +53,7 @@ async fn send_queue_cap_returns_503_and_same_key_retry_is_idempotent(pool: PgPoo
         StatusCode::CONFLICT,
     )
     .await;
-    assert_eq!(delivery.admission(&pool).queued_sends(), 0);
+    assert_eq!(delivery.admission().queued_sends(), 0);
 }
 
 #[fukulow_test::test]
@@ -77,7 +77,7 @@ async fn saturated_send_queue_preserves_organization_and_private_channel_denials
     let state = AppState::for_test(pool.clone()).await;
     let delivery = state.message_delivery.clone();
     let app = crate::app(state, Default::default());
-    let admission = delivery.admission(&pool);
+    let admission = delivery.admission();
     let mut queued = Vec::new();
     for _ in 0..super::super::admission::CHANNEL_QUEUE_CAP {
         queued.push(admission.reserve_send(organization_a, channel_id).unwrap());
@@ -137,15 +137,15 @@ async fn saturated_send_queue_preserves_organization_and_private_channel_denials
 #[fukulow_test::test]
 async fn send_admission_expiry_returns_503_without_persisting_and_releases_slot(pool: PgPool) {
     let (_, organization, sender, channel, _) = fixture(&pool).await;
-    let delivery = Delivery::default();
+    let delivery = AppState::for_test(pool.clone()).await.message_delivery;
     let held = delivery
-        .admission(&pool)
+        .admission()
         .acquire(organization, channel, None)
         .await
         .unwrap();
     let key = Uuid::new_v4();
     let waiter = delivery
-        .admission(&pool)
+        .admission()
         .reserve_send(organization, channel)
         .unwrap();
     tokio::time::pause();
@@ -169,7 +169,7 @@ async fn send_admission_expiry_returns_503_without_persisting_and_releases_slot(
     .into_response();
     tokio::time::resume();
     assert_unavailable(&response);
-    assert_eq!(delivery.admission(&pool).queued_sends(), 0);
+    assert_eq!(delivery.admission().queued_sends(), 0);
     assert!(
         existing(&pool, organization, sender, key)
             .await
@@ -182,9 +182,9 @@ async fn send_admission_expiry_returns_503_without_persisting_and_releases_slot(
 #[fukulow_test::test]
 async fn queued_send_gets_its_full_work_deadline_after_admission(pool: PgPool) {
     let (_, organization, sender, channel, _) = fixture(&pool).await;
-    let delivery = Delivery::default();
+    let delivery = AppState::for_test(pool.clone()).await.message_delivery;
     let held = delivery
-        .admission(&pool)
+        .admission()
         .acquire(organization, channel, None)
         .await
         .unwrap();
@@ -202,7 +202,7 @@ async fn queued_send_gets_its_full_work_deadline_after_admission(pool: PgPool) {
             body: "wait longer than the work deadline".into(),
         },
         delivery
-            .admission(&pool)
+            .admission()
             .reserve_send(organization, channel)
             .unwrap(),
     );
@@ -220,20 +220,19 @@ async fn queued_send_gets_its_full_work_deadline_after_admission(pool: PgPool) {
     drop(held);
     tokio::time::resume();
     assert_eq!(sending.await.unwrap().created_seq, 1);
-    assert_eq!(delivery.admission(&pool).queued_sends(), 0);
+    assert_eq!(delivery.admission().queued_sends(), 0);
 }
 
 #[fukulow_test::test]
 async fn send_deadline_includes_pool_acquisition_and_releases_admission(pool: PgPool) {
     let (_, organization, sender, channel, _) = fixture(&pool).await;
     let app_pool = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(2)
+        .max_connections(1)
         .connect_with((*pool.connect_options()).clone())
         .await
         .unwrap();
     let first = app_pool.acquire().await.unwrap();
-    let second = app_pool.acquire().await.unwrap();
-    let delivery = Delivery::default();
+    let delivery = Delivery::new(app_pool.clone(), 0, Default::default());
     let task = {
         let pool = app_pool.clone();
         let delivery = delivery.clone();
@@ -252,7 +251,7 @@ async fn send_deadline_includes_pool_acquisition_and_releases_admission(pool: Pg
                     body: "pool wait".into(),
                 },
                 delivery
-                    .admission(&pool)
+                    .admission()
                     .reserve_send(organization, channel)
                     .unwrap(),
             )
@@ -260,7 +259,7 @@ async fn send_deadline_includes_pool_acquisition_and_releases_admission(pool: Pg
         })
     };
     tokio::time::timeout(Duration::from_secs(2), async {
-        while delivery.admission(&app_pool).available_permits() != 0 {
+        while delivery.admission().available_permits() != 0 {
             tokio::task::yield_now().await;
         }
     })
@@ -275,9 +274,9 @@ async fn send_deadline_includes_pool_acquisition_and_releases_admission(pool: Pg
             crate::database::InternalError::Deadline
         ))
     ));
-    assert_eq!(delivery.admission(&app_pool).available_permits(), 1);
-    assert_eq!(delivery.admission(&app_pool).queued_sends(), 0);
-    drop((first, second));
+    assert_eq!(delivery.admission().available_permits(), 1);
+    assert_eq!(delivery.admission().queued_sends(), 0);
+    drop(first);
     let message = persist(
         &app_pool,
         &delivery,
@@ -292,7 +291,7 @@ async fn send_deadline_includes_pool_acquisition_and_releases_admission(pool: Pg
             body: "after timeout".into(),
         },
         delivery
-            .admission(&app_pool)
+            .admission()
             .reserve_send(organization, channel)
             .unwrap(),
     )
