@@ -45,9 +45,9 @@ impl PoolSplit {
             Some(value) => value
                 .parse::<u32>()
                 .ok()
-                .filter(|value| (1..=general).contains(value))
+                .filter(|value| (1..=general.min(32)).contains(value))
                 .ok_or(
-                    "FUKULOW_CHANNEL_LIST_CONCURRENCY must be an integer in 1..=general pool size",
+                    "FUKULOW_CHANNEL_LIST_CONCURRENCY must be an integer in 1..=32 and at most the general pool size",
                 )?,
         };
         Ok(Self {

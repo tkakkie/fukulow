@@ -70,6 +70,17 @@ async fn channel_list_concurrency_override_can_use_the_whole_general_pool() {
     assert_eq!(pools.channel_list_concurrency(), 5);
 }
 
+#[tokio::test]
+async fn channel_list_concurrency_override_is_capped_at_32() {
+    let accepted =
+        PoolConfig::configured_split(Some("100"), None, Some("4"), Some("2"), Some("32")).unwrap();
+    let pools = accepted.connect_lazy_split(PgConnectOptions::new(), None);
+    assert_eq!(pools.channel_list_concurrency(), 32);
+    assert!(
+        PoolConfig::configured_split(Some("100"), None, Some("4"), Some("2"), Some("33")).is_err()
+    );
+}
+
 #[fukulow_test::test]
 async fn split_pool_startup_validates_every_share(pool: PgPool) {
     let restricted = crate::test_app_pool(pool.clone()).await;
