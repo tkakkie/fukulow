@@ -2253,7 +2253,7 @@ Mac-relative. Formal attempt 3, started once on the maintainer's go. Criteria: [
 
 **Setup:** plan rev 3 criteria with the rev 4 harness (`startupFaultRevision` 4, harness `9d05cbbe`). Arm A `d1b834cf` (image `sha256:0441d9a6…`), arm B `6b425ae9` (image `sha256:d489a254…`), seed `2327957313`, 44 cells, 3 formal rounds, 5 scored navigations and 12 warm-ups per cell per round. One attempt under `load/launch.ts` with HOST-BUSY held, no rerun.
 
-#### Validity
+### Validity
 - **Launcher:** exit 0 (job started 02:00:55, ended 05:32:47; HOST-BUSY released 05:33:18). Containers left: 0.
 - **`matrix.json`:** mode `--formal`, outcome `COMPLETE`, no failure.
 - **Rounds:** 3 of 3 ran. Void rounds: 0. Host failures: 0. Void cells: 0. Make-up cell rounds: 0 (limit 4).
@@ -2264,7 +2264,7 @@ Mac-relative. Formal attempt 3, started once on the maintainer's go. Criteria: [
 - **Censoring:** no navigation reached the 20 s cap, in A or in B. No percentile is a lower bound. B reached the Timeline in 15/15 navigations in all four B cells.
 - **Independent check:** p50/p95 (nearest rank over 15) and C1–C5 were recomputed from the raw navigations. They match `summary.json` in every cell.
 
-#### Verdict per criterion (plan rev 3 rules, unchanged)
+### Verdict per criterion (plan rev 3 rules, unchanged)
 | Criterion | Cells | MET | NOT MET |
 |---|---|---:|---:|
 | C1 reach (15/15) | all 40 A cells | 40 | 0 |
@@ -2275,7 +2275,7 @@ Mac-relative. Formal attempt 3, started once on the maintainer's go. Criteria: [
 
 No cell is NOT EVALUATED.
 
-#### Timeline visible: A p50 in ms (A/B p50 ratio)
+### Timeline visible: A p50 in ms (A/B p50 ratio)
 B p50: root 128 / 1,668 ms, channel 130 / 1,638 ms (unthrottled / throttled).
 
 | Condition | root, unthrottled | root, throttled | channel, unthrottled | channel, throttled | Criterion |
@@ -2295,7 +2295,7 @@ B p50: root 128 / 1,668 ms, channel 130 / 1,638 ms (unthrottled / throttled).
 - **Closest MET:** C3 D2 channel throttled, p50 ratio 1.096 (1,796 vs 1,638 ms).
 - **C3 NOT MET beyond the expected misses:** the plan expected C3 to miss for D3, D4 and T1. D1 and D2 also miss on the unthrottled profile, where B's baseline is about 130 ms.
 
-#### Reported without a criterion
+### Reported without a criterion
 - **Paths:**
   - F0 and D1–D4: `startup` in 15/15 navigations of every cell. No D4 navigation crossed the 10 s deadline (D4 `/startup` received at p50 9.74 s throttled).
   - E1–E4: `fallback-after-error` 15/15.
@@ -2307,7 +2307,7 @@ B p50: root 128 / 1,668 ms, channel 130 / 1,638 ms (unthrottled / throttled).
 - **FCP:** unaffected by the fault. For example, D4 channel throttled is 240 ms against 236 ms for B and for A-F0.
 - **Screens:** no `error` or `signed-out` state was shown in any navigation. Screenshot failures: 0. HTTP failures on the individual reads: 0.
 
-#### Load stabilisation (rev 4 diagnostics, no pass/fail rule)
+### Load stabilisation (rev 4 diagnostics, no pass/fail rule)
 All 132 cell records (44 × 3 rounds) carry the fields.
 
 | Field | min | median | max |
@@ -2335,4 +2335,4 @@ All 132 cell records (44 × 3 rounds) carry the fields.
 - Every cell goes through the harness proxy, so absolute times include its small cost and are not directly comparable with #955.
 - Raw output stayed outside Git.
 
-**Follow-up:** the 16 C3 NOT MET cells are filed as a defect (#1173 Done-when 4). Changing the 10 s deadline or the fallback is a later maintainer product decision, not part of #1173.
+**Follow-up:** the 16 C3 NOT MET cells are filed as defect #1367 (#1173 Done-when 4). Changing the 10 s deadline or the fallback is a later maintainer product decision, not part of #1173.
