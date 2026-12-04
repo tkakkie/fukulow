@@ -59,25 +59,51 @@ async fn replay_hydration_work_is_bounded_by_page_positions(pool: PgPool) {
     let authorized = crate::database::organization_statement_sql(&log::authorized_page_sql());
     let gap = crate::database::organization_statement_sql(&log::replay_page_sql());
     let mut failures = Vec::new();
-    for (id, size) in channels {
-        let tip = 2 * size;
-        for (depth, after) in [("deep", tip / 2), ("recent", tip - 60)] {
-            for mode in ["force_generic_plan", "force_custom_plan"] {
-                for (path, sql, limit) in [
-                    ("HTTP", &authorized, REPLAY_PAGE_SIZE + 1),
-                    ("subscribe", &authorized, REPLAY_PAGE_SIZE),
-                    ("gap", &gap, REPLAY_PAGE_SIZE),
-                ] {
-                    let scope = if path == "gap" {
-                        format!("'{org}','{id}'")
-                    } else {
-                        format!("'{org}','{sender}',0,'{id}'")
-                    };
-                    let plan =
-                        explain_replay(&app, mode, sql, &format!("{scope},{after},{tip},{limit}"))
-                            .await;
-                    let case = format!("{tip} Messages {depth} {mode} {path}");
-                    check_page_work(&plan[0]["Plan"], &case, limit, &mut failures);
+    for with_reactions in [false, true] {
+        if with_reactions {
+            sqlx::query("UPDATE channel_log SET kind='reaction', destination_topic_id=NULL, emoji='👍', present=true WHERE organization_id=$1")
+                .bind(org).execute(&pool).await.unwrap();
+            sqlx::query("UPDATE messages SET reactions_version=seq+1, deleted=(seq % 3 = 0) WHERE organization_id=$1")
+                .bind(org).execute(&pool).await.unwrap();
+            sqlx::query("INSERT INTO message_reaction_counts (organization_id,message_id,emoji,count) SELECT $1,id,'👍',20000 FROM messages WHERE organization_id=$1")
+                .bind(org).execute(&pool).await.unwrap();
+            sqlx::query("ANALYZE messages, channel_log, message_reaction_counts")
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        for (id, size) in channels {
+            let tip = 2 * size;
+            for (depth, after) in [("deep", tip / 2), ("recent", tip - 60)] {
+                for mode in ["force_generic_plan", "force_custom_plan"] {
+                    for (path, sql, limit) in [
+                        ("HTTP", &authorized, REPLAY_PAGE_SIZE + 1),
+                        ("subscribe", &authorized, REPLAY_PAGE_SIZE),
+                        ("gap", &gap, REPLAY_PAGE_SIZE),
+                    ] {
+                        let scope = if path == "gap" {
+                            format!("'{org}','{id}'")
+                        } else {
+                            format!("'{org}','{sender}',0,'{id}'")
+                        };
+                        let plan = explain_replay(
+                            &app,
+                            mode,
+                            sql,
+                            &format!("{scope},{after},{tip},{limit}"),
+                        )
+                        .await;
+                        let case = format!(
+                            "{tip} positions {depth} {mode} {path} Reactions={with_reactions}"
+                        );
+                        check_page_work(
+                            &plan[0]["Plan"],
+                            &case,
+                            limit,
+                            with_reactions,
+                            &mut failures,
+                        );
+                    }
                 }
             }
         }
@@ -88,16 +114,17 @@ async fn replay_hydration_work_is_bounded_by_page_positions(pool: PgPool) {
 
 pub(super) async fn explain_replay(app: &PgPool, mode: &str, sql: &str, args: &str) -> Value {
     let mut conn = app.acquire().await.unwrap();
-    let context: (bool, bool, bool, bool, bool, bool, bool) = sqlx::query_as(
+    let context: (bool, bool, bool, bool, bool, bool, bool, bool) = sqlx::query_as(
         "SELECT rolsuper, rolbypassrls, row_security_active('messages'), \
                 row_security_active('channel_log'), row_security_active('message_mentions'), \
-                row_security_active('users'), current_setting('fukulow.organization_id', true) IS NULL \
+                row_security_active('users'), row_security_active('message_reaction_counts'), \
+                current_setting('fukulow.organization_id', true) IS NULL \
          FROM pg_roles WHERE rolname = current_user",
     )
     .fetch_one(&mut *conn)
     .await
     .unwrap();
-    assert_eq!(context, (false, false, true, true, true, true, true));
+    assert_eq!(context, (false, false, true, true, true, true, true, true));
     sqlx::raw_sql(&format!("SET jit=off; SET plan_cache_mode={mode}"))
         .execute(&mut *conn)
         .await
@@ -140,7 +167,13 @@ pub(super) fn relation_nodes<'a>(node: &'a Value, relation: &str, nodes: &mut Ve
     }
 }
 
-fn check_page_work(root: &Value, case: &str, limit: i64, failures: &mut Vec<String>) {
+fn check_page_work(
+    root: &Value,
+    case: &str,
+    limit: i64,
+    with_reactions: bool,
+    failures: &mut Vec<String>,
+) {
     let mut log = Vec::new();
     let mut messages = Vec::new();
     let mut mentions = Vec::new();
@@ -159,13 +192,54 @@ fn check_page_work(root: &Value, case: &str, limit: i64, failures: &mut Vec<Stri
             ));
         }
     }
-    let ([log], [first, second]) = (log.as_slice(), messages.as_slice()) else {
+    let (reaction_state, others): (Vec<_>, Vec<_>) = messages.into_iter().partition(|node| {
+        node["Index Cond"]
+            .as_str()
+            .is_some_and(|condition| condition.contains("(id = "))
+    });
+    let ([log], [first, second], [reaction_state]) =
+        (log.as_slice(), others.as_slice(), reaction_state.as_slice())
+    else {
         failures.push(format!(
-            "{case}: expected two range scans plus one hydration probe: {root}"
+            "{case}: expected two range scans plus bounded Message and Reaction hydration: {root}"
         ));
         return;
     };
     let index = |node: &Value| node["Index Cond"].as_str().unwrap_or_default().to_owned();
+    let mut counts = Vec::new();
+    let mut reactors = Vec::new();
+    relation_nodes(root, "message_reaction_counts", &mut counts);
+    relation_nodes(root, "message_reactions", &mut reactors);
+    if !reactors.is_empty() {
+        failures.push(format!(
+            "{case}: replay must never visit reactors: {reactors:?}"
+        ));
+    }
+    let state_loops = reaction_state["Actual Loops"].as_i64().unwrap();
+    let count_loops: i64 = counts
+        .iter()
+        .map(|node| node["Actual Loops"].as_i64().unwrap())
+        .sum();
+    if ["organization_id = ", "id = "]
+        .iter()
+        .any(|key| !index(reaction_state).contains(key))
+        || counts.len() != 2
+        || counts.iter().any(|node| {
+            ["organization_id = ", "message_id = "]
+                .iter()
+                .any(|key| !index(node).contains(key))
+                || node["Actual Rows"].as_f64().unwrap() > 20.0
+        })
+        || (with_reactions
+            && !(0 < count_loops
+                && count_loops < state_loops
+                && state_loops <= (limit + 1) / 2 + 1))
+        || (!with_reactions && (state_loops != 0 || count_loops != 0))
+    {
+        failures.push(format!(
+            "{case}: unbounded/missing Reaction probes: {reaction_state}, {counts:?}"
+        ));
+    }
     let (create, state) = if index(first).contains("seq > ") {
         (first, second)
     } else {

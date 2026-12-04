@@ -58,6 +58,7 @@ const timelinePage = (generation = GEN): TimelinePage => ({
   authors: { identities: [] },
   history_generation: generation,
   as_of_seq: 1,
+  observed_seq: 1,
   has_more: false,
   items: [{
     kind: 'message',
@@ -709,7 +710,8 @@ describe('Channel read-reason instrumentation (#983)', () => {
   function captureChannelHeaders() {
     const headerIds: Array<string | null> = []
     const onFetch = (path: string, url: URL, init?: RequestInit) => {
-      if (path === `/api/v1/orgs/${ORG}/channels` && !url.searchParams.has('archived')) {
+      if (path === `/api/v1/orgs/${ORG}/startup` ||
+          (path === `/api/v1/orgs/${ORG}/channels` && !url.searchParams.has('archived'))) {
         const headers = init?.headers ? new Headers(init.headers) : null
         headerIds.push(headers?.get(CHANNEL_READ_ID_HEADER) ?? null)
       }
@@ -733,13 +735,14 @@ describe('Channel read-reason instrumentation (#983)', () => {
       await flush()
 
       const marks = readMarks()
-      expect(headerIds).toHaveLength(2)
-      expect(marks).toHaveLength(2)
+      expect(headerIds).toHaveLength(3)
+      expect(marks).toHaveLength(3)
       expect(headerIds.every(id => typeof id === 'string' && id.length > 0)).toBe(true)
-      expect(new Set(headerIds).size).toBe(2)
+      expect(new Set(headerIds).size).toBe(3)
       expect(marks.map(m => m.id)).toEqual(headerIds)
-      expect(marks[0]!.reasons).toEqual(['initial'])
-      expect(marks[1]!.reasons).toEqual(['reconcile'])
+      expect(marks[0]!.reasons).toEqual(['initial', 'startup-list'])
+      expect(marks[1]!.reasons).toEqual(['initial', 'startup-fallback'])
+      expect(marks[2]!.reasons).toEqual(['reconcile'])
       expect(marks.every(m => !m.reasons.includes('periodic'))).toBe(true)
     } finally {
       auth.session?.close()
@@ -757,18 +760,18 @@ describe('Channel read-reason instrumentation (#983)', () => {
       h.openAndReady(0)
       await vi.advanceTimersByTimeAsync(1_000)
       await flush()
-      expect(headerIds).toHaveLength(2)
+      expect(headerIds).toHaveLength(3)
 
       // Math.random is stubbed to 0.5 -> first O5 offset is 15_000 ms (+ 200 ms debounce).
       await vi.advanceTimersByTimeAsync(15_000)
       await flush()
 
       const marks = readMarks()
-      expect(headerIds).toHaveLength(3)
-      expect(marks).toHaveLength(3)
-      expect(new Set(headerIds).size).toBe(3)
+      expect(headerIds).toHaveLength(4)
+      expect(marks).toHaveLength(4)
+      expect(new Set(headerIds).size).toBe(4)
       expect(marks.map(m => m.id)).toEqual(headerIds)
-      expect(marks[2]!.reasons).toEqual(['periodic'])
+      expect(marks[3]!.reasons).toEqual(['periodic'])
     } finally {
       auth.session?.close()
       auth.members?.close()
@@ -785,23 +788,23 @@ describe('Channel read-reason instrumentation (#983)', () => {
       const ws = h.openAndReady(0)
       await vi.advanceTimersByTimeAsync(1_000)
       await flush()
-      expect(headerIds).toHaveLength(2)
+      expect(headerIds).toHaveLength(3)
 
       // Advance to the O5 tick at 15_000 ms (before its 200 ms debounce fires), then emit a notice.
       await vi.advanceTimersByTimeAsync(14_000)
       await flush()
-      expect(headerIds).toHaveLength(2)
+      expect(headerIds).toHaveLength(3)
 
       ws.emit({ type: 'channel_activity', channel_id: '00000000-0000-4000-8000-000000000020', seq: 2 })
       await vi.advanceTimersByTimeAsync(250)
       await flush()
 
       const marks = readMarks()
-      expect(headerIds).toHaveLength(3)
-      expect(marks).toHaveLength(3)
-      expect(new Set(headerIds).size).toBe(3)
+      expect(headerIds).toHaveLength(4)
+      expect(marks).toHaveLength(4)
+      expect(new Set(headerIds).size).toBe(4)
       expect(marks.map(m => m.id)).toEqual(headerIds)
-      expect(new Set(marks[2]!.reasons)).toEqual(new Set(['periodic', 'notice']))
+      expect(new Set(marks[3]!.reasons)).toEqual(new Set(['periodic', 'notice']))
     } finally {
       auth.session?.close()
       auth.members?.close()
@@ -818,23 +821,23 @@ describe('Channel read-reason instrumentation (#983)', () => {
       const ws = h.openAndReady(0)
       await vi.advanceTimersByTimeAsync(1_000)
       await flush()
-      expect(headerIds).toHaveLength(2)
+      expect(headerIds).toHaveLength(3)
 
       // Advance to the O5 tick at 15_000 ms (while its 200 ms debounce is pending), then deliver activity_reset (reconcile).
       await vi.advanceTimersByTimeAsync(14_000)
       await flush()
-      expect(headerIds).toHaveLength(2)
+      expect(headerIds).toHaveLength(3)
 
       ws.emit({ type: 'activity_reset' })
       await vi.advanceTimersByTimeAsync(250)
       await flush()
 
       const marks = readMarks()
-      expect(headerIds).toHaveLength(3)
-      expect(marks).toHaveLength(3)
-      expect(new Set(headerIds).size).toBe(3)
+      expect(headerIds).toHaveLength(4)
+      expect(marks).toHaveLength(4)
+      expect(new Set(headerIds).size).toBe(4)
       expect(marks.map(m => m.id)).toEqual(headerIds)
-      expect(new Set(marks[2]!.reasons)).toEqual(new Set(['periodic', 'reconcile']))
+      expect(new Set(marks[3]!.reasons)).toEqual(new Set(['periodic', 'reconcile']))
     } finally {
       auth.session?.close()
       auth.members?.close()

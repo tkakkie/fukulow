@@ -42,6 +42,7 @@ export type SyncOptions = {
   checkMembership?: () => Promise<Result<unknown>>
   api?: TimelineApi
   connect?: (handlers: RealtimeHandlers) => Connection
+  connectGate?: Promise<void>
   newId?: () => string
   onSessionEnded?: () => void
   reportSyncAccess?: (result: Result<unknown>, source?: SyncAccessSource) => void
@@ -291,6 +292,11 @@ export function createSync(options: SyncOptions) {
   async function execute(effect: Effect): Promise<void> {
     switch (effect.type) {
       case 'connect': {
+        if (options.connectGate) {
+          const epoch = sessionEpoch
+          await options.connectGate
+          if (epoch !== sessionEpoch || !state.running || state.connection !== effect.id || state.organization !== 'available') break
+        }
         socket?.transport.close()
         try {
           let opened = false

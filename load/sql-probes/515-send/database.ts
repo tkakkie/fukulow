@@ -83,16 +83,27 @@ export type Commit = { key: string; id: string; seq: number; termRows: number };
 
 export type RustCommit = Commit & { matchesTermBytes?: boolean; termHex?: string[] | null };
 
-export function rustCommittedRows(stack: Stack, seeded: Seeded, startSeq: number): RustCommit[] {
+export function rustCommittedRows(stack: Stack, seeded: Seeded, startSeq: number, withoutMaintenance = false): RustCommit[] {
   const { where } = scope(seeded);
-  // Compare bytea arrays inside PostgreSQL. Export the exact reference set once per window.
-  return JSON.parse(stack.sql(`WITH committed AS MATERIALIZED (
+  // Without the maintenance index, read the Channel's term rows once instead of scanning its lookup prefix for every Message.
+  const committed = withoutMaintenance ? `
+    WITH sent AS MATERIALIZED (
+      SELECT client_message_id AS key, id, seq FROM messages WHERE ${where} AND seq>${startSeq}
+    ), term_sets AS MATERIALIZED (
+      SELECT message_id, array_agg(convert_to(term, 'UTF8') ORDER BY convert_to(term, 'UTF8')) AS terms
+      FROM message_search_terms WHERE ${where} GROUP BY message_id
+    ), committed AS MATERIALIZED (
+      SELECT sent.*, coalesce(term_sets.terms, '{}'::bytea[]) AS terms
+      FROM sent LEFT JOIN term_sets ON term_sets.message_id=sent.id
+    )` : `WITH committed AS MATERIALIZED (
     SELECT m.organization_id, m.channel_id, m.client_message_id AS key, m.id, m.seq,
       ARRAY(SELECT convert_to(t.term, 'UTF8') FROM message_search_terms t
         WHERE t.organization_id=m.organization_id AND t.message_id=m.id AND t.channel_id=m.channel_id
         ORDER BY convert_to(t.term, 'UTF8')) AS terms
     FROM messages m WHERE ${where} AND seq>${startSeq}
-  ), reference AS (
+  )`;
+  // Compare bytea arrays inside PostgreSQL. Export the exact reference set once per window.
+  return JSON.parse(stack.sql(`${committed}, reference AS (
     SELECT seq, terms FROM committed ORDER BY seq LIMIT 1
   )
   SELECT coalesce(json_agg(s ORDER BY s.seq), '[]') FROM (

@@ -12,9 +12,8 @@ use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 use super::{
-    Message, MessageError, admission, history, mentions, no_store_json,
-    row::{MESSAGE_COLUMNS, message_from_row},
-    valid_page_limit,
+    Message, MessageError, admission, history, mentions, no_store_json, reactions::read,
+    row::MESSAGE_COLUMNS, valid_page_limit,
 };
 use crate::{
     AppState,
@@ -42,6 +41,9 @@ pub struct ReplyChainQuery {
 pub struct ReplyChainPage {
     pub history_generation: Uuid,
     pub as_of_seq: i64,
+    /// Committed Channel position observed in the same snapshot as this page.
+    #[schema(minimum = 0)]
+    pub observed_seq: i64,
     pub root_id: Uuid,
     /// Highest version among all chain Messages at this watermark, across all pages.
     #[schema(minimum = 1)]
@@ -95,9 +97,9 @@ pub(super) async fn chain_version(
 pub(super) static PAGE_SQL: LazyLock<String> = LazyLock::new(|| {
     let columns = MESSAGE_COLUMNS.as_str();
     format!(
-        "SELECT * FROM ((SELECT {columns} FROM messages WHERE organization_id=$1 AND channel_id=$2 \
+        "SELECT * FROM ((SELECT {columns}, reactions_version FROM messages WHERE organization_id=$1 AND channel_id=$2 \
          AND id=$3 AND seq>$4 AND seq<=$6) \
-         UNION ALL (SELECT {columns} FROM messages WHERE organization_id=$1 AND channel_id=$2 \
+         UNION ALL (SELECT {columns}, reactions_version FROM messages WHERE organization_id=$1 AND channel_id=$2 \
          AND reply_root_id=$3 AND seq>$4 AND seq<=$6 ORDER BY seq LIMIT $5)) chain ORDER BY seq LIMIT $5"
     )
 });
@@ -138,7 +140,8 @@ pub async fn reply_chain(
         query.history_generation,
         query.as_of_seq,
         async |_| Ok(()),
-        async |tx: &mut sqlx::PgConnection, history_generation, w| {
+        async |tx: &mut sqlx::PgConnection, window| {
+            let w = window.as_of_seq;
             let root_id: Uuid = sqlx::query_scalar(
                 "SELECT COALESCE(reply_root_id,id) FROM messages \
          WHERE organization_id=$1 AND channel_id=$2 AND id=$3 AND seq<=$4",
@@ -158,14 +161,22 @@ pub async fn reply_chain(
                 .bind(after)
                 .bind(i64::from(limit) + 1)
                 .bind(w)
-                .try_map(|row| message_from_row(&row))
+                .try_map(|row| read::message_with_version(&row))
                 .fetch_all(&mut *tx)
                 .await?;
             let has_more = messages.len() > usize::from(limit);
             messages.truncate(usize::from(limit));
+            read::hydrate(
+                tx,
+                organization,
+                auth.identity.member.id,
+                messages.iter_mut(),
+            )
+            .await?;
             Ok(no_store_json(ReplyChainPage {
-                history_generation,
+                history_generation: window.generation,
                 as_of_seq: w,
+                observed_seq: window.observed_seq,
                 root_id,
                 chain_version,
                 messages,

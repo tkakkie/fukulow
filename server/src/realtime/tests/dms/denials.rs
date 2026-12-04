@@ -155,7 +155,7 @@ async fn dm_denied_mark_read_and_lost_caller_retries_publish_nothing_with_active
             );
             let stale = messages::send_message(
                 axum::extract::State(f.state.clone()),
-                crate::auth::DeferredOrganizationAuth(Some(captured.clone())),
+                crate::auth::SendAuth(Some(captured.clone())),
                 Ok(axum::extract::Path((f.organization, c))),
                 crate::auth::ApiJson(
                     serde_json::from_value(json!({"client_message_id":key,"body":"canonical"}))
@@ -266,7 +266,10 @@ async fn dm_denied_mark_read_and_lost_caller_retries_publish_nothing_with_active
             assert_eq!(history.status(), StatusCode::OK);
             assert_eq!(
                 body(history).await["messages"],
-                json!([active_message.clone(), canonical.clone()])
+                json!(
+                    [active_message.clone(), canonical.clone()]
+                        .map(crate::test_support::with_empty_reactions)
+                )
             );
             resubscribe(&mut active, c, 0).await;
             assert_eq!(event(&mut active).await["message"], active_message);

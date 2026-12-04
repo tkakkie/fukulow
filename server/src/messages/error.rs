@@ -29,6 +29,7 @@ pub enum MessageError {
     ChainTooLarge,
     Conflict,
     AdmissionRejected,
+    SendAdmissionUnavailable,
     PreparationFailed,
     ProjectionAdmissionRejected,
     /// Over the per-Member send limit: seconds until the next token.
@@ -77,7 +78,8 @@ impl MessageError {
             Self::ProjectionAdmissionRejected => Self::ProjectionAdmissionRejected,
             Self::Throttled(seconds) => Self::Throttled(*seconds),
             Self::LimiterSaturated => Self::LimiterSaturated,
-            Self::Internal(_)
+            Self::SendAdmissionUnavailable
+            | Self::Internal(_)
             | Self::DmDatabase(_)
             | Self::PreparationFailed
             | Self::ReplayedFailure => Self::ReplayedFailure,
@@ -156,6 +158,14 @@ impl IntoResponse for MessageError {
                     StatusCode::SERVICE_UNAVAILABLE,
                     1,
                     "send limiter unavailable",
+                );
+            }
+            Self::SendAdmissionUnavailable => {
+                crate::observability::admission(crate::observability::Admission::SendPreflightPool);
+                return retry_later(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    rand::random_range(1..=5_u64),
+                    "send admission unavailable",
                 );
             }
             rejection @ (Self::AdmissionRejected | Self::ProjectionAdmissionRejected) => {

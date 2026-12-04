@@ -30,7 +30,7 @@ async function sendFixture() {
     selfId: 'me', newId: () => `send-${++nextId}`, requestTimeoutMs: timeoutMs,
     connect(handlers) { socket = handlers; return { send() {}, close() {} } },
     api: {
-      listMessages: async () => ok({ messages: [first], as_of_seq: 1, has_more: false, history_generation: first.history_generation }),
+      listMessages: async () => ok({ messages: [first], as_of_seq: 1, observed_seq: 1, has_more: false, history_generation: first.history_generation }),
       listChannelEvents: async () => ({ ok: false, kind: 'network' }),
       sendMessage: () => {
         const request = deferred<Result<Message>>()

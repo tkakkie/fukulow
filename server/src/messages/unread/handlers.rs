@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use axum::{
     extract::{
         Path, Query, State,
@@ -13,7 +15,7 @@ use uuid::Uuid;
 use crate::messages::{MessageError, no_store_json};
 use crate::{
     AppState,
-    auth::{ApiError, ApiJson, Auth, ErrorBody},
+    auth::{ApiError, ApiErrorDetail, ApiJson, Auth, ErrorBody},
 };
 
 use super::{
@@ -49,6 +51,8 @@ pub struct MarkReadRequest {
         (status = 401, description = "Account Session unavailable", body = ErrorBody),
         (status = 409, description = "history_generation_changed for a stale Organization epoch", body = crate::auth::ErrorBody),
         (status = 404, description = "Non-Member, unknown Organization or deactivated Member: organization_unavailable", body = ErrorBody),
+        (status = 503, description = "channel list admission unavailable when the queue is full or the wait expires", body = ErrorBody,
+            headers(("Retry-After" = inline(crate::auth::RetryAfterSeconds), description = "Retry delay in seconds"))),
         (status = 500, description = "Database failure while listing visible Channels and Unread", body = ErrorBody)))]
 pub async fn list_channels(
     State(state): State<AppState>,
@@ -57,13 +61,32 @@ pub async fn list_channels(
 ) -> Result<Response, ApiError> {
     let Query(query) =
         query.map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid input", None))?;
-    let list = list::visible_channels(
-        &state,
-        &auth,
-        query.archived.unwrap_or(false),
-        query.history_generation,
-    )
-    .await?;
+    let list = {
+        let _ticket = state
+            .channel_list_admission
+            .enter(
+                auth.identity.organization.organization_id,
+                auth.identity.member.id,
+            )
+            .await
+            .map_err(|refusal| {
+                refusal.record();
+                ApiError(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "channel list admission unavailable",
+                    Some(ApiErrorDetail::RetryAfter(Duration::from_secs(
+                        rand::random_range(1..=5),
+                    ))),
+                )
+            })?;
+        list::visible_channels(
+            &state,
+            &auth,
+            query.archived.unwrap_or(false),
+            query.history_generation,
+        )
+        .await?
+    };
     Ok(no_store_json(list))
 }
 

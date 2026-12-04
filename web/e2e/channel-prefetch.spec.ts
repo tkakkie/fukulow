@@ -35,7 +35,8 @@ async function bootstrap(page: Page, org: string, start: string, latency: 'slow'
   const startupNormal = new Set<string>()
   const base = `/api/v1/orgs/${org}/`
   if (latency === 'slow') {
-    const eligible = (url: URL) => url.pathname.startsWith(base) && url.pathname !== `${base}startup`
+    const eligible = (url: URL) => url.pathname.startsWith(base) &&
+      url.pathname !== `${base}startup` && url.pathname !== `${base}initial-timeline`
     page.on('requestfinished', request => {
       const url = new URL(request.url())
       if (request.method() === 'GET' && eligible(url)) startupNormal.add(url.pathname)

@@ -21,12 +21,7 @@ async fn topic_admission_and_commit_rollback_leave_no_topic_sequence_count_or_pu
     let app = crate::app(state, Default::default());
     let key = Uuid::new_v4();
     let waiters = (0..CHANNEL_QUEUE_CAP)
-        .map(|_| {
-            delivery
-                .admission(&pool)
-                .reserve_send(org, channel)
-                .unwrap()
-        })
+        .map(|_| delivery.admission().reserve_send(org, channel).unwrap())
         .collect::<Vec<_>>();
     let rejected = send(
         &app,

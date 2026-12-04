@@ -128,6 +128,19 @@ describe('channel and message calls', () => {
     expect(m.mock.calls[0][0]).toBe('/api/v1/orgs/o/channels/c/messages')
     expect(JSON.parse(m.mock.calls[0][1].body)).toEqual(input)
   })
+  it('maps Channel-list admission 503 to Retry-After without refetching in the API layer', async () => {
+    vi.useFakeTimers()
+    try {
+      const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json(
+        { error: 'channel list admission unavailable' },
+        { status: 503, headers: { 'Cache-Control': 'no-store', 'Retry-After': '5' } },
+      ))
+      expect(await listChannels('o', fetcher)).toStrictEqual({ ok: false, kind: 'network', retryAfterMs: 5000 })
+      expect(fetcher.mock.calls[0][0]).toBe('/api/v1/orgs/o/channels')
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(fetcher).toHaveBeenCalledOnce()
+    } finally { vi.useRealTimers() }
+  })
   it('returns immediately without reading the body on 5xx with Retry-After', async () => {
     vi.useFakeTimers()
     try {

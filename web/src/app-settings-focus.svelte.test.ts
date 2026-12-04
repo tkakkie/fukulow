@@ -108,9 +108,9 @@ function makeReadySession(): { session: SessionModel; close: () => void } {
   const raw = createSession({ organizationId: 'org-1', selfId: 'me', onEnded: vi.fn(), ...net.options('me') })
   net.socket.onReady()
   net.lists[0]!.resolve(ok({ history_generation: historyGeneration, channels: [channel('c1', 'general')] }))
-  net.pages.c1 = ok({ history_generation: historyGeneration, as_of_seq: 0, messages: [], has_more: false })
-  net.timelines.c1 = ok({ authors: { identities: [] }, history_generation: historyGeneration, as_of_seq: 0, items: [], has_more: false })
-  net.topicLists.c1 = ok({ history_generation: historyGeneration, as_of_seq: 0, topics: [], has_more: false })
+  net.pages.c1 = ok({ history_generation: historyGeneration, as_of_seq: 0, observed_seq: 0, messages: [], has_more: false })
+  net.timelines.c1 = ok({ authors: { identities: [] }, history_generation: historyGeneration, as_of_seq: 0, observed_seq: 0, items: [], has_more: false })
+  net.topicLists.c1 = ok({ history_generation: historyGeneration, as_of_seq: 0, observed_seq: 0, topics: [], has_more: false })
   const session: SessionModel = {
     channels: channelsAdapter(raw.channels),
     sync: syncAdapter(raw.sync),

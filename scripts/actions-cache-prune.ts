@@ -1,31 +1,6 @@
-// Deletes superseded rust-cache keys on main (#926); dry run unless --apply.
+// Prunes Actions caches on main. BuildKit requires both --apply and --apply-buildkit.
 import { execFileSync } from 'node:child_process'
-
-export type CacheEntry = { id: number, key: string, ref: string, size_in_bytes: number,
-  created_at: string, last_accessed_at: string }
-
-// A superseded key that no run restored for a day is no longer in use.
-export const rustIdle = 24 * 3_600_000
-// Swatinem/rust-cache: v0-rust-<job>-<os>-<arch>-<environment hash>-<lockfile hash>. A newer key for the same
-// job supersedes older ones, whichever hash changed. Docker layer blobs are never deleted: builds read only the
-// layers they need, so an unread blob may still be referenced by the newest cache index (#926 review).
-const rustKey = /^(v0-rust-.+)-[0-9a-f]{8}-[0-9a-f]{8}$/
-
-export function selectPrunable(entries: CacheEntry[], now: number): CacheEntry[] {
-  const unique = [...new Map(entries.map(entry => [entry.id, entry])).values()]
-  const onMain = unique.filter(entry => entry.ref === 'refs/heads/main')
-  const newest = new Map<string, number>()
-  for (const entry of onMain) {
-    const group = entry.key.match(rustKey)?.[1]
-    if (group) newest.set(group, Math.max(newest.get(group) ?? 0, Date.parse(entry.created_at)))
-  }
-  return onMain.filter(entry => {
-    const group = entry.key.match(rustKey)?.[1]
-    // NaN timestamps compare false, so an unreadable entry is kept.
-    return !!group && Date.parse(entry.created_at) < newest.get(group)!
-      && now - Date.parse(entry.last_accessed_at) > rustIdle
-  })
-}
+import { selectBuildKit, selectPrunable, type CacheEntry } from './actions-cache-prune-selection.ts'
 
 export type Gh = (args: string[]) => string
 
@@ -42,18 +17,48 @@ export function prune(gh: Gh, repo: string, entries: CacheEntry[], log: (line: s
   }
 }
 
-function run(argv: string[]) {
-  const repo = process.env.GITHUB_REPOSITORY
-  if (!repo || !/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new Error('GITHUB_REPOSITORY must be owner/name')
-  const gh: Gh = args => execFileSync('gh', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+function listCaches(gh: Gh, repo: string): CacheEntry[] {
   const pages = gh(['api', '--paginate', '--slurp',
     `repos/${repo}/actions/caches?per_page=100&sort=created_at&direction=desc`])
-  const entries = (JSON.parse(pages) as { actions_caches: CacheEntry[] }[]).flatMap(page => page.actions_caches)
-  const prunable = selectPrunable(entries, Date.now())
-  const mib = (list: CacheEntry[]) => (list.reduce((sum, entry) => sum + entry.size_in_bytes, 0) / 2 ** 20).toFixed(0)
-  console.log(`${entries.length} entries, ${mib(entries)} MiB; superseded ${prunable.length}, ${mib(prunable)} MiB`)
-  for (const entry of prunable) console.log(`${entry.key} last restored ${entry.last_accessed_at}`)
-  if (argv.includes('--apply')) prune(gh, repo, prunable, line => console.log(line))
+  return (JSON.parse(pages) as { actions_caches: CacheEntry[] }[]).flatMap(page => page.actions_caches)
 }
 
-if (import.meta.main) run(process.argv.slice(2))
+export function run(argv: string[], gh: Gh, repo: string, log: (line: string) => void, clock = Date.now) {
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new Error('GITHUB_REPOSITORY must be owner/name')
+  const entries = listCaches(gh, repo)
+  const now = clock()
+  const prunable = selectPrunable(entries, now)
+  const bytes = (list: CacheEntry[]) => list.reduce((sum, entry) => sum + entry.size_in_bytes, 0)
+  const mib = (list: CacheEntry[]) => (bytes(list) / 2 ** 20).toFixed(0)
+  log(`${entries.length} entries, ${mib(entries)} MiB; superseded ${prunable.length}, ${mib(prunable)} MiB`)
+  for (const entry of prunable) log(`${entry.key} last restored ${entry.last_accessed_at}`)
+  const apply = argv.includes('--apply')
+  const { blobs, indexes, skipped } = selectBuildKit(entries, now)
+  const applyBuildKit = apply && argv.includes('--apply-buildkit')
+  try {
+    if (apply) prune(gh, repo, prunable, log)
+  } finally {
+    if (skipped) log(`BuildKit ${skipped}`)
+    for (const [kind, candidates] of [['blobs', blobs], ['indexes', indexes]] as const) {
+      log(`BuildKit ${kind} ${applyBuildKit ? 'selected' : 'would delete'} ${candidates.length} entries, ${bytes(candidates)} bytes`)
+      for (const entry of candidates) log(`BuildKit candidate id=${entry.id} ${entry.key} ${entry.size_in_bytes} bytes`)
+    }
+  }
+
+  const candidates = [...blobs, ...indexes]
+  if (!applyBuildKit || candidates.length === 0) return
+  const current = new Map(listCaches(gh, repo).map(entry => [entry.id, entry]))
+  const unchanged = candidates.filter(entry => {
+    const listed = current.get(entry.id)
+    if (listed && listed.last_accessed_at === entry.last_accessed_at) return true
+    const reason = listed ? 'last_accessed_at changed' : 'already gone'
+    log(`BuildKit skipped id=${entry.id} ${entry.key} (${reason})`)
+    return false
+  })
+  prune(gh, repo, unchanged, log)
+}
+
+if (import.meta.main) {
+  const gh: Gh = args => execFileSync('gh', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+  run(process.argv.slice(2), gh, process.env.GITHUB_REPOSITORY ?? '', line => console.log(line))
+}

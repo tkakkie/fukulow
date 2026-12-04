@@ -313,7 +313,9 @@ export function createTopicSummaries<W extends SummaryWindow>(options: SummaryOp
   function hasActivitySummary(channel: string, topic: string) {
     return activityTargets.has(`topic:${channel}:${topic}`)
   }
-  async function readTopicSummary(channel: string, topic: string, requirement: TopicCountRequirement, allowCached = false): Promise<ActivityRead<TopicSummaryResponse> | undefined> {
+  function readTopicSummary(channel: string, topic: string, requirement: TopicCountRequirement): Promise<ActivityRead<TopicSummaryResponse> | undefined>
+  function readTopicSummary(channel: string, topic: string, requirement: TopicCountRequirement, allowCached: boolean): Promise<ActivityRead<Omit<TopicSummaryResponse, 'observed_seq'>> | undefined>
+  async function readTopicSummary(channel: string, topic: string, requirement: TopicCountRequirement, allowCached = false): Promise<ActivityRead<Omit<TopicSummaryResponse, 'observed_seq'>> | undefined> {
     const w = getWindow(channel)
     if (!current(channel, w)) return
     const target = holdSummary(w, topic)

@@ -98,8 +98,94 @@ function pinnedV32(): ReturnType<typeof loadManifest>['frozen'] {
   return doc.frozen;
 }
 
+function pinnedV33(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('./manifest-v33.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '275fca73dc1d4fe4f7dfdc1862597b4d5046437df49a0c27f55cbfa82e7f3846');
+  const doc = JSON.parse(text);
+  assert.equal(doc.frozen.version, 33);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+function pinnedV34(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('./manifest-v34.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '90f9421f86c01cfbba63ef55e0e4e8910cb8dcf5209f957551a944741ab2e8f0');
+  const doc = JSON.parse(text);
+  assert.equal(doc.frozen.version, 34);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+function pinnedV35(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('./manifest-v35.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '2b2ec92bd715e65e42113b29f062f3b2b7d832788e6a3e609cfa32a3d515d613');
+  const doc = JSON.parse(text);
+  assert.equal(doc.frozen.version, 35);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+function pinnedV36(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('./manifest-v36.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), 'dae51a2fc662274205cbea345935ca549b2c7f40d22d87dd40a17200f1d3af06');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+test('v37 records the Reaction migration with v36 conditions', () => {
+  const {version, date, migrations, sourceHashes, ...conditions} = loadManifest().frozen;
+  const {version: previousVersion, date: previousDate, migrations: previousMigrations,
+    sourceHashes: previousSources, ...previousConditions} = pinnedV36();
+  assert.equal(version, previousVersion + 1);
+  assert.deepEqual([previousDate, date], ['2026-12-04', '2026-12-05']);
+  assert.deepEqual(conditions, previousConditions);
+  const added = 'server/migrations/202612050001_reactions.sql';
+  assert.deepEqual(migrations, [...previousMigrations, added].sort());
+  assert.deepEqual(sourceHashes.map(source => source.path), [...previousSources.map(source => source.path), added].sort());
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['.gitattributes', 'deploy/db-grants.sql', 'load/search-engines/d3r/manifest.ts', 'load/search-engines/manifest.ts',
+      'load/search-engines/summarize.ts', added]);
+});
+
+test('v36 records the Startup and initial Timeline split with v35 conditions', () => {
+  const {version, sourceHashes, ...conditions} = pinnedV36();
+  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV35();
+  assert.equal(version, previousVersion + 1);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path), previousSources.map(source => source.path));
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r/manifest.ts', sources.channels]);
+});
+
+test('v35 records consolidated send preflight and pre-charge 503 with v34 conditions', () => {
+  const {version, date, sourceHashes, ...conditions} = pinnedV35();
+  const {version: previousVersion, date: previousDate, sourceHashes: previousSources, ...previousConditions} = pinnedV34();
+  assert.equal(version, previousVersion + 1);
+  assert.deepEqual([previousDate, date], ['2026-12-04', '2026-12-04']);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path), previousSources.map(source => source.path));
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r/manifest.ts', sources.auth, sources.channels, sources.channelVisibility]);
+});
+
+test('v34 records the send Auth pool split with v33 conditions', () => {
+  const {version, date, sourceHashes, ...conditions} = pinnedV34();
+  const {version: previousVersion, date: previousDate, sourceHashes: previousSources, ...previousConditions} = pinnedV33();
+  assert.equal(version, previousVersion + 1);
+  assert.deepEqual([previousDate, date], ['2026-12-03', '2026-12-04']);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path), previousSources.map(source => source.path));
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r/manifest.ts', sources.auth]);
+});
+
 test('v33 records scoped driving-term selection with v32 conditions', () => {
-  const {version, date, sourceHashes, ...conditions} = loadManifest().frozen;
+  const {version, date, sourceHashes, ...conditions} = pinnedV33();
   const {version: previousVersion, date: previousDate, sourceHashes: previousSources, ...previousConditions} = pinnedV32();
   assert.equal(version, previousVersion + 1);
   assert.deepEqual([previousDate, date], ['2026-12-02', '2026-12-03']);

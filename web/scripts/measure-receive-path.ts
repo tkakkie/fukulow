@@ -83,7 +83,7 @@ export async function measureReceivePath({
       selfId, newId: () => fixtureUuid(`replay-cid-${++sendSeq}`),
       api: {
         async listChannelEvents() { return { ok: true, data: { history_generation: FIXTURE_GENERATION, events: [], has_more: false } } },
-        async listMessages() { return { ok: true, data: { history_generation: FIXTURE_GENERATION, as_of_seq: baseSeq, messages: Array.from({ length: baseSeq }, (_, m) => makeMessage(m + 1, ch)), has_more: false } } },
+        async listMessages() { return { ok: true, data: { history_generation: FIXTURE_GENERATION, as_of_seq: baseSeq, observed_seq: baseSeq, messages: Array.from({ length: baseSeq }, (_, m) => makeMessage(m + 1, ch)), has_more: false } } },
         async sendMessage() { return { ok: false, kind: 'network' } },
       },
       connect: h => connectRealtime(probed ? { ...h, onEvent(event) { tEvent = performance.now(); events++; h.onEvent(event) } } : h,

@@ -9,11 +9,12 @@ import { searchAnchorAdapter, type SearchAnchorAdapter } from './search-anchor.s
 import { createDraftStore, type DraftStore } from './drafts'
 import { parseNavigation } from './navigation-url'
 import { restore, sessionEndedMessage, setupAndSignIn, signIn, signOut, type AuthState } from './auth'
-import { getStartup, getOrganizationMe, isOrganizationUnavailable, isSessionEnded, listTimeline, listStartupTimeline, type Identity, type Role } from './api'
-import { startInitialSelection } from './initial-timeline'
+import { getInitialTimeline, getStartupChannels, getOrganizationMe, isOrganizationUnavailable, isSessionEnded, listStartupTimeline, type listTimeline, type Identity, type Role } from './api'
+import { startInitialSelection } from './startup-read'
 import type { Navigation } from './navigation'
 import type { createChannelMembers } from './channel-members'
 import { channelsAdapter, type ChannelsAdapter } from './channels.svelte'
+import { markPerformance, STARTUP_MARKS } from './channels'
 import { createSession, createSessionEndReporter, startInitialChannels, type SessionOptions } from './session'
 import { initCore } from '#sync-core'
 import { dmsAdapter, type DmsAdapter } from './dms.svelte'
@@ -29,7 +30,7 @@ import { unreadAdapter, type UnreadAdapter } from './unread.svelte'
 import type { SearchSource } from './search-source'
 
 export type { AuthState } from './auth'
-type InitialSelection = Pick<SessionOptions, 'initialTimeline' | 'initialChannelHint' | 'onTimelineAuthors'>
+type InitialSelection = Pick<SessionOptions, 'initialTimeline' | 'initialChannelHint' | 'onTimelineAuthors' | 'staged' | 'connectGate'>
 export type SessionModel = {
   watchAuthors?(authors: Parameters<typeof watchAuthorScope>[2]): () => void
   prefetchChannel?(id: string): (() => void) | undefined
@@ -58,7 +59,8 @@ export type AuthDeps = {
   setupAndSignIn: typeof setupAndSignIn
   signOut: typeof signOut
   getOrganization: typeof getOrganizationMe
-  readStartup?: typeof getStartup
+  readStartup?: typeof getStartupChannels
+  readStartupTimeline?: typeof getInitialTimeline
   readInitialChannels?: typeof startInitialChannels
   readInitialTimeline?: typeof listTimeline
   /** Resolves once the sync core is ready; rejects if it never will (main.ts shows the startup error). */
@@ -69,7 +71,8 @@ export type AuthDeps = {
 }
 const defaults: AuthDeps = {
   restore, signIn, setupAndSignIn, signOut, getOrganization: getOrganizationMe, coreReady: initCore,
-  readStartup: getStartup,
+  readStartup: getStartupChannels,
+  readStartupTimeline: getInitialTimeline,
   readInitialChannels: startInitialChannels,
   readInitialTimeline: listStartupTimeline,
   openMembers: (id, ended, unavailable, memberListAccess) => membersAdapter(createMembers(id, ended, unavailable, undefined, memberListAccess)),
@@ -174,6 +177,7 @@ export function createAuth(deps: AuthDeps = defaults, navigation?: Navigation) {
       if (closeStartup === stopStartup) closeStartup = undefined
     }
     const organizationRead = deps.getOrganization(id)
+    const coreReady = deps.coreReady && Promise.resolve().then(deps.coreReady).then(() => true, () => false)
     // Account Session rejection remains authoritative even when this selection closes or is replaced.
     void organizationRead.then(result => {
       if (isSessionEnded(result)) { stopStartup(); reportEnded() }
@@ -181,7 +185,8 @@ export function createAuth(deps: AuthDeps = defaults, navigation?: Navigation) {
     initial = startInitialSelection({
       organizationId: id, route, navigation, accountSignal: accountRequests.signal,
       membershipConfirmed,
-      loadStartup: deps.readStartup, loadChannels: deps.readInitialChannels, load: deps.readInitialTimeline,
+      loadStartup: deps.readStartup, loadChannels: deps.readInitialChannels,
+      loadInitialTimeline: deps.readStartupTimeline, loadTimeline: deps.readInitialTimeline,
       onEnded: reportEnded,
       onUnavailableBeforeSession: () => {
         if (account === accountGeneration && selection === selectionGeneration) organizationStatus = 'unavailable'
@@ -200,13 +205,18 @@ export function createAuth(deps: AuthDeps = defaults, navigation?: Navigation) {
     }
     if (initial.unavailable) { stopStartup(); return }
     confirmMembership(true)
-    if (deps.coreReady || initial.startupReady) {
-      // Have the combined list ready before the socket can fence pre-Ready reads (A11).
-      try { await Promise.all([deps.coreReady?.(), initial.startupReady]) } catch { stopStartup(); return }
-      if (account !== accountGeneration || selection !== selectionGeneration) { stopStartup(); return }
+    let timeline
+    if (coreReady || initial.firstTimeline) {
+      const ready = await Promise.race([Promise.all([coreReady, initial.firstTimeline]), readStopped])
+      if (!ready || ready[0] === false) { stopStartup(); return }
+      timeline = ready[1]
+      const reread = initial.rereadTimeline(timeline)
+      if (reread) timeline = await reread
     }
-    if (initial.unavailable) { stopStartup(); return }
-    const { initialChannelHint, initialChannels, initialTimeline } = initial
+    if (account !== accountGeneration || selection !== selectionGeneration || initial.unavailable) { stopStartup(); return }
+    const { initialChannels } = initial
+    if (initial.firstTimeline) markPerformance(STARTUP_MARKS.stage1)
+    const stagedSelection = initial.stage(timeline)
     organization = result.data
     const opened = deps.openSession(result.data.member.id, reportEnded, id, drafts.scope(), identity => {
       if (account !== accountGeneration || selection !== selectionGeneration) return
@@ -214,10 +224,11 @@ export function createAuth(deps: AuthDeps = defaults, navigation?: Navigation) {
       else if (organization) organization = { ...organization, organization: { ...organization.organization,
         capabilities: Object.fromEntries(Object.keys(organization.organization.capabilities).map(key => [key, { allowed: false }])) as Identity['organization']['capabilities'] } }
     }, result.data.member.role, accountRequests.signal, result.data.organization.capabilities.can_create_channels.allowed, initialChannels,
-    { initialChannelHint, initialTimeline, onTimelineAuthors: identities => {
+    { ...stagedSelection, onTimelineAuthors: identities => {
       if (account === accountGeneration && selection === selectionGeneration) members?.authors.seed(identities)
     } })
     session = opened
+    if (stagedSelection.staged) markPerformance(STARTUP_MARKS.sessionOpen)
     initial.attachSession(() => { void opened.sync.markUnavailable() })
     organizationStatus = 'ready'
     members = deps.openMembers?.(id, reportEnded, () => {

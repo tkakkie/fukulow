@@ -7,7 +7,7 @@ import { flushSearch, isProbe } from './search-main-test-helpers'
 
 const generation = record(1).history_generation
 const page = (positions: number[], has_more = false): Result<TimelinePage> =>
-  ok({ authors: { identities: [] }, history_generation: generation, as_of_seq: 100, items: positions.map(seq => ({ kind: 'message', message: record(seq) })), has_more })
+  ok({ authors: { identities: [] }, history_generation: generation, as_of_seq: 100, observed_seq: 100, items: positions.map(seq => ({ kind: 'message', message: record(seq) })), has_more })
 const hit40 = { channelId: 'A', messageId: 'id40', createdSeq: 40 }
 const hit70 = { ...hit40, messageId: 'id70', createdSeq: 70 }
 const historyPage = (query?: ListTimelineQuery) => {
@@ -22,7 +22,7 @@ const historyPage = (query?: ListTimelineQuery) => {
 async function client(read: (query?: ListTimelineQuery, signal?: AbortSignal) => Promise<Result<TimelinePage>>) {
   const net = fakeNetwork()
   const options = net.options()
-  net.pages.A = ok({ history_generation: generation, as_of_seq: 100, messages: [record(99), record(100)], has_more: false })
+  net.pages.A = ok({ history_generation: generation, as_of_seq: 100, observed_seq: 100, messages: [record(99), record(100)], has_more: false })
   const onEnded = vi.fn()
   const session = createSession({ ...options, selfId: 'me', onEnded,
     topicsApi: { ...options.topicsApi!, listTimeline: (id, query, signal) =>

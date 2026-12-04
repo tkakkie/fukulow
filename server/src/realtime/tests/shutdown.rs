@@ -172,6 +172,8 @@ async fn signal_child() {
         return;
     }
     let mut f = fixture(&pool).await;
+    let pools = crate::test_support::app_pools(f.state.pool.clone());
+    let app_pools = [&pools.general, &pools.send_preflight, &pools.send_admitted];
     let fatal = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let calls = fatal.clone();
     f.state.session_changes = Default::default();
@@ -213,7 +215,7 @@ async fn signal_child() {
     let start = tokio::time::Instant::now();
     closed(&mut idle, 1001).await;
     closed(&mut subscribed, 1001).await;
-    assert!(!f.state.pool.is_closed());
+    assert!(app_pools.iter().all(|pool| !pool.is_closed()));
     if !expired {
         assert!(!serving.is_finished());
     }
@@ -234,7 +236,7 @@ async fn signal_child() {
         tokio::time::advance(deadline).await;
         assert!(!serving.await.unwrap().unwrap());
         assert!(start.elapsed() >= deadline);
-        assert!(!f.state.pool.is_closed());
+        assert!(app_pools.iter().all(|pool| !pool.is_closed()));
         tokio::time::resume();
     } else {
         persistence.release();
@@ -252,10 +254,10 @@ async fn signal_child() {
             !serving.is_finished(),
             "HTTP drained but notification is still held"
         );
-        assert!(!f.state.pool.is_closed());
+        assert!(app_pools.iter().all(|pool| !pool.is_closed()));
         notification.release();
         assert!(serving.await.unwrap().unwrap());
-        assert!(f.state.pool.is_closed());
+        assert!(app_pools.iter().all(|pool| pool.is_closed()));
         assert!(start.elapsed() < deadline);
         tokio::time::sleep(Duration::from_millis(2100)).await;
         assert_eq!(fatal.load(std::sync::atomic::Ordering::SeqCst), 0);
@@ -299,7 +301,14 @@ async fn measure_sigterm_under_concurrent_sends(pool: PgPool) {
 }
 
 async fn send_load_child(pool: PgPool, sends: usize) {
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(20)
+        .connect_with(pool.connect_options().as_ref().clone())
+        .await
+        .unwrap();
     let f = fixture(&pool).await;
+    let pools = crate::test_support::app_pools(f.state.pool.clone());
+    let admitted = pools.send_admitted.options().get_max_connections() as usize;
     let mut channels = vec![f.channel];
     for _ in 1..8 {
         channels.push(channel(&pool, f.organization, f.member, false).await);
@@ -342,7 +351,7 @@ async fn send_load_child(pool: PgPool, sends: usize) {
     let mut held = Vec::new();
     // Hold each Channel's first real transaction before COMMIT so the whole
     // burst is registered before SIGTERM; no delay is injected into the drain.
-    for channel in &channels {
+    for channel in channels.iter().take(admitted) {
         let key = Uuid::new_v4();
         let gate = messages::pause_commit(key);
         pending.spawn(http_send_on(
@@ -355,7 +364,7 @@ async fn send_load_child(pool: PgPool, sends: usize) {
         gate.entered().await;
         held.push(gate);
     }
-    for index in channels.len()..sends {
+    for index in admitted..sends {
         pending.spawn(http_send_on(
             connections.pop().unwrap(),
             address,
@@ -390,11 +399,13 @@ async fn send_load_child(pool: PgPool, sends: usize) {
     assert!(completed.unwrap());
     let elapsed = finished.duration_since(started);
     assert!(f.state.pool.is_closed());
+    assert!(pools.send_preflight.is_closed());
+    assert!(pools.send_admitted.is_closed());
     assert_eq!(committed.len(), sends);
     println!(
-        "MEASURE shutdown_send_load sends={sends} channels={} in_flight=8 queued={} drain_ms={:.3} completed={} pool_closed=true deadline_s=60",
+        "MEASURE shutdown_send_load sends={sends} channels={} in_flight={admitted} queued={} drain_ms={:.3} completed={} pool_closed=true deadline_s=60",
         channels.len(),
-        sends - 8,
+        sends - admitted,
         elapsed.as_secs_f64() * 1000.0,
         committed.len()
     );

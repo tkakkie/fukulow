@@ -82,7 +82,7 @@ fn event_page_records_replace_each_identity_in_native_output() -> Result<(), Box
         })
         .ok_or("missing history")?;
     feed(
-        json!({"type":"history_result","request":history,"page":{"history_generation":Uuid::nil(),"as_of_seq":100,"messages":[message(100,100)],"has_more":false}}),
+        json!({"type":"history_result","request":history,"page":{"history_generation":Uuid::nil(),"as_of_seq": 100, "observed_seq": 100,"messages":[message(100,100)],"has_more":false}}),
     );
     let subscribed = feed(
         json!({"type":"event","connection":1,"event":{"history_generation":Uuid::nil(),"type":"subscribed","channel_id":channel,"caught_up_seq":102}}),
@@ -156,7 +156,7 @@ fn move_positions_advance_live_replay_and_gap_fill_without_creating_state() {
         feed(
             &mut core,
             json!({"type":"history_result","request":request(&watched.effects,Page::Latest),
-            "page":{"history_generation":generation,"as_of_seq":100,"messages":[message(100)],"has_more":false}}),
+            "page":{"history_generation":generation,"as_of_seq": 100, "observed_seq": 100,"messages":[message(100)],"has_more":false}}),
         );
         feed(
             &mut core,
@@ -255,7 +255,7 @@ fn move_positions_advance_live_replay_and_gap_fill_without_creating_state() {
         feed(
             &mut core,
             json!({"type":"history_result","request":latest,"page":{
-                "history_generation":generation,"as_of_seq":102,"messages":[canonical, message(102)],"has_more":false
+                "history_generation":generation,"as_of_seq": 102, "observed_seq": 102,"messages":[canonical, message(102)],"has_more":false
             }}),
         );
         let state = core.channel(channel).unwrap();
@@ -302,7 +302,7 @@ fn move_epochs_increase_across_channel_resets_and_are_shared_across_channels() {
         feed(
             &mut core,
             json!({"type":"history_result","request":latest,
-            "page":{"history_generation":generation,"as_of_seq":100,"messages":[],"has_more":false}}),
+            "page":{"history_generation":generation,"as_of_seq": 100, "observed_seq": 100,"messages":[],"has_more":false}}),
         );
         feed(
             &mut core,
@@ -354,7 +354,7 @@ fn a_new_move_is_reported_once_in_step_moves() {
     let mut message = message_fixture(channel, self_id, 100, 100);
     message["id"] = json!(root);
     let settled = feed(json!({"type":"history_result","request":latest,
-        "page":{"history_generation":generation,"as_of_seq":100,"messages":[message],"has_more":false}}));
+        "page":{"history_generation":generation,"as_of_seq": 100, "observed_seq": 100,"messages":[message],"has_more":false}}));
     assert!(settled.moves.is_empty());
     feed(json!({"type":"event","connection":1,"event":{
         "type":"subscribed","channel_id":channel,"history_generation":generation,"caught_up_seq":100}}));

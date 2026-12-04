@@ -18,8 +18,8 @@ const controls = (net: ReturnType<typeof fakeNetwork>) => net.sockets.flatMap((s
 describe('session controllers', () => {
   it('watches the selected Channel and moves the watch when the selection changes (unwatch before watch)', async () => {
     const { net, session } = open()
-    net.pages.A = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([record(100)]).at(-1)?.created_seq ?? 0,  messages: [record(100)], has_more: false })
-    net.pages.B = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([record(200, 'B')]).at(-1)?.created_seq ?? 0,  messages: [record(200, 'B')], has_more: false })
+    net.pages.A = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([record(100)]).at(-1)?.created_seq ?? 0, observed_seq: ([record(100)]).at(-1)?.created_seq ?? 0,  messages: [record(100)], has_more: false })
+    net.pages.B = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([record(200, 'B')]).at(-1)?.created_seq ?? 0, observed_seq: ([record(200, 'B')]).at(-1)?.created_seq ?? 0,  messages: [record(200, 'B')], has_more: false })
     net.lists[0].resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', channels: [channel('A'), channel('B')] }))
     await settle()
     expect(session.channels.get().selectedId).toBe('A')
@@ -74,7 +74,7 @@ describe('session controllers', () => {
 
   it('a refusal from the server ends the session through onEnded only (401 on a send)', async () => {
     const { net, session, onEnded } = open()
-    net.pages.A = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([record(100)]).at(-1)?.created_seq ?? 0,  messages: [record(100)], has_more: false })
+    net.pages.A = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([record(100)]).at(-1)?.created_seq ?? 0, observed_seq: ([record(100)]).at(-1)?.created_seq ?? 0,  messages: [record(100)], has_more: false })
     net.lists[0].resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', channels: [channel('A')] }))
     await settle()
     net.subscribed('A', 100)
@@ -91,8 +91,8 @@ it('a Move refusal leaves the Channel available and Organization loss follows th
   const moveChainApi = vi.fn<MoveChainApi>()
   const { net, session, onEnded } = open({ moveChainApi })
   const anchor = record(100), history_generation = anchor.history_generation
-  net.pages.A = ok({ history_generation, as_of_seq: 100, messages: [anchor], has_more: false })
-  net.replyChains[`A:${anchor.id}`] = ok(replyPage({ history_generation, as_of_seq: 100, root_id: anchor.id, messages: [anchor], has_more: false }))
+  net.pages.A = ok({ history_generation, as_of_seq: 100, observed_seq: 100, messages: [anchor], has_more: false })
+  net.replyChains[`A:${anchor.id}`] = ok(replyPage({ history_generation, as_of_seq: 100, observed_seq: 100, root_id: anchor.id, messages: [anchor], has_more: false }))
   net.lists[0].resolve(ok({ history_generation, channels: [channel('A')] }))
   await settle(); net.subscribed('A', 100)
   await session.replies.open('A', anchor)
@@ -141,8 +141,8 @@ describe('request deadlines and Account Session end', () => {
     const { net, session, onEnded } = open({ moveChainApi })
     try {
       const anchor = record(100), history_generation = anchor.history_generation
-      net.pages.A = ok({ history_generation, as_of_seq: 100, messages: [anchor], has_more: false })
-      net.replyChains[`A:${anchor.id}`] = ok(replyPage({ history_generation, as_of_seq: 100, root_id: anchor.id, messages: [anchor], has_more: false }))
+      net.pages.A = ok({ history_generation, as_of_seq: 100, observed_seq: 100, messages: [anchor], has_more: false })
+      net.replyChains[`A:${anchor.id}`] = ok(replyPage({ history_generation, as_of_seq: 100, observed_seq: 100, root_id: anchor.id, messages: [anchor], has_more: false }))
       net.lists[0].resolve(ok({ history_generation, channels: [channel('A')] }))
       await settle(); net.subscribed('A', 100)
       await session.replies.open('A', anchor)
@@ -198,7 +198,7 @@ it('ordinary REST organization_unavailable ends only its Organization', async ()
     const { net, session, onEnded } = open()
     const other = open()
     try {
-      net.pages.A = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([record(100)]).at(-1)?.created_seq ?? 0,  messages: [record(100)], has_more: false })
+      net.pages.A = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([record(100)]).at(-1)?.created_seq ?? 0, observed_seq: ([record(100)]).at(-1)?.created_seq ?? 0,  messages: [record(100)], has_more: false })
       net.lists[0].resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', channels: [channel('A')] }))
       await settle()
       net.subscribed('A', 100)
@@ -279,7 +279,7 @@ it('explicitly reselecting the only Channel in C9 triggers one retry attempt, re
     expect(watch).toHaveBeenCalledTimes(2)
 
     // Server now allows access: explicit reselect tries once and recovers to ready.
-    net.pages.A = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([record(100)]).at(-1)?.created_seq ?? 0,  messages: [record(100)], has_more: false })
+    net.pages.A = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([record(100)]).at(-1)?.created_seq ?? 0, observed_seq: ([record(100)]).at(-1)?.created_seq ?? 0,  messages: [record(100)], has_more: false })
     session.channels.select('A')
     await settle()
     expect(watch).toHaveBeenCalledTimes(3)
@@ -382,7 +382,7 @@ it.each(['C10', 'close', '4001', '401'] as const)('an explicit C9 reselect after
 it('explicitly selecting the current C9 Channel reattempts it while another Organization stays ready', async () => {
   const a = open(), b = open()
   for (const c of [a, b]) {
-    c.net.pages.A = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([record(100)]).at(-1)?.created_seq ?? 0,  messages: [record(100)], has_more: false })
+    c.net.pages.A = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([record(100)]).at(-1)?.created_seq ?? 0, observed_seq: ([record(100)]).at(-1)?.created_seq ?? 0,  messages: [record(100)], has_more: false })
     c.net.lists[0].resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', channels: [channel('A')] })); await settle(); c.net.subscribed('A', 100)
   }
   a.net.socket.onEvent({ type: 'channel_access_lost', channel_id: 'A' })
@@ -506,7 +506,7 @@ it('a Member panel created during C9 recovers on explicit Channel re-selection',
   }))
   const { net, session } = open()
   try {
-    net.pages.A = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([record(100)]).at(-1)?.created_seq ?? 0,  messages: [record(100)], has_more: false })
+    net.pages.A = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([record(100)]).at(-1)?.created_seq ?? 0, observed_seq: ([record(100)]).at(-1)?.created_seq ?? 0,  messages: [record(100)], has_more: false })
     net.lists[0].resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', channels: [channel('A')] }))
     await settle()
     net.subscribed('A', 100)
@@ -539,7 +539,7 @@ it.each([403, 404])('a Member panel %s during C9 reselect stays terminal without
   const { net, session } = open()
   const watch = vi.spyOn(session.sync, 'watch')
   try {
-    net.pages.A = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([record(100)]).at(-1)?.created_seq ?? 0,  messages: [record(100)], has_more: false })
+    net.pages.A = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([record(100)]).at(-1)?.created_seq ?? 0, observed_seq: ([record(100)]).at(-1)?.created_seq ?? 0,  messages: [record(100)], has_more: false })
     net.lists[0].resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', channels: [channel('A')] }))
     await settle()
     net.subscribed('A', 100)
@@ -607,7 +607,7 @@ it('refreshes Channel capabilities from the server when the メンバー tab is 
     },
   })
   try {
-    net.pages.A = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([record(100)]).at(-1)?.created_seq ?? 0,  messages: [record(100)], has_more: false })
+    net.pages.A = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([record(100)]).at(-1)?.created_seq ?? 0, observed_seq: ([record(100)]).at(-1)?.created_seq ?? 0,  messages: [record(100)], has_more: false })
     net.lists[0].resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', channels: [privateChannel(false)] }))
     await settle()
     net.subscribed('A', 100)
@@ -672,7 +672,7 @@ it('closing a Channel member controller releases its Session registration and ac
     .mockResolvedValue(ok({ members: [{ id: 'me', name: '本人', role: 'admin', manager: true }] }))
   const { net, session } = open({ initialRole: 'admin' })
   try {
-    net.pages.A = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 100, messages: [record(100)], has_more: false })
+    net.pages.A = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 100, observed_seq: 100, messages: [record(100)], has_more: false })
     net.lists[0].resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', channels: [channel('A')] }))
     await settle()
     net.subscribed('A', 100)
@@ -735,8 +735,8 @@ it('closing a Channel member controller inside its subscriber during access loss
     .mockResolvedValue(ok({ members: [{ id: 'me', name: '本人', role: 'admin', manager: true }] }))
   const { net, session } = open({ initialRole: 'admin' })
   try {
-    net.pages.A = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 100, messages: [record(100)], has_more: false })
-    net.pages.B = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 100, messages: [record(100, 'B')], has_more: false })
+    net.pages.A = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 100, observed_seq: 100, messages: [record(100)], has_more: false })
+    net.pages.B = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 100, observed_seq: 100, messages: [record(100, 'B')], has_more: false })
     net.lists[0].resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', channels: [channel('A'), channel('B')] }))
     await settle()
     net.subscribed('A', 100)
@@ -807,7 +807,7 @@ it('closing a Channel member controller inside its subscriber during reselection
     .mockResolvedValue(ok({ members: [{ id: 'me', name: '本人', role: 'admin', manager: true }] }))
   const { net, session } = open({ initialRole: 'admin' })
   try {
-    net.pages.A = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 100, messages: [record(100)], has_more: false })
+    net.pages.A = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 100, observed_seq: 100, messages: [record(100)], has_more: false })
     net.lists[0].resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', channels: [channel('A')] }))
     await settle()
     net.subscribed('A', 100)
@@ -873,7 +873,7 @@ it('late close of a replaced Channel member controller does not release the newe
     .mockResolvedValueOnce(ok({ members: [{ id: 'me', name: '更新後', role: 'admin', manager: true }] }))
   const { net, session } = open({ initialRole: 'admin' })
   try {
-    net.pages.A = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 100, messages: [record(100)], has_more: false })
+    net.pages.A = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 100, observed_seq: 100, messages: [record(100)], has_more: false })
     net.lists[0].resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', channels: [channel('A')] }))
     await settle()
     net.subscribed('A', 100)
@@ -932,8 +932,8 @@ it('composes replies and topics over a single sync instance and fences replaceSe
   try {
     expect(net.sockets).toHaveLength(1)
     const anchor = record(100, 'A')
-    net.pages.A = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([anchor]).at(-1)?.created_seq ?? 0,  messages: [anchor], has_more: false })
-    net.replyChains['A:id100'] = ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([anchor, { ...record(101, 'A'), reply_to: 'id100', reply_root_id: 'id100' }]).at(-1)?.created_seq ?? 0,
+    net.pages.A = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([anchor]).at(-1)?.created_seq ?? 0, observed_seq: ([anchor]).at(-1)?.created_seq ?? 0,  messages: [anchor], has_more: false })
+    net.replyChains['A:id100'] = ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([anchor, { ...record(101, 'A'), reply_to: 'id100', reply_root_id: 'id100' }]).at(-1)?.created_seq ?? 0, observed_seq: ([anchor, { ...record(101, 'A'), reply_to: 'id100', reply_root_id: 'id100' }]).at(-1)?.created_seq ?? 0,
       root_id: 'id100',
       messages: [anchor, { ...record(101, 'A'), reply_to: 'id100', reply_root_id: 'id100' }],
       has_more: false,
@@ -976,7 +976,7 @@ it('composes unread, replies and topics over a single sync instance and fences r
   try {
     expect(net.sockets).toHaveLength(1)
     const anchor = { ...record(100, 'A'), sender: 'other' }
-    net.pages.A = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([anchor]).at(-1)?.created_seq ?? 0,  messages: [anchor], has_more: false })
+    net.pages.A = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([anchor]).at(-1)?.created_seq ?? 0, observed_seq: ([anchor]).at(-1)?.created_seq ?? 0,  messages: [anchor], has_more: false })
     net.unreadChannels.A = { history_generation: '00000000-0000-4000-8000-000000000515',
       mention_unread_count: 0, main_mention_unread_count: 0,
       id: 'A',
@@ -994,7 +994,7 @@ it('composes unread, replies and topics over a single sync instance and fences r
       unread_count: 1,
       main_unread_count: 1,
     }
-    net.replyChains['A:id100'] = ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([anchor, { ...record(101, 'A'), reply_to: 'id100', reply_root_id: 'id100' }]).at(-1)?.created_seq ?? 0,
+    net.replyChains['A:id100'] = ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([anchor, { ...record(101, 'A'), reply_to: 'id100', reply_root_id: 'id100' }]).at(-1)?.created_seq ?? 0, observed_seq: ([anchor, { ...record(101, 'A'), reply_to: 'id100', reply_root_id: 'id100' }]).at(-1)?.created_seq ?? 0,
       root_id: 'id100',
       messages: [anchor, { ...record(101, 'A'), reply_to: 'id100', reply_root_id: 'id100' }],
       has_more: false,

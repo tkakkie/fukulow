@@ -422,6 +422,9 @@ test('beforeunload warns for a draft in an Organization that is not selected, in
     if (path.endsWith('/startup')) return route.fulfill(unavailable
       ? { status: 404, json: { error: 'organization_unavailable' } }
       : { json: { channel_list: otherChannels, timeline: null } satisfies import('../src/api-schema.d.ts').components['schemas']['StartupResponse'] })
+    if (path.endsWith('/initial-timeline')) return route.fulfill(unavailable
+      ? { status: 404, json: { error: 'organization_unavailable' } }
+      : { json: { timeline: null } satisfies import('../src/api-schema.d.ts').components['schemas']['InitialTimelineResponse'] })
     if (path.endsWith('/channels')) return route.fulfill({ json: otherChannels })
     if (path.endsWith('/members')) return route.fulfill({ json: { members: [] } })
     return route.continue()

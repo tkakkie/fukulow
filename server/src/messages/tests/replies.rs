@@ -34,8 +34,14 @@ async fn page(app: &Router, token: &str, channel: Uuid, anchor: Uuid, query: &st
     let mut page = body(response).await;
     assert!(Uuid::parse_str(page["history_generation"].as_str().unwrap()).is_ok());
     page.as_object_mut().unwrap().remove("history_generation");
-    assert!(page["as_of_seq"].is_i64());
+    assert!(page["observed_seq"].as_i64().unwrap() >= page["as_of_seq"].as_i64().unwrap());
     page.as_object_mut().unwrap().remove("as_of_seq");
+    page.as_object_mut().unwrap().remove("observed_seq");
+    page["messages"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .for_each(crate::test_support::strip_empty_reactions);
     page
 }
 

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { observeOrganizationLatency } from './api-latency'
-import { getOrganizationMe, getStartup, listTimeline } from './api'
+import { getInitialTimeline, getOrganizationMe, getStartupChannels, listStartupTimeline, listTimeline } from './api'
 import { createPassiveLatency } from './passive-latency'
 import { deferred } from './topic-test-helpers'
 
@@ -83,7 +83,9 @@ describe('passive latency', () => {
         await getOrganizationMe('org', get(100, { status: 404 }))
         await getOrganizationMe('org', get(100, { foreign: true }))
         await getOrganizationMe('org', get(100, { cache: true }))
-        await getStartup('org', null, get(100))
+        await getStartupChannels('org', get(100))
+        await getInitialTimeline('org', {}, get(100))
+        await listStartupTimeline('org', 'channel', {}, get(100))
         await listTimeline('org', 'channel', {}, get(100), undefined, 'speculative')
         const abort = new AbortController()
         await getOrganizationMe('org', get(100, { abort }), abort.signal)

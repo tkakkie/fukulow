@@ -136,7 +136,10 @@ async fn move_live_gap_and_subscribe_replay_converge_topics_chain_unread_and_men
     assert_eq!(summary["read_seq"], 2);
     assert_eq!(summary["unread_count"], 1);
     assert_eq!(summary["mention_unread_count"], 1);
-    assert_eq!(summary["latest_message"], gap["events"][1]["message"]);
+    assert_eq!(
+        summary["latest_message"],
+        crate::test_support::with_empty_reactions(gap["events"][1]["message"].clone())
+    );
     assert_eq!(
         channel_get(&f, &reader_token, "/timeline", StatusCode::OK).await["items"],
         json!([{"kind":"topic","topic":summary}]),
@@ -171,7 +174,9 @@ async fn move_live_gap_and_subscribe_replay_converge_topics_chain_unread_and_men
     assert_eq!(chain["chain_version"], 4);
     assert_eq!(
         chain["messages"],
-        json!([gap["events"][0]["message"], gap["events"][1]["message"]])
+        json!([0, 1].map(|i| crate::test_support::with_empty_reactions(
+            gap["events"][i]["message"].clone()
+        )))
     );
     let counts = json_reply(
         request(

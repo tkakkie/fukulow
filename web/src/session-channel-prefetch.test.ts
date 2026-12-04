@@ -11,7 +11,7 @@ const NEXT = '00000000-0000-4000-8000-000000000516'
 function timeline(ch: string, body: string, generation = GEN, seq = 1): Result<TimelinePage> {
   const message = { ...record(seq, ch), body }
   return ok({
-    history_generation: generation, as_of_seq: seq, has_more: false,
+    history_generation: generation, as_of_seq: seq, observed_seq: seq, has_more: false,
     items: [{ kind: 'message', message }],
     authors: { identities: [{ id: message.sender, name: `Sender of ${body}`, deactivated: false }] },
   })

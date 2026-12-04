@@ -1,9 +1,31 @@
 import { expect, it, vi } from 'vitest'
+import { STARTUP_MARKS, type ChannelsState } from './channels'
 import type { NavigationTarget } from './navigation-url'
 import type { SearchTarget } from './search'
 import { createWorkspaceController } from './workspace-controller'
 
 const route: NavigationTarget = { organizationId: 'org', channelId: 'A', topicId: null, panel: null }
+
+it('marks the Channel list visible once per staged Organization startup', () => {
+  const workspace = createWorkspaceController()
+  const pending: ChannelsState = { status: 'loading', channels: [], selectedId: null, startupPending: true }
+  const visible: ChannelsState = { ...pending, status: 'ready', startupPending: false }
+  const marks = () => performance.getEntriesByName(STARTUP_MARKS.listVisible)
+  try {
+    workspace.observeListDisplay(pending, false)
+    expect(marks()).toHaveLength(0)
+    workspace.observeListDisplay(visible, false)
+    workspace.observeListDisplay(visible, false)
+    expect(marks()).toHaveLength(1)
+    workspace.observeListDisplay(pending, false)
+    expect(marks()).toHaveLength(1)
+    workspace.observeListDisplay(visible, false)
+    workspace.observeListDisplay(visible, false)
+    expect(marks()).toHaveLength(2)
+  } finally {
+    performance.clearMarks(STARTUP_MARKS.listVisible)
+  }
+})
 
 it('initializes from a ready Channel list and follows only a different Channel in the current Organization URL', () => {
   const workspace = createWorkspaceController()

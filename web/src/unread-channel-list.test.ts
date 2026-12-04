@@ -20,7 +20,7 @@ function list(watermark: number, unread: number, read = 1) {
 }
 
 function timeline(watermark: number) {
-  return ok<TimelinePage>({ authors: { identities: [] }, history_generation: generation, as_of_seq: watermark,
+  return ok<TimelinePage>({ authors: { identities: [] }, history_generation: generation, as_of_seq: watermark, observed_seq: watermark,
     items: Array.from({ length: watermark }, (_, i) => ({ kind: 'message', message: record(i + 1) })), has_more: false })
 }
 
@@ -42,6 +42,21 @@ function client(initial: Result<ChannelList>, page: Promise<Result<TimelinePage>
   }
   return { ...session, net, read, connect }
 }
+
+it('consumes the initial Channel-list 503 once and refetches after Retry-After', async () => {
+  const c = client({ ok: false, kind: 'network', retryAfterMs: 5000 }, Promise.resolve(timeline(2)))
+  try {
+    c.read.mockResolvedValue(list(2, 1))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(c.channels.activityTarget?.failure()).toEqual({ ok: false, kind: 'network', retryAfterMs: 5000 })
+
+    await vi.advanceTimersByTimeAsync(4999)
+    expect(c.read).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(c.read).toHaveBeenCalledTimes(2)
+    expect(c.channels.get()).toMatchObject({ status: 'ready', selectedId: 'A' })
+  } finally { await c.close() }
+})
 
 it.each([
   { pendingW: 2, reads: 2 },

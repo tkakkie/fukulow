@@ -1,4 +1,4 @@
-use super::{STATS, Stats};
+use super::{PoolKind, STATS, Stats};
 use sqlx::{PgConnection, Postgres, pool::PoolConnection};
 use std::{
     future::Future,
@@ -6,7 +6,7 @@ use std::{
 };
 
 pub(super) enum StatsHandle {
-    Process,
+    Process(PoolKind),
     #[cfg(test)]
     Test(std::sync::Arc<Stats>),
 }
@@ -16,7 +16,7 @@ impl Deref for StatsHandle {
 
     fn deref(&self) -> &Stats {
         match self {
-            Self::Process => &STATS,
+            Self::Process(kind) => &STATS[*kind as usize],
             #[cfg(test)]
             Self::Test(stats) => stats,
         }

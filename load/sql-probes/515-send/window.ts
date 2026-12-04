@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Message } from '../../../web/src/api-schema.d.ts';
+import { relationWal, resolveRelations, verifyRelations, walStartCheckpoint } from '../../diag-621/wal/relation-wal.ts';
+import { prepareWalArm } from '../../diag-621/wal/wal-options.ts';
 import { autovacuumSQL, channelLogSQL, checksumSQL, prefillSQL, settleSQL } from '../../slice5/fixture.ts';
 import { fixture } from '../../slice5/config.ts';
 import { seed, send, sleep, type Stack } from '../../slice5/stack.ts';
@@ -35,10 +37,12 @@ export async function sampleAfterSetup<T>(setup: () => Promise<void>, warmup: ()
 export async function runWindow(o: { arm: ProbeArm; p1Rust: boolean; body: Body; mode: Mode; names: { warm: string; measured: string }; save: Save;
   client: Pick<Parameters<typeof runClient>[0], 'out' | 'dir' | 'image' | 'run' | 'verify' | 'stack'>;
   repeat?: ReturnType<typeof repeatWindow>;
+  walBreakdown?: { withoutMaintenance: boolean };
   checkFixture: (identity: FixtureIdentity) => void; onStart: () => void; checkActive: () => void }) {
   const { stack, dir, out } = o.client;
-  const { arm, body, p1Rust, save, repeat } = o;
-  const rustValidity = p1Rust || Boolean(repeat);
+  const { arm, body, p1Rust, save, repeat, walBreakdown } = o;
+  const rustValidity = p1Rust || Boolean(repeat || walBreakdown);
+  if (walBreakdown && arm !== 'R') throw new Error('WAL breakdown requires R');
   const schemaArm = arm === 'B' ? 'B' : 'A';
   const plan = workload(o.mode), measuredRate = body === 'short' ? rate : 0;
   const appLogs = () => stack.dc('logs', '--no-color', '--no-log-prefix', 'app');
@@ -47,7 +51,7 @@ export async function runWindow(o: { arm: ProbeArm; p1Rust: boolean; body: Body;
     await repeat?.setup();
     const seeded = await seed(stack);
     const readCommits = (seq: number): RustCommit[] => arm === 'S' || arm === 'R' ?
-      rustCommittedRows(stack, seeded, seq) : committedRows(stack, seeded, arm, seq);
+      rustCommittedRows(stack, seeded, seq, walBreakdown?.withoutMaintenance) : committedRows(stack, seeded, arm, seq);
     const { baseline, client } = await sampleAfterSetup(async () => {
       stack.sql('CREATE EXTENSION IF NOT EXISTS pg_stat_statements;');
       stack.sql(autovacuumSQL);
@@ -56,6 +60,7 @@ export async function runWindow(o: { arm: ProbeArm; p1Rust: boolean; body: Body;
       stack.sql(channelLogSQL(schemaArm, seeded.organization, seeded.channels));
       const checksum = stack.sql(checksumSQL);
       stack.sql(settleSQL);
+      if (walBreakdown) prepareWalArm(stack.sql, walBreakdown.withoutMaintenance);
       const collector = await prepareCollector(stack, seeded, Boolean(repeat));
       if (repeat) verifyRepeatSettings(collector.role.repeat);
       watched = rustValidity ? [...collector.watched, ...rustWatchedRelations(stack, arm)] : collector.watched;
@@ -86,7 +91,8 @@ export async function runWindow(o: { arm: ProbeArm; p1Rust: boolean; body: Body;
         const warmup = await runClient({ ...o.client, name: o.names.warm, seconds: plan.shortWarmup, rate: measuredRate });
         save('warmup.json', warmup);
         checkClient(warmup, plan.shortWarmup * measuredRate);
-        verifyCommits(warmup.attempts, committedRows(stack, seeded, schemaArm, seq), seq);
+        const rows = walBreakdown?.withoutMaintenance ? readCommits(seq) : committedRows(stack, seeded, schemaArm, seq);
+        verifyCommits(warmup.attempts, rows, seq);
         warmupCount = warmup.iterations;
       }
       o.checkActive();
@@ -98,10 +104,12 @@ export async function runWindow(o: { arm: ProbeArm; p1Rust: boolean; body: Body;
       const startSeq = channelSequence(stack, seeded);
       const expected = plan.perChannel + 1 + warmupCount;
       if (startSeq !== expected) throw new Error('Pre-sample sends did not drain to the expected Channel sequence');
+      const relations = walBreakdown && resolveRelations(stack.sql, walBreakdown.withoutMaintenance);
       const counters = beforeWindow(stack, watched);
+      const checkpoint = walBreakdown && walStartCheckpoint(stack.sql, counters.wal.lsn);
       const statsReset = rustValidity ? databaseStatsReset(stack) : '';
-      save('before.json', { ...counters, startSeq, ...(rustValidity && { databaseStatsReset: statsReset }) });
-      return { counters, startSeq, statsReset };
+      save('before.json', { ...counters, startSeq, ...(rustValidity && { databaseStatsReset: statsReset }), ...(relations && { relations }) });
+      return { counters, startSeq, statsReset, relations, checkpoint };
     }, () => {
       const sample = () => runClient({ ...o.client, name: o.names.measured, seconds: plan.seconds, rate: measuredRate, onStart: () => {
         o.onStart();
@@ -113,7 +121,9 @@ export async function runWindow(o: { arm: ProbeArm; p1Rust: boolean; body: Body;
     save('client.json', client);
     const after = await afterWindow(stack, watched, baseline.counters, repeat?.onLog);
     const statsReset = rustValidity ? databaseStatsReset(stack) : '';
-    save('after.json', { ...after, ...(rustValidity && { databaseStatsReset: statsReset }) });
+    const relations = walBreakdown && resolveRelations(stack.sql, walBreakdown.withoutMaintenance);
+    save('after.json', { ...after, ...(rustValidity && { databaseStatsReset: statsReset }), ...(relations && { relations }) });
+    if (baseline.relations && relations) verifyRelations(baseline.relations, relations);
     const commits = readCommits(baseline.startSeq);
     save('commits.json', { rows: commits });
     const traces = tracesFromLogs(appLogs(), Boolean(repeat));
@@ -140,6 +150,13 @@ export async function runWindow(o: { arm: ProbeArm; p1Rust: boolean; body: Body;
         lsnBytesPerVerifiedCommit: walPerCommit(finalWal.lsnBytes, commits.length) },
       statements: statementSummary(arm, statements, commits.length),
       sampledTriggerMs: triggerSummary(after.plans) };
+    if (baseline.relations && baseline.checkpoint && walBreakdown) {
+      const range = { start: baseline.counters.wal.lsn, end: after.wal.lsn };
+      save('relation-wal.json', {
+        arm: walBreakdown.withoutMaintenance ? 'R-without-maintenance' : 'R', body,
+        ...relationWal(stack, range, baseline.checkpoint, baseline.relations, summary.verifiedCommits, summary.terms.total),
+      });
+    }
     repeat?.mark('validationComplete');
     save('summary.json', summary);
     return summary;

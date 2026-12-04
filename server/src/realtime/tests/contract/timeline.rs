@@ -23,7 +23,7 @@ impl Runner {
             )
             .await;
             let items = spec.expect.items.iter().map(|item| match item {
-                TimelineItem::Message { message } => json!({"kind":"message","message":self.records[&(channel, message.created_seq)]}),
+                TimelineItem::Message { message } => json!({"kind":"message","message":crate::test_support::with_empty_reactions(self.records[&(channel, message.created_seq)].clone())}),
                 TimelineItem::Topic { topic } => {
                     let id = &self.topics[&(channel, topic.name.clone())];
                     let first_seq = self.records.iter().filter(|((id_channel, seq), record)| {
@@ -31,7 +31,7 @@ impl Runner {
                     }).map(|((_, seq), _)| *seq).min().unwrap();
                     json!({"kind":"topic","topic":{
                         "id":id,"name":topic.name,"first_seq":first_seq,"last_seq":topic.last_seq,
-                        "message_count":topic.message_count,"latest_message":self.records[&(channel, topic.last_seq)],
+                        "message_count":topic.message_count,"latest_message":crate::test_support::with_empty_reactions(self.records[&(channel, topic.last_seq)].clone()),
                         "read_seq":topic.read_seq,"unread_count":topic.unread_count,"mention_unread_count":0
                     }})
                 }
@@ -54,7 +54,8 @@ impl Runner {
                 .collect();
             let expected = json!({
                 "history_generation":page["history_generation"], "as_of_seq":spec.expect.as_of_seq,
-                "items":items, "has_more":spec.expect.has_more, "authors":{"identities":identities}
+                "observed_seq":self.recorded_position(channel), "items":items, "has_more":spec.expect.has_more,
+                "authors":{"identities":identities}
             });
             if status != spec.expect.status || page != expected {
                 eprintln!(

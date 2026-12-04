@@ -358,6 +358,7 @@ describe('createSearchController', () => {
       data: {
         history_generation: '00000000-0000-4000-8000-000000000515',
         as_of_seq: 10,
+        observed_seq: 10,
         messages: [],
         has_more: false,
       },

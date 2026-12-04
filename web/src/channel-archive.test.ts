@@ -19,7 +19,7 @@ afterEach(() => vi.useRealTimers())
 function client(initial = [a, b]) {
   const rows = new Map(initial.map(channel => [channel.id, channel]))
   const net = fakeNetwork()
-  net.pages.A = ok({ history_generation, as_of_seq: 1, messages: [mentioned(1)], has_more: false })
+  net.pages.A = ok({ history_generation, as_of_seq: 1, observed_seq: 1, messages: [mentioned(1)], has_more: false })
   const options = net.options()
   const activeRows = async () => list([...rows.values()].filter(channel => !channel.archived))
   const listChannels = vi.fn(activeRows)
@@ -275,8 +275,8 @@ it('refreshes the selected archived Channel read baseline after C8 cursor reset'
     c.listArchivedChannels.mockClear()
 
     c.rows.set('A', archived(row({ as_of_seq: 0, unread_count: 0, main_unread_count: 0 })))
-    net.pages.A = ok({ history_generation, as_of_seq: 0, messages: [], has_more: false })
-    net.timelines.A = ok({ authors: { identities: [] }, history_generation, as_of_seq: 0, items: [], has_more: false })
+    net.pages.A = ok({ history_generation, as_of_seq: 0, observed_seq: 0, messages: [], has_more: false })
+    net.timelines.A = ok({ authors: { identities: [] }, history_generation, as_of_seq: 0, observed_seq: 0, items: [], has_more: false })
     net.socket.onClose(1006)
     await vi.advanceTimersByTimeAsync(1000)
     net.socket.onReady()
@@ -302,7 +302,7 @@ it('refreshes the held archived list when a mark-read response leaves the main p
   const c = client([archived(row({ main_unread_count: 3 })), b])
   const { channels, net, session: { unread } } = c
   try {
-    net.pages.A = ok({ history_generation, as_of_seq: 3, messages: [mentioned(1), mentioned(2), mentioned(3)], has_more: false })
+    net.pages.A = ok({ history_generation, as_of_seq: 3, observed_seq: 3, messages: [mentioned(1), mentioned(2), mentioned(3)], has_more: false })
     channels.selectHint('A')
     await vi.advanceTimersByTimeAsync(400)
     net.subscribed('A', 3)
