@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { readFileSync, readdirSync } from 'node:fs'
 import { test } from 'node:test'
-import { prune, run, rustIdle, selectPrunable, type CacheEntry } from './actions-cache-prune.ts'
+import { prune, run } from './actions-cache-prune.ts'
+import { rustIdle, selectPrunable, type CacheEntry } from './actions-cache-prune-selection.ts'
 
 const now = Date.parse('2026-11-24T12:00:00Z')
 const ago = (ms: number) => new Date(now - ms).toISOString()
@@ -52,6 +53,11 @@ test('an entry already gone does not stop the others; any other failure does', (
 })
 
 const minute = 60_000
+const workflows = new URL('../.github/workflows/', import.meta.url)
+const read = (file: string) => readFileSync(new URL(file, workflows), 'utf8')
+const exportJobTimeout = read('docker-cache.yml').match(/^ {4}timeout-minutes: (\d+)$/m)
+assert.ok(exportJobTimeout, 'docker-cache export job must have a timeout')
+const exportWindow = Number(exportJobTimeout[1]) * minute
 const main = 'refs/heads/main'
 const branch = 'refs/heads/other'
 const applyBuildKit = ['--apply', '--apply-buildkit']
@@ -59,16 +65,18 @@ const blob = (accessed: number, ref = main) => entry(`buildkit-blob-${id + 1}`, 
 const index = (created: number, accessed = created, ref = main) =>
   entry(`index-docker-${id + 1}`, created, accessed, ref)
 const exportBlobs = (created: number) =>
-  Array.from({ length: 30 }, (_, i) => blob(created + (i === 29 ? 10 * minute : i * minute / 3)))
+  Array.from({ length: 30 }, (_, i) => blob(created + (i === 29 ? exportWindow : (i + 1) * minute / 3)))
 
-function fakeRun(entries: CacheEntry[], flags: string[]) {
+function fakeRun(entries: CacheEntry[], flags: string[], relisted = entries) {
   const deleted: number[] = []
   const lines: string[] = []
   const path = 'repos/o/r/actions/caches'
+  let listings = 0
   run(flags, args => {
     if (args.includes('--paginate')) {
       assert.deepEqual(args, ['api', '--paginate', '--slurp', `${path}?per_page=100&sort=created_at&direction=desc`])
-      return JSON.stringify([{ actions_caches: entries.slice(0, 2) }, { actions_caches: entries.slice(2) }])
+      const snapshot = listings++ === 0 ? entries : relisted
+      return JSON.stringify([{ actions_caches: snapshot.slice(0, 2) }, { actions_caches: snapshot.slice(2) }])
     }
     const target = args.at(-1)!
     const cacheId = Number(target.slice(path.length + 1))
@@ -76,12 +84,12 @@ function fakeRun(entries: CacheEntry[], flags: string[]) {
     deleted.push(cacheId)
     return ''
   }, 'o/r', line => lines.push(line), () => now)
-  return { deleted, lines }
+  return { deleted, lines, listings }
 }
 
 test('BuildKit deletes only old main blobs before the newest export window and superseded idle main indexes', () => {
   const latest = index(48 * hour)
-  const old = { ...blob(48 * hour + 10 * minute + 1), size_in_bytes: 123 }
+  const old = { ...blob(48 * hour + exportWindow + 1), size_in_bytes: 123 }
   const superseded = { ...index(60 * hour, 30 * hour), size_in_bytes: 456 }
   const entries = [superseded, old, { ...old }, blob(48 * hour - 1), latest, ...exportBlobs(48 * hour),
     index(60 * hour, hour), index(60 * hour, 24 * hour), blob(70 * hour, branch),
@@ -110,6 +118,36 @@ test('BuildKit skips blob pruning with fewer than 30 unique main blobs in the ex
   assert.ok(lines.includes('BuildKit blob pruning skipped (29 blobs in newest export window, need 30)'))
 })
 
+test('BuildKit keeps blobs and superseded indexes with unreadable access times', () => {
+  const latest = index(48 * hour)
+  const unreadableBlob = { ...blob(60 * hour), last_accessed_at: '' }
+  const unreadableIndex = { ...index(60 * hour), last_accessed_at: '' }
+  const old = blob(60 * hour)
+  const { deleted } = fakeRun([latest, unreadableBlob, unreadableIndex, old, ...exportBlobs(48 * hour)], applyBuildKit)
+  assert.deepEqual(deleted, [old.id])
+})
+
+test('BuildKit counts a blob accessed exactly at the newest index time and keeps blobs accessed later', () => {
+  const latest = index(48 * hour)
+  const old = blob(60 * hour)
+  const entries = [latest, old, blob(48 * hour), blob(48 * hour - 1), ...exportBlobs(48 * hour).slice(0, 29)]
+  assert.deepEqual(fakeRun(entries, applyBuildKit).deleted, [old.id])
+})
+
+test('BuildKit re-lists once and skips candidates that disappeared or were accessed again', () => {
+  const kept = [index(48 * hour), ...exportBlobs(48 * hour)]
+  const gone = blob(60 * hour)
+  const touched = index(60 * hour)
+  const old = blob(60 * hour)
+  const superseded = index(60 * hour)
+  const { deleted, lines, listings } = fakeRun([gone, touched, old, superseded, ...kept], applyBuildKit,
+    [{ ...touched, last_accessed_at: ago(0) }, old, superseded, ...kept])
+  assert.equal(listings, 2)
+  assert.deepEqual(deleted, [old.id, superseded.id])
+  assert.ok(lines.includes(`BuildKit skipped id=${gone.id} ${gone.key} (already gone)`))
+  assert.ok(lines.includes(`BuildKit skipped id=${touched.id} ${touched.key} (last_accessed_at changed)`))
+})
+
 test('BuildKit skips all pruning without a main index', () => {
   const { deleted, lines } = fakeRun([index(hour, hour, branch), blob(60 * hour), ...exportBlobs(hour)], applyBuildKit)
   assert.deepEqual(deleted, [])
@@ -136,8 +174,9 @@ test('BuildKit reports counts, bytes and IDs unless both apply flags are set; Ru
   const rustNewest = entry('v0-rust-lint-Linux-x64-e8cccbc8-8973a522', hour, hour)
   const entries = [latest, old, superseded, ...exportBlobs(6 * hour), rustOld, rustNewest]
   for (const flags of [[], ['--apply-buildkit'], ['--apply']]) {
-    const { deleted, lines } = fakeRun(entries, flags)
+    const { deleted, lines, listings } = fakeRun(entries, flags)
     const rustApplied = flags.includes('--apply')
+    assert.equal(listings, 1)
     assert.deepEqual(deleted, rustApplied ? [rustOld.id] : [])
     assert.deepEqual(lines, [
       '35 entries, 0 MiB; superseded 1, 0 MiB',
@@ -151,8 +190,21 @@ test('BuildKit reports counts, bytes and IDs unless both apply flags are set; Ru
   }
 })
 
-const workflows = new URL('../.github/workflows/', import.meta.url)
-const read = (file: string) => readFileSync(new URL(file, workflows), 'utf8')
+test('BuildKit dry-run reporting survives a Rust deletion failure', () => {
+  const old = blob(60 * hour)
+  const rustOld = entry('v0-rust-lint-Linux-x64-e8cccbc8-1e211b3d', 48 * hour, 48 * hour)
+  const rustNewest = entry('v0-rust-lint-Linux-x64-e8cccbc8-8973a522', hour, hour)
+  const entries = [index(6 * hour), old, ...exportBlobs(6 * hour), rustOld, rustNewest]
+  const lines: string[] = []
+  const denied = new Error('gh: Forbidden (HTTP 403)')
+  assert.throws(() => run(['--apply'], args => {
+    if (args.includes('--paginate')) return JSON.stringify([{ actions_caches: entries }])
+    assert.deepEqual(args, ['api', '--method', 'DELETE', `repos/o/r/actions/caches/${rustOld.id}`])
+    throw denied
+  }, 'o/r', line => lines.push(line), () => now), error => error === denied)
+  assert.ok(lines.includes('BuildKit blobs would delete 1 entries, 1 bytes'))
+  assert.ok(lines.includes(`BuildKit candidate id=${old.id} ${old.key} 1 bytes`))
+})
 
 // Keys of the mapping under `parent` (a top-level key), at `indent`, skipping comments and blank lines.
 function childKeys(workflow: string, parent: string, indent: number): string[] {

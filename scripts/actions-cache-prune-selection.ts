@@ -3,7 +3,8 @@ export type CacheEntry = { id: number, key: string, ref: string, size_in_bytes: 
 
 const day = 24 * 3_600_000
 export const rustIdle = day
-const exportWindow = 10 * 60_000
+// Cover the full 30-minute docker-cache.yml job, which touches blobs before creating the index.
+const exportWindow = 30 * 60_000
 const minimumWindowBlobs = 30
 
 function mainEntries(entries: CacheEntry[]): CacheEntry[] {
