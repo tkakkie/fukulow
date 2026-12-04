@@ -13,7 +13,7 @@ import { postgresArgs } from './postgres-settings.ts';
 
 test('the independent Phase A manifest pins sources, settings and registered workloads', () => {
   const {frozen} = loadManifest();
-  assert.equal(frozen.version, 31);
+  assert.equal(frozen.version, 32);
   assert.equal(frozen.postgres.required.autovacuum, 'on');
   assert.deepEqual(frozen.postgres.settings, {max_wal_size: '8GB'});
   assert.deepEqual(postgresArgs, ['-c', 'max_wal_size=8GB']);
@@ -92,7 +92,8 @@ test('v30 preserves the v29 experiment settings and repins the diagnostics chang
 });
 
 test('v31 preserves the v30 experiment settings and repins only MODEL Edit term maintenance', () => {
-  const {version, sourceHashes, ...settings} = loadManifest().frozen;
+  const {version, sourceHashes, ...settings}: ReturnType<typeof loadManifest>['frozen'] =
+    JSON.parse(readSource('load/search-engines/manifest-d3r-churn-v31.json')).frozen;
   const prior: ReturnType<typeof loadManifest>['frozen'] =
     JSON.parse(readSource('load/search-engines/manifest-d3r-churn-v30.json')).frozen;
   const {version: priorVersion, sourceHashes: priorHashes, ...priorSettings} = prior;
@@ -108,6 +109,23 @@ test('v31 preserves the v30 experiment settings and repins only MODEL Edit term 
     productSql,
   ]);
   assert.equal(git('hash-object', '--no-filters', '--', productSql), 'f51a9780b316117bd5d3c6253a1500243895b29b');
+});
+
+test('v32 registers 16 MODEL sessions and repins the diagnostic harness changes', () => {
+  const {version, phases, sourceHashes, ...settings} = loadManifest().frozen;
+  const prior: ReturnType<typeof loadManifest>['frozen'] =
+    JSON.parse(readSource('load/search-engines/manifest-d3r-churn-v31.json')).frozen;
+  const {version: priorVersion, phases: priorPhases, sourceHashes: priorHashes, ...priorSettings} = prior;
+  assert.equal(version, priorVersion + 1);
+  assert.equal(priorPhases.modelSessions, 8);
+  assert.deepEqual(phases, {...priorPhases, modelSessions: 16});
+  assert.deepEqual(settings, priorSettings);
+  const directory = 'load/search-engines/d3r-churn/';
+  assert.deepEqual(sourceHashes.filter(({path}) => path !== `${directory}model-timing.ts`).map(({path}) => path),
+    priorHashes.map(({path}) => path));
+  const priorByPath = new Map(priorHashes.map(({path, sha256}) => [path, sha256]));
+  assert.deepEqual(sourceHashes.filter(({path, sha256}) => priorByPath.get(path) !== sha256).map(({path}) => path),
+    ['design.ts', 'manifest.ts', 'model-timing.ts', 'model.ts', 'report.ts', 'worker.ts'].map(file => directory + file));
 });
 
 test('the merged checkout still uses the pinned product migration and Search inputs', () => verifyProduct());

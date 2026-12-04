@@ -4,9 +4,10 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { Sql } from '../d3r/engine.ts';
 import { literal } from '../seed.ts';
 import { db, full, modelLabel } from './design.ts';
+import { modelTiming, type ModelKind, type ModelTiming } from './model-timing.ts';
 import { withSession } from './session.ts';
 
-type Target = {kind: 'Edit' | 'Delete'; organization: string; message: string};
+type Target = {kind: ModelKind; organization: string; message: string};
 const id = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 export const editTermsPath = 'server/src/messages/search/edit_terms.sql';
 const editTermsSql = readFileSync(new URL(`../../../${editTermsPath}`, import.meta.url), 'utf8');
@@ -105,45 +106,56 @@ async function sessions<T>(container: string, count: number, work: (sql: Sql[]) 
 }
 
 export async function runModel(container: string, targets: Target[], bodies: string[], smoke: boolean,
-  runWindow: (work: (start: number, signal: AbortSignal) => Promise<void>) => Promise<void>) {
+  runWindow: (work: (start: number, signal: AbortSignal) => Promise<void>) => Promise<void>,
+  recordTiming: (timing: ModelTiming) => void) {
   const achieved = {edit: 0, delete: 0, total: 0};
   await sessions(container, smoke ? 1 : full.modelSessions, async connections => {
     await runWindow(async (start, signal) => {
       const available = [...connections];
       const active = new Set<Promise<void>>();
       const errors: unknown[] = [];
+      const timing = smoke ? undefined : modelTiming(start, full.modelSeconds, connections.length);
       let previousSlot = -1;
       const slotMs = 1000 / full.rate;
       try {
-        for (const [index, target] of targets.entries()) {
-          signal.throwIfAborted();
-          if (errors.length) throw errors[0];
-          if (!available.length) await Promise.race(active);
-          if (errors.length) throw errors[0];
-          if (!smoke) {
-            const slot = Math.max(previousSlot + 1, plannedSlot(index, targets.length));
-            const wait = start + slot * slotMs - performance.now();
-            if (wait > 0) await delay(Math.ceil(wait), undefined, {signal});
-            previousSlot = Math.max(slot, Math.floor((performance.now() - start) / slotMs));
-            if (previousSlot >= full.modelSeconds * full.rate) break;
+        try {
+          for (const [index, target] of targets.entries()) {
+            signal.throwIfAborted();
+            if (errors.length) throw errors[0];
+            if (!available.length) await Promise.race(active);
+            if (errors.length) throw errors[0];
+            let completed: ((endedMs: number) => void) | undefined;
+            if (!smoke) {
+              const slot = Math.max(previousSlot + 1, plannedSlot(index, targets.length));
+              const scheduledMs = start + slot * slotMs;
+              const wait = scheduledMs - performance.now();
+              if (wait > 0) await delay(Math.ceil(wait), undefined, {signal});
+              const dispatchedMs = performance.now();
+              previousSlot = Math.max(slot, Math.floor((dispatchedMs - start) / slotMs));
+              if (previousSlot >= full.modelSeconds * full.rate) break;
+              completed = timing?.dispatch(target.kind, scheduledMs, dispatchedMs);
+            }
+            const sql = available.pop()!;
+            const task = (async () => {
+              const result = await sql(modelSql(target, bodies[index % bodies.length]));
+              validateModelResult(target, result);
+              achieved[target.kind === 'Edit' ? 'edit' : 'delete']++;
+              achieved.total++;
+            })().catch(error => { errors.push(error); }).finally(() => {
+              active.delete(task);
+              available.push(sql);
+              completed?.(performance.now());
+            });
+            active.add(task);
           }
-          const sql = available.pop()!;
-          const task = (async () => {
-            const result = await sql(modelSql(target, bodies[index % bodies.length]));
-            validateModelResult(target, result);
-            achieved[target.kind === 'Edit' ? 'edit' : 'delete']++;
-            achieved.total++;
-          })().catch(error => { errors.push(error); }).finally(() => {
-            active.delete(task);
-            available.push(sql);
-          });
-          active.add(task);
+        } finally {
+          await Promise.all(active);
         }
+        if (errors.length) throw errors[0];
+        if (!smoke) await delay(Math.max(1, start + full.modelSeconds * 1000 - performance.now()), undefined, {signal});
       } finally {
-        await Promise.all(active);
+        if (timing) recordTiming(timing.finish(performance.now()));
       }
-      if (errors.length) throw errors[0];
-      if (!smoke) await delay(Math.max(1, start + full.modelSeconds * 1000 - performance.now()), undefined, {signal});
     });
   });
   return {label: modelLabel, achieved, achievedPerSecond: smoke ? null : achieved.total / full.modelSeconds};

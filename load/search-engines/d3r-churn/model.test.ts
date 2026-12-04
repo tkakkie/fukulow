@@ -1,11 +1,24 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { bindEditTerms, modelSql, validateModelResult } from './model.ts';
+import { full } from './design.ts';
+import { bindEditTerms, modelSql, plannedSlot, validateModelResult } from './model.ts';
 
 const target = {organization: 'organization', message: 'message'};
 const edit = {...target, kind: 'Edit'} as const;
 const remove = {...target, kind: 'Delete'} as const;
+
+test('the full MODEL registers 16 sessions and spreads 177,000 targets over the 50/s hour', () => {
+  assert.equal(full.modelSessions, 16);
+  assert.equal(full.rate, 50);
+  assert.equal(full.modelSeconds, 3600);
+  const population = full.rows + full.rate * full.sendSeconds;
+  const targets = Math.floor(population * full.editPercent / 100) + Math.floor(population * full.deletePercent / 100);
+  assert.equal(targets, 177_000);
+  assert.equal(plannedSlot(0, targets), 0);
+  assert.equal(plannedSlot(targets / 2, targets), 90_000);
+  assert.equal(plannedSlot(targets - 1, targets), 179_998);
+});
 
 test('Edit term SQL binding requires every placeholder and rejects unexpected or unbound parameters', () => {
   const values = ['org', 'channel', 'time', 'message', 'terms'] as const;
