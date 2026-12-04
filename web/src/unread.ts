@@ -213,8 +213,8 @@ export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Top
     const tokens = new Map([...channels].filter(([id, c]) => eligible(id, c)).map(([id, c]) => [id, c.token]))
     const r = await request(() => options.api.listChannels(undefined, markChannelsRead([discovering ? 'initial' : 'reconcile'])))
     if (!active() || generation !== epoch || list !== token) return
-    list = undefined
     if (r.ok) {
+      list = undefined
       const blocked = visitBlocked()
       const changed = new Set<string>()
       for (const row of r.data.channels) {
@@ -266,10 +266,30 @@ export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Top
         const c = channels.get(id)
         return c && !c.stopped && c.token === token
       }))
+      const retry = retryable(r) && (discovering || affected.size > 0 || queuedList)
+      // The queued retry also owns baselines first requested during the failed read.
+      if (retry && queuedList) {
+        for (const [id, c] of channels) {
+          if (!c.stopped && !c.main.baseline && accessSnapshot.isCurrent(id)) affected.set(id, c.token)
+        }
+      }
       affected.forEach((_, id) => { getChannel(id).error = true })
+      if (retry) {
+        let retryScope = queuedList ? undefined : affected
+        queuedList = false
+        listTimer = setTimeout(() => { listTimer = undefined; void refresh(retryScope) }, retryDelay(listAttempt++, r))
+        // Keep the request current during notification so listener refreshes join the retry.
+        notify(affected.keys())
+        if (list === token) {
+          if (queuedList) retryScope = undefined
+          queuedList = false
+          list = undefined
+        }
+        return
+      }
+      list = undefined
       notify(affected.keys())
-      if (retryable(r) && (discovering || affected.size > 0)) listTimer = setTimeout(() => { listTimer = undefined; void refresh(affected) }, retryDelay(listAttempt++, r))
-    }
+    } else list = undefined
     if (queuedList) { queuedList = false; void refresh() }
   }
   const needsRecovery = (c: Channel, s: Scope) => s.error || s.recovery !== undefined || (s.baseline !== undefined &&
