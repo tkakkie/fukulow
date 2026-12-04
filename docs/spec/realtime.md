@@ -94,7 +94,7 @@ Check access before admission and again in the fresh read-only snapshot after th
 
 ### Message changes (#160, partly implemented)
 
-Edit/Delete writers remain with #287. [Design rationale](../decisions/messages.md#channels-and-messages)
+[Design rationale](../decisions/messages.md#channels-and-messages)
 
 #### Positions, state and convergence
 
@@ -129,7 +129,8 @@ Edit/Delete writers remain with #287. [Design rationale](../decisions/messages.m
 - Unread and Mention unread reallocate each moved nondeleted other-sender Message using its unchanged creation position and the destination read position. Mention unread also requires accepted identity. Remove source contributions and recompute the Channel aggregate once. A new Topic inherits the access-time baseline, never the Move position. Existing positions remain monotonic/clamped. Move contributes no count and advances no position, but changing scope can raise or lower counts. Unwatched lists reuse #307/O5.
 - Clients consume the Move position live, in replay and in gap fill. Invalidate retained chain state and the affected Channel's held projections, then refetch bounded current-state pages at a covering W. Duplicate/reordered events and stale responses cannot restore moved state. The stage 2 panel action uses the version from the full-chain baseline.
 - Edit preserves creation position, Topic creation order and both Unread and Mention unread, and can refresh the latest excerpt. Delete removes only actual contributions. Neither advances positions. Mutation invalidates count baselines and requires event-W refetch instead of creation-only suffix arithmetic. Duplicate/reordered events and stale equal-W pages cannot restore removed contributions. Reuse O5 for unwatched targets/lost notices with no added poller.
-- Keep current Channel access and mutation rights through COMMIT and on retries. Scope lookups and deny without writes, positions or publication. Readers receive changes under S4. Keep sorted Member/target then grant locks for changes to Mention acceptance.
+- Keep current Channel access and mutation rights through COMMIT and on retries. Owner/Admin need private grants and Guests need public grants. Scope lookups and deny without writes, positions or publication. Readers receive changes under S4. Keep sorted Member/target then grant locks for changes to Mention acceptance. Require authorized controls for each Role/access denial (#515/#141/#287) and each Mention target denial (#152, M6).
+- #515 owns log, generation, receipts and expiry. #141 owns Move. #287 owns Edit/Delete, including rights and Reply acceptance after Delete. Japanese copy follows the [UI rules](../ui.md).
 
 #### Reactions (#629)
 

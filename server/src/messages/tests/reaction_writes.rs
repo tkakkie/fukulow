@@ -5,6 +5,7 @@ use crate::messages::reactions::handlers::ReactionResponse;
 
 mod concurrency;
 mod denials;
+mod locked_access;
 
 struct Fixture {
     pool: PgPool,

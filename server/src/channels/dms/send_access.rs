@@ -62,9 +62,9 @@ pub(crate) async fn send_locks(
     Ok(Some((grants, accepted)))
 }
 
-type Grant = (Uuid, i64, Uuid);
+pub(super) type Grant = (Uuid, i64, Uuid);
 
-async fn lock_members_and_grants(
+pub(super) async fn lock_members_and_grants(
     connection: &mut PgConnection,
     org: Uuid,
     sender: (Uuid, i64),
@@ -87,24 +87,7 @@ async fn lock_members_and_grants(
     Ok((members, grants))
 }
 
-/// The Channel row is already locked. Keep peer eligibility separate from actor
-/// authorization so canonical retries can resolve before the peer verdict.
-pub(crate) async fn lock_reaction_peers(
-    connection: &mut PgConnection,
-    org: Uuid,
-    sender: (Uuid, i64),
-    channel: Uuid,
-    pair: [Uuid; 2],
-) -> Result<Result<(), ApiError>, SendError> {
-    let (members, grants) =
-        lock_members_and_grants(connection, org, sender, channel, &pair).await?;
-    let peer = members
-        .iter()
-        .find(|peer| peer.id != sender.0 && peer.active);
-    Ok(require_peer(peer, &grants))
-}
-
-fn require_peer(
+pub(super) fn require_peer(
     peer: Option<&auth::members::Participant>,
     grants: &[Grant],
 ) -> Result<(), ApiError> {

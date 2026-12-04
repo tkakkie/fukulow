@@ -4,11 +4,12 @@
 use crate::lock_ignoring_poison;
 
 mod bucket;
+mod reaction;
 #[cfg(test)]
-use bucket::MAX_BUCKETS;
-pub use bucket::ReactionLimit;
-pub(super) use bucket::ReactionLimiter;
+pub(super) use bucket::MAX_BUCKETS;
 use bucket::{Buckets, configured_value};
+pub use reaction::ReactionLimit;
+pub(super) use reaction::ReactionLimiter;
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},

@@ -169,7 +169,7 @@ async fn reaction_denies_guest_without_grant_and_accepts_granted_guest(pool: PgP
     }
 }
 
-async fn dm(f: &Fixture, peer: Uuid) -> (Uuid, Uuid) {
+pub(super) async fn dm(f: &Fixture, peer: Uuid) -> (Uuid, Uuid) {
     let response = request(
         &f.app,
         "POST",

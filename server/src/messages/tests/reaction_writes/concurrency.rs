@@ -583,3 +583,46 @@ async fn reaction_and_archive_serialize_in_both_orders_with_inflight_retry(pool:
     .await;
     assert_eq!(f.snapshot().await, before);
 }
+
+#[fukulow_test::test]
+async fn saturated_reaction_limiter_returns_503_without_admitting_writer(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    let delivery = &f.state.message_delivery;
+    let limiter = &delivery.reaction_limiter;
+    // Keep all buckets below full so a new Member cannot reclaim one.
+    for member in 0..crate::messages::limiter::MAX_BUCKETS {
+        limiter
+            .charge((f.org, Uuid::from_u128(member as u128)))
+            .unwrap();
+    }
+    let before = f.snapshot().await;
+    delivery.flush().await;
+    let mut queue = delivery.queue(f.org, (f.actor, 0), 8);
+    queue.subscribe(f.channel);
+    let add = intent(f.actor, "👍", true);
+    let admission = delivery.admission();
+    let reserved: Vec<_> = (0..CHANNEL_QUEUE_CAP)
+        .map(|_| admission.reserve_send(f.org, f.channel).unwrap())
+        .collect();
+    let denied = f.react(&add).await;
+    assert_eq!(denied.headers()[header::RETRY_AFTER], "1");
+    error(
+        denied,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "reaction limiter unavailable",
+    )
+    .await;
+    assert_eq!(f.snapshot().await, before);
+    assert_eq!(admission.queued_sends(), CHANNEL_QUEUE_CAP);
+    drop(reserved);
+    delivery.flush().await;
+    assert!(queue.events.try_recv().is_err());
+
+    limiter.advance(Duration::from_millis(500));
+    assert_eq!(
+        accepted(f.react(&add).await).await.operation_event_seq,
+        Some(2)
+    );
+    delivery.flush().await;
+    assert_eq!(queue.events.try_recv().unwrap().seq, 2);
+}
