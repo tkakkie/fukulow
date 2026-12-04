@@ -34,14 +34,14 @@ test('same-chain navigation preserves cached scroll and list identity and reveal
   }))]
   const base = `/api/v1/orgs/${orgId}/channels/${channelId}`
   const far = messages[8999]!
-  const timeline: components['schemas']['TimelinePage'] = { authors: { identities: [] }, history_generation,
+  const timeline: components['schemas']['TimelineProjection'] = { history_generation,
     as_of_seq: 10_001, observed_seq: 10_001, has_more: false,
     items: [root, far, messages.at(-1)!].map(message => ({ kind: 'message', message })),
   }
-  await page.route(url => url.pathname === `/api/v1/orgs/${orgId}/startup` &&
+  await page.route(url => url.pathname === `/api/v1/orgs/${orgId}/initial-timeline` &&
     url.searchParams.get('channel_id') === channelId, async route => {
     const response = await secretSafe(() => route.fetch())
-    const data = await secretSafe(() => response.json()) as components['schemas']['StartupResponse']
+    const data = await secretSafe(() => response.json()) as components['schemas']['InitialTimelineResponse']
     data.timeline!.page = timeline
     await route.fulfill({ response, json: data })
   })

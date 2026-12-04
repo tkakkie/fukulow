@@ -52,40 +52,71 @@ for (const fallback of [false, true]) for (const denial of ['private Channel non
       expect(sent.status()).toBe(201)
       const message = await sent.json() as components['schemas']['Message']
       const viewerPage = await context.newPage()
-      const releaseOwner = await holdWasm(ownerPage)
-      const releaseViewer = await holdWasm(viewerPage)
+      const releaseOwner = fallback ? () => {} : await holdWasm(ownerPage)
+      const releaseViewer = fallback ? () => {} : await holdWasm(viewerPage)
       const path = `/o/${org}/c/${id}`
       const timeline = `${history}/timeline`
       const startup = `${base}/startup`
-      const read = fallback ? timeline : startup
-      const response = (page: Page) => page.waitForResponse(r => new URL(r.url()).pathname === read, { timeout: 5_000 })
+      const initial = `${base}/initial-timeline`
+      const listOnly = (url: URL) => url.pathname === startup && url.searchParams.get('timeline') === 'false'
+      const initialRead = (url: URL) => url.pathname === initial && url.searchParams.get('channel_id') === id
+      const selectedRead = fallback ? (url: URL) => url.pathname === timeline : initialRead
+      const response = (page: Page, matches: (url: URL) => boolean) =>
+        page.waitForResponse(r => r.request().method() === 'GET' && matches(new URL(r.url())), { timeout: 5_000 })
+      const selectedUrl = `${initial}?channel_id=${id}`
+      const listUrl = `${startup}?timeline=false`
       if (fallback) {
         for (const page of [ownerPage, viewerPage]) {
-          await page.route(url => url.pathname === startup, route => route.fulfill({ status: 503, json: { error: 'unavailable' } }))
+          await page.route(initialRead, route => route.fulfill({ status: 503, json: { error: 'unavailable' } }))
         }
       }
       try {
-        const authorized = response(ownerPage)
-        await ownerPage.goto(path)
-        const control = await authorized
-        expect(control.status()).toBe(200)
-        const data = await control.json()
-        expect(fallback ? data : data.timeline.page).toMatchObject({ items: [{ kind: 'message', message: { id: message.id, body: name } }] })
+        const [control] = await Promise.all([response(ownerPage, selectedRead), ownerPage.goto(path)])
+        const expectedPage = { items: [{ kind: 'message', message: { id: message.id, body: name } }] }
+        if (fallback) {
+          expect(control.status()).toBe(200)
+          expect(await control.json()).toMatchObject(expectedPage)
+        }
+        const initialControl = fallback ? await secretSafe(() => owner.get(selectedUrl)) : control
+        expect(initialControl.status()).toBe(200)
+        const data = await initialControl.json() as components['schemas']['InitialTimelineResponse']
+        expect(data.timeline?.page).toMatchObject(expectedPage)
 
         const lostMembership = denial === 'lost Organization Membership'
         if (lostMembership) {
-          // Commit the Membership loss after the successful Organization check, before the selected read hits the server.
-          await viewerPage.route(url => url.pathname === read, async route => {
+          // L and T race /me. Revoke once after /me succeeds and before issuing either real read.
+          const checked = response(viewerPage, url => url.pathname === `${base}/me`)
+          const revoked = checked.then(async result => {
+            expect(result.status()).toBe(200)
             const deactivated = await secretSafe(() => owner.post(`${base}/members/${viewer}/deactivate`))
             expect(deactivated.ok()).toBe(true)
+          })
+          await viewerPage.route(url => selectedRead(url) || (!fallback && listOnly(url)), async route => {
+            await revoked
             await route.continue()
-          }, { times: 1 })
+          })
         }
-        const denied = response(viewerPage)
-        await viewerPage.goto(path)
-        const result = await denied
-        expect(result.status()).toBe(404)
-        expect(await result.json()).toEqual({ error: lostMembership ? 'organization_unavailable' : 'channel not found' })
+        const [result, list] = await Promise.all([
+          response(viewerPage, selectedRead),
+          fallback ? undefined : response(viewerPage, listOnly),
+          viewerPage.goto(path),
+        ])
+        const expectedError = { error: lostMembership ? 'organization_unavailable' : 'channel not found' }
+        const timelineResults = fallback ? [result, await secretSafe(() => viewerPage.request.get(selectedUrl))] : [result]
+        for (const denied of timelineResults) {
+          expect(denied.status()).toBe(404)
+          expect(await denied.json()).toEqual(expectedError)
+        }
+        const listResult = list ?? await secretSafe(() => viewerPage.request.get(listUrl))
+        if (lostMembership) {
+          expect(listResult.status()).toBe(404)
+          expect(await listResult.json()).toEqual(expectedError)
+        } else {
+          expect(listResult.status()).toBe(200)
+          const listed = await listResult.json() as components['schemas']['StartupResponse']
+          expect(listed.timeline).toBeNull()
+          expect(listed.channel_list.channels.some(channel => channel.id === id)).toBe(false)
+        }
         releaseOwner(); releaseViewer()
         await expect(ownerPage.getByRole('article').filter({ hasText: name })).toBeVisible()
         await expect(viewerPage.getByText(lostMembership ? 'この組織は利用できません。' : 'このチャンネルは利用できません。', { exact: true })).toBeVisible()

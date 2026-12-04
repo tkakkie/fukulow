@@ -1,5 +1,5 @@
 import { completeCountFields } from './unread-counts'
-import { createActivity, createActivityTarget, type ActivityTarget } from './activity'
+import { createActivity, createActivityTarget, supersededRead, type ActivityTarget } from './activity'
 import { createNavigationTargets } from './navigation-targets'
 import { createSearchAnchor, SEARCH_WINDOW_LIMIT } from './search-anchor'
 import { createDefaultSearchSource } from './search-source'
@@ -8,10 +8,11 @@ import { createChannelAccess } from './channel-access'
 import { createChannelCreation } from './channel-creation'
 import { createChannelMembers } from './channel-members'
 import type { MemberListAccess } from './members'
-import { createChannels, markChannelsRead, type ChannelsApi } from './channels'
+import { createChannels, markChannelsRead, markPerformance, STARTUP_MARKS, type ChannelsApi } from './channels'
 import { accessOutcome } from './core-wasm'
 import { createDms, dmsApi, type Dms, type DmsApi } from './dms'
 import type { InitialTimeline } from './initial-timeline'
+import type { StartupChannels } from './startup-read'
 import { createMoveChain, type MoveChainApi } from './move-chain'
 import { repliesApi, type RepliesApi } from './replies'
 import { createReplyCounts, type ReplyCountsApi } from './reply-counts'
@@ -23,17 +24,16 @@ import { topicsApi, type TopicsApi } from './topics'
 import { unreadApi, type UnreadApi } from './unread'
 import { createUnreadSync } from './unread-sync'
 
-export async function startInitialChannels(organizationId: string, accountSignal: AbortSignal) {
+export async function startInitialChannels(organizationId: string, accountSignal: AbortSignal, fallback = false) {
   const request = new AbortController()
-  const abort = () => request.abort()
-  accountSignal.addEventListener('abort', abort, { once: true })
+  const signal = AbortSignal.any([accountSignal, request.signal])
   // Match the Channel list deadline while there is no session controller.
-  const timeout = setTimeout(abort, 10_000)
+  const timeout = setTimeout(() => request.abort(), 10_000)
   try {
-    return await api.listChannels(organizationId, undefined, request.signal, undefined, markChannelsRead(['initial']))
+    return await api.listChannels(organizationId, undefined, signal, undefined,
+      markChannelsRead(fallback ? ['initial', 'startup-fallback'] : ['initial']))
   } finally {
     clearTimeout(timeout)
-    accountSignal.removeEventListener('abort', abort)
   }
 }
 
@@ -56,9 +56,17 @@ export type SessionOptions = {
   accountSignal?: AbortSignal
   channelsApi?: ChannelsApi
   /** The first ordinary Channel list may already be in flight when the core starts. */
-  initialChannels?: ReturnType<typeof api.listChannels>
+  initialChannels?: StartupChannels
   initialTimeline?: InitialTimeline
   initialChannelHint?(): string | null
+  staged?: {
+    selectedId: string | null
+    timeline?: Pick<api.InitialTimelineSnapshot, 'channel_id' | 'channel'>
+    historyGeneration?: string
+    historyConflict?: boolean
+    defaultChannel: boolean
+  }
+  connectGate?: Promise<void>
   onTimelineAuthors?(identities: api.DisplayIdentity[]): void
   topicsApi?: TopicsApi
   replyCountsApi?: ReplyCountsApi
@@ -119,7 +127,12 @@ export function createSession(options: SessionOptions) {
     mainReadSeq: id => unread.activityMainCoverage(id),
     topicReadSeq: (id, topic) => unread.activityTopicCoverage(id, topic),
     // Subscribe rechecks Channel access (C9) and Organization Membership (C10) after the startup snapshot.
-    ready: () => { dms?.ready(); sections.ready() },
+    ready: () => {
+      if (options.staged && !activityReady) markPerformance(STARTUP_MARKS.socketReady)
+      activityReady = true
+      dms?.ready()
+      sections.ready()
+    },
     read: notice => {
       if (notice.topic_id !== null) topics.activityTopicRead(notice.channel_id, notice.topic_id, notice.read_seq)
       unread.activityRead(notice.channel_id, notice.topic_id, notice.read_seq, true)
@@ -153,8 +166,10 @@ export function createSession(options: SessionOptions) {
   const unreadSource = options.unreadApi ?? unreadApi(organizationId, () => history?.get().historyGeneration)
   const topicComposition = createTopicSync({ ...options.sync, activity, channelAccess, selfId: options.selfId, organizationId,
     accountSignal: options.accountSignal,
+    connectGate: options.connectGate ?? options.sync?.connectGate,
     isDm, isKnownOrdinary: id => isKnownOrdinary(id), initialTimeline: options.initialTimeline,
     onTimelineAuthors: options.onTimelineAuthors,
+    onInitialReadPosition: (channel, readSeq, asOfSeq) => unread.seedMainEntry(channel, readSeq, asOfSeq),
     api: { listChannelEvents: (channel, query) => observe(() => timeline.listChannelEvents(channel, query)),
       listMessages: (channel, query) => observe(() => timeline.listMessages(channel, query)),
       sendMessage: (channel, body) => timeline.sendMessage(channel, body) },
@@ -247,16 +262,25 @@ export function createSession(options: SessionOptions) {
   let watched: string | null = null
   const { listArchivedChannels, getChannel, updateChannel } = source
   let initialChannels = options.initialChannels
-  const readChannels = (signal?: AbortSignal, readId?: string) => options.channelsApi ? source.listChannels(signal, readId) : unreadSource.listChannels(signal, readId)
-  function listChannels(signal?: AbortSignal, readId?: string) {
+  let activityReady = false
+  let listSuperseded = false
+  const readChannels = (signal?: AbortSignal, readId?: string) =>
+    observe(() => options.channelsApi ? source.listChannels(signal, readId) : unreadSource.listChannels(signal, readId))
+  function loadInitial(signal: AbortSignal) {
     const initial = initialChannels
     initialChannels = undefined
-    return observe(() => initial ? initial.then(result => {
-      if (signal?.aborted && result.ok) return { ok: false, kind: 'network' } as const
-      if (result.ok && sync.observeHistoryResult({ kind: 'prefetched', ...api.readHistoryGeneration(result.data) },
-        undefined, accessLifetime()) === 'stale') return readChannels(signal, markChannelsRead(['reconcile']))
-      return result
-    }) : readChannels(signal, readId))
+    return initial?.then(async result => {
+      if (result === supersededRead) {
+        listSuperseded = true
+        return result
+      }
+      if (result.ok) {
+        if (signal.aborted) return { ok: false, kind: 'network' } as const
+        const history = sync.observeHistoryResult({ kind: 'prefetched', ...api.readHistoryGeneration(result.data) }, undefined, accessLifetime())
+        if (history === 'stale' || options.staged?.historyConflict) return readChannels(signal, markChannelsRead(['reconcile']))
+      }
+      return observe(() => Promise.resolve(result))
+    })
   }
   const hasUnread = (row: api.Channel): row is api.UnreadChannel => 'as_of_seq' in row && completeCountFields(row)
   const restoreUnwatchedAccess = (id: string) => {
@@ -264,7 +288,7 @@ export function createSession(options: SessionOptions) {
   }
   const channels = createChannels(
     {
-      listChannels,
+      listChannels: readChannels,
       createChannel: body => observe(() => source.createChannel(body)),
       listArchivedChannels: listArchivedChannels && ((signal, readId) => observe(() => listArchivedChannels(signal, readId))),
       getChannel: getChannel && ((id, signal) => observe(() => getChannel(id, signal))),
@@ -291,6 +315,14 @@ export function createSession(options: SessionOptions) {
     },
     {
       initialHint: options.initialChannelHint,
+      staged: options.staged,
+      loadInitial,
+      waitForReady: () => listSuperseded && !activityReady,
+      onDefaultDrift: id => {
+        options.initialTimeline?.discard(id)
+        channelAccess.revoke(id)
+        void sync.channelUnavailable(id)
+      },
       canOpen: (id, existingOpen) => !isDm(id) && sync.get().channels[id]?.state !== 'unavailable' && (existingOpen || !channelAccess.isBlocked(id)),
       verifyOrdinary: (id, signal) => observe(() => topicSource.listTopics(id, { limit: 1 }, signal)),
       unavailable: id => { void sync.channelUnavailable(id) },
@@ -306,7 +338,6 @@ export function createSession(options: SessionOptions) {
         return state.connected && state.connection !== null ? state.connection : null
       },
       coversUnread: rows => rows.every(row => !hasUnread(row) || unread.activityCoversListBaseline(row)),
-      hasInitialChannels: () => initialChannels !== undefined,
     },
   )
   let listAccess: MemberListAccess = options.initialRole ?? 'guest'
@@ -478,7 +509,7 @@ export function createSession(options: SessionOptions) {
     const entry = memberControllers.get(change.channelId)
     if (entry) reconcileMemberEntry(change.channelId, entry)
   })
-  const stopFollowing = channels.subscribe(() => {
+  function followSelection() {
     const id = channels.get().selectedId
     if (id === watched) return
     options.initialTimeline?.select(id)
@@ -486,12 +517,22 @@ export function createSession(options: SessionOptions) {
     watched = id
     dms?.trackSelection(id)
     if (id !== null) void sync.watch(id)
-  })
+  }
+  const stopFollowing = channels.subscribe(followSelection)
   const searchSource = createDefaultSearchSource(organizationId, {
     onEnded: notifyEnded,
     onUnavailable: terminate,
   })
   void sync.start()
+  // T has already been authorized. Establish its generation before the list can
+  // classify itself, even if the Timeline bootstrap is still publishing rows.
+  if (options.staged?.historyGeneration) {
+    sync.observeHistoryResult({ kind: 'success', generation: options.staged.historyGeneration }, sync.historyIssue(), 'current')
+  }
+  if (options.staged?.historyConflict) {
+    sync.observeHistoryResult({ kind: 'failure', status: 409, error: 'history_generation_changed' }, sync.historyIssue(), 'current')
+  }
+  followSelection()
   void channels.ensure()
   sections.hold()
   return {
