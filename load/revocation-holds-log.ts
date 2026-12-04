@@ -1,5 +1,5 @@
 // #668 server log reader: measurement-target events and the 60 s metrics and pool events.
-import { numericLogFields } from './pool-stats-schema.ts';
+import { numericLogFields, poolStatsLabel } from './pool-stats-schema.ts';
 import type { PoolSample, SendRecord } from './revocation-burst-judgment.ts';
 import { parsePermitSample, type NoticePermitSample } from './revocation-holds-permits.ts';
 import type { HoldsSample } from './revocation-holds-judgment.ts';
@@ -52,7 +52,9 @@ export function readLogLine(log: ServerLog, line: string, at: number) {
       log.sendBuffers.push({ peerPort, effective });
     }
   }
-  if (f.event === 'pool_stats') log.pool.push({ at, fields: numeric, wallMs: wallMs(event.timestamp) });
+  if (f.event === 'pool_stats' && poolStatsLabel(f) === 'general') {
+    log.pool.push({ at, fields: numeric, wallMs: wallMs(event.timestamp) });
+  }
   if (f.event === 'metrics') {
     const wall = event.target === 'fukulow' ? wallMs(event.timestamp) : undefined;
     log.metrics.push({ at, fields: numeric, ...(wall === undefined ? {} : { wallMs: wall }) });

@@ -72,7 +72,7 @@ try {
   if (mode === 'recorded') assertPinned(args => command('git', args), harnessCommit!);
   meta.harness = Object.fromEntries(['load/signin-owner-burst.ts', 'load/signin-owner-burst-config.ts', 'load/signin-owner-burst-locks.ts',
     'load/signin-owner-burst-judgment.ts', 'load/signin-owner-burst-report.ts', 'load/signin-owner-burst-workload.ts', 'load/signin-owner-judgment.ts', 'load/signin-summary.ts',
-    'load/signin-owner-burst-aggregate.ts', 'load/app-evidence.ts', 'load/proxy-target.ts', 'load/compose.yml',
+    'load/signin-owner-burst-aggregate.ts', 'load/app-evidence.ts', 'load/pool-stats-schema.ts', 'load/proxy-target.ts', 'load/compose.yml',
     'load/harness-core/stages.ts', 'load/harness-core/host.ts']
     .map(path => [path, createHash('sha256').update(readFileSync(path)).digest('hex')]));
   let server: ReturnType<typeof resolveServer>;

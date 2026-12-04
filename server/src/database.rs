@@ -4,6 +4,7 @@ pub(crate) mod generic_plan;
 mod owner;
 mod pool;
 mod ready;
+mod scoped_checkout;
 mod stats;
 mod transaction;
 
@@ -30,6 +31,7 @@ pub use owner::{
     validate_server_version,
 };
 pub(crate) use ready::ready;
+pub use scoped_checkout::ScopedCheckout;
 pub(crate) use transaction::detached_query;
 pub use transaction::read_only;
 use transaction::{Access, Discard, transaction};

@@ -52,7 +52,8 @@ async fn periodic_samples_are_one_second_apart_and_logs_have_only_safe_fields() 
         for (i, event) in events.iter().enumerate() {
             let fields = event["fields"].as_object().unwrap();
             assert_eq!(fields["event"], "pool_stats");
-            assert_eq!(fields["version"], 2);
+            assert_eq!(fields["version"], 3);
+            assert_eq!(fields["pool"], "general");
             assert_eq!(fields["peak_counts_valid"], true);
             assert_eq!(fields["watermark_bins_json"], "[]");
             let started = fields["sample_started_unix_ms"].as_u64().unwrap();
@@ -65,6 +66,7 @@ async fn periodic_samples_are_one_second_apart_and_logs_have_only_safe_fields() 
             let mut expected = vec![
                 "event",
                 "version",
+                "pool",
                 "coverage",
                 "uncovered_paths",
                 "interval_ms",
@@ -112,6 +114,7 @@ async fn periodic_samples_are_one_second_apart_and_logs_have_only_safe_fields() 
             for (name, value) in fields {
                 if ![
                     "event",
+                    "pool",
                     "coverage",
                     "uncovered_paths",
                     "peak_counts_valid",
