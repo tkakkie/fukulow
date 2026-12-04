@@ -23,7 +23,7 @@ export function retentionClient() {
     markRead: async (scope, body) => { marks.push({ scope, ...body }); return ok({ ...body, history_generation: '00000000-0000-4000-8000-000000000515' }) },
     getTopicSummary: async (_channel, topic) => {
       const b = baselines.get(topic)!
-      return ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: b.asOfSeq, topic: b.summary })
+      return ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: b.asOfSeq, observed_seq: b.asOfSeq, topic: b.summary })
     },
   }
   // Only the upstream observations/lifecycle used by Unread are implemented by this test double.

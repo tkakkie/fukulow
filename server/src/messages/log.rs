@@ -9,7 +9,7 @@ use super::{
 use sqlx::{PgConnection, PgPool, Row, postgres::PgRow};
 use uuid::Uuid;
 
-use fukulow_api::{MessageMoveEvent, MessageStateKind, ServerEvent};
+use fukulow_api::{MessageMoveEvent, MessageReactionEvent, MessageStateKind, ServerEvent};
 
 #[derive(Clone, Debug, serde::Serialize)]
 #[serde(transparent)]
@@ -26,6 +26,7 @@ pub(crate) struct ChannelEvent {
 pub(super) enum Payload {
     Create(Message),
     Move(MessageMoveEvent),
+    Reaction(MessageReactionEvent),
 }
 
 impl ChannelEvent {
@@ -53,6 +54,7 @@ impl ChannelEvent {
                 message,
             },
             Payload::Move(event) => ServerEvent::Move(event),
+            Payload::Reaction(event) => ServerEvent::Reaction(event),
         }
     }
 
@@ -139,13 +141,14 @@ fn page_sql(channel: usize, authorized: bool) -> String {
         r#"WITH candidates AS (
             (SELECT organization_id, channel_id, seq AS event_seq, 'create'::text AS kind,
                 NULL::uuid AS message_id, NULL::uuid AS source_topic_id,
-                NULL::uuid AS destination_topic_id, NULL::uuid AS operation_id
+                NULL::uuid AS destination_topic_id, NULL::uuid AS operation_id,
+                NULL::uuid AS actor_member_id, NULL::text AS emoji, NULL::boolean AS present
              FROM messages
              WHERE organization_id=$1 AND channel_id=${channel} AND seq>${after} AND seq<=${through} {access}
              ORDER BY seq LIMIT (${limit}+1))
             UNION ALL
             (SELECT organization_id, channel_id, event_seq, kind, message_id,
-                source_topic_id, destination_topic_id, operation_id
+                source_topic_id, destination_topic_id, operation_id, sender, emoji, present
              FROM channel_log
              WHERE organization_id=$1 AND channel_id=${channel} AND event_seq>${after} AND event_seq<=${through} {access}
              ORDER BY event_seq LIMIT (${limit}+1))
@@ -153,16 +156,33 @@ fn page_sql(channel: usize, authorized: bool) -> String {
         ), log_page AS MATERIALIZED (
             SELECT *, lead(event_seq) OVER (ORDER BY event_seq) = event_seq AS duplicate
             FROM candidates ORDER BY event_seq LIMIT ${limit}
+        ), targets AS (
+            SELECT DISTINCT message_id AS id, channel_id FROM log_page WHERE kind='reaction'
+        ), reaction_states AS MATERIALIZED (
+            SELECT t.id, m.reactions_version, m.deleted,
+                CASE WHEN NOT m.deleted THEN {reaction_counts} END AS reactions
+            FROM targets t CROSS JOIN LATERAL (
+                SELECT reactions_version, deleted FROM messages
+                WHERE organization_id=$1 AND id=t.id AND channel_id=t.channel_id OFFSET 0
+            ) m
         )
         SELECT l.event_seq,l.duplicate,l.kind,l.message_id,l.source_topic_id,l.destination_topic_id,l.operation_id,
-            l.channel_id AS log_channel_id,{message_columns}
+            l.actor_member_id,l.emoji,l.present,l.channel_id AS log_channel_id,
+            m.reactions_version AS creation_reactions_version,{message_columns},
+            s.reactions_version AS current_reactions_version, s.deleted AS reaction_deleted,
+            CASE WHEN l.kind='reaction' THEN s.reactions
+                 WHEN m.reactions_version > 0 AND NOT m.deleted THEN COALESCE(s.reactions, {creation_counts})
+            END AS reactions
         FROM log_page l LEFT JOIN LATERAL (
             SELECT * FROM messages
             WHERE organization_id=l.organization_id AND channel_id=l.channel_id AND seq=l.event_seq AND l.kind='create'
             OFFSET 0
         ) m ON true
+        LEFT JOIN reaction_states s ON s.id=CASE l.kind WHEN 'reaction' THEN l.message_id WHEN 'create' THEN m.id END
         ORDER BY l.event_seq"#,
-        message_columns = REPLAY_MESSAGE_COLUMNS.as_str()
+        message_columns = REPLAY_MESSAGE_COLUMNS.as_str(),
+        reaction_counts = super::reactions::read::replay_counts_sql("t.id"),
+        creation_counts = super::reactions::read::replay_counts_sql("m.id"),
     )
 }
 
@@ -189,7 +209,16 @@ pub(super) fn hydrate(
         }
         let event = match row.try_get::<&str, _>("kind")? {
             "create" if row.try_get::<Option<i64>, _>("seq")? == Some(position) => {
-                ChannelEvent::create(message_from_row(&row)?)
+                let mut message = message_from_row(&row)?;
+                if !message.deleted {
+                    let version = row.try_get("creation_reactions_version")?;
+                    if version > 0 {
+                        message.reactions_version = Some(version);
+                        message.reactions =
+                            Some(row.try_get::<sqlx::types::Json<_>, _>("reactions")?.0);
+                    }
+                }
+                ChannelEvent::create(message)
             }
             "move" => ChannelEvent::moved(MessageMoveEvent {
                 event_type: fukulow_api::MessageEventType::Message,
@@ -203,6 +232,7 @@ pub(super) fn hydrate(
                 destination_topic_id: row.try_get("destination_topic_id")?,
                 operation_id: row.try_get("operation_id")?,
             }),
+            "reaction" => hydrate_reaction(&row, position)?,
             _ => return Err(crate::database::InternalError::Invariant),
         };
         messages.push(event);
@@ -212,6 +242,41 @@ pub(super) fn hydrate(
         return Err(crate::database::InternalError::Invariant);
     }
     Ok(messages)
+}
+
+fn hydrate_reaction(
+    row: &PgRow,
+    position: i64,
+) -> Result<ChannelEvent, crate::database::InternalError> {
+    let reactions_version = row.try_get("current_reactions_version")?;
+    if reactions_version < position {
+        return Err(crate::database::InternalError::Invariant);
+    }
+    let deleted = row.try_get("reaction_deleted")?;
+    let event = MessageReactionEvent {
+        event_type: fukulow_api::MessageEventType::Message,
+        kind: fukulow_api::ReactionEventKind::Reaction,
+        history_generation: row.try_get("history_generation")?,
+        channel_id: row.try_get("log_channel_id")?,
+        seq: position,
+        message_id: row.try_get("message_id")?,
+        actor_member_id: row.try_get("actor_member_id")?,
+        emoji: row.try_get("emoji")?,
+        present: row.try_get("present")?,
+        operation_id: row.try_get("operation_id")?,
+        reactions_version,
+        deleted,
+        reactions: if deleted {
+            None
+        } else {
+            Some(row.try_get::<sqlx::types::Json<_>, _>("reactions")?.0)
+        },
+    };
+    Ok(ChannelEvent {
+        seq: position,
+        channel_id: event.channel_id,
+        payload: Payload::Reaction(event),
+    })
 }
 
 pub(super) fn replay_page_sql() -> String {

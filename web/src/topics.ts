@@ -1008,7 +1008,13 @@ export function createTopics(sync: Sync, options: {
       if (sync.get().channels[channel]?.latest !== request) return { ok: false, kind: 'network' }
       const last = result.data.items.at(-1)
       const message = last?.kind === 'message' ? last.message : last?.topic.latest_message
-      return { ok: true, data: { history_generation: result.data.history_generation, as_of_seq: result.data.as_of_seq, messages: message ? [message] : [], has_more: false } }
+      return { ok: true, data: {
+        history_generation: result.data.history_generation,
+        as_of_seq: result.data.as_of_seq,
+        observed_seq: result.data.observed_seq,
+        messages: message ? [message] : [],
+        has_more: false,
+      } }
     },
     async loadList(channel: string, restarted = false): Promise<void> {
       const w = getWindow(channel), p = w.list

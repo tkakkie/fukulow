@@ -8,7 +8,7 @@ import { flush } from './sync-test-helpers'
 
 const generation = '00000000-0000-4000-8000-000000000515'
 const list: ChannelList = { history_generation: generation, channels: [] }
-const page: TimelinePage = { history_generation: generation, as_of_seq: 7, items: [], has_more: false, authors: { identities: [] } }
+const page: TimelinePage = { history_generation: generation, as_of_seq: 7, observed_seq: 7, items: [], has_more: false, authors: { identities: [] } }
 const success = { ok: true, data: { channel_list: list, timeline: null } } as const
 const timeline = { ok: true, data: { timeline: {
   channel_id: 'c', channel: { name: 'General', kind: 'channel', archived: false }, page, authors: page.authors, read_seq: page.as_of_seq,

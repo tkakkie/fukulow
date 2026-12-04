@@ -38,7 +38,7 @@ function startupClient() {
     main_mention_unread_count: 1 - readSeq, mention_unread_count: 1 - readSeq,
   })] })
   const net = fakeNetwork()
-  net.pages[channelId] = ok({ history_generation, as_of_seq: 1, has_more: false, messages: [
+  net.pages[channelId] = ok({ history_generation, as_of_seq: 1, observed_seq: 1, has_more: false, messages: [
     { ...message, mentions: [{ member_id: 'me', name: 'Reader' }] },
   ] })
   vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {

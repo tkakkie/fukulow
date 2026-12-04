@@ -36,7 +36,7 @@ page AS MATERIALIZED (
     ORDER BY last_seq DESC LIMIT $7
 )
 SELECT access.visible, w.as_of_seq, p.first_seq, p.last_seq,
-    p.message_count, p.read_seq, p.unread_count, mc.mention_unread_count, t.name, {message_columns}
+    p.message_count, p.read_seq, p.unread_count, mc.mention_unread_count, t.name, {message_columns}, m.reactions_version
 FROM access CROSS JOIN w LEFT JOIN page p ON true
 LEFT JOIN messages m ON m.organization_id = $1 AND m.channel_id = $4 AND m.seq = p.last_seq
 LEFT JOIN topics t ON t.organization_id = $1 AND t.channel_id = $4 AND t.id = p.topic_id

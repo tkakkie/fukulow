@@ -64,6 +64,7 @@ const channelList = (ids: string[], gen = generation): ChannelList => ({
 const projection = (channelId: string, seq: number, gen = generation): InitialTimelineSnapshot['page'] => ({
   history_generation: gen,
   as_of_seq: seq,
+  observed_seq: seq,
   has_more: false,
   items: seq > 0 ? [{ kind: 'message', message: record(seq, channelId) }] : [],
 })

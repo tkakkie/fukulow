@@ -396,7 +396,8 @@ fn move_contract_shares_the_message_envelope_without_a_message_body() {
         schemas["MessageEvent"]["allOf"][0]["oneOf"],
         json!([
             {"$ref":"#/components/schemas/MessageStateEvent"},
-            {"$ref":"#/components/schemas/MessageMoveEvent"}
+            {"$ref":"#/components/schemas/MessageMoveEvent"},
+            {"$ref":"#/components/schemas/MessageReactionEvent"}
         ])
     );
     assert_eq!(schemas["MoveEventKind"]["enum"], json!(["move"]));

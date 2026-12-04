@@ -176,7 +176,7 @@ async fn lost_caller_revision_never_borrows_reactivated_authority_or_canonical_b
                 .await["messages"]
                 .as_array()
                 .unwrap()
-                .contains(&sent)
+                .contains(&crate::test_support::with_empty_reactions(sent.clone()))
         );
         let retry = f.send(&f.at, c, active_key).await;
         assert_eq!(retry.status(), StatusCode::CREATED);

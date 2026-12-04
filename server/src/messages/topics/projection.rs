@@ -18,7 +18,7 @@ use crate::{
     channels,
     messages::{
         MessageError, admission, authors::AuthorIdentities, check_visibility, history, mentions,
-        no_store_json, reject_dm_topics_scoped, row::message_from_row,
+        no_store_json, reactions, reject_dm_topics_scoped,
     },
 };
 
@@ -122,7 +122,7 @@ SELECT access.visible, $5 AS as_of_seq, p.first_seq, p.last_seq,
     p.message_count - tail.message_count AS message_count, p.read_seq,
     CASE WHEN p.last_seq IS NOT NULL THEN GREATEST(uc.unread_count, 0) END AS unread_count,
     uc.unread_count < 0 AS count_drift, mc.mention_unread_count, p.name,
-    m.id, m.channel_id, m.seq, m.version, m.deleted, m.client_message_id,
+    m.id, m.channel_id, m.seq, m.version, m.deleted, m.client_message_id, m.reactions_version,
     m.sender, m.body, m.topic_id, m.reply_to_id AS reply_to, m.reply_root_id,
     to_char(m.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at
 FROM access LEFT JOIN page_positions p ON true
@@ -169,8 +169,7 @@ ORDER BY p.last_seq {order}
 }
 
 struct Projection {
-    history_generation: Uuid,
-    w: i64,
+    window: history::Window,
     items: Vec<TimelineItem>,
     has_more: bool,
 }
@@ -192,17 +191,9 @@ async fn read<T>(
         query.history_generation,
         query.as_of_seq,
         async |_| Ok(()),
-        async |tx: &mut sqlx::PgConnection, history_generation, w| {
-            let projection = read_page(
-                tx,
-                auth,
-                channel,
-                &query,
-                topics_only,
-                topic,
-                (history_generation, w),
-            )
-            .await?;
+        async |tx: &mut sqlx::PgConnection, window| {
+            let projection =
+                read_page(tx, auth, channel, &query, topics_only, topic, window).await?;
             finish(tx, projection).await
         },
     )
@@ -220,7 +211,7 @@ async fn read_page(
     query: &ListProjectionQuery,
     topics_only: bool,
     topic: Option<Uuid>,
-    (history_generation, w): (Uuid, i64),
+    window: history::Window,
 ) -> Result<Projection, MessageError> {
     let organization = auth.identity.organization.organization_id;
     let newer = query.after_position.is_some();
@@ -237,18 +228,29 @@ async fn read_page(
         .bind(auth.identity.member.id)
         .bind(auth.membership_revision)
         .bind(channel)
-        .bind(w)
+        .bind(window.as_of_seq)
         .bind(query.after_position.or(query.before_position))
         .bind(i64::from(limit) + 1)
         .bind(topics_only)
         .bind(topic)
         .fetch_all(&mut *tx)
         .await?;
-    decode_page(history_generation, &rows, limit, newer)
+    let mut page = decode_page(window, &rows, limit, newer)?;
+    reactions::read::hydrate(
+        tx,
+        organization,
+        auth.identity.member.id,
+        page.items.iter_mut().map(|item| match item {
+            TimelineItem::Message { message } => message,
+            TimelineItem::Topic { topic } => &mut topic.latest_message,
+        }),
+    )
+    .await?;
+    Ok(page)
 }
 
 fn decode_page(
-    history_generation: Uuid,
+    window: history::Window,
     rows: &[sqlx::postgres::PgRow],
     limit: u16,
     newer: bool,
@@ -257,7 +259,6 @@ fn decode_page(
         .first()
         .ok_or(crate::database::InternalError::Invariant)?;
     check_visibility(first.try_get::<Option<bool>, _>("visible")?)?;
-    let w: i64 = first.try_get("as_of_seq")?;
     let mut items = Vec::new();
     for row in rows {
         if row.try_get::<Option<Uuid>, _>("id")?.is_none() {
@@ -266,7 +267,7 @@ fn decode_page(
         if row.try_get::<bool, _>("count_drift")? {
             tracing::error!(target: "fukulow", event = "unread_count_drift");
         }
-        let message = message_from_row(row)?;
+        let message = reactions::read::message_with_version(row)?;
         items.push(match message.topic_id {
             None => TimelineItem::Message { message },
             Some(id) => TimelineItem::Topic {
@@ -290,8 +291,7 @@ fn decode_page(
         items.reverse();
     }
     Ok(Projection {
-        history_generation,
-        w,
+        window,
         items,
         has_more,
     })
@@ -336,8 +336,9 @@ pub(in crate::messages) async fn read_initial_page(
 impl From<Projection> for TimelineProjection {
     fn from(projection: Projection) -> Self {
         Self {
-            history_generation: projection.history_generation,
-            as_of_seq: projection.w,
+            history_generation: projection.window.generation,
+            as_of_seq: projection.window.as_of_seq,
+            observed_seq: projection.window.observed_seq,
             items: projection.items,
             has_more: projection.has_more,
         }
@@ -414,8 +415,9 @@ pub async fn list_topics(
         })
         .collect();
     Ok(no_store_json(TopicPage {
-        history_generation: p.history_generation,
-        as_of_seq: p.w,
+        history_generation: p.window.generation,
+        as_of_seq: p.window.as_of_seq,
+        observed_seq: p.window.observed_seq,
         topics,
         has_more: p.has_more,
     }))
@@ -461,8 +463,9 @@ pub async fn topic_summary(
         return Err(MessageError::TopicNotFound);
     };
     Ok(no_store_json(TopicSummaryResponse {
-        history_generation: p.history_generation,
-        as_of_seq: p.w,
+        history_generation: p.window.generation,
+        as_of_seq: p.window.as_of_seq,
+        observed_seq: p.window.observed_seq,
         topic,
     }))
 }

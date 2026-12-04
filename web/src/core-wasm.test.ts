@@ -78,7 +78,7 @@ it.each([1, 7, 8])('preserves first-match prior identity for duplicate ids and r
   core.step({
     type: 'history_result',
     request: 1,
-    page: { history_generation: first.history_generation, as_of_seq: 20, messages: initialMessages, has_more: false },
+    page: { history_generation: first.history_generation, as_of_seq: 20, observed_seq: 20, messages: initialMessages, has_more: false },
   })
   const initial = core.get().channels.A.messages
   expect(initial).toHaveLength(2 + fillers.length)
@@ -112,7 +112,7 @@ it.each([1, 7, 8])('preserves first-match prior identity for duplicate ids and r
   core.step({
     type: 'history_result',
     request: 2,
-    page: { history_generation: first.history_generation, as_of_seq: 20, messages: step2Messages, has_more: false },
+    page: { history_generation: first.history_generation, as_of_seq: 20, observed_seq: 20, messages: step2Messages, has_more: false },
   })
   expect(core.get().channels.A.messages[0]).toBe(priorFirst)
   expect(core.get().channels.A.messages[1]).toBe(priorSecond)
@@ -144,7 +144,7 @@ it.each([1, 7, 8])('preserves first-match prior identity for duplicate ids and r
   core.step({
     type: 'history_result',
     request: 3,
-    page: { history_generation: first.history_generation, as_of_seq: 20, messages: step3Messages, has_more: false },
+    page: { history_generation: first.history_generation, as_of_seq: 20, observed_seq: 20, messages: step3Messages, has_more: false },
   })
   expect(core.get().channels.A.messages[0]).toBe(priorFirst)
   expect(core.get().channels.A.messages[1]).toBe(incomingSecond)
@@ -174,7 +174,7 @@ it.each([1, 7, 8])('preserves first-match prior identity for duplicate ids and r
     type: 'history_result',
     request: 4,
     refreshMentionNames: true,
-    page: { history_generation: first.history_generation, as_of_seq: 20, messages: step4Messages, has_more: false },
+    page: { history_generation: first.history_generation, as_of_seq: 20, observed_seq: 20, messages: step4Messages, has_more: false },
   })
   expect(core.get().channels.A.messages[0]).toBe(refreshedFirst)
   expect(core.get().channels.A.messages[0]).not.toBe(priorFirst)
@@ -200,7 +200,7 @@ it('uses find for 7 inserted Messages and a prior Map for 8 inserted Messages ac
   core.step({
     type: 'history_result',
     request: 1,
-    page: { history_generation: seed[0].history_generation, as_of_seq: 8, messages: seed, has_more: false },
+    page: { history_generation: seed[0].history_generation, as_of_seq: 8, observed_seq: 8, messages: seed, has_more: false },
   })
   const prior = core.get().channels.A.messages
 
@@ -225,7 +225,7 @@ it('uses find for 7 inserted Messages and a prior Map for 8 inserted Messages ac
   core.step({
     type: 'history_result',
     request: 2,
-    page: { history_generation: seed[0].history_generation, as_of_seq: 8, messages: sevenCopies, has_more: false },
+    page: { history_generation: seed[0].history_generation, as_of_seq: 8, observed_seq: 8, messages: sevenCopies, has_more: false },
   })
   expect(findSpy7).toHaveBeenCalledTimes(7)
   for (let i = 0; i < 7; i++) expect(core.get().channels.A.messages[i]).toBe(prior[i])
@@ -251,7 +251,7 @@ it('uses find for 7 inserted Messages and a prior Map for 8 inserted Messages ac
   core.step({
     type: 'history_result',
     request: 3,
-    page: { history_generation: seed[0].history_generation, as_of_seq: 8, messages: eightCopies, has_more: false },
+    page: { history_generation: seed[0].history_generation, as_of_seq: 8, observed_seq: 8, messages: eightCopies, has_more: false },
   })
   expect(findSpy8).not.toHaveBeenCalled()
   for (let i = 0; i < 8; i++) expect(core.get().channels.A.messages[i]).toBe(prior[i])

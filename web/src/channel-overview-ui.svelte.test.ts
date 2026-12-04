@@ -698,7 +698,7 @@ describe('Archived Channel read-only notice and disabled composers', () => {
       // 2. ReplyPanel in an archived channel: shows read-only notice, disables Reply composer, keeps history readable
       const net = fakeNetwork()
       const msg = record(1, 'arch-1')
-      net.pages['arch-1'] = ok({ history_generation, as_of_seq: 1, messages: [msg], has_more: false })
+      net.pages['arch-1'] = ok({ history_generation, as_of_seq: 1, observed_seq: 1, messages: [msg], has_more: false })
       const session = createSession({
         selfId: 'me',
         organizationId: 'org',
@@ -708,6 +708,7 @@ describe('Archived Channel read-only notice and disabled composers', () => {
           listReplyChain: async () => ok({
             history_generation,
             as_of_seq: 1,
+            observed_seq: 1,
             root_id: msg.id,
             chain_version: 1,
             messages: [msg],

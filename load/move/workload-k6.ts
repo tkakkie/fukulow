@@ -160,7 +160,7 @@ export function replay() {
     try { e = JSON.parse(String((event as { data?: unknown }).data)) as ServerEvent; }
     catch { finish('otherErrors'); return; }
     if (e.type === 'error') { finish('otherErrors'); return; }
-    if (e.type === 'message' && (e.kind === 'move' ? e.channel_id : e.message.channel_id) === data.chain.channel) {
+    if (e.type === 'message' && (e.kind === 'move' || e.kind === 'reaction' ? e.channel_id : e.message.channel_id) === data.chain.channel) {
       seen.push(e.seq);
       kinds.push(e.kind);
     }

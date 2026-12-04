@@ -196,7 +196,10 @@ async fn unresolved_commit_reconnect_storm_leaves_pool_headroom_for_other_organi
                 assert_eq!(sent["created_seq"], seq);
                 let page = http_json(address, token, channel, None).await;
                 assert_eq!(page["messages"].as_array().unwrap().len(), seq as usize);
-                assert_eq!(page["messages"][seq as usize - 1], sent);
+                assert_eq!(
+                    page["messages"][seq as usize - 1],
+                    crate::test_support::with_empty_reactions(sent)
+                );
             })
             .await
             .expect("unrelated HTTP read/write must obtain a pool connection within 2s");
@@ -544,7 +547,10 @@ async fn repeated_send_transaction_timeouts_clear_residue_and_preserve_other_org
                     let seq = probes + 1;
                     assert_eq!(sent["created_seq"], seq);
                     let page = http_json(address, &foreign_token, foreign_channel, None).await;
-                    assert_eq!(page["messages"][seq as usize - 1], sent);
+                    assert_eq!(
+                        page["messages"][seq as usize - 1],
+                        crate::test_support::with_empty_reactions(sent)
+                    );
                     let mut socket = connect_at(address, &foreign_token).await;
                     subscribe(&mut socket, foreign_channel, seq).await;
                     ready(&mut socket, foreign_channel, seq).await;
@@ -835,6 +841,9 @@ async fn watermark_timing_callers(pool: PgPool) {
         reply_to: None,
         reply_root_id: None,
         mentions: None,
+        reactions: None,
+        my_reactions: None,
+        reactions_version: None,
     };
     f.state.message_delivery.inject_live(
         f.organization,

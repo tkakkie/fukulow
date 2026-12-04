@@ -21,7 +21,7 @@ it.each(['U', 'T'] as const)('an awaited Unread summary survives the topic windo
     void c.topics.loadTopic('A', opened)
     await flush()
     expect(signal.aborted).toBe(false)
-    late.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 12, topic: summary('U', 12, 4) }))
+    late.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 12, observed_seq: 12, topic: summary('U', 12, 4) }))
     const result = await pending
     expect(result.ok && result.data.topic.id).toBe('U')
     expect(c.topicsApi.getTopicSummary).toHaveBeenCalledOnce()
@@ -41,7 +41,7 @@ it('an Unread summary joins a window summary read already in flight instead of f
     const pending = c.topics.activitySummary('A', 'U').finally(() => { settled = true })
     await flush()
     expect(settled).toBe(false)
-    late.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 12, topic: summary('U', 12, 4) }))
+    late.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 12, observed_seq: 12, topic: summary('U', 12, 4) }))
     const result = await pending
     await windowRead
     expect(result.ok && result.data.topic.id).toBe('U')
@@ -86,7 +86,7 @@ it('stale cached activitySummary waits for an in-flight load and returns the fre
     await flush()
     expect(settled).toBe(false)
     expect(c.topicsApi.getTopicSummary).toHaveBeenCalledOnce()
-    first.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 11, topic: { ...summary('T', 11, 4), read_seq: 2 } }))
+    first.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 11, observed_seq: 11, topic: { ...summary('T', 11, 4), read_seq: 2 } }))
     const result = await pending
     await inFlight
     expect(result.ok && result.data.as_of_seq).toBe(11)
@@ -113,11 +113,11 @@ it('stale cached activitySummary waits through a stale in-flight load for the on
     await flush()
     expect(settled).toBe(false)
     expect(c.topicsApi.getTopicSummary).toHaveBeenCalledOnce()
-    first.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 10, topic: { ...summary('T', 10, 3), read_seq: 1 } }))
+    first.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 10, observed_seq: 10, topic: { ...summary('T', 10, 3), read_seq: 1 } }))
     await flush()
     expect(settled).toBe(false)
     expect(c.topicsApi.getTopicSummary).toHaveBeenCalledTimes(2)
-    second.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 11, topic: { ...summary('T', 11, 4), read_seq: 2 } }))
+    second.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 11, observed_seq: 11, topic: { ...summary('T', 11, 4), read_seq: 2 } }))
     const result = await pending
     await inFlight
     expect(result.ok && result.data.as_of_seq).toBe(11)
@@ -145,11 +145,11 @@ it.each([
     const pending = c.topics.activitySummary('A', 'T', 2).finally(() => { settled = true })
     await flush()
     expect(settled).toBe(false)
-    first.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 10, topic: { ...summary('T', 10, 3), read_seq: 1 } }))
+    first.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 10, observed_seq: 10, topic: { ...summary('T', 10, 3), read_seq: 1 } }))
     await flush()
     expect(settled).toBe(false)
     expect(c.topicsApi.getTopicSummary).toHaveBeenCalledTimes(2)
-    second.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: asOfSeq, topic: { ...summary('T', asOfSeq, 4), read_seq: readSeq } }))
+    second.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: asOfSeq, observed_seq: asOfSeq, topic: { ...summary('T', asOfSeq, 4), read_seq: readSeq } }))
     const result = await pending
     await inFlight
     expect(result).toEqual({ ok: false, kind: 'network' })
@@ -201,7 +201,7 @@ it('stale cached activitySummary without an in-flight load issues a single fetch
   try {
     await c.boot()
     c.event(11, 'T')
-    c.topicsApi.getTopicSummary.mockResolvedValueOnce(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 10, topic: { ...summary('T', 10, 3), read_seq: 0 } }))
+    c.topicsApi.getTopicSummary.mockResolvedValueOnce(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 10, observed_seq: 10, topic: { ...summary('T', 10, 3), read_seq: 0 } }))
     const result = await c.topics.activitySummary('A', 'T')
     expect(result).toEqual({ ok: false, kind: 'network' })
     await vi.advanceTimersByTimeAsync(1_000)
@@ -225,7 +225,7 @@ it('evicted Topic Unread resolves under continuous unrelated Channel traffic (#9
     queueMicrotask(() => {
       const next = ++seq
       socket.onEvent({ type: 'message', kind: 'create', seq: next, message: { ...msg(next, null), sender: 'other' } })
-      pending.resolve(ok({ history_generation: gen, as_of_seq: snapshotW, topic: { ...summary('T', 2, 1, 1), read_seq: 1, unread_count: 1, mention_unread_count: 0 } }))
+      pending.resolve(ok({ history_generation: gen, as_of_seq: snapshotW, observed_seq: snapshotW, topic: { ...summary('T', 2, 1, 1), read_seq: 1, unread_count: 1, mention_unread_count: 0 } }))
     })
     return pending.promise
   })
@@ -235,15 +235,15 @@ it('evicted Topic Unread resolves under continuous unrelated Channel traffic (#9
     channelsApi: { listChannels: async () => ok({ history_generation: gen, channels: [row({ as_of_seq: 410, unread_count: 1 })] }), createChannel: async () => ({ ok: false, kind: 'network' }) },
     topicsApi: {
       getTopicSummary,
-      listTimeline: async () => ok({ authors: { identities: [] }, history_generation: gen, as_of_seq: 410, has_more: true, items: fullMain }),
-      listTopics: async () => ok({ history_generation: gen, as_of_seq: 410, has_more: false, topics: [] }),
-      listTopicMessages: async () => ok({ history_generation: gen, as_of_seq: 410, messages: [msg(2, 'T')], has_more: false }),
+      listTimeline: async () => ok({ authors: { identities: [] }, history_generation: gen, as_of_seq: 410, observed_seq: 410, has_more: true, items: fullMain }),
+      listTopics: async () => ok({ history_generation: gen, as_of_seq: 410, observed_seq: 410, has_more: false, topics: [] }),
+      listTopicMessages: async () => ok({ history_generation: gen, as_of_seq: 410, observed_seq: 410, messages: [msg(2, 'T')], has_more: false }),
     },
     sync: {
       connect(h) { socket = h; return { send() {}, close() {} } },
       api: {
         listChannelEvents: async () => ({ ok: false, kind: 'network' }),
-        listMessages: async () => ok({ history_generation: gen, as_of_seq: 410, messages: [msg(410, null)], has_more: false }),
+        listMessages: async () => ok({ history_generation: gen, as_of_seq: 410, observed_seq: 410, messages: [msg(410, null)], has_more: false }),
         sendMessage: async () => ({ ok: false, kind: 'network' }),
       },
     },
@@ -272,23 +272,23 @@ it('transient snapshot_expired on Edit does not terminally stop Topic Unread (#9
   const first = held<Result<import('./api').TopicSummaryResponse>>()
   const getTopicSummary = vi.fn<() => Promise<Result<import('./api').TopicSummaryResponse>>>()
     .mockReturnValueOnce(first.promise)
-    .mockResolvedValue(ok({ history_generation: gen, as_of_seq: 12, topic: { ...summary('T', 10, 2, 0), unread_count: 2, mention_unread_count: 0 } }))
+    .mockResolvedValue(ok({ history_generation: gen, as_of_seq: 12, observed_seq: 12, topic: { ...summary('T', 10, 2, 0), unread_count: 2, mention_unread_count: 0 } }))
   const session = createSession({
     selfId: 'me',
     onEnded() {},
     channelsApi: { listChannels: async () => ok({ history_generation: gen, channels: [row({ as_of_seq: 11, unread_count: 2 })] }), createChannel: async () => ({ ok: false, kind: 'network' }) },
     topicsApi: {
       getTopicSummary,
-      listTimeline: async () => ok({ authors: { identities: [] }, history_generation: gen, as_of_seq: 11, has_more: false, items: [{ kind: 'topic', topic: { ...summary('T', 10, 2, 0), unread_count: 2, mention_unread_count: 0 } }] }),
-      listTopics: async () => ok({ history_generation: gen, as_of_seq: 11, has_more: false, topics: [{ ...summary('T', 10, 2, 0), unread_count: 2, mention_unread_count: 0 }] }),
-      listTopicMessages: async () => ok({ history_generation: gen, as_of_seq: 11, messages: [msg(10, 'T')], has_more: false }),
+      listTimeline: async () => ok({ authors: { identities: [] }, history_generation: gen, as_of_seq: 11, observed_seq: 11, has_more: false, items: [{ kind: 'topic', topic: { ...summary('T', 10, 2, 0), unread_count: 2, mention_unread_count: 0 } }] }),
+      listTopics: async () => ok({ history_generation: gen, as_of_seq: 11, observed_seq: 11, has_more: false, topics: [{ ...summary('T', 10, 2, 0), unread_count: 2, mention_unread_count: 0 }] }),
+      listTopicMessages: async () => ok({ history_generation: gen, as_of_seq: 11, observed_seq: 11, messages: [msg(10, 'T')], has_more: false }),
     },
     sync: {
       random: () => 0,
       connect(h) { socket = h; return { send() {}, close() {} } },
       api: {
         listChannelEvents: async () => ({ ok: false, kind: 'network' }),
-        listMessages: async () => ok({ history_generation: gen, as_of_seq: 11, messages: [msg(10, 'T')], has_more: false }),
+        listMessages: async () => ok({ history_generation: gen, as_of_seq: 11, observed_seq: 11, messages: [msg(10, 'T')], has_more: false }),
         sendMessage: async () => ({ ok: false, kind: 'network' }),
       },
     },
@@ -301,7 +301,7 @@ it('transient snapshot_expired on Edit does not terminally stop Topic Unread (#9
     // An Edit at seq 12 invalidates the W=11 baseline and causes read() to synthesize 409 snapshot_expired.
     socket.onEvent({ type: 'message', kind: 'edit', seq: 12, message: { ...msg(10, 'T'), version: 12, body: 'edited' } })
     await flush()
-    first.resolve(ok({ history_generation: gen, as_of_seq: 11, topic: { ...summary('T', 10, 2, 0), unread_count: 2, mention_unread_count: 0 } }))
+    first.resolve(ok({ history_generation: gen, as_of_seq: 11, observed_seq: 11, topic: { ...summary('T', 10, 2, 0), unread_count: 2, mention_unread_count: 0 } }))
     await inFlight; await flush()
     expect(session.unread.get('A').topics.T?.stopped).toBe(false)
     await vi.advanceTimersByTimeAsync(2_000)
@@ -324,22 +324,22 @@ it('joined summary read flushes a queued read-position notice and updates evicte
   const first = held<Result<import('./api').TopicSummaryResponse>>()
   const getTopicSummary = vi.fn<() => Promise<Result<import('./api').TopicSummaryResponse>>>()
     .mockReturnValueOnce(first.promise)
-    .mockResolvedValueOnce(ok({ history_generation: gen, as_of_seq: 411, topic: { ...summary('T', 2, 1, 0), read_seq: 2, unread_count: 0, mention_unread_count: 0 } }))
+    .mockResolvedValueOnce(ok({ history_generation: gen, as_of_seq: 411, observed_seq: 411, topic: { ...summary('T', 2, 1, 0), read_seq: 2, unread_count: 0, mention_unread_count: 0 } }))
   const session = createSession({
     selfId: 'me',
     onEnded() {},
     channelsApi: { listChannels: async () => ok({ history_generation: gen, channels: [row({ as_of_seq: 410, unread_count: 1 })] }), createChannel: async () => ({ ok: false, kind: 'network' }) },
     topicsApi: {
       getTopicSummary,
-      listTimeline: async () => ok({ authors: { identities: [] }, history_generation: gen, as_of_seq: 410, has_more: true, items: fullMain }),
-      listTopics: async () => ok({ history_generation: gen, as_of_seq: 410, has_more: false, topics: [] }),
-      listTopicMessages: async () => ok({ history_generation: gen, as_of_seq: 410, messages: [msg(2, 'T')], has_more: false }),
+      listTimeline: async () => ok({ authors: { identities: [] }, history_generation: gen, as_of_seq: 410, observed_seq: 410, has_more: true, items: fullMain }),
+      listTopics: async () => ok({ history_generation: gen, as_of_seq: 410, observed_seq: 410, has_more: false, topics: [] }),
+      listTopicMessages: async () => ok({ history_generation: gen, as_of_seq: 410, observed_seq: 410, messages: [msg(2, 'T')], has_more: false }),
     },
     sync: {
       connect(h) { socket = h; return { send() {}, close() {} } },
       api: {
         listChannelEvents: async () => ({ ok: false, kind: 'network' }),
-        listMessages: async () => ok({ history_generation: gen, as_of_seq: 410, messages: [msg(410, null)], has_more: false }),
+        listMessages: async () => ok({ history_generation: gen, as_of_seq: 410, observed_seq: 410, messages: [msg(410, null)], has_more: false }),
         sendMessage: async () => ({ ok: false, kind: 'network' }),
       },
     },
@@ -357,7 +357,7 @@ it('joined summary read flushes a queued read-position notice and updates evicte
     expect(getTopicSummary).toHaveBeenCalledOnce()
     socket.onEvent({ type: 'message', kind: 'create', seq: 411, message: { ...msg(411, null), sender: 'other' } })
     socket.onEvent({ type: 'read_position_changed', channel_id: 'A', topic_id: 'T', read_seq: 2 })
-    first.resolve(ok({ history_generation: gen, as_of_seq: 410, topic: { ...summary('T', 2, 1, 1), read_seq: 1, unread_count: 1, mention_unread_count: 0 } }))
+    first.resolve(ok({ history_generation: gen, as_of_seq: 410, observed_seq: 410, topic: { ...summary('T', 2, 1, 1), read_seq: 1, unread_count: 1, mention_unread_count: 0 } }))
     await initial; await flush()
     await vi.advanceTimersByTimeAsync(200); await flush()
     expect(getTopicSummary).toHaveBeenCalledTimes(2)
@@ -381,22 +381,22 @@ it('pruning an evicted Topic with no active Topic window does not cancel a pendi
   const getTopicSummary = vi.fn<() => Promise<Result<import('./api').TopicSummaryResponse>>>()
     .mockReturnValueOnce(first.promise)
     .mockReturnValueOnce(second.promise)
-    .mockResolvedValueOnce(ok({ history_generation: gen, as_of_seq: 412, topic: { ...summary('T', 3, 2, 0), read_seq: 3, unread_count: 0, mention_unread_count: 0 } }))
+    .mockResolvedValueOnce(ok({ history_generation: gen, as_of_seq: 412, observed_seq: 412, topic: { ...summary('T', 3, 2, 0), read_seq: 3, unread_count: 0, mention_unread_count: 0 } }))
   const session = createSession({
     selfId: 'me',
     onEnded() {},
     channelsApi: { listChannels: async () => ok({ history_generation: gen, channels: [row({ as_of_seq: 410, unread_count: 1 })] }), createChannel: async () => ({ ok: false, kind: 'network' }) },
     topicsApi: {
       getTopicSummary,
-      listTimeline: async () => ok({ authors: { identities: [] }, history_generation: gen, as_of_seq: 410, has_more: true, items: fullMain }),
-      listTopics: async () => ok({ history_generation: gen, as_of_seq: 410, has_more: false, topics: [] }),
-      listTopicMessages: async () => ok({ history_generation: gen, as_of_seq: 410, messages: [msg(2, 'T'), msg(3, 'T')], has_more: false }),
+      listTimeline: async () => ok({ authors: { identities: [] }, history_generation: gen, as_of_seq: 410, observed_seq: 410, has_more: true, items: fullMain }),
+      listTopics: async () => ok({ history_generation: gen, as_of_seq: 410, observed_seq: 410, has_more: false, topics: [] }),
+      listTopicMessages: async () => ok({ history_generation: gen, as_of_seq: 410, observed_seq: 410, messages: [msg(2, 'T'), msg(3, 'T')], has_more: false }),
     },
     sync: {
       connect(h) { socket = h; return { send() {}, close() {} } },
       api: {
         listChannelEvents: async () => ({ ok: false, kind: 'network' }),
-        listMessages: async () => ok({ history_generation: gen, as_of_seq: 410, messages: [msg(410, null)], has_more: false }),
+        listMessages: async () => ok({ history_generation: gen, as_of_seq: 410, observed_seq: 410, messages: [msg(410, null)], has_more: false }),
         sendMessage: async () => ({ ok: false, kind: 'network' }),
       },
     },
@@ -413,11 +413,11 @@ it('pruning an evicted Topic with no active Topic window does not cancel a pendi
     await flush()
     socket.onEvent({ type: 'message', kind: 'create', seq: 411, message: { ...msg(411, null), sender: 'other' } })
     socket.onEvent({ type: 'read_position_changed', channel_id: 'A', topic_id: 'T', read_seq: 2 })
-    first.resolve(ok({ history_generation: gen, as_of_seq: 410, topic: { ...summary('T', 3, 2, 2), read_seq: 1, unread_count: 2, mention_unread_count: 0 } }))
+    first.resolve(ok({ history_generation: gen, as_of_seq: 410, observed_seq: 410, topic: { ...summary('T', 3, 2, 2), read_seq: 1, unread_count: 2, mention_unread_count: 0 } }))
     await initial; await flush()
     // A second read-position notice arrives while the flushed follow-up is in flight.
     socket.onEvent({ type: 'read_position_changed', channel_id: 'A', topic_id: 'T', read_seq: 3 })
-    second.resolve(ok({ history_generation: gen, as_of_seq: 411, topic: { ...summary('T', 3, 2, 1), read_seq: 2, unread_count: 1, mention_unread_count: 0 } }))
+    second.resolve(ok({ history_generation: gen, as_of_seq: 411, observed_seq: 411, topic: { ...summary('T', 3, 2, 1), read_seq: 2, unread_count: 1, mention_unread_count: 0 } }))
     await flush()
     // Demand is now released and a live Message triggers pruneActivity before the 200ms debounce fires.
     socket.onEvent({ type: 'message', kind: 'create', seq: 412, message: { ...msg(412, null), sender: 'other' } })
@@ -449,23 +449,23 @@ for (const failureKind of ['network', '429'] as const) {
       .mockReturnValueOnce(first.promise)
       .mockReturnValueOnce(second.promise)
       .mockResolvedValueOnce(thirdFailure)
-      .mockResolvedValueOnce(ok({ history_generation: gen, as_of_seq: 412, topic: { ...summary('T', 3, 2, 0), read_seq: 3, unread_count: 0, mention_unread_count: 0 } }))
+      .mockResolvedValueOnce(ok({ history_generation: gen, as_of_seq: 412, observed_seq: 412, topic: { ...summary('T', 3, 2, 0), read_seq: 3, unread_count: 0, mention_unread_count: 0 } }))
     const session = createSession({
       selfId: 'me',
       onEnded() {},
       channelsApi: { listChannels: async () => ok({ history_generation: gen, channels: [row({ as_of_seq: 410, unread_count: 1 })] }), createChannel: async () => ({ ok: false, kind: 'network' }) },
       topicsApi: {
         getTopicSummary,
-        listTimeline: async () => ok({ authors: { identities: [] }, history_generation: gen, as_of_seq: 410, has_more: true, items: fullMain }),
-        listTopics: async () => ok({ history_generation: gen, as_of_seq: 410, has_more: false, topics: [] }),
-        listTopicMessages: async () => ok({ history_generation: gen, as_of_seq: 410, messages: [msg(2, 'T'), msg(3, 'T')], has_more: false }),
+        listTimeline: async () => ok({ authors: { identities: [] }, history_generation: gen, as_of_seq: 410, observed_seq: 410, has_more: true, items: fullMain }),
+        listTopics: async () => ok({ history_generation: gen, as_of_seq: 410, observed_seq: 410, has_more: false, topics: [] }),
+        listTopicMessages: async () => ok({ history_generation: gen, as_of_seq: 410, observed_seq: 410, messages: [msg(2, 'T'), msg(3, 'T')], has_more: false }),
       },
       sync: {
         random: () => 0.5,
         connect(h) { socket = h; return { send() {}, close() {} } },
         api: {
           listChannelEvents: async () => ({ ok: false, kind: 'network' }),
-          listMessages: async () => ok({ history_generation: gen, as_of_seq: 410, messages: [msg(410, null)], has_more: false }),
+          listMessages: async () => ok({ history_generation: gen, as_of_seq: 410, observed_seq: 410, messages: [msg(410, null)], has_more: false }),
           sendMessage: async () => ({ ok: false, kind: 'network' }),
         },
       },
@@ -480,11 +480,11 @@ for (const failureKind of ['network', '429'] as const) {
       await flush()
       socket.onEvent({ type: 'message', kind: 'create', seq: 411, message: { ...msg(411, null), sender: 'other' } })
       socket.onEvent({ type: 'read_position_changed', channel_id: 'A', topic_id: 'T', read_seq: 2 })
-      first.resolve(ok({ history_generation: gen, as_of_seq: 410, topic: { ...summary('T', 3, 2, 2), read_seq: 1, unread_count: 2, mention_unread_count: 0 } }))
+      first.resolve(ok({ history_generation: gen, as_of_seq: 410, observed_seq: 410, topic: { ...summary('T', 3, 2, 2), read_seq: 1, unread_count: 2, mention_unread_count: 0 } }))
       await initial; await flush()
       // Second notice arrives during the joined follow-up (request #2).
       socket.onEvent({ type: 'read_position_changed', channel_id: 'A', topic_id: 'T', read_seq: 3 })
-      second.resolve(ok({ history_generation: gen, as_of_seq: 411, topic: { ...summary('T', 3, 2, 1), read_seq: 2, unread_count: 1, mention_unread_count: 0 } }))
+      second.resolve(ok({ history_generation: gen, as_of_seq: 411, observed_seq: 411, topic: { ...summary('T', 3, 2, 1), read_seq: 2, unread_count: 1, mention_unread_count: 0 } }))
       await flush()
       // Unread caller has returned at position 2; 200ms debounce fires request #3 which fails with network/429.
       await vi.advanceTimersByTimeAsync(200); await flush()
@@ -544,23 +544,23 @@ it('delayed background summary below local confirmed read position does not hide
   const markTopicRead = vi.spyOn(api, 'markTopicRead').mockResolvedValue(ok({ history_generation: gen, read_seq: 4 }))
   let socket!: import('./realtime').RealtimeHandlers
   const getTopicSummary = vi.fn<() => Promise<Result<import('./api').TopicSummaryResponse>>>()
-    .mockResolvedValueOnce(ok({ history_generation: gen, as_of_seq: 410, topic: { ...summary('T', 4, 3, 1), read_seq: 3, unread_count: 1, mention_unread_count: 0 } }))
-    .mockResolvedValueOnce(ok({ history_generation: gen, as_of_seq: 411, topic: { ...summary('T', 4, 3, 1), read_seq: 3, unread_count: 1, mention_unread_count: 0 } }))
+    .mockResolvedValueOnce(ok({ history_generation: gen, as_of_seq: 410, observed_seq: 410, topic: { ...summary('T', 4, 3, 1), read_seq: 3, unread_count: 1, mention_unread_count: 0 } }))
+    .mockResolvedValueOnce(ok({ history_generation: gen, as_of_seq: 411, observed_seq: 411, topic: { ...summary('T', 4, 3, 1), read_seq: 3, unread_count: 1, mention_unread_count: 0 } }))
   const session = createSession({
     selfId: 'me',
     onEnded() {},
     channelsApi: { listChannels: async () => ok({ history_generation: gen, channels: [row({ as_of_seq: 410, unread_count: 1 })] }), createChannel: async () => ({ ok: false, kind: 'network' }) },
     topicsApi: {
       getTopicSummary,
-      listTimeline: async () => ok({ authors: { identities: [] }, history_generation: gen, as_of_seq: 410, has_more: true, items: fullMain }),
-      listTopics: async () => ok({ history_generation: gen, as_of_seq: 410, has_more: false, topics: [] }),
-      listTopicMessages: async () => ok({ history_generation: gen, as_of_seq: 410, messages: [msg(3, 'T'), { ...msg(4, 'T'), sender: 'other' }], has_more: false }),
+      listTimeline: async () => ok({ authors: { identities: [] }, history_generation: gen, as_of_seq: 410, observed_seq: 410, has_more: true, items: fullMain }),
+      listTopics: async () => ok({ history_generation: gen, as_of_seq: 410, observed_seq: 410, has_more: false, topics: [] }),
+      listTopicMessages: async () => ok({ history_generation: gen, as_of_seq: 410, observed_seq: 410, messages: [msg(3, 'T'), { ...msg(4, 'T'), sender: 'other' }], has_more: false }),
     },
     sync: {
       connect(h) { socket = h; return { send() {}, close() {} } },
       api: {
         listChannelEvents: async () => ({ ok: false, kind: 'network' }),
-        listMessages: async () => ok({ history_generation: gen, as_of_seq: 410, messages: [msg(410, null)], has_more: false }),
+        listMessages: async () => ok({ history_generation: gen, as_of_seq: 410, observed_seq: 410, messages: [msg(410, null)], has_more: false }),
         sendMessage: async () => ({ ok: false, kind: 'network' }),
       },
     },

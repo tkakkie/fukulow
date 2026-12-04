@@ -42,6 +42,15 @@ impl Drop for Runner {
 }
 
 impl Runner {
+    fn recorded_position(&self, channel: Uuid) -> i64 {
+        self.records
+            .keys()
+            .filter(|(id, _)| *id == channel)
+            .map(|(_, seq)| *seq)
+            .max()
+            .unwrap_or_default()
+    }
+
     async fn setup(pool: PgPool, setup: Setup) -> Result<Self, Failure> {
         for channel in &setup.channels {
             if channel.visibility == "public" && channel.members.is_some() {
@@ -382,7 +391,9 @@ impl Runner {
                 let expected = seqs
                     .iter()
                     .flat_map(Seq::values)
-                    .map(|seq| self.records[&(id, seq)].clone())
+                    .map(|seq| {
+                        crate::test_support::with_empty_reactions(self.records[&(id, seq)].clone())
+                    })
                     .collect::<Vec<_>>();
                 assert_eq!(page["messages"], json!(expected));
             }

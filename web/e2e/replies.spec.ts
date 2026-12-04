@@ -35,7 +35,7 @@ test('same-chain navigation preserves cached scroll and list identity and reveal
   const base = `/api/v1/orgs/${orgId}/channels/${channelId}`
   const far = messages[8999]!
   const timeline: components['schemas']['TimelineProjection'] = { history_generation,
-    as_of_seq: 10_001, has_more: false,
+    as_of_seq: 10_001, observed_seq: 10_001, has_more: false,
     items: [root, far, messages.at(-1)!].map(message => ({ kind: 'message', message })),
   }
   await page.route(url => url.pathname === `/api/v1/orgs/${orgId}/initial-timeline` &&
@@ -61,7 +61,7 @@ test('same-chain navigation preserves cached scroll and list identity and reveal
     const after = Number(url.searchParams.get('after_seq') ?? 0)
     reads.push({ anchor: url.pathname.split('/').at(-2)!, after })
     const pageMessages = messages.filter(m => m.created_seq > after).slice(0, Number(url.searchParams.get('limit') ?? 50))
-    const data: components['schemas']['ReplyChainPage'] = { history_generation, as_of_seq: (pageMessages).at(-1)?.created_seq ?? 0,
+    const data: components['schemas']['ReplyChainPage'] = { history_generation, as_of_seq: (pageMessages).at(-1)?.created_seq ?? 0, observed_seq: (pageMessages).at(-1)?.created_seq ?? 0,
       root_id: root.id, chain_version: messages.at(-1)!.version, messages: pageMessages, has_more: pageMessages.at(-1)!.created_seq < 10_001,
     }
     if (after === 150 && heldRead) await heldRead

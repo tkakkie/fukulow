@@ -51,7 +51,7 @@ export function buildMixedTraces(selfId: string, driver: Pick<typeof import('../
     const channel = id('A'), view = () => d.get().channels[fixtureUuid(channel)]
     const event = (seq: number) => d.feed({ type: 'event', connection, event: { type: 'message', kind: 'create', seq: (rec(seq)).created_seq, message: rec(seq) } })
     const page = (request: number, start: number, length: number) =>
-      d.feed({ type: 'history_result', request, page: { history_generation: FIXTURE_GENERATION, as_of_seq: start + length - 1,  messages: Array.from({ length }, (_, i) => rec(start + i)), has_more: true } })
+      d.feed({ type: 'history_result', request, page: { history_generation: FIXTURE_GENERATION, as_of_seq: start + length - 1, observed_seq: start + length - 1,  messages: Array.from({ length }, (_, i) => rec(start + i)), has_more: true } })
     // After-cursor fills answer with Channel events since #515 slice 3; only events advance the cursor.
     const fill = (request: number, start: number, length: number) =>
       d.feed({ type: 'events_result', request, page: { history_generation: FIXTURE_GENERATION, has_more: true,
@@ -72,13 +72,13 @@ export function buildMixedTraces(selfId: string, driver: Pick<typeof import('../
       d.feed({ type: 'event', connection, event: { type: 'message', kind: 'create', seq: duplicate.created_seq, message: { ...duplicate, mentions: [{ member_id: id('target'), name }] } } })
     }
     d.feed({ type: 'load_older', channel }); page(view().older!, 1, 200); d.feed({ type: 'refresh', channel })
-    d.feed({ type: 'history_result', request: view().latest!, page: { history_generation: FIXTURE_GENERATION, as_of_seq: 1901,  messages: [rec(1901), rec(1900), { ...rec(1901), body: 'canonical' }], has_more: false } })
+    d.feed({ type: 'history_result', request: view().latest!, page: { history_generation: FIXTURE_GENERATION, as_of_seq: 1901, observed_seq: 1901,  messages: [rec(1901), rec(1900), { ...rec(1901), body: 'canonical' }], has_more: false } })
     d.feed({ type: 'user_send', channel, clientMessageId: id('reply'), body: 'pending', reply_to: id('parent'), replyRootId: id('root') })
     d.feed({ type: 'user_send', channel, clientMessageId: id('reply'), body: 'same key' }); d.feed({ type: 'unwatch', channel })
     for (const ch of ['B', 'C', 'D', 'E', 'F', 'G', 'H'].map(id)) {
       d.feed({ type: 'watch', channel: ch })
       const c = d.get().channels[fixtureUuid(ch)]
-      d.feed({ type: 'history_result', request: c.latest!, page: { history_generation: FIXTURE_GENERATION, as_of_seq: 200,  messages: Array.from({ length: 200 }, (_, i) => rec(i + 1, ch)), has_more: true } })
+      d.feed({ type: 'history_result', request: c.latest!, page: { history_generation: FIXTURE_GENERATION, as_of_seq: 200, observed_seq: 200,  messages: Array.from({ length: 200 }, (_, i) => rec(i + 1, ch)), has_more: true } })
       d.feed({ type: 'unwatch', channel: ch })
     }
     d.feed({ type: 'watch', channel })
@@ -96,7 +96,7 @@ export function buildMixedTraces(selfId: string, driver: Pick<typeof import('../
       for (const ch of channels) {
         const req = d.feed({ type: 'watch', channel: ch }).find((e) => e.type === 'fetch_history')!
         if (req.type !== 'fetch_history') throw new Error('missing bootstrap')
-        d.feed({ type: 'history_result', request: req.id, page: { history_generation: FIXTURE_GENERATION, as_of_seq: 200,  messages: Array.from({ length: 200 }, (_, i) => rec(i + 1, ch)), has_more: true } })
+        d.feed({ type: 'history_result', request: req.id, page: { history_generation: FIXTURE_GENERATION, as_of_seq: 200, observed_seq: 200,  messages: Array.from({ length: 200 }, (_, i) => rec(i + 1, ch)), has_more: true } })
         d.feed({ type: 'event', connection: d.get().connection!, event: { history_generation: FIXTURE_GENERATION, type: 'subscribed', channel_id: ch, caught_up_seq: 200 } })
       }
     }
@@ -133,7 +133,7 @@ export function buildMixedTraces(selfId: string, driver: Pick<typeof import('../
           choices.push(r.page === 'after'
             ? { type: 'events_result', request: Number(token), page: { history_generation: FIXTURE_GENERATION, has_more: hasMore,
               events: messages.map((m) => ({ type: 'message' as const, kind: 'create' as const, seq: m.created_seq, message: m })) } }
-            : { type: 'history_result', request: Number(token), page: { history_generation: FIXTURE_GENERATION, as_of_seq: messages.at(-1)?.created_seq ?? 0, messages, has_more: hasMore } })
+            : { type: 'history_result', request: Number(token), page: { history_generation: FIXTURE_GENERATION, as_of_seq: messages.at(-1)?.created_seq ?? 0, observed_seq: messages.at(-1)?.created_seq ?? 0, messages, has_more: hasMore } })
           choices.push({ type: 'history_failed', request: Number(token), status: [401, 403, 404, 500, 'network', 'timeout'][random(6)] as 401 })
         } else {
           choices.push({ type: 'ack', request: Number(token), message: { ...message, channel_id: r.channel, sender: id('me'),

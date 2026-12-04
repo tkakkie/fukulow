@@ -21,12 +21,14 @@ describe('retained inactive projection windows — A9 revoke fencing (#1183)', (
         authors: { identities: [] },
         history_generation: GEN,
         as_of_seq: 2,
+        observed_seq: 2,
         has_more: false,
         items: [{ kind: 'topic', topic: { ...summary('T', 2, 1), latest_message: topicMsg } }],
       }))
       c.topicsApi.listTopicMessages.mockResolvedValueOnce(ok({
         history_generation: GEN,
         as_of_seq: 2,
+        observed_seq: 2,
         has_more: false,
         messages: [topicMsg],
       }))
@@ -66,6 +68,7 @@ describe('retained inactive projection windows — A9 revoke fencing (#1183)', (
         authors: { identities: [] },
         history_generation: GEN,
         as_of_seq: 3,
+        observed_seq: 3,
         has_more: false,
         items: [
           { kind: 'message', message: mainMsg },
@@ -76,6 +79,7 @@ describe('retained inactive projection windows — A9 revoke fencing (#1183)', (
       c.topicsApi.listTopicMessages.mockResolvedValueOnce(ok({
         history_generation: GEN,
         as_of_seq: 3,
+        observed_seq: 3,
         has_more: false,
         messages: [openTopicMsg],
       }))
@@ -150,6 +154,7 @@ describe('retained inactive projection windows — A9 revoke fencing (#1183)', (
         authors: { identities: [] },
         history_generation: GEN,
         as_of_seq: 10,
+        observed_seq: 10,
         has_more: false,
         items: [{ kind: 'message', message: freshMsg }],
       }))
@@ -171,6 +176,7 @@ describe('retained inactive projection windows — A9 revoke fencing (#1183)', (
         authors: { identities: [] },
         history_generation: GEN,
         as_of_seq: 2,
+        observed_seq: 2,
         has_more: false,
         items: [
           { kind: 'message', message: mainMsg },
@@ -244,6 +250,7 @@ describe('retained inactive projection windows — A9 revoke fencing (#1183)', (
         authors: { identities: [] },
         history_generation: GEN,
         as_of_seq: 10,
+        observed_seq: 10,
         has_more: false,
         items: [{ kind: 'message', message: freshMsg }],
       }))
@@ -265,6 +272,7 @@ describe('retained inactive projection windows — A9 revoke fencing (#1183)', (
         authors: { identities: [] },
         history_generation: GEN,
         as_of_seq: 2,
+        observed_seq: 2,
         has_more: false,
         items: [{ kind: 'topic', topic: { ...summary('T1', 2, 1), latest_message: topicMsg } }],
       }))
@@ -291,6 +299,7 @@ describe('retained inactive projection windows — A9 revoke fencing (#1183)', (
       pendingTopic.resolve(ok({
         history_generation: GEN,
         as_of_seq: 2,
+        observed_seq: 2,
         has_more: false,
         messages: [topicMsg],
       }))
@@ -374,6 +383,7 @@ describe('retained inactive projection windows — A9 revoke fencing (#1183)', (
         authors: { identities: [] },
         history_generation: GEN,
         as_of_seq: 10,
+        observed_seq: 10,
         has_more: false,
         items: [{ kind: 'message', message: freshMsg }],
       }))
@@ -395,12 +405,14 @@ describe('retained inactive projection windows — A9 revoke fencing (#1183)', (
         authors: { identities: [] },
         history_generation: GEN,
         as_of_seq: 2,
+        observed_seq: 2,
         has_more: false,
         items: [{ kind: 'topic', topic: { ...summary('T1', 2, 1), latest_message: openTopicMsg } }],
       }))
       c.topicsApi.listTopicMessages.mockResolvedValueOnce(ok({
         history_generation: GEN,
         as_of_seq: 2,
+        observed_seq: 2,
         has_more: false,
         messages: [openTopicMsg],
       }))
@@ -459,6 +471,7 @@ describe('retained inactive projection windows — A9 revoke fencing (#1183)', (
         authors: { identities: [] },
         history_generation: GEN_2,
         as_of_seq: 20,
+        observed_seq: 20,
         has_more: false,
         items: [{ kind: 'message', message: freshMsg }],
       }))
@@ -566,12 +579,14 @@ describe('retained inactive projection windows — A9 revoke fencing (#1183)', (
         authors: { identities: [] },
         history_generation: GEN,
         as_of_seq: 2,
+        observed_seq: 2,
         has_more: false,
         items: [{ kind: 'topic', topic: { ...summary('T1', 2, 1), latest_message: openTopicMsg } }],
       }))
       c.topicsApi.listTopicMessages.mockResolvedValueOnce(ok({
         history_generation: GEN,
         as_of_seq: 2,
+        observed_seq: 2,
         has_more: false,
         messages: [openTopicMsg],
       }))
@@ -613,6 +628,7 @@ describe('retained inactive projection windows — A9 revoke fencing (#1183)', (
         authors: { identities: [] },
         history_generation: GEN,
         as_of_seq: 2,
+        observed_seq: 2,
         has_more: false,
         items: [{ kind: 'topic', topic: { ...summary('T1', 2, 1), latest_message: channelMsg('A', 2, 'T1') } }],
       }))

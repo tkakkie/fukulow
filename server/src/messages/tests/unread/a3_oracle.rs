@@ -549,6 +549,12 @@ async fn a3_migration_backfill_keeps_counts_of_a_populated_database(pool: PgPool
         .to_mut()
         .retain(|migration| migration.version < 202611221100);
     previous.run(&pool).await.unwrap();
+    // The current Move writer clears a Reaction-specific receipt column. Add it
+    // only while seeding the historical fixture and let its migration add it for real.
+    sqlx::query("ALTER TABLE operation_receipts ADD COLUMN outcome_present boolean")
+        .execute(&pool)
+        .await
+        .unwrap();
     let world = World::new(&pool).await;
     let mut rng = Rng(0xb4c7_f111);
     let mut keys = Vec::new();
@@ -565,6 +571,10 @@ async fn a3_migration_backfill_keeps_counts_of_a_populated_database(pool: PgPool
         "fixture needs Topic Unread and Mentions: {before:?}"
     );
     seed_legacy_creates(&pool, world.org, &world.channels).await;
+    sqlx::query("ALTER TABLE operation_receipts DROP COLUMN outcome_present")
+        .execute(&pool)
+        .await
+        .unwrap();
     sqlx::migrate!().run(&pool).await.unwrap();
     assert_check(&pool, world.org, "after backfill").await;
     assert_eq!(
@@ -582,3 +592,5 @@ async fn a3_migration_backfill_keeps_counts_of_a_populated_database(pool: PgPool
     }
     world.reader.close().await;
 }
+
+mod setwise;

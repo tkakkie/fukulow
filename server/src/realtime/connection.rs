@@ -88,7 +88,10 @@ impl<'a> Connection<'a> {
         match watch
             .handoff(async {
                 #[cfg(test)]
-                if matches!(event, ServerEvent::Message { .. } | ServerEvent::Move(_)) {
+                if matches!(
+                    event,
+                    ServerEvent::Message { .. } | ServerEvent::Move(_) | ServerEvent::Reaction(_)
+                ) {
                     self.state
                         .message_delivery
                         .message_serializations

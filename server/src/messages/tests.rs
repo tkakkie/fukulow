@@ -20,6 +20,7 @@ pub(super) mod history;
 mod mentions;
 mod move_topic;
 mod page_mentions;
+mod reactions;
 mod receipts;
 mod replay_plans;
 mod retention;

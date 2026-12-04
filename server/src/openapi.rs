@@ -29,9 +29,42 @@ use utoipa::{
         crate::channels::members::AddChannelMemberRequest, crate::channels::members::ChangeChannelManagerRequest, crate::channels::members::ChannelMember, crate::channels::members::ChannelMemberList, crate::channels::Channel, crate::channels::ChannelCapabilities, crate::channels::ChannelVisibility, crate::channels::CreateChannelRequest, crate::channels::archive::UpdateChannelRequest, crate::messages::ChannelList, crate::messages::UnreadChannel, crate::messages::MarkReadRequest, crate::messages::ReadPosition,
         crate::auth::members::DisplayIdentity, crate::messages::authors::AuthorLookupRequest, crate::messages::authors::AuthorIdentities, crate::messages::startup::StartupResponse, crate::messages::startup::StartupTimeline, crate::channels::InitialTimelineChannel, crate::messages::startup::InitialTimeline, crate::messages::startup::InitialTimelineResponse, crate::messages::Message, crate::messages::SendMessageRequest, crate::messages::ListMessagesQuery, crate::messages::MessagePage, crate::messages::ReplyChainPage, crate::messages::ReplyChainQuery, crate::messages::ReplyCountRequest, crate::messages::ReplyCount, crate::messages::ReplyCountPage, crate::messages::ListProjectionQuery, crate::messages::TimelineItem, crate::messages::TimelinePage, crate::messages::TopicPage, crate::messages::TopicSummary, crate::messages::TopicSummaryResponse,
         crate::realtime::ClientMessage, crate::realtime::ServerEvent)),
-    modifiers(&Security, &MoveDestination, &WebSocketDiscriminators, &ShutdownResponses, &SectionResponseHeaders, &DOMAIN_TAGS)
+    modifiers(&Security, &MoveDestination, &WebSocketDiscriminators, &ReactionEmoji, &ShutdownResponses, &SectionResponseHeaders, &DOMAIN_TAGS)
 )]
 pub struct ApiDoc;
+
+struct ReactionEmoji;
+
+impl Modify for ReactionEmoji {
+    fn modify(&self, api: &mut utoipa::openapi::OpenApi) {
+        let Some(components) = &mut api.components else {
+            return;
+        };
+        let Ok(emoji) = crate::messages::reactions::ReactionEmojiSet::load_embedded() else {
+            return;
+        };
+        components.schemas.insert(
+            "ReactionEmoji".into(),
+            ObjectBuilder::new()
+                .schema_type(utoipa::openapi::schema::Type::String)
+                .enum_values(Some(emoji.iter()))
+                .into(),
+        );
+        for name in ["ReactionCount", "MessageReactionEvent"] {
+            if let Some(RefOr::T(Schema::Object(object))) = components.schemas.get_mut(name) {
+                object.properties.insert(
+                    "emoji".into(),
+                    Ref::from_schema_name("ReactionEmoji").into(),
+                );
+            }
+        }
+        if let Some(RefOr::T(Schema::Object(message))) = components.schemas.get_mut("Message")
+            && let Some(RefOr::T(Schema::Array(own))) = message.properties.get_mut("my_reactions")
+        {
+            own.items = Ref::from_schema_name("ReactionEmoji").into();
+        }
+    }
+}
 
 const DOMAINS: [&str; 5] = ["auth", "channels", "messages", "realtime", "system"];
 
@@ -311,9 +344,8 @@ impl Modify for WebSocketDiscriminators {
                 panic!("{root} must be a oneOf");
             };
             if root == "ServerEvent" {
-                if schema.items.pop().is_none() {
-                    panic!("ServerEvent must contain the Move envelope");
-                }
+                assert_eq!(schema.items.len(), variants.len() + 2);
+                schema.items.truncate(variants.len());
                 let Some(message) = schema
                     .items
                     .iter_mut()
@@ -333,6 +365,7 @@ impl Modify for WebSocketDiscriminators {
                             OneOfBuilder::new()
                                 .item(Ref::from_schema_name("MessageStateEvent"))
                                 .item(Ref::from_schema_name("MessageMoveEvent"))
+                                .item(Ref::from_schema_name("MessageReactionEvent"))
                                 .build(),
                         ))
                         .build(),

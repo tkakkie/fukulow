@@ -185,7 +185,10 @@ async fn move_from_descendant_rewrites_whole_chain_including_tombstones_and_keep
     assert_eq!(messages[1]["deleted"], true);
     assert!(messages[1].get("body").is_none());
     assert!(messages[1].get("mentions").is_none());
-    assert_eq!(f.post(&f.token, root_input).await, messages[0]);
+    assert_eq!(
+        crate::test_support::with_empty_reactions(f.post(&f.token, root_input).await),
+        messages[0]
+    );
     let counters: (i64, i64) = sqlx::query_as("SELECT seq, mutation_seq FROM channel_message_sequences WHERE organization_id=$1 AND channel_id=$2")
         .bind(f.org).bind(f.channel).fetch_one(&pool).await.unwrap();
     assert_eq!(counters, (4, 4));

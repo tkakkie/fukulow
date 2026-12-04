@@ -88,7 +88,7 @@ pub(super) async fn delivery_snapshot(
         .channel_id;
     if messages.iter().all(|event| match &event.payload {
         Payload::Create(m) => m.mentions.as_ref().is_none_or(Vec::is_empty),
-        Payload::Move(_) => true,
+        Payload::Move(_) | Payload::Reaction(_) => true,
     }) {
         return Ok((
             channels::member_access(pool, organization, channel, members).await?,
@@ -104,7 +104,7 @@ pub(super) async fn delivery_snapshot(
                 .iter()
                 .filter_map(|event| match &event.payload {
                     Payload::Create(m) => m.mentions.as_ref(),
-                    Payload::Move(_) => None,
+                    Payload::Move(_) | Payload::Reaction(_) => None,
                 })
                 .flatten()
                 .map(|m| m.member_id)

@@ -67,7 +67,7 @@ export async function signInAs(s: Stack, id: string) {
 /** Opens Channel A with one history Message and confirms the subscription on the newest session. */
 export async function openChannelA(s: Stack, hasOlder = false) {
   const net = s.nets.at(-1)!
-  net.pages.A = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([record(100)]).at(-1)?.created_seq ?? 0, messages: [record(100)], has_more: hasOlder })
+  net.pages.A = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([record(100)]).at(-1)?.created_seq ?? 0, observed_seq: ([record(100)]).at(-1)?.created_seq ?? 0, messages: [record(100)], has_more: hasOlder })
   net.lists[0].resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', channels: [channel('A')] }))
   await settle()
   net.subscribed('A', 100)

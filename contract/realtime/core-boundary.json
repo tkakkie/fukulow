@@ -148,6 +148,7 @@
         "page": {
           "history_generation": "00000000-0000-4000-8000-000000000515",
           "as_of_seq": 0,
+          "observed_seq": 0,
           "messages": [],
           "has_more": false
         }

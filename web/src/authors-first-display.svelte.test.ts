@@ -153,6 +153,7 @@ describe('First-display bodies before author names (#1181)', () => {
         c1: ok({
           history_generation: historyGeneration,
           as_of_seq: 1,
+          observed_seq: 1,
           has_more: false,
           items: [{ kind: 'message', message }],
           authors: { identities: [{ id: 'former', name: 'アリス', deactivated: true }] },
@@ -193,6 +194,7 @@ describe('First-display bodies before author names (#1181)', () => {
           authors: { identities: [] },
           history_generation: historyGeneration,
           as_of_seq: 2,
+          observed_seq: 2,
           has_more: false,
           items: [
             { kind: 'message', message: msg1 },
@@ -284,6 +286,7 @@ describe('First-display bodies before author names (#1181)', () => {
           authors: { identities: [] },
           history_generation: historyGeneration,
           as_of_seq: 1,
+          observed_seq: 1,
           has_more: false,
           items: [{ kind: 'message', message: { ...record(1, 'c1'), sender: 'alice', body: '期限維持テスト' } }],
         }),
@@ -358,6 +361,7 @@ describe('First-display bodies before author names (#1181)', () => {
           authors: { identities: [] },
           history_generation: historyGeneration,
           as_of_seq: 1,
+          observed_seq: 1,
           has_more: false,
           items: [{ kind: 'message', message: { ...record(1, 'c1'), sender: 'alice', body: '非公開本文' } }],
         }),
@@ -365,6 +369,7 @@ describe('First-display bodies before author names (#1181)', () => {
           authors: { identities: [] },
           history_generation: historyGeneration,
           as_of_seq: 1,
+          observed_seq: 1,
           has_more: false,
           items: [{ kind: 'message', message: { ...record(1, 'c2'), sender: 'alice', body: '別チャンネル' } }],
         }),
@@ -413,6 +418,7 @@ describe('First-display bodies before author names (#1181)', () => {
           authors: { identities: [] },
           history_generation: historyGeneration,
           as_of_seq: 1,
+          observed_seq: 1,
           has_more: false,
           items: [{ kind: 'message', message: { ...record(1, 'c1'), sender: 'alice', body: '再付与テスト' } }],
         }),
@@ -470,6 +476,7 @@ describe('First-display bodies before author names (#1181)', () => {
           authors: { identities: [] },
           history_generation: historyGeneration,
           as_of_seq: 3,
+          observed_seq: 3,
           has_more: false,
           items: [
             { kind: 'message', message: { ...record(1, 'c1'), sender: 'alice', body: '共有メンバー' } },
@@ -563,6 +570,7 @@ describe('First-display bodies before author names (#1181)', () => {
           authors: { identities: [] },
           history_generation: historyGeneration,
           as_of_seq: 1,
+          observed_seq: 1,
           has_more: false,
           items: [{ kind: 'message', message: { ...record(1, 'c1'), sender: 'alice', body: organizationId === 'org-a' ? '組織A' : '組織B' } }],
         })

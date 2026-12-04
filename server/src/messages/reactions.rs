@@ -1,5 +1,7 @@
 use serde::Deserialize;
 
+pub(super) mod read;
+
 const EMOJI_JSON: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../contract/reactions/emoji.json"

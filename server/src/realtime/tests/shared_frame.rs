@@ -83,6 +83,9 @@ fn measure_live_frame_serialization_and_sharing() {
             member_id: Uuid::new_v4(),
             name: "Current name".into(),
         }]),
+        reactions: None,
+        my_reactions: None,
+        reactions_version: None,
     };
     eprintln!(
         "body_bytes={} frame_bytes={}",

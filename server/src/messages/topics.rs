@@ -11,12 +11,8 @@ use uuid::Uuid;
 
 use super::{
     ListMessagesQuery, Message, MessageError, MessagePage, ValidateListMessages,
-    authors::AuthorIdentities,
-    history, mentions, no_store_json,
-    page::DirectionalPage,
-    reject_dm_topics,
-    row::{MESSAGE_COLUMNS, message_from_row},
-    valid_page_limit,
+    authors::AuthorIdentities, history, mentions, no_store_json, page::DirectionalPage,
+    reactions::read, reject_dm_topics, row::MESSAGE_COLUMNS, valid_page_limit,
 };
 use crate::{
     AppState,
@@ -56,6 +52,9 @@ pub enum TimelineItem {
 pub struct TimelineProjection {
     pub history_generation: Uuid,
     pub as_of_seq: i64,
+    /// Committed Channel position observed in the same snapshot as this page.
+    #[schema(minimum = 0)]
+    pub observed_seq: i64,
     /// Ascending W-relative positions. Continue older from the first or newer from the last.
     pub items: Vec<TimelineItem>,
     /// More items exist at W in the requested direction (older for the initial page).
@@ -90,6 +89,9 @@ pub struct TimelinePage {
 pub struct TopicPage {
     pub history_generation: Uuid,
     pub as_of_seq: i64,
+    /// Committed Channel position observed in the same snapshot as this page.
+    #[schema(minimum = 0)]
+    pub observed_seq: i64,
     /// Ascending W-relative positions. Continue older from the first or newer from the last.
     pub topics: Vec<TopicSummary>,
     /// More Topics exist at W in the requested direction (older for the initial page).
@@ -100,6 +102,9 @@ pub struct TopicPage {
 pub struct TopicSummaryResponse {
     pub history_generation: Uuid,
     pub as_of_seq: i64,
+    /// Committed Channel position observed in the same snapshot as this summary.
+    #[schema(minimum = 0)]
+    pub observed_seq: i64,
     pub topic: TopicSummary,
 }
 
@@ -266,7 +271,7 @@ pub async fn topic_history(
         query.history_generation,
         query.as_of_seq,
         async |tx| reject_dm_topics(tx, organization, channel).await,
-        async |tx: &mut sqlx::PgConnection, history_generation, w| {
+        async |tx: &mut sqlx::PgConnection, window| {
             let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM topics WHERE organization_id = $1 AND channel_id = $2 AND id = $3)")
                 .bind(organization).bind(channel).bind(topic).fetch_one(&mut *tx).await?;
             if !exists {
@@ -279,7 +284,7 @@ pub async fn topic_history(
                 ("<=", "DESC")
             };
             let sql = format!(
-                "SELECT {columns} \
+                "SELECT {columns}, reactions_version \
                 FROM messages WHERE organization_id = $1 AND channel_id = $2 AND topic_id = $3 AND seq {comparison} $4 AND seq <= $6 \
                 ORDER BY seq {order} LIMIT $5",
                 columns = MESSAGE_COLUMNS.as_str(),
@@ -291,12 +296,19 @@ pub async fn topic_history(
                 .bind(topic)
                 .bind(page.cursor)
                 .bind(page.fetch_limit())
-                .bind(w)
-                .try_map(|row| message_from_row(&row))
+                .bind(window.as_of_seq)
+                .try_map(|row| read::message_with_version(&row))
                 .fetch_all(&mut *tx)
                 .await?;
-            let (messages, has_more) = page.finish(messages);
-            Ok(no_store_json(MessagePage { history_generation, as_of_seq: w, messages, has_more }))
+            let (mut messages, has_more) = page.finish(messages);
+            read::hydrate(tx, organization, auth.identity.member.id, messages.iter_mut()).await?;
+            Ok(no_store_json(MessagePage {
+                history_generation: window.generation,
+                as_of_seq: window.as_of_seq,
+                observed_seq: window.observed_seq,
+                messages,
+                has_more,
+            }))
         },
     )
     .await?;

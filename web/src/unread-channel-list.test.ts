@@ -20,7 +20,7 @@ function list(watermark: number, unread: number, read = 1) {
 }
 
 function timeline(watermark: number) {
-  return ok<TimelinePage>({ authors: { identities: [] }, history_generation: generation, as_of_seq: watermark,
+  return ok<TimelinePage>({ authors: { identities: [] }, history_generation: generation, as_of_seq: watermark, observed_seq: watermark,
     items: Array.from({ length: watermark }, (_, i) => ({ kind: 'message', message: record(i + 1) })), has_more: false })
 }
 

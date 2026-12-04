@@ -61,7 +61,7 @@ it('resolves the API Topic name and exposes a retryable network failure without 
   await resolver.load(target)
   expect(topic).toHaveBeenCalledTimes(1)
   expect(resolver.get().topic.status).toBe('error')
-  topic.mockResolvedValue({ ok: true, data: { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 1, topic: { name: '日報' } } as TopicSummaryResponse })
+  topic.mockResolvedValue({ ok: true, data: { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 1, observed_seq: 1, topic: { name: '日報' } } as TopicSummaryResponse })
   await resolver.load(target, true)
   expect(resolver.get().topic).toEqual({ status: 'ready', name: '日報' })
   resolver.close()
@@ -77,7 +77,7 @@ it('turns a stalled URL hint into a retryable error after ten seconds and fences
     await vi.advanceTimersByTimeAsync(10_000)
     await loading
     expect(resolver.get().topic.status).toBe('error')
-    finish({ ok: true, data: { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 1, topic: { name: '遅い応答' } } as TopicSummaryResponse })
+    finish({ ok: true, data: { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 1, observed_seq: 1, topic: { name: '遅い応答' } } as TopicSummaryResponse })
     await Promise.resolve()
     expect(resolver.get().topic.status).toBe('error')
     resolver.close()
@@ -125,8 +125,8 @@ it('A9 revoke fences pending Topic and Reply route lookups, clears Reply anchors
   const pending = resolver.load(target)
   access.revoke('channel')
 
-  completeTopic({ ok: true, data: { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 1, topic: { name: 'Pre-revoke Topic' } } as TopicSummaryResponse })
-  completeReply({ ok: true, data: { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 1, root_id: 'message', messages: [{ id: 'message', channel_id: 'channel', client_message_id: 'c1', body: 'secret', created_seq: 1, version: 1, deleted: false, sender: 'u', created_at: '', history_generation: '00000000-0000-4000-8000-000000000515', topic_id: null, reply_to: null, reply_root_id: null, mentions: [] }], has_more: false, chain_version: 1 } })
+  completeTopic({ ok: true, data: { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 1, observed_seq: 1, topic: { name: 'Pre-revoke Topic' } } as TopicSummaryResponse })
+  completeReply({ ok: true, data: { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 1, observed_seq: 1, root_id: 'message', messages: [{ id: 'message', channel_id: 'channel', client_message_id: 'c1', body: 'secret', created_seq: 1, version: 1, deleted: false, sender: 'u', created_at: '', history_generation: '00000000-0000-4000-8000-000000000515', topic_id: null, reply_to: null, reply_root_id: null, mentions: [] }], has_more: false, chain_version: 1 } })
   await pending
   expect(resolver.get().topic).toEqual({ status: 'idle', name: '' })
   expect(resolver.get().reply).toEqual({ status: 'idle', name: '' })
@@ -149,11 +149,11 @@ it('re-grant after A9 revoke discards a late pre-revoke route lookup and loads f
 
   const postRegrant = resolver.load({ ...target, panel: null })
   expect(topicResolvers).toHaveLength(2)
-  topicResolvers[1]({ ok: true, data: { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 5, topic: { name: 'Fresh Topic' } } as TopicSummaryResponse })
+  topicResolvers[1]({ ok: true, data: { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 5, observed_seq: 5, topic: { name: 'Fresh Topic' } } as TopicSummaryResponse })
   await postRegrant
   expect(resolver.get().topic).toEqual({ status: 'ready', name: 'Fresh Topic' })
 
-  topicResolvers[0]({ ok: true, data: { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 1, topic: { name: 'Stale Topic' } } as TopicSummaryResponse })
+  topicResolvers[0]({ ok: true, data: { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 1, observed_seq: 1, topic: { name: 'Stale Topic' } } as TopicSummaryResponse })
   await preRevoke
   expect(resolver.get().topic).toEqual({ status: 'ready', name: 'Fresh Topic' })
   resolver.close()
@@ -167,7 +167,7 @@ it('redundant grant without prior revoke does not stall an in-flight route looku
 
   const pending = resolver.load({ ...target, panel: null })
   access.grant('channel')
-  completeTopic({ ok: true, data: { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 5, topic: { name: 'Loaded Topic' } } as TopicSummaryResponse })
+  completeTopic({ ok: true, data: { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 5, observed_seq: 5, topic: { name: 'Loaded Topic' } } as TopicSummaryResponse })
   await pending
   expect(resolver.get().topic).toEqual({ status: 'ready', name: 'Loaded Topic' })
   resolver.close()

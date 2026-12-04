@@ -93,7 +93,7 @@ describe('retained inactive projection windows — denials (#1183)', () => {
 
       // Pre-revoke responses arrive late after revoke and re-grant: both are fenced.
       latePage.resolve(ok(pageFor('A', 1, 2)))
-      lateSummary.resolve(ok({ history_generation: GEN, as_of_seq: 5, topic: summary('T', 5, 2) }))
+      lateSummary.resolve(ok({ history_generation: GEN, as_of_seq: 5, observed_seq: 5, topic: summary('T', 5, 2) }))
       await Promise.all([pendingPage, pendingSummary])
       await flush()
       expect(c.topics.get('A').lines).toEqual([])
@@ -104,6 +104,7 @@ describe('retained inactive projection windows — denials (#1183)', () => {
         authors: { identities: [] },
         history_generation: GEN,
         as_of_seq: 20,
+        observed_seq: 20,
         has_more: false,
         items: [{ kind: 'message', message: channelMsg('A', 20) }],
       }))
@@ -377,6 +378,7 @@ describe('retained inactive projection windows — denials (#1183)', () => {
         authors: { identities: [] },
         history_generation: GEN,
         as_of_seq: 5,
+        observed_seq: 5,
         has_more: false,
         items: [{ kind: 'topic', topic: { ...summary('T', 5, 1), latest_message: channelMsg('A', 5, 'T') } }],
       }))
@@ -416,6 +418,7 @@ describe('retained inactive projection windows — denials (#1183)', () => {
         authors: { identities: [] },
         history_generation: GEN,
         as_of_seq: 5,
+        observed_seq: 5,
         has_more: false,
         items: [{ kind: 'message', message: channelMsg('A', 5) }],
       }))
@@ -723,7 +726,7 @@ describe('retained inactive projection windows — denials (#1183)', () => {
       { ...record(1, 'dm1'), id: 'dm1-m1', body: 'first dm secret', sender: 'peer' },
       { ...record(2, 'dm1'), id: 'dm1-m2', body: 'second dm secret', sender: 'peer' },
     ]
-    net.pages.dm1 = ok({ history_generation: GEN, as_of_seq: 2, has_more: false, messages: dmMsgs })
+    net.pages.dm1 = ok({ history_generation: GEN, as_of_seq: 2, observed_seq: 2, has_more: false, messages: dmMsgs })
     net.timelines.c1 = ok(pageFor('c1', 1, 2))
     const session = createSession({
       selfId: 'me',

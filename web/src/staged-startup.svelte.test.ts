@@ -44,7 +44,7 @@ const snapshot = (id = 'A', gen = generation, readSeq = watermark) => ok<Initial
   timeline: {
     channel_id: id, channel: { name: `Channel ${id}`, kind: 'channel', archived: false },
     read_seq: readSeq,
-    page: { history_generation: gen, as_of_seq: watermark, has_more: false, items: [{
+    page: { history_generation: gen, as_of_seq: watermark, observed_seq: watermark, has_more: false, items: [{
       kind: 'message', message: { ...record(watermark, id), history_generation: gen, body },
     }] },
     authors: { identities: [] },
@@ -327,7 +327,7 @@ it('reports newer Timeline rows after the positioned T marker leaves the window 
     const stale = list(['A'], generation, readSeq)
     unread.activitySnapshot(stale.channels)
     const next = record(watermark + 1, 'A')
-    h.net.timelines.A = ok({ history_generation: generation, as_of_seq: next.created_seq, has_more: true,
+    h.net.timelines.A = ok({ history_generation: generation, as_of_seq: next.created_seq, observed_seq: next.created_seq, has_more: true,
       items: [{ kind: 'message', message: next }], authors: { identities: [] } })
     const presented = vi.spyOn(unread, 'presented')
     await h.session.topics.loadMainLatest('A')
@@ -489,7 +489,7 @@ it('clears the unused T boundary after a Move', async () => {
     const moveSeq = watermark + 1
     const root = record(watermark, 'A')
     const moved = { ...root, topic_id: 'T', version: moveSeq }
-    h.net.pages.A = ok({ history_generation: generation, as_of_seq: moveSeq, has_more: false, messages: [moved] })
+    h.net.pages.A = ok({ history_generation: generation, as_of_seq: moveSeq, observed_seq: moveSeq, has_more: false, messages: [moved] })
     const channels = list(['A'])
     channels.channels[0].as_of_seq = moveSeq
     h.listChannels.mockResolvedValue(ok(channels))

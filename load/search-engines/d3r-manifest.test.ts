@@ -125,8 +125,32 @@ function pinnedV35(): ReturnType<typeof loadManifest>['frozen'] {
   return doc.frozen;
 }
 
+function pinnedV36(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('./manifest-v36.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), 'dae51a2fc662274205cbea345935ca549b2c7f40d22d87dd40a17200f1d3af06');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+test('v37 records the Reaction migration with v36 conditions', () => {
+  const {version, date, migrations, sourceHashes, ...conditions} = loadManifest().frozen;
+  const {version: previousVersion, date: previousDate, migrations: previousMigrations,
+    sourceHashes: previousSources, ...previousConditions} = pinnedV36();
+  assert.equal(version, previousVersion + 1);
+  assert.deepEqual([previousDate, date], ['2026-12-04', '2026-12-05']);
+  assert.deepEqual(conditions, previousConditions);
+  const added = 'server/migrations/202612050001_reactions.sql';
+  assert.deepEqual(migrations, [...previousMigrations, added].sort());
+  assert.deepEqual(sourceHashes.map(source => source.path), [...previousSources.map(source => source.path), added].sort());
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['.gitattributes', 'deploy/db-grants.sql', 'load/search-engines/d3r/manifest.ts', 'load/search-engines/manifest.ts',
+      'load/search-engines/summarize.ts', added]);
+});
+
 test('v36 records the Startup and initial Timeline split with v35 conditions', () => {
-  const {version, sourceHashes, ...conditions} = loadManifest().frozen;
+  const {version, sourceHashes, ...conditions} = pinnedV36();
   const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV35();
   assert.equal(version, previousVersion + 1);
   assert.deepEqual(conditions, previousConditions);

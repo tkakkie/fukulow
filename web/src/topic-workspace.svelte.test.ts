@@ -1,6 +1,6 @@
 import { flushSync, mount, tick, unmount } from 'svelte'
 import { describe, expect, it, vi } from 'vitest'
-import type { Member, TopicSummary } from './api'
+import type { Member, TopicSummaryResponse } from './api'
 import { channel, fakeNetwork, ok, record, settle } from './adapter-test-helpers.svelte'
 import { createMembers } from './members'
 import { membersAdapter } from './members.svelte'
@@ -42,6 +42,7 @@ describe('Topic summary lines, TopicList and TopicView states', () => {
     const chMsg3 = { ...record(3, 'c1'), id: 'm-3', sender: 'other', body: 'チャンネル本文3', topic_id: null }
     net.timelines.c1 = ok({ authors: { identities: [] }, history_generation: HISTORY_GENERATION,
       as_of_seq: 3,
+      observed_seq: 3,
       has_more: false,
       items: [
         { kind: 'message', message: chMsg1 },
@@ -49,9 +50,10 @@ describe('Topic summary lines, TopicList and TopicView states', () => {
         { kind: 'message', message: chMsg3 },
       ],
     })
-    net.topicMessages['c1:t-1'] = ok({ history_generation: HISTORY_GENERATION, as_of_seq: ([topicMsg2]).at(-1)?.created_seq ?? 0, messages: [topicMsg2], has_more: false })
+    net.topicMessages['c1:t-1'] = ok({ history_generation: HISTORY_GENERATION, as_of_seq: ([topicMsg2]).at(-1)?.created_seq ?? 0, observed_seq: ([topicMsg2]).at(-1)?.created_seq ?? 0, messages: [topicMsg2], has_more: false })
     net.topicSummaries['c1:t-1'] = ok({ history_generation: HISTORY_GENERATION,
       as_of_seq: 3,
+      observed_seq: 3,
       topic: topicSummaryItem('t-1', '仕様相談', topicMsg2),
     })
 
@@ -118,6 +120,7 @@ describe('Topic summary lines, TopicList and TopicView states', () => {
     }
     net.topicSummaries['c1:t-2'] = ok({ history_generation: HISTORY_GENERATION,
       as_of_seq: 4,
+      observed_seq: 4,
       topic: topicSummaryItem('t-2', 'リリース計画', createdTopicMsg),
     })
 
@@ -161,6 +164,7 @@ describe('Topic summary lines, TopicList and TopicView states', () => {
 
     net.topicLists.c1 = ok({ history_generation: HISTORY_GENERATION,
       as_of_seq: 5,
+      observed_seq: 5,
       has_more: false,
       topics: [
         topicSummaryItem('t-2', 'リリース計画', createdTopicMsg),
@@ -315,15 +319,17 @@ describe('Topic summary lines, TopicList and TopicView states', () => {
       const m2 = { ...record(2, 'c1'), id: 'm-2', sender: 'other', body: 'チャンネル本文2', topic_id: null }
       net.timelines.c1 = ok({ authors: { identities: [] }, history_generation: HISTORY_GENERATION,
         as_of_seq: 2,
+        observed_seq: 2,
         has_more: false,
         items: [
           { kind: 'topic', topic: topicSummaryItem('t-1', '継続トピック', m1) },
           { kind: 'message', message: m2 },
         ],
       })
-      net.topicMessages['c1:t-1'] = ok({ history_generation: HISTORY_GENERATION, as_of_seq: ([m1]).at(-1)?.created_seq ?? 0, messages: [m1], has_more: false })
+      net.topicMessages['c1:t-1'] = ok({ history_generation: HISTORY_GENERATION, as_of_seq: ([m1]).at(-1)?.created_seq ?? 0, observed_seq: ([m1]).at(-1)?.created_seq ?? 0, messages: [m1], has_more: false })
       net.topicSummaries['c1:t-1'] = ok({ history_generation: HISTORY_GENERATION,
         as_of_seq: 2,
+        observed_seq: 2,
         topic: topicSummaryItem('t-1', '継続トピック', m1),
       })
 
@@ -411,15 +417,17 @@ describe('Topic summary lines, TopicList and TopicView states', () => {
     const m10 = { ...record(10, 'c1'), id: 'm-10', sender: 'other', body: 'ブートストラップ末尾', topic_id: null }
     net.timelines.c1 = ok({ authors: { identities: [] }, history_generation: HISTORY_GENERATION,
       as_of_seq: 10,
+      observed_seq: 10,
       has_more: false,
       items: [
         { kind: 'topic', topic: topicSummaryItem('t-1', 'クランプ検証', m5) },
         { kind: 'message', message: m10 },
       ],
     })
-    net.topicMessages['c1:t-1'] = ok({ history_generation: HISTORY_GENERATION, as_of_seq: ([m5]).at(-1)?.created_seq ?? 0, messages: [m5], has_more: false })
+    net.topicMessages['c1:t-1'] = ok({ history_generation: HISTORY_GENERATION, as_of_seq: ([m5]).at(-1)?.created_seq ?? 0, observed_seq: ([m5]).at(-1)?.created_seq ?? 0, messages: [m5], has_more: false })
     net.topicSummaries['c1:t-1'] = ok({ history_generation: HISTORY_GENERATION,
       as_of_seq: 10,
+      observed_seq: 10,
       topic: topicSummaryItem('t-1', 'クランプ検証', m5),
     })
 
@@ -453,13 +461,14 @@ describe('Topic summary lines, TopicList and TopicView states', () => {
     const m2 = { ...record(2, 'c1'), id: 'm-2', sender: 'other', body: 'クランプ後の末尾', topic_id: null }
     net.timelines.c1 = ok({ authors: { identities: [] }, history_generation: HISTORY_GENERATION,
       as_of_seq: 2,
+      observed_seq: 2,
       has_more: false,
       items: [
         { kind: 'topic', topic: topicSummaryItem('t-1', 'クランプ検証', m1) },
         { kind: 'message', message: m2 },
       ],
     })
-    net.topicMessages['c1:t-1'] = ok({ history_generation: HISTORY_GENERATION, as_of_seq: ([m1]).at(-1)?.created_seq ?? 0, messages: [m1], has_more: false })
+    net.topicMessages['c1:t-1'] = ok({ history_generation: HISTORY_GENERATION, as_of_seq: ([m1]).at(-1)?.created_seq ?? 0, observed_seq: ([m1]).at(-1)?.created_seq ?? 0, messages: [m1], has_more: false })
 
     net.socket.onClose(1006)
     await vi.advanceTimersByTimeAsync(500)
@@ -482,8 +491,8 @@ describe('Topic summary lines, TopicList and TopicView states', () => {
 
   it('announces the first live Message after opening a Topic whose name was still loading', async () => {
     vi.useFakeTimers()
-    let resolveNavSummary!: (res: ReturnType<typeof ok<{ history_generation: string; as_of_seq: number; topic: TopicSummary }>>) => void
-    const navSummaryPromise = new Promise<ReturnType<typeof ok<{ history_generation: string; as_of_seq: number; topic: TopicSummary }>>>((r) => {
+    let resolveNavSummary!: (res: ReturnType<typeof ok<TopicSummaryResponse>>) => void
+    const navSummaryPromise = new Promise<ReturnType<typeof ok<TopicSummaryResponse>>>((r) => {
       resolveNavSummary = r
     })
     const net = fakeNetwork()
@@ -504,8 +513,8 @@ describe('Topic summary lines, TopicList and TopicView states', () => {
     const sessionModel = createTopicWorkspaceSession(rawSession)
 
     const m1 = { ...record(1, 'c1'), id: 'm-1', sender: 'other', body: '既存本文', topic_id: null }
-    net.timelines.c1 = ok({ authors: { identities: [] }, history_generation: HISTORY_GENERATION, as_of_seq: 1, has_more: false, items: [{ kind: 'message', message: m1 }] })
-    net.topicMessages['c1:t-slow'] = ok({ history_generation: HISTORY_GENERATION, as_of_seq: 0, messages: [], has_more: false })
+    net.timelines.c1 = ok({ authors: { identities: [] }, history_generation: HISTORY_GENERATION, as_of_seq: 1, observed_seq: 1, has_more: false, items: [{ kind: 'message', message: m1 }] })
+    net.topicMessages['c1:t-slow'] = ok({ history_generation: HISTORY_GENERATION, as_of_seq: 0, observed_seq: 0, messages: [], has_more: false })
 
     net.socket.onReady()
     net.lists[0].resolve(ok({ history_generation: HISTORY_GENERATION, channels: [channel('c1', 'general')] }))
@@ -544,6 +553,7 @@ describe('Topic summary lines, TopicList and TopicView states', () => {
     resolveNavSummary(
       ok({ history_generation: HISTORY_GENERATION,
         as_of_seq: 1,
+        observed_seq: 1,
         topic: topicSummaryItem('t-slow', '遅延読込トピック', mSlow),
       }),
     )

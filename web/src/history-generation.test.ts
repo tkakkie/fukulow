@@ -11,7 +11,7 @@ function boot(core: SyncCore, channel: string) {
   const fetch = effect(core.step({ type: 'watch', channel }).effects, 'fetch_history')
   if (fetch.type !== 'fetch_history') throw new Error('Missing bootstrap')
   const result = core.step({ type: 'history_result', request: fetch.id,
-    page: { history_generation: oldGeneration, as_of_seq: 10, messages: [], has_more: true } })
+    page: { history_generation: oldGeneration, as_of_seq: 10, observed_seq: 10, messages: [], has_more: true } })
   const sub = effect(result.effects, 'subscribe')
   if (sub.type !== 'subscribe') throw new Error('Missing subscribe')
   core.step({ type: 'event', connection: core.get().connection!, subscription: sub.id,
@@ -63,7 +63,7 @@ it('snapshot expiry preserves the cursor generation and other Channel in the was
   if (refresh.type !== 'fetch_history') throw new Error('Missing refresh')
   const message = { history_generation: oldGeneration, id: fixtureUuid('message'), channel_id: a, created_seq: 5, version: 5, deleted: false,
     client_message_id: fixtureUuid('key'), sender: self, body: 'held', created_at: '2026-11-17T00:00:00Z', topic_id: null, reply_to: null, reply_root_id: null, mentions: [] }
-  core.step({ type: 'history_result', request: refresh.id, page: { history_generation: oldGeneration, as_of_seq: 10, messages: [message], has_more: true } })
+  core.step({ type: 'history_result', request: refresh.id, page: { history_generation: oldGeneration, as_of_seq: 10, observed_seq: 10, messages: [message], has_more: true } })
   const older = effect(core.step({ type: 'load_older', channel: a }).effects, 'fetch_history')
   if (older.type !== 'fetch_history') throw new Error('Missing older')
   const result = core.step({ type: 'history_failed', request: older.id, status: 409, error: 'snapshot_expired' })
