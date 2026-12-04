@@ -255,6 +255,44 @@ it('positions at the first Unread from T before L and keeps the visit in place w
   } finally { await h.close() }
 })
 
+it('reports newer Timeline rows after the positioned T marker leaves the window during list recovery', async () => {
+  const h = harness('A')
+  try {
+    const readSeq = watermark - 1
+    h.me.resolve(identity); h.core.resolve(); h.t.resolve(snapshot('A', generation, readSeq))
+    await h.loading; await settle()
+    const host = h.renderWorkspace()
+    await settle()
+    expect(host.querySelector('[data-read-marker="true"]')).not.toBeNull()
+
+    h.l.resolve(listOnly(['A'], generation, readSeq))
+    await settle()
+    const unread = h.session.unread
+    const visit = unread.get('A').entry
+    expect(visit).toMatchObject({ boundary: readSeq, unreadAtEntry: null })
+    expect(h.net.markReads.at(-1)?.body.read_seq).toBe(watermark)
+
+    // An in-flight list can settle with the old read position after the mark is acknowledged.
+    const stale = list(['A'], generation, readSeq)
+    unread.activitySnapshot(stale.channels)
+    const next = record(watermark + 1, 'A')
+    h.net.timelines.A = ok({ history_generation: generation, as_of_seq: next.created_seq, has_more: true,
+      items: [{ kind: 'message', message: next }], authors: { identities: [] } })
+    const presented = vi.spyOn(unread, 'presented')
+    await h.session.topics.loadMainLatest('A')
+    await settle()
+
+    expect(host.querySelector('[data-read-marker="true"]')).toBeNull()
+    expect(host.querySelector(`[data-message-id="${next.id}"]`)).not.toBeNull()
+    expect(unread.get('A').main.unreadCount).toBeNull()
+    expect(presented).toHaveBeenCalledWith(visit?.id, [next.created_seq])
+
+    unread.activitySnapshot(stale.channels.map(row => ({ ...row, as_of_seq: next.created_seq, read_seq: watermark })))
+    await settle()
+    expect(h.net.markReads.at(-1)?.body.read_seq).toBe(next.created_seq)
+  } finally { await h.close() }
+})
+
 it('opens pinned at the bottom without a marker when T falls back to the watermark', async () => {
   const h = harness('A')
   try {

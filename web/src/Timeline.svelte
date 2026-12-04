@@ -119,8 +119,10 @@
     ),
   )
   // Before the list count arrives, T can position only at a first Unread already in the view.
+  // Once positioned, keep the marker if a newer window evicts its row during list recovery.
   const hasUnreadAtEntry = $derived(Boolean(entry && (entry.unreadAtEntry === null
-    ? hasFirstUnreadInView || (uState?.main.unreadCount != null && (entry.firstUnread || entry.needsOlder))
+    ? scrolledFirstUnreadId !== null || hasFirstUnreadInView ||
+      (uState?.main.unreadCount != null && (entry.firstUnread || entry.needsOlder))
     : entry.unreadAtEntry > 0)))
   const needsOlderUnreadPage = $derived(
     Boolean(
