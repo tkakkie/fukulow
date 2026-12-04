@@ -328,7 +328,7 @@ export type ChannelFirstVisitCellSummary = {
   targetChannelMatchedCount: number
   prefetch?: ReturnType<typeof summarizePrefetchRuns>
   apiByPath: Record<string, ScenarioApiSummary>
-  apiBodyBytes?: FirstVisitBodyByteSummary
+  apiBodyBytes: FirstVisitBodyByteSummary
 }
 
 const ORG_B_CHANNEL_PATH_RE = new RegExp(

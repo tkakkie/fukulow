@@ -86,6 +86,25 @@ const blockDatabase = 'data:text/javascript,' + encodeURIComponent(`
   import { Database } from ${JSON.stringify(database.href)};
   Database.prototype.start = () => { throw new Error('unexpected PostgreSQL startup'); };
 `);
+
+test('rehearsal and formal runs refuse unregistered arm commits before PostgreSQL startup', t => {
+  const { root, repo, write, snapshot } = armRepo(t);
+  write('server/migrations/0001_initial.sql', 'SELECT 1;\n');
+  write(grantsFile, '-- fixture\n');
+  for (const file of readSources) write(file, '// fixture\n');
+  const eager = snapshot();
+  write('server/migrations/0002_added.sql', 'SELECT 2;\n');
+  const candidate = snapshot(eager);
+  for (const mode of ['rehearsal', 'full']) {
+    const out = join(root, mode);
+    const result = spawnSync(process.execPath, ['--import', blockDatabase, fileURLToPath(runner),
+      `--${mode}`, '--eager', eager, '--candidate', candidate, '--out', out], { cwd: repo, encoding: 'utf8', timeout: 15_000 });
+    assert.ifError(result.error);
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(JSON.parse(readFileSync(join(out, 'failure.json'), 'utf8')).error, /require the pre-registered arm commits/);
+  }
+});
+
 const [projection, mentions, members, history] = projectionSources;
 const changes = [
   [`server/src/${countSource}`, 'WITH unread_topics', 'WITH /* drift */ unread_topics', 'counts'],

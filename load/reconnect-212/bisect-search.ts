@@ -9,7 +9,11 @@ export const criterion = {
 export type BisectRole = 'endpoint_good' | 'endpoint_bad' | 'search' | 'confirm_parent' | 'confirm_child';
 type Classification = 'good' | 'bad';
 type InvalidSample = { index: number; reason: string; outcome_classes: unknown[]; log: string };
-export type CommitSamples = { samples: number[]; invalid_sample?: InvalidSample };
+export type CommitSamples = {
+  samples: number[];
+  invalid_sample?: InvalidSample;
+  harness_error?: { reason: string; index?: number; log?: string };
+};
 export type BisectStep = CommitSamples & {
   commit: string;
   role: BisectRole;

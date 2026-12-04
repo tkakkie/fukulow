@@ -163,7 +163,9 @@ Run `node load/signin-owner-burst.ts --recorded` ×3 and its `-aggregate.ts`. [R
 
 ## First display `/startup` (#955)
 
-2026-11-30 Mac: **INCONCLUSIVE**: T1, T3 MET, T2 15/16 (`/` throttled warm FCP +8 [4, 12] ms > 11.8). Risk [accepted](decisions/api.md#api-contract); failures: #1173. [Record](../load/measurements-archive.md#955-first-display-ab-2026-11-30-mac)
+2026-11-30 Mac: **INCONCLUSIVE**: T1, T3 MET, T2 15/16 (`/` throttled warm FCP +8 [4, 12] ms > 11.8). Risk [accepted](decisions/api.md#api-contract). [Record](../load/measurements-archive.md#955-first-display-ab-2026-11-30-mac)
+
+#1173 slow/failing `/startup` (2026-12-04 Mac): C1, C2, C4, C5 MET; **C3 NOT MET 16/20** (D3, D4, T1; D1, D2 unthrottled); defect #1367. T1 p50 10.1–11.4 s vs B 0.13–1.67 s. [Record](../load/measurements-archive.md#slow-or-failing-startup-1173-2026-12-04-mac)
 
 #1184 Organization switch **MET**: p50 −181/−707 ms at 80/250 ms RTT. Old path +12–17 ms accepted (#1043).
 
@@ -182,13 +184,8 @@ Run `load/conn-setup/queue.ts`, then `load/launch.ts`. [Record](../load/measurem
 ## Archived only
 
 - [`make load` and `load/record.ts` methods](../load/measurements-archive.md#load-harness-methods-20-57) · [Load decisions](decisions/load.md#load-testing-and-measurement)
-- Mixed paging supersedes [Topic-only paging](../load/measurements-archive.md#topic-projection-paging-feasibility-137-2026-11-11).
 - #519 A3 supersedes [Unread Topic-count index bound under RLS (#356)](../load/measurements-archive.md#unread-topic-count-seq-index-bound-under-rls-356-2026-11-17-jst). Guard `unread_list_counts_never_read_messages_in_any_plan_mode`.
 - [DM Q4 offered work and overhead](../load/measurements-archive.md#dm-q4-concurrent-offered-work-evidence-151-2026-11-15) (procedure, `load/dms-formal-run.ts`).
-- Channel log [functional smoke](../load/measurements-archive.md#160-log-comparison-smoke-validation-2026-11-15) and [full run](../load/measurements-archive.md#160-log-comparison-full-run-invalid-2026-11-16-jst) (INVALID).
 - [Proxy comparison](../load/measurements-archive.md#proxy-comparison-harness-469-part-3--results-pending) (pending).
-- Post-#511 comparison supersedes [pool PR #388](../load/measurements-archive.md#196-b-beforeafter-results-2026-11-17-jst-mac).
-- HTTP and SQL evidence supersede [Reply count SQL-only probe](../load/measurements-archive.md#authoritative-reply-count-sql-plans-409-2026-11-17).
-- [Reply count HTTP runs 1–3 and pilots](../load/measurements-archive.md#reply-count-http-p95-verification-409-2026-11-18-jst) (NOT EVALUATED, superseded or pilot only).
 - [Watermark investigation](../load/measurements-archive.md#watermark-subscription-admission-investigation-478-2026-11-17-jst) supports [admission policy](decisions/realtime.md#admission-and-timeouts).
 - [Precompressed web assets](../load/measurements-archive.md#precompressed-web-asset-transfer-486-2026-11-17-jst) cut Wasm 131,573 → 103,813 B with [Brotli sidecars](decisions/auth.md#auth-accounts-and-tenancy).

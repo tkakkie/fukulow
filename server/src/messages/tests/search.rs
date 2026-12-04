@@ -6,6 +6,7 @@ use axum::Extension;
 mod bounded_merge;
 mod concurrency;
 mod denials;
+mod driving_term;
 mod edit_terms;
 mod limits;
 mod maintenance;

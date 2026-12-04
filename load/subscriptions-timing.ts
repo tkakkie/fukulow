@@ -118,10 +118,12 @@ export function subscriptionTiming(log: string, burst: BurstWindow, capture?: Po
   if (!lines.length) return bothUnavailable('missing_pool_rows');
   if (versions.size !== 1) return bothUnavailable('mixed_pool_versions');
   if (versions.has(1) || versions.has(undefined)) return bothUnavailable('legacy_pool_version', 'legacy_unavailable');
-  if (!versions.has(2)) return bothUnavailable('unknown_pool_version');
-  const rows = lines.map(parseProductionPoolLine).filter(row => row !== undefined);
-  if (rows.length !== lines.length || rows.some(({ fields }) => fields.coverage !== 'application_after_connect' ||
+  if (!versions.has(2) && !versions.has(3)) return bothUnavailable('unknown_pool_version');
+  const parsedRows = lines.map(parseProductionPoolLine).filter(row => row !== undefined);
+  if (parsedRows.length !== lines.length || parsedRows.some(({ fields }) => fields.coverage !== 'application_after_connect' ||
     fields.uncovered_paths !== 'startup_connect,migration_commands')) return bothUnavailable('invalid_pool_schema');
+  const rows = parsedRows.filter(row => row.pool === 'general');
+  if (!rows.length) return bothUnavailable('missing_general_pool_rows');
   const cuts = rows.map(cut);
   const issue = chronology(rows, cuts, capture);
   if (issue) return bothUnavailable(issue);
