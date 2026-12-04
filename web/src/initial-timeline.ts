@@ -2,14 +2,15 @@ import { isOrganizationUnavailable, isSessionEnded, type ChannelList, type listT
 import { createRequestDeadlines } from './request-deadlines'
 import { completeCountFields } from './unread-counts'
 
-export type InitialRead<T> = { result: Promise<Result<T> | undefined>; signal: AbortSignal }
+export type InitialRead<T> = { result: Promise<Result<T> | undefined>; signal: AbortSignal; readSeq?: number }
 
 /** Owns one first-page request until the selected Channel's bootstrap claims it. */
-export function startInitialTimeline({ prefetched, channels, membershipConfirmed, ...options }: {
+export function startInitialTimeline({ prefetched, readSeq, channels, membershipConfirmed, ...options }: {
   organizationId: string
   channelHint: string | null
   channels?: Promise<Result<ChannelList>>
   prefetched?: Result<TimelinePage>
+  readSeq?: number
   membershipConfirmed?: Promise<boolean>
   accountSignal: AbortSignal
   load: typeof listTimeline
@@ -78,7 +79,7 @@ export function startInitialTimeline({ prefetched, channels, membershipConfirmed
     if (!result || signal.aborted) discard()
     return result
   })
-  candidate = { result: deadlines.wait(operation, undefined, { signal }), signal }
+  candidate = { result: deadlines.wait(operation, undefined, { signal }), signal, readSeq }
   return {
     signal,
     discard,

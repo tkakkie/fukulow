@@ -86,6 +86,7 @@ const startupOk = (
   timeline: {
     channel_id: timelineChannel,
     channel: { name: timelineChannel, kind: 'channel', archived: false },
+    read_seq: 0,
     page: projection(timelineChannel, seq, gen),
     authors: { identities },
   },

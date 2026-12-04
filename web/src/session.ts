@@ -169,6 +169,7 @@ export function createSession(options: SessionOptions) {
     connectGate: options.connectGate ?? options.sync?.connectGate,
     isDm, isKnownOrdinary: id => isKnownOrdinary(id), initialTimeline: options.initialTimeline,
     onTimelineAuthors: options.onTimelineAuthors,
+    onInitialReadPosition: (channel, readSeq, asOfSeq) => unread.seedMainEntry(channel, readSeq, asOfSeq),
     api: { listChannelEvents: (channel, query) => observe(() => timeline.listChannelEvents(channel, query)),
       listMessages: (channel, query) => observe(() => timeline.listMessages(channel, query)),
       sendMessage: (channel, body) => timeline.sendMessage(channel, body) },

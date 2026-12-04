@@ -12,6 +12,7 @@ export function createTopicSync(options: SyncOptions & {
   isKnownOrdinary?(channel: string): boolean
   initialTimeline?: InitialTimeline
   onTimelineAuthors?(identities: DisplayIdentity[]): void
+  onInitialReadPosition?(channel: string, readSeq: number, asOfSeq: number): void
 }) {
   const transport = options.api ?? timelineApi(options.organizationId ?? '')
   const projected = new Set<string>()
@@ -34,7 +35,7 @@ export function createTopicSync(options: SyncOptions & {
   const topics = createTopics(sync, { api: options.topicsApi ?? topicsApi(options.organizationId ?? ''),
     requestTimeoutMs: options.requestTimeoutMs, activity: options.activity,
     initialTimeline: options.initialTimeline, isDm: options.isDm, isKnownOrdinary: options.isKnownOrdinary, channelAccess: options.channelAccess,
-    onTimelineAuthors: options.onTimelineAuthors })
+    onTimelineAuthors: options.onTimelineAuthors, onInitialReadPosition: options.onInitialReadPosition })
   function resolveDm(channel: string) {
     if (options.isDm?.(channel)) options.initialTimeline?.discard(channel)
     const c = sync.get().channels[channel]

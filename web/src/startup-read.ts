@@ -101,7 +101,8 @@ export function startInitialSelection(options: {
     if (!result.ok) return result
     const timeline = result.data?.timeline
     if (timeline === null || (timeline?.channel && (!hint || timeline.channel_id === hint) &&
-      Array.isArray(timeline.page?.items) && Array.isArray(timeline.authors?.identities))) return result
+      Array.isArray(timeline.page?.items) && Array.isArray(timeline.authors?.identities) &&
+      Number.isSafeInteger(timeline.read_seq) && timeline.read_seq >= 0)) return result
     return networkFailure
   }, timelineAlive, true).result
   const firstTimeline = readTimeline()
@@ -144,6 +145,7 @@ export function startInitialSelection(options: {
     if (loadTimeline && loadInitialTimeline && selectedId && !historyConflict) {
       initialTimeline = startInitialTimeline({
         organizationId, accountSignal, channelHint: selectedId, prefetched, load: loadTimeline,
+        readSeq: timeline?.channel_id === selectedId ? timeline.read_seq : undefined,
         onEnded: options.onEnded, onUnavailable: () => { if (!alive.aborted) onUnavailable() },
       })
     }

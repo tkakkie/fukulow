@@ -35,6 +35,7 @@ type Scope = { baseline?: ScopeBaseline; position: number; requiredPosition: num
 const scopeState = (): Scope => ({ position: 0, requiredPosition: 0, stopped: false, error: false, attempt: 0 })
 type MainReadAck = { readSeq: number; token: symbol; historyEpoch: number; session: number; connection: number }
 const channelState = () => ({ token: Symbol(), main: scopeState(), topics: new Map<string, Scope>(),
+  initialMainEntry: undefined as { readSeq: number; asOfSeq: number } | undefined,
   mainReadAck: undefined as MainReadAck | undefined,
   archived: undefined as boolean | undefined,
   records: new Map<number, UnreadRecord>(), lostThrough: 0, unwatchedThrough: 0, aggregate: undefined as AggregateBaseline | undefined, accepted: 0, requiredAfter: 0, requiredAggregateAfter: 0, requiredBase: 0,
@@ -42,7 +43,7 @@ const channelState = () => ({ token: Symbol(), main: scopeState(), topics: new M
   summaryReads: new Map<string, symbol>(), queuedSummaries: new Set<string>(), ignoredBaselines: new WeakSet<TopicBaseline>(), observedBaselines: new WeakSet<TopicBaseline>(),
   summaryTimers: new Map<string, ReturnType<typeof setTimeout>>(), summaryAttempts: new Map<string, number>() })
 type Channel = ReturnType<typeof channelState>
-type Visit = { id: symbol; scope: UnreadScope; boundary: number | null; unreadAtEntry: number | null; presented: Set<number>; covered: Coverage[]; needsPresentation: boolean; firstUnread?: UnreadRecord }
+type Visit = { id: symbol; scope: UnreadScope; boundary: number | null; unreadAtEntry: number | null; presented: Set<number>; covered: Coverage[]; needsPresentation: boolean; firstUnread?: UnreadRecord; initialThrough?: number }
 
 /** Session/Organization-owned CRUD controller. The sync protocol supplies records and lifecycle only. */
 export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Topics; readTopicSummary?: Topics['readTopicSummary']; requestTimeoutMs?: number; refreshList?: () => Promise<void>; ensureList?: () => Promise<void>; refreshArchived?(): void; refreshDms?(): void; isDm?(id: string): boolean; channelAccess?: ChannelAccess }) {
@@ -97,7 +98,9 @@ export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Top
     if (!visit || visit.scope.channel !== id || visit.boundary === null || visit.firstUnread) return
     const through = coveredThrough(visit.boundary, coverage(visit.scope))
     for (const m of c.records.values()) if (inScope(m, visit.scope) && m.created_seq > visit.boundary && m.created_seq <= through &&
+      (visit.initialThrough === undefined || (!m.deleted && m.created_seq <= visit.initialThrough)) &&
       (!visit.firstUnread || m.created_seq < visit.firstUnread.created_seq)) visit.firstUnread = m
+    if (!visit.firstUnread && visit.initialThrough !== undefined && through >= visit.initialThrough) visit.initialThrough = visit.boundary
   }
   function boundRecords(id: string, c: Channel) {
     rememberFirstUnread(id, c)
@@ -147,6 +150,7 @@ export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Top
     s.timer = undefined; s.operation = undefined; s.intent = undefined; s.queued = undefined
   }
   const fence = (id: string, c: Channel) => {
+    c.initialMainEntry = undefined
     c.mainReadAck = undefined
     c.token = Symbol(); stopScope(c.main); c.topics.forEach(stopScope); c.summaryReads.clear(); c.queuedSummaries.clear(); deadlines.cancel(id)
     c.summaryTimers.forEach(clearTimeout); c.summaryTimers.clear()
@@ -323,15 +327,35 @@ export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Top
     }
     return ranges
   }
+  function confirmInitialEntryRead(v: Visit, baseline?: ScopeBaseline): boolean {
+    // An exact list count can close the search without paging T's older history.
+    if (v.firstUnread || v.boundary === null || v.initialThrough === undefined || v.initialThrough <= v.boundary ||
+      baseline?.asOfSeq !== v.initialThrough || baseline.readSeq !== v.boundary || baseline.count !== 0) return false
+    v.initialThrough = v.boundary
+    return true
+  }
   function resolveBoundary(): boolean {
-    if (!visit || visit.boundary !== null) return false
+    if (!visit) return false
     // A retained list baseline cannot account for history omitted by a pending bootstrap.
     if (sync.get().channels[visit.scope.channel]?.cursor == null) return false
-    const c = getChannel(visit.scope.channel), s = getScope(c, visit.scope.topicId)
-    const unread = count(visit.scope.channel, c, visit.scope.topicId)
-    if (unread === null) return false
-    visit.boundary = s.position; visit.unreadAtEntry = unread
+    const c = getChannel(visit.scope.channel)
+    if (visit.boundary !== null) {
+      if (!confirmInitialEntryRead(visit, c.main.baseline)) return false
+      enqueue(visit)
+      return true
+    }
+    const initial = visit.scope.topicId === null ? c.initialMainEntry : undefined
+    if (initial) {
+      // T proves the entry position and the snapshot limit. Counts still come from the list.
+      c.initialMainEntry = undefined
+      visit.boundary = initial.readSeq; visit.initialThrough = initial.asOfSeq
+    } else {
+      const unread = count(visit.scope.channel, c, visit.scope.topicId)
+      if (unread === null) return false
+      visit.boundary = getScope(c, visit.scope.topicId).position; visit.unreadAtEntry = unread
+    }
     rememberFirstUnread(visit.scope.channel, c)
+    confirmInitialEntryRead(visit, c.main.baseline)
     prune(c)
     enqueue(visit)
     return true
@@ -664,12 +688,14 @@ export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Top
       // Out-of-order lower Moves leave moveSeq unchanged; moveEpoch still re-prunes records
       // that remained in sync after an earlier Move for another chain and restarts visit/refresh.
       if (now?.moveSeq !== undefined && old?.moveEpoch !== now.moveEpoch) {
+        c.initialMainEntry = undefined
         const position = now.moveSeq
         c.requiredBase = Math.max(c.requiredBase, position)
         for (const [seq, message] of c.records)
           if ((message.version ?? seq) < position) c.records.delete(seq)
         if (visit?.scope.channel === id) {
-          visit.boundary = null; visit.unreadAtEntry = null; visit.firstUnread = undefined; visit.presented.clear(); visit.covered = []; visit.needsPresentation = false
+          visit.boundary = null; visit.unreadAtEntry = null; visit.firstUnread = undefined; visit.initialThrough = undefined
+          visit.presented.clear(); visit.covered = []; visit.needsPresentation = false
           const topic = visit.scope.topicId
           if (topic !== null) {
             // Absence is specific to the old projection. A Move can revive the same Topic identity.
@@ -770,9 +796,12 @@ export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Top
       const boundary = v.boundary
       const rows = [...(c?.records.values() ?? [])].filter(m => inScope(m, v.scope) && m.sender !== sync.get().selfId && boundary !== null && m.created_seq > boundary).sort((a, b) => a.created_seq - b.created_seq)
       const through = boundary === null ? 0 : coveredThrough(boundary, coverage(v.scope))
+      const firstUnread = v.firstUnread ?? rows.find(m => m.created_seq <= through &&
+        (v.initialThrough === undefined || (!m.deleted && m.created_seq <= v.initialThrough))) ?? null
       entry = { id: v.id, scope: v.scope, boundary, unreadAtEntry: v.unreadAtEntry,
-        firstUnread: v.firstUnread ?? rows.find(m => m.created_seq <= through) ?? null,
-        needsOlder: !v.firstUnread && v.unreadAtEntry !== null && v.unreadAtEntry > 0 && (rows.length === 0 || through < rows[0].created_seq) }
+        firstUnread,
+        needsOlder: v.initialThrough !== undefined ? !firstUnread && through < v.initialThrough :
+          !v.firstUnread && v.unreadAtEntry !== null && v.unreadAtEntry > 0 && (rows.length === 0 || through < rows[0].created_seq) }
     }
     return { generation: c?.token ?? null, asOfSeq: c?.aggregate?.as_of_seq ?? null, unreadCount: c && !c.archived ? aggregateCount(id, c) : null, mentionUnreadCount: c && !c.archived ? aggregateCount(id, c, true) : null, main: c ? scopeSnapshot(id, c, null) : { position: null, unreadCount: null, mentionUnreadCount: null, stopped: false, error: false },
       topics: Object.fromEntries(c ? [...c.topics.keys()].map(t => [t, scopeSnapshot(id, c, t, topicRecords.get(t) ?? [])]) : []),
@@ -924,6 +953,9 @@ export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Top
     },
     get(id: string) { let s = snapshots.get(id); if (!s) snapshots.set(id, s = snapshot(id)); return s },
     refresh: () => refresh(),
+    seedMainEntry(id: string, readSeq: number, asOfSeq: number) {
+      if (watched(id)) getChannel(id).initialMainEntry = { readSeq, asOfSeq }
+    },
     async enter(scope: UnreadScope) {
       leave()
       if (!active() || channelAccess.isRevoked(scope.channel) || !sync.get().channels[scope.channel]?.watched || sync.get().channels[scope.channel]?.state === 'unavailable') return

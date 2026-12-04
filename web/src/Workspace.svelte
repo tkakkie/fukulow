@@ -1091,7 +1091,6 @@
       {panelOpen}
       {mainViewSelected}
       {awaitingInitialSenders}
-      openBeforeUnread={s.startupPending && routeChannelId === s.selectedId}
       members={members?.state.members ?? []}
       resolveSenderName={resolveSender}
       {resolveSearchContext}

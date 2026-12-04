@@ -58,6 +58,7 @@ export function createTopics(sync: Sync, options: {
   isKnownOrdinary?(channel: string): boolean
   channelAccess?: ChannelAccess
   onTimelineAuthors?(identities: DisplayIdentity[]): void
+  onInitialReadPosition?(channel: string, readSeq: number, asOfSeq: number): void
 }) {
   const channelAccess = options.channelAccess ?? sync.channelAccess ?? createChannelAccess()
   const canonical = (channel: string, held: Message | undefined, incoming: Message) =>
@@ -522,7 +523,8 @@ export function createTopics(sync: Sync, options: {
         withSync(channel, () => { void sync.channelUnavailable(channel) })
         notify(channel)
       }
-      return { result, startedAt, endedByDeadline, isCurrent: reuse ? () => !early?.signal.aborted && isCurrent() : isCurrent }
+      return { result, startedAt, endedByDeadline, isCurrent: reuse ? () => !early?.signal.aborted && isCurrent() : isCurrent,
+        initialReadSeq: reuse ? early?.readSeq : undefined }
     } finally { deadline?.clear() }
   }
   function mergeBaselines(w: Window, response: Pick<TopicPage, 'as_of_seq' | 'topics'>, startedAt: number, fromList = false) {
@@ -710,7 +712,7 @@ export function createTopics(sync: Sync, options: {
     p.loading = true; p.error = false; notify(channel)
     const query: ListTimelineQuery = p.asOfSeq === undefined ? { history_generation: sync.get().historyGeneration } : { history_generation: sync.get().historyGeneration, as_of_seq: p.asOfSeq, before_position: p.before }
     const early = bootstrap ? options.initialTimeline?.take(channel) : undefined
-    const { result, isCurrent, startedAt } = await read(channel, w, 'main', () => bootstrap && options.isDm?.(channel)
+    const { result, isCurrent, startedAt, initialReadSeq } = await read(channel, w, 'main', () => bootstrap && options.isDm?.(channel)
       ? Promise.resolve({ ok: false, kind: 'network' })
       : options.api.listTimeline(channel, early ? { history_generation: sync.get().historyGeneration } : query),
     bootstrap, true, undefined, early)
@@ -727,6 +729,7 @@ export function createTopics(sync: Sync, options: {
     if (accepted() && w.main === p) {
       p.loading = false; p.error = !result.ok
       if (result.ok) {
+        if (initialReadSeq !== undefined && isCurrent()) options.onInitialReadPosition?.(channel, initialReadSeq, result.data.as_of_seq)
         if (latest) {
           w.messages.clear(); w.mainTopics.clear(); w.baselines.clear(); w.listTopics.clear(); w.mainPositions.clear(); w.list = paging()
           w.summaryThrough.clear(); pruneActivity(w)

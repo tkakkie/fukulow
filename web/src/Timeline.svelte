@@ -45,7 +45,6 @@
     selfId = '',
     viewSelected = true,
     awaitingInitialSenders = false,
-    openBeforeUnread = false,
     organizationUnavailable = false,
     reconnecting = false,
     sendDisabled = false,
@@ -72,7 +71,6 @@
     selfId?: string
     viewSelected?: boolean
     awaitingInitialSenders?: boolean
-    openBeforeUnread?: boolean
     organizationUnavailable?: boolean
     reconnecting?: boolean
     sendDisabled?: boolean
@@ -114,6 +112,9 @@
   const entry = $derived(uState?.entry?.scope.topicId === null ? uState.entry : null)
   const uGeneration = $derived(uState?.generation ?? null)
   const entryId = $derived(entry?.id ?? null)
+  const hasUnreadAtEntry = $derived(entry && (entry.unreadAtEntry === null
+    ? Boolean(entry.firstUnread || entry.needsOlder)
+    : entry.unreadAtEntry > 0))
   const hasFirstUnreadInView = $derived(
     Boolean(
       entry?.firstUnread &&
@@ -124,7 +125,7 @@
     Boolean(
       entry &&
         scrolledFirstUnreadId === null &&
-        (entry.unreadAtEntry ?? 0) > 0 &&
+        hasUnreadAtEntry &&
         (entry.needsOlder || (entry.firstUnread !== null && !hasFirstUnreadInView && scrolledFirstUnreadId !== entry.firstUnread.id)),
     ),
   )
@@ -142,7 +143,7 @@
   const firstUnreadMessageId = $derived(
     !search && !skipUnreadVisit && !entryPositionAbandoned && entry &&
       entry.boundary !== null &&
-      (entry.unreadAtEntry ?? 0) > 0 &&
+      hasUnreadAtEntry &&
       !needsOlderUnreadPage &&
       (entry.firstUnread || scrolledFirstUnreadId)
       ? (scrolledFirstUnreadId ?? entry.firstUnread?.id ?? null)
@@ -183,7 +184,7 @@
   const mainHistoryPending = $derived(Boolean(tState && tState.main.asOfSeq === undefined && !tState.main.error))
   const awaitingEntryPosition = $derived(
     !search && !skipUnreadVisit && !entryPositionAbandoned &&
-      ((!openBeforeUnread && awaitingEntryBoundary) || Boolean(needsOlderUnreadPage && (hasOlder || mainHistoryPending) && !olderError)),
+      (awaitingEntryBoundary || Boolean(needsOlderUnreadPage && (hasOlder || mainHistoryPending) && !olderError)),
   )
   let initialScrollApplied = $state(false)
   const loadFailed = $derived(effectiveStatus === 'error' || (effectiveStatus === 'loading' && scrollView.loadingTimedOut))

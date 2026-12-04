@@ -16,10 +16,11 @@ import { topicsAdapter } from './topics.svelte'
 import { unreadAdapter } from './unread.svelte'
 import Workspace from './Workspace.svelte'
 
-const dom = installMiniDom({ observers: true })
+const dom = installMiniDom({ observers: true, initialScrollHeight: 600, initialClientHeight: 300 })
 const generation = record(1, 'A').history_generation
 const rotated = '00000000-0000-4000-8000-000000001367'
 const body = 'Message from the initial Timeline'
+const watermark = 7
 const organization: Identity['organization'] = { organization_id: 'o', name: 'Acme', capabilities: {
   can_create_channels: { allowed: false }, can_invite: { allowed: false },
   can_manage_roles: { allowed: false }, can_deactivate_members: { allowed: false },
@@ -29,19 +30,20 @@ const member: Identity['member'] = { id: 'me', role: 'member', name: 'Reader' }
 const identity = ok<Identity>({ member, organization })
 const network = { ok: false, kind: 'network' } as const
 const denied = (status: number, error: string) => ({ ok: false, kind: 'http', status, error } as const)
-const list = (ids: string[], gen = generation): ChannelList => ({
+const list = (ids: string[], gen = generation, readSeq = watermark): ChannelList => ({
   history_generation: gen,
   channels: ids.map(id => ({
-    ...channel(id, `Channel ${id}`), history_generation: gen, as_of_seq: 7, read_seq: 7,
-    unread_count: 0, main_unread_count: 0, mention_unread_count: 0, main_mention_unread_count: 0,
+    ...channel(id, `Channel ${id}`), history_generation: gen, as_of_seq: watermark, read_seq: readSeq,
+    unread_count: Number(readSeq < watermark), main_unread_count: Number(readSeq < watermark), mention_unread_count: 0, main_mention_unread_count: 0,
   })),
 })
-const listOnly = (ids: string[], gen = generation) => ok<StartupResponse>({ channel_list: list(ids, gen), timeline: null })
-const snapshot = (id = 'A', gen = generation) => ok<InitialTimelineResponse>({
+const listOnly = (ids: string[], gen = generation, readSeq = watermark) => ok<StartupResponse>({ channel_list: list(ids, gen, readSeq), timeline: null })
+const snapshot = (id = 'A', gen = generation, readSeq = watermark) => ok<InitialTimelineResponse>({
   timeline: {
     channel_id: id, channel: { name: `Channel ${id}`, kind: 'channel', archived: false },
-    page: { history_generation: gen, as_of_seq: 7, has_more: false, items: [{
-      kind: 'message', message: { ...record(7, id), history_generation: gen, sender: member.id, body },
+    read_seq: readSeq,
+    page: { history_generation: gen, as_of_seq: watermark, has_more: false, items: [{
+      kind: 'message', message: { ...record(watermark, id), history_generation: gen, body },
     }] },
     authors: { identities: [] },
   },
@@ -88,9 +90,16 @@ function harness(route: string | null = null) {
       },
     })
     const session = raw
+    const unreadAdapters = new Map<string, ReturnType<typeof unreadAdapter>>()
     return {
       channels: channelsAdapter(session.channels), sync: syncAdapter(session.sync),
-      topics: id => topicsAdapter(session.topics, id), unread: id => unreadAdapter(session.unread, id), close: session.close,
+      topics: id => topicsAdapter(session.topics, id),
+      unread(id) {
+        let adapter = unreadAdapters.get(id)
+        if (!adapter) unreadAdapters.set(id, adapter = unreadAdapter(session.unread, id))
+        return adapter
+      },
+      close: session.close,
     }
   })
   const auth = createAuth({
@@ -203,6 +212,84 @@ it.each([null, 'A'])('renders and claims T before L and gates only the socket on
     h.ready()
     await settle()
     expect(performance.getEntriesByName('fukulow:startup:socket-ready')).toHaveLength(1)
+  } finally { await h.close() }
+})
+
+it('positions at the first Unread from T before L and keeps the visit in place when L agrees', async () => {
+  const h = harness('A')
+  try {
+    const readSeq = watermark - 1
+    h.me.resolve(identity); h.core.resolve(); h.t.resolve(snapshot('A', generation, readSeq))
+    await h.loading; await settle()
+    const host = h.renderWorkspace()
+    await settle()
+
+    const entry = h.session.unread.get('A').entry
+    const messageId = record(watermark, 'A').id
+    const marker = () => host.querySelector(`[data-message-id="${messageId}"] [data-read-marker="true"]`)
+    const scroll = host.querySelector('.timeline-scroll')!
+    expect(h.session.channels.get().status).toBe('loading')
+    expect(entry).toMatchObject({ boundary: readSeq, firstUnread: { created_seq: watermark }, needsOlder: false })
+    expect(h.session.unread.get('A').main.unreadCount).toBeNull()
+    expect(marker()?.textContent.trim()).toBe('未読')
+    expect(scroll.scrollTop).toBeLessThan(scroll.scrollHeight)
+    expect(host.querySelector('.timeline-positioning')).toBeNull()
+
+    scroll.scrollTop = 120
+    h.l.resolve(listOnly(['A'], generation, readSeq))
+    await settle()
+    const channel = h.session.channels.get().channels[0]
+    expect(channel).toMatchObject({ read_seq: readSeq })
+    expect(h.session.unread.get('A').entry?.id).toBe(entry?.id)
+    expect(h.session.unread.get('A').entry).toEqual(entry)
+    expect(marker()?.textContent.trim()).toBe('未読')
+    expect(scroll.scrollTop).toBe(120)
+  } finally { await h.close() }
+})
+
+it('opens pinned at the bottom without a marker when T falls back to the watermark', async () => {
+  const h = harness('A')
+  try {
+    h.me.resolve(identity); h.core.resolve(); h.t.resolve(snapshot())
+    await h.loading; await settle()
+    const host = h.renderWorkspace()
+    await settle()
+
+    const scroll = host.querySelector('.timeline-scroll')!
+    expect(h.session.channels.get().status).toBe('loading')
+    expect(h.session.unread.get('A').entry).toMatchObject({ boundary: watermark, firstUnread: null, needsOlder: false })
+    expect(host.querySelector('[data-read-marker="true"]')).toBeNull()
+    expect(scroll.scrollTop).toBe(scroll.scrollHeight)
+    expect(host.querySelector('.timeline-positioning')).toBeNull()
+  } finally { await h.close() }
+})
+
+it('keeps older history for manual paging when L proves there is no Unread in T’s snapshot', async () => {
+  const h = harness('A')
+  try {
+    const t = snapshot('A', generation, 0)
+    if (!t.ok || !t.data.timeline) throw new Error('Missing Timeline fixture')
+    t.data.timeline.page.has_more = true
+    t.data.timeline.page.items = [{ kind: 'message', message: { ...record(watermark, 'A'), sender: member.id, body } }]
+    const channels = list(['A'])
+    channels.channels[0].read_seq = 0
+    h.me.resolve(identity); h.core.resolve()
+    h.l.resolve(ok({ channel_list: channels, timeline: null }))
+    await settle()
+    h.t.resolve(t)
+    await h.loading; await settle()
+    const host = h.renderWorkspace()
+    await settle()
+
+    expect(h.session.unread.get('A').entry).toMatchObject({ boundary: 0, firstUnread: null, needsOlder: false })
+    expect(h.session.topics.get('A').main.hasMore).toBe(true)
+    expect(h.loadTimeline).not.toHaveBeenCalled()
+    expect(host.querySelector('[data-read-marker="true"]')).toBeNull()
+
+    h.session.unread.activitySnapshot(channels.channels.map(row => ({ ...row, as_of_seq: watermark + 1 })))
+    await settle()
+    expect(h.session.unread.get('A').entry?.needsOlder).toBe(false)
+    expect(h.loadTimeline).not.toHaveBeenCalled()
   } finally { await h.close() }
 })
 

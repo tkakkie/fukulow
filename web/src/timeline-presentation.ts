@@ -5,6 +5,7 @@ export type TimelinePresentationEntry = {
   scope: { topicId: string | null }
   boundary: number | null
   unreadAtEntry?: number | null
+  firstUnread?: { id: string } | null
 }
 
 /**
@@ -55,7 +56,8 @@ export function reportTimelinePresented(
   } else if (!source.isSkipUnreadVisit()) {
     if (currentEntry.boundary === null || source.needsOlderUnreadPage()) return
     // A visit that opened at the bottom without a marker presents what is visible, as with no Unread.
-    if ((currentEntry.unreadAtEntry ?? 0) > 0 && !source.isEntryPositionAbandoned()) {
+    const hasUnread = currentEntry.unreadAtEntry === null ? Boolean(currentEntry.firstUnread) : (currentEntry.unreadAtEntry ?? 0) > 0
+    if (hasUnread && !source.isEntryPositionAbandoned()) {
       const firstUnreadId = source.getFirstUnreadMessageId()
       if (!firstUnreadId || source.getScrolledFirstUnreadId() !== firstUnreadId) return
     } else if (!source.isInitialScrollApplied()) {

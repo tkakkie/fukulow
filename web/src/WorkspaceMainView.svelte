@@ -50,7 +50,6 @@
     panelOpen = false,
     mainViewSelected = true,
     awaitingInitialSenders = false,
-    openBeforeUnread = false,
     members = [],
     resolveSenderName,
     resolveSearchContext = () => '',
@@ -111,7 +110,6 @@
     panelOpen?: boolean
     mainViewSelected?: boolean
     awaitingInitialSenders?: boolean
-    openBeforeUnread?: boolean
     members?: readonly Member[]
     resolveSenderName?: (senderId: string) => string
     resolveSearchContext?: (hit: SearchHit) => string
@@ -302,7 +300,6 @@
             {selfId}
             viewSelected={mainViewSelected}
             {awaitingInitialSenders}
-            {openBeforeUnread}
             {organizationUnavailable}
             {reconnecting}
             {resolveSenderName}

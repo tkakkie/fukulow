@@ -11,7 +11,7 @@ const list: ChannelList = { history_generation: generation, channels: [] }
 const page: TimelinePage = { history_generation: generation, as_of_seq: 7, items: [], has_more: false, authors: { identities: [] } }
 const success = { ok: true, data: { channel_list: list, timeline: null } } as const
 const timeline = { ok: true, data: { timeline: {
-  channel_id: 'c', channel: { name: 'General', kind: 'channel', archived: false }, page, authors: page.authors,
+  channel_id: 'c', channel: { name: 'General', kind: 'channel', archived: false }, page, authors: page.authors, read_seq: page.as_of_seq,
 } } } as const
 const network = { ok: false, kind: 'network' } as const
 
