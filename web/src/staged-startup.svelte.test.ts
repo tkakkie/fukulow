@@ -1,12 +1,14 @@
 import { flushSync, mount, unmount } from 'svelte'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { channel, fakeNetwork, ok, record, settle } from './adapter-test-helpers.svelte'
-import { getInitialTimeline, getStartupChannels, CHANNEL_READ_ID_HEADER, type ChannelList, type Identity, type InitialTimelineResponse, type Result } from './api'
+import { getInitialTimeline, getStartupChannels, CHANNEL_READ_ID_HEADER, type ChannelList, type DmChanges, type Identity, type InitialTimelineResponse, type Result } from './api'
 import type { StartupResponse } from './api-schema'
 import { sessionEndedMessage } from './auth'
 import { createAuth, type AuthDeps } from './auth.svelte'
 import { CHANNEL_READ_MARK, STARTUP_MARKS } from './channels'
 import { channelsAdapter } from './channels.svelte'
+import { dmsAdapter } from './dms.svelte'
+import { dm } from './dm-test-helpers'
 import { createNavigation, type NavigationBrowser } from './navigation'
 import { createSession } from './session'
 import { installMiniDom, queryFirst } from './svelte-dom-test-helpers'
@@ -68,6 +70,7 @@ function harness(route: string | null = null) {
   const core = deferred<void>()
   const l = deferred<Result<StartupResponse>>()
   const t = deferred<Result<InitialTimelineResponse>>()
+  const dmChanges = vi.fn(async (): Promise<Result<DmChanges>> => ok({ dms: [], next_cursor: 'done', caught_up: true }))
   const getOrganization = vi.fn(() => me.promise)
   const coreReady = vi.fn(() => core.promise)
   const readStartup = vi.fn<NonNullable<AuthDeps['readStartup']>>(() => l.promise)
@@ -93,14 +96,14 @@ function harness(route: string | null = null) {
       topicsApi: { ...options.topicsApi!, listTimeline: loadTimeline },
       unreadApi: { ...options.unreadApi!, listChannels },
       dmsApi: {
-        changes: async () => ok({ dms: [], next_cursor: 'done', caught_up: true }),
+        changes: dmChanges,
         list: async () => ok({ history_generation: generation, dms: [], next_cursor: null }), open: vi.fn(),
       },
     })
     const session = raw
     const unreadAdapters = new Map<string, ReturnType<typeof unreadAdapter>>()
     return {
-      channels: channelsAdapter(session.channels), sync: syncAdapter(session.sync),
+      channels: channelsAdapter(session.channels), sync: syncAdapter(session.sync), dms: dmsAdapter(session.dms),
       topics: id => topicsAdapter(session.topics, id),
       unread(id) {
         let adapter = unreadAdapters.get(id)
@@ -134,7 +137,7 @@ function harness(route: string | null = null) {
   }
   return {
     auth, net, me, core, l, t, loading, readStartup, readStartupTimeline, readInitialChannels, readInitialTimeline,
-    getOrganization, coreReady, openSession, listChannels, loadTimeline, navigation, fetch, renderWorkspace,
+    getOrganization, coreReady, openSession, listChannels, loadTimeline, navigation, fetch, renderWorkspace, dmChanges,
     get session() { return raw! },
     ready() { net.socket.onReady(); net.event({ type: 'activity_ready' }) },
     async close() {
@@ -220,6 +223,54 @@ it.each([null, 'A'])('renders and claims T before L and gates only the socket on
     h.ready()
     await settle()
     expect(performance.getEntriesByName('fukulow:startup:socket-ready')).toHaveLength(1)
+  } finally { await h.close() }
+})
+
+it('enters C9 for a scoped T denial while L is pending', async () => {
+  const h = harness('A')
+  try {
+    h.me.resolve(identity); h.core.resolve(); h.t.resolve(denied(404, 'channel not found'))
+    await h.loading; await settle()
+    const host = h.renderWorkspace()
+
+    expect(h.session.channels.get().status).toBe('loading')
+    expect(h.net.sockets).toHaveLength(0)
+    expect(h.session.sync.get().channels.A).toMatchObject({ watched: true, state: 'unavailable' })
+    expect(host.textContent).toContain('このチャンネルは利用できません')
+    expect(host.textContent).not.toContain('再試行')
+    expect(h.loadTimeline).not.toHaveBeenCalled()
+  } finally { await h.close() }
+})
+
+it('does not render Channel controls for a staged DM awaiting peer discovery', async () => {
+  const h = harness('D?panel=members')
+  const peer = dm('D').peer
+  h.dmChanges.mockResolvedValue(ok({ dms: [{ id: 'D', kind: 'dm', peer }], next_cursor: 'done', caught_up: true }))
+  try {
+    const result = snapshot('D')
+    if (!result.ok || !result.data.timeline) throw new Error('Missing Timeline fixture')
+    result.data.timeline.channel = { kind: 'dm', name: null, archived: false }
+    h.me.resolve(identity); h.core.resolve(); h.t.resolve(result)
+    await h.loading; await settle()
+    const host = h.renderWorkspace()
+
+    expect(h.session.sync.get().channels.D).toMatchObject({ watched: true, cursor: watermark })
+    expect(h.session.dms.get().rows).toEqual([])
+    expect(Boolean(host.querySelector('aside'))).toBe(false)
+    expect(Boolean(host.querySelector('main textarea'))).toBe(false)
+    expect(host.querySelector('main h1')?.textContent.trim()).toBe('ダイレクトメッセージ')
+    expect(host.querySelector('.workspace')?.getAttribute('data-mobile-level')).toBe('view')
+
+    h.l.resolve(listOnly(['A']))
+    await settle()
+    expect(Boolean(h.renderWorkspace().querySelector('main textarea'))).toBe(false)
+
+    h.ready()
+    await vi.advanceTimersByTimeAsync(500)
+    expect(h.session.dms.get().rows[0]?.identity.peer).toEqual(peer)
+    expect(h.renderWorkspace().querySelector('main h1')?.textContent.trim()).toBe(peer.name)
+    expect(Boolean(host.querySelector('main textarea'))).toBe(true)
+    expect(Boolean(host.querySelector('aside'))).toBe(false)
   } finally { await h.close() }
 })
 

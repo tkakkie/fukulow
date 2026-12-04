@@ -114,18 +114,26 @@
   const route = $derived(nav.state.target)
   const routeChannelId = $derived(workspace.channelForRoute(s, route, currentOrganizationId))
   const startupHeader = $derived(s.startupChannel?.channel_id === routeChannelId ? s.startupChannel?.channel : undefined)
-  const selected = $derived<Channel | DmDiscovery | undefined>(dmState?.rows.find(row => row.identity.id === routeChannelId)?.identity ?? s.channels.find((c) => c.id === routeChannelId) ?? (s.openChannel?.id === routeChannelId ? s.openChannel : undefined) ?? s.archivedList?.channels.find((c) => c.id === routeChannelId) ?? (routeChannelId ? {
-    id: routeChannelId, kind: 'channel', archived: startupHeader?.archived ?? false,
-    name: startupHeader?.name ?? (startupHeader?.kind === 'dm' ? 'ダイレクトメッセージ' : 'チャンネル'), visibility: 'public',
-    capabilities: { can_add_members: { allowed: false }, can_remove_members: { allowed: false }, can_manage_managers: { allowed: false }, can_leave: { allowed: false }, can_rename: { allowed: false }, can_archive: { allowed: false } },
-  } : undefined))
+  const selectedDm = $derived(dmState?.rows.find(row => row.identity.id === routeChannelId)?.identity)
+  const awaitingDmIdentity = $derived(startupHeader?.kind === 'dm' && !selectedDm)
+  const selected = $derived.by<Channel | DmDiscovery | undefined>(() => {
+    if (awaitingDmIdentity) return
+    return selectedDm ?? s.channels.find(c => c.id === routeChannelId)
+      ?? (s.openChannel?.id === routeChannelId ? s.openChannel : undefined)
+      ?? s.archivedList?.channels.find(c => c.id === routeChannelId)
+      ?? (routeChannelId ? {
+        id: routeChannelId, kind: 'channel', archived: startupHeader?.archived ?? false,
+        name: startupHeader?.name ?? 'チャンネル', visibility: 'public',
+        capabilities: { can_add_members: { allowed: false }, can_remove_members: { allowed: false }, can_manage_managers: { allowed: false }, can_leave: { allowed: false }, can_rename: { allowed: false }, can_archive: { allowed: false } },
+      } : undefined)
+  })
   const conversationName = $derived(selected?.kind === 'dm' ? selected.peer.name : selected?.name ?? '')
   const dmLapsed = $derived(selected?.kind === 'dm' && dmState?.sendBlocks[selected.id] === 'dm_peer_access_lapsed')
   const dmSendDisabled = $derived(selected?.kind === 'dm' && (!selected.peer.active || Boolean(dmState?.sendBlocks[selected.id])))
   const selectedArchived = $derived(selected?.kind === 'channel' && (selected.archived || channels.isArchived(selected.id)))
   const archiveStatePending = $derived(s.openChannelPending && s.openChannel?.id === selected?.id)
   const sendDisabled = $derived(dmSendDisabled || selectedArchived || archiveStatePending)
-  const currentChannel = $derived(selected ? session.sync.channel(selected.id) : null)
+  const currentChannel = $derived(routeChannelId ? session.sync.channel(routeChannelId) : null)
   const currentTimeline = $derived(currentChannel ? currentChannel.timeline : null)
   const currentLive = $derived(currentChannel ? currentChannel.live : false)
   const currentTopics = $derived(selected?.kind === 'channel' ? session.topics(selected.id) : null)
@@ -198,7 +206,7 @@
   let shortcutListOpen = $state(false)
   let collapsedSections = $state<Record<string, boolean>>({})
   const keymapPlatform = detectPlatform()
-  const panelOpen = $derived(!!route?.panel)
+  const panelOpen = $derived(!awaitingDmIdentity && !!route?.panel)
   const activePanelTab = $derived(parsePanelTab(route?.panel))
   $effect(() => {
     workspace.syncDmPanel(selected?.kind, () => route?.panel, nav.navigate)
@@ -239,7 +247,7 @@
   }))
   const searchState = $derived(searchModel?.state)
   const searchOpen = $derived(Boolean(searchState?.open && !organizationUnavailable))
-  const effectiveMobileLevel = $derived(resolveMobileLevel(route, () => searchOpen))
+  const effectiveMobileLevel = $derived(awaitingDmIdentity ? 'view' : resolveMobileLevel(route, () => searchOpen))
   const mainViewSelected = $derived(
     !isPhone || effectiveMobileLevel === 'view',
   )
@@ -712,7 +720,7 @@
   }
 
   function openPanel() {
-    if (selected?.kind === 'dm') return
+    if (awaitingDmIdentity || selected?.kind === 'dm') return
     const active = typeof document !== 'undefined' ? document.activeElement : null
     const opener = searchOpen
       ? (active instanceof HTMLElement && active !== document.body && active !== document.documentElement
@@ -1065,6 +1073,7 @@
       {searchOpen}
       searchDisabled={organizationUnavailable || !currentOrganizationId}
       {selected}
+      {awaitingDmIdentity}
       {conversationName}
       {currentChannel}
       {currentLive}
