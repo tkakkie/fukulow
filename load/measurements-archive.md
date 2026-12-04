@@ -2242,3 +2242,97 @@ The current Rust/Wasm design stays. No extra memory optimisation Issue is opened
 3. Once after all rounds, from W's checkout: `node web/scripts/measure-wasm-core.ts --aggregate --memory-baseline R --out <run>`.
 
 Raw output stayed outside Git. [Issue result](https://github.com/tkakkie/fukulow/issues/489#issuecomment-7361923522)
+
+## Slow or failing `/startup` (#1173, 2026-12-04, Mac)
+
+Mac-relative. Formal attempt 3, started once on the maintainer's go. Criteria: [plan rev 3](https://github.com/tkakkie/fukulow/issues/1173#issuecomment-7282804278) ([approved](https://github.com/tkakkie/fukulow/issues/1173#issuecomment-7318636016) 2026-12-02), run with the [rev 4 harness](https://github.com/tkakkie/fukulow/issues/1173#issuecomment-7367793301) ([approved](https://github.com/tkakkie/fukulow/issues/1173#issuecomment-7367987030) 2026-12-03; settle before each cell, no scoring change). Attempts 1 and 2 (2026-12-03) were INVALID on the host guard and are not evidence. No criterion was changed after the results. The text below is copied verbatim from the [Issue result](https://github.com/tkakkie/fukulow/issues/1173#issuecomment-7396000163), from its heading to the end of "Load stabilisation", with heading levels adjusted.
+
+**#1173 formal attempt 3 (Mac, 2026-12-04 02:00–05:33 JST): COMPLETE; C1, C2, C4, C5 MET in every cell; C3 NOT MET in 16 of 20 cells**
+
+**Go (chat, 2026-12-04):** 「mac での計測始めて」, after the rev 4 rehearsal passed its gate.
+
+**Setup:** plan rev 3 criteria with the rev 4 harness (`startupFaultRevision` 4, harness `9d05cbbe`). Arm A `d1b834cf` (image `sha256:0441d9a6…`), arm B `6b425ae9` (image `sha256:d489a254…`), seed `2327957313`, 44 cells, 3 formal rounds, 5 scored navigations and 12 warm-ups per cell per round. One attempt under `load/launch.ts` with HOST-BUSY held, no rerun.
+
+### Validity
+- **Launcher:** exit 0 (job started 02:00:55, ended 05:32:47; HOST-BUSY released 05:33:18). Containers left: 0.
+- **`matrix.json`:** mode `--formal`, outcome `COMPLETE`, no failure.
+- **Rounds:** 3 of 3 ran. Void rounds: 0. Host failures: 0. Void cells: 0. Make-up cell rounds: 0 (limit 4).
+- **Navigations:** every cell has 15 of 15 valid navigations (660 in total). Void navigations and replacements: 0.
+- **Gate:**
+  - Before the run, the matrix checked the rev 4 rehearsal with `first-paint-startup-gate.sh --reh <rehearsal> --expect 44`; a standalone rerun now exits 0.
+  - The same command on the formal output exits **1** with `Expected a rev 4 rehearsal matrix`. The gate accepts only `mode: --rehearsal`, so it does not apply to a formal directory. Each formal cell report passed the harness's own report check (`checkStartupFaultReport`) during the run.
+- **Censoring:** no navigation reached the 20 s cap, in A or in B. No percentile is a lower bound. B reached the Timeline in 15/15 navigations in all four B cells.
+- **Independent check:** p50/p95 (nearest rank over 15) and C1–C5 were recomputed from the raw navigations. They match `summary.json` in every cell.
+
+### Verdict per criterion (plan rev 3 rules, unchanged)
+| Criterion | Cells | MET | NOT MET |
+|---|---|---:|---:|
+| C1 reach (15/15) | all 40 A cells | 40 | 0 |
+| C2 fast failures (p50 and p95 ≤ B × 1.10) | E1–E4, 16 cells | 16 | 0 |
+| C3 slow `/startup` (p50 ≤ B × 1.10) | D1–D4, T1, 20 cells | 4 | **16** |
+| C4 screen (no `error`/`signed-out`, no `blank` > 500 ms after FCP) | all 40 A cells | 40 | 0 |
+| C5 control (F0 p50 ≤ B × 1.10) | F0, 4 cells | 4 | 0 |
+
+No cell is NOT EVALUATED.
+
+### Timeline visible: A p50 in ms (A/B p50 ratio)
+B p50: root 128 / 1,668 ms, channel 130 / 1,638 ms (unthrottled / throttled).
+
+| Condition | root, unthrottled | root, throttled | channel, unthrottled | channel, throttled | Criterion |
+|---|---:|---:|---:|---:|---|
+| F0 | 102 (0.80) | 934 (0.56) | 102 (0.78) | 933 (0.57) | C5 MET ×4 |
+| D1 250 ms | 376 (2.94) | 1,042 (0.62) | 376 (2.90) | 1,047 (0.64) | C3 NOT MET ×2 (unthrottled) |
+| D2 1 s | 1,124 (8.77) | 1,789 (1.07) | 1,124 (8.67) | 1,796 (1.10) | C3 NOT MET ×2 (unthrottled) |
+| D3 3 s | 3,127 (24.4) | 3,797 (2.28) | 3,123 (24.1) | 3,793 (2.32) | C3 NOT MET ×4 |
+| D4 9 s | 9,123 (71.2) | 9,793 (5.87) | 9,123 (70.4) | 9,796 (5.98) | C3 NOT MET ×4 |
+| T1 hang | 10,149 (79.2) | 11,417 (6.84) | 10,146 (78.3) | 11,376 (6.94) | C3 NOT MET ×4 |
+| E1 500 | 135 (1.05) | 1,580 (0.95) | 133 (1.03) | 1,544 (0.94) | C2 MET ×4 |
+| E2 503 | 130 (1.01) | 1,578 (0.95) | 134 (1.03) | 1,548 (0.95) | C2 MET ×4 |
+| E3 reset | 129 (1.01) | 1,567 (0.94) | 134 (1.03) | 1,527 (0.93) | C2 MET ×4 |
+| E4 invalid | 132 (1.03) | 1,579 (0.95) | 129 (0.99) | 1,534 (0.94) | C2 MET ×4 |
+
+- **C2 p95 ratios:** 0.82–1.04. The highest is E3 channel unthrottled (140 vs 135 ms).
+- **Closest MET:** C3 D2 channel throttled, p50 ratio 1.096 (1,796 vs 1,638 ms).
+- **C3 NOT MET beyond the expected misses:** the plan expected C3 to miss for D3, D4 and T1. D1 and D2 also miss on the unthrottled profile, where B's baseline is about 130 ms.
+
+### Reported without a criterion
+- **Paths:**
+  - F0 and D1–D4: `startup` in 15/15 navigations of every cell. No D4 navigation crossed the 10 s deadline (D4 `/startup` received at p50 9.74 s throttled).
+  - E1–E4: `fallback-after-error` 15/15.
+  - T1: `fallback-after-deadline` 15/15.
+  - B: `no-fallback:no-startup` 15/15, as designed.
+- **Fault vs F0, Timeline p50 ratio:**
+  - E1–E4: 1.27–1.32 unthrottled, 1.64–1.69 throttled.
+  - D1: 3.7 unthrottled, 1.12 throttled. D4: about 90 unthrottled, 10.5 throttled. T1: about 100 unthrottled, 12.2 throttled.
+- **FCP:** unaffected by the fault. For example, D4 channel throttled is 240 ms against 236 ms for B and for A-F0.
+- **Screens:** no `error` or `signed-out` state was shown in any navigation. Screenshot failures: 0. HTTP failures on the individual reads: 0.
+
+### Load stabilisation (rev 4 diagnostics, no pass/fail rule)
+All 132 cell records (44 × 3 rounds) carry the fields.
+
+| Field | min | median | max |
+|---|---:|---:|---:|
+| `settleWaitSeconds` | 15.0 | 15.0 | 150.0 |
+| `load1AtStart` | 0.87 | 1.46 | 2.91 |
+| `inCellLoad1Max` | 1.12 | 1.71 | 8.17 |
+
+- **Waits over 15 s:** 3 cells.
+  - `A-D1-channel-unthrottled` (round 1): 30 s.
+  - `A-E2-root-unthrottled` (round 2): 150 s.
+  - `A-T1-root-throttled` (round 3): 90 s.
+- **In-cell load1 over 3:** 3 cells. Under rev 4 none of them voids.
+  - `A-F0-root-throttled` (round 1): 3.37.
+  - `A-D1-channel-throttled` (round 2): 4.00.
+  - `A-E2-channel-unthrottled` (round 3): 8.17.
+- **Host load1:** 1.71 before the run and 1.28 after it.
+
+**Command** (harness `9d05cbbe`, under `node load/launch.ts --queue <queue.json>` with HOST-BUSY held): `node web/scripts/first-paint-startup-matrix.ts <config.json> --formal <rev 4 rehearsal dir>`. The config names the output directory, seed `2327957313`, the #955 Mac host guard and the A/B images.
+
+**Limits** (plan rev 3 §8):
+- Mac-relative; warm profiles only.
+- One fault per navigation, on `/startup` only. Several fallback reads failing together is not covered.
+- A is `main` at `d1b834cf`.
+- Every cell goes through the harness proxy, so absolute times include its small cost and are not directly comparable with #955.
+- Raw output stayed outside Git.
+
+**Follow-up:** the 16 C3 NOT MET cells are filed as defect #1367 (#1173 Done-when 4). Changing the 10 s deadline or the fallback is a later maintainer product decision, not part of #1173.
