@@ -66,6 +66,8 @@ fn every_api_operation_documents_shutdown_retry_contract() {
                             .unwrap()
                             .contains("retry with the same client_message_id")
                     );
+                } else if method == "get" && path == "/api/v1/orgs/{org}/channels" {
+                    assert!(description.contains("channel list admission unavailable"));
                 } else if (path.contains("/timeline")
                     || path.contains("/topics")
                     || path.ends_with("/chain")

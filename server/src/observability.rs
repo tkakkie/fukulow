@@ -18,6 +18,7 @@ use tracing_subscriber::{
     util::SubscriberInitExt,
 };
 
+pub(crate) mod channel_list_admission;
 pub(crate) mod notice_permits;
 pub mod revocation_trace;
 mod revocation_trace_writer;
@@ -178,9 +179,13 @@ pub(crate) enum Admission {
     NotificationExecution,
     Socket,
     Password,
+    ChannelListGlobalQueue,
+    ChannelListOrganizationQueue,
+    ChannelListMemberQueue,
+    ChannelListWaitExpired,
 }
 impl Admission {
-    const ALL: [Self; 14] = [
+    const ALL: [Self; 18] = [
         Self::SendChannelQueue,
         Self::SendGlobalQueue,
         Self::SendChannel,
@@ -195,6 +200,10 @@ impl Admission {
         Self::NotificationExecution,
         Self::Socket,
         Self::Password,
+        Self::ChannelListGlobalQueue,
+        Self::ChannelListOrganizationQueue,
+        Self::ChannelListMemberQueue,
+        Self::ChannelListWaitExpired,
     ];
     fn name(self) -> &'static str {
         match self {
@@ -212,6 +221,10 @@ impl Admission {
             Self::NotificationExecution => "notification_execution",
             Self::Socket => "socket",
             Self::Password => "password",
+            Self::ChannelListGlobalQueue => "channel_list_global_queue",
+            Self::ChannelListOrganizationQueue => "channel_list_organization_queue",
+            Self::ChannelListMemberQueue => "channel_list_member_queue",
+            Self::ChannelListWaitExpired => "channel_list_wait_expired",
         }
     }
 }

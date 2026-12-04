@@ -55,6 +55,9 @@ async fn topic_pages_bound_message_and_topic_buffers_in_both_plan_modes(pool: Pg
     .execute(&pool)
     .await
     .unwrap();
+    // The Message insert's receipt trigger looks up the Topic for each row.
+    // Analyze the populated Topics first so those lookups use the full key.
+    sqlx::query("ANALYZE topics").execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO messages (organization_id,id,channel_id,seq,sender,client_message_id,body,topic_id,deleted)
         SELECT $1,gen_random_uuid(),$2,n,$3,gen_random_uuid(),repeat('x',200),
             CASE WHEN n<=4 THEN NULL WHEN n BETWEEN 55005 AND 60003 THEN md5(n::text)::uuid ELSE $4 END,n=4
@@ -62,12 +65,10 @@ async fn topic_pages_bound_message_and_topic_buffers_in_both_plan_modes(pool: Pg
         .bind(org).bind(channel_id).bind(sender).bind(topic).execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO channel_message_sequences (organization_id,channel_id,seq) VALUES($1,$2,60004)")
         .bind(org).bind(channel_id).execute(&pool).await.unwrap();
-    for table in ["topics", "messages", "message_append_counts"] {
-        sqlx::query(&format!("ANALYZE {table}"))
-            .execute(&pool)
-            .await
-            .unwrap();
-    }
+    sqlx::query("ANALYZE messages, message_append_counts")
+        .execute(&pool)
+        .await
+        .unwrap();
     let reader = crate::test_app_pool(pool).await;
     let mut tx = reader.begin().await.unwrap();
     crate::database::set_organization(&mut tx, org)

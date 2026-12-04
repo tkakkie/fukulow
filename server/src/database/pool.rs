@@ -29,6 +29,7 @@ impl PoolConfig {
             optional("FUKULOW_DB_ACQUIRE_TIMEOUT_MS")?.as_deref(),
             optional("FUKULOW_DB_SEND_CONNECTIONS")?.as_deref(),
             optional("FUKULOW_DB_SEND_PREFLIGHT_CONNECTIONS")?.as_deref(),
+            optional("FUKULOW_CHANNEL_LIST_CONCURRENCY")?.as_deref(),
         )
         .map_err(Into::into)
     }
@@ -37,7 +38,7 @@ impl PoolConfig {
         max_connections: Option<&str>,
         acquire_timeout_ms: Option<&str>,
     ) -> Result<Self, &'static str> {
-        Self::configured_split(max_connections, acquire_timeout_ms, None, None)
+        Self::configured_split(max_connections, acquire_timeout_ms, None, None, None)
     }
 
     fn configured_split(
@@ -45,6 +46,7 @@ impl PoolConfig {
         acquire_timeout_ms: Option<&str>,
         send: Option<&str>,
         preflight: Option<&str>,
+        channel_list_concurrency: Option<&str>,
     ) -> Result<Self, &'static str> {
         let max_connections = match max_connections {
             None => 20,
@@ -65,7 +67,12 @@ impl PoolConfig {
         Ok(Self {
             max_connections,
             acquire_timeout: Duration::from_millis(acquire_timeout_ms),
-            split: PoolSplit::configured(max_connections, send, preflight)?,
+            split: PoolSplit::configured(
+                max_connections,
+                send,
+                preflight,
+                channel_list_concurrency,
+            )?,
         })
     }
 
