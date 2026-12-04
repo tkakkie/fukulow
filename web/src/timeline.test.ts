@@ -182,7 +182,7 @@ it('real API admission 503 preserves the draft through close during a same-key r
   let refuse!: (response: Response) => void
   const retryResponse = new Promise<Response>(resolve => { refuse = resolve })
   const fetchMock = vi.fn<typeof fetch>()
-    .mockResolvedValueOnce(new Response('{"error":"send_admission_unavailable"}', {
+    .mockResolvedValueOnce(new Response('{"error":"send admission unavailable"}', {
       status: 503, headers: { 'Retry-After': '3' },
     }))
     .mockReturnValueOnce(retryResponse)

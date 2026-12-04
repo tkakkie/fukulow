@@ -15,6 +15,17 @@ async fn assert_internal_response(response: Response) {
 }
 
 #[tokio::test]
+async fn sqlx_pool_timeout_remains_internal_and_unknown_for_sends() {
+    let error = MessageError::from(sqlx::Error::PoolTimedOut);
+    assert!(matches!(
+        error,
+        MessageError::Internal(InternalError::Db(sqlx::Error::PoolTimedOut))
+    ));
+    assert!(error.send_outcome_unknown());
+    assert_internal_response(error.into_response()).await;
+}
+
+#[tokio::test]
 async fn message_worker_cancellation_returns_internal_error_without_retry_after() {
     let task = tokio::spawn(std::future::pending::<()>());
     task.abort();

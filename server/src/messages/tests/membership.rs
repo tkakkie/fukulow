@@ -122,7 +122,8 @@ async fn queued_send_rechecks_member_revision_and_private_grant_after_begin(pool
         .execute(&pool)
         .await
         .unwrap();
-        let delivery = AppState::for_test(pool.clone()).await.message_delivery;
+        let state = AppState::for_test(pool.clone()).await;
+        let delivery = &state.message_delivery;
         let held = delivery
             .admission()
             .acquire(organization, channel, None)
@@ -133,8 +134,7 @@ async fn queued_send_rechecks_member_revision_and_private_grant_after_begin(pool
             .unwrap();
         let key = Uuid::new_v4();
         let sending = persist(
-            &pool,
-            &delivery,
+            &state,
             organization,
             (sender, 0),
             channel,

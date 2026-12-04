@@ -20,8 +20,8 @@ pub use stats::report_app_pools_periodically;
 pub(crate) use stats::{Checkout, PoolKind, acquire, acquire_from};
 #[cfg(test)]
 pub(crate) use stats::{
-    report_pool_periodically, test_acquisitions, test_checkout_peak, test_inherit_acquisitions,
-    test_pool_row,
+    report_pool_periodically, test_acquisitions, test_acquisitions_by_pool, test_checkout_peak,
+    test_inherit_acquisitions, test_pool_row,
 };
 
 pub(crate) use owner::LOCK_TIMEOUT_SQL;

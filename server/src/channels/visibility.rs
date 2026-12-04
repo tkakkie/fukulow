@@ -124,6 +124,31 @@ pub(crate) async fn is_visible_scoped(
     .await
 }
 
+pub(crate) async fn is_visible_on(
+    checkout: &mut crate::database::ScopedCheckout,
+    organization: Uuid,
+    member: (Uuid, i64),
+    channel: Uuid,
+) -> Result<Option<bool>, sqlx::Error> {
+    checkout
+        .statement(
+            organization,
+            &member_visibility_sql(false),
+            async |connection, query| {
+                use sqlx::Row;
+                query
+                    .bind(member.0)
+                    .bind(member.1)
+                    .bind(channel)
+                    .fetch_optional(connection)
+                    .await?
+                    .map(|row| row.try_get("visible"))
+                    .transpose()
+            },
+        )
+        .await
+}
+
 async fn member_visibility<'e, E: sqlx::PgExecutor<'e>>(
     executor: E,
     organization_id: Uuid,

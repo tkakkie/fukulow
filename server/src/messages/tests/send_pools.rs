@@ -4,10 +4,11 @@ use sqlx::{Postgres, pool::PoolConnection};
 use std::time::Duration;
 
 mod auth;
+pub(super) use auth::{assert_no_send, assert_preflight_unavailable, short_preflight};
 
 const WAIT: Duration = Duration::from_secs(5);
 
-async fn hold_all(pool: &PgPool) -> Vec<PoolConnection<Postgres>> {
+pub(super) async fn hold_all(pool: &PgPool) -> Vec<PoolConnection<Postgres>> {
     let mut held = Vec::new();
     for _ in 0..pool.options().get_max_connections() {
         held.push(pool.acquire().await.unwrap());
@@ -15,7 +16,7 @@ async fn hold_all(pool: &PgPool) -> Vec<PoolConnection<Postgres>> {
     held
 }
 
-fn start_send(
+pub(super) fn start_send(
     app: &Router,
     token: &str,
     channel: Uuid,

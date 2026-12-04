@@ -65,6 +65,7 @@ pub(crate) enum ApiErrorDetail {
     LockContention,
     RetryAfter(std::time::Duration),
     LockNotAvailable,
+    SendPreflightPoolTimedOut,
 }
 
 impl ApiError {
@@ -821,7 +822,15 @@ impl Auth {
             }
             AuthPool::SendPreflight => {
                 crate::database::ScopedCheckout::acquire_send_preflight(&state.send_preflight_pool)
-                    .await?
+                    .await
+                    .map_err(|error| match error {
+                        sqlx::Error::PoolTimedOut => ApiError(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "internal error",
+                            Some(ApiErrorDetail::SendPreflightPoolTimedOut),
+                        ),
+                        error => error.into(),
+                    })?
                     .read_only(organization, lookup)
                     .await
             }
@@ -860,10 +869,8 @@ pub struct DeferredOrganizationAuth(pub(crate) Option<Auth>);
 /// The send route uses the same deferred Organization check on its own pool.
 pub struct SendAuth(pub(crate) Option<Auth>);
 
-impl FromRequestParts<AppState> for SendAuth {
-    type Rejection = ApiError;
-
-    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
+impl SendAuth {
+    pub(crate) async fn resolve(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
         DeferredOrganizationAuth::from_auth_result(
             Auth::resolve(parts, state, AuthPool::SendPreflight).await,
         )
