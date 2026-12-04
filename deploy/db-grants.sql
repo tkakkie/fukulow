@@ -16,7 +16,7 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE O
 ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON SEQUENCES FROM fukulow_app;
 ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE ON SEQUENCES TO fukulow_app;
 -- pg_restore --no-acl resets function ACLs to the PUBLIC default; the
--- SECURITY DEFINER bootstrap/maintenance functions stay app-only.
+-- restricted SECURITY DEFINER functions stay app-only.
 DO $$
 BEGIN
     IF to_regprocedure('public.fukulow_setup_required()') IS NOT NULL THEN
@@ -30,6 +30,10 @@ BEGIN
     IF to_regprocedure('public.fukulow_receipt_discovery_organizations(uuid)') IS NOT NULL THEN
         REVOKE ALL ON FUNCTION public.fukulow_receipt_discovery_organizations(uuid) FROM PUBLIC;
         GRANT EXECUTE ON FUNCTION public.fukulow_receipt_discovery_organizations(uuid) TO fukulow_app;
+    END IF;
+    IF to_regprocedure('public.insert_unread_baselines(uuid, uuid, uuid, bigint)') IS NOT NULL THEN
+        REVOKE EXECUTE ON FUNCTION public.insert_unread_baselines(uuid, uuid, uuid, bigint) FROM PUBLIC;
+        GRANT EXECUTE ON FUNCTION public.insert_unread_baselines(uuid, uuid, uuid, bigint) TO fukulow_app;
     END IF;
 END $$;
 -- SQLx creates its bookkeeping table after initdb; reapply after migrations.

@@ -10,6 +10,10 @@ pub(super) fn pause_reply_parent(key: Uuid) -> Arc<Gate> {
     GATES.register((key, "reply_parent"))
 }
 
+pub(super) fn pause_after_watermark(channel: Uuid) -> Arc<Gate> {
+    GATES.register((channel, "barrier"))
+}
+
 pub(super) fn pause_page_snapshot(channel: Uuid) -> Arc<Gate> {
     GATES.register((channel, "snapshot"))
 }
@@ -44,7 +48,7 @@ async fn page_watermarks_share_the_mutation_snapshot_after_the_commit_barrier(po
             if route == "reply-counts" && fixed {
                 continue;
             }
-            let gate = GATES.register((channel, "barrier"));
+            let gate = pause_after_watermark(channel);
             let read = {
                 let (app, token, route, id) =
                     (app.clone(), token.clone(), route.clone(), id.to_owned());

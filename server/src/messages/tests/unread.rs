@@ -331,6 +331,7 @@ mod context;
 mod count_check;
 mod count_plans;
 mod denials;
+mod frontier;
 mod measurement;
 mod policy;
 mod roles;

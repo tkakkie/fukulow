@@ -293,6 +293,38 @@ async fn ungranted_guest_cannot_join_existing_public_topic_but_explicit_grant_pe
     silent(&mut observer).await;
 }
 
+pub(super) async fn unread_projection(
+    f: &Fixture,
+    token: &str,
+    channel: Uuid,
+    watermark: i64,
+) -> (Value, Value) {
+    let list = request(&f.app, "GET", "/api/v1/channels", token, Value::Null).await;
+    assert_eq!(list.status(), StatusCode::OK);
+    let list: Value =
+        serde_json::from_slice(&to_bytes(list.into_body(), 32768).await.unwrap()).unwrap();
+    let entry = list["channels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == json!(channel))
+        .unwrap();
+    assert_eq!(entry["as_of_seq"], watermark);
+    let page = request(
+        &f.app,
+        "GET",
+        &format!("/api/v1/channels/{channel}/topics?as_of_seq={watermark}"),
+        token,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(page.status(), StatusCode::OK);
+    let page: Value =
+        serde_json::from_slice(&to_bytes(page.into_body(), 32768).await.unwrap()).unwrap();
+    assert_eq!(page["as_of_seq"], watermark);
+    (entry.clone(), page["topics"].clone())
+}
+
 #[fukulow_test::test]
 async fn effective_loss_http_denial_matrix_including_guest_mark_read_has_positive_controls(
     pool: PgPool,
@@ -334,19 +366,24 @@ async fn effective_loss_http_denial_matrix_including_guest_mark_read_has_positiv
                 .await
                 .unwrap();
         }
-        let root = send(&f, &f.token, c, Uuid::new_v4(), "root").await;
+        let (control, control_token) = member(&pool, f.organization).await;
+        grant(&pool, f.organization, c, control).await;
+        let mention = format!("@{{member:{control}}}");
+        let root = send(&f, &f.token, c, Uuid::new_v4(), &mention).await;
+        assert_eq!(root["mentions"][0]["member_id"], json!(control));
         let root = root["id"].as_str().unwrap();
         let topic_response = request(
             &f.app,
             "POST",
             &format!("/api/v1/channels/{c}/messages"),
             &f.token,
-            json!({"client_message_id":Uuid::new_v4(),"body":"Topic root","topic_name":"Topic"}),
+            json!({"client_message_id":Uuid::new_v4(),"body":mention,"topic_name":"Topic"}),
         )
         .await;
         let topic_message: Value =
             serde_json::from_slice(&to_bytes(topic_response.into_body(), 32768).await.unwrap())
                 .unwrap();
+        assert_eq!(topic_message["mentions"][0]["member_id"], json!(control));
         let topic = topic_message["topic_id"].as_str().unwrap();
         let intents = [
             json!({"client_message_id":Uuid::new_v4(),"body":"ordinary"}),
@@ -376,6 +413,24 @@ async fn effective_loss_http_denial_matrix_including_guest_mark_read_has_positiv
         let positions:i64=sqlx::query_scalar("SELECT count(*) FROM channel_read_positions WHERE organization_id=$1 AND channel_id=$2 AND member_id=$3").bind(f.organization).bind(c).bind(reader).fetch_one(&pool).await.unwrap();
         assert_eq!(positions, 0);
         let before:(i64,i64,i64)=sqlx::query_as("SELECT (SELECT count(*) FROM messages WHERE organization_id=$1 AND channel_id=$2),(SELECT count(*) FROM topics WHERE organization_id=$1 AND channel_id=$2),(SELECT seq FROM channel_message_sequences WHERE organization_id=$1 AND channel_id=$2)").bind(f.organization).bind(c).fetch_one(&pool).await.unwrap();
+        let projection = || unread_projection(&f, &control_token, c, before.2);
+        let expected = projection().await;
+        assert_eq!(
+            expected.0["main_unread_count"],
+            if case == "guest_none" { 1 } else { 3 }
+        );
+        assert_eq!(expected.0["unread_count"], before.0);
+        assert_eq!(expected.0["main_mention_unread_count"], 1);
+        assert_eq!(expected.0["mention_unread_count"], 2);
+        let control_topic = expected
+            .1
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == topic)
+            .unwrap();
+        assert_eq!(control_topic["unread_count"], 1);
+        assert_eq!(control_topic["mention_unread_count"], 1);
         let reads = [
             "messages".into(),
             "timeline".into(),
@@ -398,6 +453,7 @@ async fn effective_loss_http_denial_matrix_including_guest_mark_read_has_positiv
                 StatusCode::NOT_FOUND,
                 "{case}: {suffix}"
             );
+            assert_eq!(projection().await, expected, "{case}: GET {suffix}");
         }
         for suffix in ["read".into(), format!("topics/{topic}/read")] {
             let r = request(
@@ -412,6 +468,7 @@ async fn effective_loss_http_denial_matrix_including_guest_mark_read_has_positiv
             let err: Value =
                 serde_json::from_slice(&to_bytes(r.into_body(), 32768).await.unwrap()).unwrap();
             assert_eq!(err, json!({"error":"channel not found"}));
+            assert_eq!(projection().await, expected, "{case}: PUT {suffix}");
         }
         for input in &intents {
             for retry in [false, true] {
@@ -425,11 +482,16 @@ async fn effective_loss_http_denial_matrix_including_guest_mark_read_has_positiv
                         "POST",
                         &format!("/api/v1/channels/{c}/messages"),
                         &token,
-                        input
+                        input.clone()
                     )
                     .await
                     .status(),
                     StatusCode::NOT_FOUND
+                );
+                assert_eq!(
+                    projection().await,
+                    expected,
+                    "{case}: POST {input} retry={retry}"
                 );
             }
         }
@@ -443,11 +505,13 @@ async fn effective_loss_http_denial_matrix_including_guest_mark_read_has_positiv
                 .iter()
                 .all(|entry| entry["id"] != c.to_string())
         );
+        assert_eq!(projection().await, expected, "{case}: Channel list");
         let after:(i64,i64,i64)=sqlx::query_as("SELECT (SELECT count(*) FROM messages WHERE organization_id=$1 AND channel_id=$2),(SELECT count(*) FROM topics WHERE organization_id=$1 AND channel_id=$2),(SELECT seq FROM channel_message_sequences WHERE organization_id=$1 AND channel_id=$2)").bind(f.organization).bind(c).fetch_one(&pool).await.unwrap();
         assert_eq!(before, after);
         let mut socket = f.server.connect(&token).await;
         subscribe(&mut socket, c, 0).await;
         assert_eq!(event(&mut socket).await["code"], "channel_not_found");
+        assert_eq!(projection().await, expected, "{case}: subscribe");
         // Explicit grant permits all reads and HTTP mark-read, and establishes
         // the current committed baseline rather than reviving the old position.
         grant(&pool, f.organization, c, reader).await;

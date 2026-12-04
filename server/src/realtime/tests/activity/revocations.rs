@@ -822,3 +822,103 @@ async fn late_regrant_retirement_preserves_a_newer_revocation(pool: PgPool) {
         "late re-grant retirement dropped the later removal's revocation"
     );
 }
+
+#[fukulow_test::test]
+async fn late_removal_preserves_regrant_baseline(pool: PgPool) {
+    let case = Case::new(&pool, false, Later::Regrant).await;
+    let f = &case.f;
+    let channel = case.revoked;
+    let mention = format!("@{{member:{}}}", case.target);
+    let send_topic = || async {
+        let response = request(
+            &f.app,
+            "POST",
+            &format!("/api/v1/channels/{channel}/messages"),
+            &f.token,
+            json!({"client_message_id":Uuid::new_v4(),"body":mention,"topic_name":"Retirement"}),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let message: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 32768).await.unwrap()).unwrap();
+        assert_eq!(message["mentions"][0]["member_id"], json!(case.target));
+        message
+    };
+    send(f, &f.token, channel, Uuid::new_v4(), &mention).await;
+    let initial = send_topic().await;
+    let topic = initial["topic_id"].as_str().unwrap();
+
+    let retirement = case.hold_retirement(Some(channel));
+    case.remove_grant().await;
+    retirement.entered().await;
+    assert_eq!(
+        request(
+            &f.app,
+            "GET",
+            &format!("/api/v1/channels/{channel}/topics"),
+            &case.token,
+            Value::Null
+        )
+        .await
+        .status(),
+        StatusCode::NOT_FOUND
+    );
+    case.grant(channel).await;
+    let (baseline, baseline_topics) =
+        super::super::access_loss::unread_projection(f, &case.token, channel, 2).await;
+    assert_eq!(baseline["read_seq"], 2);
+    assert_eq!(baseline_topics[0]["read_seq"], 2);
+
+    for _ in 0..2 {
+        send(f, &f.token, channel, Uuid::new_v4(), &mention).await;
+        send_topic().await;
+    }
+    for (suffix, seq) in [("read".into(), 3), (format!("topics/{topic}/read"), 4)] {
+        let response = request(
+            &f.app,
+            "PUT",
+            &format!("/api/v1/channels/{channel}/{suffix}"),
+            &case.token,
+            json!({"read_seq":seq}),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let position: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 32768).await.unwrap()).unwrap();
+        assert_eq!(position["read_seq"], seq);
+    }
+
+    let positions = || async {
+        sqlx::query_scalar::<_, Value>(
+            "SELECT to_jsonb(p) FROM channel_read_positions p
+             WHERE (organization_id, channel_id, member_id) = ($1, $2, $3)
+             UNION ALL
+             SELECT to_jsonb(p) FROM topic_read_positions p
+             WHERE (organization_id, channel_id, member_id) = ($1, $2, $3)
+             ORDER BY 1",
+        )
+        .bind(f.organization)
+        .bind(channel)
+        .bind(case.target)
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+    };
+    let projection = || super::super::access_loss::unread_projection(f, &case.token, channel, 6);
+    let before = positions().await;
+    assert_eq!(before.len(), 2);
+    let counts = projection().await;
+    assert_eq!(counts.0["main_unread_count"], 1);
+    assert_eq!(counts.0["main_mention_unread_count"], 1);
+    assert_eq!(counts.0["unread_count"], 2);
+    assert_eq!(counts.0["mention_unread_count"], 2);
+    assert_eq!(counts.1[0]["id"], topic);
+    assert_eq!(counts.1[0]["unread_count"], 1);
+    assert_eq!(counts.1[0]["mention_unread_count"], 1);
+
+    retirement.release();
+    retirement.entered().await;
+    case.delivery().drained().await;
+    assert_eq!(positions().await, before);
+    assert_eq!(projection().await, counts);
+}
