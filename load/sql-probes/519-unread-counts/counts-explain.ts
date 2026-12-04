@@ -5,6 +5,7 @@ import { platform, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { outsideCheckout } from '../../harness-core/checkout.ts';
 import { hostRecord } from '../../harness-core/host-record.ts';
 import { formatHostBusy } from '../../launcher/host-busy.ts';
 import { buildFixture } from '../../move/fixture.ts';
@@ -55,6 +56,7 @@ async function main() {
   if (!values.image || !values['runs-dir']) throw new Error('Usage: counts-explain.ts --runs-dir SHARED_RUNS_DIR --image LOCAL_APP_IMAGE [--smoke]');
   if (!smoke && platform() !== 'linux') throw new Error('D-100 requires the Ubuntu placement. Use --smoke on Mac.');
   const runsDir = resolve(values['runs-dir']);
+  if (!outsideCheckout(runsDir, repo)) throw new Error('--runs-dir must be outside the checkout');
   const busy = join(runsDir, 'HOST-BUSY');
   const id = randomUUID();
   const project = `counts-explain-${id}`;
@@ -210,9 +212,12 @@ ${levels.map(row => `| ${row.clients} | ${row.tps.toFixed(1)} | ${ms(row.latency
     throw new Error(`${stage}: ${detail}`);
   } finally {
     try {
-      if (stackStarted) cleanup(composeProject);
-      if (readFileSync(busy, 'utf8') !== claim) throw new Error('HOST-BUSY ownership changed');
-      rmSync(busy);
+      try {
+        if (stackStarted) cleanup(composeProject);
+      } finally {
+        if (readFileSync(busy, 'utf8') !== claim) throw new Error('HOST-BUSY ownership changed');
+        rmSync(busy);
+      }
     } finally {
       if (scratch) rmSync(scratch, { force: true, recursive: true });
       process.off('SIGINT', stop);
