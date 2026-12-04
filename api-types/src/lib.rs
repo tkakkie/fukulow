@@ -13,6 +13,14 @@ pub struct Mention {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct ReactionCount {
+    pub emoji: String,
+    #[cfg_attr(feature = "openapi", schema(minimum = 1))]
+    pub count: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
 pub struct Message {
     pub history_generation: Uuid,
     pub id: Uuid,
@@ -20,7 +28,7 @@ pub struct Message {
     /// Immutable creation position in the Channel log.
     #[cfg_attr(feature = "openapi", schema(minimum = 1))]
     pub created_seq: i64,
-    /// Last Channel event position affecting this state.
+    /// Last Channel event position affecting the body, Topic or deleted state.
     #[cfg_attr(feature = "openapi", schema(minimum = 1))]
     pub version: i64,
     pub deleted: bool,
@@ -44,6 +52,18 @@ pub struct Message {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub mentions: Option<Vec<Mention>>,
+    /// Current Reaction counts for a live Message when hydrated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false, max_items = 20))]
+    pub reactions: Option<Vec<ReactionCount>>,
+    /// The authenticated viewer's emoji at the same Reaction version, on per-viewer reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false, max_items = 20))]
+    pub my_reactions: Option<Vec<String>>,
+    /// Last Reaction event position, or zero if the Message has never had a Reaction change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false, minimum = 0))]
+    pub reactions_version: Option<i64>,
 }
 
 /// Idempotency key: (organization, sender, client_message_id), derived from the session.
@@ -103,6 +123,10 @@ pub struct MessagePage {
     /// Trusted committed event watermark; usable as the initial bootstrap cursor.
     #[cfg_attr(feature = "openapi", schema(minimum = 0))]
     pub as_of_seq: i64,
+    /// Committed Channel position seen by the page snapshot, even for a fixed as_of_seq.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false, minimum = 0))]
+    pub observed_seq: Option<i64>,
     /// Always ascending created_seq (newest last), including latest and before_seq pages.
     pub messages: Vec<Message>,
     /// More messages exist in the queried direction (older for latest/before_seq,
@@ -190,6 +214,39 @@ pub struct MessageMoveEvent {
     pub operation_id: Uuid,
 }
 
+/// A Reaction position carrying its original delta and the current aggregate.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+#[serde(deny_unknown_fields)]
+pub struct MessageReactionEvent {
+    #[serde(rename = "type")]
+    pub event_type: MessageEventType,
+    pub kind: ReactionEventKind,
+    pub history_generation: Uuid,
+    pub channel_id: Uuid,
+    #[cfg_attr(feature = "openapi", schema(minimum = 1))]
+    pub seq: i64,
+    pub message_id: Uuid,
+    pub actor_member_id: Uuid,
+    pub emoji: String,
+    pub present: bool,
+    pub operation_id: Uuid,
+    /// The current Reaction version, which may be ahead of this replayed position.
+    #[cfg_attr(feature = "openapi", schema(minimum = 1))]
+    pub reactions_version: i64,
+    pub deleted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false, max_items = 20))]
+    pub reactions: Option<Vec<ReactionCount>>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ReactionEventKind {
+    Reaction,
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
 #[serde(rename_all = "snake_case")]
@@ -271,4 +328,6 @@ pub enum ServerEvent {
     },
     #[serde(untagged)]
     Move(MessageMoveEvent),
+    #[serde(untagged)]
+    Reaction(MessageReactionEvent),
 }

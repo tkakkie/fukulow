@@ -192,8 +192,20 @@ pub(in crate::messages) async fn list(
     let mut page = body(response).await;
     assert!(Uuid::parse_str(page["history_generation"].as_str().unwrap()).is_ok());
     page.as_object_mut().unwrap().remove("history_generation");
-    assert!(page["as_of_seq"].is_i64());
-    page.as_object_mut().unwrap().remove("as_of_seq");
+    let page_fields = page.as_object_mut().unwrap();
+    let as_of_seq = page_fields.remove("as_of_seq").unwrap().as_i64().unwrap();
+    let observed_seq = page_fields
+        .remove("observed_seq")
+        .unwrap()
+        .as_i64()
+        .unwrap();
+    assert!(observed_seq >= as_of_seq);
+    // This helper serves fixtures that compare pre-Reaction Message state with Send ACKs.
+    page["messages"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .for_each(crate::test_support::strip_empty_reactions);
     page
 }
 

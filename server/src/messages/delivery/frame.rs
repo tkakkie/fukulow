@@ -43,6 +43,7 @@ impl LiveMessage {
                 message,
             }),
             log::Payload::Move(event) => serde_json::to_string(event),
+            log::Payload::Reaction(event) => serde_json::to_string(event),
         }?
         .into();
         Ok(Self { event, frame })

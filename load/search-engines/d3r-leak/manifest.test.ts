@@ -124,8 +124,28 @@ function pinnedV39(): ReturnType<typeof loadManifest>['frozen'] {
   return doc.frozen;
 }
 
-test('leak v40 records the Startup and initial Timeline split with v39 conditions', () => {
+function pinnedV40(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('../manifest-d3r-leak-v40.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '9a9d2e8fb52ccbd87aa729c0c43d46462e64341803fe1beda44cfa79f7ffeafd');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+test('leak v41 records the Reaction grants with v40 schema and conditions', () => {
   const {version, sourceHashes, ...conditions} = loadManifest().frozen;
+  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV40();
+  assert.equal(version, previousVersion + 1);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path), previousSources.map(source => source.path));
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['.gitattributes', 'deploy/db-grants.sql', 'load/search-engines/d3r-leak/manifest.ts', 'load/search-engines/d3r/manifest.ts',
+      'load/search-engines/manifest.ts', 'load/search-engines/summarize.ts']);
+});
+
+test('leak v40 records the Startup and initial Timeline split with v39 conditions', () => {
+  const {version, sourceHashes, ...conditions} = pinnedV40();
   const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV39();
   assert.equal(version, previousVersion + 1);
   assert.deepEqual(conditions, previousConditions);

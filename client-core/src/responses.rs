@@ -112,6 +112,12 @@ impl Step<'_> {
                         {
                             self.merge_move(event, Source::Events);
                         }
+                        fukulow_api::ServerEvent::Reaction(event)
+                            if event.channel_id == id
+                                && event.history_generation == result.history_generation =>
+                        {
+                            self.merge_reaction_position(event, Source::Events);
+                        }
                         _ => {}
                     }
                 }
@@ -209,6 +215,35 @@ impl Step<'_> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn reaction_in_rest_event_page_keeps_the_whole_gap_fill_parseable() {
+        let generation = Uuid::from_u128(1);
+        let channel = Uuid::from_u128(2);
+        let message = Uuid::from_u128(3);
+        let member = Uuid::from_u128(4);
+        let operation = Uuid::from_u128(5);
+        let input: Input = serde_json::from_value(json!({
+            "type": "events_result", "request": 1,
+            "page": {"history_generation": generation, "has_more": false, "events": [
+                {"type": "message", "kind": "reaction", "history_generation": generation,
+                 "channel_id": channel, "message_id": message, "actor_member_id": member,
+                 "operation_id": operation, "emoji": "👍", "present": true, "seq": 2,
+                 "reactions_version": 3, "deleted": false, "reactions": [{"emoji": "👍", "count": 2}]},
+                {"type": "message", "kind": "reaction", "history_generation": generation,
+                 "channel_id": channel, "message_id": message, "actor_member_id": member,
+                 "operation_id": operation, "emoji": "👍", "present": false, "seq": 3,
+                 "reactions_version": 3, "deleted": true}
+            ]}
+        })).unwrap();
+        let Input::EventsResult { page, .. } = input else {
+            panic!("expected an event page")
+        };
+        assert!(
+            matches!(page.events.as_slice(), [fukulow_api::ServerEvent::Reaction(first),
+            fukulow_api::ServerEvent::Reaction(second)] if first.seq == 2 && second.seq == 3 && second.deleted)
+        );
+    }
 
     #[test]
     fn fill_backoff_uses_the_current_nonzero_attempt_for_its_wait() {

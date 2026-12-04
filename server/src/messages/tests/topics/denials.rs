@@ -203,7 +203,7 @@ async fn newer_timeline_accepts_dm_but_topic_list_rejects_it(pool: PgPool) {
     assert_eq!(timeline.status(), StatusCode::OK);
     assert_eq!(
         body(timeline).await["items"],
-        json!([{"kind":"message","message":message}])
+        json!([{"kind":"message","message":crate::test_support::with_empty_reactions(message)}])
     );
 
     let topics = projection(&app, &token, dm, "topics", query).await;

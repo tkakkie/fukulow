@@ -27,6 +27,20 @@ pub(super) fn same_message(a: &Message, b: &Message) -> bool {
         && a.mentions == b.mentions
 }
 impl Step<'_> {
+    // Reaction state merging is introduced before Reaction writes are enabled.
+    pub fn merge_reaction_position(
+        &mut self,
+        event: fukulow_api::MessageReactionEvent,
+        source: Source,
+    ) {
+        if event.seq > 0
+            && event.reactions_version >= event.seq
+            && event.deleted == event.reactions.is_none()
+        {
+            self.merge_event(event.channel_id, Vec::new(), source, Some(event.seq));
+        }
+    }
+
     /// A Create's envelope position is its creation position; a mismatched Create is
     /// dropped rather than moving the cursor past a different event.
     pub(crate) fn envelope_consistent(

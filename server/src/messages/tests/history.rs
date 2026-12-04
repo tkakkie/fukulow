@@ -689,7 +689,10 @@ async fn generation_guards_counts_sends_and_dm_denials_without_changing_receipts
         )
         .await;
         assert_eq!(fresh["history_generation"], restored["history_generation"]);
-        assert_eq!(fresh["messages"], json!([restored]));
+        assert_eq!(
+            fresh["messages"],
+            json!([crate::test_support::with_empty_reactions(restored.clone())])
+        );
         let expired = request(
             &app,
             "GET",

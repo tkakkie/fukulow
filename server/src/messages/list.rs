@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use super::{
     ListMessagesQuery, MessageError, MessagePage, ValidateListMessages, history, mentions,
-    message_from_row, no_store_json, page::DirectionalPage, row::MESSAGE_COLUMNS,
+    no_store_json, page::DirectionalPage, reactions::read, row::MESSAGE_COLUMNS,
 };
 use crate::{
     AppState,
@@ -20,7 +20,7 @@ use crate::{
 
 static ASCENDING_SQL: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "SELECT {} FROM messages WHERE organization_id = $1 AND channel_id = $2 AND seq > $3 AND seq <= $5 \
+        "SELECT {}, reactions_version FROM messages WHERE organization_id = $1 AND channel_id = $2 AND seq > $3 AND seq <= $5 \
          ORDER BY seq ASC LIMIT $4",
         MESSAGE_COLUMNS.as_str(),
     )
@@ -28,7 +28,7 @@ static ASCENDING_SQL: LazyLock<String> = LazyLock::new(|| {
 
 static DESCENDING_SQL: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "SELECT {} FROM messages WHERE organization_id = $1 AND channel_id = $2 \
+        "SELECT {}, reactions_version FROM messages WHERE organization_id = $1 AND channel_id = $2 \
          AND seq <= $3 AND seq <= $5 ORDER BY seq DESC LIMIT $4",
         MESSAGE_COLUMNS.as_str(),
     )
@@ -71,7 +71,7 @@ pub async fn list_messages(
             super::tests::membership::pause_history(channel_id).await;
             Ok(())
         },
-        async |tx: &mut sqlx::PgConnection, history_generation, w| {
+        async |tx: &mut sqlx::PgConnection, window| {
             let page = DirectionalPage::new(&query, limit);
             let sql = if page.ascending {
                 ASCENDING_SQL.as_str()
@@ -91,14 +91,22 @@ pub async fn list_messages(
                 .bind(channel_id)
                 .bind(page.cursor)
                 .bind(page.fetch_limit())
-                .bind(w)
-                .try_map(|row| message_from_row(&row))
+                .bind(window.as_of_seq)
+                .try_map(|row| read::message_with_version(&row))
                 .fetch_all(&mut *tx)
                 .await?;
-            let (messages, has_more) = page.finish(messages);
+            let (mut messages, has_more) = page.finish(messages);
+            read::hydrate(
+                tx,
+                organization_id,
+                auth.identity.member.id,
+                messages.iter_mut(),
+            )
+            .await?;
             Ok(no_store_json(MessagePage {
-                history_generation,
-                as_of_seq: w,
+                history_generation: window.generation,
+                as_of_seq: window.as_of_seq,
+                observed_seq: Some(window.observed_seq),
                 messages,
                 has_more,
             }))

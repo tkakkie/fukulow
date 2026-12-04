@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { partitionScenarios, runClientScenario } from '../scripts/realtime-scenarios'
+import { fixtureUuid } from '../scripts/client-core-ids'
 import { scenarios as all, protocolClient } from './protocol-test-helpers'
 
 // Proposed fixtures (not implemented yet) and controller-only ones (the client's own Membership check) are listed as skipped.
@@ -815,6 +816,21 @@ it('event pages emit one final accepted state per Message identity', () => {
   expect(result.records.get('A')).toHaveLength(1)
   expect(result.records.get('A')![0]).toMatchObject({ id: 'id1', version: 102, deleted: true })
   expect(result.records.get('A')![0]).not.toHaveProperty('body')
+})
+
+it('a REST gap-fill page containing a Reaction still merges the next Create', () => {
+  const d = boot()
+  d.event(103)
+  const request = id(d.feed({ type: 'timer_elapsed', id: d.get().channels.A.wait! }), 'fetch_history')
+  const history_generation = record(1).history_generation
+  const result = step(d.get(), { type: 'events_result', request, page: { history_generation, has_more: false, events: [
+    { type: 'message', kind: 'reaction', history_generation, channel_id: 'A', seq: 101,
+      message_id: fixtureUuid('id1'), actor_member_id: fixtureUuid('me'), emoji: '👍', present: true, operation_id: fixtureUuid('reaction-1'),
+      reactions_version: 101, deleted: false, reactions: [{ emoji: '👍', count: 1 }] },
+    { type: 'message', kind: 'create', seq: 102, message: record(102) },
+  ] } })
+  expect(result.state.channels.A.cursor).toBe(103)
+  expect(result.records.get('A')).toContainEqual(record(102))
 })
 
 it('creation-ordered after history never proves event contiguity', () => {

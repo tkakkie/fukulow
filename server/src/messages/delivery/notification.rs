@@ -102,6 +102,7 @@ impl Notification {
         let publication_key = match &event.payload {
             log::Payload::Create(message) => message.client_message_id,
             log::Payload::Move(event) => event.operation_id,
+            log::Payload::Reaction(event) => event.operation_id,
         };
         #[cfg(test)]
         let gate = PUBLICATION_GATES.get(&publication_key);

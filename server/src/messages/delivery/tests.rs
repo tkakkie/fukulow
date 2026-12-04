@@ -29,6 +29,9 @@ fn committed_message(channel: Uuid) -> Message {
         reply_to: None,
         reply_root_id: None,
         mentions: Some(Vec::new()),
+        reactions: None,
+        my_reactions: None,
+        reactions_version: None,
     }
 }
 
