@@ -58,6 +58,15 @@ test('denials retain every historical case, forced and unforced, and add the old
     'Actual Loops': 0}, 'Execution Time': 1}]).searchIndex, false);
 });
 
+test('selection lookup alone cannot satisfy the page index gate', () => {
+  const lookup = {'Node Type': 'Index Only Scan', 'Index Name': 'message_search_terms_lookup', 'Actual Loops': 1};
+  const selection = {'Node Type': 'Limit', 'Subplan Name': 'CTE driving', 'Actual Loops': 1, Plans: [lookup]};
+  const facts = (Plans: Parameters<typeof planFacts>[0][0]['Plan'][]) =>
+    planFacts([{Plan: {'Node Type': 'Limit', 'Actual Loops': 1, Plans}, 'Execution Time': 1}]);
+  assert.equal(facts([selection]).searchIndex, false);
+  assert.equal(facts([selection, lookup]).searchIndex, true);
+});
+
 test('formal verdict requires complete evidence, including restore and each accepted round', () => {
   assert.equal(judge(evidence()), 'PASS');
   for (const field of ['valid', 'formal'] as const) {
