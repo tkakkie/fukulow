@@ -156,6 +156,9 @@ pub(crate) async fn test_app_pool(pool: sqlx::PgPool) -> sqlx::PgPool {
 
 #[derive(Default)]
 pub struct ServeOptions {
+    // Production writes stay off until clients can converge on Reaction positions.
+    #[cfg(test)]
+    pub(crate) reaction_writes: bool,
     pub search_engine: messages::search::SearchEngine,
     pub allowed_host: AllowedHost,
 }
@@ -163,6 +166,8 @@ pub struct ServeOptions {
 pub fn app(
     state: AppState,
     ServeOptions {
+        #[cfg(test)]
+        reaction_writes,
         search_engine,
         allowed_host,
     }: ServeOptions,
@@ -180,6 +185,13 @@ pub fn app(
         pool: state.pool.clone(),
         sessions: state.session_changes.clone(),
         flight: Default::default(),
+    };
+    #[cfg(not(test))]
+    let reaction_writes = false;
+    let reactions = if reaction_writes {
+        axum::routing::post(messages::reactions::handlers::set_reaction)
+    } else {
+        axum::routing::post(messages::reactions::handlers::writes_disabled)
     };
     Router::new()
         .route("/api/v1/health", get(health::health))
@@ -297,6 +309,10 @@ pub fn app(
         .route(
             "/api/v1/orgs/{org}/channels/{id}/messages/{message_id}/chain",
             get(messages::reply_chain),
+        )
+        .route(
+            "/api/v1/orgs/{org}/channels/{id}/messages/{message_id}/reactions",
+            reactions,
         )
         .route(
             "/api/v1/orgs/{org}/channels/{id}/messages/{message_id}/move",

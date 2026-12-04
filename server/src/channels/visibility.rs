@@ -82,12 +82,7 @@ pub(crate) async fn visible_archive_state(
     member: (Uuid, i64),
     channel: Uuid,
 ) -> Result<ArchiveAccess, sqlx::Error> {
-    let sql = format!(
-        "SELECT (SELECT c.archived_at IS NOT NULL FROM channels c \
-         WHERE c.organization_id=$1 AND c.id=$4 AND ({})) FROM ({}) u",
-        visible_channel_sql(),
-        auth::current_member_sql(false),
-    );
+    let sql = visible_archive_sql();
     let state = sqlx::query_scalar(&sql)
         .bind(organization)
         .bind(member.0)
@@ -100,6 +95,15 @@ pub(crate) async fn visible_archive_state(
         Some(None) => ArchiveAccess::ChannelUnavailable,
         Some(Some(archived)) => ArchiveAccess::Visible { archived },
     })
+}
+
+pub(crate) fn visible_archive_sql() -> String {
+    format!(
+        "SELECT (SELECT c.archived_at IS NOT NULL FROM channels c \
+         WHERE c.organization_id=$1 AND c.id=$4 AND ({})) AS archived FROM ({}) u",
+        visible_channel_sql(),
+        auth::current_member_sql(false),
+    )
 }
 
 pub(crate) async fn is_visible_scoped(

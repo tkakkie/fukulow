@@ -3,7 +3,7 @@ use fukulow_server::{
     AllowedHost, AppState, ServeOptions,
     auth::SignInThrottle,
     database::{MigrationFailure, PoolConfig},
-    messages::{SendLimit, search::SearchEngine},
+    messages::{ReactionLimit, SendLimit, search::SearchEngine},
     realtime::AllowedOrigins,
 };
 use sqlx::postgres::PgPoolOptions;
@@ -126,13 +126,16 @@ async fn server_main(command: Vec<String>) -> Result<(), Box<dyn std::error::Err
         shutdown.clone(),
     ));
     let revocation_holds_sampler = fukulow_server::spawn_revocation_holds_sampler();
-    let state = AppState {
+    let mut state = AppState {
         shutdown,
         cookie_secure: config.cookie_secure,
         sign_in_throttle: config.sign_in_throttle,
         ws_allowed_origins: config.ws_allowed_origins,
         ..AppState::new(pools, config.setup_token, config.send_limit)
     };
+    state
+        .message_delivery
+        .set_reaction_limit(config.reaction_limit);
     let list_admission = state.channel_list_admission.clone();
     let metrics = tokio::spawn(async move {
         tokio::join!(
@@ -181,6 +184,7 @@ struct ServerConfig {
     cookie_secure: bool,
     serve_options: ServeOptions,
     send_limit: SendLimit,
+    reaction_limit: ReactionLimit,
     addr: String,
     pool_config: PoolConfig,
 }
@@ -221,6 +225,10 @@ impl ServerConfig {
             optional_env("FUKULOW_SEND_BURST")?.as_deref(),
             optional_env("FUKULOW_SEND_REFILL_PER_SECOND")?.as_deref(),
         )?;
+        let reaction_limit = ReactionLimit::configured(
+            optional_env("FUKULOW_REACTION_BURST")?.as_deref(),
+            optional_env("FUKULOW_REACTION_REFILL_PER_SECOND")?.as_deref(),
+        )?;
         let addr = listen_address()?;
         let pool_config = PoolConfig::from_env()?;
         Ok(Self {
@@ -235,6 +243,7 @@ impl ServerConfig {
                 allowed_host,
             },
             send_limit,
+            reaction_limit,
             addr,
             pool_config,
         })

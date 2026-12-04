@@ -14,7 +14,7 @@ pub use identity::{DmDiscovery, DmKind, DmPeer};
 pub(crate) use identity::{identities, select};
 pub use open::OpenDmRequest;
 pub(crate) use open::open;
-pub(crate) use send_access::{SendError, eligible_peer, send_locks};
+pub(crate) use send_access::{SendError, eligible_peer, lock_reaction_peers, send_locks};
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]

@@ -46,6 +46,14 @@ impl ChannelEvent {
         }
     }
 
+    pub(super) fn reaction(event: MessageReactionEvent) -> Self {
+        Self {
+            seq: event.seq,
+            channel_id: event.channel_id,
+            payload: Payload::Reaction(event),
+        }
+    }
+
     pub(crate) fn into_wire(self) -> ServerEvent {
         match self.payload {
             Payload::Create(message) => ServerEvent::Message {
@@ -126,6 +134,37 @@ pub(super) async fn record_move(
     .await?
     .rows_affected();
     if advanced != 1 {
+        return Err(crate::database::InternalError::Invariant);
+    }
+    Ok(())
+}
+
+pub(super) async fn record_reaction(
+    tx: &mut PgConnection,
+    organization: Uuid,
+    event: &MessageReactionEvent,
+) -> Result<(), crate::database::InternalError> {
+    let advanced: bool = sqlx::query_scalar(
+        "WITH counter AS (UPDATE channel_message_sequences SET seq=$3 \
+             WHERE organization_id=$1 AND channel_id=$2 AND seq=$3-1 RETURNING seq), \
+         version AS (UPDATE messages SET reactions_version=counter.seq FROM counter \
+             WHERE organization_id=$1 AND channel_id=$2 AND id=$4 AND NOT deleted RETURNING id), \
+         logged AS (INSERT INTO channel_log \
+             (organization_id,channel_id,event_seq,kind,message_id,sender,operation_id,emoji,present) \
+             SELECT $1,$2,$3,'reaction',id,$5,$6,$7,$8 FROM version RETURNING event_seq) \
+         SELECT EXISTS (SELECT 1 FROM logged)",
+    )
+    .bind(organization)
+    .bind(event.channel_id)
+    .bind(event.seq)
+    .bind(event.message_id)
+    .bind(event.actor_member_id)
+    .bind(event.operation_id)
+    .bind(&event.emoji)
+    .bind(event.present)
+    .fetch_one(tx)
+    .await?;
+    if !advanced {
         return Err(crate::database::InternalError::Invariant);
     }
     Ok(())
@@ -272,11 +311,7 @@ fn hydrate_reaction(
             Some(row.try_get::<sqlx::types::Json<_>, _>("reactions")?.0)
         },
     };
-    Ok(ChannelEvent {
-        seq: position,
-        channel_id: event.channel_id,
-        payload: Payload::Reaction(event),
-    })
+    Ok(ChannelEvent::reaction(event))
 }
 
 pub(super) fn replay_page_sql() -> String {
