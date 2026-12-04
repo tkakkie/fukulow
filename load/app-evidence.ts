@@ -46,6 +46,7 @@ export function appEvidence(log: string, startedAt: number, endedAt: number, rea
   const otherWarnings: Record<string, number> = {};
   let active = 0, activeAtStart = 0, peakConcurrent = 0, disconnected = 0, http5xx = 0, panics = 0;
   const samples: Row[] = [];
+  const poolVersions = new Set<unknown>();
   if (!(endedAt > startedAt)) reasons.push('invalid generator window');
   const inWindow = (at: number) => at >= startedAt && at <= endedAt;
   for (const line of log.split('\n')) {
@@ -57,6 +58,7 @@ export function appEvidence(log: string, startedAt: number, endedAt: number, rea
     const event = row.fields.event as string;
     if (event === 'pool_stats') {
       const pool = poolStatsLabel(row.fields);
+      if (pool) poolVersions.add(row.fields.version);
       if (pool === 'general') samples.push(row);
       else if (!pool) reasons.push('invalid pool_stats version or pool label');
       continue;
@@ -83,7 +85,9 @@ export function appEvidence(log: string, startedAt: number, endedAt: number, rea
   }
   // Worker threads format timestamps before taking the stderr lock: lines can be slightly out of order.
   const closes = Object.fromEntries(closeCodes.map(code => [code, closeSeries(closeTimes[code].sort((a, b) => a - b), reasons)])) as AppEvidence['closes'];
-  const pool = poolEvidence(samples, startedAt, endedAt, reasons);
+  const mixedPoolVersions = poolVersions.size > 1;
+  if (mixedPoolVersions) reasons.push('mixed pool_stats versions');
+  const pool = mixedPoolVersions ? null : poolEvidence(samples, startedAt, endedAt, reasons);
   opened.sort((a, b) => a - b);
   let peakOpenedPerSecond = 0;
   for (let i = 0, j = 0; i < opened.length; i++) {
@@ -111,10 +115,6 @@ function closeSeries(times: number[], reasons: string[]): Close {
 // The fresh stack's first sample is sequence 1: a later first sample means rotation or a restart lost evidence.
 function poolEvidence(samples: Row[], startedAt: number, endedAt: number, reasons: string[]): AppEvidence['pool'] {
   if (!samples.length) { reasons.push('missing pool_stats'); return null; }
-  if (samples.some(sample => sample.fields.version !== samples[0].fields.version)) {
-    reasons.push('mixed pool_stats versions');
-    return null;
-  }
   const sequence = (row: Row) => count(row.fields.sample_sequence);
   let broken = false;
   if (sequence(samples[0]) !== 1) { reasons.push('pool_stats does not start at sequence 1 (log rotation or app restart)'); broken = true; }

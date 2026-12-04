@@ -49,6 +49,14 @@ test('v3 app evidence uses general pool counters without mixing versions', () =>
   assert.match(evidence([...general, pool(7, { version: 3 })]).reasons.join(), /invalid pool_stats version or pool label/);
 });
 
+test('a v3 send_preflight row invalidates v2 pool evidence', () => {
+  const log = [...pools(6, () => ({ version: 2 })), pool(1, { version: 3, pool: 'send_preflight' })].join('\n');
+  const evidence = appEvidence(log, t0 + 1000, t0 + 4000);
+  assert.equal(evidence.complete, false);
+  assert.deepEqual(evidence.reasons, ['mixed pool_stats versions']);
+  assert.equal(evidence.pool, null);
+});
+
 test('missing, rotated, restarted or late pool samples make the evidence incomplete', () => {
   const window = [t0 + 1000, t0 + 4000] as const;
   const reasons = (log: string[]) => { const e = appEvidence(log.join('\n'), ...window); assert.equal(e.complete, false); return e.reasons.join('; '); };
