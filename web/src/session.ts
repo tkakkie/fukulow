@@ -8,7 +8,7 @@ import { createChannelAccess } from './channel-access'
 import { createChannelCreation } from './channel-creation'
 import { createChannelMembers } from './channel-members'
 import type { MemberListAccess } from './members'
-import { createChannels, markChannelsRead, type ChannelsApi } from './channels'
+import { createChannels, markChannelsRead, markPerformance, STARTUP_MARKS, type ChannelsApi } from './channels'
 import { accessOutcome } from './core-wasm'
 import { createDms, dmsApi, type Dms, type DmsApi } from './dms'
 import type { InitialTimeline } from './initial-timeline'
@@ -127,7 +127,12 @@ export function createSession(options: SessionOptions) {
     mainReadSeq: id => unread.activityMainCoverage(id),
     topicReadSeq: (id, topic) => unread.activityTopicCoverage(id, topic),
     // Subscribe rechecks Channel access (C9) and Organization Membership (C10) after the startup snapshot.
-    ready: () => { activityReady = true; dms?.ready(); sections.ready() },
+    ready: () => {
+      if (options.staged && !activityReady) markPerformance(STARTUP_MARKS.socketReady)
+      activityReady = true
+      dms?.ready()
+      sections.ready()
+    },
     read: notice => {
       if (notice.topic_id !== null) topics.activityTopicRead(notice.channel_id, notice.topic_id, notice.read_seq)
       unread.activityRead(notice.channel_id, notice.topic_id, notice.read_seq, true)

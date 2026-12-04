@@ -9,6 +9,7 @@ export const CHANNEL_READ_MARK = 'fukulow:read:channels'
 export const STARTUP_MARKS = {
   stage1: 'fukulow:startup:stage-1',
   sessionOpen: 'fukulow:startup:session-open',
+  socketReady: 'fukulow:startup:socket-ready',
   listVisible: 'fukulow:startup:list-visible',
   listSuperseded: 'fukulow:startup:list-superseded',
   timelineReread: 'fukulow:startup:timeline-reread',

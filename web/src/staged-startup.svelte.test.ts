@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { channel, fakeNetwork, ok, record, settle } from './adapter-test-helpers.svelte'
 import { getInitialTimeline, getStartupChannels, CHANNEL_READ_ID_HEADER, type ChannelList, type Identity, type InitialTimelineResponse, type Result } from './api'
 import type { StartupResponse } from './api-schema'
+import { sessionEndedMessage } from './auth'
 import { createAuth, type AuthDeps } from './auth.svelte'
 import { CHANNEL_READ_MARK, STARTUP_MARKS } from './channels'
 import { channelsAdapter } from './channels.svelte'
@@ -23,6 +24,7 @@ const organization: Identity['organization'] = { organization_id: 'o', name: 'Ac
   can_create_channels: { allowed: false }, can_invite: { allowed: false },
   can_manage_roles: { allowed: false }, can_deactivate_members: { allowed: false },
 } }
+const nextOrganization = { ...organization, organization_id: 'other', name: 'Other Organization' }
 const member: Identity['member'] = { id: 'me', role: 'member', name: 'Reader' }
 const identity = ok<Identity>({ member, organization })
 const network = { ok: false, kind: 'network' } as const
@@ -93,7 +95,8 @@ function harness(route: string | null = null) {
   })
   const auth = createAuth({
     restore: async () => ({ screen: 'app', identity: {
-      account: { id: 'reader', email: 'reader@example.com' }, organizations: [{ ...organization, role: member.role }],
+      account: { id: 'reader', email: 'reader@example.com' },
+      organizations: [organization, nextOrganization].map(org => ({ ...org, role: member.role })),
     } }),
     signIn: vi.fn(), signOut: async () => true, setupAndSignIn: vi.fn(),
     getOrganization, coreReady, readStartup, readStartupTimeline, readInitialChannels, readInitialTimeline, openSession,
@@ -131,6 +134,7 @@ beforeEach(() => {
   vi.stubGlobal('getComputedStyle', () => ({ overflowY: 'visible' }))
 })
 afterEach(() => {
+  vi.useRealTimers()
   vi.unstubAllGlobals()
   for (const mark of [...Object.values(STARTUP_MARKS), CHANNEL_READ_MARK]) performance.clearMarks(mark)
 })
@@ -182,12 +186,23 @@ it.each([null, 'A'])('renders and claims T before L and gates only the socket on
     expect(h.session.channels.get().status).toBe('ready')
     expect(performance.getEntriesByName(STARTUP_MARKS.listVisible)).toHaveLength(1)
     expect(h.renderWorkspace().textContent).toContain(body)
-    h.ready()
+    h.net.socket.onReady()
+    await settle()
+    expect(performance.getEntriesByName('fukulow:startup:socket-ready')).toHaveLength(0)
+    h.net.event({ type: 'activity_ready' })
     await vi.advanceTimersByTimeAsync(500)
+    expect(performance.getEntriesByName('fukulow:startup:socket-ready')).toHaveLength(1)
     expect(h.net.socket.sent).toContainEqual({ type: 'subscribe', channel_id: 'A', after_seq: 7, history_generation: generation })
     expect(h.listChannels).toHaveBeenCalledOnce()
     expect(h.readInitialChannels).not.toHaveBeenCalled()
     expect(performance.getEntriesByName(STARTUP_MARKS.listSuperseded)).toHaveLength(0)
+
+    h.net.socket.onClose(1001)
+    await vi.advanceTimersByTimeAsync(500)
+    expect(h.net.sockets).toHaveLength(2)
+    h.ready()
+    await settle()
+    expect(performance.getEntriesByName('fukulow:startup:socket-ready')).toHaveLength(1)
   } finally { await h.close() }
 })
 
@@ -384,6 +399,31 @@ it.each([
   } finally { await h.close() }
 })
 
+it.each<[number, string]>([
+  [401, 'invalid credentials'],
+  [403, 'forbidden'],
+  [404, 'organization_unavailable'],
+])('T %s before /me blocks Stage 1', async (status, error) => {
+  const h = harness()
+  try {
+    h.core.resolve()
+    h.l.resolve(listOnly(['A']))
+    await settle()
+    expect(h.readStartupTimeline).toHaveBeenCalledOnce()
+    h.t.resolve(denied(status, error))
+    await settle()
+    expect(h.openSession).not.toHaveBeenCalled()
+
+    h.me.resolve(identity)
+    await h.loading; await settle()
+    expect(h.openSession).not.toHaveBeenCalled()
+    expect(h.auth.session).toBeNull()
+    expect(queryFirst(h.renderWorkspace(), 'article')).toBeNull()
+    expect(h.net.sockets).toHaveLength(0)
+    expect(performance.getEntriesByName(STARTUP_MARKS.stage1)).toHaveLength(0)
+  } finally { await h.close() }
+})
+
 it.each([
   'foreign Channel', 'unknown Channel', 'private non-member', 'revoked private grant',
   'stale private grant after reactivation', 'ungranted Guest', 'DM non-participant', 'lapsed DM grant',
@@ -448,6 +488,76 @@ it('fences a pending L and deferred socket on sign-out', async () => {
     expect(h.listChannels).not.toHaveBeenCalled()
     expect(h.readInitialChannels).not.toHaveBeenCalled()
   } finally { await h.close() }
+})
+
+it.each([
+  { pending: 'T', status: 200 },
+  { pending: 'T', status: 401 },
+  { pending: 'L', status: 200 },
+  { pending: 'L', status: 401 },
+])('fences $pending on switch (late $status)', async ({ pending, status }) => {
+  const schedule = vi.spyOn(globalThis, 'setTimeout')
+  const cancel = vi.spyOn(globalThis, 'clearTimeout')
+  const h = harness()
+  try {
+    h.me.resolve(identity); h.core.resolve()
+    if (pending === 'L') {
+      h.t.resolve(snapshot())
+      await h.loading
+    }
+    await settle()
+    const oldSession = h.auth.session
+    expect(Boolean(oldSession)).toBe(pending === 'L')
+    expect(h.net.sockets).toHaveLength(0)
+    const gateTimers = schedule.mock.calls.flatMap(([, delay], index) =>
+      delay === 1_000 ? [schedule.mock.results[index].value] : [])
+    expect(gateTimers).toHaveLength(pending === 'L' ? 1 : 0)
+
+    const nextMe = deferred<Result<Identity>>()
+    h.getOrganization.mockReturnValueOnce(nextMe.promise)
+    h.readStartup.mockResolvedValueOnce(listOnly(['B']))
+    h.readStartupTimeline.mockResolvedValueOnce(snapshot('B'))
+    const switching = h.auth.selectOrganization(nextOrganization.organization_id)
+    await h.loading; await settle()
+    expect(h.auth.session).toBeNull()
+    for (const timer of gateTimers) expect(cancel).toHaveBeenCalledWith(timer)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(h.net.sockets).toHaveLength(0)
+    expect(performance.getEntriesByName(STARTUP_MARKS.listSuperseded)).toHaveLength(0)
+
+    nextMe.resolve(ok({ member, organization: nextOrganization }))
+    await switching; await settle()
+    const nextSession = h.auth.session
+    const nextChannels = h.session.channels
+    expect(h.auth.selectedOrganizationId).toBe(nextOrganization.organization_id)
+    expect(h.auth.organizationStatus).toBe('ready')
+    expect(nextChannels.get().channels.map(row => row.id)).toEqual(['B'])
+    expect(h.net.sockets).toHaveLength(1)
+    const opened = h.openSession.mock.calls.map(([, , org]) => org)
+    expect(opened).toEqual(pending === 'L' ? ['o', nextOrganization.organization_id] : [nextOrganization.organization_id])
+
+    const ended = denied(401, 'invalid credentials')
+    if (pending === 'T') h.t.resolve(status === 401 ? ended : snapshot('A'))
+    else h.l.resolve(status === 401 ? ended : listOnly(['old-list']))
+    await settle()
+    expect(h.openSession).toHaveBeenCalledTimes(opened.length)
+    expect(h.net.sockets).toHaveLength(1)
+    expect(performance.getEntriesByName(STARTUP_MARKS.listSuperseded)).toHaveLength(0)
+    if (status === 401) {
+      expect(h.auth.view).toEqual({ screen: 'signin', notice: sessionEndedMessage })
+      expect(h.auth.session).toBeNull()
+      expect(h.net.socket.closed).toBe(true)
+    } else {
+      expect(h.auth.session).toBe(nextSession)
+      expect(nextChannels.get().channels.map(row => row.id)).toEqual(['B'])
+      expect(h.session.sync.get().channels.A).toBeUndefined()
+      if (oldSession) expect(oldSession.channels.state.channels).toEqual([])
+    }
+  } finally {
+    schedule.mockRestore()
+    cancel.mockRestore()
+    await h.close()
+  }
 })
 
 it('drops T when the Channel route changes before the claim', async () => {

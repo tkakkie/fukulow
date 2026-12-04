@@ -19,6 +19,7 @@ export function createWorkspaceController() {
 
   return {
     observeListDisplay(state: ChannelsState, waitingForSections: boolean) {
+      if (state.startupPending) markedList = false
       if (markedList || state.startupPending !== false || (state.channels.length > 0 && waitingForSections)) return
       markedList = true
       markPerformance(STARTUP_MARKS.listVisible)
