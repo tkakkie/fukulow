@@ -230,7 +230,8 @@ ${hasMigrate ? `  migrate:\n    image: ${oldImage}\n` : ''}volumes:
     assert.ok(Number.isSafeInteger(createdSeq) && createdSeq > 0)
     const historyGeneration = sql(`SELECT history_generation FROM organizations WHERE organization_id='${organization}'`)
     assert.match(historyGeneration, /^[0-9a-f-]{36}$/)
-    upgraded = { ...upgraded, history_generation: historyGeneration }
+    // A Message without Reactions is served with empty Reaction state at version 0 (#629).
+    upgraded = { reactions: [], my_reactions: [], reactions_version: 0, ...upgraded, history_generation: historyGeneration }
     assert.deepEqual(history.messages, [upgraded])
     assert.equal(history.history_generation, historyGeneration)
     assert.equal(history.as_of_seq, createdSeq)
