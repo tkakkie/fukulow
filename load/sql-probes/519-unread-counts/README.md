@@ -111,3 +111,39 @@ node load/sql-probes/519-unread-counts/final.ts --diagnostic --sends-only --attr
 Attribution requires diagnostic sends-only. Formal v3 supplies the Ubuntu placement and host gates for the same six blocks. Control changes the arm order and caps a block. Rehearsal 2 is reserved for floor qualification. The stability report rejects attribution runs.
 
 The probe checks for 40 GiB free on PostgreSQL's WAL filesystem and retains at least 8 GiB of recent WAL. It writes `block*/attribution.json` plus `attribution-summary.json` and `attribution-summary.md`. Unavailable WAL marks attribution incomplete and preserves the block's statement and function data.
+
+## Direction 3 set-wise Topic counts
+
+**DIAGNOSTIC / NOT EVIDENCE.** From the repository root on the Mac with the pinned
+Node version and local Docker, run:
+
+```sh
+node load/sql-probes/519-unread-counts/setwise-run.ts /private/tmp/519-setwise-local
+```
+
+Pass `--smoke` for three serial pairs and two seconds per pgbench level.
+Use a fresh output directory. The driver migrates and removes an isolated PostgreSQL
+container. It compares the frozen `9146fcab` SQL with the working-tree statement
+on the same settled D-100 r1 counts fixture. The SQL seed reproduces PR #1370's
+200 public Channels, 4,000 Members, four chains (1, 10, 100 and 1,000 Replies),
+100 background Topics on the size-100 Channel, every hundredth Reply tombstoned,
+and the hot reader's 108 unread Topics, 1,208 unread Messages and 1,100 unread
+Mentions. Authentication Sessions and replay data are outside the counts probe.
+
+Each arm uses PR #1370's prepared serial sequence (one warm-up and 20 alternating
+plain/EXPLAIN pairs) and sixth-execution auto_explain capture. pgbench uses
+prepared counts with transaction-local Organization context over TCP loopback,
+with 1, 4, 8 and 16 clients for 30 seconds each and alternating arm order.
+Both use the app role, FORCE RLS, REPEATABLE READ READ ONLY, JIT off and auto
+planning. pgbench binds each occurrence of a variable separately. Mac clients and
+PostgreSQL share the unpinned VM. The output includes SQL, settings, plans,
+plan attribution, prepared-plan counters and raw timing samples.
+
+The CI plan guard also runs the D-1000 shape, with the 100 background Topics
+on the size-1,000 Channel. It adds 20 already-read Topics per other Channel
+in the hot Organization and 20 Topics per Channel in two more Organizations
+(200 Channels each). This yields 24,056 append-counter rows in three
+Organizations. The reader has 108 unread Topics out of 4,028 (2.68%).
+The Ubuntu pre-merge run requires separate maintainer approval. Use PR #1370's
+`counts-explain.ts` with its original D-100 r1 fixture, reviewed PR-head app image
+and host placement.
