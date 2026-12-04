@@ -31,6 +31,7 @@ pub(super) async fn within_work_deadline<T>(
 }
 
 pub(super) struct Admission {
+    send_admitted: sqlx::PgPool,
     send: Arc<Semaphore>,
     watermark: Arc<Semaphore>,
     channels: Mutex<HashMap<ChannelKey, Arc<Slots>>>,
@@ -53,11 +54,8 @@ pub(super) struct SendWaiter {
 }
 
 impl SendWaiter {
-    pub(super) async fn acquire(self) -> Result<Permit, MessageError> {
-        self.admission
-            .acquire(self.key.0, self.key.1, None)
-            .await
-            .map_err(|_| MessageError::AdmissionRejected)
+    pub(super) async fn acquire(self) -> Result<SendPermit, MessageError> {
+        self.enter_channel().await?.admit().await
     }
 
     pub(super) async fn enter_channel(self) -> Result<SendLane, MessageError> {
@@ -87,7 +85,7 @@ impl SendLane {
         self.deadline
     }
 
-    pub(super) async fn admit(mut self) -> Result<Permit, MessageError> {
+    pub(super) async fn admit(mut self) -> Result<SendPermit, MessageError> {
         self.permit
             .acquire_global(None, self.deadline)
             .await
@@ -97,7 +95,7 @@ impl SendLane {
             return Err(MessageError::AdmissionRejected);
         }
         // The queue reservation ends here, while both execution slots stay held.
-        Ok(self.permit)
+        Ok(SendPermit(self.permit))
     }
 }
 
@@ -119,7 +117,7 @@ struct Slots {
     send: Arc<Semaphore>,
 }
 
-pub(super) struct Permit {
+struct Permit {
     admission: Arc<Admission>,
     key: ChannelKey,
     slots: Option<Arc<Slots>>,
@@ -127,7 +125,27 @@ pub(super) struct Permit {
     global: Option<OwnedSemaphorePermit>,
 }
 
+pub(super) struct SendPermit(Permit);
+
+impl SendPermit {
+    pub(super) async fn checkout(&self) -> Result<crate::database::Checkout, sqlx::Error> {
+        crate::database::acquire_from(
+            &self.0.admission.send_admitted,
+            crate::database::PoolKind::SendAdmitted,
+        )
+        .await
+    }
+}
+
+pub(super) struct WatermarkPermit {
+    _permit: Permit,
+}
+
 impl Admission {
+    pub(super) async fn close_admitted_pool(&self) {
+        self.send_admitted.close().await;
+    }
+
     #[cfg(test)]
     pub(super) fn record_watermark_event(
         &self,
@@ -162,15 +180,12 @@ impl Admission {
         self.queued.lock().unwrap().total
     }
 
-    pub(super) fn new(connections: u32) -> Arc<Self> {
-        let budget = (connections - connections.div_ceil(5)).min(16) as usize;
-        // Separate FIFO budgets reserve half for watermarks while keeping >=20%
-        // of the pool outside both workloads. Serving both workloads with that
-        // headroom requires >=3 connections: then each budget is at least 1.
-        // Pools of 1/2 have 0 watermark slots (and 0/1 send slots); production uses 20.
+    pub(super) fn new(send_admitted: sqlx::PgPool, watermark: usize) -> Arc<Self> {
+        let send = send_admitted.options().get_max_connections() as usize;
         Arc::new(Self {
-            send: Arc::new(Semaphore::new(budget.div_ceil(2))),
-            watermark: Arc::new(Semaphore::new(budget / 2)),
+            send_admitted,
+            send: Arc::new(Semaphore::new(send)),
+            watermark: Arc::new(Semaphore::new(watermark)),
             channels: Default::default(),
             queued: Default::default(),
             #[cfg(test)]
@@ -178,6 +193,17 @@ impl Admission {
             #[cfg(test)]
             watermark_events: Default::default(),
         })
+    }
+
+    #[cfg(test)]
+    pub(super) fn for_test(send: u32, watermark: usize) -> Arc<Self> {
+        Self::new(
+            sqlx::postgres::PgPoolOptions::new()
+                .max_connections(send)
+                .connect_lazy("postgres://unused:unused@127.0.0.1:1/unused")
+                .unwrap(),
+            watermark,
+        )
     }
 
     // Reserve before spawning or registering a work-admission Channel entry.
@@ -207,7 +233,30 @@ impl Admission {
         })
     }
 
+    pub(super) async fn acquire_watermark(
+        self: &Arc<Self>,
+        organization: Uuid,
+        channel: Uuid,
+        caller: Caller,
+    ) -> Result<WatermarkPermit, InternalError> {
+        Ok(WatermarkPermit {
+            _permit: self
+                .acquire_permit(organization, channel, Some(caller))
+                .await?,
+        })
+    }
+
+    #[cfg(test)]
     pub(super) async fn acquire(
+        self: &Arc<Self>,
+        organization: Uuid,
+        channel: Uuid,
+        caller: Option<Caller>,
+    ) -> Result<impl Drop, InternalError> {
+        self.acquire_permit(organization, channel, caller).await
+    }
+
+    async fn acquire_permit(
         self: &Arc<Self>,
         organization: Uuid,
         channel: Uuid,
@@ -383,7 +432,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn held_watermark_timeouts_preserve_caps_and_permit_handoffs() {
-        let admission = Admission::new(20);
+        let admission = Admission::for_test(4, 8);
         admission.hold_watermark_timeouts();
         let organization = Uuid::new_v4();
         let channel = Uuid::new_v4();
@@ -428,12 +477,12 @@ mod tests {
         drop(waiting.await.unwrap());
         drop(held);
         assert_queue_empty(&admission);
-        assert_eq!(admission.available_permits(), 16);
+        assert_eq!(admission.available_permits(), 12);
     }
 
-    #[test]
-    fn send_queue_caps_are_exact_and_rejections_never_register_channels() {
-        let admission = Admission::new(20);
+    #[tokio::test]
+    async fn send_queue_caps_are_exact_and_rejections_never_register_channels() {
+        let admission = Admission::for_test(4, 8);
         let organization = Uuid::new_v4();
         let channel = Uuid::new_v4();
         let mut queued = Vec::new();
@@ -485,7 +534,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn send_queue_slots_release_on_admission_completion_and_wait_expiry() {
-        let admission = Admission::new(20);
+        let admission = Admission::for_test(4, 8);
         let organization = Uuid::new_v4();
         let channel = Uuid::new_v4();
         let held = admission
@@ -512,7 +561,7 @@ mod tests {
 
     #[tokio::test]
     async fn send_queue_slots_release_on_cancellation_and_panic() {
-        let admission = Admission::new(20);
+        let admission = Admission::for_test(4, 8);
         let organization = Uuid::new_v4();
         let channel = Uuid::new_v4();
         let held = admission
@@ -551,13 +600,13 @@ mod tests {
             .unwrap_err()
             .is_panic()
         );
-        assert_eq!(admission.available_permits(), 16);
+        assert_eq!(admission.available_permits(), 12);
         assert_queue_empty(&admission);
     }
 
     #[tokio::test(start_paused = true)]
     async fn send_admission_has_a_separate_longer_budget_without_holding_global_capacity() {
-        let admission = Admission::new(20);
+        let admission = Admission::for_test(4, 8);
         let organization = Uuid::new_v4();
         let channel = Uuid::new_v4();
         let held = admission
@@ -571,7 +620,7 @@ mod tests {
                 .await
                 .is_err()
         );
-        assert_eq!(admission.available_permits(), 15);
+        assert_eq!(admission.available_permits(), 11);
         drop(held);
         drop(waiting.await.unwrap());
 
@@ -588,13 +637,13 @@ mod tests {
         );
         assert_eq!(started.elapsed(), SEND_ADMISSION_WAIT);
         drop(held);
-        assert_eq!(admission.available_permits(), 16);
+        assert_eq!(admission.available_permits(), 12);
         assert!(admission.channels.lock().unwrap().is_empty());
     }
 
     #[tokio::test(start_paused = true)]
     async fn channel_caps_isolate_organizations_and_release_cancelled_and_rejected_waiters() {
-        let admission = Admission::new(20);
+        let admission = Admission::for_test(4, 8);
         let organization = Uuid::new_v4();
         let channel = Uuid::new_v4();
         let send = admission
@@ -639,58 +688,36 @@ mod tests {
                 .await
                 .unwrap(),
         );
-        assert_eq!(admission.available_permits(), 11);
+        assert_eq!(admission.available_permits(), 7);
         assert_eq!(admission.channels.lock().unwrap().len(), 1);
         drop((send, watermarks));
-        assert_eq!(admission.available_permits(), 16);
+        assert_eq!(admission.available_permits(), 12);
         assert!(admission.channels.lock().unwrap().is_empty());
     }
 
     #[tokio::test(start_paused = true)]
     async fn separate_budgets_preserve_pool_headroom_without_queueing_for_a_connection() {
-        for (connections, limit) in [
-            (1, 0),
-            (2, 1),
-            (3, 2),
-            (4, 3),
-            (5, 4),
-            (19, 15),
-            (20, 16),
-            (21, 16),
-            (100, 16),
-            (u32::MAX, 16),
-        ] {
-            let admission = Admission::new(connections);
-            assert!(connections - limit as u32 >= connections.div_ceil(5));
-            if connections >= 3 {
-                assert!(admission.watermark.available_permits() >= 1);
-            }
+        for (send, watermark) in [(1, 1), (1, 2), (3, 7), (4, 8), (8, 4)] {
+            let admission = Admission::for_test(send, watermark);
             let organization = Uuid::new_v4();
             let mut work = Vec::new();
-            for index in 0..limit {
-                work.push(
-                    admission
-                        .acquire(
-                            organization,
-                            Uuid::new_v4(),
-                            (index % 2 != 0).then_some(Caller::Projection),
-                        )
-                        .await
-                        .unwrap(),
-                );
-            }
-            for send in [true, false] {
+            for (count, caller) in [(send as usize, None), (watermark, Some(Caller::Projection))] {
+                for _ in 0..count {
+                    work.push(
+                        admission
+                            .acquire(organization, Uuid::new_v4(), caller)
+                            .await
+                            .unwrap(),
+                    );
+                }
                 assert!(
                     admission
-                        .acquire(
-                            organization,
-                            Uuid::new_v4(),
-                            (!send).then_some(Caller::Projection)
-                        )
+                        .acquire(organization, Uuid::new_v4(), caller)
                         .await
                         .is_err()
                 );
             }
+            let limit = send as usize + watermark;
             assert_eq!(admission.channels.lock().unwrap().len(), limit);
             drop(work);
             assert_eq!(admission.available_permits(), limit);
@@ -700,10 +727,10 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn send_saturation_cannot_take_reserved_watermark_capacity() {
-        let admission = Admission::new(20);
+        let admission = Admission::for_test(4, 8);
         let organization = Uuid::new_v4();
         let mut sends = Vec::new();
-        for _ in 0..8 {
+        for _ in 0..4 {
             sends.push(
                 admission
                     .acquire(organization, Uuid::new_v4(), None)
@@ -728,13 +755,13 @@ mod tests {
         }
         assert_eq!(admission.available_permits(), 0);
         drop((sends, watermarks));
-        assert_eq!(admission.available_permits(), 16);
+        assert_eq!(admission.available_permits(), 12);
         assert!(admission.channels.lock().unwrap().is_empty());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn concurrent_last_exits_remove_idle_channel_entries() {
-        let admission = Admission::new(20);
+        let admission = Admission::for_test(4, 8);
         let organization = Uuid::new_v4();
         let channel = Uuid::new_v4();
         let mut tasks = tokio::task::JoinSet::new();
@@ -751,7 +778,7 @@ mod tests {
         while let Some(result) = tasks.join_next().await {
             result.unwrap();
         }
-        assert_eq!(admission.available_permits(), 16);
+        assert_eq!(admission.available_permits(), 12);
         assert!(admission.channels.lock().unwrap().is_empty());
     }
 }

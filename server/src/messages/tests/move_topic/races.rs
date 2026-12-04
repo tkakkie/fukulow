@@ -3,6 +3,7 @@ use crate::test_support::{Blocked, Count, wait_blocked};
 
 #[fukulow_test::test]
 async fn reply_waiting_on_move_rereads_parent_and_inherits_destination(pool: PgPool) {
+    let pool = crate::test_support::with_connection_budget(&pool, 10);
     let f = Fixture::new(&pool).await;
     let root = f.root().await;
     let operation = named(1, "Destination");
@@ -34,6 +35,7 @@ async fn reply_waiting_on_move_rereads_parent_and_inherits_destination(pool: PgP
 
 #[fukulow_test::test]
 async fn move_waiting_on_reply_includes_committed_reply(pool: PgPool) {
+    let pool = crate::test_support::with_connection_budget(&pool, 10);
     let f = Fixture::new(&pool).await;
     let root = f.root().await;
     let key = Uuid::new_v4();
@@ -157,6 +159,7 @@ async fn move_holds_manager_grant_until_commit_and_rechecks_before_retry(pool: P
 
 #[fukulow_test::test]
 async fn concurrent_move_operation_key_across_channels_leaves_loser_unchanged(pool: PgPool) {
+    let pool = crate::test_support::with_connection_budget(&pool, 10);
     let f = Fixture::new(&pool).await;
     let another = Uuid::new_v4();
     channel(&pool, f.org, another, f.sender, false).await;

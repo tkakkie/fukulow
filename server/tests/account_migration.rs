@@ -105,7 +105,7 @@ async fn account_migration_preserves_single_organization_and_requires_new_sign_i
     let app = app(
         AppState {
             cookie_secure: false,
-            ..app_state(pools.app)
+            ..app_state(test_support::app_pools(pools.app))
         },
         Default::default(),
     );

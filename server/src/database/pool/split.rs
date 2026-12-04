@@ -1,0 +1,133 @@
+use super::{PoolConfig, session, validate_session_settings};
+use crate::database::PoolKind;
+use sqlx::{
+    PgPool,
+    postgres::{PgConnectOptions, PgPoolOptions},
+};
+use std::time::Duration;
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct PoolSplit {
+    pub(super) general: u32,
+    pub(super) preflight: u32,
+    pub(super) admitted: u32,
+}
+
+impl PoolSplit {
+    pub(super) fn configured(
+        total: u32,
+        send: Option<&str>,
+        preflight: Option<&str>,
+    ) -> Result<Self, &'static str> {
+        fn share(value: &str) -> Option<u32> {
+            value.parse().ok().filter(|value| (1..=8).contains(value))
+        }
+        let admitted = match send {
+            Some(value) => {
+                share(value).ok_or("FUKULOW_DB_SEND_CONNECTIONS must be an integer in 1..=8")?
+            }
+            None => (total / 5).clamp(1, 4),
+        };
+        let preflight = match preflight {
+            Some(value) => share(value)
+                .ok_or("FUKULOW_DB_SEND_PREFLIGHT_CONNECTIONS must be an integer in 1..=8")?,
+            None => (total / 10).clamp(1, 2),
+        };
+        let general = total
+            .checked_sub(admitted)
+            .and_then(|remaining| remaining.checked_sub(preflight))
+            .filter(|&remaining| remaining >= 1)
+            .ok_or("FUKULOW_DB_MAX_CONNECTIONS must leave at least one general connection after the send shares")?;
+        Ok(Self {
+            general,
+            preflight,
+            admitted,
+        })
+    }
+}
+
+#[derive(Clone)]
+pub struct AppPools {
+    pub general: PgPool,
+    pub send_preflight: PgPool,
+    pub send_admitted: PgPool,
+}
+
+impl AppPools {
+    pub(in crate::database) fn labelled(&self) -> [(PoolKind, &PgPool); 3] {
+        [
+            (PoolKind::General, &self.general),
+            (PoolKind::SendPreflight, &self.send_preflight),
+            (PoolKind::SendAdmitted, &self.send_admitted),
+        ]
+    }
+
+    pub async fn validate_app_roles(&self) -> Result<(), Box<dyn std::error::Error>> {
+        for (kind, pool) in self.labelled() {
+            PoolConfig::validate_role_on(pool, kind).await?;
+        }
+        Ok(())
+    }
+
+    pub async fn validate_sessions(&self) -> Result<(), Box<dyn std::error::Error>> {
+        for (kind, pool) in self.labelled() {
+            validate_session_settings(pool, kind).await?;
+        }
+        Ok(())
+    }
+
+    pub fn watermark_permits(&self) -> usize {
+        let general = self.general.options().get_max_connections();
+        let total = general
+            + self.send_preflight.options().get_max_connections()
+            + self.send_admitted.options().get_max_connections();
+        (((total - total.div_ceil(5)).min(16) / 2).min(general)) as usize
+    }
+}
+
+impl PoolConfig {
+    pub(super) async fn connect_split_with(
+        &self,
+        options: PgConnectOptions,
+    ) -> Result<AppPools, sqlx::Error> {
+        let options = session(options);
+        let (general, send_preflight, send_admitted) = tokio::try_join!(
+            self.share_options(self.split.general)
+                .connect_with(options.clone()),
+            self.share_options(self.split.preflight)
+                .connect_with(options.clone()),
+            self.share_options(self.split.admitted)
+                .min_connections(self.split.admitted)
+                .connect_with(options),
+        )?;
+        Ok(AppPools {
+            general,
+            send_preflight,
+            send_admitted,
+        })
+    }
+
+    fn share_options(&self, size: u32) -> PgPoolOptions {
+        self.options().max_connections(size)
+    }
+
+    // Integration fixtures are separate crates and use the same split with no warmup.
+    #[doc(hidden)]
+    pub fn connect_lazy_split(
+        &self,
+        options: PgConnectOptions,
+        idle_timeout: Option<Duration>,
+    ) -> AppPools {
+        let options = session(options);
+        let lazy = |size| {
+            self.share_options(size)
+                .idle_timeout(idle_timeout)
+                .connect_lazy_with(options.clone())
+        };
+        AppPools {
+            general: lazy(self.split.general),
+            send_preflight: lazy(self.split.preflight),
+            send_admitted: lazy(self.split.admitted),
+        }
+    }
+}

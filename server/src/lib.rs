@@ -67,6 +67,7 @@ pub fn spawn_revocation_holds_sampler() -> Option<tokio::task::JoinHandle<()>> {
 #[derive(Clone)]
 pub struct AppState {
     pub pool: sqlx::PgPool,
+    pub send_preflight_pool: sqlx::PgPool,
     pub shutdown: shutdown::Shutdown,
     pub cookie_secure: bool,
     pub setup_token: String,
@@ -79,6 +80,30 @@ pub struct AppState {
     pub socket_gate: realtime::SocketGate,
 }
 
+impl AppState {
+    pub fn new(
+        pools: database::AppPools,
+        setup_token: String,
+        send_limit: messages::SendLimit,
+    ) -> Self {
+        let watermark = pools.watermark_permits();
+        Self {
+            pool: pools.general,
+            send_preflight_pool: pools.send_preflight,
+            cookie_secure: true,
+            setup_token,
+            sign_in_throttle: Default::default(),
+            account_security_throttle: Default::default(),
+            message_delivery: messages::Delivery::new(pools.send_admitted, watermark, send_limit),
+            session_changes: Default::default(),
+            session_cleanup: Default::default(),
+            shutdown: Default::default(),
+            ws_allowed_origins: Default::default(),
+            socket_gate: Default::default(),
+        }
+    }
+}
+
 #[cfg(test)]
 impl AppState {
     /// Application queries run as the restricted, RLS-subject test role (#314);
@@ -89,19 +114,11 @@ impl AppState {
 
     /// Test state over `pool` as given (e.g. a pool that never connects).
     pub(crate) fn with_test_pool(pool: sqlx::PgPool) -> Self {
-        Self {
-            pool,
-            cookie_secure: true,
-            setup_token: "setup-token-test-only".into(),
-            sign_in_throttle: Default::default(),
-            account_security_throttle: Default::default(),
-            message_delivery: Default::default(),
-            session_changes: Default::default(),
-            session_cleanup: Default::default(),
-            shutdown: Default::default(),
-            ws_allowed_origins: Default::default(),
-            socket_gate: Default::default(),
-        }
+        Self::new(
+            test_support::app_pools(pool),
+            "setup-token-test-only".into(),
+            Default::default(),
+        )
     }
 }
 
@@ -352,6 +369,7 @@ where
 {
     let shutdown = state.shutdown.clone();
     let pool = state.pool.clone();
+    let send_preflight = state.send_preflight_pool.clone();
     let delivery = state.message_delivery.clone();
     let stop_accepting = shutdown.clone();
     let server = axum::serve(
@@ -373,7 +391,11 @@ where
         // and the notification spawned immediately before persistence completes.
         delivery.drained().await;
         shutdown.sockets.drained().await;
-        pool.close().await;
+        tokio::join!(
+            pool.close(),
+            send_preflight.close(),
+            delivery.close_admitted_pool()
+        );
         Ok::<_, std::io::Error>(())
     };
     match tokio::time::timeout_at(bound, drain).await {
@@ -417,24 +439,9 @@ mod tests {
         if let Some(encoding) = encoding {
             request = request.header(header::ACCEPT_ENCODING, encoding);
         }
-        app(
-            AppState {
-                pool,
-                cookie_secure: true,
-                setup_token: "setup-token-test-only".into(),
-                sign_in_throttle: Default::default(),
-                account_security_throttle: Default::default(),
-                message_delivery: Default::default(),
-                session_changes: Default::default(),
-                session_cleanup: Default::default(),
-                shutdown: Default::default(),
-                ws_allowed_origins: Default::default(),
-                socket_gate: Default::default(),
-            },
-            Default::default(),
-        )
-        .oneshot(request.body(Body::empty()).unwrap())
-        .await
-        .unwrap()
+        app(AppState::with_test_pool(pool), Default::default())
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap()
     }
 }

@@ -97,8 +97,28 @@ function pinnedV36(): ReturnType<typeof loadManifest>['frozen'] {
   return doc.frozen;
 }
 
-test('leak v37 records scoped driving-term selection with v36 conditions', () => {
+function pinnedV37(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('../manifest-d3r-leak-v37.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '887f1f8b93598ed801f1e2abffb7aebd057963a46c9613e96cbbbb3a202b855e');
+  const doc = JSON.parse(text);
+  assert.equal(doc.frozen.version, 37);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+test('leak v38 records the send Auth pool split with v37 conditions', () => {
   const {version, sourceHashes, ...conditions} = loadManifest().frozen;
+  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV37();
+  assert.equal(version, previousVersion + 1);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path), previousSources.map(source => source.path));
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r-leak/manifest.ts', 'load/search-engines/d3r/manifest.ts', sources.auth]);
+});
+
+test('leak v37 records scoped driving-term selection with v36 conditions', () => {
+  const {version, sourceHashes, ...conditions} = pinnedV37();
   const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV36();
   assert.equal(version, previousVersion + 1);
   assert.deepEqual(conditions, previousConditions);

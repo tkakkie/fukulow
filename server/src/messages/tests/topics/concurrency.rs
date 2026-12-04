@@ -111,7 +111,7 @@ async fn topic_read_admission_rejection_returns_retry_after(pool: PgPool) {
     for _ in 0..4 {
         permits.push(
             delivery
-                .admission(&pool)
+                .admission()
                 .acquire(
                     org,
                     channel,

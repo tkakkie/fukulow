@@ -1,6 +1,93 @@
 use super::*;
 use sqlx::PgPool;
 
+#[tokio::test]
+async fn split_pool_defaults_clamp_and_explicit_overrides_validate() {
+    for (total, shares, watermark) in [
+        (3, [1, 1, 1], 1),
+        (4, [2, 1, 1], 1),
+        (20, [14, 2, 4], 8),
+        (100, [94, 2, 4], 8),
+    ] {
+        let config = PoolConfig::configured(Some(&total.to_string()), None).unwrap();
+        let pools = config.connect_lazy_split(PgConnectOptions::new(), None);
+        assert_eq!(
+            pools
+                .labelled()
+                .map(|(_, pool)| pool.options().get_max_connections()),
+            shares
+        );
+        assert!(
+            pools
+                .labelled()
+                .iter()
+                .all(|(_, pool)| pool.options().get_min_connections() == 0)
+        );
+        assert_eq!(pools.watermark_permits(), watermark);
+    }
+    let config = PoolConfig::configured_split(Some("17"), None, Some("8"), Some("8")).unwrap();
+    let pools = config.connect_lazy_split(PgConnectOptions::new(), None);
+    assert_eq!(pools.watermark_permits(), 1);
+    assert_eq!(
+        config.split,
+        split::PoolSplit {
+            general: 1,
+            preflight: 8,
+            admitted: 8
+        }
+    );
+    for (send, preflight) in [("4", "1"), ("1", "4"), ("2", "1"), ("0", "1"), ("1", "9")] {
+        assert!(
+            PoolConfig::configured_split(Some("3"), None, Some(send), Some(preflight)).is_err()
+        );
+    }
+}
+
+#[fukulow_test::test]
+async fn split_pool_startup_validates_every_share(pool: PgPool) {
+    let restricted = crate::test_app_pool(pool.clone()).await;
+    let config = PoolConfig::configured(None, None).unwrap();
+    let mut pools = config
+        .connect_split_with(restricted.connect_options().as_ref().clone())
+        .await
+        .unwrap();
+    pools.validate_app_roles().await.unwrap();
+    pools.validate_sessions().await.unwrap();
+    assert_eq!(pools.send_admitted.options().get_min_connections(), 4);
+    assert_eq!(pools.send_admitted.size(), 4);
+    for (kind, app) in pools.labelled() {
+        let mut held = Vec::new();
+        for _ in 0..app.options().get_max_connections() {
+            let mut connection = super::super::acquire_from(app, kind).await.unwrap();
+            let settings: (String, String) = sqlx::query_as(
+                "SELECT current_setting('statement_timeout'), current_setting('jit')",
+            )
+            .fetch_one(&mut *connection)
+            .await
+            .unwrap();
+            assert_eq!(settings, ("10s".into(), "off".into()));
+            held.push(connection);
+        }
+    }
+    // Faults on the dedicated shares must fail startup even with a valid general pool.
+    let invalid = PgPoolOptions::new().connect_lazy_with(
+        pool.connect_options()
+            .as_ref()
+            .clone()
+            .options([("statement_timeout", "0")]),
+    );
+    let original = std::mem::replace(&mut pools.send_preflight, invalid.clone());
+    assert!(pools.validate_app_roles().await.is_err());
+    assert!(pools.validate_sessions().await.is_err());
+    pools.send_preflight = original;
+    let original = std::mem::replace(&mut pools.send_admitted, invalid);
+    assert!(pools.validate_app_roles().await.is_err());
+    assert!(pools.validate_sessions().await.is_err());
+    original.close().await;
+    for (_, app) in pools.labelled() {
+        app.close().await;
+    }
+}
 #[fukulow_test::test]
 async fn startup_role_check_accepts_sqlx_app_role(pool: PgPool) {
     let app = crate::test_app_pool(pool).await;
@@ -161,7 +248,7 @@ async fn configured_pool_bounds_acquisition_and_sets_every_new_connection(pool: 
         ("10s".into(), "off".into())
     );
     drop(connection);
-    validate_session_settings(&app).await.unwrap();
+    PoolConfig::validate_session(&app).await.unwrap();
     app.close().await;
 }
 
@@ -202,7 +289,7 @@ async fn default_acquire_timeout_outlasts_a_1500_ms_pool_wait(pool: PgPool) {
 #[fukulow_test::test]
 async fn startup_session_check_fails_closed_without_session_parameters(pool: PgPool) {
     let check = async |app: PgPool| {
-        let result = validate_session_settings(&app)
+        let result = PoolConfig::validate_session(&app)
             .await
             .map_err(|error| error.to_string());
         app.close().await;

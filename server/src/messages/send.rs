@@ -11,7 +11,7 @@ use super::{
 };
 use crate::{
     AppState,
-    auth::{ApiJson, DeferredOrganizationAuth, ErrorBody},
+    auth::{ApiJson, ErrorBody, SendAuth},
 };
 
 mod admitted;
@@ -46,7 +46,7 @@ pub(super) use receipt::committed;
             headers(("Retry-After" = inline(crate::auth::RetryAfterSeconds), description = "Retry delay in seconds, at least 1")))))]
 pub async fn send_message(
     State(state): State<AppState>,
-    DeferredOrganizationAuth(auth): DeferredOrganizationAuth,
+    SendAuth(auth): SendAuth,
     path: Result<Path<(Uuid, Uuid)>, PathRejection>,
     ApiJson(input): ApiJson<SendMessageRequest>,
 ) -> Result<Response, MessageError> {
@@ -111,7 +111,7 @@ pub async fn send_message(
     lead.charge()?;
     #[cfg(test)]
     limiter::charged(input.client_message_id).await;
-    let admission = state.message_delivery.admission(&state.pool);
+    let admission = state.message_delivery.admission();
     let waiter = match admission.reserve_send(organization_id, channel_id) {
         Ok(waiter) => waiter,
         Err(refusal) => {

@@ -74,7 +74,7 @@ async fn one_member_is_throttled_while_another_sends_and_the_bucket_refills(pool
     let other = Uuid::new_v4();
     let other_token = member(&pool, l.organization, other).await;
     l.exhaust().await;
-    let admission = l.state.message_delivery.admission(&l.state.pool);
+    let admission = l.state.message_delivery.admission();
     let permits = admission.available_permits();
     let mut queue = l
         .state
@@ -134,7 +134,7 @@ async fn committed_retry_with_an_exhausted_bucket_returns_the_canonical_message_
     for _ in 1..BURST {
         sent(&l.app, &l.token, l.channel, input(Uuid::new_v4(), "fill")).await;
     }
-    let admission = l.state.message_delivery.admission(&l.state.pool);
+    let admission = l.state.message_delivery.admission();
     for _ in 0..3 {
         assert_eq!(
             sent(&l.app, &l.token, l.channel, input(key, "first")).await,
@@ -463,7 +463,7 @@ async fn a_charged_leader_refused_by_admission_charges_its_identical_waiters_not
     let delivery = l.state.message_delivery.clone();
     let mut events = delivery.queue(l.organization, (other, 0), 256);
     events.subscribe(l.channel);
-    let admission = delivery.admission(&pool);
+    let admission = delivery.admission();
     let queued: Vec<_> = (0..CHANNEL_QUEUE_CAP)
         .map(|_| admission.reserve_send(l.organization, l.channel).unwrap())
         .collect();
@@ -537,7 +537,7 @@ async fn identical_waiter_rechecks_archive_before_replaying_admission_refusal(po
         .await
         .unwrap();
     let delivery = &l.state.message_delivery;
-    let admission = delivery.admission(&pool);
+    let admission = delivery.admission();
     let _queued: Vec<_> = (0..CHANNEL_QUEUE_CAP)
         .map(|_| admission.reserve_send(l.organization, l.channel).unwrap())
         .collect();

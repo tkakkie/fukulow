@@ -1,11 +1,12 @@
+use super::{AppPools, PoolConfig};
 use futures_util::FutureExt;
-use sqlx::{PgConnection, PgPool, postgres::PgPoolOptions};
+use sqlx::{PgConnection, PgPool};
 use std::{cell::RefCell, future::Future, panic::AssertUnwindSafe, sync::Arc, time::Duration};
 use tokio::sync::OnceCell;
 
 struct AppPool {
     admin: PgPool,
-    app: Arc<OnceCell<PgPool>>,
+    app: Arc<OnceCell<AppPools>>,
 }
 
 tokio::task_local! {
@@ -39,16 +40,27 @@ pub(crate) async fn run_with_close_timeout<F: Future>(
 async fn close_app_pools(pools: Vec<AppPool>, close_timeout: Duration) -> Vec<String> {
     let mut timeouts = Vec::new();
     for (index, pool) in pools.into_iter().enumerate() {
-        if let Some(app) = pool.app.get()
-            && tokio::time::timeout(close_timeout, app.close())
-                .await
-                .is_err()
-        {
+        let Some(app) = pool.app.get() else { continue };
+        let close =
+            |pool: PgPool| async move { tokio::time::timeout(close_timeout, pool.close()).await };
+        let (general, preflight, admitted) = tokio::join!(
+            close(app.general.clone()),
+            close(app.send_preflight.clone()),
+            close(app.send_admitted.clone()),
+        );
+        for (name, result) in [
+            ("general", general),
+            ("send_preflight", preflight),
+            ("send_admitted", admitted),
+        ] {
+            if result.is_ok() {
+                continue;
+            }
             let message = format!(
-                "timed out after {close_timeout:?} closing app pool #{} (database {:?}); \
+                "timed out after {close_timeout:?} closing app pool #{} {name} (database {:?}); \
                  a checked-out connection may have leaked",
                 index + 1,
-                app.connect_options().get_database(),
+                app.general.connect_options().get_database(),
             );
             // Cleanup must not replace a panic from the test body.
             eprintln!("{message}");
@@ -56,6 +68,30 @@ async fn close_app_pools(pools: Vec<AppPool>, close_timeout: Duration) -> Vec<St
         }
     }
     timeouts
+}
+
+pub fn app_pools(general: PgPool) -> AppPools {
+    if let Ok(Some(pools)) = APP_POOLS.try_with(|pools| {
+        pools
+            .borrow()
+            .iter()
+            .filter_map(|entry| entry.app.get())
+            .find(|pools| std::ptr::eq(pools.general.options(), general.options()))
+            .cloned()
+    }) {
+        return pools;
+    }
+    // Explicit fault-injection pools keep their configured general capacity.
+    let mut pools = lazy_split(&general, general.connect_options().as_ref().clone());
+    pools.general = general;
+    pools
+}
+
+fn lazy_split(source: &PgPool, options: sqlx::postgres::PgConnectOptions) -> AppPools {
+    let max = source.options().get_max_connections().clamp(3, 100);
+    PoolConfig::configured(Some(&max.to_string()), None)
+        .unwrap()
+        .connect_lazy_split(options, source.options().get_idle_timeout())
 }
 
 pub(crate) const APP_ROLE: &str = "fukulow_sqlx_test_app";
@@ -85,7 +121,7 @@ pub(crate) async fn assert_restricted_role(connection: &mut PgConnection, role: 
 /// The test-only role persists across runs; no real `fukulow_app` is changed.
 /// The test harness closes every app pool before returning to SQLx, even when
 /// application state or background tasks retain pool handles. Apps over the same
-/// admin pool share one restricted pool, including concurrent initialization.
+/// admin pool share one restricted split, including concurrent initialization.
 /// The library re-exports this helper through `crate::test_support`. Integration
 /// tests include this file by `#[path]` through `tests/support/pools.rs`
 /// (`TestPools`, `run`) or directly from `tests/test_pools.rs`, which also tests
@@ -105,7 +141,7 @@ impl TestPools {
             let mut pools = pools.borrow_mut();
             if let Some(pool) = pools.iter().find(|pool| {
                 std::ptr::eq(pool.admin.options(), admin.options())
-                    && pool.app.get().is_none_or(|app| !app.is_closed())
+                    && pool.app.get().is_none_or(|app| !app.general.is_closed())
             }) {
                 return pool.app.clone();
             }
@@ -116,11 +152,15 @@ impl TestPools {
             });
             app
         });
-        let app = cell.get_or_init(|| Self::open(&admin)).await.clone();
+        let app = cell
+            .get_or_init(|| Self::open(&admin))
+            .await
+            .general
+            .clone();
         Self { admin, app }
     }
 
-    async fn open(admin: &PgPool) -> PgPool {
+    async fn open(admin: &PgPool) -> AppPools {
         let mut transaction = admin.begin().await.unwrap();
         // Serialize grants when callers initialize the same test database together.
         // Advisory locks are database-local; role creation also handles cross-DB races.
@@ -156,18 +196,14 @@ impl TestPools {
         transaction.commit().await.unwrap();
         // Closed pools may retain handles until teardown. SQLx parent permits are
         // returned only on Drop, so keep the app budget independent of the admin pool.
-        PgPoolOptions::new()
-            .max_connections(admin.options().get_max_connections())
-            .idle_timeout(admin.options().get_idle_timeout())
-            .connect_with(
-                admin
-                    .connect_options()
-                    .as_ref()
-                    .clone()
-                    .username(APP_ROLE)
-                    .password("sqlx-app-test-only"),
-            )
-            .await
-            .unwrap()
+        lazy_split(
+            admin,
+            admin
+                .connect_options()
+                .as_ref()
+                .clone()
+                .username(APP_ROLE)
+                .password("sqlx-app-test-only"),
+        )
     }
 }

@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 use uuid::Uuid;
 
-use crate::support::app_state;
+use crate::app_state;
 
 use super::document::{
     EXPECTED_API_OPERATIONS, HTTP_METHODS, assert_error_body_schema, assert_retry_after_schema,

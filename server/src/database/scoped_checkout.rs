@@ -18,6 +18,12 @@ impl ScopedCheckout {
         })
     }
 
+    pub(crate) async fn acquire_send_preflight(pool: &PgPool) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            checkout: Some(super::acquire_from(pool, super::PoolKind::SendPreflight).await?),
+        })
+    }
+
     /// Run one autocommit SELECT. The query already has the Organization UUID bound as $1.
     /// The body must execute only this query and consume its result.
     pub async fn statement<T>(

@@ -5,6 +5,7 @@ use crate::test_support::{Advisory, Blocked, Count, wait_blocked};
 
 #[fukulow_test::test]
 async fn conflict_lookup_topic_reply_and_mark_read_require_context(pool: PgPool) {
+    let pool = crate::test_support::with_connection_budget(&pool, 10);
     let pools = crate::test_support::TestPools::new(pool).await;
     let (_, org, _, channel, token) = fixture(&pools.admin).await;
     crate::database::test_support::context_policies(&pools.admin).await;

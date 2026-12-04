@@ -301,7 +301,6 @@ impl<'a> Connection<'a> {
         let organization = self.auth.identity.organization.organization_id;
         #[cfg(test)]
         self.state.message_delivery.record_watermark_caller(
-            &self.state.pool,
             organization,
             channel,
             match caller {
@@ -505,7 +504,6 @@ impl<'a> Connection<'a> {
         if let Some(&caught_up_seq) = self.cursors.get(&channel_id) {
             #[cfg(test)]
             self.state.message_delivery.record_watermark_caller(
-                &self.state.pool,
                 self.auth.identity.organization.organization_id,
                 channel_id,
                 "confirmation",

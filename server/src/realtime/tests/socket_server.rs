@@ -84,16 +84,7 @@ pub(super) async fn state(pool: &PgPool) -> AppState {
 /// `state` over `pool` as given (e.g. a pool that never connects).
 pub(super) fn state_with_test_pool(pool: PgPool) -> AppState {
     AppState {
-        pool,
         cookie_secure: false,
-        setup_token: "setup-token-test-only".into(),
-        sign_in_throttle: Default::default(),
-        account_security_throttle: Default::default(),
-        message_delivery: Default::default(),
-        session_changes: Default::default(),
-        session_cleanup: Default::default(),
-        shutdown: Default::default(),
-        ws_allowed_origins: Default::default(),
         // Caps and budgets are exercised in tests/limits.rs; other tests and the
         // manual measurements open many sockets and subscriptions for one Account.
         socket_gate: SocketGate::new(SocketLimits {
@@ -103,6 +94,7 @@ pub(super) fn state_with_test_pool(pool: PgPool) -> AppState {
             account_frames: UNMETERED,
             ..SocketLimits::default()
         }),
+        ..AppState::with_test_pool(pool)
     }
 }
 pub(super) struct Fixture {

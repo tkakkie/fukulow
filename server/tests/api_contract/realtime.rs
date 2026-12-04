@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 use uuid::Uuid;
 
-use crate::support::app_state;
+use crate::app_state;
 
 use super::document::{generated_openapi, has_required_property};
 
