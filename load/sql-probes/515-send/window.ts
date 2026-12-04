@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Message } from '../../../web/src/api-schema.d.ts';
-import { relationWal, resolveRelations, verifyRelations } from '../../diag-621/wal/relation-wal.ts';
+import { relationWal, resolveRelations, verifyRelations, walStartCheckpoint } from '../../diag-621/wal/relation-wal.ts';
 import { prepareWalArm } from '../../diag-621/wal/wal-options.ts';
 import { autovacuumSQL, channelLogSQL, checksumSQL, prefillSQL, settleSQL } from '../../slice5/fixture.ts';
 import { fixture } from '../../slice5/config.ts';
@@ -106,9 +106,10 @@ export async function runWindow(o: { arm: ProbeArm; p1Rust: boolean; body: Body;
       if (startSeq !== expected) throw new Error('Pre-sample sends did not drain to the expected Channel sequence');
       const relations = walBreakdown && resolveRelations(stack.sql, walBreakdown.withoutMaintenance);
       const counters = beforeWindow(stack, watched);
+      const checkpoint = walBreakdown && walStartCheckpoint(stack.sql, counters.wal.lsn);
       const statsReset = rustValidity ? databaseStatsReset(stack) : '';
       save('before.json', { ...counters, startSeq, ...(rustValidity && { databaseStatsReset: statsReset }), ...(relations && { relations }) });
-      return { counters, startSeq, statsReset, relations };
+      return { counters, startSeq, statsReset, relations, checkpoint };
     }, () => {
       const sample = () => runClient({ ...o.client, name: o.names.measured, seconds: plan.seconds, rate: measuredRate, onStart: () => {
         o.onStart();
@@ -149,11 +150,11 @@ export async function runWindow(o: { arm: ProbeArm; p1Rust: boolean; body: Body;
         lsnBytesPerVerifiedCommit: walPerCommit(finalWal.lsnBytes, commits.length) },
       statements: statementSummary(arm, statements, commits.length),
       sampledTriggerMs: triggerSummary(after.plans) };
-    if (baseline.relations && walBreakdown) {
+    if (baseline.relations && baseline.checkpoint && walBreakdown) {
       const range = { start: baseline.counters.wal.lsn, end: after.wal.lsn };
       save('relation-wal.json', {
         arm: walBreakdown.withoutMaintenance ? 'R-without-maintenance' : 'R', body,
-        ...relationWal(stack, range, baseline.relations, summary.verifiedCommits, summary.terms.total),
+        ...relationWal(stack, range, baseline.checkpoint, baseline.relations, summary.verifiedCommits, summary.terms.total),
       });
     }
     repeat?.mark('validationComplete');

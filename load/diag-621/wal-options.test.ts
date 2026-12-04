@@ -37,7 +37,11 @@ test('CLI dry-run reports DIAGNOSTIC output with no restore or load execution', 
   assert.equal(base.rebuildIndex, false);
   const paired = dry('--without-maintenance', '--w1-fixture', 'missing-w1', '--rebuild-index', 'missing-fixture.dump');
   assert.equal(paired.classification, 'DIAGNOSTIC');
-  assert.equal(paired.order.length, 6);
+  assert.deepEqual(paired.order.map(({ id }: { id: string }) => id), [
+    'original-R', 'original-R-without-maintenance',
+    'control-R-without-maintenance', 'control-R',
+    'short-R', 'short-R-without-maintenance',
+  ]);
   assert.equal(paired.w1Check, true);
   assert.equal(paired.rebuildIndex, true);
 });

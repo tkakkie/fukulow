@@ -23,9 +23,11 @@ export function walOptions(values: Values) {
 }
 
 export function walOrder(withoutMaintenance: boolean) {
-  return runOrder(['R']).flatMap(({ body, arm }) => {
+  return runOrder(['R']).flatMap(({ body, arm }, i) => {
     const baseline = { body, arm, id: `${body}-R`, withoutMaintenance: false };
-    return withoutMaintenance ? [baseline, { body, arm, id: `${body}-R-without-maintenance`, withoutMaintenance: true }] : [baseline];
+    if (!withoutMaintenance) return [baseline];
+    const comparison = { body, arm, id: `${body}-R-without-maintenance`, withoutMaintenance: true };
+    return i % 2 === 0 ? [baseline, comparison] : [comparison, baseline];
   });
 }
 

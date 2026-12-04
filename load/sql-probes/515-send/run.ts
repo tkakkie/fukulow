@@ -4,7 +4,9 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { platform, tmpdir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { rebuildMaintenanceIndex, withWalFixture } from '../../diag-621/wal/wal-fixture.ts';
+import { walInputs } from '../../diag-621/wal/wal-inputs.ts';
+import { rebuildMaintenanceIndex } from '../../diag-621/wal/wal-rebuild.ts';
+import { walReporter } from '../../diag-621/wal/wal-summary.ts';
 import { checkW1 } from '../../diag-621/wal/wal-w1.ts';
 import { walDryRun, walFlags, walOptions, walOrder } from '../../diag-621/wal/wal-options.ts';
 import { outsideCheckout } from '../../harness-core/checkout.ts';
@@ -46,8 +48,9 @@ async function runProbes(mode: Mode, p1Rust: boolean, p2Repeat: boolean, out: st
   children: ReturnType<typeof createChildRunner>, wal: ReturnType<typeof walOptions>, maxIoWaitPercent?: number) {
   const label = p2Repeat ? p2Label : classification;
   const selected: readonly ProbeArm[] = wal.breakdown ? ['R'] : p1Rust || p2Repeat ? rustArms : arms;
-  const order = wal.breakdown ? walOrder(wal.withoutMaintenance) :
-    p2Repeat ? p2Order : runOrder(selected).map(w => ({ ...w, id: `${w.body}-${w.arm}` }));
+  const walPlan = wal.breakdown ? walOrder(wal.withoutMaintenance) : undefined;
+  const order = walPlan ?? (p2Repeat ? p2Order : runOrder(selected).map(w => ({ ...w, id: `${w.body}-${w.arm}` })));
+  const reportWal = walPlan && walReporter(walPlan);
   const options = p2Repeat ? [...dbOptions, ...repeatDbOptions] : dbOptions;
   const launch = launcherArtifacts(launcherClaim(process.env), chain);
   const project = `515-send-${randomUUID().slice(0, 8)}`;
@@ -84,6 +87,7 @@ async function runProbes(mode: Mode, p1Rust: boolean, p2Repeat: boolean, out: st
     save('host-before.json', { host, boot, masks, conditions: checkBootConditions() });
     await (wal.breakdown ? checkWalPatch() : p1Rust || p2Repeat ? checkRustPatches() : checkPatches());
 
+    const { rebuild, w1 } = await walInputs(wal);
     await withPinnedStacks(selected, async sourceFor => {
       const apps = new Map(selected.map(arm => {
         const spec = imageSpec(arm);
@@ -97,7 +101,9 @@ async function runProbes(mode: Mode, p1Rust: boolean, p2Repeat: boolean, out: st
       const k6Image = docker('image', 'inspect', '--format', '{{.Id}}', k6);
       save('metadata.json', { harnessCommit: command('git', ['rev-parse', 'HEAD']), u2Harness, launcherSession: launch.session, launcherJob: launch.job,
         plan: workload(mode), order, apps: Object.fromEntries(apps), ...(p1Rust && { p1Rust }),
-        ...(p2Repeat && { p2Repeat, maxIoWaitPercent: maxIoWaitPercent ?? null }), ...(wal.breakdown && { wal }),
+        ...(p2Repeat && { p2Repeat, maxIoWaitPercent: maxIoWaitPercent ?? null }), ...(wal.breakdown && { wal: { breakdown: true,
+          withoutMaintenance: wal.withoutMaintenance, w1Fixture: w1 && { dump: w1.dump.identity, caseFile: w1.caseFile },
+          rebuildFixture: rebuild && rebuild.identity } }),
         postgres: { pin: dbPin, image: dbImage, options }, k6: { pin: k6, image: k6Image } });
 
       let match: Parameters<typeof checkFixture>[0], termReference: readonly string[] | undefined;
@@ -146,10 +152,10 @@ async function runProbes(mode: Mode, p1Rust: boolean, p2Repeat: boolean, out: st
               return summary;
             } finally { stack.down(); }
           } finally { rmSync(privateDir, { recursive: true, force: true }); }
-        }, ({ id, withoutMaintenance }, summary) => {
+        }, ({ id }, summary) => {
           if (p2Repeat) termReference = requireRepeatTerms(termReference, summary);
-          if (withoutMaintenance) verifyWalPair(summaries[summaries.length - 1], summary);
-          if (p1Rust || p2Repeat || wal.breakdown) summaries.push(summary);
+          reportWal?.record(id, summary);
+          if (p1Rust || p2Repeat) summaries.push(summary);
           complete.push(id);
         });
         // Keep one full host sample after the final stack has drained and been removed.
@@ -157,17 +163,18 @@ async function runProbes(mode: Mode, p1Rust: boolean, p2Repeat: boolean, out: st
       } finally { await hostSampler?.stop(); }
 
       const restore = { image: dbImage, verify: verify.verify, checkActive, run: children.run };
-      if (wal.w1Fixture) {
+      if (w1) {
         active = 'W1 EXPLAIN';
         checkActive();
-        save('w1-explain.json', await checkW1(wal.w1Fixture, restore));
+        save('w1-explain.json', await checkW1(w1, restore));
         complete.push(active);
       }
-      if (wal.rebuildFixture) {
+      if (rebuild) {
         active = 'maintenance index rebuild';
         checkActive();
-        const rebuild = await withWalFixture({ ...restore, dump: wal.rebuildFixture }, rebuildMaintenanceIndex);
-        save('rebuild-index.json', rebuild);
+        const report = await rebuildMaintenanceIndex({ ...restore, dump: rebuild });
+        save('rebuild-index.json', report);
+        if (report.failure) throw new Error(report.failure);
         complete.push(active);
       }
     });
@@ -189,16 +196,9 @@ async function runProbes(mode: Mode, p1Rust: boolean, p2Repeat: boolean, out: st
       active = 'comparison';
       saveComparison(rustComparison(summaries));
     }
-    if (wal.breakdown) {
+    if (reportWal) {
       active = 'WAL summary';
-      const rows = walOrder(wal.withoutMaintenance).map(({ id, body, withoutMaintenance }, i) => {
-        const sample = summaries[i];
-        const arm = withoutMaintenance ? 'R-without-maintenance' : 'R';
-        return { id, arm, body, verifiedCommits: sample.verifiedCommits, termRows: sample.terms.total,
-          walBytesPerVerifiedCommit: sample.runWal.lsnBytesPerVerifiedCommit,
-          termInsertMs: sample.appPhasesMs.term_insert, lockToCommitMs: sample.appPhasesMs.lock_to_commit };
-      });
-      save('wal-summary.json', { rows });
+      save('wal-summary.json', reportWal.summary());
     }
   } catch (error) {
     failure = error instanceof Error ? error.message : String(error);
@@ -217,14 +217,6 @@ async function runProbes(mode: Mode, p1Rust: boolean, p2Repeat: boolean, out: st
       ...(p2Repeat && { validity: interrupted || failure ? 'INVALID' : 'PENDING_LAUNCHER' }) });
     if (interrupted || failure) process.exitCode = 1;
   }
-}
-
-function verifyWalPair(baseline: Awaited<ReturnType<typeof runWindow>>, candidate: typeof baseline) {
-  const terms = baseline.termHex;
-  const other = candidate.termHex;
-  if (baseline.body !== candidate.body || !terms?.length || !other || terms.length !== other.length ||
-      terms.some((term, i) => term !== other[i]))
-    throw new Error(`Committed term sets differ byte-for-byte between R and R-without-maintenance for ${baseline.body}`);
 }
 
 async function main() {

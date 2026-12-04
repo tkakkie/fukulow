@@ -1,12 +1,11 @@
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { prepare, planFacts } from '../../search-engines/d3r/engine.ts';
 import { begin, genericPlan, productionPath, searchTimeout } from '../../search-engines/d3r/path.ts';
 import { withSession } from '../../search-engines/d3r/session.ts';
 import { literal } from '../../search-engines/seed.ts';
 import { uuidPattern } from '../../sql-probes/515-send/client.ts';
-import { withWalFixture, type RestoreOptions } from './wal-fixture.ts';
+import { restoredRowCounts, withWalFixture, type RestoreOptions } from './wal-fixture.ts';
+import type { walInputs } from './wal-inputs.ts';
 import { prepareWalArm } from './wal-options.ts';
 
 type W1Case = { organization: string; channels: string[]; candidates: string[]; tokens: string[];
@@ -39,11 +38,12 @@ export function w1PlanFacts(plan: PlanNode): unknown {
   };
 }
 
-export async function checkW1(directory: string, restore: Omit<RestoreOptions, 'dump'>) {
-  const test: W1Case = JSON.parse(readFileSync(join(directory, 'case.json'), 'utf8'));
+export async function checkW1(input: NonNullable<Awaited<ReturnType<typeof walInputs>>['w1']>, restore: Omit<RestoreOptions, 'dump'>) {
+  const test: W1Case = JSON.parse(input.caseJson);
   const args = sqlArguments(test);
   const { page, hashes } = productionPath();
-  return withWalFixture({ ...restore, dump: join(directory, 'fixture.dump') }, async ({ container, db, owner }) => {
+  return withWalFixture({ ...restore, dump: input.dump }, async ({ container, db, owner, psql }) => {
+    const restoredRows = await restoredRowCounts(psql);
     owner(`GRANT USAGE ON SCHEMA public TO fukulow_app;
       GRANT SELECT ON public.message_search_terms, public.messages TO fukulow_app;
       ANALYZE public.messages, public.message_search_terms;`);
@@ -71,7 +71,8 @@ export async function checkW1(directory: string, restore: Omit<RestoreOptions, '
     prepareWalArm(owner, true);
     const withoutMaintenance = await run();
     const planAndCountersUnchanged = isDeepStrictEqual(baseline.facts, withoutMaintenance.facts);
-    return { scenario: '#1303 W1', test, hashes, baseline, withoutMaintenance,
+    return { scenario: '#1303 W1', fixture: { dump: input.dump.identity, caseFile: input.caseFile, restoredRows },
+      test, hashes, baseline, withoutMaintenance,
       planAndCountersUnchanged, returnedRowsUnchanged: baseline.rows === withoutMaintenance.rows,
       scope: 'Generic production page SQL under app RLS. Compare plan shape and logical work counters. Raw EXPLAIN includes cache buffers.' };
   });
