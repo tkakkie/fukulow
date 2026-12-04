@@ -4,7 +4,7 @@ import * as driver from '../src/protocol-driver-test-helpers.ts'
 import { fixtureUuid } from './client-core-ids.ts'
 import { loadClientScenarios } from './measure-fixture-client.ts'
 import { buildMixedTraces } from './mixed-traces.ts'
-import { partitionScenarios } from './realtime-fixtures.ts'
+import { partitionScenarios } from './realtime-scenarios.ts'
 
 it('keeps protocol scenarios in fixture order followed by the retention and seeded traces', () => {
   const traces = buildMixedTraces(fixtureUuid('me'), driver)

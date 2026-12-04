@@ -3,7 +3,7 @@ import { expect, it } from 'vitest'
 import { createCore } from './core-wasm'
 import type { Input } from './protocol-types'
 import { fixtureUuid, normalizeInput } from '../scripts/client-core-ids'
-import { partitionScenarios } from '../scripts/realtime-fixtures'
+import { partitionScenarios } from '../scripts/realtime-scenarios'
 import { scenarios } from './protocol-test-helpers'
 
 type Node = null | boolean | number | string | number[] | { [key: string]: number }

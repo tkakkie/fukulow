@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { partitionScenarios, runClientScenarioAsync } from '../scripts/realtime-fixtures'
+import { partitionScenarios, runClientScenarioAsync } from '../scripts/realtime-scenarios'
 import { scenarios as all, controllerClient } from './sync-test-helpers'
 
 // Proposed fixtures (not implemented yet) are validated by realtime-fixtures and listed here as skipped.
