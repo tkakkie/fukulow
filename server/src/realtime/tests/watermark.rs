@@ -296,9 +296,7 @@ async fn simultaneous_admitted_subscriptions_receive_canonical_live_messages(poo
             .unwrap();
         let f = fixture(&admin_pool).await;
         admin_pool.close().await;
-        f.state
-            .message_delivery
-            .hold_watermark_admission_timeouts(&f.state.pool);
+        f.state.message_delivery.hold_watermark_admission_timeouts();
         let mut channels = vec![f.channel];
         for _ in 0..31 {
             channels.push(channel(&pool, f.organization, f.member, false).await);
@@ -388,9 +386,7 @@ async fn watermark_admission_expiry_closes_with_internal_error(pool: PgPool) {
     for (confirmation, global) in [(false, false), (false, true), (true, false), (true, true)] {
         // One fixture-scoped ordered record connects the caller entries to the
         // exact admission stage; no other connection subscribes during this case.
-        f.state
-            .message_delivery
-            .take_watermark_events(&f.state.pool);
+        f.state.message_delivery.take_watermark_events();
         let target = channel(&pool, f.organization, f.member, false).await;
         let mut socket = f.server.connect(&f.token).await;
         let gate = confirmation.then(|| hooks::register_replay(target));
@@ -410,7 +406,7 @@ async fn watermark_admission_expiry_closes_with_internal_error(pool: PgPool) {
             held.push(
                 f.state
                     .message_delivery
-                    .hold_watermark_permit(&f.state.pool, f.organization, channel)
+                    .hold_watermark_permit(f.organization, channel)
                     .await,
             );
         }
@@ -436,9 +432,7 @@ async fn watermark_admission_expiry_closes_with_internal_error(pool: PgPool) {
             },
         ));
         assert_eq!(
-            f.state
-                .message_delivery
-                .take_watermark_events(&f.state.pool),
+            f.state.message_delivery.take_watermark_events(),
             expected,
             "confirmation={confirmation}, global={global}",
         );
@@ -713,9 +707,9 @@ async fn sixteen_concurrent_sends_leave_reserved_capacity_for_new_subscription(p
     .await
     .unwrap();
     // Keep connection authentication out of the timed phases. The subscription
-    // can overlap eight sleeping COMMITs and eight sends still in preflight.
+    // can overlap four sleeping COMMITs with more sends queued.
     let mut connections = Vec::new();
-    for _ in 0..channels.len() + 1 {
+    for _ in 0..f.state.pool.options().get_max_connections() {
         connections.push(f.state.pool.acquire().await.unwrap());
     }
     drop(connections);
@@ -744,13 +738,13 @@ async fn sixteen_concurrent_sends_leave_reserved_capacity_for_new_subscription(p
             event: "PgSleep",
             query: "COMMIT",
         },
-        Count::AtLeast(8),
+        Count::AtLeast(4),
         Duration::from_secs(2),
     )
     .await;
     assert!(sends.try_join_next().is_none());
-    // With the former shared budget all 16 slots stay occupied for >1 s,
-    // so this subscription closes with 1011 instead of confirming.
+    // The four admitted connections stay occupied for >1 s while more sends
+    // queue. Watermarks can still use their reserved permits on the general pool.
     tokio::time::timeout(Duration::from_secs(1), async {
         subscribe(&mut socket, foreign_channel, 0).await;
         ready(&mut socket, foreign_channel, 0).await;

@@ -80,7 +80,7 @@ async fn search_term_insert_failure_rolls_back_the_message_and_sequence(pool: Pg
 
 #[fukulow_test::test]
 async fn search_same_key_races_index_only_the_committed_body(pool: PgPool) {
-    let f = Fixture::new(pool).await;
+    let f = Fixture::new(crate::test_support::with_connection_budget(&pool, 10)).await;
     // Another instance's send limiter cannot coalesce requests in this instance.
     let winner_app = crate::app(
         AppState::with_test_pool(f.pools.app.clone()),

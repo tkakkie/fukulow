@@ -3,7 +3,7 @@ use crate::{AppState, database::InternalError};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::admission::Permit;
+use super::admission::WatermarkPermit;
 pub(crate) use crate::observability::watermark_timing::Caller as WatermarkCaller;
 use crate::{
     database::Checkout,
@@ -20,7 +20,7 @@ impl Delivery {
         caller: WatermarkCaller,
     ) -> Result<i64, InternalError> {
         tokio::time::timeout(WORK_TIMEOUT, async {
-            let permit = self.admission(pool).acquire(organization, channel, Some(caller)).await?;
+            let permit = self.admission().acquire_watermark(organization, channel, caller).await?;
             if !matches!(caller, WatermarkCaller::SubscriptionInitial | WatermarkCaller::SubscriptionConfirmation) {
                 let connection = crate::database::acquire(pool).await?;
                 return read_on(connection, permit, organization, channel).await;
@@ -57,7 +57,7 @@ fn outcome<T, E>(result: &Result<T, E>) -> Outcome {
 
 async fn read_on(
     connection: Checkout,
-    permit: Permit,
+    permit: WatermarkPermit,
     organization: Uuid,
     channel: Uuid,
 ) -> Result<i64, InternalError> {

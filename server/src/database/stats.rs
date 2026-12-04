@@ -32,14 +32,35 @@ const WAIT_US: &[u64; 12] = &[
     u64::MAX,
 ];
 const ACTIVE: &[u64; 12] = &[0, 1, 2, 4, 8, 16, 24, 32, 48, 64, 100, u64::MAX];
-static STATS: LazyLock<Stats> = LazyLock::new(Stats::new);
+static STATS: LazyLock<[Stats; 3]> = LazyLock::new(|| std::array::from_fn(|_| Stats::new()));
+
+#[derive(Clone, Copy)]
+pub(crate) enum PoolKind {
+    General,
+    SendPreflight,
+    SendAdmitted,
+}
+
+impl PoolKind {
+    fn label(self) -> &'static str {
+        match self {
+            Self::General => "general",
+            Self::SendPreflight => "send_preflight",
+            Self::SendAdmitted => "send_admitted",
+        }
+    }
+}
 
 pub(crate) async fn acquire(pool: &PgPool) -> Result<Checkout, sqlx::Error> {
+    acquire_from(pool, PoolKind::General).await
+}
+
+pub(crate) async fn acquire_from(pool: &PgPool, kind: PoolKind) -> Result<Checkout, sqlx::Error> {
     #[cfg(test)]
     if let Ok(stats) = TEST_STATS.try_with(std::sync::Arc::clone) {
-        return acquire_with(StatsHandle::Test(stats), pool).await;
+        return acquire_with(StatsHandle::Test(stats[kind as usize].clone()), pool).await;
     }
-    acquire_with(StatsHandle::Process, pool).await
+    acquire_with(StatsHandle::Process(kind), pool).await
 }
 
 async fn acquire_with(stats: StatsHandle, pool: &PgPool) -> Result<Checkout, sqlx::Error> {
@@ -133,6 +154,7 @@ impl Stats {
     fn report(
         &self,
         pool: &PgPool,
+        kind: PoolKind,
         sequence: u64,
         elapsed: Duration,
         snapshot: impl FnOnce() -> String,
@@ -151,7 +173,7 @@ impl Stats {
         let span = tracing::info_span!(target: "fukulow", parent: None, "aggregates");
         let _entered = span.enter();
         tracing::info!(target: "fukulow", parent: None,
-            event = "pool_stats", version = 3, pool = "general", coverage = "application_after_connect",
+            event = "pool_stats", version = 3, pool = kind.label(), coverage = "application_after_connect",
             uncovered_paths = "startup_connect,migration_commands", interval_ms = 1000,
             sample_sequence = sequence, sample_elapsed_ms = elapsed.as_millis() as u64,
             in_use = active, idle, waiting = self.waiting.load(Relaxed),
@@ -224,15 +246,38 @@ impl Drop for Wait<'_> {
     }
 }
 
-pub async fn report_pool_periodically(pool: PgPool, snapshot: impl Fn() -> String) {
+pub async fn report_app_pools_periodically(pools: super::AppPools, snapshot: impl Fn() -> String) {
     #[cfg(test)]
     if let Ok(stats) = TEST_STATS.try_with(std::sync::Arc::clone) {
-        return report(&stats, &pool, snapshot).await;
+        return report_split(
+            &pools,
+            stats.each_ref().map(|stats| stats.as_ref()),
+            snapshot,
+        )
+        .await;
     }
-    report(&STATS, &pool, snapshot).await;
+    report_split(&pools, STATS.each_ref(), snapshot).await;
 }
 
-async fn report(stats: &Stats, pool: &PgPool, snapshot: impl Fn() -> String) {
+async fn report_split(pools: &super::AppPools, stats: [&Stats; 3], snapshot: impl Fn() -> String) {
+    let [(general, pg), (preflight, pp), (admitted, pa)] = pools.labelled();
+    tokio::join!(
+        report(stats[general as usize], pg, general, snapshot),
+        report(stats[preflight as usize], pp, preflight, || "[]".into()),
+        report(stats[admitted as usize], pa, admitted, || "[]".into()),
+    );
+}
+
+#[cfg(test)]
+pub(crate) async fn report_pool_periodically(pool: PgPool, snapshot: impl Fn() -> String) {
+    let kind = PoolKind::General;
+    if let Ok(stats) = TEST_STATS.try_with(std::sync::Arc::clone) {
+        return report(&stats[kind as usize], &pool, kind, snapshot).await;
+    }
+    report(&STATS[kind as usize], &pool, kind, snapshot).await;
+}
+
+async fn report(stats: &Stats, pool: &PgPool, kind: PoolKind, snapshot: impl Fn() -> String) {
     if stats.reporting.swap(true, Relaxed) {
         return;
     }
@@ -244,7 +289,7 @@ async fn report(stats: &Stats, pool: &PgPool, snapshot: impl Fn() -> String) {
         ticks.tick().await;
         let now = tokio::time::Instant::now();
         sequence += 1;
-        stats.report(pool, sequence, now - last, &snapshot);
+        stats.report(pool, kind, sequence, now - last, &snapshot);
         last = now;
     }
 }
@@ -255,7 +300,7 @@ fn wait_us(elapsed: Duration) -> u64 {
 
 #[cfg(test)]
 tokio::task_local! {
-    static TEST_STATS: std::sync::Arc<Stats>;
+    static TEST_STATS: std::sync::Arc<[std::sync::Arc<Stats>; 3]>;
 }
 
 #[cfg(test)]
@@ -263,11 +308,23 @@ mod tests;
 
 #[cfg(test)]
 pub(crate) async fn test_acquisitions<T>(body: impl std::future::Future<Output = T>) -> (T, u64) {
-    let stats = std::sync::Arc::new(Stats::new());
+    let (result, successes) = test_acquisitions_by_pool(body).await;
+    (result, successes.into_iter().sum())
+}
+
+#[cfg(test)]
+pub(crate) async fn test_acquisitions_by_pool<T>(
+    body: impl std::future::Future<Output = T>,
+) -> (T, [u64; 3]) {
+    let stats = std::sync::Arc::new(std::array::from_fn(|_| std::sync::Arc::new(Stats::new())));
     let result = TEST_STATS.scope(stats.clone(), body).await;
-    assert_eq!(stats.waiting.load(Relaxed), 0);
-    assert_eq!(stats.peaks.current().checkout(), 0);
-    (result, stats.success.load(Relaxed))
+    let successes = std::array::from_fn(|index| {
+        let stats = &stats[index];
+        assert_eq!(stats.waiting.load(Relaxed), 0);
+        assert_eq!(stats.peaks.current().checkout(), 0);
+        stats.success.load(Relaxed)
+    });
+    (result, successes)
 }
 
 // Capture before spawning: Tokio task-local values are not inherited by child tasks.
@@ -286,7 +343,12 @@ pub(crate) fn test_inherit_acquisitions<T>(
 
 #[cfg(test)]
 pub(crate) fn test_checkout_peak() -> u64 {
-    TEST_STATS.with(|stats| stats.peaks.current().checkout_peak())
+    TEST_STATS.with(|stats| {
+        stats[PoolKind::General as usize]
+            .peaks
+            .current()
+            .checkout_peak()
+    })
 }
 
 #[cfg(test)]
@@ -316,7 +378,7 @@ pub(crate) fn test_pool_row(pool: &PgPool, max: bool, snapshot: impl FnOnce() ->
         stats.occupancy.0[0].store(108, Relaxed);
         (109, INTERVAL)
     };
-    stats.report(pool, seq, elapsed, snapshot);
+    stats.report(pool, PoolKind::General, seq, elapsed, snapshot);
 }
 
 #[cfg(feature = "internal-bench")]
@@ -358,7 +420,8 @@ impl PoolBenchmark {
     }
 
     pub fn report(&self, pool: &PgPool, sequence: u64, snapshot: impl FnOnce() -> String) {
-        self.0.report(pool, sequence, INTERVAL, snapshot);
+        self.0
+            .report(pool, PoolKind::General, sequence, INTERVAL, snapshot);
     }
 }
 

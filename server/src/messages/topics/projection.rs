@@ -184,9 +184,7 @@ async fn read<T>(
     topic: Option<Uuid>,
     finish: impl AsyncFnOnce(&mut sqlx::PgConnection, Projection) -> Result<T, MessageError>,
 ) -> Result<T, MessageError> {
-    let limit = query.validate()?;
-    let newer = query.after_position.is_some();
-    let organization = auth.identity.organization.organization_id;
+    query.validate()?;
     let snapshot = history::prepare_snapshot(
         state,
         auth,
@@ -195,26 +193,16 @@ async fn read<T>(
         query.as_of_seq,
         async |_| Ok(()),
         async |tx: &mut sqlx::PgConnection, history_generation, w| {
-            let sql = if newer {
-                page_sql_in_direction(true)
-            } else {
-                page_sql()
-            };
-            let rows = sqlx::query(&sql)
-                // Repeated reads otherwise select a much slower generic plan (#326).
-                .persistent(false)
-                .bind(organization)
-                .bind(auth.identity.member.id)
-                .bind(auth.membership_revision)
-                .bind(channel)
-                .bind(w)
-                .bind(query.after_position.or(query.before_position))
-                .bind(i64::from(limit) + 1)
-                .bind(topics_only)
-                .bind(topic)
-                .fetch_all(&mut *tx)
-                .await?;
-            let projection = decode_page(history_generation, &rows, limit, newer)?;
+            let projection = read_page(
+                tx,
+                auth,
+                channel,
+                &query,
+                topics_only,
+                topic,
+                (history_generation, w),
+            )
+            .await?;
             finish(tx, projection).await
         },
     )
@@ -223,6 +211,40 @@ async fn read<T>(
         reject_dm_topics_scoped(state, auth, channel).await?;
     }
     admission::within_work_deadline(snapshot).await
+}
+
+async fn read_page(
+    tx: &mut sqlx::PgConnection,
+    auth: &Auth,
+    channel: Uuid,
+    query: &ListProjectionQuery,
+    topics_only: bool,
+    topic: Option<Uuid>,
+    (history_generation, w): (Uuid, i64),
+) -> Result<Projection, MessageError> {
+    let organization = auth.identity.organization.organization_id;
+    let newer = query.after_position.is_some();
+    let limit = query.page_limit();
+    let sql = if newer {
+        page_sql_in_direction(true)
+    } else {
+        page_sql()
+    };
+    let rows = sqlx::query(&sql)
+        // Repeated reads otherwise select a much slower generic plan (#326).
+        .persistent(false)
+        .bind(organization)
+        .bind(auth.identity.member.id)
+        .bind(auth.membership_revision)
+        .bind(channel)
+        .bind(w)
+        .bind(query.after_position.or(query.before_position))
+        .bind(i64::from(limit) + 1)
+        .bind(topics_only)
+        .bind(topic)
+        .fetch_all(&mut *tx)
+        .await?;
+    decode_page(history_generation, &rows, limit, newer)
 }
 
 fn decode_page(
@@ -283,18 +305,43 @@ pub(in crate::messages) async fn read_timeline<T>(
     finish: impl AsyncFnOnce(&mut sqlx::PgConnection, TimelineProjection) -> Result<T, MessageError>,
 ) -> Result<T, MessageError> {
     read(state, auth, channel, query, false, None, async |tx, p| {
-        finish(
-            tx,
-            TimelineProjection {
-                history_generation: p.history_generation,
-                as_of_seq: p.w,
-                items: p.items,
-                has_more: p.has_more,
-            },
-        )
-        .await
+        finish(tx, p.into()).await
     })
     .await
+}
+
+pub(in crate::messages) async fn read_initial_page(
+    tx: &mut sqlx::PgConnection,
+    auth: &Auth,
+    channel: Uuid,
+    history_generation: Option<Uuid>,
+) -> Result<TimelineProjection, MessageError> {
+    let window = history::page(
+        tx,
+        auth.identity.organization.organization_id,
+        channel,
+        history_generation,
+        None,
+    )
+    .await?;
+    let query = ListProjectionQuery {
+        history_generation,
+        ..Default::default()
+    };
+    Ok(read_page(tx, auth, channel, &query, false, None, window)
+        .await?
+        .into())
+}
+
+impl From<Projection> for TimelineProjection {
+    fn from(projection: Projection) -> Self {
+        Self {
+            history_generation: projection.history_generation,
+            as_of_seq: projection.w,
+            items: projection.items,
+            has_more: projection.has_more,
+        }
+    }
 }
 
 /// Main timeline projection at a fixed W. Topic Messages are represented once by their summary.

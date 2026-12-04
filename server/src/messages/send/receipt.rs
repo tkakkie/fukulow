@@ -4,6 +4,7 @@ use uuid::Uuid;
 
 use crate::{
     channels,
+    database::ScopedCheckout,
     messages::{
         Message, MessageError, SendMessageRequest, history, mentions, message_from_row,
         row::MESSAGE_COLUMNS,
@@ -21,42 +22,58 @@ pub(in crate::messages) async fn committed(
     channel_id: Uuid,
     input: &SendMessageRequest,
 ) -> Result<Option<Message>, MessageError> {
-    crate::database::organization_read_only(
-        pool,
-        organization_id,
-        async |tx: &mut sqlx::PgConnection| {
-            let archived =
-                match channels::visible_archive_state(tx, organization_id, sender, channel_id)
-                    .await?
-                {
-                    channels::ArchiveAccess::OrganizationUnavailable => {
-                        return Err(MessageError::OrganizationUnavailable);
-                    }
-                    channels::ArchiveAccess::ChannelUnavailable => {
-                        return Err(MessageError::NotFound);
-                    }
-                    channels::ArchiveAccess::Visible { archived } => archived,
-                };
-            if input.history_generation.is_some() {
-                history::validate(
-                    tx,
-                    organization_id,
-                    channel_id,
-                    input.history_generation,
-                    None,
-                )
-                .await?;
+    let mut checkout = ScopedCheckout::acquire_send_preflight(pool).await?;
+    committed_on(&mut checkout, organization_id, sender, channel_id, input).await
+}
+
+pub(super) async fn committed_on(
+    checkout: &mut ScopedCheckout,
+    organization_id: Uuid,
+    sender: (Uuid, i64),
+    channel_id: Uuid,
+    input: &SendMessageRequest,
+) -> Result<Option<Message>, MessageError> {
+    checkout
+        .read_only(organization_id, async |tx| {
+            committed_in(tx, organization_id, sender, channel_id, input).await
+        })
+        .await
+}
+
+pub(super) async fn committed_in(
+    tx: &mut sqlx::PgConnection,
+    organization_id: Uuid,
+    sender: (Uuid, i64),
+    channel_id: Uuid,
+    input: &SendMessageRequest,
+) -> Result<Option<Message>, MessageError> {
+    let archived =
+        match channels::visible_archive_state(tx, organization_id, sender, channel_id).await? {
+            channels::ArchiveAccess::OrganizationUnavailable => {
+                return Err(MessageError::OrganizationUnavailable);
             }
-            // The receipt query supplies the generation for a canonical retry.
-            match receipt(&mut *tx, organization_id, sender.0, channel_id, input).await? {
-                Some((message, true)) => Ok(Some(message)),
-                Some((_, false)) => Err(MessageError::Conflict),
-                None if archived => Err(MessageError::ChannelArchived),
-                None => Ok(None),
+            channels::ArchiveAccess::ChannelUnavailable => {
+                return Err(MessageError::NotFound);
             }
-        },
-    )
-    .await
+            channels::ArchiveAccess::Visible { archived } => archived,
+        };
+    if input.history_generation.is_some() {
+        history::validate(
+            tx,
+            organization_id,
+            channel_id,
+            input.history_generation,
+            None,
+        )
+        .await?;
+    }
+    // The receipt query supplies the generation for a canonical retry.
+    match receipt(&mut *tx, organization_id, sender.0, channel_id, input).await? {
+        Some((message, true)) => Ok(Some(message)),
+        Some((_, false)) => Err(MessageError::Conflict),
+        None if archived => Err(MessageError::ChannelArchived),
+        None => Ok(None),
+    }
 }
 
 /// The committed Message for this send key and whether the request matches its

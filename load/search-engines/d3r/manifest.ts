@@ -10,8 +10,8 @@ import { forceSearchRls } from './rls.ts';
 const directory = 'load/search-engines/d3r';
 const root = new URL('../../../', import.meta.url);
 const prefix = 'server/migrations';
-// #1320 records scoped driving-term selection.
-export const manifestFile = 'load/search-engines/manifest-v33.json';
+// #1367 records source changes from the Startup and initial Timeline split.
+export const manifestFile = 'load/search-engines/manifest-v36.json';
 export const removedSettings = {
   shared_preload_libraries: 'The v13 value preloads the PGroonga WAL and crash-safety libraries, which are absent in plain PostgreSQL.',
   'pgroonga.enable_wal_resource_manager': 'The PGroonga WAL resource manager is absent.',
@@ -31,7 +31,7 @@ export function snapshot() {
   const {rangeDays, ...timing} = base.timing;
   const {b1Settings, ...sessionPolicy} = base.sessionPolicy;
   return {
-    version: 33, date: '2026-12-03', engine: 'd3r', generator: base.generator, node: base.node,
+    version: 36, date: '2026-12-04', engine: 'd3r', generator: base.generator, node: base.node,
     image: base.image.base, shmBytes: base.shmBytes,
     settings: Object.fromEntries(Object.entries(base.settings).filter(([name]) => !(name in removedSettings))),
     removedSettings, sessionPolicy,

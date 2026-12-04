@@ -20,12 +20,7 @@ async fn reply_admission_and_commit_rollback_preserve_seq_topic_count_and_public
     queue.subscribe(channel);
     let intent = reply_input(Uuid::new_v4(), &root);
     let waiters = (0..CHANNEL_QUEUE_CAP)
-        .map(|_| {
-            delivery
-                .admission(&pool)
-                .reserve_send(org, channel)
-                .unwrap()
-        })
+        .map(|_| delivery.admission().reserve_send(org, channel).unwrap())
         .collect::<Vec<_>>();
     let rejected = send(&app, &token, channel, intent.clone()).await;
     assert_eq!(rejected.status(), StatusCode::SERVICE_UNAVAILABLE);

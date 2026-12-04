@@ -52,11 +52,16 @@ async fn assert_matches_regeneration(f: &Fixture, message: Uuid, actual: &[TermR
 
 async fn begin(f: &Fixture) -> commit::Transaction {
     // Give each writer independent admission so both can reach the Message row lock.
-    let permit = crate::messages::admission::Admission::new(4)
-        .acquire(f.org, f.public, None)
-        .await
-        .unwrap();
-    commit::Transaction::begin(&f.pools.app, permit, "BEGIN", Some(f.org))
+    let permit = crate::messages::admission::Admission::new(
+        crate::test_support::app_pools(f.pools.app.clone()).send_admitted,
+        1,
+    )
+    .reserve_send(f.org, f.public)
+    .unwrap()
+    .acquire()
+    .await
+    .unwrap();
+    commit::Transaction::begin(permit, "BEGIN", Some(f.org))
         .await
         .unwrap()
 }
@@ -220,7 +225,7 @@ async fn edit_term_diff_rolls_back_with_message_body_and_version(pool: PgPool) {
 
 #[fukulow_test::test]
 async fn concurrent_edits_diff_against_the_preceding_committed_terms(pool: PgPool) {
-    let f = Fixture::new(pool).await;
+    let f = Fixture::new(crate::test_support::with_connection_budget(&pool, 10)).await;
     let message = post(&f, "ab").await;
     let (id, version) = (message.id, message.version);
     let mut first = begin(&f).await;
@@ -256,7 +261,7 @@ async fn concurrent_edits_diff_against_the_preceding_committed_terms(pool: PgPoo
 
 #[fukulow_test::test]
 async fn delete_waiting_for_edit_removes_all_terms_and_search_hits(pool: PgPool) {
-    let f = Fixture::new(pool).await;
+    let f = Fixture::new(crate::test_support::with_connection_budget(&pool, 10)).await;
     let message = post(&f, "needle").await;
     let (org, id) = (f.org, message.id);
     assert_eq!(ids(&page(&f, &f.token, "needle", None, None).await), [id]);
@@ -285,7 +290,7 @@ async fn delete_waiting_for_edit_removes_all_terms_and_search_hits(pool: PgPool)
 
 #[fukulow_test::test]
 async fn edit_waiting_for_delete_does_not_recreate_terms(pool: PgPool) {
-    let f = Fixture::new(pool).await;
+    let f = Fixture::new(crate::test_support::with_connection_budget(&pool, 10)).await;
     let message = post(&f, "needle").await;
     let (org, id) = (f.org, message.id);
     let mut delete = begin(&f).await;

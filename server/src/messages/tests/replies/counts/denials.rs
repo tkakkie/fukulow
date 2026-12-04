@@ -105,7 +105,7 @@ async fn denial(pool: PgPool, case: &str) {
     for _ in 0..4 {
         permits.push(
             delivery
-                .admission(&state.pool)
+                .admission()
                 .acquire(
                     org,
                     channel,

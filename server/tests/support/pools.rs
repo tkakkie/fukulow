@@ -1,4 +1,5 @@
 #[path = "../../src/test_support/pools.rs"]
 mod pools;
 
-pub use pools::{TestPools, run};
+use fukulow_server::database::{AppPools, PoolConfig};
+pub use pools::{TestPools, app_pools, run};

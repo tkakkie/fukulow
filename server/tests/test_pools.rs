@@ -3,6 +3,7 @@
 #[path = "../src/test_support/pools.rs"]
 mod test_support;
 
+use fukulow_server::database::{AppPools, PoolConfig};
 use futures_util::FutureExt;
 use sqlx::PgPool;
 use std::{panic::AssertUnwindSafe, time::Duration};
@@ -235,24 +236,63 @@ async fn harness_closes_all_app_pools_with_retained_handles(pool: PgPool) {
 async fn harness_closes_app_pools_on_error_and_panic(pool: PgPool) {
     let mut retained = None;
     let result: Result<(), &str> = test_support::run(async {
-        retained = Some(TestPools::new(pool.clone()).await.app);
+        retained = Some(connected_split(&pool).await.0);
         Err("early return")?;
         Ok(())
     })
     .await;
     assert_eq!(result, Err("early return"));
-    assert_eq!(retained.as_ref().unwrap().size(), 0);
-    assert!(retained.as_ref().unwrap().is_closed());
+    assert!(
+        retained
+            .as_ref()
+            .unwrap()
+            .iter()
+            .all(|app| app.is_closed() && app.size() == 0)
+    );
 
     let result = AssertUnwindSafe(test_support::run(async {
-        retained = Some(TestPools::new(pool.clone()).await.app);
+        retained = Some(connected_split(&pool).await.0);
         panic!("test body failed");
     }))
     .catch_unwind()
     .await;
     assert!(result.is_err());
-    assert_eq!(retained.as_ref().unwrap().size(), 0);
-    assert!(retained.as_ref().unwrap().is_closed());
+    assert!(
+        retained
+            .as_ref()
+            .unwrap()
+            .iter()
+            .all(|app| app.is_closed() && app.size() == 0)
+    );
+}
+
+async fn connected_split(admin: &PgPool) -> ([PgPool; 3], Vec<i32>) {
+    let app = TestPools::new(admin.clone()).await.app;
+    let pools = test_support::app_pools(app);
+    let apps = [pools.general, pools.send_preflight, pools.send_admitted];
+    let mut pids = Vec::new();
+    for app in &apps {
+        assert_eq!(app.options().get_min_connections(), 0);
+        pids.push(
+            sqlx::query_scalar("SELECT pg_backend_pid()")
+                .fetch_one(app)
+                .await
+                .unwrap(),
+        );
+    }
+    (apps, pids)
+}
+
+#[fukulow_test::test]
+async fn harness_closes_all_three_app_pools(pool: PgPool) {
+    let (apps, pids) = test_support::run(connected_split(&pool)).await;
+    assert_eq!(
+        apps.iter()
+            .map(|app| app.options().get_max_connections())
+            .sum::<u32>(),
+        pool.options().get_max_connections()
+    );
+    assert_app_backends_closed(&pool, &apps, &pids, 5_000).await;
 }
 
 #[fukulow_test::test]

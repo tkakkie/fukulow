@@ -400,6 +400,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/orgs/{org}/initial-timeline": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_initial_timeline"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/orgs/{org}/invites": {
         parameters: {
             query?: never;
@@ -1022,6 +1038,23 @@ export interface components {
         Identity: {
             member: components["schemas"]["Member"];
             organization: components["schemas"]["Organization"];
+        };
+        InitialTimeline: {
+            authors: components["schemas"]["AuthorIdentities"];
+            channel: components["schemas"]["InitialTimelineChannel"];
+            /** Format: uuid */
+            channel_id: string;
+            /** @description Subscribe after this page's event watermark in its history generation. */
+            page: components["schemas"]["TimelineProjection"];
+        };
+        InitialTimelineChannel: {
+            archived: boolean;
+            kind: components["schemas"]["ChannelKind"];
+            /** @description The Channel name. Null for a DM. */
+            name: string | null;
+        };
+        InitialTimelineResponse: {
+            timeline: components["schemas"]["InitialTimeline"] | null;
         };
         InvitePage: {
             invites: components["schemas"]["OutstandingInvite"][];
@@ -1713,6 +1746,9 @@ export type DmPeer = components['schemas']['DmPeer'];
 export type ErrorBody = components['schemas']['ErrorBody'];
 export type ErrorEvent = components['schemas']['ErrorEvent'];
 export type Identity = components['schemas']['Identity'];
+export type InitialTimeline = components['schemas']['InitialTimeline'];
+export type InitialTimelineChannel = components['schemas']['InitialTimelineChannel'];
+export type InitialTimelineResponse = components['schemas']['InitialTimelineResponse'];
 export type InvitePage = components['schemas']['InvitePage'];
 export type InviteResponse = components['schemas']['InviteResponse'];
 export type ListMessagesQuery = components['schemas']['ListMessagesQuery'];
@@ -2226,7 +2262,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description This instance is stopping: graceful shutdown rejects new requests with error shutting_down; retry after Retry-After, keeping the same client_message_id for sends */
+            /** @description channel list admission unavailable when the queue is full or the wait expires; alternatively, This instance is stopping: graceful shutdown rejects new requests with error shutting_down; retry after Retry-After, keeping the same client_message_id for sends */
             503: {
                 headers: {
                     /** @description no-store */
@@ -3188,7 +3224,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Send admission queue is full or the 30 second admission wait expired (Retry-After 1 through 5, jittered), or a send-limiter tracking cap is full (Retry-After 1, nothing charged); persistence has not started; retry with the same client_message_id; alternatively, This instance is stopping: graceful shutdown rejects new requests with error shutting_down; retry after Retry-After, keeping the same client_message_id for sends */
+            /** @description A send preflight connection timeout returns send admission unavailable before the charge. A full send admission queue or expired 30 second admission wait returns the same error (Retry-After 1 through 5, jittered for all three). A full send-limiter tracking cap returns send limiter unavailable (Retry-After 1, nothing charged). Persistence has not started; retry with the same client_message_id; alternatively, This instance is stopping: graceful shutdown rejects new requests with error shutting_down; retry after Retry-After, keeping the same client_message_id for sends */
             503: {
                 headers: {
                     /** @description no-store */
@@ -4347,6 +4383,91 @@ export interface operations {
                 };
             };
             /** @description This instance is stopping: graceful shutdown rejects new requests with error shutting_down; retry after Retry-After, keeping the same client_message_id for sends */
+            503: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    /** @description Jittered retry delay in seconds (1 through 5) */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_initial_timeline: {
+        parameters: {
+            query?: {
+                /** @description Defaults to the first visible active ordinary Channel in Channel-list order. */
+                channel_id?: string;
+                /** @description Expected Organization history generation, if known. */
+                history_generation?: string;
+            };
+            header?: never;
+            path: {
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Initial Timeline, Channel header and readable authors in one snapshot; null for an empty default selection */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InitialTimelineResponse"];
+                };
+            };
+            /** @description Invalid Organization id or query parameters */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Account Session unavailable */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description organization_unavailable or channel not found; inaccessible and unknown Channels are identical */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description history_generation_changed for a stale Organization epoch */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Database failure or commit barrier timeout */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Projection watermark admission unavailable; alternatively, This instance is stopping: graceful shutdown rejects new requests with error shutting_down; retry after Retry-After, keeping the same client_message_id for sends */
             503: {
                 headers: {
                     /** @description no-store */
@@ -6207,6 +6328,8 @@ export interface operations {
             query?: {
                 /** @description Selected Channel. Defaults to the first visible active Channel in the list. */
                 channel_id?: string;
+                /** @description Set to false for the Channel list alone. The Timeline is then null and `channel_id` is ignored. */
+                timeline?: boolean;
             };
             header?: never;
             path: {
@@ -6216,7 +6339,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Visible active Channels and the selected Channel's initial Timeline with its author identities */
+            /** @description Visible active Channels with counts and history generation. Includes the selected Channel's initial Timeline and authors by default */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -6225,7 +6348,7 @@ export interface operations {
                     "application/json": components["schemas"]["StartupResponse"];
                 };
             };
-            /** @description Invalid Organization or Channel id */
+            /** @description Invalid Organization id or query parameters */
             400: {
                 headers: {
                     [name: string]: unknown;

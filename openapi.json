@@ -632,7 +632,7 @@
             }
           },
           "503": {
-            "description": "This instance is stopping: graceful shutdown rejects new requests with error shutting_down; retry after Retry-After, keeping the same client_message_id for sends",
+            "description": "channel list admission unavailable when the queue is full or the wait expires; alternatively, This instance is stopping: graceful shutdown rejects new requests with error shutting_down; retry after Retry-After, keeping the same client_message_id for sends",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -2131,7 +2131,7 @@
             }
           },
           "503": {
-            "description": "Send admission queue is full or the 30 second admission wait expired (Retry-After 1 through 5, jittered), or a send-limiter tracking cap is full (Retry-After 1, nothing charged); persistence has not started; retry with the same client_message_id; alternatively, This instance is stopping: graceful shutdown rejects new requests with error shutting_down; retry after Retry-After, keeping the same client_message_id for sends",
+            "description": "A send preflight connection timeout returns send admission unavailable before the charge. A full send admission queue or expired 30 second admission wait returns the same error (Retry-After 1 through 5, jittered for all three). A full send-limiter tracking cap returns send limiter unavailable (Retry-After 1, nothing charged). Persistence has not started; retry with the same client_message_id; alternatively, This instance is stopping: graceful shutdown rejects new requests with error shutting_down; retry after Retry-After, keeping the same client_message_id for sends",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -4072,6 +4072,141 @@
           },
           "503": {
             "description": "This instance is stopping: graceful shutdown rejects new requests with error shutting_down; retry after Retry-After, keeping the same client_message_id for sends",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              },
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 1
+                },
+                "description": "Jittered retry delay in seconds (1 through 5)"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          },
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/orgs/{org}/initial-timeline": {
+      "get": {
+        "tags": [
+          "messages"
+        ],
+        "operationId": "get_initial_timeline",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "channel_id",
+            "in": "query",
+            "description": "Defaults to the first visible active ordinary Channel in Channel-list order.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "history_generation",
+            "in": "query",
+            "description": "Expected Organization history generation, if known.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Initial Timeline, Channel header and readable authors in one snapshot; null for an empty default selection",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InitialTimelineResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid Organization id or query parameters",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Account Session unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "organization_unavailable or channel not found; inaccessible and unknown Channels are identical",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "history_generation_changed for a stale Organization epoch",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Database failure or commit barrier timeout",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Projection watermark admission unavailable; alternatively, This instance is stopping: graceful shutdown rejects new requests with error shutting_down; retry after Retry-After, keeping the same client_message_id for sends",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -7123,11 +7258,21 @@
               "type": "string",
               "format": "uuid"
             }
+          },
+          {
+            "name": "timeline",
+            "in": "query",
+            "description": "Set to false for the Channel list alone. The Timeline is then null and `channel_id` is ignored.",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": true
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "Visible active Channels and the selected Channel's initial Timeline with its author identities",
+            "description": "Visible active Channels with counts and history generation. Includes the selected Channel's initial Timeline and authors by default",
             "content": {
               "application/json": {
                 "schema": {
@@ -7137,7 +7282,7 @@
             }
           },
           "400": {
-            "description": "Invalid Organization or Channel id",
+            "description": "Invalid Organization id or query parameters",
             "content": {
               "application/json": {
                 "schema": {
@@ -8636,6 +8781,75 @@
           }
         }
       },
+      "InitialTimeline": {
+        "type": "object",
+        "required": [
+          "channel_id",
+          "channel",
+          "page",
+          "authors"
+        ],
+        "properties": {
+          "authors": {
+            "$ref": "#/components/schemas/AuthorIdentities"
+          },
+          "channel": {
+            "$ref": "#/components/schemas/InitialTimelineChannel"
+          },
+          "channel_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "page": {
+            "$ref": "#/components/schemas/TimelineProjection",
+            "description": "Subscribe after this page's event watermark in its history generation."
+          }
+        }
+      },
+      "InitialTimelineChannel": {
+        "type": "object",
+        "required": [
+          "name",
+          "kind",
+          "archived"
+        ],
+        "properties": {
+          "archived": {
+            "type": "boolean"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ChannelKind"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The Channel name. Null for a DM.",
+            "maxLength": 128,
+            "minLength": 1
+          }
+        }
+      },
+      "InitialTimelineResponse": {
+        "type": "object",
+        "required": [
+          "timeline"
+        ],
+        "properties": {
+          "timeline": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/InitialTimeline",
+                "description": "Null when no active ordinary Channel is visible and no Channel was specified."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
       "InvitePage": {
         "type": "object",
         "required": [
@@ -9982,7 +10196,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/StartupTimeline",
-                "description": "Absent when there is no selected Channel."
+                "description": "Null when timeline=false or there is no selected Channel."
               },
               {
                 "type": "null"

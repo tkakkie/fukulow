@@ -1,84 +1,28 @@
+diff --git a/server/src/lib.rs b/server/src/lib.rs
+index d4aad1e4..9ac41c04 100644
 --- a/server/src/lib.rs
 +++ b/server/src/lib.rs
-@@ -10,6 +10,7 @@
+@@ -10,6 +10,7 @@ pub mod realtime;
  mod security_headers;
  pub mod shutdown;
  mod static_assets;
 +mod topic_send_timing;
- 
+
  #[cfg(test)]
  mod pool_stats_tests;
-@@ -348,6 +349,7 @@
+@@ -367,6 +368,7 @@ where
      std::net::SocketAddr:
          for<'a> axum::extract::connect_info::Connected<axum::serve::IncomingStream<'a, L>>,
  {
 +    topic_send_timing::serve().await?;
      let shutdown = state.shutdown.clone();
      let pool = state.pool.clone();
-     let delivery = state.message_delivery.clone();
---- a/server/src/messages/send.rs
-+++ b/server/src/messages/send.rs
-@@ -50,6 +50,23 @@
-     path: Result<Path<(Uuid, Uuid)>, PathRejection>,
-     ApiJson(input): ApiJson<SendMessageRequest>,
- ) -> Result<Response, MessageError> {
-+    let timing = crate::topic_send_timing::Send::enter();
-+    let result = crate::topic_send_timing::SEND
-+        .scope(timing.clone(), send_inner(state, auth, path, input))
-+        .await;
-+    timing.response(
-+        result.is_ok(),
-+        matches!(&result, Err(MessageError::AdmissionRejected)),
-+    );
-+    result
-+}
-+
-+async fn send_inner(
-+    state: AppState,
-+    auth: Option<crate::auth::Auth>,
-+    path: Result<Path<(Uuid, Uuid)>, PathRejection>,
-+    input: SendMessageRequest,
-+) -> Result<Response, MessageError> {
-     let Path((_, channel_id)) = path.map_err(|_| MessageError::InvalidInput)?;
-     input.validate()?;
-     let auth = auth.ok_or(MessageError::OrganizationUnavailable)?;
-@@ -106,12 +123,14 @@
-         return Ok(created(message));
-     }
-     if input.topic_name.is_some() {
-+        let _phase = crate::topic_send_timing::phase("reject_dm_topics_scoped");
-         reject_dm_topics_scoped(&state, &auth, channel_id).await?;
-     }
-     lead.charge()?;
-     #[cfg(test)]
-     limiter::charged(input.client_message_id).await;
-     let admission = state.message_delivery.admission(&state.pool);
-+    let _ = crate::topic_send_timing::SEND.try_with(|send| send.before_reserve());
-     let waiter = match admission.reserve_send(organization_id, channel_id) {
-         Ok(waiter) => waiter,
-         Err(refusal) => {
-@@ -122,7 +141,8 @@
-     };
-     // Finish persistence even if the HTTP caller disconnects; notification is detached.
-     let work = state.message_delivery.work.enter();
--    let message = tokio::spawn(async move {
-+    let timing = crate::topic_send_timing::SEND.with(std::sync::Arc::clone);
-+    let message = tokio::spawn(crate::topic_send_timing::SEND.scope(timing, async move {
-         let _work = work;
-         lead.executing();
-         let result = persist(
-@@ -139,7 +159,7 @@
-         let unknown = failure.is_some_and(MessageError::send_outcome_unknown);
-         lead.settle(unknown, failure.map(MessageError::replay));
-         result
--    })
-+    }))
-     .await??;
-     Ok(created(message))
- }
+     let send_preflight = state.send_preflight_pool.clone();
+diff --git a/server/src/messages/admission.rs b/server/src/messages/admission.rs
+index 55993a89..b864e2d3 100644
 --- a/server/src/messages/admission.rs
 +++ b/server/src/messages/admission.rs
-@@ -102,6 +102,7 @@
+@@ -103,6 +103,7 @@ impl Drop for SendWaiter {
      fn drop(&mut self) {
          let mut queued = lock_ignoring_poison(&self.admission.queued);
          queued.total -= 1;
@@ -86,16 +30,16 @@
          if let Some(count) = queued.channels.get_mut(&self.key) {
              *count -= 1;
              if *count == 0 {
-@@ -122,6 +123,8 @@
+@@ -123,6 +124,8 @@ struct Permit {
      slots: Option<Arc<Slots>>,
      channel: Option<OwnedSemaphorePermit>,
      global: Option<OwnedSemaphorePermit>,
 +    timing_send: Option<Arc<crate::topic_send_timing::Send>>,
 +    timing_has_channel: bool,
  }
- 
- impl Admission {
-@@ -188,6 +191,7 @@
+
+ pub(super) struct SendPermit(Permit);
+@@ -224,6 +227,7 @@ impl Admission {
          let scope = if queued.total >= GLOBAL_QUEUE_CAP {
              Some(Rejection::SendGlobalQueue)
          } else if queued.channels.get(&key).copied().unwrap_or(0) >= CHANNEL_QUEUE_CAP {
@@ -103,7 +47,7 @@
              Some(Rejection::SendChannelQueue)
          } else {
              None
-@@ -198,6 +202,7 @@
+@@ -234,6 +238,7 @@ impl Admission {
          }
          queued.total += 1;
          *queued.channels.entry(key).or_default() += 1;
@@ -111,7 +55,7 @@
          Ok(SendWaiter {
              admission: self.clone(),
              key,
-@@ -258,6 +263,8 @@
+@@ -318,6 +323,8 @@ impl Admission {
              slots: Some(slots),
              channel: None,
              global: None,
@@ -120,7 +64,7 @@
          }
      }
  }
-@@ -285,6 +292,10 @@
+@@ -354,6 +361,10 @@ impl Permit {
                  .record_watermark_event(self.key.0, self.key.1, "channel_rejection");
          }
          self.channel = Some(acquired?);
@@ -131,7 +75,7 @@
          Ok(())
      }
 
-@@ -306,6 +317,9 @@
+@@ -381,6 +392,9 @@ impl Permit {
                  .record_watermark_event(self.key.0, self.key.1, "global_rejection");
          }
          self.global = Some(acquired?);
@@ -141,8 +85,8 @@
          Ok(())
      }
  }
-@@ -326,8 +340,14 @@
- 
+@@ -412,8 +426,14 @@ async fn acquire(
+
  impl Drop for Permit {
      fn drop(&mut self) {
 +        if let Some(timing) = &self.timing_send {
@@ -156,14 +100,87 @@
          let mut channels = lock_ignoring_poison(&self.admission.channels);
          // Release the registry reference while locked, including concurrent last exits.
          drop(self.slots.take());
+diff --git a/server/src/messages/commit.rs b/server/src/messages/commit.rs
+index 90484c93..a62d1c94 100644
+--- a/server/src/messages/commit.rs
++++ b/server/src/messages/commit.rs
+@@ -77,13 +77,17 @@ impl Transaction {
+     }
+
+     pub(crate) async fn commit(mut self) -> Result<(), InternalError> {
++        let phase = crate::topic_send_timing::phase("commit");
+         self.connection_mut()?.execute("COMMIT").await?;
++        drop(phase);
+         drop(self.connection.take());
+         Ok(())
+     }
+
+     pub(crate) async fn rollback(mut self) -> Result<(), InternalError> {
++        let phase = crate::topic_send_timing::phase("rollback");
+         self.connection_mut()?.execute("ROLLBACK").await?;
++        drop(phase);
+         drop(self.connection.take());
+         Ok(())
+     }
+diff --git a/server/src/messages/send.rs b/server/src/messages/send.rs
+index 392e53bc..47d64888 100644
+--- a/server/src/messages/send.rs
++++ b/server/src/messages/send.rs
+@@ -52,6 +52,26 @@ pub async fn send_message(
+     SendAuth(auth): SendAuth,
+     path: Result<Path<(Uuid, Uuid)>, PathRejection>,
+     ApiJson(input): ApiJson<SendMessageRequest>,
++) -> Result<Response, MessageError> {
++    let timing = crate::topic_send_timing::Send::enter();
++    let result = crate::topic_send_timing::SEND
++        .scope(timing.clone(), send_inner(state, auth, path, input))
++        .await;
++    timing.response(
++        result.is_ok(),
++        matches!(
++            &result,
++            Err(MessageError::AdmissionRejected | MessageError::SendAdmissionUnavailable)
++        ),
++    );
++    result
++}
++
++async fn send_inner(
++    state: AppState,
++    auth: Option<crate::auth::Auth>,
++    path: Result<Path<(Uuid, Uuid)>, PathRejection>,
++    input: SendMessageRequest,
+ ) -> Result<Response, MessageError> {
+     let Path((_, channel_id)) = path.map_err(|_| MessageError::InvalidInput)?;
+     input.validate()?;
+@@ -134,6 +154,7 @@ pub async fn send_message(
+     #[cfg(test)]
+     limiter::charged(input.client_message_id).await;
+     let admission = state.message_delivery.admission();
++    let _ = crate::topic_send_timing::SEND.try_with(|send| send.before_reserve());
+     let waiter = match admission.reserve_send(organization_id, channel_id) {
+         Ok(waiter) => waiter,
+         Err(refusal) => {
+@@ -155,7 +176,8 @@ pub async fn send_message(
+     };
+     #[cfg(test)]
+     let execution = crate::database::test_inherit_acquisitions(execution);
+-    let message = tokio::spawn(execution).await??;
++    let timing = crate::topic_send_timing::SEND.with(std::sync::Arc::clone);
++    let message = tokio::spawn(crate::topic_send_timing::SEND.scope(timing, execution)).await??;
+     Ok(created(message))
+ }
+
+diff --git a/server/src/messages/send/admitted.rs b/server/src/messages/send/admitted.rs
+index 971706cc..05cd3ae2 100644
 --- a/server/src/messages/send/admitted.rs
 +++ b/server/src/messages/send/admitted.rs
-@@ -81,13 +81,18 @@
+@@ -72,13 +72,18 @@ async fn persist_admitted(
      prepared: PreparedSend,
-     permit: admission::Permit,
+     permit: admission::SendPermit,
  ) -> Result<Message, MessageError> {
 +    let phase = crate::topic_send_timing::phase("begin");
-     let mut tx = commit::Transaction::begin(pool, permit, "BEGIN", Some(organization_id)).await?;
+     let mut tx = commit::Transaction::begin(permit, "BEGIN", Some(organization_id)).await?;
 +    drop(phase);
      let PreparedSend {
          input,
@@ -177,7 +194,7 @@
      let history_generation = history::validate(
          tx.connection_mut()?,
          organization_id,
-@@ -96,17 +101,19 @@
+@@ -87,17 +92,19 @@ async fn persist_admitted(
          None,
      )
      .await?;
@@ -201,15 +218,15 @@
          drop(terms);
          tx.rollback().await?;
          // Reauthorize and resolve names together in the canonical read snapshot.
-@@ -114,6 +121,7 @@
-             .await?
-             .ok_or_else(|| crate::database::InternalError::Invariant.into());
+@@ -113,6 +120,7 @@ async fn persist_admitted(
+         .await?
+         .ok_or_else(|| crate::database::InternalError::Invariant.into());
      }
 +    let phase = crate::topic_send_timing::phase("authorize");
      let accepted = if let Some((grants, accepted)) = channels::dms::send_locks(
          tx.connection_mut()?,
          organization_id,
-@@ -162,10 +170,12 @@
+@@ -161,10 +169,12 @@ async fn persist_admitted(
          }
          access.accepted_targets
      };
@@ -222,7 +239,7 @@
      replies::parent_location(
          tx.connection_mut()?,
          organization_id,
-@@ -173,11 +183,15 @@
+@@ -172,11 +182,15 @@ async fn persist_admitted(
          input.reply_to,
      )
      .await?;
@@ -238,7 +255,7 @@
      let parent = replies::parent_location(
          tx.connection_mut()?,
          organization_id,
-@@ -185,10 +199,14 @@
+@@ -184,10 +198,14 @@ async fn persist_admitted(
          input.reply_to,
      )
      .await?;
@@ -253,7 +270,7 @@
          topics::join(
              tx.connection_mut()?,
              organization_id,
-@@ -208,6 +226,7 @@
+@@ -207,6 +225,7 @@ async fn persist_admitted(
              MESSAGE_COLUMNS.as_str(),
          )
      });
@@ -261,7 +278,7 @@
      let message = sqlx::query(INSERT_SQL.as_str())
          .bind(organization_id)
          .bind(Uuid::new_v4())
-@@ -223,9 +242,13 @@
+@@ -222,9 +241,13 @@ async fn persist_admitted(
          .try_map(|row| message_from_row(&row))
          .fetch_optional(tx.connection_mut()?)
          .await?;
@@ -275,7 +292,7 @@
          mentions::store(
              tx.connection_mut()?,
              organization_id,
-@@ -233,7 +256,10 @@
+@@ -232,7 +255,10 @@ async fn persist_admitted(
              &accepted,
          )
          .await?;
@@ -283,32 +300,26 @@
 +        let phase = crate::topic_send_timing::phase("topic_record");
          topics::record(tx.connection_mut()?, organization_id, topic_id, seq).await?;
 +        drop(phase);
+         let delivery = &state.message_delivery;
          let notification = delivery
              .commit_for_publication(
-                 tx,
---- a/server/src/messages/commit.rs
-+++ b/server/src/messages/commit.rs
-@@ -42,13 +42,17 @@
-     }
- 
-     pub(crate) async fn commit(mut self) -> Result<(), InternalError> {
-+        let phase = crate::topic_send_timing::phase("commit");
-         self.connection_mut()?.execute("COMMIT").await?;
-+        drop(phase);
-         drop(self.connection.take());
-         Ok(())
-     }
- 
-     pub(crate) async fn rollback(mut self) -> Result<(), InternalError> {
-+        let phase = crate::topic_send_timing::phase("rollback");
-         self.connection_mut()?.execute("ROLLBACK").await?;
-+        drop(phase);
-         drop(self.connection.take());
-         Ok(())
-     }
+diff --git a/server/src/messages/send/preflight.rs b/server/src/messages/send/preflight.rs
+index 34da957f..f064af6e 100644
+--- a/server/src/messages/send/preflight.rs
++++ b/server/src/messages/send/preflight.rs
+@@ -26,6 +26,7 @@ pub(super) async fn check(
+         .read_only(organization, async |tx| {
+             let canonical = committed_in(tx, organization, sender, channel, input).await?;
+             if canonical.is_none() && input.topic_name.is_some() {
++                let _phase = crate::topic_send_timing::phase("reject_dm_topics_scoped");
+                 reject_dm_topics(tx, organization, channel).await?;
+             }
+             Ok(canonical)
+diff --git a/server/src/messages/send/preparation.rs b/server/src/messages/send/preparation.rs
+index b5383a0f..a4f510e4 100644
 --- a/server/src/messages/send/preparation.rs
 +++ b/server/src/messages/send/preparation.rs
-@@ -87,7 +87,9 @@
+@@ -86,7 +86,9 @@ impl Preparation {
          work: &Work,
      ) -> Result<Prepared, MessageError> {
          let deadline = lane.deadline();
@@ -318,7 +329,7 @@
          match result {
              Ok(result) if Instant::now() < deadline => result,
              _ => {
-@@ -130,14 +132,17 @@
+@@ -129,14 +131,17 @@ impl Preparation {
                  _work: work.enter(),
              },
          );
@@ -338,6 +349,7 @@
              {
 diff --git a/server/src/topic_send_timing.rs b/server/src/topic_send_timing.rs
 new file mode 100644
+index 00000000..90061c1d
 --- /dev/null
 +++ b/server/src/topic_send_timing.rs
 @@ -0,0 +1,332 @@
