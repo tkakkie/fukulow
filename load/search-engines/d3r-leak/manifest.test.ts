@@ -110,19 +110,41 @@ function pinnedV38(): ReturnType<typeof loadManifest>['frozen'] {
   const text = readFileSync(new URL('../manifest-d3r-leak-v38.json', import.meta.url), 'utf8');
   assert.equal(hash(text), 'e353237d644d08517d7bb6ba64184c79bacdfc06e763ac60fafdbeac6c04b618');
   const doc = JSON.parse(text);
+  assert.equal(doc.frozen.version, 38);
   assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
   return doc.frozen;
 }
 
-test('leak v39 records the initial Timeline Channel lookup with v38 conditions', () => {
+function pinnedV39(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('../manifest-d3r-leak-v39.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), 'd4b9fed4ed435ed33d3291209792d9db02e03a1719a061118dfc1e5e4eb9ee0c');
+  const doc = JSON.parse(text);
+  assert.equal(doc.frozen.version, 39);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+test('leak v40 records the Startup and initial Timeline split with v39 conditions', () => {
   const {version, sourceHashes, ...conditions} = loadManifest().frozen;
-  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV38();
+  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV39();
   assert.equal(version, previousVersion + 1);
   assert.deepEqual(conditions, previousConditions);
   assert.deepEqual(sourceHashes.map(source => source.path), previousSources.map(source => source.path));
   const before = new Map(previousSources.map(source => [source.path, source.sha256]));
   assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
     ['load/search-engines/d3r-leak/manifest.ts', 'load/search-engines/d3r/manifest.ts', sources.channels]);
+});
+
+test('leak v39 records consolidated send preflight and pre-charge 503 with v38 conditions', () => {
+  const {version, sourceHashes, ...conditions} = pinnedV39();
+  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV38();
+  assert.equal(version, previousVersion + 1);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path), previousSources.map(source => source.path));
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r-leak/manifest.ts', 'load/search-engines/d3r/manifest.ts',
+      sources.auth, sources.channels, sources.channelVisibility]);
 });
 
 test('leak v38 records the send Auth pool split with v37 conditions', () => {

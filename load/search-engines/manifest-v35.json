@@ -1,5 +1,5 @@
 {
-  "sha256": "2f148ad8f7f25cc24c8399684b5b628c02a487b6389fd892954ff0612b6e9e66",
+  "sha256": "aacbd9b5257998469d83d4abe88873f8f689b5449adb8009e4a0b2710138f59d",
   "frozen": {
     "version": 35,
     "date": "2026-12-04",
@@ -132,7 +132,7 @@
       },
       {
         "path": "load/search-engines/d3r/manifest.ts",
-        "sha256": "a9f9b87dac97a9690347df962f3b651e750aa9b4c13ac6268ea8c1b3f30627d9"
+        "sha256": "1d9be4f3b2a78fb4a39d854420ecede46494901611bb505b20c900c8fcf36608"
       },
       {
         "path": "load/search-engines/d3r/path.ts",
@@ -404,7 +404,7 @@
       },
       {
         "path": "server/src/auth.rs",
-        "sha256": "2f848dae90ba063f911652c2237c8e379972fdb8e747ffaa4ec14ea128225bc6"
+        "sha256": "5646294aedd289ed48d837566ae1e8ecfcac7bbe3e64fae843f7f266a4a83e5d"
       },
       {
         "path": "server/src/auth/authorization.rs",
@@ -412,11 +412,11 @@
       },
       {
         "path": "server/src/channels.rs",
-        "sha256": "26049c3896b3fba1f4f7aad408285817a398b1ce739895ad18b8d38ead9d4344"
+        "sha256": "31b36b731b8f9c5981d5c98cc098a038bedb86dff74b6e30db926d3ba253e3c1"
       },
       {
         "path": "server/src/channels/visibility.rs",
-        "sha256": "430824aa7d2983513926930263f33531de824a0475a5dd08d06957786cd5bdb4"
+        "sha256": "6fa9a8d4a8cb5363f16dceeea3527941406e8fda65785a8fff44da97d75eb07a"
       },
       {
         "path": "server/src/database/context.rs",
