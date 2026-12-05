@@ -2243,6 +2243,12 @@ The current Rust/Wasm design stays. No extra memory optimisation Issue is opened
 
 Raw output stayed outside Git. [Issue result](https://github.com/tkakkie/fukulow/issues/489#issuecomment-7361923522)
 
+## Light k6 summary (#351, moved 2026-12-03)
+
+Moved verbatim from `docs/measurements.md` (#1343 PR, doc budget).
+
+2026-11-19, `223a948`, k6 2.4.0, the 2.x baseline; not comparable with 1.x. Eight publishing Members, burst 10, refill 1/s. Three interleaved Mac runs per version: same counts (80 sends, 400 deliveries, no errors/429s), delivery p95 16.00–17.05 ms. [Record and reproduction](#light-k6-run-k6-182-vs-240-597-2026-11-19-jst-mac)
+
 ## Slow or failing `/startup` (#1173, 2026-12-04, Mac)
 
 Mac-relative. Formal attempt 3, started once on the maintainer's go. Criteria: [plan rev 3](https://github.com/tkakkie/fukulow/issues/1173#issuecomment-7282804278) ([approved](https://github.com/tkakkie/fukulow/issues/1173#issuecomment-7318636016) 2026-12-02), run with the [rev 4 harness](https://github.com/tkakkie/fukulow/issues/1173#issuecomment-7367793301) ([approved](https://github.com/tkakkie/fukulow/issues/1173#issuecomment-7367987030) 2026-12-03; settle before each cell, no scoring change). Attempts 1 and 2 (2026-12-03) were INVALID on the host guard and are not evidence. No criterion was changed after the results. The text below is copied verbatim from the [Issue result](https://github.com/tkakkie/fukulow/issues/1173#issuecomment-7396000163), from its heading to the end of "Load stabilisation", with heading levels adjusted.
@@ -2336,3 +2342,7 @@ All 132 cell records (44 × 3 rounds) carry the fields.
 - Raw output stayed outside Git.
 
 **Follow-up:** the 16 C3 NOT MET cells are filed as defect #1367 (#1173 Done-when 4). Changing the 10 s deadline or the fallback is a later maintainer product decision, not part of #1173.
+
+## Light Channel prefetch (#1343)
+
+**Pre-registration change (2026-12-05).** Both arms switch `requireAuthorLookup` from `true` to `false` for production behavior after #1367. The Timeline supplies the authors, so the `300fc7fa` rehearsal recorded `authors_preloaded` and 0/10 valid runs in all 24 click cells across both arms. All 30 leave/move cells were 10/10 valid. With no lookup, `authorLag` is 0. Any lookup before the first named row is still timed. The first named row requirement for clicks, safety, performance and load thresholds, matrix, 12 warm-ups and 10/10 valid samples per cell stay fixed. The failed `300fc7fa` record is retained as **REHEARSAL / NOT EVIDENCE**.

@@ -2,7 +2,13 @@ import { isOrganizationUnavailable, isSessionEnded, type ChannelList, type listT
 import { createRequestDeadlines } from './request-deadlines'
 import { completeCountFields } from './unread-counts'
 
-export type InitialRead<T> = { result: Promise<Result<T> | undefined>; signal: AbortSignal; readSeq?: number }
+export type InitialRead<T> = {
+  result: Promise<Result<T> | undefined>
+  signal: AbortSignal
+  readSeq?: number
+  completed?: Result<T>
+  current?(): boolean
+}
 
 /** Owns one first-page request until the selected Channel's bootstrap claims it. */
 export function startInitialTimeline({ prefetched, readSeq, channels, membershipConfirmed, ...options }: {

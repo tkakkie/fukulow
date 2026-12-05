@@ -1,4 +1,5 @@
 // Pure classification and summarization for first-paint perceived-speed scenarios (#1184, #1183, #1181).
+import { summarizePrefetchRuns, type PrefetchRunEvidence } from '../../load/first-paint-prefetch.ts'
 import {
   isFirstVisitMessageAuthorsCall,
   isFirstVisitTimelineCall,
@@ -280,6 +281,7 @@ export type ChannelFirstVisitRawCapture = {
   timelinePaintedMs: number | null
   firstNamedRowMs: number | null
   apiCalls: ScenarioApiCall[]
+  prefetchEvidence?: PrefetchRunEvidence
   failureReason?: string | null
 }
 
@@ -298,7 +300,9 @@ export type ChannelFirstVisitRunMetrics = {
   timelineEndMs: number | null
   authorsEndMs: number | null
   authorLag: number | null
+  cancelledFirstPageCalls?: PrefetchRunEvidence['cancelledFirstPageCalls']
   apiCalls: ScenarioApiCall[]
+  prefetchEvidence?: PrefetchRunEvidence
   timelineAndAuthorsBodyBytes?: ApiBodyBytes
 }
 
@@ -322,6 +326,7 @@ export type ChannelFirstVisitCellSummary = {
   authorLag: PercentileSummary | null
   authorLagP90: number | null
   targetChannelMatchedCount: number
+  prefetch?: ReturnType<typeof summarizePrefetchRuns>
   apiByPath: Record<string, ScenarioApiSummary>
   apiBodyBytes: FirstVisitBodyByteSummary
 }
@@ -415,7 +420,8 @@ export function classifyChannelFirstVisitRun(
 ): ChannelFirstVisitRunMetrics {
   const requireAuthorLookup = options.requireAuthorLookup ?? true
   const timelineCall = raw.apiCalls.find((c) => isFirstVisitTimelineCall(c) && c.start >= 0)
-  const timelineEndMs = timelineCall ? Number((timelineCall.start + timelineCall.duration).toFixed(2)) : null
+  const measuredPage = raw.prefetchEvidence?.pages.find(page => !page.aborted && page.headers !== null)
+  const timelineEndMs = measuredPage?.ended ?? (timelineCall ? Number((timelineCall.start + timelineCall.duration).toFixed(2)) : null)
 
   const authorCalls =
     raw.firstNamedRowMs !== null
@@ -459,6 +465,7 @@ export function classifyChannelFirstVisitRun(
     authorsEndMs,
     authorLag,
     apiCalls: raw.apiCalls,
+    ...(raw.prefetchEvidence && { prefetchEvidence: raw.prefetchEvidence }),
     timelineAndAuthorsBodyBytes: totalFirstVisitBodyBytes(raw.apiCalls),
   }
 }
@@ -662,6 +669,7 @@ export function summarizeChannelFirstVisitCell(
   const metEligible = runs.length > 0 && invalidRuns === 0
   const comparisonStatus: ScenarioComparisonStatus = metEligible ? 'eligible' : 'INCONCLUSIVE'
   const ineligibleReason = metEligible ? null : invalidRuns > 0 ? 'failed_runs' : 'no_valid_runs'
+  const prefetch = summarizePrefetchRuns(runs)
   const authorLag = summarizeOptionalNumbers(valid.map((r) => r.authorLag))
   return {
     scenario: 'channel-first-visit',
@@ -683,6 +691,7 @@ export function summarizeChannelFirstVisitCell(
     authorLag,
     authorLagP90: authorLag?.p90 ?? null,
     targetChannelMatchedCount: valid.filter((r) => r.targetChannelMatched).length,
+    ...(prefetch && { prefetch }),
     apiByPath: summarizeApiCallsByPath(valid),
     apiBodyBytes: summarizeFirstVisitBodyBytes(valid),
   }

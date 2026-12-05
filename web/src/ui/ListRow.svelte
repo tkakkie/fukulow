@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Attachment } from 'svelte/attachments'
   import type { Snippet } from 'svelte'
   import Badge from './Badge.svelte'
 
@@ -13,6 +14,7 @@
     mentionUnreadCount = 0,
     expanded,
     onclick,
+    buttonAttachment,
     children,
   }: {
     kind?: ListRowKind
@@ -23,6 +25,7 @@
     mentionUnreadCount?: number
     expanded?: boolean
     onclick?: () => void
+    buttonAttachment?: Attachment<HTMLButtonElement>
     children?: Snippet
   } = $props()
 
@@ -36,6 +39,7 @@
     aria-current={selected ? 'true' : undefined}
     aria-expanded={expanded}
     {onclick}
+    {@attach buttonAttachment}
   >
     <span class="ui-list-row__label">
       {marker} {name}

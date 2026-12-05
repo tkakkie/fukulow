@@ -50,7 +50,7 @@ it('main expiry leaves the active Topic window and sync cursor intact', async ()
   await c.topics.loadMain('A')
   expect(c.topicsApi.listTimeline.mock.calls.slice(-2)).toEqual([
     ['A', { history_generation: generation, as_of_seq: 10, before_position: 8 }],
-    ['A', { history_generation: generation }],
+    ['A', { history_generation: generation }, undefined, 'invalidation recovery'],
   ])
   expect(c.topics.get('A').main.asOfSeq).toBe(20)
   expect(c.topics.get('A').topic('T')).toEqual(topic)
@@ -111,7 +111,7 @@ it('refetches held main and Topic windows on Move and fences a late pre-Move pro
   c.listMessages.mockResolvedValueOnce(ok({ history_generation: generation, as_of_seq: 11, observed_seq: 11, messages: [moved, msg(10, 'T')], has_more: false }))
   c.handlers[0].onEvent({ ...moveEvent(11, 'id8'), destination_topic_id: 'T' })
   await flush()
-  expect(c.topicsApi.listTimeline).toHaveBeenLastCalledWith('A', { history_generation: generation })
+  expect(c.topicsApi.listTimeline).toHaveBeenLastCalledWith('A', { history_generation: generation }, undefined, 'invalidation recovery')
   expect(c.topicsApi.listTopics).toHaveBeenLastCalledWith('A', { history_generation: generation })
   expect(c.topicsApi.listTopicMessages).toHaveBeenLastCalledWith('A', 'T', { history_generation: generation })
   expect(c.topics.get('A').main.asOfSeq).toBe(11)

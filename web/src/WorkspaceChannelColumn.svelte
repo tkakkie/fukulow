@@ -69,6 +69,7 @@
     onsearchsubmit,
     onretrychannels,
     onselectchannel,
+    onchannelpointer,
     onselecttopic,
     onopenalltopics,
     oncreatechannel,
@@ -113,6 +114,7 @@
     onsearchinput?: (value: string) => void
     onsearchsubmit?: (value: string) => void
     onretrychannels?: () => void
+    onchannelpointer?: (id: string) => (() => void) | undefined
     onselectchannel: (id: string) => void
     onselecttopic?: (topicId: string) => void
     onopenalltopics?: (opener: HTMLElement | null) => void
@@ -204,6 +206,7 @@
     disabled={organizationUnavailable}
     channelListHeading={headingRef}
     onselect={onselectchannel}
+    {onchannelpointer}
     {onselecttopic}
     {onopenalltopics}
   />

@@ -442,6 +442,7 @@
   })
 
   $effect(() => {
+    if (route?.topicId || route?.panel?.startsWith('reply:') || route?.channelId === null) session.discardChannelPrefetch?.()
     workspace.syncSelection(
       channelListStatus,
       () => route,
@@ -640,7 +641,7 @@
     s.openChannel?.id === id
   const isDm = (id: string) => Boolean(dmState?.rows.some(row => row.identity.id === id))
 
-  const handleSelectChannel = createChannelSelection({
+  const selectChannel = createChannelSelection({
     getOrganizationId: () => currentOrganizationId,
     getSelectedId: () => s.selectedId,
     getNavigation: () => nav,
@@ -653,6 +654,11 @@
     getCurrentUnread: () => currentUnread,
     onCloseDrawer: () => { drawerOpen = false },
   })
+
+  const handleSelectChannel: typeof selectChannel = (id, result) => {
+    if (result) session.discardChannelPrefetch?.()
+    selectChannel(id, result)
+  }
 
   function handleOpenDm(member: string, renew = false) {
     return workspace.openDm(
@@ -1050,6 +1056,7 @@
         void channels.load()
       }}
       onselectchannel={handleSelectChannel}
+      onchannelpointer={session.prefetchChannel}
       onselecttopic={handleSelectTopic}
       onopenalltopics={(opener) => nav.navigate({ type: 'tab', tab: 'topics' }, opener)}
       oncreatechannel={handleCreateChannel}

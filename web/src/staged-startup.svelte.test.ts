@@ -1,7 +1,7 @@
 import { flushSync, mount, unmount } from 'svelte'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { channel, fakeNetwork, ok, record, settle } from './adapter-test-helpers.svelte'
-import { getInitialTimeline, getStartupChannels, CHANNEL_READ_ID_HEADER, type ChannelList, type DmChanges, type Identity, type InitialTimelineResponse, type Result } from './api'
+import { getInitialTimeline, getStartupChannels, CHANNEL_READ_ID_HEADER, type ChannelList, type DmChanges, type Identity, type InitialTimelineResponse, type Result, type TimelinePage } from './api'
 import type { StartupResponse } from './api-schema'
 import { sessionEndedMessage } from './auth'
 import { createAuth, type AuthDeps } from './auth.svelte'
@@ -10,6 +10,7 @@ import { channelsAdapter } from './channels.svelte'
 import { dmsAdapter } from './dms.svelte'
 import { dm } from './dm-test-helpers'
 import { createNavigation, type NavigationBrowser } from './navigation'
+import { createPassiveLatency } from './passive-latency'
 import { createSession } from './session'
 import { installMiniDom, queryFirst } from './svelte-dom-test-helpers'
 import { syncAdapter } from './sync.svelte'
@@ -83,6 +84,7 @@ function harness(route: string | null = null) {
   })
   const net = fakeNetwork()
   const options = net.options()
+  const prefetchLatency = createPassiveLatency()
   const listChannels = vi.fn<NonNullable<typeof options.unreadApi>['listChannels']>(async () => ok(list(['A'])))
   const loadTimeline = vi.fn(options.topicsApi!.listTimeline)
   const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response(JSON.stringify(identity.ok && identity.data), { status: 200, headers: { 'content-type': 'application/json' } }))
@@ -91,7 +93,7 @@ function harness(route: string | null = null) {
   const openSession = vi.fn<AuthDeps['openSession']>((selfId, onEnded, organizationId, _drafts, _onIdentity,
     initialRole, accountSignal, _initialCanCreateChannels, initialChannels, initialSelection) => {
     raw = createSession({
-      ...options, selfId, onEnded, organizationId, initialRole, accountSignal, initialChannels, ...initialSelection,
+      ...options, selfId, onEnded, organizationId, initialRole, accountSignal, initialChannels, prefetchLatency, ...initialSelection,
       sync: { ...options.sync, random: () => 0.5 }, channelsApi: undefined,
       topicsApi: { ...options.topicsApi!, listTimeline: loadTimeline },
       unreadApi: { ...options.unreadApi!, listChannels },
@@ -137,7 +139,7 @@ function harness(route: string | null = null) {
   }
   return {
     auth, net, me, core, l, t, loading, readStartup, readStartupTimeline, readInitialChannels, readInitialTimeline,
-    getOrganization, coreReady, openSession, listChannels, loadTimeline, navigation, fetch, renderWorkspace, dmChanges,
+    getOrganization, coreReady, openSession, listChannels, loadTimeline, navigation, fetch, renderWorkspace, dmChanges, prefetchLatency,
     get session() { return raw! },
     ready() { net.socket.onReady(); net.event({ type: 'activity_ready' }) },
     async close() {
@@ -223,6 +225,44 @@ it.each([null, 'A'])('renders and claims T before L and gates only the socket on
     h.ready()
     await settle()
     expect(performance.getEntriesByName('fukulow:startup:socket-ready')).toHaveLength(1)
+  } finally { await h.close() }
+})
+
+it('uses staged T for the startup Channel and one confirmed intent read for the next Channel', async () => {
+  const h = harness('A')
+  try {
+    h.listChannels.mockResolvedValue(ok(list(['A', 'B'])))
+    h.l.resolve(listOnly(['A', 'B'])); h.t.resolve(snapshot()); h.core.resolve()
+    await settle()
+    expect(h.openSession).not.toHaveBeenCalled()
+    h.me.resolve(identity)
+    await h.loading; await settle()
+    h.ready()
+    h.net.subscribed('A', watermark)
+    await settle()
+    for (let i = 0; i < 3; i++) h.prefetchLatency.observe(h.prefetchLatency.epoch, performance.now(), 80)
+    expect(h.session.prefetchChannel('A')).toBeUndefined()
+    expect(h.readStartupTimeline).toHaveBeenCalledOnce()
+    expect(h.readInitialTimeline).not.toHaveBeenCalled()
+    expect(h.loadTimeline).not.toHaveBeenCalled()
+
+    const page = deferred<Result<TimelinePage>>()
+    h.loadTimeline.mockReturnValueOnce(page.promise)
+    expect(h.session.prefetchChannel('B')).toBeTypeOf('function')
+    h.session.channels.select('B')
+    expect(h.net.subscribeCount('B')).toBe(0)
+    const t = snapshot('B')
+    if (!t.ok || !t.data.timeline) throw new Error('Missing Timeline fixture')
+    page.resolve(ok({ ...t.data.timeline.page, authors: t.data.timeline.authors }))
+    await settle()
+    expect(h.loadTimeline.mock.calls.map(([id, , , reason]) => [id, reason])).toEqual([['B', 'speculative']])
+    expect(h.net.subscribeCount('B')).toBe(1)
+    expect(h.session.topics.get('B').lines).toEqual([])
+    h.net.subscribed('B', watermark)
+    await settle()
+    expect(h.session.topics.get('B').lines).toHaveLength(1)
+    expect(h.readStartupTimeline).toHaveBeenCalledOnce()
+    expect(h.loadTimeline).toHaveBeenCalledOnce()
   } finally { await h.close() }
 })
 

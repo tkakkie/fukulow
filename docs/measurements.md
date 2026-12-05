@@ -61,10 +61,6 @@ Run `make load-signin` (`load/signin.ts`) with `SERVER_REF=9677ca6`. Shared Mac,
 
 From `server/` with local PostgreSQL and `ulimit -n 100000`, run `measure_idle_socket_rss_by_read_buffer` and `measure_reconnect_flood_subscribe_load`. Loopback clients share the process and RSS. Cap confirmation is open in #431. [Commands and record](../load/measurements-archive.md#websocket-socket-caps-frame-budget-and-read-buffer-196-a-2026-11-13-jst)
 
-## Light k6 run (#351)
-
-2026-11-19, `223a948`, k6 2.4.0, the 2.x baseline; not comparable with 1.x. Eight publishing Members, burst 10, refill 1/s. Three interleaved Mac runs per version: same counts (80 sends, 400 deliveries, no errors/429s), delivery p95 16.00–17.05 ms. [Record and reproduction](../load/measurements-archive.md#light-k6-run-k6-182-vs-240-597-2026-11-19-jst-mac)
-
 ## Sustained write throughput (#309)
 
 2026-11-13 JST, `6f95221` (before the send limiter). Four Members, 17-byte bodies, no subscribers. At 4,000 offered/s, 200 public Channels accepted 3,968/s at p95 21 ms and one hot Channel accepted 1,749/s at p95 68 ms. Evidence for the [write target](spec.md#performance-targets-first).

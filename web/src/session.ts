@@ -4,6 +4,9 @@ import { createNavigationTargets } from './navigation-targets'
 import { createSearchAnchor, SEARCH_WINDOW_LIMIT } from './search-anchor'
 import { createDefaultSearchSource } from './search-source'
 import * as api from './api'
+import { isForegroundOnline, observeOrganizationLatency } from './api-latency'
+import { createChannelPrefetch } from './channel-prefetch'
+import { createPassiveLatency, type PassiveLatency } from './passive-latency'
 import { createChannelAccess } from './channel-access'
 import { createChannelCreation } from './channel-creation'
 import { createChannelMembers } from './channel-members'
@@ -31,7 +34,7 @@ export async function startInitialChannels(organizationId: string, accountSignal
   const timeout = setTimeout(() => request.abort(), 10_000)
   try {
     return await api.listChannels(organizationId, undefined, signal, undefined,
-      markChannelsRead(fallback ? ['initial', 'startup-fallback'] : ['initial']))
+      markChannelsRead(fallback ? ['initial', 'startup-fallback'] : ['initial']), 'startup')
   } finally {
     clearTimeout(timeout)
   }
@@ -79,6 +82,7 @@ export type SessionOptions = {
   initialCanCreateChannels?: boolean
   onIdentity?: (identity: api.Identity) => void
   onIdentityInvalidated?: () => void
+  prefetchLatency?: PassiveLatency
   sync?: Partial<SyncOptions>
 }
 
@@ -88,6 +92,7 @@ export function createSession(options: SessionOptions) {
   let closed = false
   let closeSections: (() => void) | undefined
   const notifyEnded = createSessionEndReporter(() => {
+    stopPrefetch()
     closeSections?.()
     channelCreation.close()
     activity.close()
@@ -117,6 +122,28 @@ export function createSession(options: SessionOptions) {
   // These controllers report access through sync.reportAccess.
   const observeHistory = <T>(run: () => Promise<api.Result<T>>) => observeResponse(run)
   const channelAccess = createChannelAccess()
+  const latency = options.prefetchLatency ?? createPassiveLatency()
+  let accountRevision = 0
+  const prefetch = createChannelPrefetch({
+    gate: latency,
+    async load(id, generation, signal) {
+      const issued = accountRevision
+      const result = await (options.topicsApi
+        ? options.topicsApi.listTimeline(id, { history_generation: generation }, signal, 'speculative')
+        : api.listTimeline(organizationId, id, { history_generation: generation }, undefined, signal, 'speculative'))
+      // C6 can still end this Account after the Organization controller closes.
+      if (!result.ok && issued === accountRevision) reportAccess(result, history)
+      return result
+    },
+  })
+  const stopLatency = observeOrganizationLatency(organizationId, latency, () => prefetch.discard(), prefetch.backoff)
+  const stopPrefetch = () => {
+    options.accountSignal?.removeEventListener('abort', stopPrefetch)
+    prefetch.retire()
+    stopLatency()
+  }
+  options.accountSignal?.addEventListener('abort', stopPrefetch, { once: true })
+  const stopPrefetchAccess = channelAccess.subscribe(change => prefetch.discard(change.channelId))
   const channelRevokeListeners = new Set<(channelId: string) => void>()
   const activity = createActivity({
     kind: id => isDm(id) ? 'dm' : channels.isOrdinary(id) ? 'channel' : undefined,
@@ -165,7 +192,7 @@ export function createSession(options: SessionOptions) {
   const replySource = options.repliesApi ?? repliesApi(organizationId)
   const unreadSource = options.unreadApi ?? unreadApi(organizationId, () => history?.get().historyGeneration)
   const topicComposition = createTopicSync({ ...options.sync, activity, channelAccess, selfId: options.selfId, organizationId,
-    accountSignal: options.accountSignal,
+    accountSignal: options.accountSignal, prefetch,
     connectGate: options.connectGate ?? options.sync?.connectGate,
     isDm, isKnownOrdinary: id => isKnownOrdinary(id), initialTimeline: options.initialTimeline,
     onTimelineAuthors: options.onTimelineAuthors,
@@ -177,7 +204,9 @@ export function createSession(options: SessionOptions) {
       if (!closed && !unavailable) dms?.peerRefusal(channel, result)
     },
     topicsApi: {
-      listTimeline: (channel, query) => observeHistory(() => topicSource.listTimeline(channel, query)),
+      listTimeline: (channel, query, signal, reason) => observeHistory(() => reason
+        ? topicSource.listTimeline(channel, query, signal, reason)
+        : topicSource.listTimeline(channel, query)),
       listTopics: (channel, query, signal) => observeHistory(() => signal ? topicSource.listTopics(channel, query, signal) : topicSource.listTopics(channel, query)),
       getTopicSummary: (channel, topic, signal) => observeHistory(() => signal ? topicSource.getTopicSummary(channel, topic, signal) : topicSource.getTopicSummary(channel, topic)),
       listTopicMessages: (channel, topic, query) => observeHistory(() => topicSource.listTopicMessages(channel, topic, query)),
@@ -204,7 +233,7 @@ export function createSession(options: SessionOptions) {
   )
   const { topics } = topicComposition
   const { replies } = replyComposition
-  const { sync, unread } = createUnreadSync(
+  const { sync: unreadSync, unread } = createUnreadSync(
     {
       ...options.sync,
       channelAccess,
@@ -224,8 +253,15 @@ export function createSession(options: SessionOptions) {
     },
     { sync: replyComposition.sync, topics },
   )
-  const applyUnavailable = sync.unavailable
-  sync.unavailable = async () => reportOrganizationUnavailable()
+  const applyUnavailable = unreadSync.unavailable
+  const sync = { ...unreadSync,
+    unavailable: async () => reportOrganizationUnavailable(),
+    replaceSession(selfId: string) {
+      accountRevision++
+      latency.reset()
+      return unreadSync.replaceSession(selfId)
+    },
+  }
   const replyCounts = createReplyCounts(sync, { replies, topics }, {
     api: (channel, body, signal) => observeHistory(() => options.replyCountsApi ? options.replyCountsApi(channel, body, signal) : api.getReplyCounts(organizationId, channel, body, signal)),
     requestTimeoutMs: options.sync?.requestTimeoutMs, random: options.sync?.random, channelAccess,
@@ -396,6 +432,7 @@ export function createSession(options: SessionOptions) {
   function retireOrganization() {
     if (closed || unavailable) return false
     unavailable = true
+    stopPrefetch()
     channelCreation.close()
     activity.close(); capabilities.close()
     channels.close()
@@ -444,7 +481,10 @@ export function createSession(options: SessionOptions) {
   let openUnavailable = false
   const stopSync = sync.subscribe(() => {
     const state = sync.get()
-    if ((connection !== null && connection !== state.connection) || (connected && !state.connected)) sections.disconnected()
+    if ((connection !== null && connection !== state.connection) || (connected && !state.connected)) {
+      sections.disconnected()
+      latency.reset()
+    }
     connection = state.connection; connected = state.connected
     if (historyEpoch !== state.historyEpoch) {
       historyEpoch = state.historyEpoch
@@ -513,6 +553,7 @@ export function createSession(options: SessionOptions) {
     const id = channels.get().selectedId
     if (id === watched) return
     options.initialTimeline?.select(id)
+    prefetch.select(id)
     if (watched !== null) void sync.unwatch(watched)
     watched = id
     dms?.trackSelection(id)
@@ -538,6 +579,12 @@ export function createSession(options: SessionOptions) {
   return {
     sync, topics, replies, moveChain, replyCounts, unread, channels, channelCreation, sections, dms, navigationTargets, searchAnchor, searchSource,
     memberListAccess,
+    discardChannelPrefetch: () => prefetch.discard(),
+    prefetchChannel(id: string) {
+      if (closed || unavailable || options.accountSignal?.aborted ||
+        (!options.prefetchLatency && !isForegroundOnline()) || !prefetch.qualifies()) return
+      if (channels.isOrdinary(id)) return topicComposition.prefetchChannel(id)
+    },
     onChannelRevoked(listener: (channelId: string) => void) {
       channelRevokeListeners.add(listener)
       return () => { channelRevokeListeners.delete(listener) }
@@ -572,6 +619,7 @@ export function createSession(options: SessionOptions) {
     },
     close() {
       closed = true
+      stopPrefetch(); stopPrefetchAccess()
       channelCreation.close()
       stopActivity(); activity.close(); capabilities.close()
       navigationTargets.close(); replyCounts.close()
