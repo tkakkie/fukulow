@@ -548,7 +548,17 @@ test('read admission 503s require a known reason from the same request ID', asyn
     series[`http_${status}`] = { ...series.http_200, count: 1, sum: 1 };
     if (status === 503 || status === 0) {
       // A read timeout is explained only by the handler drop for the same request ID (#1321 §7).
-      if (status === 0) client.at = server.at;
+      if (status === 0) {
+        client.at = server.at;
+        // Only a timeout pairs with the drop, and the summary must count it.
+        const disagree = 'app request outcomes disagree with k6 for Channel list';
+        client.terminal = 'cancelled';
+        assert.ok(check().problems.includes(disagree));
+        client.terminal = 'timeout';
+        row.clientTimeouts--;
+        assert.ok(check().problems.includes(disagree));
+        row.clientTimeouts++;
+      }
       assert.deepEqual(check().problems, []);
       server.id = requestId(step, 'channels', 999);
       if (status === 503) assert.equal(aggregateStatusesAgree(capture.k6.requestOutcomes, capture.app.requests), true);
