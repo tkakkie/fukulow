@@ -6,7 +6,7 @@ import { resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { outsideCheckout } from './proxy-target.ts';
 import { bCommit, parseArgs, usage } from './pool-before-after-args.ts';
-import { generatorConfig, generatorSocketOptions, vuMarginSeconds } from './pool-before-after-config.ts';
+import { assertGeneratorVuCap, generatorMetadata } from './pool-before-after-config.ts';
 import { condition, minimumRows, planQuery, planReasons, statsQuery, statsReasons } from './pool-before-after-analyze.ts';
 import { plan, sequence as runSequence, settings, scope, timeoutNote, judgeAll, overall, rehearsalChecks, rehearsalForecast, validity, type Run, type Arm, type Counts } from './pool-before-after-summary.ts';
 import { assertDockerHeadroom } from './harness-core/host.ts';
@@ -23,6 +23,10 @@ if(existsSync(output)) throw new Error('Output directory already exists');
 if(process.version!=='v26.13.1') throw new Error('Use Node 26.13.1');
 const smoke=mode==='smoke';
 const rehearsal=mode==='rehearsal';
+const generatorPlan=generatorMetadata(smoke);
+assertGeneratorVuCap(generatorPlan.send,'send');
+if(!smoke) assertGeneratorVuCap(generatorPlan.mixed,'mixed');
+const generatorMemoryLimit=`${generatorPlan.budgetMiB}m`;
 const command=(file:string,args:string[],input?:string,env=process.env)=>execFileSync(file,args,{input,env,encoding:'utf8',maxBuffer:64*1024*1024,stdio:['pipe','pipe','pipe']}).trim();
 const B=command('git',['rev-parse','--verify',`${bCommit}^{commit}`]);
 let A:string|undefined;
@@ -72,8 +76,7 @@ try {
     memberArithmetic:'4000 Members; max 2000 sends/s / 4000 = 0.5 sends/s/Member; round robin returns every 2 s; default bucket burst 10, refill 1/s unchanged.',
     poolTimeouts:'Both: SQLx PoolTimedOut -> ApiError::from -> HTTP 500, ErrorBody.error="internal error"; stderr database operation failed: pool timed out while waiting for an open connection. Logs have no request ID, include background/late failures: per-request counts NOT EVALUATED. No server patches.',
     workload:'THROUGHPUT_SCENARIO=many equivalent: 200 public Channels, index % 200; Member index % 4000; no subscribers. Open arrival k6, each send step 60 s, 11 s drains; reader 2/s continuous including drains. Success latency includes drain, successful requests only.',
-    generator:{vuMarginSeconds,socketOptions:generatorSocketOptions,note:'Each arrival scenario reserves rate × (client timeout + VU margin) VUs. The exact-arrivals k6 build bounds scheduled ticks to each lane duration. Any drops invalidate; offered fraction >=95% (existing delivery tolerance).',
-      send:generatorConfig(smoke,false).scenarios,mixed:generatorConfig(smoke,true).scenarios},
+    generator:generatorPlan,
     sampling:'1 s /proc/1/stat CPU ticks (100 Hz, 100%=one core), /proc/1/status RSS; pg_stat_activity app-role client connections including idle and active separately; sampler excluded. Gaps >2.5 s or sampling errors invalidate.',
     node:process.version,machine:{platform:platform(),arch:arch(),release:release(),hostname:hostname(),cpus:cpus(),memory:totalmem()},
     dockerHeadroom:headroom,
@@ -221,7 +224,8 @@ try {
       sample();timer=setInterval(sample,1000);
       generatorName=`${project}-generator`;
       // Run as the host user: the 0700 fixture dir is unreadable to k6's default uid on Linux (#519).
-      generator=spawn('docker',['run','--rm','--name',generatorName,'--network',`${env.LOAD_PROJECT}_default`,...generatorSocketOptions,'--user',`${process.getuid!()}:${process.getgid!()}`,
+      generator=spawn('docker',['run','--rm','--name',generatorName,'--network',`${env.LOAD_PROJECT}_default`,...generatorPlan.socketOptions,
+        '--memory',generatorMemoryLimit,'--memory-swap',generatorMemoryLimit,'--user',`${process.getuid!()}:${process.getgid!()}`,
         '-v',`${resolve('.') }:/work:ro`,'-v',`${privateDir}:/fixture:ro`,'-w','/work',
         '-e','BASE_URL=http://app:8080','-e',`POOL_SMOKE=${smoke?'1':'0'}`,'-e',`POOL_SCENARIO=${cell.scenario}`,k6Id,'run','load/pool-before-after-load.ts'],{env,stdio:['ignore','pipe','pipe']});
       // POOL_RESULT is parsed from stdout alone so stderr chunks can never split it.

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { generatorConfig, generatorSocketOptions } from './pool-before-after-config.ts';
+import { assertGeneratorVuCap, deriveVuCap, generatorConfig, generatorMetadata, generatorSocketOptions } from './pool-before-after-config.ts';
 
 test('no scenario preallocates fewer VUs than origin/main', () => {
   // Verified from origin/main:load/pool-before-after-load.ts for PR #570.
@@ -14,65 +14,72 @@ test('no scenario preallocates fewer VUs than origin/main', () => {
   }
 });
 
-test('every arrival lane preallocates enough VUs for the full 10-second timeout plus margin', () => {
+test('the memory cap subtracts fixed RSS and floors the remaining budget', () => {
+  assert.equal(deriveVuCap(4096,128,1.5),2645);
+});
+
+test('step limits respect timeout demand and preallocate steady-state VUs', () => {
   for (const smoke of [false,true]) for (const mixed of [false,true]) {
     const {lanes,scenarios} = generatorConfig(smoke,mixed);
     for (const lane of lanes) {
       const config = scenarios[lane.name];
-      assert.equal(config.preAllocatedVUs,lane.rate*11);
-      assert.equal(config.maxVUs,config.preAllocatedVUs);
+      assert.ok(config.maxVUs <= lane.rate*11);
+      const steadyState = lane.exec === 'reader' ? 22 : lane.exec === 'send' ? Math.max(lane.rate,100) : lane.rate;
+      assert.equal(config.preAllocatedVUs,Math.min(steadyState,config.maxVUs));
       // The executor patch uses whole-nanosecond ticks. All fixed rates divide one second.
       assert.equal(1_000_000_000%lane.rate,0);
     }
   }
-  assert.deepEqual([1,2,3,4].map(i=>generatorConfig(false,true).scenarios[`step_${i}_send`].maxVUs),
-    [2750,5500,11000,22000]);
+  const smokeSend = generatorConfig(true,false).scenarios;
+  assert.equal(smokeSend.step_1_send.maxVUs,550);
 });
 
-test('the continuous reader reserves its own pool even while every mixed lane is saturated', () => {
-  const send = generatorConfig().scenarios.reader;
-  const mixed = generatorConfig(false,true).scenarios.reader;
-  assert.deepEqual(mixed,send);
-  assert.equal(mixed.preAllocatedVUs,22);
-  // At 2/s, a 5.5-second response can occupy 11 VUs. A full 10-second timeout can occupy 20.
-  assert.ok(mixed.preAllocatedVUs>20);
+test('the mixed step splits its cap proportionally after reserving the continuous reader', () => {
+  const {vuCap,send,mixed} = generatorMetadata(false);
+  assert.deepEqual(mixed.reader,send.reader);
+  assert.equal(mixed.reader.preAllocatedVUs,22);
+  assert.equal(mixed.reader.maxVUs,22);
+  const available = vuCap - 22;
+  const shares = [mixed.step_4_send.maxVUs,mixed.step_4_reads.maxVUs,mixed.step_4_signin.maxVUs];
+  assert.equal(shares.reduce((sum,share) => sum + share,0),available);
+  const ideal = [2000,500,20].map(rate => rate * available / 2520);
+  assert.ok(shares.every((share,index) => Math.abs(share - ideal[index]) < 1));
+  assert.deepEqual(shares,[3456,864,34]);
+  assert.equal(send.step_1_send.maxVUs,2750);
+  assert.equal(send.step_4_send.maxVUs,available);
 });
 
-type Scenarios = ReturnType<typeof generatorConfig>['scenarios'];
-
-// Compute the planned peak over duration + gracefulStop, processing equal-time
-// events in scenario order (startTime, then name). This does not assert when
-// k6 actually initializes or releases VUs at a step boundary.
-function peakPlannedVUs(scenarios:Scenarios) {
-  const ordered = Object.entries(scenarios).sort(([an,a],[bn,b])=>
-    parseFloat(a.startTime)-parseFloat(b.startTime) || an.localeCompare(bn));
-  const events = ordered.flatMap(([,s],order)=>[
-    {time:parseFloat(s.startTime),delta:s.preAllocatedVUs,order},
-    {time:parseFloat(s.startTime)+parseFloat(s.duration)+parseFloat(s.gracefulStop),delta:-s.preAllocatedVUs,order},
-  ]).sort((a,b)=>a.time-b.time || a.order-b.order);
-  let current=0,peak=0;
-  for (const event of events) { current+=event.delta;peak=Math.max(peak,current); }
-  assert.equal(current,0);
-  return peak;
-}
-
-test('peak initialized VUs are bounded for smoke/formal send/mixed execution plans', () => {
-  for (const smoke of [true,false]) for (const mixed of [false,true]) {
-    const {scenarios} = generatorConfig(smoke,mixed);
-    const peak = peakPlannedVUs(scenarios);
-    assert.equal(peak, (smoke?50:2000)*11+(mixed?520*11:0)+22);
-    assert.ok(peak<65536);
-    assert.ok(peak<65535-1024+1);
+test('smoke and formal plans pass the concurrent maxVUs guard and fit the socket limits', () => {
+  for (const smoke of [true,false]) {
+    const {vuCap,send,mixed} = generatorMetadata(smoke);
+    assert.doesNotThrow(() => assertGeneratorVuCap(send,'send'));
+    assert.doesNotThrow(() => assertGeneratorVuCap(mixed,'mixed'));
+    assert.ok(vuCap<65536);
+    assert.ok(vuCap<65535-1024+1);
   }
   assert.deepEqual(generatorSocketOptions,['--ulimit','nofile=65536:65536',
     '--sysctl','net.ipv4.ip_local_port_range=1024 65535']);
 });
 
-test('peak calculation includes graceful-stop overlaps rather than only active arrivals', () => {
+test('the startup guard rejects maxVUs oversubscription during a graceful-stop overlap', () => {
   const {scenarios} = generatorConfig(false,false);
   // Moving step 4 one second earlier creates a real overlap with step 3's drain.
   scenarios.step_4_send.startTime='212s';
-  assert.equal(peakPlannedVUs(scenarios),11000+22000+22);
+  assert.throws(() => assertGeneratorVuCap(scenarios,'send'),
+    /Generator send plan exceeds VU cap at 212s: concurrent maxVUs \d+ > \d+/);
+});
+
+test('generator metadata serializes the memory model, budget and actual per-scenario shares', () => {
+  const metadata = JSON.parse(JSON.stringify(generatorMetadata(false)));
+  assert.equal(metadata.budgetMiB,4096);
+  assert.equal(metadata.measuredFixedMiB,77.846);
+  assert.equal(metadata.measuredMiBPerVu,0.801198);
+  assert.equal(metadata.headroomMiB,512);
+  assert.equal(metadata.vuCap,4376);
+  assert.equal(metadata.vuCap,deriveVuCap(metadata.budgetMiB - metadata.headroomMiB,
+    metadata.measuredFixedMiB,metadata.measuredMiBPerVu));
+  assert.deepEqual(metadata.send,generatorConfig(false,false).scenarios);
+  assert.deepEqual(metadata.mixed,generatorConfig(false,true).scenarios);
 });
 
 test('measured schedules, drains, rates and executors remain unchanged with no warm-up', () => {

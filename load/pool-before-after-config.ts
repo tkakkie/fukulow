@@ -4,9 +4,41 @@ export const vuMarginSeconds = 1;
 export const generatorSocketOptions = ['--ulimit', 'nofile=65536:65536',
   '--sysctl', 'net.ipv4.ip_local_port_range=1024 65535'];
 
+export function deriveVuCap(budgetMiB: number, fixedMiB: number, miBPerVu: number) {
+  return Math.floor((budgetMiB - fixedMiB) / miBPerVu);
+}
+
+const budgetMiB = 4096;
+// Mac diagnostic fit of peak k6 RSS at 500, 2,000 and 5,000 busy VUs.
+const measuredFixedMiB = 77.846;
+const measuredMiBPerVu = 0.801198;
+// Allow for container charges beyond k6 RSS and variance on the Ubuntu host.
+const headroomMiB = 512;
+const generatorMemory = {
+  budgetMiB,measuredFixedMiB,measuredMiBPerVu,headroomMiB,
+  vuCap:deriveVuCap(budgetMiB - headroomMiB,measuredFixedMiB,measuredMiBPerVu),
+};
+
+const vuDemand = (rate: number) => Math.ceil(rate * (settings.timeoutSeconds + vuMarginSeconds));
+
+function allocateStepVUs(demands: number[], available: number) {
+  const total = demands.reduce((sum, demand) => sum + demand, 0);
+  if (total <= available) return demands;
+
+  const shares = demands.map((demand, index) => {
+    const numerator = available * demand;
+    return {index, vus:Math.floor(numerator / total), remainder:numerator % total};
+  });
+  // Assign whole VUs by largest remainder, favoring lane order on ties.
+  const remaining = available - shares.reduce((sum, share) => sum + share.vus, 0);
+  const ranked = [...shares].sort((a,b) => b.remainder - a.remainder || a.index - b.index);
+  for (const share of ranked.slice(0, remaining)) share.vus++;
+  return shares.map(share => share.vus);
+}
+
 export function generatorConfig(smoke = false, mixed = false) {
   const steps = plan(smoke);
-  const lanes = steps.flatMap(step => [
+  const stepLanes = steps.map(step => [
     {name:`${step.name}_send`,rate:step.rate,seconds:step.seconds,start:step.startSeconds,exec:'send'},
     ...(mixed ? [
       {name:`${step.name}_reads`,rate:settings.readRate,seconds:step.seconds,start:step.startSeconds,exec:'reads'},
@@ -15,13 +47,47 @@ export function generatorConfig(smoke = false, mixed = false) {
   ]);
   const drainSeconds = settings.timeoutSeconds + 1;
   const duration = steps.at(-1)!.startSeconds + steps.at(-1)!.seconds + drainSeconds;
-  lanes.push({name:'reader',rate:settings.otherOrganizationRate,seconds:duration,start:0,exec:'reader'});
+  const reader = {name:'reader',rate:settings.otherOrganizationRate,seconds:duration,start:0,exec:'reader'};
+  const readerVUs = vuDemand(reader.rate);
+  const shares = Object.fromEntries(stepLanes.flatMap(group => {
+    const caps = allocateStepVUs(group.map(l => vuDemand(l.rate)), generatorMemory.vuCap - readerVUs);
+    return group.map((l,i) => [l.name, caps[i]] as const);
+  }));
+  const lanes = [...stepLanes.flat(), reader];
   const scenarios = Object.fromEntries(lanes.map(l => {
-    // k6 starts allocating new VUs only after an arrival drops. Reserve the full
-    // timeout budget before starting, including for the reader's separate pool.
-    const maxVUs = Math.ceil(l.rate * (settings.timeoutSeconds + vuMarginSeconds));
+    const maxVUs = l.name === reader.name ? readerVUs : shares[l.name];
+    // Growth follows a dropped arrival in k6. Preallocate the reader's full
+    // reservation so the main workload cannot disrupt its evidence this way.
+    const steadyStateVUs = l.exec === 'send' ? Math.max(l.rate, 100) : l.rate;
+    const preAllocatedVUs = l.name === reader.name ? readerVUs : Math.min(steadyStateVUs, maxVUs);
     return [l.name, {executor:'constant-arrival-rate' as const,rate:l.rate,timeUnit:'1s',duration:`${l.seconds}s`,
-      startTime:`${l.start}s`,exec:l.exec,preAllocatedVUs:maxVUs,maxVUs,gracefulStop:`${drainSeconds}s`}];
+      startTime:`${l.start}s`,exec:l.exec,preAllocatedVUs,maxVUs,gracefulStop:`${drainSeconds}s`}];
   }));
   return {lanes,duration,scenarios};
+}
+
+type GeneratorScenarios = ReturnType<typeof generatorConfig>['scenarios'];
+
+export function assertGeneratorVuCap(scenarios: GeneratorScenarios, planName: string) {
+  const scheduled = Object.values(scenarios).map(scenario => {
+    const start = parseFloat(scenario.startTime);
+    return {start,end:start + parseFloat(scenario.duration) + parseFloat(scenario.gracefulStop),maxVUs:scenario.maxVUs};
+  });
+  // The total can increase only when a scenario starts. A scenario occupies
+  // its reservation through graceful stop, with the end instant excluded.
+  for (const {start} of scheduled) {
+    const active = scheduled.filter(s => s.start <= start && start < s.end);
+    const total = active.reduce((sum, s) => sum + s.maxVUs, 0);
+    if (total > generatorMemory.vuCap) {
+      throw new Error(`Generator ${planName} plan exceeds VU cap at ${start}s: concurrent maxVUs ${total} > ${generatorMemory.vuCap}`);
+    }
+  }
+}
+
+export function generatorMetadata(smoke: boolean) {
+  return {
+    ...generatorMemory,vuMarginSeconds,socketOptions:generatorSocketOptions,
+    note:'The other-Organization reader reserves its full timeout demand. Step lanes share the remaining VUs in proportion to their timeout demand. The exact-arrivals build bounds scheduled ticks to each lane duration. Any drops invalidate; offered fraction >=95% (existing delivery tolerance).',
+    send:generatorConfig(smoke,false).scenarios,mixed:generatorConfig(smoke,true).scenarios,
+  };
 }
