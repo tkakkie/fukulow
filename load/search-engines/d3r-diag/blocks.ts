@@ -7,6 +7,7 @@ import type { Fixture } from './fixture.ts';
 import { type Cell } from './plan.ts';
 import { transaction, withPsql, type Query, type Timeout } from './psql.ts';
 import { delta, statSnapshot, type Stats } from './stats.ts';
+import { rollbackV4, V4SqlError, v4Statement } from './v4.ts';
 import { selectionSql, type Pages } from './variants.ts';
 
 export type Sample = {outcome: 'completed' | 'search_timeout' | '> 60 s'; ms: number | null;
@@ -30,10 +31,16 @@ export function statementResult(output: string, timeout: Timeout, guardFired: bo
 }
 
 async function take(query: Query, fixture: Fixture, statement: string, timeout: Timeout, pid: number,
-  explain?: {timing: boolean; standalone?: boolean}, setup = ''): Promise<Sample> {
+  explain?: {timing: boolean; standalone?: boolean}, setup = '', v4 = false): Promise<Sample> {
   const before = await statSnapshot(query);
   // Block T uses a cancel guard while keeping statement_timeout disabled.
-  await query(transaction(fixture, timeout === 'guard' ? 'none' : timeout) + '\n' + setup);
+  const begin = transaction(fixture, timeout === 'guard' ? 'none' : timeout);
+  if (v4) {
+    await query(begin);
+    if (setup) await v4Statement(query, setup);
+  } else {
+    await query(begin + '\n' + setup);
+  }
   const started = performance.now();
   const sql = explain ? `EXPLAIN (ANALYZE, BUFFERS, TIMING ${explain.timing ? 'ON' : 'OFF'}, FORMAT JSON) ${statement}` : statement;
   let guardFired = false;
@@ -59,6 +66,10 @@ ${sql};
   }
   if (cancelError) throw cancelError;
   const wallMs = performance.now() - started;
+  const state = output.split('\n').at(-1);
+  if (v4 && state !== '00000' && !(state === '57014' && (timeout === 'production' || guardFired))) {
+    await rollbackV4(query, state, true);
+  }
   const {outcome, ms, body} = statementResult(output, timeout, guardFired);
   await query(outcome === 'completed' ? 'COMMIT;' : 'ROLLBACK;');
   const stats = delta(before, await statSnapshot(query));
@@ -77,9 +88,10 @@ async function ready(query: Query, io: boolean) {
 }
 
 export async function runBlock(fixture: Fixture, pages: Pages, cell: Cell, datum: CensusQuery, block: 'P' | 'A' | 'T',
-  warmSelection: boolean) {
-  return withPsql(fixture, async query => {
+  warmSelection: boolean, checkBackend: (postmaster: string) => void) {
+  const measure = async (query: Query) => {
     const {pid, postmaster} = await ready(query, block !== 'P');
+    checkBackend(postmaster);
     const exec = execute(fixture, datum.scope, datum.tokens, datum.ranked, cell.variant, datum.chosen[16384]);
     const production: Sample[] = [];
     const warmOff: Sample[] = [];
@@ -87,15 +99,16 @@ export async function runBlock(fixture: Fixture, pages: Pages, cell: Cell, datum
     let cold: Sample | undefined;
     let selection: Sample | undefined;
     const timeout = block === 'P' ? 'production' : block === 'T' ? 'guard' : 'none';
+    const v4 = cell.variant === 'V4';
     const prep = prepare(pages[cell.variant], cell.variant);
     if (block === 'P') {
-      for (let n = 0; n < 4; n++) production.push(await take(query, fixture, exec, timeout, pid, undefined, n === 0 ? prep : ''));
+      for (let n = 0; n < 4; n++) production.push(await take(query, fixture, exec, timeout, pid, undefined, n === 0 ? prep : '', v4));
     } else {
-      cold = await take(query, fixture, exec, timeout, pid, {timing: true}, prep);
+      cold = await take(query, fixture, exec, timeout, pid, {timing: true}, prep, v4);
     }
     if (block === 'T' || block === 'P' && cell.p1394) {
-      for (let n = 0; n < 3; n++) warmOff.push(await take(query, fixture, exec, timeout, pid, {timing: false}));
-      warmOn = await take(query, fixture, exec, timeout, pid, {timing: true});
+      for (let n = 0; n < 3; n++) warmOff.push(await take(query, fixture, exec, timeout, pid, {timing: false}, '', v4));
+      warmOn = await take(query, fixture, exec, timeout, pid, {timing: true}, '', v4);
     }
     const prepared = await preparedFacts(query);
     if (block === 'A' && warmSelection) {
@@ -105,7 +118,18 @@ ${prepare(selectionSql(pages, 'V1'), 'V1')}`);
         execute(fixture, datum.scope, datum.tokens, datum.ranked, 'V1'), 'none', pid, {timing: true, standalone: true});
     }
     return {production, warmOff, warmOn, cold, selection, postmaster, prepared};
+  };
+  const {result, dockerExecWallMs} = await withPsql(fixture, async query => {
+    try {
+      return await measure(query);
+    } catch (error) {
+      // Verify the psql exit before letting the caller exclude V4.
+      if (error instanceof V4SqlError) return error;
+      throw error;
+    }
   });
+  if (result instanceof V4SqlError) throw result;
+  return {result, dockerExecWallMs};
 }
 export type Block = Awaited<ReturnType<typeof runBlock>>;
 

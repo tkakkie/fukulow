@@ -18,15 +18,17 @@ import { withPsql } from './psql.ts';
 import { report1394 } from './report-1394.ts';
 import { report1395 } from './report-1395.ts';
 import { verifyRun } from './run-validity.ts';
+import { checkedSession, sessionStatus } from './session-status.ts';
 import { visibility } from './stats.ts';
+import { v4Availability, type V4Status } from './v4.ts';
 import { clean, stableVisibility, validExactness } from './validity.ts';
 import { buildPages, checkout, sourcePin } from './variants.ts';
 
 const sha = (text: string) => createHash('sha256').update(text).digest('hex');
 const notice = {label: 'DIAGNOSTIC', 1394: 'NOT EVALUATED', 1395: 'NOT EVALUATED'};
 type FrozenCensus = Census & {fixtureHash: string; sourcePin: string; planHashes: typeof planHashes;
-  v4: 'eligible' | 'NOT RUN'; feasibility: Awaited<ReturnType<typeof v4Feasibility>>};
-type Preparation = {stage: string; status: string; fixtureHash: string; queryHash: string; head: string};
+  v4: V4Status['status']; v4Disposition?: V4Status; feasibility: Awaited<ReturnType<typeof v4Feasibility>>};
+type Preparation = {stage: string; status: string; fixtureHash: string; queryHash: string; head: string; v4Disposition?: V4Status};
 
 async function main() {
   const {values: options} = parseArgs({options: {
@@ -52,9 +54,14 @@ async function main() {
   let fixtureHash = '';
   let head = '';
   let queryHash = '';
-  const status = (state: string) => ({...notice, stage: mode, status: state, fixtureHash, queryHash, head});
+  const v4 = v4Availability(disposition => output.event({kind: 'variant-exclusion', variant: 'V4', ...disposition}));
+  const status = (state: string) => ({
+    ...notice, stage: mode, status: state, fixtureHash, queryHash, head, v4Disposition: v4.status,
+  });
+  const failed = sessionStatus(false, false);
+  const failedRun = {...failed, ...failed.issueValidity};
   // The initial artifact survives a process failure or an interrupted run.
-  output.save('status.json', status('INVALID'));
+  output.save('status.json', {...status('INVALID'), ...(mode === 'run' ? failedRun : {})});
   try {
     output.save('plan.json', checkPlan());
     fixtureHash = sha(readFileSync(options.fixture, 'utf8'));
@@ -74,9 +81,12 @@ async function main() {
 
     if (mode === 'census') {
       const data = await census(fixture);
-      const feasibility = await v4Feasibility(fixture, built, data);
-      const v4 = feasibility.every(check => check.ok) ? 'eligible' : 'NOT RUN';
-      const frozen: FrozenCensus = {...data, v4, feasibility, fixtureHash, sourcePin, planHashes};
+      const feasibility = await v4Feasibility(fixture, built, data, v4);
+      if (v4.eligible && feasibility.some(check => !check.ok)) {
+        v4.exclude({status: 'NOT RUN', reason: 'V4 driver differs from V1 in the census'});
+      }
+      const frozen: FrozenCensus = {...data, v4: v4.status.status, v4Disposition: v4.status,
+        feasibility, fixtureHash, sourcePin, planHashes};
       output.save('queries.json', frozen);
       assert.ok(feasibility.every(check => check.expected === check.v1), 'Census winner differs from V1 SQL');
       const end = visibility(fixture);
@@ -97,25 +107,32 @@ async function main() {
     assert.deepEqual(data.planHashes, planHashes);
     assert.ok(data.feasibility.every(check => check.expected === check.v1));
     assert.equal(data.v4, data.feasibility.every(check => check.ok) ? 'eligible' : 'NOT RUN');
-    const planned = cells().filter(cell => !data.empty.includes(cell.query) && (data.v4 === 'eligible' || cell.variant !== 'V4'));
+    if (data.v4 === 'NOT RUN') {
+      const disposition = data.v4Disposition;
+      v4.exclude(disposition?.status === 'NOT RUN' ? disposition : {status: 'NOT RUN', reason: 'Excluded by census feasibility'});
+    }
+    if (mode === 'run') {
+      assert.ok(options['preflight-report'], 'Use --preflight-report with a completed preflight status.json');
+      const previous = JSON.parse(readFileSync(options['preflight-report'], 'utf8')) as Preparation;
+      assert.deepEqual([previous.stage, previous.status, previous.fixtureHash, previous.queryHash, previous.head],
+        ['preflight', 'completed', fixtureHash, queryHash, head], 'Preflight did not pass for these inputs');
+      if (v4.eligible && previous.v4Disposition?.status === 'NOT RUN') v4.exclude(previous.v4Disposition);
+    }
+    const planned = cells().filter(cell => !data.empty.includes(cell.query) && (v4.eligible || cell.variant !== 'V4'));
     const actualOrder = schedule(planned).map(cycle => cycle.filter(e => e.kind === 'cell' || !data.empty.includes(e.query)));
-    output.save('order.json', {seed, queryHash, omittedClasses: data.empty, v4: data.v4, cycles: actualOrder});
+    output.save('order.json', {seed, queryHash, omittedClasses: data.empty, v4: v4.status.status, cycles: actualOrder});
     output.save('queries.json', data);
 
-    const context = measurement(fixture, built, data, lock.session, output);
+    const context = measurement(fixture, built, data, lock.session, output, v4);
     const controls: ExactnessRecord[] = [];
     let phase: {status: string; reason?: string} = {status: 'NOT RUN'};
     try {
       if (mode === 'preflight') {
         await preflight(context, planned, data);
       } else {
-        assert.ok(options['preflight-report'], 'Use --preflight-report with a completed preflight status.json');
-        const previous = JSON.parse(readFileSync(options['preflight-report'], 'utf8')) as Preparation;
-        assert.deepEqual([previous.stage, previous.status, previous.fixtureHash, previous.queryHash, previous.head],
-          ['preflight', 'completed', fixtureHash, queryHash, head], 'Preflight did not pass for these inputs');
         const capacity = cloneCapacity(fixture, fixtureFacts.databaseBytes);
         output.event({kind: 'phase-v-capacity', ...capacity});
-        await exactness(fixture, built, data, data.v4 === 'eligible', record => {
+        await exactness(fixture, built, data, v4, record => {
           controls.push(record);
           output.event({kind: 'exactness', ...record, ok: validExactness(record)});
         });
@@ -146,10 +163,10 @@ async function main() {
           requiredFingerprints.every(id => planned.some(cell => cellId(cell) === id)), requiredFingerprints, false);
         const scheduledCells = actualOrder.map(cycle => cycle.filter(entry => entry.kind === 'cell'));
         verifyRun(context, scheduledCells, ['T1', 'L1'].filter(id => !data.empty.some(empty => id === empty)),
-          data.mQualified, 'W1');
-        if (context.checks.every(check => check.ok || check.issue === 1395)) {
+          data.mQualified, 'W1', v4.eligible);
+        if (checkedSession(context.checks).issueValidity[1394] === 'VALID') {
           phase = await phaseV(context, fixture, planned, capacity.sufficient, output);
-          if (phase.status === 'completed') verifyRun(context, scheduledCells, [], data.mQualified, 'V');
+          if (phase.status === 'completed') verifyRun(context, scheduledCells, [], data.mQualified, 'V', v4.eligible);
         }
       }
     } finally {
@@ -162,21 +179,33 @@ async function main() {
         output.save('validity.json', context.checks);
       }
     }
-    const valid = context.checks.every(check => check.ok);
+    const summary = checkedSession(context.checks);
     if (mode === 'run') {
-      output.save('report.json', {label: notice.label, phaseV: phase, valid, omittedClasses: data.empty, v4: data.v4,
-        exactness: Object.fromEntries(Object.keys(built).map(variant => [variant, {
-          ok: controls.filter(c => c.variant === variant && c.verdict === 'OK').length,
-          diff: controls.filter(c => c.variant === variant && c.verdict === 'DIFF').length,
-        }])),
-        1394: report1394(context.records, controls, context.isolated, context.checks.every(check => check.ok || check.issue === 1395)),
-        1395: report1395(context.records, valid)});
+      const issue1394 = report1394(context.records, controls, context.isolated, summary.issueValidity[1394] === 'VALID',
+        data.empty, v4.status);
+      const issue1395 = report1395(context.records, summary.issueValidity[1395] === 'VALID');
+      output.save('report.json', {label: notice.label, ...summary, phaseV: phase, omittedClasses: data.empty,
+        v4: v4.status.status, v4Disposition: v4.status,
+        exactness: Object.fromEntries(Object.keys(built).map(variant => [variant,
+          variant === 'V4' && !v4.eligible ? v4.status : {
+            ok: controls.filter(c => c.variant === variant && c.verdict === 'OK').length,
+            diff: controls.filter(c => c.variant === variant && c.verdict === 'DIFF').length,
+          }])),
+        1394: issue1394, 1395: issue1395});
+      output.save('status.json', {...status(summary.status), ...summary, 1394: issue1394.verdict, 1395: issue1395.verdict});
+    } else {
+      output.save('status.json', status(summary.status));
     }
-    output.save('status.json', status(valid ? 'completed' : 'INVALID'));
-    if (!valid) process.exitCode = 1;
+    process.exitCode = summary.exitCode;
   } catch (error) {
-    output.event({kind: 'failure', ok: false, message: String(error)});
-    output.save('status.json', {...status('INVALID'), error: String(error)});
+    const message = String(error);
+    output.event({kind: 'failure', status: 'INVALID', ok: false, message});
+    output.save('status.json', {...status('INVALID'), ...(mode === 'run' ? failedRun : {}), error: message});
+    if (mode === 'run') {
+      output.save('report.json', {label: notice.label, ...failed,
+        1394: {verdict: failed.issueValidity[1394]}, 1395: {verdict: failed.issueValidity[1395]},
+        v4Disposition: v4.status, error: message});
+    }
     throw error;
   }
 }

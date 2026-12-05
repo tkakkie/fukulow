@@ -49,10 +49,10 @@ export function report1395(runs: CellRun[], valid: boolean) {
     const y = row.timing.coldProduction.median;
     return input === null || y === null ? [] : [{x: input, y}];
   });
-  return {verdict: valid ? 'DIAGNOSTIC' : 'NOT EVALUATED', tables, margins,
+  return {verdict: valid ? 'DIAGNOSTIC' : 'INVALID', tables, margins,
     matching: valid ? scopes.map(scope => ({scope, ...earliest(primary.flatMap(row => {
       if (row.scope !== scope || !row.label.startsWith('M-') || row.risk === 'NOT EVALUATED') return [];
-      return [{level: Number(row.label.slice(3)), risk: row.risk}];
+      return [{level: row.gramTotal, risk: row.risk}];
     }))})) : 'NOT EVALUATED',
     nearMissAndRare: primary.filter(row => /^[NR]-/.test(row.label)).map(({label, scope, risk}) => ({label, scope, risk})),
     fits: {blocksRead: linearFit(points(row => row.blocksRead)),

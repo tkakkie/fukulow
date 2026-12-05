@@ -26,11 +26,13 @@ export async function preflight(context: Measurement, list: Cell[], census: Cens
   for (const cell of p) {
     const measured = await context.measure(cell, 'P', 1, 'W1');
     if (cell.variant === 'V2') {
+      assert.ok(measured);
       context.check('V2 skips term counts for one candidate',
         measured.data.warmOff.every(sample => sample.facts?.counters.selection === 0));
     }
   }
   const a = await context.measure(required(find('T1', 224, 'V1'), 'Block A'), 'A', 1, 'W1');
+  assert.ok(a);
   const known = a.data.selection;
   context.check('Warm pg_statio delta matches known standalone selection',
     !!known?.facts && knownDelta(known.stats, known.facts), known?.stats);

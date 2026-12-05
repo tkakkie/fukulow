@@ -3,14 +3,17 @@ import { cellId, type Cell } from './plan.ts';
 import { keyOf } from './records.ts';
 import { allPresent, coldReads, sufficientM } from './validity.ts';
 
-export function verifyRun(context: Measurement, schedule: {kind: 'cell'; cell: Cell}[][], coldQueries: string[],
-  mQualified: number, phase: 'W1' | 'V') {
+export function verifyRun(context: Pick<Measurement, 'check' | 'records' | 'isolated'>,
+  schedule: {kind: 'cell'; cell: Cell}[][], coldQueries: string[],
+  mQualified: number, phase: 'W1' | 'V', includeV4: boolean) {
+  const included = (cell: Cell) => includeV4 || cell.variant !== 'V4';
   const planned = schedule.flatMap((cycle, i) => cycle.flatMap(({cell}) => {
+    if (!included(cell)) return [];
     if (phase === 'V') return !cell.a || cell.query === 'T4a' ? [] :
       ['P', 'A'].map(block => `V/${i + 1}/${cellId(cell)}/${block}`);
     return ['P', ...(cell.a ? ['A'] : []), ...(cell.t1395 ? ['T'] : [])].map(block => `W1/${i + 1}/${cellId(cell)}/${block}`);
   }));
-  const records = context.records.filter(record => record.phase === phase);
+  const records = context.records.filter(record => record.phase === phase && included(record.cell));
   const observed = records.map(keyOf);
   context.check(`No missing or duplicate run blocks (${phase})`, allPresent(planned, observed), {planned, observed}, false);
   const cold: Record<string, number[]> = {};

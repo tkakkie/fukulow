@@ -1,8 +1,9 @@
 import type { Sample } from './blocks.ts';
 import type { ExactnessRecord } from './exactness.ts';
-import { cellId } from './plan.ts';
+import { cellId, type QueryId } from './plan.ts';
 import { summarize, type CellRun } from './records.ts';
 import { median } from './validity.ts';
+import type { V4Status } from './v4.ts';
 import { a1, a2, dominant1394, effectiveness, exact, heapMaterial, material, noRegression,
   recommend, selectionCost, type CandidateVariant } from './verdict-1394.ts';
 
@@ -33,13 +34,17 @@ function selection(samples: Sample[]) {
     heapFetches: median(shares.map(s => s.heapFetches)), separateIndexAndHeapTime: 'NOT EVALUATED'};
 }
 
-export function report1394(runs: CellRun[], controls: ExactnessRecord[], standalone: Record<string, Sample[]>, valid: boolean) {
-  if (!valid) return {verdict: 'NOT EVALUATED'};
+export function report1394(runs: CellRun[], controls: ExactnessRecord[], standalone: Record<string, Sample[]>, valid: boolean,
+  omittedClasses: readonly QueryId[], v4: V4Status) {
+  if (!valid) return {verdict: 'INVALID' as const};
   const get = (id: string, phase: 'W1' | 'V' = 'W1') => summarize(runs.filter(r => r.phase === phase && cellId(r.cell) === id));
-  const d1 = ['T1', 'T2a', 'T2b', 'T3', 'T5'].map(query => {
+  const d1 = (['T1', 'T2a', 'T2b', 'T3', 'T5'] as const).map(query => {
+    if (omittedClasses.includes(query)) return {query, status: 'excluded by census' as const};
     const v1 = get(`${query}-224-V1`).pair;
     const vf = get(`${query}-224-Vf`).pair;
-    return {query, warmMs: difference(v1.warm, vf.warm), coldMs: difference(v1.cold, vf.cold),
+    const warmMs = difference(v1.warm, vf.warm);
+    const coldMs = difference(v1.cold, vf.cold);
+    return {query, status: warmMs === null || coldMs === null ? 'missing data' as const : 'measured' as const, warmMs, coldMs,
       material: material(v1, vf)};
   });
   const d2 = ['T1', 'L1'].map(query => {
@@ -58,6 +63,9 @@ export function report1394(runs: CellRun[], controls: ExactnessRecord[], standal
       warmMarginalMs: difference(v1.pair.warm, vf.pair.warm), w1Marginal, cloneMarginal};
   });
   const d3d4 = (['V2', 'V3a', 'V3b', 'V4'] as CandidateVariant[]).map(variant => {
+    if (variant === 'V4' && v4.status === 'NOT RUN') {
+      return {variant, ...v4, eligible: false, effective: false, t1WarmReduction: null};
+    }
     const cells = [...new Map(runs.filter(run => run.phase === 'W1' && run.cell.variant === variant)
       .map(run => [cellId(run.cell), run.cell])).values()];
     if (!cells.length) return {variant, eligible: false, effective: false, t1WarmReduction: null, status: 'NOT EVALUATED'};
@@ -80,6 +88,8 @@ export function report1394(runs: CellRun[], controls: ExactnessRecord[], standal
     return {variant, eligible, checks, effects, effective: eligible && effects.some(effect => effect.effective),
       t1WarmReduction: variant === 'V2' ? 0 : effects[0].warmReduction};
   });
-  const evaluated = d1.some(pair => pair.material) || d1.every(pair => pair.warmMs !== null && pair.coldMs !== null);
-  return {d1, d2, d3d4, ...(evaluated ? recommend(d1.some(pair => pair.material), d3d4) : {verdict: 'NOT EVALUATED'})};
+  const judged = d1.filter(pair => pair.status !== 'excluded by census');
+  const anyMaterial = judged.some(pair => pair.material);
+  const evaluated = anyMaterial || judged.length > 0 && judged.every(pair => pair.status === 'measured');
+  return {d1, d2, d3d4, ...(evaluated ? recommend(anyMaterial, d3d4) : {verdict: 'NOT EVALUATED' as const})};
 }
