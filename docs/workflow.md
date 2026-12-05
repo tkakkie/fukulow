@@ -147,7 +147,7 @@ Merges; Issue approvals ("OK"); token/secret changes; adding a language, depende
 
 ## 13. Splitting a doc
 - Record decisions with their rationale and rejected alternatives, cross-client contracts, cross-cutting rules (e.g. lock order), denial requirements, accepted limits and approved but unimplemented behaviour. Mark that behaviour as proposed and keep only its contract once implemented. Omit REST shapes, status tables, test name lists in the spec, implementation history and restatements of code constants.
-- `web/scripts/check-doc-budgets.ts` caps `AGENTS.md` and `docs/` per file and in total (fixed 684 KiB, 8def9c2 + 10%, #603). Prune or merge first.
+- `web/scripts/check-doc-budgets.ts` caps `AGENTS.md` and `docs/` per file and in total (686 KiB: 8def9c2 + 10% per #603, +2 for #629). Prune or merge first.
 - New/raised doc budgets (including total or splits) and Wasm cap raises (#1128) require the corresponding maintainer-set `docs:budget-raise` or `wasm:budget-raise` label (CI). Review checks the PR-body reason and link to explicit maintainer approval. A shared-account label actor is insufficient evidence.
 - Wasm PR bodies record raw and gzip before/after (review). CI computes no delta.
 - Consider a split if pruning or merging leaves a doc over budget, conflicts recur or `docs/spec.md` gains a major feature. Split when justified. Keep `docs/measurements.md` small per its header (#560).

@@ -15,11 +15,11 @@ export const BUDGETS_KIB = new Map<string, number>([
   ['docs/decisions/realtime.md', 20],
   ['docs/decisions/web.md', 10],
   ['docs/invariants.md', 3],
-  ['docs/invariants/auth.md', 34],
+  ['docs/invariants/auth.md', 35],
   ['docs/invariants/channels.md', 23],
   ['docs/invariants/deployment.md', 33],
   ['docs/invariants/dms.md', 6],
-  ['docs/invariants/messages.md', 29],
+  ['docs/invariants/messages.md', 30],
   ['docs/invariants/realtime.md', 39],
   ['docs/invariants/replies.md', 25],
   ['docs/invariants/sections.md', 7],
@@ -33,14 +33,14 @@ export const BUDGETS_KIB = new Map<string, number>([
   ['docs/spec/channels.md', 7],
   ['docs/spec/deployment.md', 58],
   ['docs/spec/dms.md', 58],
-  ['docs/spec/realtime.md', 74],
+  ['docs/spec/realtime.md', 75],
   ['docs/spec/sections.md', 21],
   ['docs/ui.md', 24],
   ['docs/workflow.md', 28],
 ])
 
 // #562 final size (8def9c2: 636,734 bytes over 29 files) plus 10%, rounded up to whole KiB. Fixed, never recomputed per PR (#603).
-export const TOTAL_BUDGET_KIB = 684
+export const TOTAL_BUDGET_KIB = 686
 const RAISE_LABEL = 'docs:budget-raise'
 const RAISE_RULE = `needs the ${RAISE_LABEL} label and a linked maintainer approval (docs/workflow.md §13)`
 
