@@ -2,8 +2,9 @@ import type { Block, Sample } from './blocks.ts';
 import type { CensusQuery } from './census.ts';
 import { cellId, type Cell } from './plan.ts';
 import { median, equalCounters } from './validity.ts';
+import type { Tail } from './stage-s-plan.ts';
 
-export type CellRun = {cell: Cell; datum: CensusQuery; cycle: number; phase: 'W1' | 'V';
+export type CellRun = {cell: Cell; datum: CensusQuery; cycle: number; phase: 'W1' | 'V' | `S-${Tail}`;
   block: 'P' | 'A' | 'T'; data: Block['result']; wallMs: number};
 export const keyOf = (r: CellRun) => `${r.phase}/${r.cycle}/${cellId(r.cell)}/${r.block}`;
 const completed = (samples: Sample[]) => samples.flatMap(s => s.outcome === 'completed' && s.ms !== null ? [s.ms] : []);

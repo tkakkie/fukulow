@@ -81,3 +81,25 @@ The named cases give six A and two cold standalone restarts per cycle. D2 report
 Index Only Scan time, loop and tuple counters, and the heap/index block split.
 PostgreSQL exposes no separate time for counting tuples, descending the index,
 or reading term-heap pages within the same node.
+
+## Stage S (#1318)
+
+Stage S is **DIAGNOSTIC**. In the same approved session, run it after the
+completed #1394/#1395 run, using that run's checkout, fixture JSON, and output
+directory. The W1 samples come from the baseline artifacts. Stage S takes
+its own Phase V FILE_COPY clone and stops with **NOT RUN** below 1.5× the
+database size plus 50 GB free. The clone inherits disabled term autovacuum.
+A manual VACUUM establishes T = 0, then the fixture churn SQL appends up to
+3,000, 18,000 and 116,000 cumulative Sends on that clone. The harness drops
+the clone on exit from the measurement.
+
+```sh
+node load/search-engines/d3r-diag/run.ts --stage-s --dry-run
+node load/search-engines/d3r-diag/run.ts --stage-s --fixture "$fixture" \
+  --baseline-run "$run" --out "$stage_s"
+```
+
+The report gives timings, counters, heap fetches, block deltas, the
+piecewise-linear g(T), and R1 across all measured tails. The original
+fixture's 18k data is a separate reference from the clone's 18k level.
+`events.ndjson` retains the raw blocks and `validity.json` records the checks.

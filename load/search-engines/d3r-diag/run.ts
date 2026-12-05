@@ -19,6 +19,7 @@ import { report1394 } from './report-1394.ts';
 import { report1395 } from './report-1395.ts';
 import { verifyRun } from './run-validity.ts';
 import { checkedSession, sessionStatus } from './session-status.ts';
+import { stageS } from './stage-s.ts';
 import { visibility } from './stats.ts';
 import { v4Availability, type V4Status } from './v4.ts';
 import { clean, stableVisibility, validExactness } from './validity.ts';
@@ -36,7 +37,12 @@ async function main() {
     preflight: {type: 'boolean'}, run: {type: 'boolean'}, fixture: {type: 'string'}, out: {type: 'string'},
     queries: {type: 'string'}, 'preflight-report': {type: 'string'},
     'plan-1394': {type: 'string'}, 'plan-1395': {type: 'string'},
+    'stage-s': {type: 'boolean'}, 'baseline-run': {type: 'string'},
   }});
+  if (options['stage-s']) {
+    assert.ok(!options.census && !options.preflight && !options.run, 'Stage S is a separate mode');
+    return stageS(options);
+  }
   if (options['check-plan'] || options['dry-run']) {
     const plan = checkPlan();
     for (const issue of [1394, 1395] as const) {
