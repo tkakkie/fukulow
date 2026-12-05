@@ -1,4 +1,4 @@
-import type { components, ServerEvent } from './api-schema.d.ts'
+import type { components, ReactionResponse, ServerEvent } from './api-schema.d.ts'
 
 type Message = components['schemas']['Message']
 type MessagePage = components['schemas']['MessagePage']
@@ -103,10 +103,11 @@ export type Input = (
   | { type: 'events_result'; request: number; page: components['schemas']['ChannelEventPage'] }
   | { type: 'history_result'; request: number; page: MessagePage }
   | { type: 'history_failed'; request: number; status: Failure; error?: string }
-  | { type: 'settle_history'; channel: string; messages: Message[] }
+  | { type: 'settle_history'; channel: string; messages: Message[]; observed_seq?: number }
   | { type: 'send_failed'; request: number; status: Failure; retryAfterMs?: number; error?: string }
   | { type: 'send_deadline'; request: number }
   | { type: 'ack'; request: number; message: Message }
+  | { type: 'reaction_ack'; channel: string; response: ReactionResponse; issue: number; subscription: number }
   | { type: 'drop_request'; request: number }
   | { type: 'timer_elapsed'; id: number }
 ) & { refreshMentionNames?: true }
@@ -119,8 +120,11 @@ export type SendTransition = { channel_id: string; client_message_id: string } &
   | { admission: 'awaiting' | 'refused' | 'throttled' | 'unknown' | 'closed'; confirmation: 'unconfirmed'; attempt?: 'refused' }
 )
 type SocketDelivery = { type: 'sync'; subscription?: number } | { type: 'activity' }
+export type ReactionFields = Pick<Message, 'reactions_version' | 'reactions' | 'my_reactions'>
+export type ReactionUpdates = Readonly<Record<string, Readonly<Record<string, ReactionFields>>>>
 export type CoreResult = {
   effects: Effect[]; changedChannels: ReadonlySet<string>; records: ReadonlyMap<string, Message[]>
+  reactionUpdates?: ReactionUpdates
   moves?: readonly MoveVersion[]; stateChanged: boolean; socketDelivery?: SocketDelivery
   sendTransitions?: readonly SendTransition[]
   historyObservation?: HistoryObservationResult
@@ -133,6 +137,7 @@ export interface SyncCore {
   timer(id: number): Timer | undefined
   hasPending(): boolean
   historyIssue(): number | undefined
+  reactionBaselineStale(channel: string, observedSeq?: number): boolean
   subscribeIssued(connection: number, channel: string, id: number): void
   step(input: Input): CoreResult
 }

@@ -17,7 +17,7 @@ import { accessOutcome, syncDelay } from './core-wasm'
 import { messageBodyError, topicNameError } from './message-rules'
 import { createSendObservers, type SendObserver, type SubmitReceipt } from './send-observers'
 import type { SyncCore } from './protocol-types'
-import type { AccessLifetime, ChannelState, Effect, HistoryObservation, HistoryObservationResult, Input, MoveVersion } from './protocol-types'
+import type { AccessLifetime, ChannelState, Effect, HistoryObservation, HistoryObservationResult, Input, MoveVersion, ReactionUpdates } from './protocol-types'
 
 export { foldTopicName, MESSAGE_BODY_MAX, messageBodyError, TOPIC_NAME_MAX, topicNameError } from './message-rules'
 export type { ChannelComposerState, TopicComposerState }
@@ -76,7 +76,8 @@ export type TimelineState = {
   olderError: boolean
 }
 
-type SyncListener = (changedChannels: ReadonlySet<string>, records?: ReadonlyMap<string, Message[]>, moves?: readonly MoveVersion[]) => void
+type SyncListener = (changedChannels: ReadonlySet<string>, records?: ReadonlyMap<string, Message[]>,
+  moves?: readonly MoveVersion[], reactionUpdates?: ReactionUpdates) => void
 
 /** One controller per signed-in session; subscribers only observe, never control its lifetime. */
 export function createSync(options: SyncOptions) {
@@ -217,7 +218,7 @@ export function createSync(options: SyncOptions) {
       }
     }
     if (result.sendTransitions) sendObservers.publish(result.sendTransitions, channelAccess.isBlocked)
-    if (result.stateChanged) listeners.forEach(l => l(result.changedChannels, result.records, result.moves))
+    if (result.stateChanged) listeners.forEach(l => l(result.changedChannels, result.records, result.moves, result.reactionUpdates))
     for (const channel of result.changedChannels) {
       channelListeners.get(channel)?.forEach(l => l())
     }
@@ -573,6 +574,24 @@ export function createSync(options: SyncOptions) {
     }
   }
 
+  async function reactionBaselineStale(channel: string, observedSeq?: number, awaitBootstrap = true) {
+    const bootstrapping = () => {
+      const c = state.channels[channel]
+      return c?.cursor === null && c.latest !== undefined && c.watched && c.state !== 'unavailable'
+    }
+    if (awaitBootstrap && bootstrapping()) {
+      await new Promise<void>(resolve => {
+        const check = () => {
+          if (bootstrapping()) return
+          listeners.delete(check)
+          resolve()
+        }
+        listeners.add(check)
+      })
+    }
+    return core.reactionBaselineStale(channel, observedSeq)
+  }
+
   const stopAccess = channelAccess.subscribe(change => {
     if (change.kind === 'revoke') sendObservers.closeChannel(change.channelId)
     if (change.kind === 'grant' && change.wasRevoked && state.running && state.channels[change.channelId]) {
@@ -626,8 +645,9 @@ export function createSync(options: SyncOptions) {
     observeHistoryGeneration(generation?: string) {
       return dispatchObservation({ type: 'history_generation', generation }) !== 'reset'
     },
-    settleHistory: (channel: string, messages: Message[]) =>
-      channelAccess.isRevoked(channel) ? Promise.resolve() : dispatch({ type: 'settle_history', channel, messages }),
+    reactionBaselineStale,
+    settleHistory: (channel: string, messages: Message[], observedSeq?: number) =>
+      channelAccess.isRevoked(channel) ? Promise.resolve() : dispatch({ type: 'settle_history', channel, messages, observed_seq: observedSeq }),
     hasUnsavedChanges(): boolean {
       return composerDrafts.hasDrafts() || core.hasPending()
     },

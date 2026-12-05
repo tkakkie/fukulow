@@ -8,7 +8,10 @@ const readLaneTarget = { patch: 'load/move/diagnostic-d655a3a.patch', readTiming
 export const f2PairBaseline = 'c9eb42a7997632f707bd7a127bcdc5d1ec12eafe';
 export const f2PairArm = '9c61a2daee19f00c9ab79f432b3714a42a645a3c';
 const f2PairTarget = { ...readLaneTarget, patch: 'load/move/diagnostic-c9eb42a7.patch' } as const;
-export const diagnosticTargets: Record<string, { patch: string; readTimingSampleEvery: number | null; sendBreakdown?: true }> = {
+export const splitPoolBaseline = '59eb6c8e284838edc342c5bd1c2578d94d08875d';
+export const splitPoolCandidate = '2c92fb79304abd1ac966d071299fbc483cfe3f95';
+type DiagnosticTarget = { patch: string; readTimingSampleEvery: number | null; sendBreakdown?: true; splitPools?: boolean };
+export const diagnosticTargets: Record<string, DiagnosticTarget> = {
   [diagnosticCommit]: { patch: 'load/move/diagnostic.patch', readTimingSampleEvery: null },
   d655a3ad2795530c4a18587b7c589e58180d6ffb: readLaneTarget,
   // #758 D0 pair around #783 (Topic page candidates before counts): main just before it and its merge.
@@ -17,6 +20,8 @@ export const diagnosticTargets: Record<string, { patch: string; readTimingSample
   '4e4b4b8b4d6c65446231c9e439950d2dde7d604e': readLaneTarget,
   [f2PairBaseline]: f2PairTarget,
   [f2PairArm]: f2PairTarget,
+  [splitPoolBaseline]: { ...readLaneTarget, patch: 'load/move/diagnostic-59eb6c8e.patch', splitPools: false },
+  [splitPoolCandidate]: { ...readLaneTarget, patch: 'load/move/diagnostic-2c92fb79.patch', splitPools: true },
 };
 export const readLaneChoices = ['all', 'channels', 'topics'] as const;
 export type ReadLanes = typeof readLaneChoices[number];
@@ -98,6 +103,7 @@ export function diagnosticSelection(values: { diagnostic?: boolean; smoke?: bool
   return { plan: p, commit, ...(armRef !== undefined && { armRef }), patch: target.patch, readLanes: readLanes as ReadLanes, sendRate: p.sendRate,
     readTimingSampleEvery: target.readTimingSampleEvery && (p.smoke ? 1 : target.readTimingSampleEvery),
     sendBreakdown: target.sendBreakdown,
+    ...(target.splitPools !== undefined && { splitPools: target.splitPools }),
     steps: steps(p).filter(step => step.part === 'D' && selected.includes(step.size) && step.round === Number(round)) };
 }
 

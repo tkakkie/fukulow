@@ -154,6 +154,21 @@ export function committedMoves(stack: FixtureStack, data: Fixture, after: number
     AND channel_id = '${data.chain.channel}' AND event_seq > ${after} AND kind = 'move' AND message_id = '${data.chain.root}';`));
 }
 
+export type CommittedMove = { operationId: string; channelId: string; messageId: string; destinationTopicId: string };
+
+export function committedMoveOperations(stack: FixtureStack, data: Fixture, after: number): CommittedMove[] {
+  if (!Number.isSafeInteger(after) || after < 0) throw new Error('Invalid fixture start position');
+  // The fresh fixture seeds no Moves in its other Channels.
+  const rows = stack.sql(`SELECT operation_id, channel_id, message_id, destination_topic_id
+    FROM channel_log WHERE organization_id = '${checked(data.organization)}'
+    AND kind = 'move' AND (channel_id <> '${checked(data.chain.channel)}' OR event_seq > ${after});`);
+  return rows ? rows.split('\n').map(row => {
+    const [operationId, channelId, messageId, destinationTopicId] = row.split('|');
+    return { operationId: checked(operationId), channelId: checked(channelId),
+      messageId: checked(messageId), destinationTopicId: checked(destinationTopicId) };
+  }) : [];
+}
+
 export function committedMessagesSql(data: Fixture, after: number) {
   if (!Number.isSafeInteger(after) || after < 0) throw new Error('Invalid fixture start position');
   return `SELECT json_build_object('at', extract(epoch FROM statement_timestamp()) * 1000, 'count', count(*))

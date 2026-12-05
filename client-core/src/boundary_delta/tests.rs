@@ -189,6 +189,12 @@ fn message_delta_matches_populated_message_and_tombstone() -> serde_json::Result
             member_id: Uuid::from_u128(10),
             name: "Mentioned Member".into(),
         }]),
+        reactions: Some(vec![ReactionCount {
+            emoji: "👍".into(),
+            count: 2,
+        }]),
+        my_reactions: Some(vec!["👍".into()]),
+        reactions_version: Some(4),
         ..tombstone.clone()
     };
     let mut bodies = Bodies::default();
@@ -302,6 +308,7 @@ fn channel_patch_metadata_matches_the_channel_view() -> serde_json::Result<()> {
         mutation_seq: 3,
         move_seq: Some(4),
         move_epoch: Some(5),
+        reactions: Rc::default(),
         moved_roots: Rc::default(),
         retired_move_through: 0,
         messages: Rc::new(vec![message(1, 1)]),

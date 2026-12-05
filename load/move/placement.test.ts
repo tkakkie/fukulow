@@ -25,6 +25,7 @@ export const buildFixture = (): Seeded => ({
 });
 export const head = () => 0;
 export const committedMoves = () => assert.fail('baseline does not Move');
+export const committedMoveOperations = () => assert.fail('baseline does not Move');
 export const committedMessagesSql = () => assert.fail('smoke does not capture PostgreSQL diagnostics');
 
 const commit = '0'.repeat(40);

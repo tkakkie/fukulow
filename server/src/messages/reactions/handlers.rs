@@ -2,8 +2,8 @@ use axum::{
     extract::{Path, State, rejection::PathRejection},
     response::Response,
 };
-use fukulow_api::ReactionCount;
-use serde::{Deserialize, Serialize};
+pub use fukulow_api::ReactionResponse;
+use serde::Deserialize;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
@@ -22,30 +22,6 @@ pub struct ReactionRequest {
     pub member_id: Uuid,
     pub emoji: String,
     pub present: bool,
-}
-
-#[derive(Debug, Deserialize, Serialize, ToSchema)]
-pub struct ReactionResponse {
-    pub history_generation: Uuid,
-    pub operation_id: Uuid,
-    pub message_id: Uuid,
-    pub member_id: Uuid,
-    pub emoji: String,
-    /// Outcome of this operation, including on a retry.
-    pub present: bool,
-    /// Position allocated by the original operation, null for a no-op.
-    #[schema(required = true, minimum = 1)]
-    pub operation_event_seq: Option<i64>,
-    #[schema(minimum = 0)]
-    pub reactions_version: i64,
-    /// Channel position observed alongside the current Reaction state.
-    #[schema(minimum = 0)]
-    pub observed_seq: i64,
-    #[schema(max_items = 20)]
-    pub reactions: Vec<ReactionCount>,
-    #[schema(max_items = 20)]
-    pub my_reactions: Vec<String>,
-    pub deleted: bool,
 }
 
 /// Set the current Member's Reaction on a Message.

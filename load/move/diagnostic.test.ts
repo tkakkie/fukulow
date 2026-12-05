@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import test from 'node:test';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { appEvidence, cgroupSample, dbEvidence, k6CeilingWarnings, k6Evidence, parseDbSample, parseStatements,
   readTimingProblems, requiredReadPhases, sendTimingProblems, statementGroup, statementGroupSql,
   steadyChannelListTimings, steadyCpuUsage, steadyRequestRates } from './diagnostic-evidence.ts';
 import { attributionLabel, diagnosticCommit, diagnosticSelection, diagnosticTargets, f2PairArm, f2PairBaseline, readSampleEnvironment, remainingArmsSkipped,
-  rejectDiagnosticImage, sendRateEnvironment, targetSendRate } from './diagnostic-mode.ts';
+  rejectDiagnosticImage, sendRateEnvironment, splitPoolBaseline, splitPoolCandidate, targetSendRate } from './diagnostic-mode.ts';
 import { judge } from './judge.ts';
 import { plan, type Step } from './plan.ts';
 
@@ -217,6 +221,25 @@ test('k6 dispatch evidence retains count and time bounds outside the integrity s
   assert.deepEqual(evidence.stream, { series: {}, invalidPoints: 0, latencies: {} });
 });
 
+test('k6 Move outcomes require diagnostic Move tags', async () => {
+  const operationId = '00000000-0000-4000-8000-000000000001';
+  const destinationTopicId = '00000000-0000-4000-8000-000000000002';
+  const moveTags = { move_operation_id: operationId, move_accepted: 'true' };
+  async function* lines() {
+    for (const [i, tags] of [{}, moveTags, { ...moveTags, move_destination_topic_id: destinationTopicId }].entries()) {
+      yield JSON.stringify({ type: 'Point', metric: 'move_request_outcome_ms', data: {
+        time: '2026-11-20T00:00:01Z', value: 1,
+        tags: { scenario: 'move', diagnostic_id: `D-100-r1-move-move-${i}`, status: '200', terminal: 'response', ...tags },
+      } });
+    }
+  }
+  const evidence = await k6Evidence(lines());
+  assert.equal(evidence.invalidRequests, 2);
+  assert.deepEqual(evidence.requestOutcomes.map(row => row.move), [
+    undefined, undefined, { operationId, accepted: true, destinationTopicId },
+  ]);
+});
+
 test('PostgreSQL aggregation keeps query IDs precise and leaves sampling gaps unweighted', () => {
   const id = '-9223372036854775808';
   const waits = [{ id, type: 'Lock', event: 'advisory', count: 2 }, { id, type: 'IO', event: 'WALSync', count: 1 }];
@@ -296,7 +319,7 @@ test('steady CPU interpolates usage at the request-rate window boundaries', () =
 test('the main patch ports every hook of the pinned patch and adds the read-lane phases', () => {
   const hooks = (file: string) => new Set([...readFileSync(new URL('../../' + file, import.meta.url), 'utf8')
     .split('\n').filter(line => line.startsWith('+')).map(line => line.slice(1)).join('\n')
-    .matchAll(/(?:timed|send_sync|rejection|channel_checkout)\(\s*"(\w+)"|Some\("(\w+)"\)|"(before_admission)"|phase:\s*"(\w+)"/g)]
+    .matchAll(/(?:timed|send_sync|rejection|channel_checkout|Timer::start)\(\s*"(\w+)"|Some\("(\w+)"\)|"(before_admission)"|phase:\s*"(\w+)"/g)]
     .map(match => match[1] ?? match[2] ?? match[3] ?? match[4]));
   const pinned = hooks(diagnosticTargets[diagnosticCommit].patch);
   const main = hooks(diagnosticTargets[mainCommit].patch);
@@ -313,6 +336,36 @@ test('the main patch ports every hook of the pinned patch and adds the read-lane
   }
   for (const phase of ['channel_list_auth_hold', 'channel_list_data_hold', 'send_preparation_mention_extract'])
     assert.ok(pair.has(phase), phase);
+  for (const commit of [splitPoolBaseline, splitPoolCandidate]) {
+    const port = hooks(diagnosticTargets[commit].patch);
+    assert.deepEqual([...pair].filter(hook => !port.has(hook)), [], commit);
+  }
+});
+
+test('the #1321 patches apply to their detached app revisions', () => {
+  const repo = fileURLToPath(new URL('../..', import.meta.url));
+  const scratch = mkdtempSync(join(tmpdir(), 'move-diagnostic-patches-'));
+  const worktree = join(scratch, 'app');
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, stdio: 'pipe' });
+  try {
+    for (const [commit, splitPools, name] of [
+      [splitPoolBaseline, false, '59eb6c8e'], [splitPoolCandidate, true, '2c92fb79'],
+    ] as const) {
+      const selection = diagnosticSelection({ diagnostic: true, commit })!;
+      assert.equal(selection.patch, `load/move/diagnostic-${name}.patch`);
+      assert.equal(selection.splitPools, splitPools);
+      assert.equal(selection.readTimingSampleEvery, 8);
+      assert.equal(selection.sendBreakdown, true);
+      git('worktree', 'add', '--detach', worktree, commit);
+      try {
+        git('-C', worktree, 'apply', '--check', '--whitespace=error', join(repo, selection.patch));
+      } finally {
+        git('worktree', 'remove', worktree);
+      }
+    }
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
 });
 
 const organizations = { partD: '00000000-0000-4000-8000-00000000000d', reader: '00000000-0000-4000-8000-00000000000e' };
