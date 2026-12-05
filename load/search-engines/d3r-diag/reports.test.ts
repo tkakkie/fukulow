@@ -34,6 +34,9 @@ test('D1 judges measured classes after census exclusions and still detects missi
   assert.equal(missing.verdict, 'NOT EVALUATED');
   assert.deepEqual(missing.d1?.find(row => row.query === 'T3'), {query: 'T3', status: 'missing data',
     warmMs: null, coldMs: null, material: false});
+
+  const allExcluded = report1394([], [], {}, true, ['T1', 'T2a', 'T2b', 'T3', 'T5'], v4);
+  assert.equal(allExcluded.verdict, 'NOT EVALUATED');
 });
 
 test('L254 substitute contributes its actual gram count to the matching risk boundary', () => {
