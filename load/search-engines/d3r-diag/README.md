@@ -15,7 +15,8 @@ node --test load/search-engines/d3r-diag/*.test.ts
 ```
 
 Run each database stage on the approved Ubuntu host with the launcher holding
-`runs/HOST-BUSY`. Use the existing #1320 container and grants, including
+`runs/HOST-BUSY`. Use the #1320 fixture with its two Organizations and measure
+Org 1 (`00000000-0000-4000-8000-000000000001`). Use the #1320 grants and install
 `pg_visibility`. Cold blocks use a local Docker restart followed by noninteractive
 `sudo` for `sync` and the Linux cache drop. Each output directory must be new and
 outside the checkout. The run takes an approved census and a successful preflight
@@ -31,10 +32,13 @@ node load/search-engines/d3r-diag/run.ts --run --fixture "$fixture" --out "$run"
 
 The fixture JSON supplies `container`, `database`, `owner`, `organization` (UUID),
 and `image` (the #1320 image reference with its digest). Copy `channels` arrays
-keyed by 1, 20 and 224 from the PR 1319 exactness scopes. Copy the December 2
-V0 counters into `previous.T1` and `previous.L1` with fields `driving`, `probes`
-and `visits`. Put the 66 historical A4 cases in `a4` with fields `id`, `raw`
-and `scope`. The historical input files live with the original Ubuntu run.
+keyed by 1 (`send1`), 20 (`send20`) and 224 (`all`) from the PR 1319 exactness
+scopes. Include the #1303 A4 arrays `base0` (`n = 0`), `priv2` (`n IN (5, 15)`)
+and `mixed30` (`in_scope AND (n % 8 = 0)`), ordered by `md5(id::text)`.
+Copy the December 2 V0 counters into `previous.T1` and the December 4 #1320
+V0 counters into `previous.L1` with fields `driving`, `probes` and `visits`.
+Put the 66 historical A4 cases in `a4` with fields `id`, `raw` and `scope`.
+The historical input files live with the original Ubuntu run.
 
 The census writes partial `queries.json` and exits with the empty class IDs
 if any class is empty. Review the frozen census before the timed go. Classes

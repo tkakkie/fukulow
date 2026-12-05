@@ -90,5 +90,6 @@ export function checkPlan() {
   return {label: 'DIAGNOSTIC', planHashes, seed, cycles, cells: list, permutations, cloneOrder,
     aliases: {'M-L2': 'T1', 'M-L29': 'L1'}, duration: '6–7 h combined, about 1 h extra for optional Phase V',
     coldRestartsPerCycle: {P: list.length, A: 6, T: 22, selection: coldSelection.length},
-    historicalInputs: ['PR 1319 exactness scopes', '66 A4 controls', 'V0 fingerprints from 2026-12-02', '#1320 image and settings']};
+    historicalInputs: ['PR 1319 exactness scopes', '66 A4 controls',
+      'T1 V0 fingerprint from 2026-12-02', 'L1 V0 fingerprint from #1320 (2026-12-04)', '#1320 image and settings']};
 }

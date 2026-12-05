@@ -1,22 +1,27 @@
+import assert from 'node:assert/strict';
 import { normalization, tokens, type Row } from '../d3r/path.ts';
 import { literal } from '../seed.ts';
 import { type Counts } from './census-rules.ts';
-import { scopeArray, sqlArray, type Fixture } from './fixture.ts';
+import { ownerSql, scopeArray, sqlArray, type Fixture, type FixtureScope } from './fixture.ts';
 import { appQuery, type Query } from './psql.ts';
 import type { Scope } from './plan.ts';
 
+export function censusFixtureFacts(fixture: Fixture, query = ownerSql) {
+  // The fixture owner is a superuser, so FORCE RLS does not limit this count.
+  const facts = JSON.parse(query(fixture, `SELECT json_build_object(
+    'messages', (SELECT count(*) FROM public.messages),
+    'channels', (SELECT count(*) FROM public.channels WHERE organization_id = ${literal(fixture.organization)}
+      AND id = ANY(${scopeArray(fixture, 224)})));`)) as {messages: number; channels: number};
+  assert.deepEqual(facts, {messages: 580091, channels: 224}, 'Unexpected W1 fixture dimensions');
+  return facts;
+}
+
 export function censusSql(query: Query, fixture: Fixture) {
   const run = (text: string) => appQuery(query, fixture, text);
-  const inScope = (scope: Scope) => `organization_id = ${literal(fixture.organization)}
+  const inScope = (scope: FixtureScope) => `organization_id = ${literal(fixture.organization)}
     AND channel_id = ANY(${scopeArray(fixture, scope)})`;
 
   return {
-    async fixtureFacts() {
-      return JSON.parse(await run(`SELECT json_build_object(
-        'messages', (SELECT count(*) FROM public.messages WHERE ${inScope(224)}),
-        'channels', (SELECT count(*) FROM public.channels WHERE organization_id = ${literal(fixture.organization)}
-          AND id = ANY(${scopeArray(fixture, 224)})));`)) as {messages: number; channels: number};
-    },
     async sample() {
       const text = await run(`WITH sampled AS (
         SELECT id, body FROM public.messages WHERE ${inScope(224)}
@@ -37,7 +42,7 @@ export function censusSql(query: Query, fixture: Fixture) {
         ) counts;`);
       return JSON.parse(text);
     },
-    async matches(words: string[], scope: Scope, includeRows: boolean) {
+    async matches(words: string[], scope: FixtureScope, includeRows: boolean) {
       const text = await run(`WITH normalized AS MATERIALIZED (
         SELECT id, created_at, public.fukulow_search_normalize(body) AS body
         FROM public.messages WHERE ${inScope(scope)} AND NOT deleted

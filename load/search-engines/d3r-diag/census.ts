@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { tokens } from '../d3r/path.ts';
 import { caps, classify, countFor, grams, winner, type Candidate, type Counts } from './census-rules.ts';
-import { censusSql } from './census-sql.ts';
+import { censusFixtureFacts, censusSql } from './census-sql.ts';
 import { type Fixture } from './fixture.ts';
 import { margin, scopes, type QueryId, type Scope } from './plan.ts';
 import { withPsql } from './psql.ts';
@@ -12,10 +12,9 @@ export type Census = {sampleSize: number; facts: {messages: number; channels: nu
   empty: QueryId[]; mQualified: number; queries: CensusQuery[]};
 
 export async function census(fixture: Fixture): Promise<Census> {
+  const facts = censusFixtureFacts(fixture);
   return (await withPsql(fixture, async query => {
     const db = censusSql(query, fixture);
-    const facts = await db.fixtureFacts();
-    assert.deepEqual(facts, {messages: 580091, channels: 224}, 'Unexpected W1 fixture dimensions');
     const bodies = await db.sample();
     assert.equal(bodies.length, 5000);
     const counts: Counts = Object.create(null);
