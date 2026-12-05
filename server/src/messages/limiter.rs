@@ -2,6 +2,14 @@
 //! State is in-process and bounded; numbers and memory estimates are in
 //! `docs/decisions/messages.md`.
 use crate::lock_ignoring_poison;
+
+mod bucket;
+mod reaction;
+#[cfg(test)]
+pub(super) use bucket::MAX_BUCKETS;
+use bucket::{Buckets, configured_value};
+pub use reaction::ReactionLimit;
+pub(super) use reaction::ReactionLimiter;
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -15,11 +23,6 @@ use uuid::Uuid;
 pub(crate) const BURST: u64 = 10;
 /// Production default refill, in tokens per second.
 pub(crate) const REFILL_PER_SECOND: u64 = 1;
-/// Upper bound for either setting; keeps milli-token arithmetic far from overflow.
-const MAX_SETTING: u64 = 1_000_000;
-/// Balances are kept in milli-tokens.
-const MILLIS_PER_TOKEN: u64 = 1000;
-pub(crate) const MAX_BUCKETS: usize = 100_000;
 pub(crate) const MAX_PENDING: usize = 10_000;
 pub(crate) const MAX_WAITERS: usize = 16;
 pub(crate) const UNKNOWN_TTL: Duration = Duration::from_secs(120);
@@ -55,26 +58,14 @@ impl SendLimit {
         burst: Option<&str>,
         refill_per_second: Option<&str>,
     ) -> Result<Self, String> {
-        let setting = |value: Option<&str>, name: &str, default: u64| match value {
-            None => Ok(default),
-            Some(value) => value
-                .parse::<u64>()
-                .ok()
-                .filter(|value| (1..=MAX_SETTING).contains(value))
-                .ok_or_else(|| format!("{name} must be an integer from 1 to {MAX_SETTING}")),
-        };
         Ok(Self {
-            burst: setting(burst, "FUKULOW_SEND_BURST", BURST)?,
-            refill_per_second: setting(
+            burst: configured_value(burst, "FUKULOW_SEND_BURST", BURST)?,
+            refill_per_second: configured_value(
                 refill_per_second,
                 "FUKULOW_SEND_REFILL_PER_SECOND",
                 REFILL_PER_SECOND,
             )?,
         })
-    }
-
-    fn capacity(self) -> u64 {
-        self.burst * MILLIS_PER_TOKEN
     }
 }
 
@@ -84,35 +75,6 @@ pub(crate) enum Refusal {
     Throttled(u64),
     /// A tracking cap was reached: 503 with `Retry-After: 1`, nothing charged.
     Saturated,
-}
-
-struct Bucket {
-    /// Milli-tokens at `at`.
-    level: u64,
-    at: Instant,
-}
-
-impl Bucket {
-    fn refill(&mut self, now: Instant, limit: SendLimit) {
-        let elapsed = now.saturating_duration_since(self.at).as_millis();
-        let elapsed = u64::try_from(elapsed).unwrap_or(u64::MAX);
-        // `refill_per_second` tokens per second = that many milli-tokens per millisecond.
-        self.level = self
-            .level
-            .saturating_add(elapsed.saturating_mul(limit.refill_per_second))
-            .min(limit.capacity());
-        if self.level == limit.capacity() {
-            self.at = now;
-        } else {
-            // Not full, so `elapsed` is below one burst's worth of milliseconds.
-            self.at += Duration::from_millis(elapsed);
-        }
-    }
-
-    fn full(&mut self, now: Instant, limit: SendLimit) -> bool {
-        self.refill(now, limit);
-        self.level == limit.capacity()
-    }
 }
 
 /// How the request that held a key ended, as its identical waiters see it.
@@ -140,7 +102,7 @@ enum Pending {
 
 #[derive(Default)]
 struct Inner {
-    buckets: HashMap<Sender, Bucket>,
+    buckets: Buckets,
     pending: HashMap<Key, Pending>,
 }
 
@@ -254,27 +216,12 @@ impl SendLimiter {
         if !self.test.lock().unwrap().enforced {
             return Ok(());
         }
-        let now = self.now();
-        let limit = self.limit;
-        let mut inner = self.lock();
-        if !inner.buckets.contains_key(&sender) && inner.buckets.len() >= MAX_BUCKETS {
-            // Only a full bucket equals a fresh one, so only those are reclaimed.
-            inner.buckets.retain(|_, bucket| !bucket.full(now, limit));
-            if inner.buckets.len() >= MAX_BUCKETS {
-                return Err(Refusal::Saturated);
-            }
-        }
-        let bucket = inner.buckets.entry(sender).or_insert(Bucket {
-            level: limit.capacity(),
-            at: now,
-        });
-        bucket.refill(now, limit);
-        if bucket.level < MILLIS_PER_TOKEN {
-            let millis = (MILLIS_PER_TOKEN - bucket.level).div_ceil(limit.refill_per_second);
-            return Err(Refusal::Throttled(millis.div_ceil(1000).max(1)));
-        }
-        bucket.level -= MILLIS_PER_TOKEN;
-        Ok(())
+        self.lock().buckets.charge(
+            sender,
+            self.now(),
+            self.limit.burst,
+            self.limit.refill_per_second,
+        )
     }
 
     /// Replaces the key's in-flight entry and wakes its waiters with `settled`.

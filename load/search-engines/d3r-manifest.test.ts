@@ -133,8 +133,27 @@ function pinnedV36(): ReturnType<typeof loadManifest>['frozen'] {
   return doc.frozen;
 }
 
+function pinnedV37(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('./manifest-v37.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), 'd6642c83d88f510c3920f44226fc4556736199b49212ae95aa4cca5be00576fe');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+test('v38 records the Reaction write sources with v37 conditions', () => {
+  const {version, sourceHashes, ...conditions} = loadManifest().frozen;
+  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV37();
+  assert.equal(version, previousVersion + 1);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path), previousSources.map(source => source.path));
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r/manifest.ts', 'server/src/auth.rs', 'server/src/channels.rs', 'server/src/channels/visibility.rs']);
+});
+
 test('v37 records the Reaction migration with v36 conditions', () => {
-  const {version, date, migrations, sourceHashes, ...conditions} = loadManifest().frozen;
+  const {version, date, migrations, sourceHashes, ...conditions} = pinnedV37();
   const {version: previousVersion, date: previousDate, migrations: previousMigrations,
     sourceHashes: previousSources, ...previousConditions} = pinnedV36();
   assert.equal(version, previousVersion + 1);

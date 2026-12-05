@@ -5,6 +5,7 @@ mod cursor;
 pub(crate) mod discovery;
 mod identity;
 mod open;
+mod reaction_access;
 pub mod reclamation;
 mod send_access;
 #[cfg(test)]
@@ -14,6 +15,7 @@ pub use identity::{DmDiscovery, DmKind, DmPeer};
 pub(crate) use identity::{identities, select};
 pub use open::OpenDmRequest;
 pub(crate) use open::open;
+pub(crate) use reaction_access::lock_reaction_peers;
 pub(crate) use send_access::{SendError, eligible_peer, send_locks};
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]

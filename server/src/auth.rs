@@ -900,6 +900,24 @@ impl DeferredOrganizationAuth {
     }
 }
 
+// Verify the Account Session even when the Organization path cannot be decoded.
+pub struct SessionFirstOrganizationAuth(pub(crate) Option<Auth>);
+
+impl FromRequestParts<AppState> for SessionFirstOrganizationAuth {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let auth = DeferredOrganizationAuth::from_request_parts(parts, state).await;
+        if matches!(&auth, Err(error) if error.0 == StatusCode::BAD_REQUEST) {
+            AccountAuth::from_request_parts(parts, state).await?;
+        }
+        auth.map(|DeferredOrganizationAuth(auth)| Self(auth))
+    }
+}
+
 // Owned here so Channel authorization can compose one query without owning Member SQL.
 // $1 is always the Organization. Reads never take Member row locks.
 pub(crate) const ACTIVE_MEMBERS_SQL: &str = "SELECT id, membership_revision, role FROM users WHERE organization_id = $1 AND deactivated_at IS NULL";

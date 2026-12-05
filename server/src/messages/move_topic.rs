@@ -362,6 +362,7 @@ async fn prepare_new(
             version,
             deleted: false,
             event_seq: move_seq,
+            present: None,
         },
     )
     .await?

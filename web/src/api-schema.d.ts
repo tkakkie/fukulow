@@ -252,6 +252,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/orgs/{org}/channels/{id}/messages/{message_id}/reactions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Set the current Member's Reaction on a Message. */
+        post: operations["set_reaction"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/orgs/{org}/channels/{id}/read": {
         parameters: {
             query?: never;
@@ -1398,6 +1415,44 @@ export interface components {
         ReactionEmoji: "👍" | "👎" | "❤️" | "😂" | "😮" | "😢" | "🎉" | "🙏" | "👀" | "✅" | "❌" | "🤔" | "👏" | "🙌" | "🔥" | "💯" | "🚀" | "⭐" | "⚠️" | "🆗";
         /** @enum {string} */
         ReactionEventKind: "reaction";
+        ReactionRequest: {
+            emoji: components["schemas"]["ReactionEmoji"];
+            /** Format: uuid */
+            history_generation?: string | null;
+            /** Format: uuid */
+            member_id: string;
+            /** Format: uuid */
+            operation_id: string;
+            present: boolean;
+        };
+        ReactionResponse: {
+            deleted: boolean;
+            emoji: components["schemas"]["ReactionEmoji"];
+            /** Format: uuid */
+            history_generation: string;
+            /** Format: uuid */
+            member_id: string;
+            /** Format: uuid */
+            message_id: string;
+            my_reactions: components["schemas"]["ReactionEmoji"][];
+            /**
+             * Format: int64
+             * @description Channel position observed alongside the current Reaction state.
+             */
+            observed_seq: number;
+            /**
+             * Format: int64
+             * @description Position allocated by the original operation, null for a no-op.
+             */
+            operation_event_seq: number | null;
+            /** Format: uuid */
+            operation_id: string;
+            /** @description Outcome of this operation, including on a retry. */
+            present: boolean;
+            reactions: components["schemas"]["ReactionCount"][];
+            /** Format: int64 */
+            reactions_version: number;
+        };
         ReadPosition: {
             /** Format: uuid */
             history_generation: string;
@@ -1853,6 +1908,8 @@ export type OutstandingInvite = components['schemas']['OutstandingInvite'];
 export type ReactionCount = components['schemas']['ReactionCount'];
 export type ReactionEmoji = components['schemas']['ReactionEmoji'];
 export type ReactionEventKind = components['schemas']['ReactionEventKind'];
+export type ReactionRequest = components['schemas']['ReactionRequest'];
+export type ReactionResponse = components['schemas']['ReactionResponse'];
 export type ReadPosition = components['schemas']['ReadPosition'];
 export type ReadPositionChanged = components['schemas']['ReadPositionChanged'];
 export type RenameSection = components['schemas']['RenameSection'];
@@ -3508,6 +3565,139 @@ export interface operations {
                 };
             };
             /** @description Channel writer admission unavailable; alternatively, This instance is stopping: graceful shutdown rejects new requests with error shutting_down; retry after Retry-After, keeping the same client_message_id for sends */
+            503: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    /** @description Jittered retry delay in seconds (1 through 5) */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    set_reaction: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                id: string;
+                message_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReactionRequest"];
+            };
+        };
+        responses: {
+            /** @description Committed Reaction, canonical retry, or no-op */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReactionResponse"];
+                };
+            };
+            /** @description Invalid input */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Account Session unavailable */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description reaction_not_own */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description organization_unavailable or channel not found for an inaccessible Channel or Message */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description operation_conflict, channel_archived, message_deleted, history_generation_changed, dm_peer_deactivated, or dm_peer_access_lapsed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Reaction request body exceeds the size limit */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Reaction requires an application/json content type */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description emoji_unknown or reaction_limit */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description reaction_rate_limited */
+            429: {
+                headers: {
+                    /** @description Delay until a token is available in whole seconds (at least 1) */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Database or worker failure, including unknown COMMIT outcome; retry with the same operation_id */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description reaction_writes_disabled before authentication or input processing without Retry-After. Temporary writer admission or limiter saturation includes Retry-After; alternatively, This instance is stopping: graceful shutdown rejects new requests with error shutting_down; retry after Retry-After, keeping the same client_message_id for sends */
             503: {
                 headers: {
                     /** @description no-store */

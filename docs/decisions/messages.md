@@ -50,7 +50,7 @@ Channels, Messages, Topics, Replies and Unread. Writing rules and the other part
 - #629 Keep deltas in the #620 log and maintain counts per Message and emoji so shared replay avoids reactor scans. Authorized per-viewer history supplies the own-state baseline.
 - #160 Past-body retention/erasure across edits, deletes, receipts and backups remains open. Archive no past bodies and expose no deleted content via replay, snapshots, search or counts. Tombstones prevent resurrection.
 - #515 A creation-time SHA-256 digest of the original send intent, retained for the Message lifetime, keeps retry identity stable across edits without keeping plaintext in the receipt while retention remains open.
-- #515/#629 Receipts bind intent for seven days from transaction start. After expiry, `expected_version` fences stale Edit/Move/Delete. Reaction clients retry for at most 24 hours.
+- #629 Reuse receipts for Reaction taps across Sessions. A version precondition would reject fresh taps on another device’s stale view.
 - #883 The definer returns only Organization IDs. Receipt probes/deletes use scoped RLS. A 1 s tick allows 32 IDs/100 ms and ten 1,000-row batches/250 ms total. A batch timeout yields until the next tick. Round robin caps one worker at 10,000 rows/s total and 10,000/K for each of K full queues. Reach for N fixed Organizations is ≤⌈N/32⌉+⌈N/10⌉ full ticks or ≤2N ticks at one completed slot per phase per tick.
 - #141 One release renames Message.seq to created_seq and adds version/deleted and event seq/kind without aliases or a compatibility path. Nothing is deployed yet, the binary embeds web and Kotlin starts with the new shape.
 - #515 uses Organization UUID epochs for restore detection beyond old cursors. Explicit as_of_seq bootstrap and the Channel mutation floor expire unreconstructable pages. Rotation needs DB ownership.
@@ -96,10 +96,10 @@ Channels, Messages, Topics, Replies and Unread. Writing rules and the other part
 - #140 keeps one opt-in chain per Channel, merged by Message id and stable root. Use only last page seq for continuation so live appends neither skip siblings nor enter cursor/gap evidence.
 - #140 composes over sync (or Topic sync) for confirmed-parent sends. Keep reply_to/id/body through pending/retry. Projection settlement obeys C5 and Session/read fences before teardown.
 
-## Send limit (#306)
+## Send and Reaction limits (#306, #629)
 - #306 Per-(Organization, Member) bucket starts full at 10, refills 1/s. A person sustains less than 1/s. Bursts cover pastes/retries. Prevent one Member or stolen Session occupying all 256 Channel waiters.
 - #306 Authorize before limiting, then admit, so denies stay 404 and 429 consumes no slot, seq or event. Reauthorized canonical retries skip the bucket so exhaustion never blocks recovery (S5).
 - #306 Charge on limiter pass without refund so failing parents/rollbacks cannot loop for free. Treat DB failures without definite rollback as unknown. An extra free retry within 120 s costs at most one send. Double-charging honest C6 retries can throttle them.
-- #306 Fail closed at capacity with uncharged 503 and Retry-After 1 s. Only full buckets are evicted so removal never resets debt. The single-process deployment keeps ≤100,000 in-process buckets (~70 B each, ~7.5 MiB with growth), ≤10,000 pending keys (~200 B each including watch, ~2 MiB), 16 waiters/key and 120 s unknown markers.
+- #306/#629 Fail closed at capacity with uncharged 503 and Retry-After 1 s. Evict only full buckets to preserve debt. Send and Reaction maps each cap at 100,000 buckets (~70 B each, ~7.5 MiB per map with growth, ~15 MiB combined). Send also caps pending keys at 10,000 (~200 B each including watch, ~2 MiB), with 16 waiters/key and 120 s unknown markers.
 - #306 Identical waiters share the executed leader's result or failure, including paid admission 503. Re-execution would charge again/spend the free retry (#349). Only charged unknown COMMIT earns a marker, preventing chained free retries. Another intent starts fresh with neither outcome nor credit.
 - #306 Operator env tunes burst/refill for single-Member CI load/E2E. Defaults/Compose keep 10 and 1/s. Preserve order, idempotency, caps and 503 fail-closed. CI overrides are not production-limit measurements.

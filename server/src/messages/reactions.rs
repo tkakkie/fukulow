@@ -1,6 +1,9 @@
 use serde::Deserialize;
 
+pub(crate) mod handlers;
 pub(super) mod read;
+mod storage;
+mod write;
 
 const EMOJI_JSON: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -27,6 +30,12 @@ struct Entry {
 }
 
 impl ReactionEmojiSet {
+    fn embedded() -> Result<&'static Self, &'static String> {
+        static CATALOG: std::sync::LazyLock<Result<ReactionEmojiSet, String>> =
+            std::sync::LazyLock::new(ReactionEmojiSet::load_embedded);
+        CATALOG.as_ref()
+    }
+
     pub fn load_embedded() -> Result<Self, String> {
         Self::parse(EMOJI_JSON)
             .map_err(|error| format!("Invalid contract/reactions/emoji.json: {error}"))

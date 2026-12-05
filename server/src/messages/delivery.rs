@@ -36,6 +36,7 @@ pub struct Delivery {
     organization_notifications: OrganizationReservations,
     admission: Arc<Admission>,
     failures: Failures,
+    pub(super) reaction_limiter: super::limiter::ReactionLimiter,
     pub(super) send_limiter: super::limiter::SendLimiter,
     pub(super) send_preparation: super::send::preparation::Preparation,
     #[cfg(test)]
@@ -58,6 +59,10 @@ impl Delivery {
         Self::with_admission(admission, limit)
     }
 
+    pub fn set_reaction_limit(&mut self, limit: super::ReactionLimit) {
+        self.reaction_limiter = super::limiter::ReactionLimiter::new(limit);
+    }
+
     fn with_admission(admission: Arc<Admission>, limit: super::SendLimit) -> Self {
         Self {
             channel_access: Default::default(),
@@ -68,6 +73,7 @@ impl Delivery {
             organization_notifications: Default::default(),
             admission,
             failures: Default::default(),
+            reaction_limiter: super::limiter::ReactionLimiter::new(Default::default()),
             send_limiter: super::limiter::SendLimiter::new(limit),
             send_preparation: Default::default(),
             #[cfg(test)]

@@ -46,19 +46,7 @@ pub(crate) async fn send_locks(
     ids.extend([a, b]);
     ids.sort_unstable();
     ids.dedup();
-    let members = auth::members::participants(connection, org, &ids, true).await?;
-    let actor = members
-        .iter()
-        .find(|m| m.id == sender.0 && m.active && m.membership_revision == sender.1)
-        .ok_or_else(ApiError::organization_unavailable)?;
-    let grants:Vec<(Uuid,i64,Uuid)>=sqlx::query_as("SELECT member_id,membership_revision,grant_id FROM channel_members WHERE organization_id=$1 AND channel_id=$2 ORDER BY member_id FOR SHARE")
-        .bind(org).bind(channel).fetch_all(&mut *connection).await?;
-    if !grants
-        .iter()
-        .any(|g| g.0 == actor.id && g.1 == actor.membership_revision)
-    {
-        return Err(ApiError::channel_not_found().into());
-    }
+    let (members, grants) = lock_members_and_grants(connection, org, sender, channel, &ids).await?;
     let accepted = members
         .into_iter()
         .filter(|m| {
@@ -74,6 +62,45 @@ pub(crate) async fn send_locks(
     Ok(Some((grants, accepted)))
 }
 
+pub(super) type Grant = (Uuid, i64, Uuid);
+
+pub(super) async fn lock_members_and_grants(
+    connection: &mut PgConnection,
+    org: Uuid,
+    sender: (Uuid, i64),
+    channel: Uuid,
+    ids: &[Uuid],
+) -> Result<(Vec<auth::members::Participant>, Vec<Grant>), SendError> {
+    let members = auth::members::participants(connection, org, ids, true).await?;
+    let actor = members
+        .iter()
+        .find(|m| m.id == sender.0 && m.active && m.membership_revision == sender.1)
+        .ok_or_else(ApiError::organization_unavailable)?;
+    let grants: Vec<Grant> =sqlx::query_as("SELECT member_id,membership_revision,grant_id FROM channel_members WHERE organization_id=$1 AND channel_id=$2 ORDER BY member_id FOR SHARE")
+        .bind(org).bind(channel).fetch_all(&mut *connection).await?;
+    if !grants
+        .iter()
+        .any(|g| g.0 == actor.id && g.1 == actor.membership_revision)
+    {
+        return Err(ApiError::channel_not_found().into());
+    }
+    Ok((members, grants))
+}
+
+pub(super) fn require_peer(
+    peer: Option<&auth::members::Participant>,
+    grants: &[Grant],
+) -> Result<(), ApiError> {
+    let peer = peer.ok_or_else(ApiError::dm_peer_deactivated)?;
+    if !grants
+        .iter()
+        .any(|g| g.0 == peer.id && g.1 == peer.membership_revision)
+    {
+        return Err(ApiError::dm_peer_access_lapsed());
+    }
+    Ok(())
+}
+
 // Call only after the canonical lookup, while send_locks retains both Members/grants.
 pub(crate) async fn eligible_peer(
     connection: &mut PgConnection,
@@ -87,15 +114,6 @@ pub(crate) async fn eligible_peer(
         .filter(|id| *id != sender)
         .collect::<Vec<_>>();
     let peers = auth::members::participants(connection, org, &ids, false).await?;
-    let peer = peers
-        .first()
-        .filter(|p| p.active)
-        .ok_or_else(ApiError::dm_peer_deactivated)?;
-    if !grants
-        .iter()
-        .any(|g| g.0 == peer.id && g.1 == peer.membership_revision)
-    {
-        return Err(ApiError::dm_peer_access_lapsed().into());
-    }
+    require_peer(peers.first().filter(|p| p.active), grants)?;
     Ok(())
 }

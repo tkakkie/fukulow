@@ -1,6 +1,6 @@
 use super::*;
 
-async fn seed_reaction(
+pub(super) async fn seed_reaction(
     pool: &PgPool,
     org: Uuid,
     channel: Uuid,
