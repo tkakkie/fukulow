@@ -1,6 +1,6 @@
 //! Typed bridge output. Borrow payload fields until the boundary encoder runs.
 use crate::*;
-use fukulow_api::{Mention, Message};
+use fukulow_api::{Mention, Message, ReactionCount};
 use serde::Serialize;
 use std::{collections::HashMap, rc::Rc};
 
@@ -37,6 +37,12 @@ struct MessageDelta<'a> {
     reply_root_id: Option<Uuid>,
     #[serde(skip_serializing_if = "Option::is_none")]
     mentions: Option<&'a [Mention]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reactions: Option<&'a [ReactionCount]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    my_reactions: Option<&'a [String]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reactions_version: Option<i64>,
 }
 
 impl<'a> MessageDelta<'a> {
@@ -56,7 +62,9 @@ impl<'a> MessageDelta<'a> {
             reply_to,
             reply_root_id,
             mentions,
-            ..
+            reactions,
+            my_reactions,
+            reactions_version,
         } = message;
         Self {
             history_generation: *history_generation,
@@ -73,6 +81,9 @@ impl<'a> MessageDelta<'a> {
             reply_to: *reply_to,
             reply_root_id: *reply_root_id,
             mentions: mentions.as_deref(),
+            reactions: reactions.as_deref(),
+            my_reactions: my_reactions.as_deref(),
+            reactions_version: *reactions_version,
         }
     }
 }
@@ -327,7 +338,7 @@ impl Boundary {
         for &id in &result.changed_channels {
             match self.core.channel(id) {
                 Some(view) => {
-                    self.previous.insert(id, view.clone());
+                    self.previous.insert(id, view.snapshot());
                 }
                 None => {
                     self.previous.remove(&id);

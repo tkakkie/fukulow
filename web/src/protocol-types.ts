@@ -1,4 +1,4 @@
-import type { components, ServerEvent } from './api-schema.d.ts'
+import type { components, ReactionResponse, ServerEvent } from './api-schema.d.ts'
 
 type Message = components['schemas']['Message']
 type MessagePage = components['schemas']['MessagePage']
@@ -103,10 +103,11 @@ export type Input = (
   | { type: 'events_result'; request: number; page: components['schemas']['ChannelEventPage'] }
   | { type: 'history_result'; request: number; page: MessagePage }
   | { type: 'history_failed'; request: number; status: Failure; error?: string }
-  | { type: 'settle_history'; channel: string; messages: Message[] }
+  | { type: 'settle_history'; channel: string; messages: Message[]; observed_seq?: number }
   | { type: 'send_failed'; request: number; status: Failure; retryAfterMs?: number; error?: string }
   | { type: 'send_deadline'; request: number }
   | { type: 'ack'; request: number; message: Message }
+  | { type: 'reaction_ack'; channel: string; response: ReactionResponse; issue: number; subscription: number }
   | { type: 'drop_request'; request: number }
   | { type: 'timer_elapsed'; id: number }
 ) & { refreshMentionNames?: true }
@@ -133,6 +134,7 @@ export interface SyncCore {
   timer(id: number): Timer | undefined
   hasPending(): boolean
   historyIssue(): number | undefined
+  reactionBaselineStale(channel: string, observedSeq?: number): boolean
   subscribeIssued(connection: number, channel: string, id: number): void
   step(input: Input): CoreResult
 }

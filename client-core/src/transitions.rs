@@ -85,7 +85,11 @@ impl Step<'_> {
                     }
                 });
             }
-            Input::SettleHistory { channel, messages } => {
+            Input::SettleHistory {
+                channel,
+                messages,
+                observed_seq,
+            } => {
                 if self
                     .core
                     .channel(channel)
@@ -97,7 +101,7 @@ impl Step<'_> {
                     {
                         return;
                     }
-                    self.merge(channel, messages, Source::Projection);
+                    self.merge(channel, messages, Source::Projection(observed_seq));
                 }
             }
             Input::ConnectionReady { connection } => {
@@ -229,6 +233,14 @@ impl Step<'_> {
                 subscription,
             } => self.event(connection, event, subscription),
             Input::SocketFrame { connection, event } => self.socket_frame(connection, event),
+            Input::ReactionAck {
+                channel,
+                response,
+                issue,
+                subscription,
+            } => {
+                self.observe_reaction_ack(channel, response, issue, subscription);
+            }
             Input::HistoryResult { request, page } => {
                 self.history_response(request, Ok(crate::responses::HistoryPage::Messages(page)))
             }

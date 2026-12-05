@@ -177,10 +177,16 @@ export function createReplies(sync: Sync, options: { api: RepliesApi; requestTim
     w.read = token; w.loading = true; w.error = false; notify(new Set([channel]))
     const isCurrent = () => current(channel, w) && channelAccess.isCurrent(channel, accessGen) && w.read === token && sync.get().channels[channel]?.versionEpoch === versionEpoch
     const anchor = w.anchor.id, generation = sync.get().historyGeneration
+    const read = () => options.api.listReplyChain(channel, anchor, { history_generation: generation, as_of_seq: requestedW, after_seq: requestedAfter })
     const operation = channelAccess.defer(
       channel,
       accessGen,
-      () => options.api.listReplyChain(channel, anchor, { history_generation: generation, as_of_seq: requestedW, after_seq: requestedAfter }),
+      async () => {
+        const result = await read()
+        if (result.ok && isCurrent() && result.data.messages.some(m => m.my_reactions !== undefined) &&
+          await sync.reactionBaselineStale(channel, result.data.observed_seq) && isCurrent()) return read()
+        return result
+      },
       { ok: false, kind: 'network' } as Result<ReplyChainPage>,
       isCurrent,
     )
@@ -249,7 +255,7 @@ export function createReplies(sync: Sync, options: { api: RepliesApi; requestTim
           w.hasNewer = true
         }
         if (trimMessages(w.messages, REPLY_MESSAGE_LIMIT)) w.hasOlder = true
-        void sync.settleHistory(channel, messages)
+        void sync.settleHistory(channel, messages, result.data.observed_seq)
         mergeStream(channel, w)
         if (!w.hasMore) { w.hasNewer = false; w.newerCount = 0 }
         advanceMoveBaseline(w, sync.get().channels[channel])

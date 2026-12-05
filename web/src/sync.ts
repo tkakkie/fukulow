@@ -573,6 +573,24 @@ export function createSync(options: SyncOptions) {
     }
   }
 
+  async function reactionBaselineStale(channel: string, observedSeq?: number, awaitBootstrap = true) {
+    const bootstrapping = () => {
+      const c = state.channels[channel]
+      return c?.cursor === null && c.latest !== undefined && c.watched && c.state !== 'unavailable'
+    }
+    if (awaitBootstrap && bootstrapping()) {
+      await new Promise<void>(resolve => {
+        const check = () => {
+          if (bootstrapping()) return
+          listeners.delete(check)
+          resolve()
+        }
+        listeners.add(check)
+      })
+    }
+    return core.reactionBaselineStale(channel, observedSeq)
+  }
+
   const stopAccess = channelAccess.subscribe(change => {
     if (change.kind === 'revoke') sendObservers.closeChannel(change.channelId)
     if (change.kind === 'grant' && change.wasRevoked && state.running && state.channels[change.channelId]) {
@@ -626,8 +644,9 @@ export function createSync(options: SyncOptions) {
     observeHistoryGeneration(generation?: string) {
       return dispatchObservation({ type: 'history_generation', generation }) !== 'reset'
     },
-    settleHistory: (channel: string, messages: Message[]) =>
-      channelAccess.isRevoked(channel) ? Promise.resolve() : dispatch({ type: 'settle_history', channel, messages }),
+    reactionBaselineStale,
+    settleHistory: (channel: string, messages: Message[], observedSeq?: number) =>
+      channelAccess.isRevoked(channel) ? Promise.resolve() : dispatch({ type: 'settle_history', channel, messages, observed_seq: observedSeq }),
     hasUnsavedChanges(): boolean {
       return composerDrafts.hasDrafts() || core.hasPending()
     },

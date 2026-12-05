@@ -112,10 +112,19 @@ const sameFields = (a: object, b: object) => {
   const left = a as Record<string, unknown>, right = b as Record<string, unknown>
   return [...Object.keys(a), ...Object.keys(b)].every(key => left[key] === right[key])
 }
-const sameMessage = (a: Message, b: Message) => a.history_generation === b.history_generation && a.id === b.id && a.channel_id === b.channel_id && a.created_seq === b.created_seq && a.version === b.version && a.deleted === b.deleted &&
+const sameReactions = (a: Message, b: Message) =>
+  a.reactions_version === b.reactions_version &&
+  a.reactions?.length === b.reactions?.length &&
+  (a.reactions ?? []).every((r, i) => r.emoji === b.reactions![i].emoji && r.count === b.reactions![i].count) &&
+  a.my_reactions?.length === b.my_reactions?.length &&
+  (a.my_reactions ?? []).every((emoji, i) => emoji === b.my_reactions![i])
+
+const sameMessageState = (a: Message, b: Message) => a.history_generation === b.history_generation && a.id === b.id && a.channel_id === b.channel_id && a.created_seq === b.created_seq && a.version === b.version && a.deleted === b.deleted &&
   a.client_message_id === b.client_message_id && a.sender === b.sender && a.body === b.body && a.created_at === b.created_at &&
   (!a.deleted || (!('body' in a) && !('mentions' in a))) && a.topic_id === b.topic_id && a.reply_to === b.reply_to && a.reply_root_id === b.reply_root_id &&
   (a.mentions ?? []).length === (b.mentions ?? []).length && (a.mentions ?? []).every((m, i) => m.member_id === b.mentions![i].member_id && m.name === b.mentions![i].name)
+
+const sameMessage = (a: Message, b: Message) => sameMessageState(a, b) && sameReactions(a, b)
 
 export function inputMessages(input: Input): Message[] {
   return (input.type === 'event' || input.type === 'socket_frame') && input.event.type === 'message' && 'message' in input.event ? [input.event.message]
@@ -139,6 +148,7 @@ export function createCore(selfId: string): SyncCore {
     timer: id => read<ReturnType<SyncCore['timer']>>(core.timer(id)) ?? undefined,
     hasPending: () => core.hasPending(),
     historyIssue: () => core.historyIssue(),
+    reactionBaselineStale: (channel, observedSeq) => core.reactionBaselineStale(coreId(channel), observedSeq),
     subscribeIssued: (connection, channel, id) => core.subscribeIssued(connection, coreId(channel), id),
     step(input: Input): CoreResult {
       const incomingBodies: string[] = []
@@ -157,7 +167,10 @@ export function createCore(selfId: string): SyncCore {
           if (input.type === 'ack' && !identityOrder(original)) rememberIdentityResponse(original)
           return original
         }
-        rememberIdentityResponse(m, original ? identityOrder(original) : undefined)
+        const prior = original ? undefined : view.channels[id]?.messages.find(held => held.id === m.id)
+        const previousOrder = original ? identityOrder(original)
+          : prior && sameMessageState(prior, m) ? identityOrder(prior.mentions ?? prior) : undefined
+        rememberIdentityResponse(m, previousOrder)
         return m
       })]))
       for (const id of out.changedChannels) {

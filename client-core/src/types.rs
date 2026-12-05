@@ -158,6 +158,8 @@ pub struct ChannelView {
     pub(crate) moved_roots: Rc<std::collections::BTreeMap<Uuid, i64>>,
     #[serde(skip)]
     pub(crate) retired_move_through: i64,
+    #[serde(skip)]
+    pub(crate) reactions: Rc<std::collections::BTreeMap<Uuid, crate::reactions::Reactions>>,
     pub messages: Rc<Vec<Rc<Message>>>,
     pub versions: Rc<std::collections::BTreeMap<Uuid, (i64, bool, i64)>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -191,6 +193,13 @@ pub struct ChannelView {
     pub subscription: Option<Rc<Subscription>>,
 }
 impl ChannelView {
+    // Reaction evidence is internal to the live Channel, outside change comparisons.
+    pub(crate) fn snapshot(&self) -> Self {
+        Self {
+            reactions: Rc::default(),
+            ..self.clone()
+        }
+    }
     pub(crate) fn same(&self, other: &Self) -> bool {
         let Self {
             state,
@@ -203,6 +212,7 @@ impl ChannelView {
             // Move floors guard incoming updates inside the core. Neither is sent in Channel patches.
             moved_roots: _,
             retired_move_through: _,
+            reactions: _,
             messages,
             versions,
             retired_through,
@@ -267,6 +277,8 @@ pub enum Request {
         page: Page,
         #[serde(skip_serializing_if = "Option::is_none")]
         seq: Option<i64>,
+        #[serde(skip)]
+        baseline_retry: bool,
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         stale: bool,
     },
@@ -412,6 +424,8 @@ pub enum Input {
     SettleHistory {
         channel: Uuid,
         messages: Vec<Message>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        observed_seq: Option<i64>,
     },
     SendFailed {
         request: Token,
@@ -426,6 +440,12 @@ pub enum Input {
     Ack {
         request: Token,
         message: Message,
+    },
+    ReactionAck {
+        channel: Uuid,
+        response: fukulow_api::ReactionResponse,
+        issue: Token,
+        subscription: Token,
     },
     DropRequest {
         request: Token,
