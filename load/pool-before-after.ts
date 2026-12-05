@@ -205,7 +205,8 @@ try {
       };
       sample();timer=setInterval(sample,1000);
       generatorName=`${project}-generator`;
-      generator=spawn('docker',['run','--rm','--name',generatorName,'--network',`${env.LOAD_PROJECT}_default`,
+      // Run as the host user: the 0700 fixture dir is unreadable to k6's default uid on Linux (#519).
+      generator=spawn('docker',['run','--rm','--name',generatorName,'--network',`${env.LOAD_PROJECT}_default`,'--user',`${process.getuid!()}:${process.getgid!()}`,
         '-v',`${resolve('.') }:/work:ro`,'-v',`${privateDir}:/fixture:ro`,'-w','/work',
         '-e','BASE_URL=http://app:8080','-e',`POOL_SMOKE=${smoke?'1':'0'}`,'-e',`POOL_SCENARIO=${cell.scenario}`,k6Id,'run','load/pool-before-after-load.ts'],{env,stdio:['ignore','pipe','pipe']});
       // POOL_RESULT is parsed from stdout alone so stderr chunks can never split it.
