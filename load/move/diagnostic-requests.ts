@@ -34,10 +34,19 @@ function indexRecords<T extends { id: string }>(records: readonly T[], duplicate
   return byId;
 }
 
-// k6 and the server log on the same host clock; allow only their millisecond rounding.
-const timeoutOrderToleranceMs = 1;
+// Lanes whose k6 timeout may pair with the server's handler drop for the same request ID (#1321 §7).
+const timeoutPairLanes: readonly DiagnosticLane[] = ['send', 'topics', 'channels', 'reader'];
 
-function classify(client?: ClientOutcome, server?: ServerOutcome, dispatch?: Dispatch): Exclude<RequestClass, 'duplicate ID'> {
+// `client.at` is k6's terminal time, so a timeout and its handler drop are simultaneous up to the
+// measured clock uncertainty; the drop cannot precede the dispatch. A send can keep running in its
+// detached task after the drop; PostgreSQL counts later commits.
+function timeoutDropPair(client: ClientOutcome, server: ServerOutcome, dispatch: Dispatch | undefined, toleranceMs: number) {
+  return client.terminal === 'timeout' && timeoutPairLanes.includes(server.lane) && server.status === 0 &&
+    server.reason === 'handler_dropped' && dispatch?.scenario === client.scenario && dispatch.at <= server.at &&
+    Math.abs(server.at - client.at) <= toleranceMs;
+}
+
+function classify(toleranceMs: number, client?: ClientOutcome, server?: ServerOutcome, dispatch?: Dispatch): Exclude<RequestClass, 'duplicate ID'> {
   if (!server) return 'client-only';
   if (!client) return 'server-only';
   if (requestLane(client.scenario) !== server.lane) return 'mismatched status';
@@ -46,19 +55,14 @@ function classify(client?: ClientOutcome, server?: ServerOutcome, dispatch?: Dis
   }
   if (client.status > 0) return 'mismatched status';
   if (client.terminal === 'cancelled' && server.status === 0) return 'matched';
-  // A send can keep running in its detached task after k6 closes the HTTP request.
-  // The handler drop accounts for the HTTP timeout only if it follows the timeout; PostgreSQL counts later commits.
-  if (client.terminal === 'timeout' && client.scenario === 'send' && server.status === 0 &&
-      server.reason === 'handler_dropped' && dispatch?.scenario === 'send' && dispatch.at <= client.at &&
-      client.at + client.durationMs <= server.at + timeoutOrderToleranceMs)
-    return 'matched';
-  return 'server-only';
+  return timeoutDropPair(client, server, dispatch, toleranceMs) ? 'matched' : 'server-only';
 }
 
 export const channelList503Reasons = ['channel_list_global_queue', 'channel_list_organization_queue',
   'channel_list_member_queue', 'channel_list_wait_expired'] as const;
 
-export function reconcileRequests(dispatches: readonly Dispatch[], clients: readonly ClientOutcome[], servers: readonly ServerOutcome[]) {
+export function reconcileRequests(dispatches: readonly Dispatch[], clients: readonly ClientOutcome[], servers: readonly ServerOutcome[],
+  clockToleranceMs: number) {
   const duplicateIds = new Set<string>();
   const dispatchById = indexRecords(dispatches, duplicateIds);
   const clientById = indexRecords(clients, duplicateIds);
@@ -67,11 +71,12 @@ export function reconcileRequests(dispatches: readonly Dispatch[], clients: read
   const counts = new Map<string, RequestCount>();
   const exceptions: RequestException[] = [];
   const explained503ByLane: Partial<Record<DiagnosticLane, number>> = {};
+  const explainedTimeoutsByLane: Partial<Record<DiagnosticLane, number>> = {};
   for (const id of ids) {
     const dispatch = dispatchById.get(id), client = clientById.get(id), server = serverById.get(id);
     const scenario = client?.scenario ?? dispatch?.scenario ?? requestScenario(id);
     const lane = scenario ? requestLane(scenario) : server!.lane;
-    const classification = duplicateIds.has(id) ? 'duplicate ID' : classify(client, server, dispatch);
+    const classification = duplicateIds.has(id) ? 'duplicate ID' : classify(clockToleranceMs, client, server, dispatch);
     const clientStatus = client?.terminal === 'response' ? String(client.status)
       : client?.terminal ?? (dispatch ? 'no terminal outcome' : 'missing');
     const serverStatus = server ? server.status ? String(server.status) : 'cancelled' : 'missing';
@@ -83,10 +88,12 @@ export function reconcileRequests(dispatches: readonly Dispatch[], clients: read
     if (classification !== 'matched') {
       exceptions.push({ id, lane, classification, client, server, dispatch });
       if (row.exampleIds.length < 5) row.exampleIds.push(id);
+    } else if (client?.terminal === 'timeout') {
+      explainedTimeoutsByLane[lane] = (explainedTimeoutsByLane[lane] ?? 0) + 1;
     } else if (server?.status === 503 && (server.reason === 'channel_queue_full' ||
         ((lane === 'channels' || lane === 'reader') && channelList503Reasons.some(reason => reason === server.reason)))) {
       explained503ByLane[lane] = (explained503ByLane[lane] ?? 0) + 1;
     }
   }
-  return { counts: [...counts.values()], exceptions, explained503ByLane };
+  return { counts: [...counts.values()], exceptions, explained503ByLane, explainedTimeoutsByLane };
 }

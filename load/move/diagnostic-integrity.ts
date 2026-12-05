@@ -26,8 +26,11 @@ export function usablePhase(timing: { count: number; p50: number | null; p95: nu
     [timing.p50, timing.p95, timing.p99, timing.max].every(duration));
 }
 
+// Read failures reconciled by request ID: known admission 503s and k6 timeouts paired with a handler drop.
+export type ExplainedReadFailures = { rejected503: number; clientTimeouts: number };
+
 export function diagnosticIntegrity(p: Plan, step: Step, readLanes: ReadLanes, summary: DiagnosticSummary | undefined,
-  stream: Stream | undefined, moveTimed: boolean, explainedRead503: Partial<Record<DiagnosticLane, number>>) {
+  stream: Stream | undefined, moveTimed: boolean, explainedRead: Partial<Record<DiagnosticLane, ExplainedReadFailures>>) {
   if (!summary?.lanes) return ['missing workload summary'];
   const lanes = expectedDiagnosticLanes(step, readLanes);
   const problems: string[] = [];
@@ -70,7 +73,9 @@ export function diagnosticIntegrity(p: Plan, step: Step, readLanes: ReadLanes, s
         !duration(row.p95) || !duration(row.p99) || row.p99 < row.p95)
       problems.push(`${lane}: missing usable latency samples`);
     if ((lane === 'channels' || lane === 'topics' || lane === 'reader') &&
-        (row.attempted - row.accepted !== row.rejected503 || row.rejected503 !== (explainedRead503[lane] ?? 0)))
+        (row.attempted - row.accepted !== row.rejected503 + row.clientTimeouts ||
+          row.rejected503 !== (explainedRead[lane]?.rejected503 ?? 0) ||
+          row.clientTimeouts !== (explainedRead[lane]?.clientTimeouts ?? 0)))
       problems.push(`${lane}: unexplained read failures`);
   }
   if (step.arm === 'move' && (summary.moveVerified !== true || !count(summary.committedMoves) || summary.committedMoves === 0 ||

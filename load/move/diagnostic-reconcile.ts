@@ -1,6 +1,6 @@
 import { diagnosticScope, reportOnlyPhases, requiredReadPhases, sendTimingProblems, type Statement, type Window } from './diagnostic-evidence.ts';
 import { diagnosticIntegrity, expectedDiagnosticLanes, laneScenarios, laneSeconds, usablePhase,
-  type DiagnosticLane, type DiagnosticSelection, type DiagnosticSummary } from './diagnostic-integrity.ts';
+  type DiagnosticLane, type ExplainedReadFailures, type DiagnosticSelection, type DiagnosticSummary } from './diagnostic-integrity.ts';
 import type { captureDiagnostic } from './diagnostic.ts';
 import { stepId, type Plan, type Step } from './plan.ts';
 import { reconcileRequests, requestLane, requestScenario, type ClientOutcome, type Dispatch, type ServerOutcome } from './diagnostic-requests.ts';
@@ -82,7 +82,7 @@ export function reconcileDiagnostic(p: Plan, step: Step, selection: DiagnosticSe
     checks.push({ metric, status: reasons.length ? 'NOT EVALUATED' : 'EVALUATED', reasons });
   };
   const lanes = expectedDiagnosticLanes(step, selection.readLanes);
-  const explainedRead503: Partial<Record<DiagnosticLane, number>> = {};
+  const explainedRead: Partial<Record<DiagnosticLane, ExplainedReadFailures>> = {};
   const { app, k6, window, clock, postgres, containers } = capture ?? {};
   const clockProblems = !window || !clock || !Number.isFinite(clock.driftMs) || clock.wallMs <= 0 ||
     Math.abs(clock.driftMs) > clockAllowanceMs ? ['wall-clock vs monotonic elapsed drift or missing clock record'] : [];
@@ -108,7 +108,12 @@ export function reconcileDiagnostic(p: Plan, step: Step, selection: DiagnosticSe
   const dispatches = k6?.requestDispatches ?? [];
   const clients = k6?.requestOutcomes ?? [];
   const servers = app?.requests ?? [];
-  const reconciliation = reconcileRequests(dispatches, clients, servers);
+  // Measured host vs Docker VM uncertainty, plus k6's and the server's millisecond rounding.
+  const clockToleranceMs = Math.max(...(['start', 'end'] as const).map(boundary => {
+    const reading = clock?.[boundary];
+    return reading ? Math.abs(reading.offsetMs) + reading.roundTripMs / 2 + 1 : 0;
+  }));
+  const reconciliation = reconcileRequests(dispatches, clients, servers, Number.isFinite(clockToleranceMs) ? clockToleranceMs : 0);
   const prefix = `${stepId(step)}-`;
   const dispatchById = new Map(dispatches.map(record => [record.id, record]));
   const failures: Partial<Record<DiagnosticLane, string[]>> = {};
@@ -162,7 +167,8 @@ export function reconcileDiagnostic(p: Plan, step: Step, selection: DiagnosticSe
       row[rank] === null || Math.abs(row[rank] - clientLatency[rank]) > 4 * Number.EPSILON * Math.max(1, clientLatency[rank])))
       problems.push('summary and stream latency percentiles disagree');
     if (app && !legacyReads && !problems.length)
-      explainedRead503[lane] = reconciliation.explained503ByLane[lane] ?? 0;
+      explainedRead[lane] = { rejected503: reconciliation.explained503ByLane[lane] ?? 0,
+        clientTimeouts: reconciliation.explainedTimeoutsByLane[lane] ?? 0 };
     if (app?.timing.some(point => point.lane === lane && !inside(point.at, scenarioWindow))) problems.push('app timings outside the lane window');
     failures[lane] = problems;
   }
@@ -182,18 +188,20 @@ export function reconcileDiagnostic(p: Plan, step: Step, selection: DiagnosticSe
 
   const completionProblem = (lane: DiagnosticLane) => `app request outcomes disagree with k6 for ${diagnosticLaneLabels[lane]}`;
   const timeouts = clients.filter(client => client.scenario === 'send' && client.terminal === 'timeout');
+  const laneTimeouts = (lane: DiagnosticLane) =>
+    clients.filter(client => requestLane(client.scenario) === lane && client.terminal === 'timeout').length;
   for (const lane of lanes) {
     if (lateLanes.has(lane)) {
       failures[lane]?.push('app request outcomes outside the lane window');
-      delete explainedRead503[lane];
+      delete explainedRead[lane];
     }
     if (misplacedLanes.has(lane)) failures[lane]?.push('app request IDs for another lane');
     if (reconciliation.exceptions.some(row => row.lane === lane) || misplacedLanes.has(lane) ||
-        (lane === 'send' && timeouts.length !== summary?.lanes.send?.clientTimeouts) ||
+        (lane !== 'move' && laneTimeouts(lane) !== summary?.lanes[lane]?.clientTimeouts) ||
         clients.some(client => client.status === 0 && requestLane(client.scenario) === lane &&
-          !(lane === 'send' && client.terminal === 'timeout'))) {
+          !(lane !== 'move' && client.terminal === 'timeout'))) {
       failures[lane]?.push(completionProblem(lane));
-      delete explainedRead503[lane];
+      delete explainedRead[lane];
     }
   }
   const duplicateIds = new Set(reconciliation.exceptions.filter(row => row.classification === 'duplicate ID').map(row => row.id));
@@ -226,7 +234,7 @@ export function reconcileDiagnostic(p: Plan, step: Step, selection: DiagnosticSe
 
   const integrity = diagnosticIntegrity(p, step, selection.readLanes, summary, k6?.stream,
     movePhases.every(phase => usablePhase(app?.byLane.move.phasesUs[phase])) &&
-      (app?.byLane.move.phasesUs.move_apply?.count ?? 0) >= (summary?.committedMoves ?? Infinity), explainedRead503);
+      (app?.byLane.move.phasesUs.move_apply?.count ?? 0) >= (summary?.committedMoves ?? Infinity), explainedRead);
   check('Workload integrity', integrity);
   check('Collector integrity', [...clockProblems, ...streamProblems, ...appProblems, ...(capture?.failures ?? [])]);
   for (const lane of lanes) {

@@ -9,6 +9,7 @@ import { remainingArmsSkipped, type ReadLanes } from './diagnostic-mode.ts';
 import { canRerun, statusFlags } from './run.ts';
 import { renderDiagnostic } from './report.ts';
 import type { DiagnosticSummary } from './diagnostic-integrity.ts';
+import { reconcileRequests, type ClientOutcome, type Dispatch, type ServerOutcome } from './diagnostic-requests.ts';
 
 const p = rehearsalPlan();
 const step: Step = { part: 'D', arm: 'move', size: 100, round: 1 };
@@ -182,12 +183,17 @@ test('channels-only sends match k6 timeouts to the same app handler drop', async
   capture.app.requests[capture.app.requests.length - 1] = { ...cancelled, status: 201, reason: 'response' };
   assert.ok(check().problems.includes(mismatch));
 
-  // A drop logged before k6's timeout cannot explain that timeout.
+  // k6's terminal time and the drop agree within the measured clock uncertainty (offset 0 + round trip 20 / 2 + 1 ms).
   const client = capture.k6.requestOutcomes.find(row => row.id === id)!;
-  capture.app.requests[capture.app.requests.length - 1] = { ...cancelled, at: client.at + client.durationMs - 2 };
+  for (const [delta, matched] of [[-12, false], [-11, true], [11, true], [12, false]] as const) {
+    capture.app.requests[capture.app.requests.length - 1] = { ...cancelled, at: client.at + delta };
+    assert.deepEqual(check().problems, matched ? [] : [mismatch], `drop at ${delta} ms`);
+  }
+  // A drop logged before the dispatch cannot explain the timeout.
+  const dispatch = capture.k6.requestDispatches.find(row => row.id === id)!;
+  capture.app.requests[capture.app.requests.length - 1] = { ...cancelled, at: client.at };
+  dispatch.at = client.at + 1;
   assert.ok(check().problems.includes(mismatch));
-  capture.app.requests[capture.app.requests.length - 1] = { ...cancelled, at: client.at + client.durationMs - 1 };
-  assert.deepEqual(check().problems, []);
 });
 
 test('an equal-status 503 on the wrong lane is a mismatch', async () => {
@@ -540,14 +546,45 @@ test('read admission 503s require a known reason from the same request ID', asyn
     series[`move_${outcome}`].sum++;
     series.http_200.sum--;
     series[`http_${status}`] = { ...series.http_200, count: 1, sum: 1 };
-    if (status === 503) {
+    if (status === 503 || status === 0) {
+      // A read timeout is explained only by the handler drop for the same request ID (#1321 §7).
+      if (status === 0) client.at = server.at;
       assert.deepEqual(check().problems, []);
       server.id = requestId(step, 'channels', 999);
-      assert.equal(aggregateStatusesAgree(capture.k6.requestOutcomes, capture.app.requests), true);
+      if (status === 503) assert.equal(aggregateStatusesAgree(capture.k6.requestOutcomes, capture.app.requests), true);
     }
     assert.ok(check().problems.includes('channels: unexplained read failures'));
     assert.equal(diagnosticRunComplete(true, 1, [check()]), false);
   }
+});
+
+test('timeouts pair with handler drops at k6 terminal time in the recorded #1321 §7 shape', () => {
+  // Verbatim records from the §7 run (b) baseline arm; its clock readings were offset 37 ms, round trip 82 ms.
+  const dispatches: Dispatch[] = [
+    { id: 'D-100-r1-baseline-send-14', scenario: 'send', at: 1796415231754.669 },
+    { id: 'D-100-r1-baseline-topic0-4', scenario: 'topic0', at: 1796415240749.8796 },
+  ];
+  const clients: ClientOutcome[] = [
+    { id: 'D-100-r1-baseline-send-14', scenario: 'send', at: 1796415241755.1606, status: 0, terminal: 'timeout', durationMs: 10000.02774 },
+    { id: 'D-100-r1-baseline-topic0-4', scenario: 'topic0', at: 1796415250750.4736, status: 0, terminal: 'timeout', durationMs: 10000.447698 },
+  ];
+  const servers: ServerOutcome[] = [
+    { id: 'D-100-r1-baseline-send-14', lane: 'send', at: 1796415241755.186, status: 0, reason: 'handler_dropped' },
+    { id: 'D-100-r1-baseline-topic0-4', lane: 'topics', at: 1796415250750.484, status: 0, reason: 'handler_dropped' },
+  ];
+  const tolerance = 37 + 82 / 2 + 1;
+  const paired = reconcileRequests(dispatches, clients, servers, tolerance);
+  assert.deepEqual(paired.exceptions, []);
+  assert.deepEqual(paired.explainedTimeoutsByLane, { send: 1, topics: 1 });
+  // The widest observed gap in run (b) was -28 ms; a drop outside the tolerance stays unexplained.
+  const late = servers.map(server => ({ ...server, at: server.at + tolerance + 1 }));
+  assert.deepEqual(reconcileRequests(dispatches, clients, late, tolerance).exceptions.map(row => row.classification),
+    ['server-only', 'server-only']);
+  // Move timeouts are never explained by a handler drop.
+  const move = reconcileRequests([{ ...dispatches[0], id: 'D-100-r1-move-move-1', scenario: 'move' }],
+    [{ ...clients[0], id: 'D-100-r1-move-move-1', scenario: 'move' }],
+    [{ ...servers[0], id: 'D-100-r1-move-move-1', lane: 'move' }], tolerance);
+  assert.deepEqual(move.exceptions.map(row => row.classification), ['server-only']);
 });
 
 test('a positive HTTP status with a non-response terminal is a mismatch', async () => {
