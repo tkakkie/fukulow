@@ -20,7 +20,7 @@ function sample(overrides: Partial<Sample>, times: number[]): Sample {
   return { ...row, requests };
 }
 
-function batch(includeRoot = true): Attribution {
+function batch(includeRoot = true, route: 'root' | 'channel' = 'root'): Attribution {
   const statement = (query: string, calls: number, ms: number): Statement => ({
     query, queryid: query, calls, total_exec_time: ms * calls, mean_exec_time: ms, rows: calls,
     shared_blk_read_time: 0, shared_blk_write_time: 0,
@@ -32,10 +32,11 @@ function batch(includeRoot = true): Attribution {
     statement('COMMIT', 1, 1),
     statement("SELECT set_config('tenant', $1, true)", 2, 1),
   ];
-  if (includeRoot) statements.push(statement(
-    'WITH fukulow_context AS MATERIALIZED (SELECT $1) SELECT c.id FROM (SELECT $2) u LEFT JOIN channels c ON true', 1, 4));
+  if (includeRoot) statements.push(statement(route === 'root'
+    ? 'WITH fukulow_context AS MATERIALIZED (SELECT $1) SELECT c.id FROM (SELECT $2) u LEFT JOIN channels c ON true'
+    : 'WITH fukulow_context AS MATERIALIZED (SELECT $1) SELECT visible FROM (SELECT 1) v', 1, 4));
   return {
-    arm: 'Aprime', route: 'root', endpoint: 'T', samples: 1, timing: [], idleStatements: [],
+    arm: 'Aprime', route, endpoint: 'T', samples: 1, timing: [], idleStatements: [],
     databaseTransactions: {
       observed: { commits: 1, rollbacks: 2 }, observedPerRequest: { commits: 1, rollbacks: 2 },
       idle: { commits: 0, rollbacks: 0 },
@@ -115,4 +116,30 @@ test('missing Root pre-barrier SQL leaves both adjusted estimates and gaps blank
   assert.equal(rehearsal.estimated, null);
   assert.equal(rehearsal.gap, null);
   assert.match(markdown(data), /\| — \| 10\.000 \/ 14\.000 \| 13\.000 \| — \/ — \| .* \| — \/ — \|/);
+});
+
+test('Channel estimates keep the guarantee-preserving saving apart from the upper bound', () => {
+  const data = report([
+    sample({ arm: 'A', route: 'channel' }, [4, 6]),
+    sample({ route: 'channel' }, [8, 8, 20]),
+  ], [batch(true, 'channel')]);
+  const row = (basis: string) => {
+    const found = data.estimates.find((r) => r.route === 'channel' && r.drain === 'fast' && r.basis === basis);
+    assert.ok(found);
+    return found;
+  };
+  const retained = row('retained');
+  const upper = row('upper');
+  assert.equal(retained.savingMs, 7);
+  assert.equal(upper.savingMs, 11);
+  assert.equal(retained.replay.estimated, 29);
+  assert.equal(upper.replay.estimated, 25);
+  assert.equal(retained.replay.gap, 29 - 13);
+  assert.equal(upper.replay.gap, 25 - 13);
+  const historical = rehearsalCell('channel', 'fast');
+  assert.equal(retained.rehearsal.estimated, Math.max(0, historical.aprime - 7));
+  assert.equal(upper.rehearsal.estimated, Math.max(0, historical.aprime - 11));
+  const md = markdown(data);
+  assert.match(md, /\| channel \| fast \| guarantee-preserving \| 1 \| 1 \/ 1 \/ 1 \| [^|]+\| 1\.000 \| 4\.000 \| 0\.000 \|/);
+  assert.match(md, /\| channel \| fast \| theoretical upper bound \| 1 \| 1 \/ 1 \/ 1 \| [^|]+\| 1\.000 \| 4\.000 \| 4\.000 \|/);
 });

@@ -210,7 +210,9 @@ export function markdown(data: ReturnType<typeof report>) {
     estimates.map((r) => [
       r.route, r.drain, basisLabel[r.basis], r.replay.pairedN, `${r.replay.aN} / ${r.replay.aprimeN} / ${r.replay.estimatedN}`,
       `${fmt(r.isolatedTtfbMs)} / ${fmt(r.parallelTtfbMs)}`,
-      fmt(r.savings?.sessionMs), fmt(r.savings?.preBarrierMs), fmt(r.savings?.extraVisibilityMs),
+      fmt(r.savings?.sessionMs), fmt(r.savings?.preBarrierMs),
+      // The guarantee-preserving basis keeps the visibility check, so it saves none of it.
+      fmt(r.basis === 'upper' ? r.savings?.extraVisibilityMs : r.savings && 0),
       `${fmt(r.savings?.authTransactionMs)} / ${fmt(r.savings?.separatePageTransactionMs)}`,
       fmt(r.savingMs), `${fmt(r.replay.a)} / ${fmt(r.replay.aprime)}`, fmt(r.replay.bound),
       `${fmt(r.replay.estimated)} / ${fmt(r.replay.gap)}`, `${fmt(r.rehearsal.a)} / ${fmt(r.rehearsal.aprime)}`,
