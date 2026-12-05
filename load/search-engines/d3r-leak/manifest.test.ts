@@ -148,8 +148,28 @@ function pinnedV42(): ReturnType<typeof loadManifest>['frozen'] {
   return doc.frozen;
 }
 
-test('leak v43 records the Reaction write sources with v42 schema and conditions', () => {
+function pinnedV43(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('../manifest-d3r-leak-v43.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '7385bf55249aba77af6f3cb273f495eca71c738cb40a98b057818691ad4f104a');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+test('leak v44 records the Reactor page migration with v43 schema and conditions', () => {
   const {version, sourceHashes, ...conditions} = loadManifest().frozen;
+  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV43();
+  assert.equal(version, previousVersion + 1);
+  assert.deepEqual(conditions, previousConditions);
+  const added = 'server/migrations/202612050002_reactor_pages.sql';
+  assert.deepEqual(sourceHashes.map(source => source.path), [...previousSources.map(source => source.path), added].sort());
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r-leak/manifest.ts', 'load/search-engines/d3r/manifest.ts', added]);
+});
+
+test('leak v43 records the Reaction write sources with v42 schema and conditions', () => {
+  const {version, sourceHashes, ...conditions} = pinnedV43();
   const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV42();
   assert.equal(version, previousVersion + 1);
   assert.deepEqual(conditions, previousConditions);

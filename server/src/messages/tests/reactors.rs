@@ -150,6 +150,21 @@ async fn private_nonmember(pool: PgPool) {
     for suffix in [THUMBS_PATH, "unknown/members"] {
         error(list(&token, suffix).await, StatusCode::NOT_FOUND, MISSING).await;
     }
+    sqlx::query("UPDATE messages SET deleted=true WHERE organization_id=$1 AND id=$2")
+        .bind(f.org)
+        .bind(message)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    error(
+        list(&f.token, THUMBS_PATH).await,
+        StatusCode::CONFLICT,
+        "message_deleted",
+    )
+    .await;
+    for suffix in [THUMBS_PATH, "unknown/members"] {
+        error(list(&token, suffix).await, StatusCode::NOT_FOUND, MISSING).await;
+    }
 }
 
 #[fukulow_test::test]

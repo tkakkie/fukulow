@@ -39,7 +39,8 @@ export const BUDGETS_KIB = new Map<string, number>([
   ['docs/workflow.md', 28],
 ])
 
-// #562 final size (8def9c2: 636,734 bytes over 29 files) plus 10%, rounded up to whole KiB. Fixed, never recomputed per PR (#603).
+// #562 final size (8def9c2: 636,734 bytes over 29 files) plus 10%, rounded up to whole KiB (#603).
+// +2 KiB for #629 (maintainer, 2026-12-05). Fixed, never recomputed per PR.
 export const TOTAL_BUDGET_KIB = 686
 const RAISE_LABEL = 'docs:budget-raise'
 const RAISE_RULE = `needs the ${RAISE_LABEL} label and a linked maintainer approval (docs/workflow.md §13)`
