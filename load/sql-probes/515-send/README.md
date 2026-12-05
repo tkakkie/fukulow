@@ -65,6 +65,14 @@ Each sample requires HTTP 201 responses matched to committed Messages and succes
 
 Both index options default to off and require their own measurement approval. Use a fresh output directory for each approved run. Check `status.json` for validity before interpreting the report.
 
+Prepare the #1303 fixture for `--w1-fixture DIR` on the Ubuntu host with Node from `.node-version` and Docker. Use a new or empty directory.
+
+```sh
+node load/diag-621/w1-fixture/run.ts --out "$fixture_dir"
+```
+
+Add `--dry-run` to preview the build without Docker, or `--scale small` for a smoke fixture. Use the default full fixture for Run 3.
+
 ## Stage 1 P2 repeat
 
 `--p2-repeat` uses the same B/S/R images, U2 fixture and #796 launcher setup. The P2 short order is B · S R · R S · S R · R S · B on fresh stacks. Each probe window uses 5 s warmup and 20 s at 100 sends/s. The rehearsal uses 1 s warmup, 2 s sampling and 25 prefilled Messages per Channel, as in `--p1-rust`. Each window reports the wait sampler's effective interval and CPU cost as diagnostic instrument overhead. Unavailable sampler CPU counters fail rehearsal and are recorded in probe mode.
