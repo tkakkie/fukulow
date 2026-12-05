@@ -371,3 +371,42 @@ export type SearchPage = components['schemas']['SearchPage']
 export type SearchQuery = import('./api-schema').operations['search']['parameters']['query']
 export const searchMessages = (organizationId: string, query: SearchQuery, f: typeof fetch = fetch, signal?: AbortSignal) =>
   call<SearchPage>(f, `${orgPath(organizationId)}/search${querySuffix(query)}`, { cache: 'no-store', ...(signal ? { signal } : {}) }, true)
+
+export type ReactionEmoji = components['schemas']['ReactionEmoji']
+export type ReactionCount = components['schemas']['ReactionCount']
+export type ReactionRequest = components['schemas']['ReactionRequest']
+export type ReactionResponse = components['schemas']['ReactionResponse']
+export type ReactorPage = components['schemas']['ReactorPage']
+
+export const setReaction = (
+  organizationId: string,
+  channelId: string,
+  messageId: string,
+  body: ReactionRequest,
+  f: typeof fetch = fetch,
+  signal?: AbortSignal,
+) =>
+  call<ReactionResponse>(
+    f,
+    `${channelPath(organizationId, channelId)}/messages/${encodeURIComponent(messageId)}/reactions`,
+    { ...json(body), ...(signal ? { signal } : {}) },
+    true,
+    200,
+  )
+
+export const listReactionMembers = (
+  organizationId: string,
+  channelId: string,
+  messageId: string,
+  emoji: ReactionEmoji,
+  cursor?: string,
+  f: typeof fetch = fetch,
+  signal?: AbortSignal,
+) =>
+  call<ReactorPage>(
+    f,
+    `${channelPath(organizationId, channelId)}/messages/${encodeURIComponent(messageId)}/reactions/${encodeURIComponent(emoji)}/members${querySuffix({ cursor })}`,
+    { cache: 'no-store', ...(signal ? { signal } : {}) },
+    true,
+    200,
+  )

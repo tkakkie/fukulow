@@ -7,7 +7,7 @@
   import { BREAKPOINT_QUERIES, resolveViewportClass, type ViewportClass } from './breakpoints'
   import type { MentionName } from './mentions'
   import { senderName } from './authors'
-  import type { Channel, ChannelVisibility, DmDiscovery, Identity, Message, SearchHit } from './api'
+  import type { Channel, ChannelVisibility, DmDiscovery, Identity, Message, ReactionEmoji, SearchHit } from './api'
   import type { ChannelCreationBlocked } from './channel-creation'
   import Logo from './Logo.svelte'
   import type { Organization } from './api-schema.d.ts'
@@ -54,6 +54,8 @@
   } from './workspace-routing'
   import Button from './ui/Button.svelte'
   import Panel from './ui/Panel.svelte'
+  import ReactionPickerDialog from './ui/ReactionPickerDialog.svelte'
+  import ReactorListDialog from './ui/ReactorListDialog.svelte'
 
   // The session's controllers outlive this component: unmounting it never closes the connection.
   let {
@@ -204,6 +206,24 @@
   let paletteOpen = $state(false)
   let paletteReturnFocusTarget = $state<FocusableTarget | null>(null)
   let shortcutListOpen = $state(false)
+  let reactionPickerTarget = $state<{ channelId: string; message: Message } | null>(null)
+  const reactorListState = $derived(session.reactorList?.state ?? null)
+
+  function handleOpenReactors(channelId: string, message: Message, emoji: ReactionEmoji) {
+    void session.reactorList?.open(channelId, message.id, emoji)
+  }
+
+  function handleOpenReactionPicker(channelId: string, message: Message) {
+    if (!session.reactions?.writesEnabled) return
+    reactionPickerTarget = { channelId, message }
+  }
+
+  $effect(() => {
+    void selected?.id
+    void organizationUnavailable
+    session.reactorList?.close()
+    reactionPickerTarget = null
+  })
   let collapsedSections = $state<Record<string, boolean>>({})
   const keymapPlatform = detectPlatform()
   const panelOpen = $derived(!awaitingDmIdentity && !!route?.panel)
@@ -1082,6 +1102,7 @@
       {currentProjection}
       {currentReplies}
       {currentUnread}
+      reactions={session.reactions ?? null}
       activeTopicId={route?.topicId ?? null}
       {resolvedTopicName}
       topicStatus={session.navigationTargets?.state.topic.status ?? 'idle'}
@@ -1126,6 +1147,8 @@
       onmentionrequest={() => { void members?.load() }}
       onopentopic={handleSelectTopic}
       onopenreplies={handleOpenReplies}
+      onopenreactors={session.reactorList ? handleOpenReactors : undefined}
+      onopenreactionpicker={session.reactions?.writesEnabled ? handleOpenReactionPicker : undefined}
       onretrytopicmeta={() => {
         if (route) void session.navigationTargets?.load(route, true)
       }}
@@ -1161,6 +1184,7 @@
           {currentTopics}
           {currentReplies}
           {currentUnread}
+          reactions={session.reactions ?? null}
           {channelMemberModel}
           moveChain={session.moveChain}
           activeTopicId={route?.topicId ?? null}
@@ -1182,6 +1206,8 @@
           {onannounce}
           onmentionrequest={() => { void members?.load() }}
           onopenreplies={handleOpenReplies}
+          onopenreactors={session.reactorList ? handleOpenReactors : undefined}
+          onopenreactionpicker={session.reactions?.writesEnabled ? handleOpenReactionPicker : undefined}
           onretrytarget={() => {
             if (searchReply) void session.searchAnchor?.retry()
             else if (route) void session.navigationTargets?.load(route, true)
@@ -1217,6 +1243,34 @@
     returnFocusFallback={mainComposerRef}
     onclose={() => { shortcutListOpen = false }}
   />
+  {#if session.reactorList && reactorListState}
+    <ReactorListDialog
+      open={reactorListState.open}
+      emoji={reactorListState.emoji}
+      members={reactorListState.members}
+      hasMore={reactorListState.nextCursor !== null}
+      loading={reactorListState.loading}
+      error={reactorListState.error}
+      retryable={reactorListState.retryable}
+      returnFocusFallback={mainComposerRef}
+      onloadmore={() => { void session.reactorList?.loadMore() }}
+      onretry={() => { void session.reactorList?.retry() }}
+      onclose={() => { session.reactorList?.close() }}
+    />
+  {/if}
+  {#if session.reactions?.writesEnabled}
+    <ReactionPickerDialog
+      open={reactionPickerTarget !== null}
+      currentReactions={reactionPickerTarget ? session.reactions.displayReactions(reactionPickerTarget.channelId, reactionPickerTarget.message) : []}
+      returnFocusFallback={mainComposerRef}
+      onselect={(emoji) => {
+        if (reactionPickerTarget) {
+          session.reactions?.toggle(reactionPickerTarget.channelId, reactionPickerTarget.message, emoji)
+        }
+      }}
+      onclose={() => { reactionPickerTarget = null }}
+    />
+  {/if}
 </div>
 
 <style>

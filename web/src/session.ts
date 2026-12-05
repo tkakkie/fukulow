@@ -14,6 +14,8 @@ import { createDms, dmsApi, type Dms, type DmsApi } from './dms'
 import type { InitialTimeline } from './initial-timeline'
 import type { StartupChannels } from './startup-read'
 import { createMoveChain, type MoveChainApi } from './move-chain'
+import { createReactions, type ReactionWriteApi } from './reactions'
+import { createReactorList, type ReactorListApi } from './reactor-list'
 import { repliesApi, type RepliesApi } from './replies'
 import { createReplyCounts, type ReplyCountsApi } from './reply-counts'
 import { createReplySync } from './reply-sync'
@@ -72,6 +74,9 @@ export type SessionOptions = {
   replyCountsApi?: ReplyCountsApi
   repliesApi?: RepliesApi
   moveChainApi?: MoveChainApi
+  reactionsApi?: ReactionWriteApi
+  reactorListApi?: ReactorListApi
+  reactionWritesEnabled?: boolean
   unreadApi?: UnreadApi
   dmsApi?: DmsApi
   sectionsApi?: SectionsApi
@@ -237,6 +242,20 @@ export function createSession(options: SessionOptions) {
       reportAccess(result)
       return result
     },
+  })
+  const reactions = createReactions(sync, {
+    selfId: () => options.selfId,
+    writesEnabled: options.reactionWritesEnabled,
+    newId: options.sync?.newId,
+    onAccess: reportAccess,
+    api: (channel, messageId, body) =>
+      options.reactionsApi?.(channel, messageId, body) ?? api.setReaction(organizationId, channel, messageId, body),
+  })
+  const reactorList = createReactorList({
+    onAccess: reportAccess,
+    api: (channel, messageId, emoji, cursor, signal) =>
+      options.reactorListApi?.(channel, messageId, emoji, cursor, signal) ??
+      api.listReactionMembers(organizationId, channel, messageId, emoji, cursor, undefined, signal),
   })
   const navigationTargets = createNavigationTargets({
     topic: (channel, topic) => observe(() => topicSource.getTopicSummary(channel, topic)),
@@ -536,7 +555,7 @@ export function createSession(options: SessionOptions) {
   void channels.ensure()
   sections.hold()
   return {
-    sync, topics, replies, moveChain, replyCounts, unread, channels, channelCreation, sections, dms, navigationTargets, searchAnchor, searchSource,
+    sync, topics, replies, moveChain, reactions, reactorList, replyCounts, unread, channels, channelCreation, sections, dms, navigationTargets, searchAnchor, searchSource,
     memberListAccess,
     onChannelRevoked(listener: (channelId: string) => void) {
       channelRevokeListeners.add(listener)
@@ -575,6 +594,7 @@ export function createSession(options: SessionOptions) {
       channelCreation.close()
       stopActivity(); activity.close(); capabilities.close()
       navigationTargets.close(); replyCounts.close()
+      reactions.close(); reactorList.destroy()
       stopSearchBudget(); searchAnchor.close()
       stopFollowing(); stopSync(); stopAuthorizedList(); stopMemberAccess(); stopMemberChannelAccess()
       for (const { controller } of [...memberControllers.values()]) controller.close()

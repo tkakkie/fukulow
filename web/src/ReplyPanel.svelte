@@ -3,7 +3,8 @@
   import type { MentionName } from './mentions'
   import { tick } from 'svelte'
   import { createSubscriber } from 'svelte/reactivity'
-  import type { Message } from './api'
+  import type { Message, ReactionEmoji } from './api'
+  import type { ReactionsAdapter } from './reactions.svelte'
   import { resolveRovingMessageId } from './composer-keys'
   import Composer from './Composer.svelte'
   import VirtualRows from './ui/VirtualRows.svelte'
@@ -32,6 +33,7 @@
     channel,
     replies,
     topics = null,
+    reactions = null,
     moveChain,
     onannounce,
     channelId,
@@ -50,6 +52,8 @@
     members = [],
     onmentionrequest,
     onopenreplies,
+    onopenreactors,
+    onopenreactionpicker,
     onretrytarget,
     ongoToChannelList,
     onrecheckmembership,
@@ -58,6 +62,7 @@
     channel: ChannelSync
     replies: RepliesAdapter
     topics?: TopicsAdapter | null
+    reactions?: ReactionsAdapter | null
     moveChain?: (channel: string, anchor: string, destination: MoveDestination) => Promise<MoveResult>
     onannounce?: (message: string) => void
     channelId: string
@@ -76,6 +81,8 @@
     members?: readonly Member[]
     onmentionrequest?: () => void
     onopenreplies?: (message: Message, opener?: HTMLElement | null) => void
+    onopenreactors?: (channelId: string, message: Message, emoji: ReactionEmoji, opener?: HTMLElement | null) => void
+    onopenreactionpicker?: (channelId: string, message: Message, opener?: HTMLElement | null) => void
     onretrytarget?: () => void
     ongoToChannelList?: () => void
     onrecheckmembership?: () => void
@@ -747,10 +754,23 @@
             {resolveMentionName}
             {selfId}
             replyCount={replyCounts[m.reply_root_id ?? m.id] ?? null}
+            reactions={reactions ? reactions.displayReactions(channelId, m) : []}
+            reactionWritesEnabled={Boolean(reactions?.writesEnabled)}
+            reactionWriteDisabled={targetUnavailable || sendDisabled}
+            reactionError={reactions ? reactions.errorFor(channelId, m.id) : null}
             focusable
             rovingTabindex={rovingRowId === m.id ? 0 : -1}
             onopenreplies={onopenreplies && !targetUnavailable
               ? (opener) => onopenreplies(m, opener)
+              : undefined}
+            onopenreactors={onopenreactors && !targetUnavailable
+              ? (emoji, opener) => onopenreactors(channelId, m, emoji, opener)
+              : undefined}
+            ontogglereaction={reactions?.writesEnabled && !targetUnavailable && !sendDisabled
+              ? (emoji) => reactions.toggle(channelId, m, emoji)
+              : undefined}
+            onopenreactionpicker={reactions?.writesEnabled && onopenreactionpicker && !targetUnavailable && !sendDisabled
+              ? (opener) => onopenreactionpicker(channelId, m, opener)
               : undefined}
             onrowfocus={() => {
               activeRowId = m.id

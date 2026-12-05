@@ -10,7 +10,7 @@ import {
 import type { DraftStore } from './drafts'
 import * as api from './api'
 import { createRequestDeadlines } from './request-deadlines'
-import type { ListMessagesQuery, Message, MessagePage, Result, SendMessageRequest } from './api'
+import type { ListMessagesQuery, Message, MessagePage, ReactionResponse, Result, SendMessageRequest } from './api'
 import { connectRealtime, type Connection, type RealtimeHandlers } from './realtime'
 import { createCore, inputMessages } from '#sync-core'
 import { accessOutcome, syncDelay } from './core-wasm'
@@ -646,6 +646,8 @@ export function createSync(options: SyncOptions) {
       return dispatchObservation({ type: 'history_generation', generation }) !== 'reset'
     },
     reactionBaselineStale,
+    applyReactionAck: (channel: string, response: ReactionResponse, issue: number, subscription: number) =>
+      channelAccess.isRevoked(channel) ? Promise.resolve() : dispatch({ type: 'reaction_ack', channel, response, issue, subscription }),
     settleHistory: (channel: string, messages: Message[], observedSeq?: number) =>
       channelAccess.isRevoked(channel) ? Promise.resolve() : dispatch({ type: 'settle_history', channel, messages, observed_seq: observedSeq }),
     hasUnsavedChanges(): boolean {
