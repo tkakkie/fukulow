@@ -1,0 +1,43 @@
+# #1367 C7 replay diagnostic
+
+**DIAGNOSTIC / NOT EVIDENCE**
+
+Run on the rehearsal Mac from the repository root. The waiter uses the sibling rehearsal records and the same hashed foreign-process guard from the Mac runs directory.
+
+```sh
+./load/startup-1367-diag/waiter.sh --check
+mise exec node@26.13.1 -- node --test load/startup-1367-diag/*.test.ts
+mise exec node@26.13.1 -- npx --prefix load --no-install tsc -p load
+```
+
+The check reads local Git objects and rehearsal records to validate the image and source pins, seed, F0 paths, C7 baselines, and matrix. It makes no Docker calls. The unit suite uses a small synthetic HTTP fixture for the paced read test.
+
+Exact launch command for the approved diagnostic run, after other Mac work has ended.
+
+```sh
+nohup ./load/startup-1367-diag/waiter.sh > ../../../runs/1367-diag-waiter.out 2>&1 &
+```
+
+Budget about **12–20 minutes** after the host becomes quiet, including the three-minute quiet window, two DB seeds, 4,480 replay sets, DB readouts, and teardown. Transfer time scales with response bytes and the quiet-window wait can extend to 12 hours. The waiter refuses an existing `HOST-BUSY`. It checks AC power, load1 below 2.5, running containers, and foreign processes every 10 seconds for three elapsed quiet minutes. It claims `HOST-BUSY` with an atomic hard link. Docker pulls and builds are disabled. Each arm runs in a uniquely named diagnostic Compose project with its own database volume and dynamically assigned loopback ports. Both arms must pass setup before sampling. A failure stops the run. Teardown targets only these projects, and an unconfirmed teardown retains the host marker. The output directory is `../../../runs/chain-1367-diag-<UTC timestamp>-<suffix>`. It holds `run.log`, `timing.jsonl`, `database.jsonl`, `summary.json` and `summary.md`. A failed run can leave partial raw files and its summaries show the stopping phase.
+
+## Pins and replay
+
+| Component | Source or tag | Digest |
+| --- | --- | --- |
+| A | `fukulow-1173:A`, `d1b834cf3cc552077483ace8cfd5ec2d60dc5b77` | `sha256:0441d9a60c5d7cd26f0a42294bd70c5a3f63eb418fd4ed10aa0201b2a987befe` |
+| A′ (`Aprime` in artifacts) | `fukulow-1367:Aprime`, `0c8ff3b7ea3af0ea9ed866cb732e14f5fca23160` | `sha256:1d7a498b635d56561ee85c62bd5b566a3618ebe778bcb6617c4cdfdc5ea71c80` |
+| PostgreSQL | `postgres:18.7` | `sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328` |
+| Caddy | `caddy:2.11.9` | `sha256:4851e54a46b206517c574821bb5cc67f170d2156041e9fbc4c9193b45e84a75b` |
+
+The Mac must already have the pinned images. The waiter checks the local A/A′ image IDs and source labels before Compose starts. Seed is `load/hot-plans/seed.sql` (SHA-256 `c1c876a0fb477987d34c6d57f7d42b950f542b45309c1122303b42cea8b96c70`). The runner uses real setup and login, the rehearsal's `m2@a.invalid` Member and the same F0 Organization and Channel. It copies the server-generated password hash as the rehearsal does. The replay sends the resulting Session cookie over both paths. Cookie, password and response payload stay out of artifacts.
+
+A runs `/me` and one `/startup`. A′ runs `/me`, L (`/startup?timeline=false`) and T (`/initial-timeline`). The Channel route supplies the captured Channel hint only where the rehearsal did. The direct path uses persistent HTTP/1.1 to the server port. The Caddy path uses persistent HTTP/2 to the unmodified rev-5 capture proxy from `30acf3cb803a602b3001a9799aeb3bd1cab6ecff` with fault injection disabled, then HTTPS to Caddy and the server. `upstreamMs` is the capture proxy's complete upstream response time through Caddy. The request uses identity content encoding. Fast replay has isolated, serial (complete each body in request order), and parallel (dispatch in one turn) sets. The paced pass repeats isolated and parallel sets. Each set has 20 warm-ups and 50 samples, with all cases shuffled once per round using seed `2816065573`. Each phase runs once. Browser F0 capture is omitted because the scored path would need a separate Resource Timing capture.
+
+## Reading the output
+
+- **Timing by request** reports response-header time, time through the last byte consumed by the client, body bytes and the capture proxy's upstream time. **Timing by set** gives sums and interval unions from the individual starts. The union counts overlapping time once and excludes gaps. C7-shaped upstream sums count each request.
+- **Contention** gives parallel minus isolated request TTFB and parallel minus serial aggregate timing for corresponding replay rounds. These are net scheduling and contention effects across the client, server, DB and proxy path. The direct path removes the proxy from that comparison.
+- **Transfer** gives paced minus fast header, body, last-byte, proxy upstream and byte deltas. With the replay reader, 200,000 B/s applies separately to each response. The replay omits the rehearsal's 150 ms RTT and upstream limit and shares no browser bandwidth budget across requests. The last-byte metric includes pacing to the cumulative byte budget. Node, TCP, HTTP/2 and Caddy buffers can absorb an entire small response, so little or no upstream delta can coexist with a longer paced body time. Read this as transfer sensitivity on the replay path.
+- **Database attribution** follows both timing passes. Statement collection and I/O timing are disabled during replay. The attribution pass enables them in the diagnostic PostgreSQL instances, resets `pg_stat_statements` for each isolated batch, and records 50 serial requests of one type. It reports normalized top-level statements for the app role, including calls, total and mean executor time, rows and shared block I/O time. Whole statements get one category. For example, the Channel-list Unread query includes Topic reads, and tenant setup inside a visibility CTE stays with that visibility statement. The explicit transaction counts come from SQL. Database-wide commit/rollback deltas include implicit transactions, observer transactions and background work, and can lag. A matched idle interval shows the observed floor. Unmatched SQL stays in the “other” bucket. [PostgreSQL 18 pg_stat_statements](https://www.postgresql.org/docs/18/pgstatstatements.html)
+- **Residual** is uninstrumented isolated direct mean TTFB minus attributed DB mean executor time. It can include connection or pool waits, DB round-trip and planning time, SQL result transfer, handler work and JSON serialization. Separate passes, background activity, measurement noise and incomplete SQL attribution can also shift it.
+- **Counterfactual estimate** uses T’s repeated Session lookup and the Channel route's pre-barrier visibility statement. Root retains its pre-barrier candidate lookup. The estimate adds the measured SQL cost of one `BEGIN`/tenant/average `COMMIT` envelope for the redundant Session lookup and one for the separate page transaction. The snapshot Session recheck, page visibility, watermark, and read work are retained in the arithmetic. The report shows the isolated and parallel T TTFB, subtracts the savings from T's upstream contribution (capped at that contribution) before taking replay p50, and applies the same savings to the existing rehearsal medians for context. A missing expected statement count leaves the corresponding estimate blank. Each route/profile uses the original `max(A × 1.10, A + 3 ms)` formula with its named A baseline. Gap is estimate minus bound. The rehearsal column maps paced replay to the original throttled cell only for that estimate. Executor costs do not resolve how much the wall clock would change under concurrency, and the estimate assumes no change to transfer or contention. Auth, authorization, the watermark barrier and snapshot consistency are exercised by the original images. C1–C6 and the formal C7 definition are outside the diagnostic judgement.
