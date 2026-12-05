@@ -35,6 +35,7 @@ const complete = (lane: keyof typeof route, status: number, id: string, reason =
 const requestId = (arm: Step, scenario: string, iteration: number) => `${stepId(arm)}-${scenario}-${iteration}`;
 const requestTimeoutMs = { send: 10_000, channels: 10_000, topics: 10_000, reader: 10_000, move: 10_000 };
 const operationId = (iteration: number) => `00000000-0000-4000-8000-${String(iteration).padStart(12, '0')}`;
+const moveDestination = (iteration: number) => operationId(1003 + iteration % 2);
 
 async function fixture(arm = step, send: { attempted: number; rejected503: number; dropped: number; samples: number; early503?: number; clientTimeouts?: number } =
   { attempted: 19, rejected503: 2, dropped: 1, samples: 1 }, readLanes: ReadLanes = 'all', moveTimeouts = 0) {
@@ -80,7 +81,8 @@ async function fixture(arm = step, send: { attempted: number; rejected503: numbe
       const id = requestId(arm, scenario, iteration);
       point('move_request_dispatch', 1, scenario, undefined, undefined, { diagnostic_id: id });
       point('move_request_outcome_ms', 1, scenario, code, when, { diagnostic_id: id, terminal: code === '0' ? 'timeout' : 'response',
-        ...(lane === 'move' && { move_operation_id: operationId(iteration), move_accepted: String(code === '200') }) });
+        ...(lane === 'move' && { move_operation_id: operationId(iteration), move_accepted: String(code === '200'),
+          move_destination_topic_id: moveDestination(iteration) }) });
       if (code !== '0') {
         const reason = code !== '503' ? 'response' : lane === 'send' && i < (send.early503 ?? 0) ? 'limiter_pending_cap' : 'channel_queue_full';
         log.push(complete(lane, Number(code), id, reason));
@@ -636,21 +638,25 @@ test('each lane uses its configured timeout and counts a boundary 503 as a timeo
   }
 });
 
-test('PostgreSQL verifies each accepted Move and counts only paired timeouts that committed', async () => {
+test('PostgreSQL verifies each accepted Move and counts only paired timeouts that committed', async t => {
   const { capture, summary, check } = await fixture(step, undefined, 'all', 2);
   for (const client of capture.k6.requestOutcomes.filter(row => row.scenario === 'move' && row.terminal === 'timeout')) {
     capture.app.requests.push({ id: client.id, lane: 'move', at: at + 10_090, status: 0, reason: 'handler_dropped' });
   }
   const accepted = Array.from({ length: 16 }, (_, i) => operationId(i));
   const rejected = operationId(16), timedOut = operationId(17), unknown = operationId(999);
-  let committed = [...accepted, timedOut];
+  const data = { organization: operationId(1000),
+    chain: { channel: operationId(1001), root: operationId(1002) } } as Parameters<typeof committedMoveOperations>[1];
+  const row = (id: string, channel = data.chain.channel, message = data.chain.root,
+    destination = moveDestination(Number(id.slice(-12)))) => [id, channel, message, destination].join('|');
+  const validRows = [...accepted, timedOut].map(id => row(id));
+  let committed = validRows;
   const sql = (query: string) => {
-    assert.match(query, /SELECT operation_id FROM channel_log WHERE organization_id = '00000000-0000-4000-8000-000000001000'/);
+    assert.match(query, /SELECT operation_id, channel_id, message_id, destination_topic_id\s+FROM channel_log WHERE organization_id = '00000000-0000-4000-8000-000000001000'/);
     assert.match(query, /kind = 'move' AND \(channel_id <> '00000000-0000-4000-8000-000000001001' OR event_seq > 42\)/);
     return committed.join('\n');
   };
-  const data = { organization: operationId(1000), chain: { channel: operationId(1001) } } as Parameters<typeof committedMoveOperations>[1];
-  const verify = () => verifyDiagnosticMoves(committedMoveOperations({ sql } as Stack, data, 42), summary, capture);
+  const verify = () => verifyDiagnosticMoves(committedMoveOperations({ sql } as Stack, data, 42), data.chain, summary, capture);
 
   assert.deepEqual(verify(), { committedMoves: 17, committedTimedOutMoves: 1, moveVerified: true });
   Object.assign(summary, verify());
@@ -661,16 +667,29 @@ test('PostgreSQL verifies each accepted Move and counts only paired timeouts tha
   for (const rows of [
     [...accepted, unknown], [...accepted, rejected], [...accepted.slice(1), unknown, timedOut], [...accepted, timedOut, timedOut],
   ]) {
-    committed = rows;
+    committed = rows.map(id => row(id));
     assert.equal(verify().moveVerified, false);
   }
 
-  committed = [...accepted, timedOut];
+  for (const [label, misplaced] of [
+    ['wrong Channel', row(accepted[0], operationId(1005))],
+    ['wrong Message', row(accepted[0], undefined, operationId(1006))],
+    ['wrong destination Topic', row(accepted[0], undefined, undefined, moveDestination(1))],
+  ]) {
+    await t.test(`PostgreSQL rejects a Move with the ${label}`, () => {
+      committed = [misplaced, ...validRows.slice(1)];
+      assert.equal(verify().moveVerified, false);
+    });
+  }
+  committed = [...validRows.slice(0, -1), row(timedOut, undefined, undefined, moveDestination(0))];
+  assert.equal(verify().moveVerified, false);
+
+  committed = validRows;
   const drop = capture.app.requests.find(row => row.id === requestId(step, 'move', 17))!;
   drop.at = at + 10_088;
   assert.deepEqual(verify(), { committedMoves: 17, committedTimedOutMoves: 0, moveVerified: false });
   assert.ok(check().problems.includes('app request outcomes disagree with k6 for Move'));
-  committed = accepted;
+  committed = accepted.map(id => row(id));
   assert.deepEqual(verify(), { committedMoves: 16, committedTimedOutMoves: 0, moveVerified: true });
 });
 

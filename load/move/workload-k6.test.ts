@@ -21,6 +21,7 @@ const scenario = { name: 'send', iterationInTest: 0, startTime: 1 };
 const requests: Record<string, string>[] = [];
 const timeouts: string[] = [];
 let moveOperation: string | undefined;
+let moveDestination: string | undefined;
 const record = (request: { headers: Record<string, string>; timeout: string }) => {
   requests.push(request.headers);
   timeouts.push(request.timeout);
@@ -33,7 +34,11 @@ export default {
   scenario,
   get: (_: string, request: Parameters<typeof record>[0]) => record(request),
   post: (_: string, body: string, request: Parameters<typeof record>[0]) => {
-    if (scenario.name === 'move') moveOperation = JSON.parse(body).operation_id;
+    if (scenario.name === 'move') {
+      const input = JSON.parse(body);
+      moveOperation = input.operation_id;
+      moveDestination = input.topic_id;
+    }
     return record(request);
   },
 };
@@ -147,6 +152,8 @@ test('diagnostic dispatch and outcomes carry the HTTP ID for every lane, while f
   assert.match(moveOperation ?? '', /^[0-9a-f-]{36}$/);
   assert.equal(outcomes[1].tags?.move_operation_id, moveOperation);
   assert.equal(outcomes[1].tags?.move_accepted, 'false');
+  assert.equal(moveDestination, 'destination');
+  assert.equal(outcomes[1].tags?.move_destination_topic_id, moveDestination);
   assert.equal(outcomes.filter(sample => sample.tags?.move_operation_id !== undefined).length, 1);
 
   environment.MOVE_DIAGNOSTIC = '0';

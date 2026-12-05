@@ -221,6 +221,25 @@ test('k6 dispatch evidence retains count and time bounds outside the integrity s
   assert.deepEqual(evidence.stream, { series: {}, invalidPoints: 0, latencies: {} });
 });
 
+test('k6 Move outcomes require diagnostic Move tags', async () => {
+  const operationId = '00000000-0000-4000-8000-000000000001';
+  const destinationTopicId = '00000000-0000-4000-8000-000000000002';
+  const moveTags = { move_operation_id: operationId, move_accepted: 'true' };
+  async function* lines() {
+    for (const [i, tags] of [{}, moveTags, { ...moveTags, move_destination_topic_id: destinationTopicId }].entries()) {
+      yield JSON.stringify({ type: 'Point', metric: 'move_request_outcome_ms', data: {
+        time: '2026-11-20T00:00:01Z', value: 1,
+        tags: { scenario: 'move', diagnostic_id: `D-100-r1-move-move-${i}`, status: '200', terminal: 'response', ...tags },
+      } });
+    }
+  }
+  const evidence = await k6Evidence(lines());
+  assert.equal(evidence.invalidRequests, 2);
+  assert.deepEqual(evidence.requestOutcomes.map(row => row.move), [
+    undefined, undefined, { operationId, accepted: true, destinationTopicId },
+  ]);
+});
+
 test('PostgreSQL aggregation keeps query IDs precise and leaves sampling gaps unweighted', () => {
   const id = '-9223372036854775808';
   const waits = [{ id, type: 'Lock', event: 'advisory', count: 2 }, { id, type: 'IO', event: 'WALSync', count: 1 }];

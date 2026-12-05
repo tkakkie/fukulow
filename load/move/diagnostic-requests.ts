@@ -7,8 +7,9 @@ export const requestScenario = (id: string) => idPattern.exec(id)?.[1] as Scenar
 
 export type Dispatch = { id: string; scenario: Scenario; at: number };
 export type ClientTerminal = 'response' | 'timeout' | 'cancelled' | 'transport_error';
+export type MoveRequestOutcome = { operationId: string; accepted: boolean; destinationTopicId: string };
 export type ClientOutcome = Dispatch & { status: number; terminal: ClientTerminal; durationMs: number;
-  move?: { operationId: string; accepted: boolean } };
+  move?: MoveRequestOutcome };
 export type ServerOutcome = { id: string; lane: DiagnosticLane; at: number; status: number; reason: string };
 
 export type RequestClass = 'matched' | 'server-only' | 'client-only' | 'mismatched status' | 'duplicate ID';

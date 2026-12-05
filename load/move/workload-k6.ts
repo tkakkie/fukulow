@@ -9,6 +9,7 @@ import { consecutivePositions } from '../events.ts';
 import { positiveInteger } from '../delivery.ts';
 import { httpOutcome, params, publish, uuid } from '../seed.ts';
 import { parseSendRate } from './diagnostic-mode.ts';
+import type { MoveRequestOutcome } from './diagnostic-requests.ts';
 import type { Fixture } from './fixture.ts';
 import type { LaneName } from './judge.ts';
 import { outcomes, type Outcome } from './metrics.ts';
@@ -75,12 +76,13 @@ function diagnosticHeaders(id: string | undefined) {
   return id === undefined ? undefined : { 'X-Move-Diagnostic-Id': id };
 }
 
-function recordRequest(id: string | undefined, response: Response, move?: { operationId: string; accepted: boolean }) {
+function recordRequest(id: string | undefined, response: Response, move?: MoveRequestOutcome) {
   if (id === undefined) return;
   const terminal = response.status ? 'response' : response.error_code === 1050 ? 'timeout'
     : response.error?.endsWith('context canceled') ? 'cancelled' : 'transport_error';
   requestOutcome?.add(response.timings.duration, { diagnostic_id: id, status: String(response.status), terminal,
-    ...(move && { move_operation_id: move.operationId, move_accepted: String(move.accepted) }) });
+    ...(move && { move_operation_id: move.operationId, move_accepted: String(move.accepted),
+      move_destination_topic_id: move.destinationTopicId }) });
 }
 
 export function reader() {
@@ -115,7 +117,8 @@ export function move() {
   const ack = r.status === 200 ? json<MoveChainResponse>(r) : undefined;
   const valid = moveAcknowledged(ack, input.operation_id, data.chain.root, topic, version, data.generation);
   const outcome = r.status === 200 && !valid ? 'otherErrors' : httpOutcome(r, 200);
-  if (id !== undefined) recordRequest(id, r, { operationId: input.operation_id, accepted: outcome === 'accepted' });
+  if (id !== undefined) recordRequest(id, r, { operationId: input.operation_id, accepted: outcome === 'accepted',
+    destinationTopicId: topic });
   if (valid && ack) {
     version = ack.chain_version;
     destination = 1 - destination;

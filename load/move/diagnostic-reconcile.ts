@@ -2,6 +2,7 @@ import { diagnosticScope, reportOnlyPhases, requiredReadPhases, sendTimingProble
 import { diagnosticIntegrity, expectedDiagnosticLanes, laneScenarios, laneSeconds, usablePhase,
   type DiagnosticLane, type ExplainedReadFailures, type DiagnosticSelection, type DiagnosticSummary } from './diagnostic-integrity.ts';
 import type { captureDiagnostic } from './diagnostic.ts';
+import type { Chain, CommittedMove } from './fixture.ts';
 import { stepId, type Plan, type Step } from './plan.ts';
 import { reconcileRequests, requestLane, requestScenario, type ClientOutcome, type Dispatch, type ServerOutcome } from './diagnostic-requests.ts';
 import { channelUtilisation, sendTimeoutState } from './diagnostic-timeouts.ts';
@@ -49,25 +50,28 @@ function requestClockTolerance(clock: Capture['clock'] | undefined) {
   return Number.isFinite(tolerance) ? tolerance : 0;
 }
 
-export function verifyDiagnosticMoves(committedOperations: readonly string[], summary: DiagnosticSummary,
+export function verifyDiagnosticMoves(committedOperations: readonly CommittedMove[], chain: Pick<Chain, 'channel' | 'root'>, summary: DiagnosticSummary,
   capture?: Pick<Capture, 'app' | 'k6' | 'clock'>) {
   const clients = capture?.k6?.requestOutcomes.filter(request => request.scenario === 'move') ?? [];
   const requests = reconcileRequests(capture?.k6?.requestDispatches.filter(request => request.scenario === 'move') ?? [],
     clients, capture?.app?.requests.filter(request => requestScenario(request.id) === 'move') ?? [],
     requestClockTolerance(capture?.clock), summary.requestTimeoutMs);
   const unmatched = new Set(requests.exceptions.map(request => request.id));
-  const accepted = new Set<string>();
-  const timedOut = new Set<string>();
+  const accepted = new Map<string, string>();
+  const timedOut = new Map<string, string>();
   for (const client of clients) {
     if (!client.move || unmatched.has(client.id)) continue;
-    if (client.move.accepted) accepted.add(client.move.operationId);
-    if (client.terminal === 'timeout') timedOut.add(client.move.operationId);
+    const { operationId, destinationTopicId } = client.move;
+    if (client.move.accepted) accepted.set(operationId, destinationTopicId);
+    if (client.terminal === 'timeout') timedOut.set(operationId, destinationTopicId);
   }
-  const committed = new Set(committedOperations);
-  const committedTimedOutMoves = [...timedOut].filter(id => committed.has(id) && !accepted.has(id)).length;
+  const committed = new Set(committedOperations.map(move => move.operationId));
+  const committedTimedOutMoves = [...timedOut.keys()].filter(id => committed.has(id) && !accepted.has(id)).length;
   const committedMoves = committedOperations.length;
   const moveVerified = committedMoves > 0 && committedMoves === committed.size && accepted.size === summary.lanes.move?.accepted &&
-    committedMoves === accepted.size + committedTimedOutMoves && [...accepted].every(id => committed.has(id) && !timedOut.has(id));
+    committedMoves === accepted.size + committedTimedOutMoves && [...accepted.keys()].every(id => committed.has(id) && !timedOut.has(id)) &&
+    committedOperations.every(move => move.channelId === chain.channel && move.messageId === chain.root &&
+      move.destinationTopicId === (accepted.get(move.operationId) ?? timedOut.get(move.operationId)));
   return { committedMoves, committedTimedOutMoves, moveVerified };
 }
 

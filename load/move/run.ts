@@ -158,7 +158,7 @@ export async function generator(stack: Stack, seeded: Seeded, p: Plan, step: Ste
   if (step.arm === 'move' && step.part !== 'E') {
     try {
       if (diagnosticRun) {
-        const verification = verifyDiagnosticMoves(committedMoveOperations(stack, seeded.data, prior), raw, extra);
+        const verification = verifyDiagnosticMoves(committedMoveOperations(stack, seeded.data, prior), seeded.data.chain, raw, extra);
         Object.assign(raw, verification);
         measurement.moveVerified = verification.moveVerified;
       } else {
