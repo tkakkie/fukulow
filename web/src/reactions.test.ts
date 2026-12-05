@@ -517,6 +517,28 @@ describe('createReactions controller (writesEnabled: true)', () => {
     controller.close()
   })
 
+  it('prunes ambiguous operations past 24 h and clears backoff on success, bounding retained state', async () => {
+    const message = makeMessage()
+    const other = makeMessage({ id: 'm2' })
+    const sync = makeSync([message, other])
+    const api = vi.fn<(...args: [string, string, ReactionRequest]) => Promise<Result<ReactionResponse>>>()
+      .mockResolvedValueOnce({ ok: false, kind: 'network' })
+      .mockImplementation(async (_ch, _msg, body) => okReaction(body))
+    const controller = createReactions(sync, { api, selfId: () => 'me', writesEnabled: true })
+
+    controller.toggle('c1', message, '👍')
+    await vi.advanceTimersByTimeAsync(REACTION_SETTLE_MS)
+    expect(controller.retainedCount()).toBe(1)
+
+    // Activity on another Message after 24 h prunes the expired operation without a retap of the first
+    await vi.advanceTimersByTimeAsync(REACTION_OPERATION_TTL_MS)
+    controller.toggle('c1', other, '🎉')
+    await vi.advanceTimersByTimeAsync(REACTION_SETTLE_MS)
+    expect(api).toHaveBeenCalledTimes(2)
+    expect(controller.retainedCount()).toBe(0)
+    controller.close()
+  })
+
   it('enforces the 20-distinct-emoji limit locally while allowing joining an existing emoji', async () => {
     const allTwenty = reactionEmoji.slice(0, 20)
     const reactions = allTwenty.map(item => ({ emoji: item.emoji, count: 1 }))

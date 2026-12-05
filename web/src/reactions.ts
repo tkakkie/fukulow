@@ -93,6 +93,16 @@ export function createReactions(sync: ReactionSync, options: ReactionsOptions) {
   let revision = 0
   let closed = false
 
+  // Bounds the maps to the last 24 h of activity: R3 drops operation_ids after that, and passed backoffs mean nothing.
+  function pruneExpired(currentTime: number) {
+    for (const [key, saved] of ambiguousOps) {
+      if (currentTime - saved.op.firstAttemptAt >= maxOperationAgeMs) ambiguousOps.delete(key)
+    }
+    for (const [key, until] of backoffDeadlines) {
+      if (until <= currentTime) backoffDeadlines.delete(key)
+    }
+  }
+
   function notify() {
     revision += 1
     for (const listener of [...listeners]) listener()
@@ -236,6 +246,7 @@ export function createReactions(sync: ReactionSync, options: ReactionsOptions) {
 
     const currentTime = now()
     const saved = ambiguousOps.get(key)
+    pruneExpired(currentTime)
     if (saved && saved.historyEpoch !== syncState.historyEpoch) {
       ambiguousOps.delete(key)
     }
@@ -335,6 +346,7 @@ export function createReactions(sync: ReactionSync, options: ReactionsOptions) {
     if (result.ok) {
       slot.pendingOperation = null
       ambiguousOps.delete(key)
+      backoffDeadlines.delete(key)
       errors.delete(messageKey(slot.channelId, slot.messageId))
       if (issue !== undefined && subscription !== undefined) {
         await sync.applyReactionAck(slot.channelId, result.data, issue, subscription)
@@ -399,6 +411,7 @@ export function createReactions(sync: ReactionSync, options: ReactionsOptions) {
     }
 
     ambiguousOps.delete(key)
+    backoffDeadlines.delete(key)
     deleteSlot(key)
     errors.set(mKey, reactionWriteErrorMessage(result))
     notify()
@@ -491,6 +504,8 @@ export function createReactions(sync: ReactionSync, options: ReactionsOptions) {
     toggle,
     clearError,
     resetHistory,
+    // Retained ambiguous operations and backoffs, for the 24 h memory bound's tests.
+    retainedCount: () => ambiguousOps.size + backoffDeadlines.size,
     subscribe(listener: () => void) {
       listeners.add(listener)
       return () => { listeners.delete(listener) }
