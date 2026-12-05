@@ -89,12 +89,16 @@ export function timelineSavings(statements: Statement[], samples: number, route:
   const rollbackMs = unit(rollback, 2);
   const tenantMs = unit(tenant, 2);
   const transaction = beginMs === null || rollbackMs === null || tenantMs === null ? null : beginMs + tenantMs + rollbackMs;
-  // Root's pre-barrier SELECT also chooses the candidate. Retain it in the estimate.
+  // Root's pre-barrier SELECT also chooses the candidate, so even the upper bound keeps it.
   const extraVisibility = beforeBarrier === null || route === 'channel' ? beforeBarrier : 0;
+  // Guarantee-preserving: the pre-barrier visibility check stays, so a denied request never reaches the barrier.
+  // It is still matched: a missing pre-barrier statement means the request shape is not the expected one.
+  const retainedMs = session === null || transaction === null || beforeBarrier === null ? null : session + 2 * transaction;
   return {
     sessionMs: session, preBarrierMs: beforeBarrier, extraVisibilityMs: extraVisibility,
     authTransactionMs: transaction, separatePageTransactionMs: transaction,
-    totalMs: session === null || extraVisibility === null || transaction === null
-      ? null : session + extraVisibility + 2 * transaction,
+    retainedMs,
+    // Theoretical upper bound: also drops the Channel pre-barrier check, which today's authorization order needs.
+    upperBoundMs: retainedMs === null || extraVisibility === null ? null : retainedMs + extraVisibility,
   };
 }

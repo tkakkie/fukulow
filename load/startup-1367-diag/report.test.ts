@@ -44,8 +44,8 @@ function batch(includeRoot = true): Attribution {
   };
 }
 
-function rootFast(data: ReturnType<typeof report>) {
-  const estimate = data.estimates.find(({ route, drain }) => route === 'root' && drain === 'fast');
+function rootFast(data: ReturnType<typeof report>, basis: 'retained' | 'upper' = 'retained') {
+  const estimate = data.estimates.find((row) => row.route === 'root' && row.drain === 'fast' && row.basis === basis);
   assert.ok(estimate);
   return estimate;
 }
@@ -57,7 +57,8 @@ test('counterfactual caps each replay saving at T upstream time before p50 and r
     sample({}, [8, 8, 2]),
     sample({ round: 21 }, [6, 6, 10]),
   ], [batch()]));
-  assert.equal(estimate.savings?.totalMs, 7);
+  assert.equal(estimate.savingMs, 7);
+  assert.equal(estimate.savings?.upperBoundMs, 7);
   assert.deepEqual(estimate.replay, {
     a: 10, aprime: 18, bound: 13, estimated: 15, gap: 2, pairedN: 2, aN: 2, aprimeN: 2, estimatedN: 2,
   });
@@ -97,8 +98,8 @@ test('partial run reports matched rounds and the counts behind independent repla
   assert.match(md, /\| Aprime \| root \| caddy \| fast \| T \| 1 \| 4\.000 \/ 4\.000 \|/);
   assert.match(md, /\| Aprime \| root \| caddy \| 1 \| 4\.000 \/ 4\.000 \|/);
   assert.match(md, /\| Aprime \| root \| caddy \| parallel \| T \| 1 \| 1\.000 \/ 1\.000 \|/);
-  assert.match(md, /\| root \| fast \| 1 \| 1 \/ 2 \/ 0 \|/);
-  assert.match(md, /\| root \| paced \| 0 \| 0 \/ 2 \/ 0 \|/);
+  assert.match(md, /\| root \| fast \| guarantee-preserving \| 1 \| 1 \/ 2 \/ 0 \|/);
+  assert.match(md, /\| root \| paced \| theoretical upper bound \| 0 \| 0 \/ 2 \/ 0 \|/);
   assert.equal(rootFast(data).replay.aprime, 14);
   assert.deepEqual(data.attribution, []);
 });
@@ -107,7 +108,8 @@ test('missing Root pre-barrier SQL leaves both adjusted estimates and gaps blank
   const data = report([sample({ arm: 'A' }, [3, 7]), sample({}, [2, 3, 9])], [batch(false)]);
   const { savings, replay, rehearsal } = rootFast(data);
   assert.equal(savings?.preBarrierMs, null);
-  assert.equal(savings?.totalMs, null);
+  assert.equal(savings?.retainedMs, null);
+  assert.equal(savings?.upperBoundMs, null);
   assert.equal(replay.estimated, null);
   assert.equal(replay.gap, null);
   assert.equal(rehearsal.estimated, null);

@@ -15,6 +15,9 @@ const table = (headers: string[], rows: Array<Array<string | number>>) => [
   ...rows.map((row) => `| ${row.join(' | ')} |`),
 ].join('\n');
 
+const bases = ['retained', 'upper'] as const;
+const basisLabel = { retained: 'guarantee-preserving', upper: 'theoretical upper bound' } as const;
+
 export function report(samples: Sample[], db: Attribution[]) {
   const scored = samples.filter((row) => !row.warmup);
   const select = (row: Omit<Sample, 'round' | 'warmup' | 'requests'>) =>
@@ -110,9 +113,10 @@ export function report(samples: Sample[], db: Attribution[]) {
       residualMs: directMean === undefined ? null : directMean - batch.execMsPerRequest,
     };
   });
-  const estimates = routes.flatMap((route) => (['fast', 'paced'] as const).map((drain) => {
+  const estimates = routes.flatMap((route) => (['fast', 'paced'] as const).flatMap((drain) => bases.map((basis) => {
     const batch = attribution.find((row) => row.arm === 'Aprime' && row.route === route && row.endpoint === 'T');
     const savings = batch ? timelineSavings(batch.rows, batch.samples, route) : null;
+    const savingMs = savings?.[basis === 'retained' ? 'retainedMs' : 'upperBoundMs'] ?? null;
     const upstreamSets = (arm: Sample['arm']) =>
       select({ arm, route, target: 'caddy', mode: 'parallel', drain }).flatMap((row) => {
         const sum = setTimes(row.requests).upstreamSumMs;
@@ -124,27 +128,27 @@ export function report(samples: Sample[], db: Attribution[]) {
     const aprime = distribution(replayPrime.map(({ sum }) => sum))?.p50 ?? null;
     const adjusted = present(replayPrime.map(({ row, sum }) => {
       const t = request(row, 'T').proxy?.upstreamMs;
-      return t == null || savings?.totalMs == null ? null : sum - Math.min(t, savings.totalMs);
+      return t == null || savingMs === null ? null : sum - Math.min(t, savingMs);
     }));
     const replayEstimated = adjusted?.p50 ?? null;
     const baselineRounds = new Set(replayA.map(({ row }) => row.round));
     const pairedN = replayPrime.filter(({ row }) => baselineRounds.has(row.round)).length;
     const baseline = rehearsalCell(route, drain);
     const historicalBound = c7Bound(baseline.a);
-    const historicalEstimated = savings?.totalMs == null ? null : Math.max(0, baseline.aprime - savings.totalMs);
+    const historicalEstimated = savingMs === null ? null : Math.max(0, baseline.aprime - savingMs);
     const directT = { arm: 'Aprime', route, drain, target: 'direct' } as const;
     const tP50 = (mode: 'parallel' | 'T') =>
       distribution(select({ ...directT, mode }).map((row) => ttfb(request(row, 'T'))))?.p50 ?? null;
     const replayBound = a === null ? null : c7Bound(a);
     return {
-      route, drain, savings, isolatedTtfbMs: tP50('T'), parallelTtfbMs: tP50('parallel'),
+      route, drain, basis, savings, savingMs, isolatedTtfbMs: tP50('T'), parallelTtfbMs: tP50('parallel'),
       replay: { a, aprime, bound: replayBound, estimated: replayEstimated,
         pairedN, aN: replayA.length, aprimeN: replayPrime.length, estimatedN: adjusted?.n ?? 0,
         gap: replayEstimated === null || replayBound === null ? null : replayEstimated - replayBound },
       rehearsal: { ...baseline, bound: historicalBound, estimated: historicalEstimated,
         gap: historicalEstimated === null ? null : historicalEstimated - historicalBound },
     };
-  }));
+  })));
 
   return { timings, contention: contentionRows, transfers, attribution, estimates };
 }
@@ -198,17 +202,17 @@ export function markdown(data: ReturnType<typeof report>) {
         fmt(c.rowsPerRequest), fmt(c.sharedIoMsPerRequest),
       ]))),
     '## Counterfactual estimate',
-    `**${label}.** The estimate retains the watermark barrier and snapshot checks. It counts executor time from T’s initial Session resolution, the extra Channel-route visibility check, and one setup/rollback envelope each for that resolution and the separate page snapshot. Root candidate selection is retained. A missing statement-count match leaves the estimate blank.`,
+    `**${label}.** Two bases, never to be read as one. **Guarantee-preserving** removes only T’s initial Session resolution and one read-only setup/rollback envelope each for that resolution and the separate page snapshot. It keeps the pre-barrier visibility check, the snapshot Session recheck, page visibility, the watermark barrier and snapshot consistency. **Theoretical upper bound** also removes the Channel route’s pre-barrier visibility check. Today’s authorization order needs that check, so this bound is not an achievable saving without a separate authorization design. Root candidate selection stays in both. A missing statement-count match leaves the estimate blank.`,
     'Paired replay N counts rounds with complete upstream timing in both arms. Each replay median uses all available samples for its column.',
-    table(['Route', 'Drain', 'Paired replay N', 'Replay N (A / A′ / estimate)', 'T isolated / parallel TTFB p50 ms', 'Session SQL ms', 'Pre-barrier SQL ms',
+    table(['Route', 'Drain', 'Basis', 'Paired replay N', 'Replay N (A / A′ / estimate)', 'T isolated / parallel TTFB p50 ms', 'Session SQL ms', 'Pre-barrier SQL ms',
       'Visibility saved ms', 'Auth tx / page tx ms', 'Estimated saving ms', 'Replay A / A′ ms', 'Replay bound ms',
       'Estimated replay / gap ms', 'Rehearsal A / A′ ms', 'Rehearsal bound ms', 'Estimated rehearsal / gap ms'],
     estimates.map((r) => [
-      r.route, r.drain, r.replay.pairedN, `${r.replay.aN} / ${r.replay.aprimeN} / ${r.replay.estimatedN}`,
+      r.route, r.drain, basisLabel[r.basis], r.replay.pairedN, `${r.replay.aN} / ${r.replay.aprimeN} / ${r.replay.estimatedN}`,
       `${fmt(r.isolatedTtfbMs)} / ${fmt(r.parallelTtfbMs)}`,
       fmt(r.savings?.sessionMs), fmt(r.savings?.preBarrierMs), fmt(r.savings?.extraVisibilityMs),
       `${fmt(r.savings?.authTransactionMs)} / ${fmt(r.savings?.separatePageTransactionMs)}`,
-      fmt(r.savings?.totalMs), `${fmt(r.replay.a)} / ${fmt(r.replay.aprime)}`, fmt(r.replay.bound),
+      fmt(r.savingMs), `${fmt(r.replay.a)} / ${fmt(r.replay.aprime)}`, fmt(r.replay.bound),
       `${fmt(r.replay.estimated)} / ${fmt(r.replay.gap)}`, `${fmt(r.rehearsal.a)} / ${fmt(r.rehearsal.aprime)}`,
       fmt(r.rehearsal.bound), `${fmt(r.rehearsal.estimated)} / ${fmt(r.rehearsal.gap)}`,
     ])),
