@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { prefetchCell } from '../../load/first-paint-prefetch-config.ts'
 import { parseNetworkProfiles } from './first-paint.ts'
 import {
   CHANNEL_FIRST_VISIT_ID,
@@ -15,6 +16,7 @@ import {
   isOrgBChannelPathname,
   parseRequireAuthorLookup,
   parseScenario,
+  resolveRequireAuthorLookup,
   summarizeChannelFirstVisitCell,
   summarizeOrgSwitchCell,
   summarizeSwitchBackCell,
@@ -23,6 +25,33 @@ import {
   type SwitchBackRunMetrics,
 } from './first-paint-scenarios-summary.ts'
 import { md5Uuid } from './first-paint-scenarios-test-helpers.ts'
+
+describe('resolveRequireAuthorLookup', () => {
+  it.each([
+    [undefined, true],
+    ['false', false],
+    ['0', false],
+    ['true', true],
+    ['1', true],
+    ['', true],
+  ])('resolves %j to %s outside prefetch', (raw, expected) => {
+    expect(resolveRequireAuthorLookup(raw, prefetchCell({}))).toBe(expected)
+  })
+
+  describe.each(['before', 'after'])('prefetch %s arm', (arm) => {
+    const prefetch = prefetchCell({ FIRST_PAINT_PREFETCH: arm })
+
+    it.each([undefined, 'false', '0'])('resolves %j to false', (raw) => {
+      expect(resolveRequireAuthorLookup(raw, prefetch)).toBe(false)
+    })
+
+    it.each(['true', '1', ''])('rejects %j', (raw) => {
+      expect(() => resolveRequireAuthorLookup(raw, prefetch)).toThrow(
+        new Error('FIRST_PAINT_PREFETCH requires FIRST_PAINT_REQUIRE_AUTHOR_LOOKUP=false'),
+      )
+    })
+  })
+})
 
 describe('first-paint perceived-speed scenario classification and summary (#1184, #1183, #1181)', () => {
   it('parses FIRST_PAINT_SCENARIO with load default and rejects unknown values clearly', () => {

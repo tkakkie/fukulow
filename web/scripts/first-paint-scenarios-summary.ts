@@ -1,4 +1,5 @@
 // Pure classification and summarization for first-paint perceived-speed scenarios (#1184, #1183, #1181).
+import { PREFETCH_REQUIRE_AUTHOR_LOOKUP, type PrefetchCell } from '../../load/first-paint-prefetch-config.ts'
 import { summarizePrefetchRuns, type PrefetchRunEvidence } from '../../load/first-paint-prefetch.ts'
 import {
   isFirstVisitMessageAuthorsCall,
@@ -85,6 +86,15 @@ export function parseRequireAuthorLookup(raw: string | undefined): boolean {
   throw new Error(
     `Invalid FIRST_PAINT_REQUIRE_AUTHOR_LOOKUP value "${raw?.trim()}"; expected one of: 1, true, 0, false.`,
   )
+}
+
+export function resolveRequireAuthorLookup(raw: string | undefined, prefetch: PrefetchCell | undefined): boolean {
+  const requireAuthorLookup = parseRequireAuthorLookup(raw ??
+    (prefetch ? String(PREFETCH_REQUIRE_AUTHOR_LOOKUP) : undefined))
+  if (prefetch && requireAuthorLookup !== PREFETCH_REQUIRE_AUTHOR_LOOKUP) {
+    throw new Error(`FIRST_PAINT_PREFETCH requires FIRST_PAINT_REQUIRE_AUTHOR_LOOKUP=${PREFETCH_REQUIRE_AUTHOR_LOOKUP}`)
+  }
+  return requireAuthorLookup
 }
 
 export type ScenarioDatasetTargets =
