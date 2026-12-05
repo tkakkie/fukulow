@@ -507,22 +507,27 @@ export function createTopics(sync: Sync, options: {
       const deadlineToken = Symbol('deadline')
       const racedDeadline = deadline?.until.then(() => deadlineToken)
       let raced = reuse ? prefetched : await (racedDeadline ? Promise.race([operation, racedDeadline]) : operation)
-      if (typeof raced !== 'symbol' && raced.ok && isCurrent()) {
+      for (let attempt = 0; typeof raced !== 'symbol' && raced.ok && isCurrent(); attempt++) {
         const page = raced.data
         const messages = 'messages' in page ? page.messages
           : 'items' in page ? page.items.map(i => i.kind === 'message' ? i.message : i.topic.latest_message)
           : 'topics' in page ? page.topics.map(t => t.latest_message) : [page.topic?.latest_message]
-        if (messages.some(m => m?.my_reactions !== undefined)) {
-          const check = sync.reactionBaselineStale(channel, page.observed_seq, !bootstrap)
-          const stale = await (racedDeadline ? Promise.race([check, racedDeadline]) : check)
-          if (typeof stale === 'symbol') raced = deadlineToken
-          else if (stale && isCurrent()) {
-            reused = false
-            const retry = readNetwork()
-            observeReadAccess(sync, retry, session, () => sessionToken)
-            raced = await (racedDeadline ? Promise.race([retry, racedDeadline]) : retry)
-          }
+        if (!messages.some(m => m?.my_reactions !== undefined)) break
+        const check = sync.reactionBaselineStale(channel, page.observed_seq, !bootstrap)
+        const stale = await (racedDeadline ? Promise.race([check, racedDeadline]) : check)
+        if (typeof stale === 'symbol') {
+          raced = deadlineToken
+          break
         }
+        if (!stale || !isCurrent()) break
+        if (attempt === 1) {
+          for (const message of messages) if (message) delete message.my_reactions
+          break
+        }
+        reused = false
+        const retry = readNetwork()
+        observeReadAccess(sync, retry, session, () => sessionToken)
+        raced = await (racedDeadline ? Promise.race([retry, racedDeadline]) : retry)
       }
       const endedByDeadline = typeof raced === 'symbol'
       const response: Result<T> = typeof raced === 'symbol' ? networkFailure : raced

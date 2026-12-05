@@ -1,7 +1,7 @@
 #[cfg(test)]
 mod tests {
     use fukulow_api::Message;
-    use fukulow_client_core::{Core, StepInput, StepResult};
+    use fukulow_client_core::{Core, Effect, StepInput, StepResult};
     use serde::Deserialize;
     use serde_json::{Value, json};
     use uuid::Uuid;
@@ -27,6 +27,8 @@ mod tests {
         cursor: Option<i64>,
         message: Option<Value>,
         fetch: Option<String>,
+        #[serde(default)]
+        no_fetch: bool,
         #[serde(default)]
         record: bool,
     }
@@ -62,11 +64,16 @@ mod tests {
     }
 
     fn reaction_state(message: &Message) -> Value {
+        let version = message.reactions_version.unwrap_or_default();
         json!({
             "id": message.id,
             "deleted": message.deleted,
-            "reactions_version": message.reactions_version.unwrap_or_default(),
-            "reactions": message.reactions.as_deref().unwrap_or_default(),
+            "reactions_version": version,
+            "reactions": if version == 0 {
+                json!(message.reactions.as_deref().unwrap_or_default())
+            } else {
+                json!(message.reactions)
+            },
             "my_reactions": message.my_reactions,
         })
     }
@@ -136,7 +143,7 @@ mod tests {
                     }
                 }
                 if let Some(page) = &expected.fetch {
-                    let effects = serde_json::to_value(result.effects).unwrap();
+                    let effects = serde_json::to_value(&result.effects).unwrap();
                     assert!(
                         effects
                             .as_array()
@@ -144,6 +151,16 @@ mod tests {
                             .iter()
                             .any(|e| { e["type"] == "fetch_history" && e["page"] == *page }),
                         "{context}: {effects}"
+                    );
+                }
+                if expected.no_fetch {
+                    assert!(
+                        !result
+                            .effects
+                            .iter()
+                            .any(|effect| matches!(effect, Effect::FetchHistory { .. })),
+                        "{context}: {:?}",
+                        result.effects
                     );
                 }
             }

@@ -182,9 +182,17 @@ export function createReplies(sync: Sync, options: { api: RepliesApi; requestTim
       channel,
       accessGen,
       async () => {
-        const result = await read()
-        if (result.ok && isCurrent() && result.data.messages.some(m => m.my_reactions !== undefined) &&
-          await sync.reactionBaselineStale(channel, result.data.observed_seq) && isCurrent()) return read()
+        let result = await read()
+        for (let attempt = 0; result.ok && isCurrent(); attempt++) {
+          const { messages, observed_seq } = result.data
+          if (!messages.some(m => m.my_reactions !== undefined) ||
+            !await sync.reactionBaselineStale(channel, observed_seq) || !isCurrent()) break
+          if (attempt === 1) {
+            for (const message of messages) delete message.my_reactions
+            break
+          }
+          result = await read()
+        }
         return result
       },
       { ok: false, kind: 'network' } as Result<ReplyChainPage>,
