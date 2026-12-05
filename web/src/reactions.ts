@@ -236,34 +236,38 @@ export function createReactions(sync: ReactionSync, options: ReactionsOptions) {
 
     const currentTime = now()
     const saved = ambiguousOps.get(key)
-    const reusableSaved =
-      saved &&
-      saved.historyEpoch === syncState.historyEpoch &&
-      saved.op.present === slot.desiredPresent &&
-      currentTime - saved.op.firstAttemptAt < maxOperationAgeMs
+    if (saved && saved.historyEpoch !== syncState.historyEpoch) {
+      ambiguousOps.delete(key)
+    }
+    const matchingSaved =
+      saved && saved.historyEpoch === syncState.historyEpoch && saved.op.present === slot.desiredPresent
         ? saved.op
         : null
-    if (saved && (saved.historyEpoch !== syncState.historyEpoch || currentTime - saved.op.firstAttemptAt >= maxOperationAgeMs)) {
+    const existingOp =
+      slot.pendingOperation && slot.pendingOperation.present === slot.desiredPresent
+        ? slot.pendingOperation
+        : matchingSaved
+
+    if (existingOp && currentTime - existingOp.firstAttemptAt >= maxOperationAgeMs) {
+      // R3: past 24 h the old operation_id is dropped; this straddling retap is not sent, a later tap is a new intent.
       ambiguousOps.delete(key)
+      deleteSlot(key)
+      errors.set(messageKey(slot.channelId, slot.messageId), REACTION_RETRY_EXPIRED_MESSAGE)
+      notify()
+      return
     }
 
     if (isRetry) {
-      const op = slot.pendingOperation ?? reusableSaved
-      if (!op || op.present !== slot.desiredPresent || currentTime - op.firstAttemptAt >= maxOperationAgeMs) {
-        ambiguousOps.delete(key)
+      if (!existingOp) {
         deleteSlot(key)
         errors.set(messageKey(slot.channelId, slot.messageId), REACTION_RETRY_EXPIRED_MESSAGE)
         notify()
         return
       }
-      slot.pendingOperation = op
-    } else if (reusableSaved) {
-      slot.pendingOperation = reusableSaved
-    } else if (
-      !slot.pendingOperation ||
-      slot.pendingOperation.present !== slot.desiredPresent ||
-      currentTime - slot.pendingOperation.firstAttemptAt >= maxOperationAgeMs
-    ) {
+      slot.pendingOperation = existingOp
+    } else if (existingOp) {
+      slot.pendingOperation = existingOp
+    } else {
       slot.pendingOperation = {
         id: newId(),
         present: slot.desiredPresent,
@@ -375,7 +379,6 @@ export function createReactions(sync: ReactionSync, options: ReactionsOptions) {
           scheduleFlush(key, slot, false)
         }
       } else if (!scheduleFlush(key, slot, true)) {
-        ambiguousOps.delete(key)
         deleteSlot(key)
         errors.set(mKey, REACTION_RETRY_EXPIRED_MESSAGE)
       }
@@ -388,11 +391,7 @@ export function createReactions(sync: ReactionSync, options: ReactionsOptions) {
       (result.kind === 'http' && (result.status >= 500 || result.status === 408))
 
     if (isAmbiguous) {
-      if (now() - op.firstAttemptAt < maxOperationAgeMs) {
-        ambiguousOps.set(key, { op, historyEpoch: slot.historyEpoch })
-      } else {
-        ambiguousOps.delete(key)
-      }
+      ambiguousOps.set(key, { op, historyEpoch: slot.historyEpoch })
       deleteSlot(key)
       errors.set(mKey, reactionWriteErrorMessage(result))
       notify()

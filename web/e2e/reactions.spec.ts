@@ -42,19 +42,23 @@ test('Reaction read-only UI hides all write controls across Main, Topic, and Rep
     return (await secretSafe(() => res.json())) as Message
   }
 
-  const mainMessage = await sendMessage({
+  const replyRoot = await sendMessage({
     client_message_id: crypto.randomUUID(),
-    body: 'Reaction target message',
+    body: 'Reaction reply root',
   })
   const replyMessage = await sendMessage({
     client_message_id: crypto.randomUUID(),
     body: 'Reaction reply message',
-    reply_to: mainMessage.id,
+    reply_to: replyRoot.id,
   })
   const topicMessage = await sendMessage({
     client_message_id: crypto.randomUUID(),
     body: 'Reaction topic message',
     topic_name: 'リアクション確認',
+  })
+  const mainMessage = await sendMessage({
+    client_message_id: crypto.randomUUID(),
+    body: 'Reaction target message',
   })
 
   const targetIds = new Set([mainMessage.id, replyMessage.id, topicMessage.id])
@@ -194,7 +198,8 @@ test('Reaction read-only UI hides all write controls across Main, Topic, and Rep
   await expect(thumbsChip).toBeFocused()
 
   // 3. Reply view: open reply panel and verify chips, own highlight, reactor list, and no write controls
-  await mainRow.getByRole('button', { name: '返信 1件›' }).click()
+  const replyRootRow = page.locator('#main-content .ui-message-row', { hasText: 'Reaction reply root' })
+  await replyRootRow.getByRole('button', { name: '返信 1件›' }).click()
   const replyPanel = page.locator('#panel-content')
   const replyRow = replyPanel.locator('.ui-message-row', { hasText: 'Reaction reply message' })
   await expect(replyRow).toBeVisible()

@@ -476,6 +476,47 @@ describe('createReactions controller (writesEnabled: true)', () => {
     cCap.close()
   })
 
+  it('drops an ambiguous retap at the 24h boundary when its 300ms settle fires after expiry without sending a fresh operation_id', async () => {
+    const message = makeMessage()
+    const sync = makeSync([message])
+    let idSeq = 0
+    const api = vi.fn<(...args: [string, string, ReactionRequest]) => Promise<Result<ReactionResponse>>>()
+      .mockResolvedValueOnce({ ok: false, kind: 'network' })
+      .mockImplementation(async (_ch, _msg, body) => okReaction(body))
+
+    const controller = createReactions(sync, {
+      api,
+      selfId: () => 'me',
+      writesEnabled: true,
+      newId: () => `op-${++idSeq}`,
+    })
+
+    // Initial attempt fails ambiguously (lost response)
+    controller.toggle('c1', message, '👍')
+    await vi.advanceTimersByTimeAsync(REACTION_SETTLE_MS)
+    expect(api).toHaveBeenCalledTimes(1)
+    expect(api.mock.calls[0][2].operation_id).toBe('op-1')
+
+    // Retap 50ms before the 24h boundary; its 300ms settle will fire 250ms past expiry
+    await vi.advanceTimersByTimeAsync(REACTION_OPERATION_TTL_MS - 50)
+    controller.toggle('c1', message, '👍')
+    expect(controller.displayReactions('c1', message)).toEqual([
+      { emoji: '👍', count: 1, reactedByMe: true, pending: true },
+    ])
+
+    await vi.advanceTimersByTimeAsync(REACTION_SETTLE_MS)
+    expect(api).toHaveBeenCalledTimes(1)
+    expect(controller.displayReactions('c1', message)).toEqual([])
+    expect(controller.errorFor('c1', 'm1')).toBe(REACTION_RETRY_EXPIRED_MESSAGE)
+
+    // A tap after the drop is a new intent on current state (R3): it sends once, with a fresh operation_id
+    controller.toggle('c1', message, '👍')
+    await vi.advanceTimersByTimeAsync(REACTION_SETTLE_MS)
+    expect(api).toHaveBeenCalledTimes(2)
+    expect(api.mock.calls[1][2].operation_id).toBe('op-2')
+    controller.close()
+  })
+
   it('enforces the 20-distinct-emoji limit locally while allowing joining an existing emoji', async () => {
     const allTwenty = reactionEmoji.slice(0, 20)
     const reactions = allTwenty.map(item => ({ emoji: item.emoji, count: 1 }))
