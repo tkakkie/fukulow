@@ -10,7 +10,10 @@ export const hidden = {
 };
 export const allScopes = [...visible.map((_, c) => ({o: 1, c})), ...Object.values(hidden)];
 const decoy = 'lmno';
-const candidateBody = 'qvwy';
+// P candidates hold every Q4 driving term (qvw and vwx) but not qvwx, so the page scans and rechecks
+// them whichever term drives. P's other slots use a filler with the same length and term count.
+export const candidateBody = 'qvwyvwx';
+export const fillerBody = 'lmnolmp';
 
 export type ArmFixture = {
   query: Query;
@@ -20,13 +23,29 @@ export type ArmFixture = {
   candidates: number;
   extraForeignMessages?: number;
   afterVacuum?: boolean;
+  filler?: boolean;
 };
 
 export type Pair = {id: string; few: ArmFixture; many: ArmFixture};
 
 export const matchedBody = (query: Query) => query === 'Q2' ? queries.Q2 + 'ab' : queries.Q4;
+const restBody = (arm: ArmFixture) => arm.filler ? fillerBody : decoy;
 export const slotBody = (arm: ArmFixture, slot: number) =>
-  slot <= arm.matches ? matchedBody(arm.query) : slot <= arm.candidates ? candidateBody : decoy;
+  slot <= arm.matches ? matchedBody(arm.query) : slot <= arm.candidates ? candidateBody : restBody(arm);
+
+/** Distinct 2-grams and 3-grams, as `fukulow_search_terms` writes them for these lowercase ASCII bodies. */
+export function bodyTerms(body: string) {
+  const terms = new Set<string>();
+  for (const width of [2, 3]) for (let i = 0; i + width <= body.length; i++) terms.add(body.slice(i, i + width));
+  return terms;
+}
+
+/** Every Message has 5 terms except slots whose body has more. */
+export function expectedTermRows(arm: ArmFixture, messages: number) {
+  let extra = 0;
+  for (let slot = 1; slot <= arm.slots; slot++) extra += bodyTerms(slotBody(arm, slot)).size - 5;
+  return 5 * messages + extra;
+}
 
 function foreignArm(scope: Scope, query: Query, slots: number, matches: number): ArmFixture {
   return {scope, query, slots, matches, candidates: 0};
@@ -41,7 +60,7 @@ export function judgedPairs(design: Design): Pair[] {
 }
 
 export function positiveControl(k: number): Pair {
-  const few: ArmFixture = {query: 'Q4', slots: k, matches: 0, candidates: 0};
+  const few: ArmFixture = {query: 'Q4', slots: k, matches: 0, candidates: 0, filler: true};
   return {id: 'P', few, many: {...few, candidates: k}};
 }
 
@@ -125,9 +144,10 @@ export function slotsSql(arm: ArmFixture, design: Design) {
   const {o, c} = slotScope(arm);
   const match = matchedBody(arm.query);
   // Preserve the SQL text of the unreachable candidate branch for zero-candidate arms.
-  const candidate = arm.candidates > 0 ? candidateBody : (arm.matches > 0 ? match : decoy);
+  const rest = restBody(arm);
+  const candidate = arm.candidates > 0 ? candidateBody : (arm.matches > 0 ? match : rest);
   const body = `CASE WHEN i <= ${arm.matches} THEN '${match}'
-    WHEN i <= ${arm.candidates} THEN '${candidate}' ELSE '${decoy}' END`;
+    WHEN i <= ${arm.candidates} THEN '${candidate}' ELSE '${rest}' END`;
   const slots = insert(o, c, `SELECT ${nextId(3_000_000)}, i + ${design.messages}, ${body}
     FROM generate_series(1, ${arm.slots}) AS i`);
   return slots + insert(2, 0, `SELECT ${nextId(4_000_000)}, i + ${design.messages + arm.slots}, '${decoy}'

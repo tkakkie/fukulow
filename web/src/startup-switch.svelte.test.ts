@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createAuth, type AuthDeps } from './auth.svelte'
 import { sessionEndedMessage } from './auth'
-import type { ChannelList, DisplayIdentity, Identity, Result, Role, StartupResponse, TimelinePage } from './api'
+import type { ChannelList, DisplayIdentity, Identity, Result, Role, InitialTimelineSnapshot, TimelinePage } from './api'
 import { channelsAdapter } from './channels.svelte'
 import { createMembers } from './members'
 import { membersAdapter } from './members.svelte'
@@ -61,7 +61,7 @@ const channelList = (ids: string[], gen = generation): ChannelList => ({
   })),
 })
 
-const projection = (channelId: string, seq: number, gen = generation): NonNullable<StartupResponse['timeline']>['page'] => ({
+const projection = (channelId: string, seq: number, gen = generation): InitialTimelineSnapshot['page'] => ({
   history_generation: gen,
   as_of_seq: seq,
   observed_seq: seq,
@@ -74,16 +74,20 @@ const timelinePage = (channelId: string, seq: number): TimelinePage => ({
   authors: { identities: [] },
 })
 
+type StartupFixture = { channel_list: ChannelList; timeline: InitialTimelineSnapshot }
+
 const startupOk = (
   channels: string[],
   timelineChannel: string,
   seq: number,
   identities: DisplayIdentity[] = [],
   gen = generation,
-): Result<StartupResponse> => ok({
+): Result<StartupFixture> => ok({
   channel_list: channelList(channels, gen),
   timeline: {
     channel_id: timelineChannel,
+    channel: { name: timelineChannel, kind: 'channel', archived: false },
+    read_seq: 0,
     page: projection(timelineChannel, seq, gen),
     authors: { identities },
   },
@@ -103,19 +107,34 @@ function testNavigation(orgId: string, channelId: string | null = null) {
   }
 }
 
-function stack(over: Partial<AuthDeps> = {}, navigation?: Parameters<typeof createAuth>[1], sessionOptions?: Partial<SessionOptions>) {
+function stack({
+  readStartup = vi.fn(async (orgId: string, ch: string | null) =>
+    startupOk([ch ?? `${orgId}-ch`], ch ?? `${orgId}-ch`, 1)),
+  ...over
+}: Omit<Partial<AuthDeps>, 'readStartup'> & {
+  readStartup?: (orgId: string, channelId: string | null, fetch?: typeof globalThis.fetch, signal?: AbortSignal) => Promise<Result<StartupFixture>>
+} = {}, navigation?: Parameters<typeof createAuth>[1], sessionOptions?: Partial<SessionOptions>) {
   const nets: FakeNetwork[] = []
   const sessions: ReturnType<typeof createSession>[] = []
   const seededAuthors: Array<{ organizationId: string; identities: DisplayIdentity[] }> = []
   const memberLoads = vi.fn(async () => ok({ members: [] }))
+  const pendingLists = new Map<string, (result: Result<StartupFixture>) => void>()
   const auth = createAuth({
     restore: vi.fn(async () => ({ screen: 'app' as const, identity: accountIdentity('owner') })),
     signIn: vi.fn(async (email: string) => ok({ identity: accountIdentity(email.split('@')[0]), expires_in: 60 })),
     setupAndSignIn: vi.fn(),
     signOut: vi.fn(async () => true),
     getOrganization: vi.fn(async (id: string) => ok(orgIdentity(id))),
-    readStartup: vi.fn(async (orgId: string, ch: string | null) =>
-      startupOk([ch ?? `${orgId}-ch`], ch ?? `${orgId}-ch`, 1)),
+    readStartup: id => new Promise<Result<StartupFixture>>(resolve => { pendingLists.set(id, resolve) })
+      .then(result => result.ok ? ok({ channel_list: result.data.channel_list, timeline: null }) : result),
+    readStartupTimeline(id, query, fetch, signal) {
+      const resolveList = pendingLists.get(id)
+      pendingLists.delete(id)
+      return readStartup(id, query.channel_id ?? null, fetch, signal).then(result => {
+        resolveList?.(result)
+        return result.ok ? ok({ timeline: result.data.timeline }) : result
+      })
+    },
     readInitialChannels: vi.fn(async (orgId: string) => ok(channelList([`${orgId}-fallback`]))),
     readInitialTimeline: vi.fn(async (_orgId: string, ch: string) => ok(timelinePage(ch, 1))),
     openMembers: (id, onEnded, onUnavailable, access) => {
@@ -140,7 +159,9 @@ function stack(over: Partial<AuthDeps> = {}, navigation?: Parameters<typeof crea
         sync: { ...options.sync, ...sessionOptions?.sync },
       })
       sessions.push(session)
-      net.socket.onReady()
+      if (initialSelection?.connectGate) {
+        void initialSelection.connectGate.then(() => { if (net.socket) net.socket.onReady() })
+      } else net.socket.onReady()
       return {
         channels: channelsAdapter(session.channels, session.channelCreation),
         sync: syncAdapter(session.sync),
@@ -157,7 +178,7 @@ function stack(over: Partial<AuthDeps> = {}, navigation?: Parameters<typeof crea
 
 it('explicit Organization switch starts /startup in parallel with Organization read and uses its channels, timeline and authors', async () => {
   const orgBRead = deferred<Result<Identity>>()
-  const orgBStartup = deferred<Result<StartupResponse>>()
+  const orgBStartup = deferred<Result<StartupFixture>>()
   const getOrganization = vi.fn((id: string) =>
     id === 'org-b' ? orgBRead.promise : Promise.resolve(ok(orgIdentity(id))))
   const readStartup = vi.fn((id: string) =>
@@ -215,7 +236,7 @@ it.each([
   ['transient_error', { ok: false as const, kind: 'http' as const, status: 503, error: 'unavailable' }],
 ])('publishes nothing from /startup when Organization read reports %s', async (outcome, orgFailure) => {
   const orgBRead = deferred<Result<Identity>>()
-  const orgBStartup = deferred<Result<StartupResponse>>()
+  const orgBStartup = deferred<Result<StartupFixture>>()
   const readInitialChannels = vi.fn(async () => ok(channelList(['fallback'])))
   const readInitialTimeline = vi.fn(async (_org: string, ch: string) => ok(timelinePage(ch, 1)))
   const s = stack({
@@ -261,9 +282,9 @@ it.each([
 
 it('fences a switch replaced by another switch and separates Account 401 from Organization invalidation', async () => {
   const orgBRead = deferred<Result<Identity>>()
-  const orgBStartup = deferred<Result<StartupResponse>>()
+  const orgBStartup = deferred<Result<StartupFixture>>()
   const orgB2Read = deferred<Result<Identity>>()
-  const orgB2Startup = deferred<Result<StartupResponse>>()
+  const orgB2Startup = deferred<Result<StartupFixture>>()
   let bCalls = 0
   const s = stack({
     getOrganization: vi.fn((id: string) => {
@@ -321,7 +342,7 @@ it('aborts and fences late /startup responses after sign-out and Account replace
     { ok: false as const, kind: 'http' as const, status: 401 },
   ]) {
     const orgBRead = deferred<Result<Identity>>()
-    const orgBStartup = deferred<Result<StartupResponse>>()
+    const orgBStartup = deferred<Result<StartupFixture>>()
     let capturedSignal: AbortSignal | undefined
     const s = stack({
       getOrganization: vi.fn((id: string) => id === 'org-b' ? orgBRead.promise : Promise.resolve(ok(orgIdentity(id)))),
@@ -365,7 +386,7 @@ it('aborts and fences late /startup responses after sign-out and Account replace
 it('denial: an Organization the Account left shows no startup data while another Organization stays selectable', async () => {
   for (const order of ['me-unavailable-first', 'startup-unavailable-first'] as const) {
     const orgLeftRead = deferred<Result<Identity>>()
-    const orgLeftStartup = deferred<Result<StartupResponse>>()
+    const orgLeftStartup = deferred<Result<StartupFixture>>()
     const readInitialChannels = vi.fn(async () => ok(channelList(['fallback'])))
     const readInitialTimeline = vi.fn(async (_org: string, ch: string) => ok(timelinePage(ch, 1)))
     const s = stack({
@@ -416,7 +437,7 @@ it('denial: an Organization the Account left shows no startup data while another
 
 it('startup-first C10 settles with stalled /me and keeps late 401', async () => {
   const orgLeftRead = deferred<Result<Identity>>()
-  const orgLeftStartup = deferred<Result<StartupResponse>>()
+  const orgLeftStartup = deferred<Result<StartupFixture>>()
   const readInitialChannels = vi.fn(async () => ok(channelList(['fallback'])))
   const readInitialTimeline = vi.fn(async (_org: string, ch: string) => ok(timelinePage(ch, 1)))
   const s = stack({
@@ -467,7 +488,7 @@ it('startup-first C10 settles with stalled /me and keeps late 401', async () => 
 it('denial: a private Channel in the route that the Member cannot read stays C9 unavailable with an authorized control', async () => {
   for (const authorized of [false, true]) {
     const { navigation, go } = testNavigation('org-a', 'a1')
-    const readStartup = vi.fn(async (orgId: string, ch: string | null): Promise<Result<StartupResponse>> => {
+    const readStartup = vi.fn(async (orgId: string, ch: string | null): Promise<Result<StartupFixture>> => {
       if (orgId === 'org-b' && ch === 'private-ch') {
         return authorized
           ? startupOk(['public-ch', 'private-ch'], 'private-ch', 6, [{ id: 'p-author', name: 'Private Author', deactivated: false }])
@@ -517,7 +538,7 @@ it('denial: Guest bounds keep ungranted Channels unavailable and directory defer
   for (const granted of [false, true]) {
     const { navigation, go } = testNavigation('org-a', 'a1')
     const targetChannel = granted ? 'granted-ch' : 'ungranted-public'
-    const readStartup = vi.fn(async (orgId: string, ch: string | null): Promise<Result<StartupResponse>> => {
+    const readStartup = vi.fn(async (orgId: string, ch: string | null): Promise<Result<StartupFixture>> => {
       if (orgId === 'org-guest') {
         return granted
           ? startupOk(['granted-ch'], 'granted-ch', 3, [{ id: 'peer', name: 'Peer', deactivated: false }])
@@ -570,7 +591,7 @@ it('denial: Guest bounds keep ungranted Channels unavailable and directory defer
 it('denial: access revoked while away shows no retained data on returning switch', async () => {
   const { navigation, go } = testNavigation('org-a', 'private-p')
   let hasAccess = true
-  const readStartup = vi.fn(async (orgId: string, ch: string | null): Promise<Result<StartupResponse>> => {
+  const readStartup = vi.fn(async (orgId: string, ch: string | null): Promise<Result<StartupFixture>> => {
     if (orgId === 'org-a' && ch === 'private-p') {
       return hasAccess
         ? startupOk(['public-a', 'private-p'], 'private-p', 5, [{ id: 'a1', name: 'Member A', deactivated: false }])
@@ -616,11 +637,11 @@ it('denial: access revoked while away shows no retained data on returning switch
 
 it('denial: in-flight pre-revoke /startup is discarded on returning switch after access is revoked while away', async () => {
   const { navigation, go } = testNavigation('org-a', 'private-p')
-  const preRevokeStartup = deferred<Result<StartupResponse>>()
-  const postRevokeStartup = deferred<Result<StartupResponse>>()
+  const preRevokeStartup = deferred<Result<StartupFixture>>()
+  const postRevokeStartup = deferred<Result<StartupFixture>>()
   const staleAuthors: DisplayIdentity[] = [{ id: 'stale-a1', name: 'Stale Member A', deactivated: false }]
   let orgACalls = 0
-  const readStartup = vi.fn((orgId: string, ch: string | null): Promise<Result<StartupResponse>> => {
+  const readStartup = vi.fn((orgId: string, ch: string | null): Promise<Result<StartupFixture>> => {
     if (orgId === 'org-a' && ch === 'private-p') {
       orgACalls++
       return orgACalls === 1 ? preRevokeStartup.promise : postRevokeStartup.promise
@@ -674,12 +695,12 @@ it('denial: revoke then re-grant during switch rejects a late pre-revoke respons
   // Part 1: stale in-flight /startup (data + authors) lands across revoke/re-grant before the fresh /startup lands.
   {
     const { navigation, go } = testNavigation('org-a', 'a1')
-    const preRevokeStartup = deferred<Result<StartupResponse>>()
-    const postRegrantStartup = deferred<Result<StartupResponse>>()
+    const preRevokeStartup = deferred<Result<StartupFixture>>()
+    const postRegrantStartup = deferred<Result<StartupFixture>>()
     const staleAuthors: DisplayIdentity[] = [{ id: 'stale-author', name: 'Stale', deactivated: false }]
     const freshAuthors: DisplayIdentity[] = [{ id: 'fresh-author', name: 'Fresh', deactivated: false }]
     let orgBCalls = 0
-    const readStartup = vi.fn((orgId: string): Promise<Result<StartupResponse>> => {
+    const readStartup = vi.fn((orgId: string): Promise<Result<StartupFixture>> => {
       if (orgId === 'org-b') {
         orgBCalls++
         return orgBCalls === 1 ? preRevokeStartup.promise : postRegrantStartup.promise
@@ -727,7 +748,7 @@ it('denial: revoke then re-grant during switch rejects a late pre-revoke respons
   // Part 2: in-session revoke then re-grant discards an unclaimed startup timeline and its authors before bootstrap.
   {
     const staleAuthors: DisplayIdentity[] = [{ id: 'pre-revoke-author', name: 'Pre-revoke', deactivated: false }]
-    const readStartup = vi.fn(async (orgId: string): Promise<Result<StartupResponse>> => {
+    const readStartup = vi.fn(async (orgId: string): Promise<Result<StartupFixture>> => {
       if (orgId === 'org-b') return startupOk(['P'], 'P', 2, staleAuthors)
       return startupOk(['a1'], 'a1', 1)
     })

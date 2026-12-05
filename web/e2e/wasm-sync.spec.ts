@@ -8,8 +8,10 @@ function gate() {
   return { held, release }
 }
 
-// The combined read can run while the sync core is loading.
-const startupRead = (url: URL, org: string) => url.pathname === `/api/v1/orgs/${org}/startup`
+// Both staged startup reads can run while the sync core is loading.
+const startupRead = (url: URL, org: string) =>
+  url.pathname === `/api/v1/orgs/${org}/startup` && url.searchParams.get('timeline') === 'false'
+const initialTimelineRead = (url: URL, org: string) => url.pathname === `/api/v1/orgs/${org}/initial-timeline`
 const syncRead = (url: URL) =>
   ['/channels', '/timeline', '/messages', '/unread', '/dms'].some(part => url.pathname.includes(part))
 
@@ -20,7 +22,7 @@ test('wasm init failure shows an error and never starts sync', async ({ page }) 
   const startupRequests: string[] = []
   page.on('request', request => {
     const url = new URL(request.url())
-    if (startupRead(url, org)) startupRequests.push(url.pathname)
+    if (startupRead(url, org) || initialTimelineRead(url, org)) startupRequests.push(url.pathname)
     else if (syncRead(url)) sync.push(url.pathname)
   })
   page.on('websocket', socket => sockets.push(socket.url()))
@@ -28,7 +30,9 @@ test('wasm init failure shows an error and never starts sync', async ({ page }) 
   await page.route('**/*.wasm', async route => { await core.held; await route.abort() })
   try {
     await page.goto(`/o/${org}`, { waitUntil: 'commit' })
-    await expect.poll(() => startupRequests.length).toBe(1)
+    await expect.poll(() => [...startupRequests].sort()).toEqual([
+      `/api/v1/orgs/${org}/initial-timeline`, `/api/v1/orgs/${org}/startup`,
+    ])
     core.release()
     await expect(page.getByRole('alert')).toHaveText('アプリを起動できませんでした。ページを再読み込みしてください。')
     expect(sync).toEqual([])
@@ -75,22 +79,28 @@ test('a slow core delays only sync: the Organization check runs first and sync s
     if (request.method() === 'GET' && url.pathname === `/api/v1/orgs/${org}/dms/changes`) dmChanges++
     if (request.method() === 'GET' && url.pathname === `/api/v1/orgs/${org}/members`) members++
     if (startupRead(url, org)) lists++
-    if (startupRead(url, org) || syncRead(url)) sync.push(url.pathname)
+    const stagedRead = startupRead(url, org) || initialTimelineRead(url, org)
+    if (stagedRead || syncRead(url)) sync.push(url.pathname)
     if (url.pathname === '/api/v1/me' || url.pathname === `/api/v1/orgs/${org}/me` ||
-        startupRead(url, org) || url.pathname.endsWith('/message-authors')) counted.push(url.pathname)
+        stagedRead || url.pathname.endsWith('/message-authors')) counted.push(url.pathname)
   })
   page.on('websocket', socket => sockets.push(socket.url()))
   const { release, held } = gate()
   const startup = `/api/v1/orgs/${org}/startup`
-  const response = page.waitForResponse(r => new URL(r.url()).pathname === startup, { timeout: 5_000 })
+  const timeline = `/api/v1/orgs/${org}/initial-timeline`
+  const responses = Promise.all([
+    page.waitForResponse(r => startupRead(new URL(r.url()), org), { timeout: 5_000 }),
+    page.waitForResponse(r => initialTimelineRead(new URL(r.url()), org), { timeout: 5_000 }),
+  ])
   await page.route('**/*.wasm', async route => { await held; await route.continue() })
   try {
     await page.goto(`/o/${org}/c/${channel.id}`, { waitUntil: 'commit' })
     await expect.poll(() => checked).toBe(true)
     await expect.poll(() => lists).toBe(1)
-    expect((await response).status()).toBe(200)
-    expect(sync).toEqual([startup])
-    expect(counted).toEqual(['/api/v1/me', `/api/v1/orgs/${org}/me`, startup])
+    expect((await responses).map(response => response.status())).toEqual([200, 200])
+    expect([...sync].sort()).toEqual([timeline, startup])
+    expect(counted.slice(0, 2)).toEqual(['/api/v1/me', `/api/v1/orgs/${org}/me`])
+    expect(counted.slice(2).sort()).toEqual([timeline, startup])
     expect(sockets).toEqual([])
     const duringWasm = `${channel.name} (after snapshot)`
     await send(duringWasm)
@@ -108,7 +118,7 @@ test('a slow core delays only sync: the Organization check runs first and sync s
     expect(sections).toBeLessThanOrEqual(2)
     expect(dmChanges).toBeLessThanOrEqual(2)
     expect(members).toBeLessThanOrEqual(2)
-    expect(sync.filter(path => path === startup || path.endsWith('/timeline'))).toEqual([startup])
+    expect(sync.filter(path => path === startup || path === timeline || path.endsWith('/timeline')).sort()).toEqual([timeline, startup])
   } finally { release() }
 })
 
@@ -125,11 +135,9 @@ for (const status of [200, 403]) test(`wasm fences an old history generation aft
   }
   const { release, held } = gate()
   let first = true, snapshotReady = false
-  const core = gate()
-  await page.route('**/*.wasm', async route => { await core.held; await route.continue() })
-  // The fallback retains independent list and Timeline reads, so the buttons
-  // can be used while the old Channel's Timeline is deliberately held.
-  await page.route(url => startupRead(url, org), route => route.fulfill({ status: 503, json: { error: 'unavailable' } }))
+  // A transient T failure lets startup open with L while the by-Channel fallback is held.
+  await page.route(url => initialTimelineRead(url, org) && url.searchParams.get('channel_id') === a.id,
+    route => route.fulfill({ status: 503, json: { error: 'unavailable' } }))
   await page.route(`**${base}/${a.id}/timeline*`, async route => {
     if (!first) return route.continue()
     first = false
@@ -143,7 +151,6 @@ for (const status of [200, 403]) test(`wasm fences an old history generation aft
   try {
     await page.goto(`/o/${org}/c/${a.id}`)
     await expect.poll(() => snapshotReady).toBe(true)
-    core.release()
     await page.locator('#channel-content button').filter({ hasText: b.name }).first().click()
     await expect(page.getByRole('article').filter({ hasText: b.name })).toBeVisible()
     await page.locator('#channel-content button').filter({ hasText: a.name }).first().click()
@@ -156,5 +163,5 @@ for (const status of [200, 403]) test(`wasm fences an old history generation aft
     await expect(page.getByText('stale generation text')).toHaveCount(0)
     await expect(page.getByText('このチャンネルは利用できません。', { exact: true })).toHaveCount(0)
     await expect(page.getByTestId('live-status')).toHaveAttribute('data-live', 'true')
-  } finally { release(); core.release() }
+  } finally { release() }
 })

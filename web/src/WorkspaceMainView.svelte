@@ -14,6 +14,7 @@
   import TopicView from './TopicView.svelte'
   import type { UnreadAdapter } from './unread.svelte'
   import Button from './ui/Button.svelte'
+  import ChannelUnavailableBanner from './ui/ChannelUnavailableBanner.svelte'
   import EmptyState from './ui/EmptyState.svelte'
   import OrganizationUnavailableBanner from './ui/OrganizationUnavailableBanner.svelte'
   import Skeleton from './ui/Skeleton.svelte'
@@ -24,6 +25,7 @@
     searchOpen = false,
     searchDisabled = false,
     selected,
+    awaitingDmIdentity = false,
     conversationName = '',
     currentChannel = null,
     currentLive = false,
@@ -84,6 +86,7 @@
     searchOpen?: boolean
     searchDisabled?: boolean
     selected?: Channel | DmDiscovery
+    awaitingDmIdentity?: boolean
     conversationName?: string
     currentChannel?: ChannelSync | null
     currentLive?: boolean
@@ -195,6 +198,8 @@
           </h1>
         {:else if organizationUnavailable}
           <h1 class="main-card__title">{organizationName ?? 'fukulow'}</h1>
+        {:else if awaitingDmIdentity}
+          <h1 class="main-card__title">ダイレクトメッセージ</h1>
         {:else if channelListStatus === 'ready'}
           <h1 class="main-card__title">チャンネル</h1>
         {:else}
@@ -323,7 +328,11 @@
   <div class="main-card__empty">
     <OrganizationUnavailableBanner {onrecheckmembership} {onswitchorganization} />
   </div>
-{:else if channelListStatus === 'ready'}
+{:else if awaitingDmIdentity && currentTimelineUnavailable}
+  <div class="main-card__empty">
+    <ChannelUnavailableBanner {ongoToChannelList} />
+  </div>
+{:else if channelListStatus === 'ready' && !awaitingDmIdentity}
   <div class="main-card__empty">
     <EmptyState
       title="チャンネルがありません。"

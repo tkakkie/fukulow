@@ -140,9 +140,17 @@ function pinnedV41(): ReturnType<typeof loadManifest>['frozen'] {
   return doc.frozen;
 }
 
-test('leak v42 records the Reaction write sources with v41 schema and conditions', () => {
+function pinnedV42(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('../manifest-d3r-leak-v42.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '87daad6283986fa029337a3e44f73b208cb649ff7d3d8884d002b22d65b7c94c');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+test('leak v43 records the Reaction write sources with v42 schema and conditions', () => {
   const {version, sourceHashes, ...conditions} = loadManifest().frozen;
-  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV41();
+  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV42();
   assert.equal(version, previousVersion + 1);
   assert.deepEqual(conditions, previousConditions);
   assert.deepEqual(sourceHashes.map(source => source.path), previousSources.map(source => source.path));
@@ -150,6 +158,23 @@ test('leak v42 records the Reaction write sources with v41 schema and conditions
   assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
     ['load/search-engines/d3r-leak/manifest.ts', 'load/search-engines/d3r/manifest.ts', 'server/src/auth.rs',
       'server/src/channels.rs', 'server/src/channels/visibility.rs']);
+});
+
+test('leak v42 replans P on every Q4 driving term with v41 conditions and the smoke-chosen K = 512', () => {
+  const {version, sourceHashes, positiveK, freeze, ...conditions} = pinnedV42();
+  const {version: previousVersion, sourceHashes: previousSources, positiveK: previousK, freeze: previousFreeze,
+    ...previousConditions} = pinnedV41();
+  assert.equal(version, previousVersion + 1);
+  assert.equal(previousK, 128);
+  assert.equal(positiveK, 512);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(freeze, {...previousFreeze, smoke: {...previousFreeze.smoke, messages: 2_560},
+    smokeCandidates: [...previousFreeze.smokeCandidates, 1_024, 2_048]});
+  assert.deepEqual(sourceHashes.map(source => source.path), previousSources.map(source => source.path));
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r-leak/arms.ts', 'load/search-engines/d3r-leak/design.ts', 'load/search-engines/d3r-leak/manifest.ts',
+      'load/search-engines/d3r-leak/pair.ts', 'load/search-engines/d3r-leak/plan.ts']);
 });
 
 test('leak v41 records the Reaction grants with v40 schema and conditions', () => {

@@ -118,11 +118,17 @@
         lines.some((l) => l.kind === 'message' && l.message.id === entry.firstUnread!.id),
     ),
   )
+  // Before the list count arrives, T can position only at a first Unread already in the view.
+  // Once positioned, keep the marker if a newer window evicts its row during list recovery.
+  const hasUnreadAtEntry = $derived(Boolean(entry && (entry.unreadAtEntry === null
+    ? scrolledFirstUnreadId !== null || hasFirstUnreadInView ||
+      (uState?.main.unreadCount != null && (entry.firstUnread || entry.needsOlder))
+    : entry.unreadAtEntry > 0)))
   const needsOlderUnreadPage = $derived(
     Boolean(
       entry &&
         scrolledFirstUnreadId === null &&
-        (entry.unreadAtEntry ?? 0) > 0 &&
+        hasUnreadAtEntry &&
         (entry.needsOlder || (entry.firstUnread !== null && !hasFirstUnreadInView && scrolledFirstUnreadId !== entry.firstUnread.id)),
     ),
   )
@@ -140,7 +146,7 @@
   const firstUnreadMessageId = $derived(
     !search && !skipUnreadVisit && !entryPositionAbandoned && entry &&
       entry.boundary !== null &&
-      (entry.unreadAtEntry ?? 0) > 0 &&
+      hasUnreadAtEntry &&
       !needsOlderUnreadPage &&
       (entry.firstUnread || scrolledFirstUnreadId)
       ? (scrolledFirstUnreadId ?? entry.firstUnread?.id ?? null)
