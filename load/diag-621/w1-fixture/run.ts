@@ -48,7 +48,7 @@ async function main(args: string[]) {
         const test = await readW1Case(db);
         const { rowCounts, sizesBytes } = JSON.parse(await db.psql(readFileSync(new URL('fixture-stats.sql', import.meta.url), 'utf8')));
         const { baseMessages, churnBatchSize, churnBatches, ties } = size;
-        if (rowCounts.organizations !== 2 || rowCounts.channels !== 241 ||
+        if (rowCounts.organizations !== 2 || rowCounts.members !== 6 || rowCounts.channels !== 241 ||
             rowCounts.messages !== baseMessages + churnBatchSize * churnBatches + ties + 1 ||
             rowCounts.messageSearchTerms <= 0)
           throw new Error(`Unexpected #1303 fixture row counts: ${JSON.stringify(rowCounts)}`);

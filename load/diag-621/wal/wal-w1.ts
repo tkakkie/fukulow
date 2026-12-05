@@ -12,19 +12,20 @@ import { prepareWalArm } from './wal-options.ts';
 export type W1Case = { organization: string; channels: string[]; candidates: string[]; tokens: string[];
   beforeAt: string; beforeId: string; pageSize: number };
 
-export function validateW1Case(test: W1Case) {
-  const { organization, channels, candidates, tokens, beforeAt, beforeId, pageSize } = test;
+export function validateW1Case(test: unknown): W1Case {
+  const invalid = 'INVALID #1303 W1 page parameters';
+  if (test === null || typeof test !== 'object') throw new Error(invalid);
+  const { organization, channels, candidates, tokens, beforeAt, beforeId, pageSize } = test as Record<string, unknown>;
   const isUuid = (value: unknown) => typeof value === 'string' && uuidPattern.test(value);
   if (![organization, beforeId].every(isUuid) ||
       !Array.isArray(channels) || !channels.length || !channels.every(isUuid) ||
       ![candidates, tokens].every(list => Array.isArray(list) && list.length && list.every(s => typeof s === 'string' && s.length)) ||
-      typeof beforeAt !== 'string' || !beforeAt || !Number.isSafeInteger(pageSize) || pageSize <= 0)
-    throw new Error('INVALID #1303 W1 page parameters');
-  return test;
+      typeof beforeAt !== 'string' || !beforeAt || typeof pageSize !== 'number' || !Number.isSafeInteger(pageSize) || pageSize <= 0)
+    throw new Error(invalid);
+  return test as W1Case;
 }
 
-function sqlArguments(test: W1Case) {
-  const { organization, channels, candidates, tokens, beforeAt, beforeId, pageSize } = validateW1Case(test);
+function sqlArguments({ organization, channels, candidates, tokens, beforeAt, beforeId, pageSize }: W1Case) {
   const array = (values: string[]) => `ARRAY[${values.map(literal).join(',')}]::text[]`;
   return [literal(organization), literal(`{${channels.join(',')}}`), array(candidates), array(tokens),
     literal(beforeAt), literal(beforeId), pageSize].join(', ');
@@ -46,7 +47,7 @@ export function w1PlanFacts(plan: PlanNode): unknown {
 }
 
 export async function checkW1(input: NonNullable<Awaited<ReturnType<typeof walInputs>>['w1']>, restore: Omit<RestoreOptions, 'dump'>) {
-  const test: W1Case = JSON.parse(input.caseJson);
+  const test = validateW1Case(JSON.parse(input.caseJson));
   const args = sqlArguments(test);
   const { page, hashes } = productionPath();
   return withWalFixture({ ...restore, dump: input.dump }, async ({ container, db, owner, psql }) => {

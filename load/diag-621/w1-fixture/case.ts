@@ -10,7 +10,7 @@ export function makeW1Case({ organization, channels }: Scope, normalized: string
   const words = tokens(normalized);
   const test = validateW1Case({
     organization, channels,
-    // #1303 used the leading candidate (the longest token's prefix).
+    // Intentionally omit the second production candidate (開発) to reproduce #1303's single driving term.
     candidates: drivingCandidates(words).slice(0, 1), tokens: words,
     beforeAt: firstPosition[0], beforeId: firstPosition[1], pageSize: 20,
   });

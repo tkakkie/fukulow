@@ -23,9 +23,9 @@ export async function withOutput(out: string, write: (staging: string) => Promis
       published.push(path);
     }
   } catch (error) {
-    for (const path of published) rmSync(path);
+    for (const path of published) rmSync(path, { force: true });
     throw error;
   } finally {
-    rmSync(staging, { recursive: true });
+    rmSync(staging, { recursive: true, force: true });
   }
 }
