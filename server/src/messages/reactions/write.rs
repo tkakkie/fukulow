@@ -70,10 +70,7 @@ impl Reaction {
         if snapshot.deleted == Some(true) {
             return Err(MessageError::MessageDeleted);
         }
-        let emoji_set = ReactionEmojiSet::embedded().map_err(|_| InternalError::Invariant)?;
-        if !emoji_set.contains(&self.input.emoji) {
-            return Err(MessageError::EmojiUnknown);
-        }
+        ReactionEmojiSet::require(&self.input.emoji)?;
         Ok(Resolved::New(snapshot))
     }
 

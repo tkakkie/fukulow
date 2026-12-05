@@ -128,13 +128,13 @@ async fn accepted(response: Response) -> ReactionResponse {
     serde_json::from_value(payload).unwrap()
 }
 
-async fn error(response: Response, status: StatusCode, code: &str) {
+pub(super) async fn error(response: Response, status: StatusCode, code: &str) {
     assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
     assert_eq!(response.status(), status);
     assert_eq!(body(response).await, json!({"error": code}));
 }
 
-async fn snapshot(pool: &PgPool, org: Uuid, channel: Uuid) -> Value {
+pub(super) async fn snapshot(pool: &PgPool, org: Uuid, channel: Uuid) -> Value {
     sqlx::query_scalar(
         r#"WITH target AS (SELECT id, version, reactions_version FROM messages WHERE organization_id=$1 AND channel_id=$2)
            SELECT jsonb_build_object(

@@ -1,6 +1,8 @@
 use serde::Deserialize;
 
 pub(crate) mod handlers;
+pub(crate) mod member_handlers;
+mod members;
 pub(super) mod read;
 mod storage;
 mod write;
@@ -34,6 +36,14 @@ impl ReactionEmojiSet {
         static CATALOG: std::sync::LazyLock<Result<ReactionEmojiSet, String>> =
             std::sync::LazyLock::new(ReactionEmojiSet::load_embedded);
         CATALOG.as_ref()
+    }
+
+    fn require(emoji: &str) -> Result<(), super::MessageError> {
+        let set = Self::embedded().map_err(|_| crate::database::InternalError::Invariant)?;
+        if !set.contains(emoji) {
+            return Err(super::MessageError::EmojiUnknown);
+        }
+        Ok(())
     }
 
     pub fn load_embedded() -> Result<Self, String> {

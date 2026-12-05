@@ -71,6 +71,47 @@ impl Snapshot {
     }
 }
 
+pub(super) async fn target_deleted(
+    tx: &mut PgConnection,
+    organization: Uuid,
+    channel: Uuid,
+    message: Uuid,
+) -> Result<bool, MessageError> {
+    sqlx::query_scalar(
+        "SELECT deleted FROM messages WHERE organization_id=$1 AND channel_id=$2 AND id=$3",
+    )
+    .bind(organization)
+    .bind(channel)
+    .bind(message)
+    .fetch_optional(tx)
+    .await?
+    .ok_or(MessageError::NotFound)
+}
+
+pub(super) async fn reactor_ids(
+    tx: &mut PgConnection,
+    organization: Uuid,
+    message: Uuid,
+    emoji: &str,
+    cursor: Option<Uuid>,
+    limit: i64,
+) -> Result<Vec<Uuid>, sqlx::Error> {
+    let bound = if cursor.is_some() { ">" } else { ">=" };
+    let sql = format!(
+        "SELECT member_id FROM message_reactions \
+         WHERE organization_id=$1 AND message_id=$2 AND emoji=$3 AND member_id{bound}$4 \
+         ORDER BY member_id LIMIT $5"
+    );
+    sqlx::query_scalar(&sql)
+        .bind(organization)
+        .bind(message)
+        .bind(emoji)
+        .bind(cursor.unwrap_or(Uuid::nil()))
+        .bind(limit)
+        .fetch_all(tx)
+        .await
+}
+
 /// Returns the maintained count for the changed emoji, including zero when removed.
 pub(super) async fn apply(tx: &mut PgConnection, request: &Reaction) -> Result<i64, InternalError> {
     let sql = if request.input.present {

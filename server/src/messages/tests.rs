@@ -22,6 +22,7 @@ mod move_topic;
 mod page_mentions;
 mod reaction_writes;
 mod reactions;
+mod reactors;
 mod receipts;
 mod replay_plans;
 mod retention;
