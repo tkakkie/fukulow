@@ -40,6 +40,37 @@ const clockAllowanceMs = 100;
 const inside = (at: number, window: Window) => Number.isFinite(at) &&
   at >= window.start - clockAllowanceMs && at <= window.end + clockAllowanceMs;
 
+function requestClockTolerance(clock: Capture['clock'] | undefined) {
+  // Measured host vs Docker VM uncertainty, plus k6's and the server's millisecond rounding.
+  const tolerance = Math.max(...(['start', 'end'] as const).map(boundary => {
+    const reading = clock?.[boundary];
+    return reading ? Math.abs(reading.offsetMs) + reading.roundTripMs / 2 + 1 : 0;
+  }));
+  return Number.isFinite(tolerance) ? tolerance : 0;
+}
+
+export function verifyDiagnosticMoves(committedOperations: readonly string[], summary: DiagnosticSummary,
+  capture?: Pick<Capture, 'app' | 'k6' | 'clock'>) {
+  const clients = capture?.k6?.requestOutcomes.filter(request => request.scenario === 'move') ?? [];
+  const requests = reconcileRequests(capture?.k6?.requestDispatches.filter(request => request.scenario === 'move') ?? [],
+    clients, capture?.app?.requests.filter(request => requestScenario(request.id) === 'move') ?? [],
+    requestClockTolerance(capture?.clock), summary.requestTimeoutMs);
+  const unmatched = new Set(requests.exceptions.map(request => request.id));
+  const accepted = new Set<string>();
+  const timedOut = new Set<string>();
+  for (const client of clients) {
+    if (!client.move || unmatched.has(client.id)) continue;
+    if (client.move.accepted) accepted.add(client.move.operationId);
+    if (client.terminal === 'timeout') timedOut.add(client.move.operationId);
+  }
+  const committed = new Set(committedOperations);
+  const committedTimedOutMoves = [...timedOut].filter(id => committed.has(id) && !accepted.has(id)).length;
+  const committedMoves = committedOperations.length;
+  const moveVerified = committedMoves > 0 && committedMoves === committed.size && accepted.size === summary.lanes.move?.accepted &&
+    committedMoves === accepted.size + committedTimedOutMoves && [...accepted].every(id => committed.has(id) && !timedOut.has(id));
+  return { committedMoves, committedTimedOutMoves, moveVerified };
+}
+
 function clientRequestProblems(name: string, http: Record<string, number>, clients: ClientOutcome[],
   dispatches: Dispatch[], byId: ReadonlyMap<string, Dispatch>, drained: Window, window: Window) {
   const observed: Record<string, number> = {};
@@ -108,12 +139,7 @@ export function reconcileDiagnostic(p: Plan, step: Step, selection: DiagnosticSe
   const dispatches = k6?.requestDispatches ?? [];
   const clients = k6?.requestOutcomes ?? [];
   const servers = app?.requests ?? [];
-  // Measured host vs Docker VM uncertainty, plus k6's and the server's millisecond rounding.
-  const clockToleranceMs = Math.max(...(['start', 'end'] as const).map(boundary => {
-    const reading = clock?.[boundary];
-    return reading ? Math.abs(reading.offsetMs) + reading.roundTripMs / 2 + 1 : 0;
-  }));
-  const reconciliation = reconcileRequests(dispatches, clients, servers, Number.isFinite(clockToleranceMs) ? clockToleranceMs : 0);
+  const reconciliation = reconcileRequests(dispatches, clients, servers, requestClockTolerance(clock), summary?.requestTimeoutMs);
   const prefix = `${stepId(step)}-`;
   const dispatchById = new Map(dispatches.map(record => [record.id, record]));
   const failures: Partial<Record<DiagnosticLane, string[]>> = {};
@@ -197,9 +223,8 @@ export function reconcileDiagnostic(p: Plan, step: Step, selection: DiagnosticSe
     }
     if (misplacedLanes.has(lane)) failures[lane]?.push('app request IDs for another lane');
     if (reconciliation.exceptions.some(row => row.lane === lane) || misplacedLanes.has(lane) ||
-        (lane !== 'move' && laneTimeouts(lane) !== summary?.lanes[lane]?.clientTimeouts) ||
-        clients.some(client => client.status === 0 && requestLane(client.scenario) === lane &&
-          !(lane !== 'move' && client.terminal === 'timeout'))) {
+        laneTimeouts(lane) !== summary?.lanes[lane]?.clientTimeouts ||
+        clients.some(client => client.status === 0 && requestLane(client.scenario) === lane && client.terminal !== 'timeout')) {
       failures[lane]?.push(completionProblem(lane));
       delete explainedRead[lane];
     }
@@ -265,7 +290,7 @@ export function reconcileDiagnostic(p: Plan, step: Step, selection: DiagnosticSe
   check('Container CPU and memory', [...clockProblems, ...(!containers ? ['missing cgroup samples'] :
     Object.entries(containers.summary).filter(([, sample]) => sample.samples < minimumCgroupSamples)
       .map(([name, sample]) => `insufficient ${name} cgroup samples (${sample.samples} of ${minimumCgroupSamples} required)`))]);
-  // Report-only. Unmatched send timeouts still fail the completeness checks above; exact timeout/handler_dropped pairs do not.
+  // Report-only. Unmatched send timeouts still fail the completeness checks above.
   const reportedTimeouts = summary?.lanes.send?.clientTimeouts;
   const sendTimeout = sendTimeoutState({
     clientTimeouts: reportedTimeouts !== undefined && Number.isSafeInteger(reportedTimeouts) && reportedTimeouts >= 0 ? reportedTimeouts : null,

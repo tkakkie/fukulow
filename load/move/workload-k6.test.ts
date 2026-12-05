@@ -19,8 +19,11 @@ export class SharedArray {
 }
 const scenario = { name: 'send', iterationInTest: 0, startTime: 1 };
 const requests: Record<string, string>[] = [];
-const record = (request: { headers: Record<string, string> }) => {
+const timeouts: string[] = [];
+let moveOperation: string | undefined;
+const record = (request: { headers: Record<string, string>; timeout: string }) => {
   requests.push(request.headers);
+  timeouts.push(request.timeout);
   const status = scenario.name === 'send' ? 0 : scenario.name === 'move' ? 503 : 200;
   const timeout = scenario.name === 'send' && scenario.iterationInTest === 0;
   return { status, error_code: timeout ? 1050 : 0, error: status === 0 && !timeout ? 'GET fixture: context canceled' : '',
@@ -29,7 +32,10 @@ const record = (request: { headers: Record<string, string> }) => {
 export default {
   scenario,
   get: (_: string, request: Parameters<typeof record>[0]) => record(request),
-  post: (_: string, _body: string, request: Parameters<typeof record>[0]) => record(request),
+  post: (_: string, body: string, request: Parameters<typeof record>[0]) => {
+    if (scenario.name === 'move') moveOperation = JSON.parse(body).operation_id;
+    return record(request);
+  },
 };
 
 function mockK6(t: TestContext) {
@@ -42,7 +48,8 @@ function mockK6(t: TestContext) {
   });
   t.after(() => hooks.deregister());
   const step: Step = { part: 'D', size: 100, round: 1, arm: 'move' };
-  const environment: Record<string, string> = { MOVE_STEP: JSON.stringify(step), MOVE_DIAGNOSTIC: '1', MOVE_REHEARSAL: '1' };
+  const environment: Record<string, string> = { MOVE_STEP: JSON.stringify(step), MOVE_DIAGNOSTIC: '1', MOVE_REHEARSAL: '1',
+    REQUEST_TIMEOUT_SECONDS: '17' };
   Object.assign(globalThis, {
     __ENV: environment,
     open: (path: string) => path === '/fixture/tokens.json' ? '["send-token"]' : JSON.stringify({
@@ -111,8 +118,10 @@ test('diagnostic summary uses the configured scenario names after k6 replaces sc
     'dropped_iterations{scenario:topic1}': { values: { count: 5 } },
     'dropped_iterations{scenario:topic2}': { values: { count: 6 } },
   } });
-  assert.deepEqual(JSON.parse(stdout.slice('MOVE_RESULT '.length)).scenarioDrops,
+  const summary = JSON.parse(stdout.slice('MOVE_RESULT '.length));
+  assert.deepEqual(summary.scenarioDrops,
     { reader: 0, send: 15, move: 2, channels: 3, topic0: 4, topic1: 5, topic2: 6, topic3: null });
+  assert.deepEqual(summary.requestTimeoutMs, { send: 10_000, move: 17_000, reader: 17_000, channels: 17_000, topics: 17_000 });
 });
 
 test('diagnostic dispatch and outcomes carry the HTTP ID for every lane, while formal requests omit it', async (t) => {
@@ -134,6 +143,11 @@ test('diagnostic dispatch and outcomes carry the HTTP ID for every lane, while f
       ['timeout', 'response', 'response', 'response', 'response', 'cancelled'][i], 50]));
   assert.equal(requests[0].Authorization, 'Bearer send-token');
   assert.equal(requests[0]['X-Load-Client-IP'], '10.0.0.0');
+  assert.deepEqual(timeouts, ['10s', '17s', '17s', '17s', '17s', '10s']);
+  assert.match(moveOperation ?? '', /^[0-9a-f-]{36}$/);
+  assert.equal(outcomes[1].tags?.move_operation_id, moveOperation);
+  assert.equal(outcomes[1].tags?.move_accepted, 'false');
+  assert.equal(outcomes.filter(sample => sample.tags?.move_operation_id !== undefined).length, 1);
 
   environment.MOVE_DIAGNOSTIC = '0';
   const formal: typeof import('./workload-k6.ts') = await import(new URL('./workload-k6.ts?formal', import.meta.url).href);

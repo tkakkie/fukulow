@@ -5,7 +5,8 @@ import type { ReadLanes } from './diagnostic-mode.ts';
 import { outcomes } from './metrics.ts';
 
 export type DiagnosticLane = 'send' | 'move' | 'reader' | 'channels' | 'topics';
-export type DiagnosticSummary = Measurement & { started?: number; scenarioDrops?: Record<string, number | null>; committedMoves?: number };
+export type DiagnosticSummary = Measurement & { started?: number; scenarioDrops?: Record<string, number | null>;
+  requestTimeoutMs?: Partial<Record<DiagnosticLane, number>>; committedMoves?: number; committedTimedOutMoves?: number };
 export type DiagnosticSelection = { readLanes: ReadLanes; readTimingSampleEvery: number | null; sendBreakdown?: boolean };
 
 export function expectedDiagnosticLanes(step: Step, readLanes: ReadLanes): DiagnosticLane[] {
@@ -26,7 +27,7 @@ export function usablePhase(timing: { count: number; p50: number | null; p95: nu
     [timing.p50, timing.p95, timing.p99, timing.max].every(duration));
 }
 
-// Read failures reconciled by request ID: known admission 503s and k6 timeouts paired with a handler drop.
+// Read failures reconciled by request ID: known admission 503s and paired k6 timeouts.
 export type ExplainedReadFailures = { rejected503: number; clientTimeouts: number };
 
 export function diagnosticIntegrity(p: Plan, step: Step, readLanes: ReadLanes, summary: DiagnosticSummary | undefined,
@@ -78,8 +79,12 @@ export function diagnosticIntegrity(p: Plan, step: Step, readLanes: ReadLanes, s
           row.clientTimeouts !== (explainedRead[lane]?.clientTimeouts ?? 0)))
       problems.push(`${lane}: unexplained read failures`);
   }
-  if (step.arm === 'move' && (summary.moveVerified !== true || !count(summary.committedMoves) || summary.committedMoves === 0 ||
-      summary.committedMoves !== summary.lanes.move?.accepted || !moveTimed))
-    problems.push('missing verified committed Moves or Move timings');
+  if (step.arm === 'move') {
+    const move = summary.lanes.move;
+    const timedOut = summary.committedTimedOutMoves ?? 0;
+    if (summary.moveVerified !== true || !count(summary.committedMoves) || summary.committedMoves === 0 || !move ||
+        !count(timedOut) || timedOut > move.clientTimeouts || summary.committedMoves !== move.accepted + timedOut || !moveTimed)
+      problems.push('missing verified committed Moves or Move timings');
+  }
   return problems;
 }

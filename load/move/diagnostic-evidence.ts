@@ -309,7 +309,7 @@ export async function k6Evidence(lines: AsyncIterable<string>, fusedRank = false
     if (type === 'Metric') continue;
     const { time: timestamp, value, tags } = object(data);
     const at = time(timestamp);
-    const { scenario, status, diagnostic_id: id, terminal } = object(tags);
+    const { scenario, status, diagnostic_id: id, terminal, move_operation_id: operationId, move_accepted: accepted } = object(tags);
     if (metric === 'move_request_dispatch' || metric === 'move_request_outcome_ms') {
       const valid = type === 'Point' && Number.isFinite(at) && member(scenarios, scenario) &&
         typeof id === 'string' && requestScenario(id) === scenario;
@@ -323,7 +323,11 @@ export async function k6Evidence(lines: AsyncIterable<string>, fusedRank = false
       } else if (metric === 'move_request_outcome_ms' && nonnegative(value) && typeof status === 'string' &&
           (/^[1-5]\d\d$/.test(status) && terminal === 'response' || status === '0' &&
             (terminal === 'timeout' || terminal === 'cancelled' || terminal === 'transport_error'))) {
-        requestOutcomes.push({ id, scenario, at, status: Number(status), terminal, durationMs: value });
+        const move = scenario === 'move' && typeof operationId === 'string' &&
+          (accepted === 'false' || (accepted === 'true' && status === '200'))
+          ? { operationId, accepted: accepted === 'true' } : undefined;
+        if (!move && (operationId !== undefined || accepted !== undefined)) invalidRequests++;
+        requestOutcomes.push({ id, scenario, at, status: Number(status), terminal, durationMs: value, ...(move && { move }) });
       } else {
         invalidRequests++;
       }

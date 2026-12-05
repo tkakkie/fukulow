@@ -9,12 +9,12 @@ import { admissionEvidence } from './diagnostic-admission.ts';
 import { diagnosticScope, k6CeilingWarnings, steadyChannelListTimings, steadyRequestRates } from './diagnostic-evidence.ts';
 import { captureUbuntuHost } from './diagnostic-host.ts';
 import type { DiagnosticSummary } from './diagnostic-integrity.ts';
-import { diagnosticLaneLabels, diagnosticRunComplete, reconcileDiagnostic, type DiagnosticCheck } from './diagnostic-reconcile.ts';
+import { diagnosticLaneLabels, diagnosticRunComplete, reconcileDiagnostic, verifyDiagnosticMoves, type DiagnosticCheck } from './diagnostic-reconcile.ts';
 import { buildDiagnosticK6, captureDiagnostic, diagnosticImage, diagnosticK6Sources, diagnosticOutput } from './diagnostic.ts';
 import { attributionLabel, diagnosticLabel, diagnosticMode, isCalibratedSendRate, readSampleEnvironment, rejectDiagnosticImage,
   remainingArmsSkipped, sendRateEnvironment, type ReadLanes } from './diagnostic-mode.ts';
 import { capturePostgresArm } from './diagnostic-postgres.ts';
-import { buildFixture, committedMessagesSql, committedMoves, head, type Seeded } from './fixture.ts';
+import { buildFixture, committedMessagesSql, committedMoveOperations, committedMoves, head, type Seeded } from './fixture.ts';
 import { armInvalid, infrastructureFailure, judge, type Attempt, type Measurement, type Result } from './judge.ts';
 import { latency, storage } from './measure.ts';
 import { movePlacement, runMoveClient } from './placement.ts';
@@ -157,9 +157,14 @@ export async function generator(stack: Stack, seeded: Seeded, p: Plan, step: Ste
   const measurement: Measurement = { lanes: raw.lanes, topicReaders: raw.topicReaders, evidence: evidence?.evidence };
   if (step.arm === 'move' && step.part !== 'E') {
     try {
-      const committed = committedMoves(stack, seeded.data, prior);
-      if (diagnosticRun) raw.committedMoves = committed;
-      measurement.moveVerified = committed > 0 && committed === raw.lanes.move?.accepted;
+      if (diagnosticRun) {
+        const verification = verifyDiagnosticMoves(committedMoveOperations(stack, seeded.data, prior), raw, extra);
+        Object.assign(raw, verification);
+        measurement.moveVerified = verification.moveVerified;
+      } else {
+        const committed = committedMoves(stack, seeded.data, prior);
+        measurement.moveVerified = committed > 0 && committed === raw.lanes.move?.accepted;
+      }
     } catch (error) {
       if (!diagnosticRun) throw error;
       problem ??= 'DIAGNOSTIC Move verification query failed';

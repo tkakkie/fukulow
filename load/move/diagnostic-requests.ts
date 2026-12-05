@@ -7,7 +7,8 @@ export const requestScenario = (id: string) => idPattern.exec(id)?.[1] as Scenar
 
 export type Dispatch = { id: string; scenario: Scenario; at: number };
 export type ClientTerminal = 'response' | 'timeout' | 'cancelled' | 'transport_error';
-export type ClientOutcome = Dispatch & { status: number; terminal: ClientTerminal; durationMs: number };
+export type ClientOutcome = Dispatch & { status: number; terminal: ClientTerminal; durationMs: number;
+  move?: { operationId: string; accepted: boolean } };
 export type ServerOutcome = { id: string; lane: DiagnosticLane; at: number; status: number; reason: string };
 
 export type RequestClass = 'matched' | 'server-only' | 'client-only' | 'mismatched status' | 'duplicate ID';
@@ -34,19 +35,19 @@ function indexRecords<T extends { id: string }>(records: readonly T[], duplicate
   return byId;
 }
 
-// Lanes whose k6 timeout may pair with the server's handler drop for the same request ID (#1321 §7).
-const timeoutPairLanes: readonly DiagnosticLane[] = ['send', 'topics', 'channels', 'reader'];
+const timeoutPairLanes: readonly DiagnosticLane[] = ['send', 'topics', 'channels', 'reader', 'move'];
 
-// `client.at` is k6's terminal time, so a timeout and its handler drop are simultaneous up to the
-// measured clock uncertainty; the drop cannot precede the dispatch. A send can keep running in its
-// detached task after the drop; PostgreSQL counts later commits.
-function timeoutDropPair(client: ClientOutcome, server: ServerOutcome, dispatch: Dispatch | undefined, toleranceMs: number) {
-  return client.terminal === 'timeout' && timeoutPairLanes.includes(server.lane) && server.status === 0 &&
-    server.reason === 'handler_dropped' && dispatch?.scenario === client.scenario && dispatch.at <= server.at &&
-    Math.abs(server.at - client.at) <= toleranceMs;
+function timeoutPair(client: ClientOutcome, server: ServerOutcome, dispatch: Dispatch | undefined,
+  timeoutMs: number | undefined, toleranceMs: number) {
+  if (client.terminal !== 'timeout' || !timeoutPairLanes.includes(server.lane) || dispatch?.scenario !== client.scenario ||
+      timeoutMs === undefined || !Number.isFinite(timeoutMs) || timeoutMs <= 0 || dispatch.at > server.at ||
+      server.at < dispatch.at + timeoutMs - toleranceMs) return false;
+  // k6 can record its terminal event late under overload.
+  return server.status === 503 || (server.status === 0 && server.reason === 'handler_dropped' && server.at <= client.at + toleranceMs);
 }
 
-function classify(toleranceMs: number, client?: ClientOutcome, server?: ServerOutcome, dispatch?: Dispatch): Exclude<RequestClass, 'duplicate ID'> {
+function classify(toleranceMs: number, timeoutMs: number | undefined, client?: ClientOutcome, server?: ServerOutcome,
+  dispatch?: Dispatch): Exclude<RequestClass, 'duplicate ID'> {
   if (!server) return 'client-only';
   if (!client) return 'server-only';
   if (requestLane(client.scenario) !== server.lane) return 'mismatched status';
@@ -55,14 +56,14 @@ function classify(toleranceMs: number, client?: ClientOutcome, server?: ServerOu
   }
   if (client.status > 0) return 'mismatched status';
   if (client.terminal === 'cancelled' && server.status === 0) return 'matched';
-  return timeoutDropPair(client, server, dispatch, toleranceMs) ? 'matched' : 'server-only';
+  return timeoutPair(client, server, dispatch, timeoutMs, toleranceMs) ? 'matched' : 'server-only';
 }
 
 export const channelList503Reasons = ['channel_list_global_queue', 'channel_list_organization_queue',
   'channel_list_member_queue', 'channel_list_wait_expired'] as const;
 
 export function reconcileRequests(dispatches: readonly Dispatch[], clients: readonly ClientOutcome[], servers: readonly ServerOutcome[],
-  clockToleranceMs: number) {
+  clockToleranceMs: number, requestTimeoutMs?: Partial<Record<DiagnosticLane, number>>) {
   const duplicateIds = new Set<string>();
   const dispatchById = indexRecords(dispatches, duplicateIds);
   const clientById = indexRecords(clients, duplicateIds);
@@ -76,7 +77,7 @@ export function reconcileRequests(dispatches: readonly Dispatch[], clients: read
     const dispatch = dispatchById.get(id), client = clientById.get(id), server = serverById.get(id);
     const scenario = client?.scenario ?? dispatch?.scenario ?? requestScenario(id);
     const lane = scenario ? requestLane(scenario) : server!.lane;
-    const classification = duplicateIds.has(id) ? 'duplicate ID' : classify(clockToleranceMs, client, server, dispatch);
+    const classification = duplicateIds.has(id) ? 'duplicate ID' : classify(clockToleranceMs, requestTimeoutMs?.[lane], client, server, dispatch);
     const clientStatus = client?.terminal === 'response' ? String(client.status)
       : client?.terminal ?? (dispatch ? 'no terminal outcome' : 'missing');
     const serverStatus = server ? server.status ? String(server.status) : 'cancelled' : 'missing';
