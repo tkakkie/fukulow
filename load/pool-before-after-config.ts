@@ -56,12 +56,11 @@ export function generatorConfig(smoke = false, mixed = false) {
   const lanes = [...stepLanes.flat(), reader];
   const scenarios = Object.fromEntries(lanes.map(l => {
     const maxVUs = l.name === reader.name ? readerVUs : shares[l.name];
-    // Growth follows a dropped arrival in k6. Preallocate the reader's full
-    // reservation so the main workload cannot disrupt its evidence this way.
-    const steadyStateVUs = l.exec === 'send' ? Math.max(l.rate, 100) : l.rate;
-    const preAllocatedVUs = l.name === reader.name ? readerVUs : Math.min(steadyStateVUs, maxVUs);
+    // k6 grows VUs only after a drop, which invalidates the step. Its scheduler
+    // initializes the execution plan's peak concurrent planned VUs, including
+    // graceful stop. assertGeneratorVuCap bounds that peak with these reservations.
     return [l.name, {executor:'constant-arrival-rate' as const,rate:l.rate,timeUnit:'1s',duration:`${l.seconds}s`,
-      startTime:`${l.start}s`,exec:l.exec,preAllocatedVUs,maxVUs,gracefulStop:`${drainSeconds}s`}];
+      startTime:`${l.start}s`,exec:l.exec,preAllocatedVUs:maxVUs,maxVUs,gracefulStop:`${drainSeconds}s`}];
   }));
   return {lanes,duration,scenarios};
 }
@@ -87,7 +86,7 @@ export function assertGeneratorVuCap(scenarios: GeneratorScenarios, planName: st
 export function generatorMetadata(smoke: boolean) {
   return {
     ...generatorMemory,vuMarginSeconds,socketOptions:generatorSocketOptions,
-    note:'The other-Organization reader reserves its full timeout demand. Step lanes share the remaining VUs in proportion to their timeout demand. The exact-arrivals build bounds scheduled ticks to each lane duration. Any drops invalidate; offered fraction >=95% (existing delivery tolerance).',
+    note:'The other-Organization reader reserves its full timeout demand. Step lanes share the remaining VUs in proportion to their timeout demand. Each lane preallocates its full share. k6 initializes the peak concurrent planned VUs, including graceful stop, within the VU cap. The exact-arrivals build bounds scheduled ticks to each lane duration. Any drops invalidate; offered fraction >=95% (existing delivery tolerance).',
     send:generatorConfig(smoke,false).scenarios,mixed:generatorConfig(smoke,true).scenarios,
   };
 }

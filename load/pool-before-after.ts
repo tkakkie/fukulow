@@ -7,6 +7,7 @@ import { promisify } from 'node:util';
 import { outsideCheckout } from './proxy-target.ts';
 import { bCommit, parseArgs, usage } from './pool-before-after-args.ts';
 import { assertGeneratorVuCap, generatorMetadata } from './pool-before-after-config.ts';
+import { removeGenerator, saveGeneratorExit } from './pool-before-after-generator.ts';
 import { condition, minimumRows, planQuery, planReasons, statsQuery, statsReasons } from './pool-before-after-analyze.ts';
 import { plan, sequence as runSequence, settings, scope, timeoutNote, judgeAll, overall, rehearsalChecks, rehearsalForecast, validity, type Run, type Arm, type Counts } from './pool-before-after-summary.ts';
 import { assertDockerHeadroom } from './harness-core/host.ts';
@@ -55,7 +56,7 @@ let activeEnv:NodeJS.ProcessEnv|undefined;
 let generator:ChildProcess|undefined;
 let generatorName:string|undefined;
 let interrupted=false;
-const stop=()=>{interrupted=true;generator?.kill('SIGTERM'); if(generatorName) {try{docker('rm','-f',generatorName);}catch{/* finally retries */}}};
+const stop=()=>{interrupted=true;generator?.kill('SIGTERM'); if(generatorName) {try{docker('kill',generatorName);}catch{/* finally cleans up */}}};
 process.on('SIGINT',stop);process.on('SIGTERM',stop);
 const check=()=>{if(interrupted)throw new Error('Interrupted');};
 const summary=(complete=false)=>{const judgement=judgeAll(runs,complete&&mode==='formal');
@@ -71,7 +72,7 @@ try {
   try { docker('image','inspect',postgresImage); } catch { docker('pull',postgresImage); }
   const headroom=assertDockerHeadroom(postgresImage,(smoke?5:20)*1024**3);
   const harnessFiles=['load/pool-before-after.ts','load/pool-before-after-args.ts','load/pool-before-after-load.ts','load/pool-before-after-config.ts','load/pool-before-after-summary.ts','load/pool-before-after-analyze.ts','load/throughput-summary.ts','load/seed.ts','load/compose.yml','deploy/init-db-roles.sh','deploy/db-roles.sql','deploy/db-role-settings.sql','deploy/db-grants.sql'];
-  harnessFiles.push(k6Dockerfile,'load/move/k6-exact-arrivals.patch');
+  harnessFiles.push('load/pool-before-after-generator.ts',k6Dockerfile,'load/move/k6-exact-arrivals.patch');
   save(`${output}/metadata.json`,{scope,harnessCondition:condition,timeoutNote,commits,...(aCommit===undefined?{}:{aCommit:{given:aCommit,source:'--a-commit'}}),settings,smoke,rehearsal,scenarios:{send:'sends only',mixed:'sends + 500 Channel-list reads/s + 20 correct sign-ins/s'},
     memberArithmetic:'4000 Members; max 2000 sends/s / 4000 = 0.5 sends/s/Member; round robin returns every 2 s; default bucket burst 10, refill 1/s unchanged.',
     poolTimeouts:'Both: SQLx PoolTimedOut -> ApiError::from -> HTTP 500, ErrorBody.error="internal error"; stderr database operation failed: pool timed out while waiting for an open connection. Logs have no request ID, include background/late failures: per-request counts NOT EVALUATED. No server patches.',
@@ -224,20 +225,22 @@ try {
       sample();timer=setInterval(sample,1000);
       generatorName=`${project}-generator`;
       // Run as the host user: the 0700 fixture dir is unreadable to k6's default uid on Linux (#519).
-      generator=spawn('docker',['run','--rm','--name',generatorName,'--network',`${env.LOAD_PROJECT}_default`,...generatorPlan.socketOptions,
+      generator=spawn('docker',['run','--name',generatorName,'--network',`${env.LOAD_PROJECT}_default`,...generatorPlan.socketOptions,
         '--memory',generatorMemoryLimit,'--memory-swap',generatorMemoryLimit,'--user',`${process.getuid!()}:${process.getgid!()}`,
         '-v',`${resolve('.') }:/work:ro`,'-v',`${privateDir}:/fixture:ro`,'-w','/work',
         '-e','BASE_URL=http://app:8080','-e',`POOL_SMOKE=${smoke?'1':'0'}`,'-e',`POOL_SCENARIO=${cell.scenario}`,k6Id,'run','load/pool-before-after-load.ts'],{env,stdio:['ignore','pipe','pipe']});
       // POOL_RESULT is parsed from stdout alone so stderr chunks can never split it.
       let stdout='',stderr='';
       generator.stdout!.on('data',(chunk:Buffer)=>{stdout+=chunk.toString();});generator.stderr!.on('data',(chunk:Buffer)=>{stderr+=chunk.toString();});
-      const code=await new Promise<number>((done,reject)=>{generator!.on('error',reject);generator!.on('close',c=>done(c??1));});
+      const code=await new Promise<number|null>((done,reject)=>{generator!.on('error',reject);generator!.on('close',done);});
+      saveGeneratorExit(dir,docker,generatorName,code);
       clearInterval(timer);timer=undefined;await pending;
       writeFileSync(`${dir}/generator.log`,stderr);writeFileSync(`${dir}/generator.stdout.log`,stdout);
+      if(code!==0)throw new Error('Generator failed');
       const marker=(stderr+'\n'+stdout).match(/POOL_START (\d+)/);startMs=marker?Number(marker[1]):undefined;
       const line=stdout.split('\n').find(l=>l.startsWith('POOL_RESULT '));
       if(line)result=JSON.parse(line.slice(12));
-      if(code!==0||!result||!startMs)throw new Error('Missing/failed generator evidence');
+      if(!result||!startMs)throw new Error('Missing/failed generator evidence');
       check();
       const metric=(values:number[])=>({mean:values.length?values.reduce((a,b)=>a+b,0)/values.length:null,peak:values.length?Math.max(...values):null});
       const resources=(from:number,to:number)=> {
@@ -265,7 +268,10 @@ try {
       runs.push(run);
     } finally {
       if(timer)clearInterval(timer);await pending;
-      if(generatorName){try{docker('rm','-f',generatorName);}catch{/* --rm may already have removed it */}generatorName=undefined;}
+      if(generatorName){
+        try{removeGenerator(docker,generatorName);generatorName=undefined;}
+        catch{cleanupErrors.push(`${id}: Generator cleanup failed`);}
+      }
       try{dc('down','--volumes','--remove-orphans');activeCompose=undefined;activeEnv=undefined;}catch{cleanupErrors.push(`${id}: Compose cleanup failed`);}
       rmSync(privateDir,{recursive:true,force:true});
     }
@@ -277,7 +283,7 @@ try {
   // Child-process errors may contain seed SQL and credentials. Never serialize them.
   console.error(`${scope}: runner failed (${error instanceof Error&&error.message==='Interrupted'?'interrupted':'details suppressed'}); inspect completed external artifacts.`);
 } finally {
-  if(generatorName){try{docker('rm','-f',generatorName);}catch{cleanupErrors.push('Generator cleanup failed');}}
+  if(generatorName){try{removeGenerator(docker,generatorName);}catch{cleanupErrors.push('Final generator cleanup failed');}}
   if(activeCompose){try{command('docker',[...activeCompose,'down','--volumes','--remove-orphans'],undefined,activeEnv);}catch{cleanupErrors.push('Final Compose cleanup failed');}}
   for(const arm of ['B','A']) {try{const tag=`${project}-${arm.toLowerCase()}`;if(docker('image','ls','-q',tag))docker('image','rm',tag);}catch{cleanupErrors.push(`${arm}: image cleanup failed`);}}
   try{if(docker('image','ls','-q',k6Tag))docker('image','rm',k6Tag);}catch{cleanupErrors.push('Generator image cleanup failed');}

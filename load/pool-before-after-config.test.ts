@@ -18,14 +18,13 @@ test('the memory cap subtracts fixed RSS and floors the remaining budget', () =>
   assert.equal(deriveVuCap(4096,128,1.5),2645);
 });
 
-test('step limits respect timeout demand and preallocate steady-state VUs', () => {
+test('every lane preallocates its full VU limit within timeout demand', () => {
   for (const smoke of [false,true]) for (const mixed of [false,true]) {
     const {lanes,scenarios} = generatorConfig(smoke,mixed);
     for (const lane of lanes) {
       const config = scenarios[lane.name];
       assert.ok(config.maxVUs <= lane.rate*11);
-      const steadyState = lane.exec === 'reader' ? 22 : lane.exec === 'send' ? Math.max(lane.rate,100) : lane.rate;
-      assert.equal(config.preAllocatedVUs,Math.min(steadyState,config.maxVUs));
+      assert.equal(config.preAllocatedVUs,config.maxVUs);
       // The executor patch uses whole-nanosecond ticks. All fixed rates divide one second.
       assert.equal(1_000_000_000%lane.rate,0);
     }
