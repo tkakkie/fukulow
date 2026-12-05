@@ -14,9 +14,9 @@ export function timestamp(value: unknown) {
 
 type Points = { count: number; sum: number; first: number; last: number };
 export type Stream = { series: Record<string, Record<string, Points>>; invalidPoints: number;
-  latencies: Record<string, { p95: number; p99: number }> };
+  latencies: Record<string, { p50: number; p95: number; p99: number }> };
 
-function percentile(sorted: number[], fraction: 0.95 | 0.99, fusedRank: boolean) {
+function percentile(sorted: number[], fraction: 0.5 | 0.95 | 0.99, fusedRank: boolean) {
   // k6 TrendSink.P uses linear interpolation between adjacent ranks.
   const span = sorted.length - 1;
   const rank = fraction * span;
@@ -35,7 +35,9 @@ export function diagnosticStream(fusedRank: boolean) {
   return { finish() {
     for (const [lane, samples] of Object.entries(latencySamples)) {
       samples.sort((a, b) => a - b);
-      result.latencies[lane] = { p95: percentile(samples, 0.95, fusedRank), p99: percentile(samples, 0.99, fusedRank) };
+      result.latencies[lane] = {
+        p50: percentile(samples, 0.5, fusedRank), p95: percentile(samples, 0.95, fusedRank), p99: percentile(samples, 0.99, fusedRank),
+      };
     }
     return result;
   }, add(line: string) {

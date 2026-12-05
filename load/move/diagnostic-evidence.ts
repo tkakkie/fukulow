@@ -1,5 +1,9 @@
 import { diagnosticScenarios as scenarios, diagnosticStream, timestamp as time } from './diagnostic-stream.ts';
-import { requestLane, requestScenario, type ClientOutcome, type Dispatch, type ServerOutcome } from './diagnostic-requests.ts';
+import { channelList503Reasons, requestLane, requestScenario, type ClientOutcome, type Dispatch, type ServerOutcome } from './diagnostic-requests.ts';
+import { parseProductionPoolLine, type PoolSample } from '../pool-stats-schema.ts';
+import { parseChannelListAdmissionLine, type ChannelListAdmissionSample } from '../channel-list-admission-schema.ts';
+
+export const appDiagnosticEvents = /move_diag_|http_completed|pool_stats|channel_list_admission/;
 
 export const diagnosticScope = {
   sendLane: 'Main-timeline sends',
@@ -73,6 +77,8 @@ const reasons = ['global_queue_full', 'channel_queue_full', 'channel_admission_t
   'channel_admission_closed', 'global_admission_closed', 'watermark_channel_timeout', 'watermark_global_timeout',
   'watermark_channel_closed', 'watermark_global_closed',
   'limiter_duplicate_waiters_cap', 'limiter_pending_cap', 'limiter_member_buckets_cap', 'shutdown', 'unclassified'] as const;
+const splitPoolReasons = ['send_preflight_pool', ...channelList503Reasons] as const;
+const allReasons = [...reasons, ...splitPoolReasons] as const;
 const member = <T extends string>(list: readonly T[], input: unknown): input is T => list.includes(input as T);
 
 export type Organizations = { partD: string; reader: string };
@@ -110,7 +116,8 @@ function phaseSummaries(timing: Timing[], lane: ServerLane, selectedPhases: read
     if (!points.length) return [];
     const finished = points.filter(sample => !sample.interrupted).map(sample => sample.us);
     return [[phase, { ...distributions(finished), interrupted: points.length - finished.length,
-      ...(reportOnlyPhases.includes(phase) && { mean: finished.length ? finished.reduce((sum, us) => sum + us, 0) / finished.length : null }) }]];
+      ...((reportOnlyPhases.includes(phase) || phase === 'channel_counts_sql') &&
+        { mean: finished.length ? finished.reduce((sum, us) => sum + us, 0) / finished.length : null }) }]];
   }));
 }
 
@@ -129,15 +136,35 @@ const routes = {
 
 export function appEvidence(log: string, organizations?: Organizations, window?: Window) {
   const timing: Timing[] = [];
-  const unavailable: { at: number; lane: ServerLane; reason: typeof reasons[number] }[] = [];
+  const unavailable: { at: number; lane: ServerLane; reason: typeof allReasons[number] }[] = [];
   const requests: ServerOutcome[] = [];
+  const poolStats: PoolSample[] = [];
+  const channelListAdmission: ChannelListAdmissionSample[] = [];
   let invalidLines = 0, outsideWindow = 0;
   for (const line of log.split('\n')) {
-    if (!line.includes('move_diag_') && !line.includes('http_completed')) continue;
+    if (!appDiagnosticEvents.test(line)) continue;
     let entry: Record<string, unknown>;
     try { entry = parseLine(line); } catch { invalidLines++; continue; }
     const at = time(entry.timestamp);
-    const { event, lane: tagged, organization, phase, us, interrupted, reason, request_id, diagnostic_id, send_children } = object(entry.fields);
+    const { event, version, lane: tagged, organization, phase, us, interrupted, reason, request_id, diagnostic_id, send_children } = object(entry.fields);
+    if (event === 'pool_stats' || event === 'channel_list_admission') {
+      // Legacy single-pool records (v1/v2) carry no per-pool data; any other non-v3 version is invalid evidence.
+      if (event === 'pool_stats' && (version === 1 || version === 2)) continue;
+      if (event === 'pool_stats' && version !== 3) { invalidLines++; continue; }
+      if (!Number.isFinite(at)) { invalidLines++; continue; }
+      if (!inside(at, window)) continue;
+      if (event === 'pool_stats') {
+        const sample = parseProductionPoolLine(line);
+        if (sample) poolStats.push(sample);
+        else invalidLines++;
+      } else {
+        const sample = parseChannelListAdmissionLine(line);
+        if (sample) channelListAdmission.push(sample);
+        else invalidLines++;
+      }
+      continue;
+    }
+    if (!line.includes('move_diag_') && !line.includes('http_completed')) continue;
     if (event === 'http_completed' || event === 'move_diag_cancelled') {
       const span = object(entry.span);
       const { method, route, diagnostic_id: id, diagnostic_organization: org } = span;
@@ -148,7 +175,9 @@ export function appEvidence(log: string, organizations?: Organizations, window?:
       const status = cancelled ? 0 : span.status;
       const terminalReason = cancelled ? reason : span.diagnostic_reason;
       const validReason = cancelled ? terminalReason === 'handler_dropped'
-        : (status !== 503 && terminalReason === 'response') || member(reasons, terminalReason);
+        : (status !== 503 && terminalReason === 'response') || member(reasons, terminalReason) ||
+          (status === 503 && ((lane === 'send' && terminalReason === 'send_preflight_pool') ||
+          ((lane === 'channels' || lane === 'reader') && member(channelList503Reasons, terminalReason))));
       if (typeof id !== 'string' || !requestScenario(id) || !lane || !Number.isFinite(at) ||
           !integer(status) || (!cancelled && (status < 100 || status > 599)) || !validReason) {
         invalidLines++;
@@ -156,7 +185,7 @@ export function appEvidence(log: string, organizations?: Organizations, window?:
       }
       if (!inside(at, window)) outsideWindow++;
       requests.push({ id, lane, at, status, reason: terminalReason as string });
-      if (status === 503 && member(reasons, terminalReason)) unavailable.push({ at, lane, reason: terminalReason });
+      if (status === 503 && member(allReasons, terminalReason)) unavailable.push({ at, lane, reason: terminalReason });
       continue;
     }
     const lane = serverLane(tagged, organization, organizations);
@@ -171,13 +200,16 @@ export function appEvidence(log: string, organizations?: Organizations, window?:
     }
   }
   const byLane = Object.fromEntries(serverLanes.map(lane => [lane, {
-    reasons: Object.fromEntries(reasons.map(reason => [reason, unavailable.filter(sample => sample.lane === lane && sample.reason === reason).length])),
+    reasons: Object.fromEntries(allReasons.flatMap(reason => {
+      const count = unavailable.filter(sample => sample.lane === lane && sample.reason === reason).length;
+      return member(reasons, reason) || count ? [[reason, count]] : [];
+    })),
     phasesUs: phaseSummaries(timing, lane, phases),
   }]));
   const send = sendBreakdown(timing);
   if (send) byLane.send.phasesUs.send_unattributed = send;
   return {
-    timing, unavailable, byLane, requests, invalidLines, outsideWindow,
+    timing, unavailable, byLane, requests, poolStats, channelListAdmission, invalidLines, outsideWindow,
     writeUnavailable: unavailable.filter(sample => member(lanes, sample.lane)).length,
   };
 }
@@ -277,7 +309,8 @@ export async function k6Evidence(lines: AsyncIterable<string>, fusedRank = false
     if (type === 'Metric') continue;
     const { time: timestamp, value, tags } = object(data);
     const at = time(timestamp);
-    const { scenario, status, diagnostic_id: id, terminal } = object(tags);
+    const { scenario, status, diagnostic_id: id, terminal, move_operation_id: operationId, move_accepted: accepted,
+      move_destination_topic_id: destinationTopicId } = object(tags);
     if (metric === 'move_request_dispatch' || metric === 'move_request_outcome_ms') {
       const valid = type === 'Point' && Number.isFinite(at) && member(scenarios, scenario) &&
         typeof id === 'string' && requestScenario(id) === scenario;
@@ -291,7 +324,12 @@ export async function k6Evidence(lines: AsyncIterable<string>, fusedRank = false
       } else if (metric === 'move_request_outcome_ms' && nonnegative(value) && typeof status === 'string' &&
           (/^[1-5]\d\d$/.test(status) && terminal === 'response' || status === '0' &&
             (terminal === 'timeout' || terminal === 'cancelled' || terminal === 'transport_error'))) {
-        requestOutcomes.push({ id, scenario, at, status: Number(status), terminal, durationMs: value });
+        const move = scenario === 'move' && typeof operationId === 'string' && typeof destinationTopicId === 'string' &&
+          (accepted === 'false' || (accepted === 'true' && status === '200'))
+          ? { operationId, accepted: accepted === 'true', destinationTopicId } : undefined;
+        if (!move && (scenario === 'move' || operationId !== undefined || accepted !== undefined || destinationTopicId !== undefined))
+          invalidRequests++;
+        requestOutcomes.push({ id, scenario, at, status: Number(status), terminal, durationMs: value, ...(move && { move }) });
       } else {
         invalidRequests++;
       }

@@ -125,3 +125,15 @@ test('diagnostic integrity rejects unexplained Topic and Channel-list failures',
     }
   }
 });
+
+test('diagnostic integrity accepts read timeouts only when each is paired with a handler drop', () => {
+  for (const lane of ['topics', 'channels', 'reader'] as const) {
+    const { summary, stream } = fixture();
+    summary.lanes[lane]!.accepted--;
+    summary.lanes[lane]!.clientTimeouts++;
+    const problem = `${lane}: unexplained read failures`;
+    assert.ok(!diagnosticIntegrity(p, move, 'all', summary, stream, true, { [lane]: { rejected503: 0, clientTimeouts: 1 } }).includes(problem));
+    assert.ok(diagnosticIntegrity(p, move, 'all', summary, stream, true, { [lane]: { rejected503: 0, clientTimeouts: 0 } }).includes(problem));
+    assert.ok(diagnosticIntegrity(p, move, 'all', summary, stream, true, { [lane]: { rejected503: 1, clientTimeouts: 0 } }).includes(problem));
+  }
+});
