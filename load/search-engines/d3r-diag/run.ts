@@ -19,6 +19,8 @@ import { report1394 } from './report-1394.ts';
 import { report1395 } from './report-1395.ts';
 import { verifyRun } from './run-validity.ts';
 import { checkedSession, sessionStatus } from './session-status.ts';
+import { stageS } from './stage-s.ts';
+import type { DecisionTails } from './stage-s-report.ts';
 import { visibility } from './stats.ts';
 import { v4Availability, type V4Status } from './v4.ts';
 import { clean, stableVisibility, validExactness } from './validity.ts';
@@ -30,13 +32,27 @@ type FrozenCensus = Census & {fixtureHash: string; sourcePin: string; planHashes
   v4: V4Status['status']; v4Disposition?: V4Status; feasibility: Awaited<ReturnType<typeof v4Feasibility>>};
 type Preparation = {stage: string; status: string; fixtureHash: string; queryHash: string; head: string; v4Disposition?: V4Status};
 
+function readDecisionTails(value: string | undefined): DecisionTails | undefined {
+  if (value === undefined) return undefined;
+  const message = 'Use --decision-tails T_D0,T_candidate with two positive integers';
+  assert.match(value, /^\d+,\d+$/, message);
+  const [T_D0, T_candidate] = value.split(',').map(Number);
+  assert.ok([T_D0, T_candidate].every(tail => Number.isSafeInteger(tail) && tail > 0), message);
+  return {T_D0, T_candidate};
+}
+
 async function main() {
   const {values: options} = parseArgs({options: {
     'check-plan': {type: 'boolean'}, 'dry-run': {type: 'boolean'}, census: {type: 'boolean'},
     preflight: {type: 'boolean'}, run: {type: 'boolean'}, fixture: {type: 'string'}, out: {type: 'string'},
     queries: {type: 'string'}, 'preflight-report': {type: 'string'},
     'plan-1394': {type: 'string'}, 'plan-1395': {type: 'string'},
+    'stage-s': {type: 'boolean'}, 'baseline-run': {type: 'string'}, 'decision-tails': {type: 'string'},
   }});
+  if (options['stage-s']) {
+    assert.ok(!options.census && !options.preflight && !options.run, 'Stage S is a separate mode');
+    return stageS(options, readDecisionTails(options['decision-tails']));
+  }
   if (options['check-plan'] || options['dry-run']) {
     const plan = checkPlan();
     for (const issue of [1394, 1395] as const) {

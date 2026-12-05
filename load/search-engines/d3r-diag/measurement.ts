@@ -34,7 +34,7 @@ export function measurement(fixture: Fixture, pages: Pages, census: Census, sess
     check(`Clean host under HOST-BUSY (${label})`, clean(result), result, stop);
   }
 
-  async function measure(cell: Cell, block: 'P' | 'T' | 'A', cycle: number, phase: 'W1' | 'V', target = fixture) {
+  async function measure(cell: Cell, block: 'P' | 'T' | 'A', cycle: number, phase: CellRun['phase'], target = fixture) {
     if (cell.variant === 'V4' && !v4.eligible) return;
     const datum = queryAt(census, cell.query, cell.scope);
     const id = cellId(cell);
