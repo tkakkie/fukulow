@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { allowanceSeconds, generatorConfig } from './pool-before-after-config.ts';
+import { generatorConfig, generatorSocketOptions } from './pool-before-after-config.ts';
 
 test('no scenario preallocates fewer VUs than origin/main', () => {
   // Verified from origin/main:load/pool-before-after-load.ts for PR #570.
@@ -14,27 +14,28 @@ test('no scenario preallocates fewer VUs than origin/main', () => {
   }
 });
 
-test('every rate preallocates the startup allowance subject to unchanged caps', () => {
-  assert.equal(allowanceSeconds,3);
+test('every arrival lane preallocates enough VUs for the full 10-second timeout plus margin', () => {
   for (const smoke of [false,true]) for (const mixed of [false,true]) {
     const {lanes,scenarios} = generatorConfig(smoke,mixed);
     for (const lane of lanes) {
       const config = scenarios[lane.name];
-      const cap = lane.exec === 'send' ? 2000 : lane.exec === 'reads' ? 1000 : 100;
-      const previous = lane.exec === 'send' ? 100 : lane.exec === 'reads' ? 50 : 10;
-      assert.equal(config.preAllocatedVUs,Math.min(cap,Math.max(previous,Math.ceil(lane.rate*allowanceSeconds))));
-      assert.equal(config.maxVUs,cap);
-      assert.ok(config.preAllocatedVUs <= cap);
-      // A three-second allowance cannot fit at every rate under the old caps.
-      // Where capped, assert the effective allowance instead of claiming 3 s.
-      assert.ok(config.preAllocatedVUs >= lane.rate*Math.min(allowanceSeconds,cap/lane.rate));
+      assert.equal(config.preAllocatedVUs,lane.rate*11);
+      assert.equal(config.maxVUs,config.preAllocatedVUs);
+      // The executor patch uses whole-nanosecond ticks. All fixed rates divide one second.
+      assert.equal(1_000_000_000%lane.rate,0);
     }
   }
-  // The diagnostic first-step send p99 was 2.48–2.73 s. Even three
-  // seconds of concurrent arrivals must fit without allocating another VU.
-  assert.ok(generatorConfig(false,true).scenarios.step_1_send.preAllocatedVUs >= 250*3);
-  assert.deepEqual([250,500,1000,2000].map((_,i)=>generatorConfig(false,true).scenarios[`step_${i+1}_send`].preAllocatedVUs),
-    [750,1500,2000,2000]);
+  assert.deepEqual([1,2,3,4].map(i=>generatorConfig(false,true).scenarios[`step_${i}_send`].maxVUs),
+    [2750,5500,11000,22000]);
+});
+
+test('the continuous reader reserves its own pool even while every mixed lane is saturated', () => {
+  const send = generatorConfig().scenarios.reader;
+  const mixed = generatorConfig(false,true).scenarios.reader;
+  assert.deepEqual(mixed,send);
+  assert.equal(mixed.preAllocatedVUs,22);
+  // At 2/s, a 5.5-second response can occupy 11 VUs. A full 10-second timeout can occupy 20.
+  assert.ok(mixed.preAllocatedVUs>20);
 });
 
 type Scenarios = ReturnType<typeof generatorConfig>['scenarios'];
@@ -58,21 +59,20 @@ function peakPlannedVUs(scenarios:Scenarios) {
 test('peak initialized VUs are bounded for smoke/formal send/mixed execution plans', () => {
   for (const smoke of [true,false]) for (const mixed of [false,true]) {
     const {scenarios} = generatorConfig(smoke,mixed);
-    const fullCaps = Object.fromEntries(Object.entries(scenarios).map(([name,s])=>[name,{...s,preAllocatedVUs:s.maxVUs}]));
-    const original = Object.fromEntries(Object.entries(scenarios).map(([name,s])=>[name,{...s,
-      preAllocatedVUs:s.exec==='send'?100:s.exec==='reads'?50:10}]));
-    assert.equal(peakPlannedVUs(original),mixed ? 100+50+10+10 : 100+10);
-    assert.equal(peakPlannedVUs(fullCaps),mixed ? 2000+1000+100+100 : 2000+100);
-    assert.equal(peakPlannedVUs(scenarios),smoke ? (mixed ? 150+1000+60+10 : 150+10) :
-      (mixed ? 2000+1000+60+10 : 2000+10));
+    const peak = peakPlannedVUs(scenarios);
+    assert.equal(peak, (smoke?50:2000)*11+(mixed?520*11:0)+22);
+    assert.ok(peak<65536);
+    assert.ok(peak<65535-1024+1);
   }
+  assert.deepEqual(generatorSocketOptions,['--ulimit','nofile=65536:65536',
+    '--sysctl','net.ipv4.ip_local_port_range=1024 65535']);
 });
 
 test('peak calculation includes graceful-stop overlaps rather than only active arrivals', () => {
   const {scenarios} = generatorConfig(false,false);
-  // Moving step 2 one second earlier creates a real overlap with step 1's drain.
-  scenarios.step_2_send.startTime='70s';
-  assert.equal(peakPlannedVUs(scenarios),750+1500+10);
+  // Moving step 4 one second earlier creates a real overlap with step 3's drain.
+  scenarios.step_4_send.startTime='212s';
+  assert.equal(peakPlannedVUs(scenarios),11000+22000+22);
 });
 
 test('measured schedules, drains, rates and executors remain unchanged with no warm-up', () => {

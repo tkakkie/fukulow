@@ -6,7 +6,7 @@ import { resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { outsideCheckout } from './proxy-target.ts';
 import { bCommit, parseArgs, usage } from './pool-before-after-args.ts';
-import { allowanceSeconds, generatorConfig } from './pool-before-after-config.ts';
+import { generatorConfig, generatorSocketOptions, vuMarginSeconds } from './pool-before-after-config.ts';
 import { condition, minimumRows, planQuery, planReasons, statsQuery, statsReasons } from './pool-before-after-analyze.ts';
 import { plan, sequence as runSequence, settings, scope, timeoutNote, judgeAll, overall, rehearsalChecks, rehearsalForecast, validity, type Run, type Arm, type Counts } from './pool-before-after-summary.ts';
 import { assertDockerHeadroom } from './harness-core/host.ts';
@@ -39,6 +39,8 @@ const commits={B,A};
 mkdirSync(output,{recursive:true});
 const scratch=mkdtempSync(`${tmpdir()}/pool196-`);
 const project=`pool196-${Date.now()}-${randomUUID().slice(0,8)}`;
+const k6Tag=`${project}-k6`;
+const k6Dockerfile='load/move/k6-diagnostic.Dockerfile';
 const docker=(...args:string[])=>command('docker',args);
 const save=(path:string,data:unknown)=>writeFileSync(path,JSON.stringify(data,null,2));
 const images:Partial<Record<Arm,string>>={};
@@ -65,11 +67,12 @@ try {
   try { docker('image','inspect',postgresImage); } catch { docker('pull',postgresImage); }
   const headroom=assertDockerHeadroom(postgresImage,(smoke?5:20)*1024**3);
   const harnessFiles=['load/pool-before-after.ts','load/pool-before-after-args.ts','load/pool-before-after-load.ts','load/pool-before-after-config.ts','load/pool-before-after-summary.ts','load/pool-before-after-analyze.ts','load/throughput-summary.ts','load/seed.ts','load/compose.yml','deploy/init-db-roles.sh','deploy/db-roles.sql','deploy/db-role-settings.sql','deploy/db-grants.sql'];
+  harnessFiles.push(k6Dockerfile,'load/move/k6-exact-arrivals.patch');
   save(`${output}/metadata.json`,{scope,harnessCondition:condition,timeoutNote,commits,...(aCommit===undefined?{}:{aCommit:{given:aCommit,source:'--a-commit'}}),settings,smoke,rehearsal,scenarios:{send:'sends only',mixed:'sends + 500 Channel-list reads/s + 20 correct sign-ins/s'},
     memberArithmetic:'4000 Members; max 2000 sends/s / 4000 = 0.5 sends/s/Member; round robin returns every 2 s; default bucket burst 10, refill 1/s unchanged.',
     poolTimeouts:'Both: SQLx PoolTimedOut -> ApiError::from -> HTTP 500, ErrorBody.error="internal error"; stderr database operation failed: pool timed out while waiting for an open connection. Logs have no request ID, include background/late failures: per-request counts NOT EVALUATED. No server patches.',
     workload:'THROUGHPUT_SCENARIO=many equivalent: 200 public Channels, index % 200; Member index % 4000; no subscribers. Open arrival k6, each send step 60 s, 11 s drains; reader 2/s continuous including drains. Success latency includes drain, successful requests only.',
-    generator:{allowanceSeconds,note:'preAllocatedVUs = min(maxVUs, max(previous floor: send 100, reads 50, others 10, ceil(rate * allowanceSeconds))); 3 s rounds up healthy-arm startup send p99 2.48–2.73 s at 250/s (steady-state p95 16–47 ms). Existing caps unchanged; runtime growth remains possible below caps. No warm-up. Any drops invalidate; offered fraction >=95% (existing delivery tolerance).',
+    generator:{vuMarginSeconds,socketOptions:generatorSocketOptions,note:'Each arrival scenario reserves rate × (client timeout + VU margin) VUs. The exact-arrivals k6 build bounds scheduled ticks to each lane duration. Any drops invalidate; offered fraction >=95% (existing delivery tolerance).',
       send:generatorConfig(smoke,false).scenarios,mixed:generatorConfig(smoke,true).scenarios},
     sampling:'1 s /proc/1/stat CPU ticks (100 Hz, 100%=one core), /proc/1/status RSS; pg_stat_activity app-role client connections including idle and active separately; sampler excluded. Gaps >2.5 s or sampling errors invalidate.',
     node:process.version,machine:{platform:platform(),arch:arch(),release:release(),hostname:hostname(),cpus:cpus(),memory:totalmem()},
@@ -99,10 +102,21 @@ try {
     }
     images[arm]=docker('image','inspect','--format','{{.Id}}',tag);
   }
-  const k6=command('make',['-s','load-image']);
-  docker('pull',k6);
-  const k6Id=docker('image','inspect','--format','{{.Id}}',k6);
-  save(`${output}/images.json`,{scope,commits,images,k6,k6Id});
+  check();
+  const k6Base=command('make',['-s','load-image']);
+  // Stock k6 can dispatch ticks beyond the duration when the deadline fires late.
+  // Reuse the checked-in executor patch so overrun is prevented before issuing HTTP.
+  try {
+    const log=await exec('docker',['buildx','build','--load','--tag',k6Tag,'--build-arg',`K6_IMAGE=${k6Base}`,
+      '-f',k6Dockerfile,'load/move'],{maxBuffer:16*1024*1024});
+    writeFileSync(`${output}/build-k6.log`,log.stdout+log.stderr);
+  } catch(error) {
+    const log=error as {stdout?:string;stderr?:string};
+    writeFileSync(`${output}/build-k6.log`,(log.stdout??'')+(log.stderr??''));
+    throw new Error('Generator image build failed');
+  }
+  const k6Id=docker('image','inspect','--format','{{.Id}}',k6Tag);
+  save(`${output}/images.json`,{scope,commits,images,k6:k6Tag,k6Base,k6Id});
   const sequence=runSequence(mode);
   for(const cell of sequence) {
     check();
@@ -182,7 +196,8 @@ try {
         const r=await fetch(`${base}/api/v1/orgs/${org}/channels`,{headers:{Authorization:`Bearer ${token}`},signal:AbortSignal.timeout(10000)});
         if(r.status!==200)throw new Error('Fixture preflight failed');await r.arrayBuffer();
       }
-      save(`${privateDir}/data.json`,{organization,otherOrganization,reader:reader.token,channels,password});
+      save(`${privateDir}/data.json`,{organization,otherOrganization,reader:reader.token,password});
+      save(`${privateDir}/channels.json`,channels);
       save(`${privateDir}/tokens.json`,tokens);
       save(`${dir}/metadata.json`,{scope,harnessCondition:condition,...cell,commit:commits[cell.arm],appImage:docker('inspect','--format','{{.Image}}',app),dbImage:docker('inspect','--format','{{.Image}}',db),settings,smoke,rehearsal,
         dbSettings:sql("SELECT name||'='||setting FROM pg_settings WHERE name IN ('max_connections','shared_buffers','statement_timeout','lock_timeout') ORDER BY name"),
@@ -206,7 +221,7 @@ try {
       sample();timer=setInterval(sample,1000);
       generatorName=`${project}-generator`;
       // Run as the host user: the 0700 fixture dir is unreadable to k6's default uid on Linux (#519).
-      generator=spawn('docker',['run','--rm','--name',generatorName,'--network',`${env.LOAD_PROJECT}_default`,'--user',`${process.getuid!()}:${process.getgid!()}`,
+      generator=spawn('docker',['run','--rm','--name',generatorName,'--network',`${env.LOAD_PROJECT}_default`,...generatorSocketOptions,'--user',`${process.getuid!()}:${process.getgid!()}`,
         '-v',`${resolve('.') }:/work:ro`,'-v',`${privateDir}:/fixture:ro`,'-w','/work',
         '-e','BASE_URL=http://app:8080','-e',`POOL_SMOKE=${smoke?'1':'0'}`,'-e',`POOL_SCENARIO=${cell.scenario}`,k6Id,'run','load/pool-before-after-load.ts'],{env,stdio:['ignore','pipe','pipe']});
       // POOL_RESULT is parsed from stdout alone so stderr chunks can never split it.
@@ -231,6 +246,7 @@ try {
       const steps=result.steps.map((r,i)=>{
         const step=plan(smoke)[i];
         const stats=resources(startMs!+step.startSeconds*1000,startMs!+(step.startSeconds+step.seconds)*1000);
+        // Run completeness includes the reader. The sampler's own evidence is in the three numeric fields.
         return {...r,resources:stats,evidence:{complete:result!.continuousReaderComplete,samples:stats.samples,maxSampleGapMs:stats.maxSampleGapMs,samplingErrors:sampleErrorTimes.filter(t=>t>=startMs!+step.startSeconds*1000&&t<startMs!+(step.startSeconds+step.seconds)*1000).length}};
       });
       const last=plan(smoke).at(-1)!;
@@ -260,6 +276,7 @@ try {
   if(generatorName){try{docker('rm','-f',generatorName);}catch{cleanupErrors.push('Generator cleanup failed');}}
   if(activeCompose){try{command('docker',[...activeCompose,'down','--volumes','--remove-orphans'],undefined,activeEnv);}catch{cleanupErrors.push('Final Compose cleanup failed');}}
   for(const arm of ['B','A']) {try{const tag=`${project}-${arm.toLowerCase()}`;if(docker('image','ls','-q',tag))docker('image','rm',tag);}catch{cleanupErrors.push(`${arm}: image cleanup failed`);}}
+  try{if(docker('image','ls','-q',k6Tag))docker('image','rm',k6Tag);}catch{cleanupErrors.push('Generator image cleanup failed');}
   rmSync(scratch,{recursive:true,force:true});
   const complete=!failed&&!interrupted&&!cleanupErrors.length&&runs.length===runSequence(mode).length;
   const final=summary(complete);
