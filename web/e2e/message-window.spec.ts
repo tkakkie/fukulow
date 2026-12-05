@@ -80,8 +80,13 @@ test('bounded timelines keep keyboard navigation and anchors across refetch and 
   await expect(composer).toBeFocused()
   await scroll.evaluate(el => { el.scrollTop = el.scrollHeight / 2; el.dispatchEvent(new Event('scroll')) })
   const anchor = await stableAnchor(scroll)
-  await batch(450, i => ({ body: `未ピン到着 ${i}` }))
-  await expect(main.getByRole('button', { name: '新着 450件 ↓', exact: true })).toBeVisible()
+  // POST completion only proves persistence. Let the unpinned projection catch up
+  // before sending the next group, using the exact rendered count as the barrier.
+  const unpinnedBatchSize = 50
+  for (let sent = 0; sent < 450; sent += unpinnedBatchSize) {
+    await batch(unpinnedBatchSize, i => ({ body: `未ピン到着 ${sent + i}` }))
+    await main.getByRole('button', { name: `新着 ${sent + unpinnedBatchSize}件 ↓`, exact: true }).waitFor({ state: 'visible' })
+  }
   const anchorAfter = scroll.locator(`[data-message-id="${anchor.id}"]`)
   await expect(anchorAfter).toBeAttached()
   const offsetAfter = await anchorAfter.evaluate(el =>
