@@ -1,8 +1,8 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { cellInvocations, phases, type Phase } from './first-paint-1343-cells.ts'
+import { cellInvocations, type Phase } from './first-paint-1343-cells.ts'
 import type { Invocation } from './first-paint-1343-results.ts'
-import { CHANNEL_FIRST_VISIT_ID, HOT_CHANNEL_ID, ORG_A_ID, type ChannelFirstVisitRunMetrics } from '../web/scripts/first-paint-scenarios-summary.ts'
+import { CHANNEL_FIRST_VISIT_ID, HOT_CHANNEL_ID, ORG_A_ID, parseRequireAuthorLookup, type ChannelFirstVisitRunMetrics } from '../web/scripts/first-paint-scenarios-summary.ts'
 import { prefetchHostFilename, type RunHost } from './first-paint-1343-host-record.ts'
 import type { RequestStart } from './first-paint-1343-capture.ts'
 import { sets796 } from './harness-core/frequency-layout.ts'
@@ -44,7 +44,7 @@ export function syntheticSample({ cell, arm }: Invocation, run: number): Channel
     run, valid: true, invalidReason: null, targetChannelMatched: click,
     firstNamedRowMs: click ? arm === 'after' && !cell.control && cell.rtt > 0 ? 90 : 100 : null,
     timelineVisibleMs: click ? 70 : null, timelinePaintedMs: click ? 75 : null,
-    timelineEndMs: click ? 65 : null, authorsEndMs: click ? 80 : null, authorLag: click ? 15 : null,
+    timelineEndMs: click ? 65 : null, authorsEndMs: null, authorLag: click ? 0 : null,
     apiCalls: [],
     ...(cell.cancel && { cancelledFirstPageCalls: [] }),
     prefetchEvidence: {
@@ -79,15 +79,17 @@ export function syntheticSample({ cell, arm }: Invocation, run: number): Channel
   }
 }
 
-function syntheticResult(invocation: Invocation, phase: Phase, index: number) {
-  const { arm, cell } = invocation
-  const { runs, warmups } = phases[phase]
+function syntheticResult(invocation: Invocation, index: number) {
+  const { arm, cell, env } = invocation
+  const runs = Number(env.FIRST_PAINT_RUNS)
+  const warmups = Number(env.FIRST_PAINT_WARMUP)
+  const requireAuthorLookup = parseRequireAuthorLookup(env.FIRST_PAINT_REQUIRE_AUTHOR_LOOKUP)
   const network = `rtt-${cell.rtt}ms`
-  const summary = { scenario: 'channel-first-visit', network, cache: 'warm', runs, validRuns: Number(runs) }
+  const summary = { scenario: 'channel-first-visit', network, cache: 'warm', runs, validRuns: runs }
   const samples = Array.from({ length: runs }, (_, i) => syntheticSample(invocation, i + 1))
   return {
     scenario: 'channel-first-visit', arm, rttProfilesMs: [cell.rtt],
-    scenarioOptions: { arm, requireAuthorLookup: true, intentDelayMs: cell.lead, intentControl: cell.control, intentCancel: cell.cancel },
+    scenarioOptions: { arm, requireAuthorLookup, intentDelayMs: cell.lead, intentControl: cell.control, intentCancel: cell.cancel },
     runsPerCell: runs, warmupRuns: warmups, scenarioWarmupRunsPerProfile: warmups,
     summaries: [summary], rawCells: { [`channel-first-visit|${network}|warm`]: samples },
     sourceSha: arm === 'before' ? pins.beforeSha : pins.candidateSha, commit: pins.harnessSha,
@@ -119,7 +121,7 @@ export function writeResults(directory: string, phase: Phase,
   edit?: (invocation: Invocation, result: ReturnType<typeof syntheticResult>, samples: ChannelFirstVisitRunMetrics[], host: RunHost) => void) {
   writeFileSync(join(directory, 'first-paint-1343-pins.json'), JSON.stringify(pins))
   for (const [index, invocation] of cellInvocations(phase).entries()) {
-    const result = syntheticResult(invocation, phase, index)
+    const result = syntheticResult(invocation, index)
     const host = syntheticHost(result)
     edit?.(invocation, result, Object.values(result.rawCells)[0], host)
     const output = join(directory, invocation.directory)

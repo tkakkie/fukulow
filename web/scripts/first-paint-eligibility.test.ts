@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, test } from 'vitest'
 import { checkFirstPaintEligibility } from './first-paint-eligibility.ts'
+import { classifyChannelFirstVisitRun } from './first-paint-scenarios-summary.ts'
 
 function scenarioReport(scenario: string, overrides: Record<string, unknown> = {}) {
   return {
@@ -152,6 +153,31 @@ test.each([
   expect(checkFirstPaintEligibility([report]).failures).toEqual([expect.stringContaining('raw run 2 has invalid capture data')])
 })
 
+test('prefetch arms accept named rows with or without an author lookup under the same setting', () => {
+  const options = { requireAuthorLookup: false }
+  const timeline = { method: 'GET', path: '/api/v1/orgs/{org}/channels/{channel}/timeline', start: 0, duration: 5, status: 200 }
+  const lookup = { method: 'POST', path: '/api/v1/orgs/{org}/message-authors', start: 6, duration: 4, status: 200 }
+  const raw = { ...capture, run: 1, timelinePaintedMs: 10, apiCalls: [timeline] }
+  const inline = classifyChannelFirstVisitRun(raw, options)
+  const separate = classifyChannelFirstVisitRun({ ...raw, run: 2, apiCalls: [timeline, lookup] }, options)
+  expect([inline, separate]).toMatchObject([{ valid: true, authorLag: 0 }, { valid: true, authorLag: 5 }])
+
+  const reports = ['before', 'after'].map(arm => ({
+    ...firstVisitReport, arm, scenarioOptions: { arm, ...options },
+    rawCells: { [firstVisitKey]: [inline, separate] },
+  }))
+  expect(checkFirstPaintEligibility(reports).ok).toBe(true)
+  for (const requireAuthorLookup of [true, undefined, 'false']) {
+    const [before, after] = reports
+    expect(checkFirstPaintEligibility([before, { ...after, scenarioOptions: { ...after.scenarioOptions, requireAuthorLookup } }]).failures)
+      .toEqual(['Result 2: channel-first-visit prefetch requires requireAuthorLookup=false'])
+  }
+
+  const missingName = classifyChannelFirstVisitRun({ ...raw, firstNamedRowMs: null }, options)
+  expect(missingName).toMatchObject({ valid: false, invalidReason: 'missing_first_named_row' })
+  expect(checkFirstPaintEligibility([{ ...reports[0], rawCells: { [firstVisitKey]: [missingName, separate] } }]).ok).toBe(false)
+})
+
 test('requires complete load captures to establish the valid run count', () => {
   const incomplete = { ...loadReport, rawCells: { ...loadReport.rawCells, [loadKey]: [{ timelineVisibleMs: 10 }] } }
   expect(checkFirstPaintEligibility([incomplete]).ok).toBe(false)
@@ -197,7 +223,7 @@ test('CLI succeeds only when every input file passes and identifies each rejecte
 test('accepts completed cancellation evidence without click metrics and rejects invalid cancel captures', () => {
   const stayed = { valid: true, cancelledFirstPageCalls: [{ outcome: 'aborted', inFlightAtCancel: true }] }
   const report = {
-    ...firstVisitReport, arm: 'after', scenarioOptions: { intentCancel: 'move', intentDelayMs: 50 },
+    ...firstVisitReport, arm: 'after', scenarioOptions: { arm: 'after', requireAuthorLookup: false, intentCancel: 'move', intentDelayMs: 50 },
     rawCells: { [firstVisitKey]: [stayed, stayed] },
   }
   expect(checkFirstPaintEligibility([report]).ok).toBe(true)

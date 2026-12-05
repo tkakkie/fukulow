@@ -21,13 +21,14 @@ test('#1343 freezes the full balanced matrix and alternates arm order by cell', 
     if (cell.control === 'slow-to-fast') assert.equal(cell.rtt, 0)
     if (cell.control === 'fast-to-slow') assert.ok(cell.rtt === 80 || cell.rtt === 250)
   }
-  for (const [phase, runs, warmups] of [['rehearsal', '2', '2'], ['formal', '10', '12']] as const) {
+  for (const phase of ['rehearsal', 'formal'] as const) {
     assert.equal(cellInvocations(phase).length, 54)
     for (const { cell, arm, env } of cellInvocations(phase)) {
       assert.equal(env.FIRST_PAINT_SCENARIO, 'channel-first-visit')
       assert.equal(env.FIRST_PAINT_RTT_MS, String(cell.rtt))
-      assert.equal(env.FIRST_PAINT_RUNS, runs)
-      assert.equal(env.FIRST_PAINT_WARMUP, warmups)
+      assert.equal(env.FIRST_PAINT_RUNS, '10')
+      assert.equal(env.FIRST_PAINT_WARMUP, '12')
+      assert.equal(env.FIRST_PAINT_REQUIRE_AUTHOR_LOOKUP, 'false')
       assert.deepEqual(prefetchCell(env), { arm, intentDelayMs: cell.lead, intentCancel: cell.cancel, intentControl: cell.control })
     }
   }

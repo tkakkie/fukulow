@@ -2342,3 +2342,7 @@ All 132 cell records (44 × 3 rounds) carry the fields.
 - Raw output stayed outside Git.
 
 **Follow-up:** the 16 C3 NOT MET cells are filed as defect #1367 (#1173 Done-when 4). Changing the 10 s deadline or the fallback is a later maintainer product decision, not part of #1173.
+
+## Light Channel prefetch (#1343)
+
+**Pre-registration change (2026-12-05).** Both arms switch `requireAuthorLookup` from `true` to `false` for production behavior after #1367. The Timeline supplies the authors, so the `300fc7fa` rehearsal recorded `authors_preloaded` and 0/10 valid runs in all 24 click cells across both arms. All 30 leave/move cells were 10/10 valid. With no lookup, `authorLag` is 0. Any lookup before the first named row is still timed. The first named row requirement for clicks, safety, performance and load thresholds, matrix, 12 warm-ups and 10/10 valid samples per cell stay fixed. The failed `300fc7fa` record is retained as **REHEARSAL / NOT EVIDENCE**.

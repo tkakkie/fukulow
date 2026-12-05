@@ -390,7 +390,12 @@ export function checkFirstPaintEligibility(results: readonly unknown[]): { ok: b
       continue
     }
     const firstVisit = scenario === 'channel-first-visit'
-    const cancelMode = firstVisit && isRecord(result.scenarioOptions) ? result.scenarioOptions.intentCancel : undefined
+    const scenarioOptions = firstVisit && isRecord(result.scenarioOptions) ? result.scenarioOptions : undefined
+    const prefetch = firstVisit && (Object.hasOwn(result, 'arm') || (scenarioOptions && Object.hasOwn(scenarioOptions, 'arm')))
+    if (prefetch && scenarioOptions?.requireAuthorLookup !== false) {
+      fail('channel-first-visit prefetch requires requireAuthorLookup=false')
+    }
+    const cancelMode = scenarioOptions?.intentCancel
     const cancelled = cancelMode === 'move' || cancelMode === 'leave'
     if (cancelMode !== undefined && !cancelled) fail('channel-first-visit has an unknown cancellation mode')
     const needsCaptureData = scenario === 'load' || firstVisit

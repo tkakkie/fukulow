@@ -47,7 +47,7 @@ export function check1343Result(result: Record<string, unknown>, invocation: Inv
   if (result.scenario !== 'channel-first-visit' || result.arm !== arm ||
       !Array.isArray(result.rttProfilesMs) || result.rttProfilesMs.length !== 1 || result.rttProfilesMs[0] !== cell.rtt ||
       !record(options) || options.arm !== arm || options.intentDelayMs !== cell.lead ||
-      options.intentCancel !== cell.cancel || options.intentControl !== cell.control || options.requireAuthorLookup !== true) {
+      options.intentCancel !== cell.cancel || options.intentControl !== cell.control) {
     failures.push('Result identity differs from the frozen cell')
   }
   if (result.runsPerCell !== runs || result.warmupRuns !== warmups || result.scenarioWarmupRunsPerProfile !== warmups) {

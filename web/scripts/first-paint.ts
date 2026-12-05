@@ -10,7 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { connect as tlsConnect, type DetailedPeerCertificate } from 'node:tls'
 import { fileURLToPath } from 'node:url'
 import { chromium, request as pwRequest } from '@playwright/test'
-import { prefetchCell } from '../../load/first-paint-prefetch-config.ts'
+import { PREFETCH_REQUIRE_AUTHOR_LOOKUP, prefetchCell } from '../../load/first-paint-prefetch-config.ts'
 import { prefetchHostFilename, type RunHost } from '../../load/first-paint-1343-host-record.ts'
 import { readPrefetchBrowser, readPrefetchHostBoundary, readPrefetchPlacement } from './first-paint-prefetch-host.ts'
 import { applyChannelFirstVisitSetup, verifyChannelFirstVisitSetup } from './first-paint-channel-first-visit-setup.ts'
@@ -1386,7 +1386,11 @@ async function main(pilot?: PaintPilot): Promise<void> {
   }
   const accessSwitchBack = isAccessSwitchBackScenario(scenario) ? scenario : null
   const revoked = accessSwitchBack === 'switch-back-revoked'
-  const requireAuthorLookup = parseRequireAuthorLookup(process.env.FIRST_PAINT_REQUIRE_AUTHOR_LOOKUP)
+  const requireAuthorLookup = parseRequireAuthorLookup(process.env.FIRST_PAINT_REQUIRE_AUTHOR_LOOKUP ??
+    (firstVisitPrefetch ? String(PREFETCH_REQUIRE_AUTHOR_LOOKUP) : undefined))
+  if (firstVisitPrefetch && requireAuthorLookup !== PREFETCH_REQUIRE_AUTHOR_LOOKUP) {
+    throw new Error(`FIRST_PAINT_PREFETCH requires FIRST_PAINT_REQUIRE_AUTHOR_LOOKUP=${PREFETCH_REQUIRE_AUTHOR_LOOKUP}`)
+  }
   mkdirSync(outDir, { recursive: true })
   if (
     !process.env.DOCKER_CONFIG &&

@@ -1,6 +1,8 @@
 export type IntentCancel = 'move' | 'leave'
 export type PrefetchControl = 'hover' | 'unknown' | 'fast-to-slow' | 'slow-to-fast'
 
+export const PREFETCH_REQUIRE_AUTHOR_LOOKUP = false
+
 export type PrefetchCell = {
   arm: 'before' | 'after'
   intentDelayMs: number

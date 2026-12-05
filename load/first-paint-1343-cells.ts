@@ -1,12 +1,13 @@
 // The Ubuntu runner and both gates consume this ordered matrix.
-import type { IntentCancel, PrefetchCell, PrefetchControl } from './first-paint-prefetch-config.ts'
+import { PREFETCH_REQUIRE_AUTHOR_LOOKUP, type IntentCancel, type PrefetchCell, type PrefetchControl } from './first-paint-prefetch-config.ts'
 
 export type Arm = PrefetchCell['arm']
 export type Phase = 'rehearsal' | 'formal'
 
+const sampling = { runs: 10, warmups: 12 } as const
 export const phases = {
-  rehearsal: { runs: 2, warmups: 2 },
-  formal: { runs: 10, warmups: 12 },
+  rehearsal: sampling,
+  formal: sampling,
 } as const
 
 type CellOptions = {
@@ -58,7 +59,7 @@ export function cellInvocations(phase: Phase) {
       FIRST_PAINT_INTENT_CONTROL: cell.control,
       FIRST_PAINT_RUNS: String(runs),
       FIRST_PAINT_WARMUP: String(warmups),
-      FIRST_PAINT_REQUIRE_AUTHOR_LOOKUP: '1',
+      FIRST_PAINT_REQUIRE_AUTHOR_LOOKUP: String(PREFETCH_REQUIRE_AUTHOR_LOOKUP),
     },
   })))
 }

@@ -3,7 +3,8 @@ import { join } from 'node:path'
 import { isDeepStrictEqual, parseArgs } from 'node:util'
 import { firstPaintPercentile } from '../web/scripts/measure-stats.ts'
 import type { ChannelFirstVisitRunMetrics } from '../web/scripts/first-paint-scenarios-summary.ts'
-import { cells, type Arm, type Cell } from './first-paint-1343-cells.ts'
+import { cells, phases, type Arm, type Cell } from './first-paint-1343-cells.ts'
+import { PREFETCH_REQUIRE_AUTHOR_LOOKUP } from './first-paint-prefetch-config.ts'
 import { capturedEvidence, checkLoad, summarizeTraffic, type Check } from './first-paint-1343-load.ts'
 import { check1343Host } from './first-paint-1343-host-check.ts'
 import { check1343Requests } from './first-paint-1343-evidence-checks.ts'
@@ -14,6 +15,14 @@ type Pins = {
   candidateSha: string
   harnessSha: string
   imageDigests: Record<Arm, string>
+}
+
+const settings = {
+  requireAuthorLookup: PREFETCH_REQUIRE_AUTHOR_LOOKUP,
+  warmupRuns: phases.formal.warmups,
+  scenarioWarmupRunsPerProfile: phases.formal.warmups,
+  runsPerCell: phases.formal.runs,
+  requiredValidRunsPerCell: phases.formal.runs,
 }
 
 function readPins(value: unknown): Pins {
@@ -99,6 +108,7 @@ function armReport(entry: Result1343) {
         projection: timings(evidence.map(run => run.projectionMs)),
         authorLookupStart: timings(authorLookups.map(call => call.start)),
         authorLookupEnd: timings(samples.map(run => run?.authorsEndMs)),
+        authorLag: timings(samples.map(run => run?.authorLag)),
         positioning: timings(evidence.map(run => run.positioningReleasedMs)),
         intentToAction: timings(evidence.map(run => run.intentToActionMs)),
       },
@@ -143,7 +153,8 @@ function evaluate(results: readonly Result1343[], pins: Pins) {
     const failures = entries.flatMap(entry => entry.failures.map(failure => `${entry.invocation.arm}: ${failure}`))
     const cellChecks: Check[] = [{
       id: 'validity', status: failures.length ? 'INCONCLUSIVE' : 'PASS',
-      detail: failures.join('; ') || 'Both arms have 10/10 valid runs and pass current eligibility.',
+      detail: failures.join('; ') ||
+        `Both arms have ${settings.requiredValidRunsPerCell}/${settings.runsPerCell} valid runs and pass current eligibility.`,
     }]
     const performance = !cell.cancel && !failures.length ? comparePerformance(cell, before.samples!, after.samples!) : null
     if (!cell.cancel && !cell.control && cell.purpose === 'primary' && performance) {
@@ -164,8 +175,8 @@ function evaluate(results: readonly Result1343[], pins: Pins) {
       } else if (!failures.length) {
         cellChecks.push(...checkLoad(cell, baseline.evidence, candidate.evidence))
       }
-      checks.push(...cellChecks.map(check => ({ ...check, id: `${cell.id}/${check.id}` })))
     }
+    checks.push(...cellChecks.map(check => ({ ...check, id: `${cell.id}/${check.id}` })))
     return {
       ...cell, checks: cellChecks,
       performance: performance?.map(({ limit, withinLimit, ...comparison }) => ({
@@ -195,7 +206,7 @@ function evaluate(results: readonly Result1343[], pins: Pins) {
     const fraction = (n: number) => out.evidenceRuns === out.runs && out.runs > 0 ? n / out.runs : null
     return [arm, { ...out, hitRate: fraction(out.hitRuns), missRate: fraction(out.missRuns), qualificationRate: fraction(out.qualifyingRuns) }]
   }))
-  return { verdict: adoptionVerdict(checks), pins, checks, cells: cellReports, selectionRates }
+  return { verdict: adoptionVerdict(checks), pins, settings, checks, cells: cellReports, selectionRates }
 }
 
 type Score = ReturnType<typeof evaluate>
@@ -220,8 +231,11 @@ export function verdict1343(directory: string, ciGreen: string | undefined): Sco
 function markdown(report: Score | Refusal) {
   const heading = `# #1343 formal verdict\n\n**${report.verdict}**\n`
   if ('refused' in report) return heading + `\nEvaluation refused. ${report.refused}\n`
+  const { requireAuthorLookup, warmupRuns, scenarioWarmupRunsPerProfile, runsPerCell, requiredValidRunsPerCell } = report.settings
   const lines = [
     heading, `Before \`${report.pins.beforeSha}\`, candidate \`${report.pins.candidateSha}\`, harness \`${report.pins.harnessSha}\`.\n`,
+    `Both arms use ${warmupRuns} startup warm-up navigations and ${scenarioWarmupRunsPerProfile} scenario warm-ups per cell. ` +
+      `Each cell requires ${requiredValidRunsPerCell}/${runsPerCell} valid runs with \`requireAuthorLookup=${requireAuthorLookup}\`.\n`,
     '## Primary criteria', '',
     ...report.checks.map(check => `- **${check.status}** \`${check.id}\` — ${check.detail}`),
     '', '## Cells', '',

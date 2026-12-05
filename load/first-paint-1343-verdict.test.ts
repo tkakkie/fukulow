@@ -21,6 +21,16 @@ test('all primary criteria must pass to be an adoption candidate', t => {
   assert.ok(!('refused' in report))
   assert.equal(report.verdict, 'ADOPTION CANDIDATE')
   assert.ok(report.checks.every(check => check.status === 'PASS'))
+  assert.deepEqual(report.settings, {
+    requireAuthorLookup: false, warmupRuns: 12, scenarioWarmupRunsPerProfile: 12, runsPerCell: 10, requiredValidRunsPerCell: 10,
+  })
+  for (const cell of report.cells) {
+    for (const arm of ['before', 'after'] as const) {
+      assert.equal(cell[arm].recorded, report.settings.runsPerCell)
+      assert.equal(cell[arm].valid, report.settings.requiredValidRunsPerCell)
+    }
+  }
+  assert.deepEqual(report.cells[0].before.timingMs.authorLag, { count: 10, p50: 0, p95: 0 })
   const allPass: Check[] = report.checks
   assert.equal(adoptionVerdict(allPass), 'ADOPTION CANDIDATE')
   for (const [index, check] of allPass.entries()) {
@@ -72,7 +82,7 @@ test('an ineligible primary cell is inconclusive and keeps all ten samples', t =
   assert.equal(cell.after.traffic.summary?.runs, 10)
 })
 
-test('the reference is reported without gating its ratios or validity', t => {
+test('reference ratios are informational and reference samples must still be valid', t => {
   const report = verdict1343(fixture(t, ({ directory }, result, samples) => {
     if (directory === 'rtt80-d100-after') for (const sample of samples) sample.firstNamedRowMs = 1_000
     if (directory === 'rtt250-d100-after') {
@@ -81,10 +91,50 @@ test('the reference is reported without gating its ratios or validity', t => {
     }
   }), pins.candidateSha)
   assert.ok(!('refused' in report))
-  assert.equal(report.verdict, 'ADOPTION CANDIDATE')
+  assert.equal(report.verdict, 'INCONCLUSIVE')
   assert.deepEqual(report.cells.find(cell => cell.id === 'rtt80-d100')?.performance?.[0],
     { percentile: 50, ratio: 10, before: 100, after: 1_000, limit: null })
-  assert.ok(!report.checks.some(check => check.id.startsWith('rtt250-d100/')))
+  assert.deepEqual(report.checks.filter(check => check.id.startsWith('rtt80-d100/')).map(check => [check.id, check.status]),
+    [['rtt80-d100/validity', 'PASS']])
+  assert.equal(report.checks.find(check => check.id === 'rtt250-d100/validity')?.status, 'INCONCLUSIVE')
+})
+
+test('formal verdict rejects strict author lookup settings even in reference cells', t => {
+  const directory = fixture(t)
+  for (const badArms of [['before'], ['after'], ['before', 'after']]) {
+    writeResults(directory, 'formal', ({ cell, arm }, result) => {
+      if (cell.id === 'rtt80-d100' && badArms.includes(arm)) result.scenarioOptions.requireAuthorLookup = true
+    })
+    const report = verdict1343(directory, pins.candidateSha)
+    assert.ok(!('refused' in report))
+    assert.equal(report.verdict, 'INCONCLUSIVE')
+    const validity = report.checks.find(check => check.id === 'rtt80-d100/validity')
+    assert.equal(validity?.status, 'INCONCLUSIVE')
+    assert.equal(validity?.detail, badArms.map(arm =>
+      `${arm}: Result 1: channel-first-visit prefetch requires requireAuthorLookup=false`).join('; '))
+  }
+})
+
+test('formal verdict rejects reports that disagree with the runner sample plan', t => {
+  const directory = fixture(t, ({ directory }, result, samples) => {
+    if (directory === 'rtt0-d50-before') result.warmupRuns = 2
+    if (directory === 'rtt0-d50-after') result.scenarioWarmupRunsPerProfile = 2
+    if (directory === 'rtt80-d100-after') {
+      samples.length = 2
+      result.runsPerCell = 2
+      result.summaries[0].runs = 2
+      result.summaries[0].validRuns = 2
+    }
+  })
+  const report = verdict1343(directory, pins.candidateSha)
+  assert.ok(!('refused' in report))
+  assert.equal(report.verdict, 'INCONCLUSIVE')
+  const primary = report.checks.find(check => check.id === 'rtt0-d50/validity')
+  assert.equal(primary?.status, 'INCONCLUSIVE')
+  assert.equal(primary?.detail, 'before: Expected 10 recorded runs and 12 warm-ups; after: Expected 10 recorded runs and 12 warm-ups')
+  const reference = report.checks.find(check => check.id === 'rtt80-d100/validity')
+  assert.equal(reference?.status, 'INCONCLUSIVE')
+  assert.match(reference.detail, /Expected 10\/10 valid recorded runs in order/)
 })
 
 test('missing telemetry is unverifiable rather than zero; a present refresh increase remains unattributed', t => {
