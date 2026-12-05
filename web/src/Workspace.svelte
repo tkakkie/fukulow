@@ -135,6 +135,8 @@
   const selectedArchived = $derived(selected?.kind === 'channel' && (selected.archived || channels.isArchived(selected.id)))
   const archiveStatePending = $derived(s.openChannelPending && s.openChannel?.id === selected?.id)
   const sendDisabled = $derived(dmSendDisabled || selectedArchived || archiveStatePending)
+  const reactionAddDisabled = $derived(sendDisabled)
+  const reactionRemoveDisabled = $derived(selectedArchived || archiveStatePending)
   const currentChannel = $derived(routeChannelId ? session.sync.channel(routeChannelId) : null)
   const currentTimeline = $derived(currentChannel ? currentChannel.timeline : null)
   const currentLive = $derived(currentChannel ? currentChannel.live : false)
@@ -206,16 +208,50 @@
   let paletteOpen = $state(false)
   let paletteReturnFocusTarget = $state<FocusableTarget | null>(null)
   let shortcutListOpen = $state(false)
-  let reactionPickerTarget = $state<{ channelId: string; message: Message } | null>(null)
+  let reactionPickerTarget = $state<{ channelId: string; messageId: string } | null>(null)
   const reactorListState = $derived(session.reactorList?.state ?? null)
+
+  function resolveWorkspaceMessage(channelId: string, messageId: string): Message | null {
+    if (selected?.id !== channelId) return null
+    const fromTimeline = currentTimeline?.messages.find(m => m.id === messageId)
+    if (fromTimeline) return fromTimeline
+    if (currentProjectionState) {
+      for (const line of currentProjectionState.lines) {
+        if (line.kind === 'message' && line.message.id === messageId) return line.message
+      }
+    }
+    if (route?.topicId && currentTopicsState) {
+      const fromTopic = currentTopicsState.topic(route.topicId).messages.find(m => m.id === messageId)
+      if (fromTopic) return fromTopic
+    }
+    if (currentRepliesState) {
+      const fromReply = currentRepliesState.messages.find(m => m.id === messageId)
+      if (fromReply) return fromReply
+      if (currentRepliesState.anchor?.id === messageId) return currentRepliesState.anchor
+    }
+    if (searchView?.messages) {
+      const fromSearch = searchView.messages.find(m => m.id === messageId)
+      if (fromSearch) return fromSearch
+    }
+    if (searchView?.lines) {
+      for (const line of searchView.lines) {
+        if (line.kind === 'message' && line.message.id === messageId) return line.message
+      }
+    }
+    return null
+  }
+
+  const resolvedPickerMessage = $derived(
+    reactionPickerTarget ? resolveWorkspaceMessage(reactionPickerTarget.channelId, reactionPickerTarget.messageId) : null,
+  )
 
   function handleOpenReactors(channelId: string, message: Message, emoji: ReactionEmoji) {
     void session.reactorList?.open(channelId, message.id, emoji)
   }
 
   function handleOpenReactionPicker(channelId: string, message: Message) {
-    if (!session.reactions?.writesEnabled) return
-    reactionPickerTarget = { channelId, message }
+    if (!session.reactions?.writesEnabled || reactionAddDisabled || message.deleted) return
+    reactionPickerTarget = { channelId, messageId: message.id }
   }
 
   $effect(() => {
@@ -223,6 +259,15 @@
     void organizationUnavailable
     session.reactorList?.close()
     reactionPickerTarget = null
+  })
+
+  $effect(() => {
+    if (
+      reactionPickerTarget &&
+      (!resolvedPickerMessage || resolvedPickerMessage.deleted || reactionAddDisabled || currentTimeline?.status === 'unavailable')
+    ) {
+      reactionPickerTarget = null
+    }
   })
   let collapsedSections = $state<Record<string, boolean>>({})
   const keymapPlatform = detectPlatform()
@@ -1115,6 +1160,8 @@
       {selectedArchived}
       {archiveStatePending}
       {sendDisabled}
+      {reactionAddDisabled}
+      {reactionRemoveDisabled}
       {organizationUnavailable}
       reconnecting={announcementView.reconnecting}
       channelListStatus={s.status}
@@ -1197,6 +1244,8 @@
           {organizationUnavailable}
           currentTimelineUnavailable={currentTimeline?.status === 'unavailable'}
           {sendDisabled}
+          {reactionAddDisabled}
+          {reactionRemoveDisabled}
           {selectedArchived}
           {archiveStatePending}
           members={members?.state.members ?? []}
@@ -1260,12 +1309,16 @@
   {/if}
   {#if session.reactions?.writesEnabled}
     <ReactionPickerDialog
-      open={reactionPickerTarget !== null}
-      currentReactions={reactionPickerTarget ? session.reactions.displayReactions(reactionPickerTarget.channelId, reactionPickerTarget.message) : []}
+      open={reactionPickerTarget !== null && resolvedPickerMessage !== null && !resolvedPickerMessage.deleted && !reactionAddDisabled}
+      currentReactions={reactionPickerTarget && resolvedPickerMessage
+        ? session.reactions.displayReactions(reactionPickerTarget.channelId, resolvedPickerMessage)
+        : []}
       returnFocusFallback={mainComposerRef}
       onselect={(emoji) => {
-        if (reactionPickerTarget) {
-          session.reactions?.toggle(reactionPickerTarget.channelId, reactionPickerTarget.message, emoji)
+        const target = reactionPickerTarget
+        const current = target ? resolveWorkspaceMessage(target.channelId, target.messageId) : null
+        if (target && current && !current.deleted && !reactionAddDisabled) {
+          session.reactions?.toggle(target.channelId, current, emoji)
         }
       }}
       onclose={() => { reactionPickerTarget = null }}

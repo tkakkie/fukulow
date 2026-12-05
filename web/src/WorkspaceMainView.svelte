@@ -48,6 +48,8 @@
     selectedArchived = false,
     archiveStatePending = false,
     sendDisabled = false,
+    reactionAddDisabled,
+    reactionRemoveDisabled,
     organizationUnavailable = false,
     reconnecting = false,
     channelListStatus,
@@ -112,6 +114,8 @@
     selectedArchived?: boolean
     archiveStatePending?: boolean
     sendDisabled?: boolean
+    reactionAddDisabled?: boolean
+    reactionRemoveDisabled?: boolean
     organizationUnavailable?: boolean
     reconnecting?: boolean
     channelListStatus: 'loading' | 'ready' | 'error'
@@ -284,6 +288,8 @@
             {awaitingInitialSenders}
             {organizationUnavailable}
             {sendDisabled}
+            reactionAddDisabled={reactionAddDisabled ?? sendDisabled}
+            reactionRemoveDisabled={reactionRemoveDisabled ?? (selectedArchived || archiveStatePending)}
             {reconnecting}
             {resolveSenderName}
             {resolveMentionName}
@@ -312,6 +318,8 @@
             {reactions}
             channelId={selected.id}
             {sendDisabled}
+            reactionAddDisabled={reactionAddDisabled ?? sendDisabled}
+            reactionRemoveDisabled={reactionRemoveDisabled ?? (selectedArchived || archiveStatePending)}
             {search}
             {selfId}
             viewSelected={mainViewSelected}

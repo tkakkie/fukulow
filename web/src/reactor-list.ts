@@ -95,11 +95,22 @@ export function createReactorList(options: {
 
     options.onAccess?.(result)
     const failure = reactorListError(result)
+    if (!failure.retryable) {
+      setState({
+        ...state,
+        members: [],
+        nextCursor: null,
+        loading: false,
+        error: failure.message,
+        retryable: false,
+      })
+      return
+    }
     setState({
       ...state,
       loading: false,
       error: failure.message,
-      retryable: failure.retryable,
+      retryable: true,
     })
   }
 
@@ -129,7 +140,7 @@ export function createReactorList(options: {
   }
 
   function retry(): Promise<void> {
-    if (closed || !state.open || state.loading || !state.channelId || !state.messageId || !state.emoji) {
+    if (closed || !state.open || state.loading || !state.retryable || !state.channelId || !state.messageId || !state.emoji) {
       return Promise.resolve()
     }
     return fetchPage(epoch, state.channelId, state.messageId, state.emoji, state.members.length > 0 ? state.nextCursor ?? undefined : undefined)

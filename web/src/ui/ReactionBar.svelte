@@ -6,7 +6,8 @@
   let {
     reactions = [],
     writesEnabled = false,
-    writeDisabled = false,
+    addDisabled = false,
+    removeDisabled = false,
     tabindex = -1,
     error = null,
     onopenreactors,
@@ -15,7 +16,8 @@
   }: {
     reactions?: readonly DisplayReaction[]
     writesEnabled?: boolean
-    writeDisabled?: boolean
+    addDisabled?: boolean
+    removeDisabled?: boolean
     tabindex?: 0 | -1
     error?: string | null
     onopenreactors?: (emoji: ReactionEmoji, opener?: HTMLElement | null) => void
@@ -23,7 +25,7 @@
     onopenpicker?: (opener?: HTMLElement | null) => void
   } = $props()
 
-  const showPickerTrigger = $derived(writesEnabled && !writeDisabled && Boolean(onopenpicker))
+  const showPickerTrigger = $derived(writesEnabled && !addDisabled && Boolean(onopenpicker))
   const hasContent = $derived(reactions.length > 0 || showPickerTrigger || Boolean(error))
 </script>
 
@@ -32,15 +34,16 @@
     {#each reactions as item (item.emoji)}
       {@const label = reactionEmojiLabel(item.emoji)}
       {#if writesEnabled}
+        {@const chipDisabled = item.reactedByMe ? removeDisabled : addDisabled}
         <span class="ui-reaction-chip-group">
           <button
             type="button"
             class="ui-reaction-chip ui-reaction-chip--toggle"
             {tabindex}
-            disabled={writeDisabled}
+            disabled={chipDisabled}
             aria-pressed={item.reactedByMe}
             aria-label={`${label} ${item.count}件、リアクションを${item.reactedByMe ? '取り消す' : '追加する'}`}
-            onclick={() => ontoggle?.(item.emoji)}
+            onclick={() => { if (!chipDisabled) ontoggle?.(item.emoji) }}
           >
             <span class="ui-reaction-chip__emoji" aria-hidden="true">{item.emoji}</span>
             <span class="ui-reaction-chip__count">{item.count}</span>
@@ -118,7 +121,7 @@
     padding: var(--space-4) var(--space-8);
     background-color: var(--bg);
     color: var(--text2);
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-input);
     border-radius: var(--radius-10);
     font-family: var(--font-sans);
     font-size: var(--font-size-12);

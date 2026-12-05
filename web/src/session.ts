@@ -247,7 +247,23 @@ export function createSession(options: SessionOptions) {
     selfId: () => options.selfId,
     writesEnabled: options.reactionWritesEnabled,
     newId: options.sync?.newId,
+    accessLifetime,
     onAccess: reportAccess,
+    resolveMessage(channelId, messageId) {
+      const t = topics.get(channelId)
+      for (const line of t.lines) {
+        if (line.kind === 'message' && line.message.id === messageId) return line.message
+      }
+      for (const topic of t.topics) {
+        const found = t.topic(topic.topicId).messages.find(m => m.id === messageId)
+        if (found) return found
+      }
+      const r = replies.get(channelId)
+      const inReply = r.messages.find(m => m.id === messageId)
+      if (inReply) return inReply
+      if (r.anchor?.id === messageId) return r.anchor
+      return undefined
+    },
     api: (channel, messageId, body) =>
       options.reactionsApi?.(channel, messageId, body) ?? api.setReaction(organizationId, channel, messageId, body),
   })
@@ -417,6 +433,7 @@ export function createSession(options: SessionOptions) {
     unavailable = true
     channelCreation.close()
     activity.close(); capabilities.close()
+    reactions.close(); reactorList.close()
     channels.close()
     sections.close()
     dms?.close()
@@ -461,7 +478,7 @@ export function createSession(options: SessionOptions) {
   let historyEpoch = sync.get().historyEpoch
   let connection = sync.get().connection, connected = sync.get().connected
   let openUnavailable = false
-  const stopSync = sync.subscribe(() => {
+  const stopSync = sync.subscribe((_changedChannels, records) => {
     const state = sync.get()
     if ((connection !== null && connection !== state.connection) || (connected && !state.connected)) sections.disconnected()
     connection = state.connection; connected = state.connected
@@ -470,9 +487,20 @@ export function createSession(options: SessionOptions) {
       dms?.resetHistory()
       navigationTargets.resetHistory()
       channels.resetHistory()
+      reactions.resetHistory()
+      reactorList.close()
     }
     if (!state.connected) activity.disconnected()
     if (state.organization === 'unavailable') { retireOrganization(); return }
+    const openReactors = reactorList.get()
+    if (openReactors.open && openReactors.channelId && openReactors.messageId) {
+      const ch = state.channels[openReactors.channelId]
+      const unavailableChannel = ch?.state === 'unavailable' || channelAccess.isRevoked(openReactors.channelId)
+      const tombstoned =
+        ch?.messages.some(m => m.id === openReactors.messageId && m.deleted) === true ||
+        records?.get(openReactors.channelId)?.some(m => m.id === openReactors.messageId && m.deleted) === true
+      if (unavailableChannel || tombstoned) reactorList.close()
+    }
     for (const [id, ch] of Object.entries(state.channels)) {
       if (ch.watched) {
         prevWatched.add(id)
@@ -527,6 +555,10 @@ export function createSession(options: SessionOptions) {
   const stopMemberChannelAccess = channelAccess.subscribe(change => {
     const entry = memberControllers.get(change.channelId)
     if (entry) reconcileMemberEntry(change.channelId, entry)
+    if (change.kind === 'revoke') {
+      const openReactors = reactorList.get()
+      if (openReactors.open && openReactors.channelId === change.channelId) reactorList.close()
+    }
   })
   function followSelection() {
     const id = channels.get().selectedId

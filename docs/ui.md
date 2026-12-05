@@ -161,7 +161,7 @@ Keyboard first: every action has a keyboard path; frequent ones have shortcuts a
 - Errors: what happened + what to do, for example `メッセージを読み込めませんでした。通信状況を確認して、もう一度お試しください。` Never show raw codes, HTTP status or English error values.
 - Desktop notifications (#413): `新しいダイレクトメッセージがあります` for DMs, else `新しいメンションがあります`; no body, sender, names or count.
 - Buttons are verbs: `送信`, `再試行`, `再送する`, `破棄`, `チャンネル一覧へ`.
-- Unread badges use `未読 n件` (`Badge`); timeline read marker uses `未読` (`ReadMarker`); Reaction chips announce `<label> n件` (plus `（リアクション済み）` when own) and the picker trigger uses `リアクションを追加`.
+- Unread badges use `未読 n件` as their accessible label (`Badge`); timeline read marker uses `未読` (`ReadMarker`); Reaction chips announce `<label> n件` (plus `（リアクション済み）` when own), picker trigger `リアクションを追加`.
 - Terms only from `docs/spec.md`; no synonyms (not スレッド for 返信のつながり, not ワークスペース for 組織).
 - Channel creation: `公開範囲` groups the native radio choices `公開` (default) / `非公開`. The form uses `can_create_channels`; Guests see neither the form nor the choices. Successful creation resets the choices to `公開`; a refusal preserves the selection.
   Capability revalidation keeps an already allowed form and its input focus mounted; drafting stays usable, submission waits for current permission. A confirmed denial removes the form.

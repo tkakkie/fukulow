@@ -1,12 +1,24 @@
+import { readFileSync } from 'node:fs'
 import { flushSync, mount, unmount } from 'svelte'
 import { describe, expect, it, vi } from 'vitest'
-import type { ReactionEmoji } from './api'
+import type { ReactionEmoji, ReactionRequest, ReactionResponse, Result } from './api'
+import { channel, fakeNetwork, ok, record, settle } from './adapter-test-helpers.svelte'
+import { dmsAdapter } from './dms.svelte'
 import { reactionEmoji } from './reaction-emoji'
-import type { DisplayReaction } from './reactions'
+import { REACTION_SETTLE_MS, type DisplayReaction } from './reactions'
+import { reactionsAdapter, reactorListAdapter } from './reactions.svelte'
+import { createSession } from './session'
 import { MiniDomEvent, withMiniDom, type MiniDocument, type MiniDomOptions } from './svelte-dom-test-helpers'
+import {
+  createTopicWorkspaceNavigation,
+  createTopicWorkspaceSession,
+  HISTORY_GENERATION,
+  topicWorkspaceOrganization,
+} from './topic-workspace-test-helpers'
 import MessageRow from './ui/MessageRow.svelte'
 import ReactionPickerDialog from './ui/ReactionPickerDialog.svelte'
 import ReactorListDialog from './ui/ReactorListDialog.svelte'
+import Workspace from './Workspace.svelte'
 
 const DOM_OPTIONS: MiniDomOptions = {
   observers: true,
@@ -253,5 +265,270 @@ describe('Reaction UI components', () => {
       expect(limitedButtons[19].disabled).toBe(true) // 20th catalog emoji not in twentyReactions is disabled
       unmount(limitedInst)
     })
+  })
+
+  it('uses --border-input (not decorative --border) for interactive Reaction boundaries', () => {
+    const barCss = readFileSync(new URL('./ui/ReactionBar.svelte', import.meta.url), 'utf8')
+    const pickerCss = readFileSync(new URL('./ui/ReactionPickerDialog.svelte', import.meta.url), 'utf8')
+    expect(barCss).toContain('border: 1px solid var(--border-input);')
+    expect(barCss).not.toContain('border: 1px solid var(--border);')
+    expect(pickerCss).toContain('border: 1px solid var(--border-input);')
+    expect(pickerCss).not.toContain('border: 1px solid var(--border);')
+  })
+
+  it('separates add and remove eligibility in ReactionBar for deactivated or lapsed DM peers', async () => {
+    await withDom(async (doc) => {
+      const host = doc.createElement('div')
+      doc.body.appendChild(host)
+      const ontogglereaction = vi.fn()
+      const onopenreactionpicker = vi.fn()
+
+      const inst = mount(MessageRow, {
+        target: host as unknown as HTMLElement,
+        props: {
+          body: 'DM message',
+          reactions: [
+            { emoji: '👍', count: 1, reactedByMe: true, pending: false },
+            { emoji: '🎉', count: 1, reactedByMe: false, pending: false },
+          ],
+          reactionWritesEnabled: true,
+          reactionAddDisabled: true,
+          reactionRemoveDisabled: false,
+          ontogglereaction,
+          onopenreactionpicker,
+        },
+      })
+      flushSync()
+
+      // Picker trigger is hidden when add is disabled
+      expect(host.querySelector('[aria-label="リアクションを追加"]')).toBeNull()
+
+      const toggles = Array.from(host.querySelectorAll('.ui-reaction-chip--toggle'))
+      expect(toggles).toHaveLength(2)
+      // Own reaction can still be removed
+      expect(toggles[0].disabled).toBe(false)
+      toggles[0].dispatchEvent(new MiniDomEvent('click', { bubbles: true }))
+      expect(ontogglereaction).toHaveBeenCalledWith('👍')
+
+      // Non-own reaction (which would be an add) is disabled
+      expect(toggles[1].disabled).toBe(true)
+      toggles[1].dispatchEvent(new MiniDomEvent('click', { bubbles: true }))
+      expect(ontogglereaction).toHaveBeenCalledTimes(1)
+
+      unmount(inst)
+    })
+  })
+
+  it('allows removing own Reaction in a DM with a deactivated peer and resolves open picker against live Message state in Workspace', async () => {
+    vi.useFakeTimers()
+    const prevGetComputedStyle = globalThis.getComputedStyle
+    ;(globalThis as unknown as { getComputedStyle: () => { overflowY: string } }).getComputedStyle = () => ({ overflowY: 'visible' })
+    try {
+      await withDom(async (doc) => {
+        const ME_ID = '00000000-0000-4000-8000-000000000002'
+        const CH_ID = '00000000-0000-4000-8000-000000000010'
+        const MSG_CH_ID = '00000000-0000-4000-8000-000000000011'
+        const OP_OTHER_ID = '00000000-0000-4000-8000-000000000202'
+        const net = fakeNetwork()
+        const dmMsg = {
+          ...record(1, 'dm-1'),
+          id: 'm-dm',
+          sender: 'peer-1',
+          body: 'DM hello',
+          reactions_version: 2,
+          reactions: [
+            { emoji: '👍' as ReactionEmoji, count: 1 },
+            { emoji: '🎉' as ReactionEmoji, count: 1 },
+          ],
+          my_reactions: ['👍' as ReactionEmoji],
+        }
+        const chMsg = {
+          ...record(1, CH_ID),
+          id: MSG_CH_ID,
+          sender: 'other',
+          body: 'Channel hello',
+          reactions_version: 1,
+          reactions: [] as Array<{ emoji: ReactionEmoji; count: number }>,
+          my_reactions: [] as ReactionEmoji[],
+        }
+        net.pages['dm-1'] = ok({ history_generation: HISTORY_GENERATION, as_of_seq: 1, observed_seq: 2, messages: [dmMsg], has_more: false })
+        net.timelines['dm-1'] = ok({
+          authors: { identities: [] },
+          history_generation: HISTORY_GENERATION,
+          as_of_seq: 1,
+          observed_seq: 2,
+          has_more: false,
+          items: [{ kind: 'message', message: dmMsg }],
+        })
+        net.pages[CH_ID] = ok({ history_generation: HISTORY_GENERATION, as_of_seq: 1, observed_seq: 1, messages: [chMsg], has_more: false })
+        net.timelines[CH_ID] = ok({
+          authors: { identities: [] },
+          history_generation: HISTORY_GENERATION,
+          as_of_seq: 1,
+          observed_seq: 1,
+          has_more: false,
+          items: [{ kind: 'message', message: chMsg }],
+        })
+
+        const reactionsApi = vi.fn(async (_ch: string, _msgId: string, body: ReactionRequest): Promise<Result<ReactionResponse>> => ok({
+          deleted: false,
+          emoji: body.emoji,
+          history_generation: HISTORY_GENERATION,
+          member_id: body.member_id,
+          message_id: _msgId,
+          my_reactions: body.present ? [body.emoji] : [],
+          observed_seq: 3,
+          operation_event_seq: 3,
+          operation_id: body.operation_id,
+          present: body.present,
+          reactions: body.present ? [{ emoji: body.emoji, count: 1 }] : [],
+          reactions_version: 3,
+        }))
+
+        const rawSession = createSession({
+          ...net.options(ME_ID),
+          selfId: ME_ID,
+          organizationId: 'org-1',
+          initialChannelHint: () => 'dm-1',
+          onEnded: () => {},
+          reactionWritesEnabled: true,
+          reactionsApi,
+          dmsApi: {
+            list: async () => ok({
+              history_generation: HISTORY_GENERATION,
+              next_cursor: null,
+              dms: [{
+                id: 'dm-1',
+                kind: 'dm',
+                history_generation: HISTORY_GENERATION,
+                peer: { id: 'peer-1', name: '退会ユーザー', active: false },
+                as_of_seq: 1,
+                read_seq: 1,
+                unread_count: 0,
+                main_unread_count: 0,
+                mention_unread_count: 0,
+                capabilities: {
+                  can_add_members: { allowed: false },
+                  can_remove_members: { allowed: false },
+                  can_manage_managers: { allowed: false },
+                  can_leave: { allowed: false },
+                  can_rename: { allowed: false },
+                  can_archive: { allowed: false },
+                },
+              }],
+            }),
+            changes: async () => ok({
+              caught_up: true,
+              dms: [{ id: 'dm-1', kind: 'dm', peer: { id: 'peer-1', name: '退会ユーザー', active: false } }],
+              next_cursor: '1',
+            }),
+            open: async () => ({ ok: false, kind: 'http', status: 409, error: 'dm_peer_deactivated' }),
+          },
+        })
+
+        const sessionModel = {
+          ...createTopicWorkspaceSession(rawSession),
+          dms: dmsAdapter(rawSession.dms!),
+          reactions: reactionsAdapter(rawSession.reactions),
+          reactorList: reactorListAdapter(rawSession.reactorList),
+        }
+
+        net.socket.onReady()
+        net.lists[0].resolve(ok({ history_generation: HISTORY_GENERATION, channels: [channel(CH_ID, 'general')] }))
+        await settle()
+        net.socket.onEvent({ type: 'activity_ready' })
+        rawSession.dms?.browse()
+        await vi.advanceTimersByTimeAsync(1000)
+        await settle()
+
+        const { navigation } = createTopicWorkspaceNavigation('/o/org-1/c/dm-1', () => 1280)
+        const host = doc.createElement('div')
+        doc.body.appendChild(host)
+        const inst = mount(Workspace, {
+          target: host as unknown as Element,
+          props: {
+            navigation,
+            session: sessionModel,
+            organization: {
+              ...topicWorkspaceOrganization(),
+              member: { id: ME_ID, name: '自分', role: 'owner' as const },
+            },
+            selectedOrganizationId: 'org-1',
+          },
+        })
+        flushSync()
+        await settle()
+        flushSync()
+        await settle()
+        net.subscribed('dm-1', 2)
+        await settle()
+        flushSync()
+
+        // 1. Deactivated DM peer: picker trigger hidden, non-own chip disabled, own chip enabled and removes
+        expect(host.querySelector('[aria-label="リアクションを追加"]')).toBeNull()
+        const dmToggles = Array.from(host.querySelectorAll('.ui-reaction-chip--toggle'))
+        expect(dmToggles).toHaveLength(2)
+        expect(dmToggles[0].disabled).toBe(false) // 👍 own reaction -> removable
+        expect(dmToggles[1].disabled).toBe(true) // 🎉 other's reaction -> add disabled
+
+        dmToggles[0].dispatchEvent(new MiniDomEvent('click', { bubbles: true }))
+        await vi.advanceTimersByTimeAsync(REACTION_SETTLE_MS)
+        await settle()
+        expect(reactionsApi).toHaveBeenCalledTimes(1)
+        expect(reactionsApi.mock.calls[0][2]).toMatchObject({ emoji: '👍', present: false })
+
+        // 2. Switch to ordinary channel, open picker, then live-update the Message with 👍 before selecting
+        navigation.navigate({ type: 'channel', organizationId: 'org-1', channelId: CH_ID })
+        flushSync()
+        await settle()
+        net.subscribed(CH_ID, 1)
+        await settle()
+        flushSync()
+
+        const pickerTrigger = host.querySelector('[aria-label="リアクションを追加"]')
+        expect(pickerTrigger).not.toBeNull()
+        pickerTrigger!.dispatchEvent(new MiniDomEvent('click', { bubbles: true }))
+        flushSync()
+
+        const pickerButtonsBefore = Array.from(host.querySelectorAll('.ui-reaction-picker__item'))
+        expect(pickerButtonsBefore[0].getAttribute('aria-pressed')).toBe('false')
+
+        // Live event arrives while picker is open: me added 👍 from another Session
+        net.socket.onEvent({
+          type: 'message',
+          kind: 'reaction',
+          channel_id: CH_ID,
+          history_generation: HISTORY_GENERATION,
+          message_id: MSG_CH_ID,
+          deleted: false,
+          seq: 2,
+          reactions_version: 2,
+          reactions: [{ emoji: '👍', count: 1 }],
+          actor_member_id: ME_ID,
+          emoji: '👍',
+          present: true,
+          operation_id: OP_OTHER_ID,
+        })
+        await settle()
+        flushSync()
+
+        // Open picker reflects live Message state (👍 is now aria-pressed="true")
+        const pickerButtonsAfter = Array.from(host.querySelectorAll('.ui-reaction-picker__item'))
+        expect(pickerButtonsAfter[0].getAttribute('aria-pressed')).toBe('true')
+
+        // Selecting 👍 now toggles against the LIVE state (present: false), NOT the stale open-time snapshot (present: true)
+        pickerButtonsAfter[0].dispatchEvent(new MiniDomEvent('click', { bubbles: true }))
+        await vi.advanceTimersByTimeAsync(REACTION_SETTLE_MS)
+        await settle()
+        expect(reactionsApi).toHaveBeenCalledTimes(2)
+        expect(reactionsApi.mock.calls[1][2]).toMatchObject({ emoji: '👍', present: false })
+
+        unmount(inst)
+        rawSession.close()
+      })
+    } finally {
+      ;(globalThis as unknown as { getComputedStyle: typeof prevGetComputedStyle }).getComputedStyle = prevGetComputedStyle
+      vi.useRealTimers()
+    }
   })
 })

@@ -50,6 +50,8 @@
     awaitingInitialSenders = false,
     organizationUnavailable = false,
     sendDisabled = false,
+    reactionAddDisabled,
+    reactionRemoveDisabled = false,
     reconnecting = false,
     resolveSenderName,
     resolveMentionName,
@@ -80,6 +82,8 @@
     awaitingInitialSenders?: boolean
     organizationUnavailable?: boolean
     sendDisabled?: boolean
+    reactionAddDisabled?: boolean
+    reactionRemoveDisabled?: boolean
     reconnecting?: boolean
     resolveSenderName?: (senderId: string) => string
     resolveMentionName?: MentionName
@@ -617,6 +621,9 @@
           {#if firstUnreadMessageId === m.id}
             <ReadMarker />
           {/if}
+          {@const rowReactions = reactions ? reactions.displayReactions(currentChannelId, m) : []}
+          {@const rowAddDisabled = targetUnavailable || (reactionAddDisabled ?? sendDisabled)}
+          {@const rowRemoveDisabled = targetUnavailable || reactionRemoveDisabled}
           <MessageRow
             senderName={resolveSenderName ? resolveSenderName(m.sender) : undefined}
             createdAt={m.created_at}
@@ -626,9 +633,10 @@
             {resolveMentionName}
             {selfId}
             replyCount={replyCounts[m.reply_root_id ?? m.id] ?? null}
-            reactions={reactions ? reactions.displayReactions(currentChannelId, m) : []}
+            reactions={rowReactions}
             reactionWritesEnabled={Boolean(reactions?.writesEnabled)}
-            reactionWriteDisabled={targetUnavailable || sendDisabled}
+            reactionAddDisabled={rowAddDisabled}
+            reactionRemoveDisabled={rowRemoveDisabled}
             reactionError={reactions ? reactions.errorFor(currentChannelId, m.id) : null}
             focusable
             rovingTabindex={rovingRowId === m.id ? 0 : -1}
@@ -638,10 +646,14 @@
             onopenreactors={onopenreactors && !targetUnavailable
               ? (emoji, opener) => onopenreactors(currentChannelId, m, emoji, opener)
               : undefined}
-            ontogglereaction={reactions?.writesEnabled && !targetUnavailable && !sendDisabled
-              ? (emoji) => reactions.toggle(currentChannelId, m, emoji)
+            ontogglereaction={reactions?.writesEnabled && (!rowAddDisabled || !rowRemoveDisabled)
+              ? (emoji) => {
+                  const isRemove = rowReactions.some(r => r.emoji === emoji && r.reactedByMe)
+                  if (isRemove ? rowRemoveDisabled : rowAddDisabled) return
+                  reactions.toggle(currentChannelId, m, emoji)
+                }
               : undefined}
-            onopenreactionpicker={reactions?.writesEnabled && onopenreactionpicker && !targetUnavailable && !sendDisabled
+            onopenreactionpicker={reactions?.writesEnabled && onopenreactionpicker && !rowAddDisabled
               ? (opener) => onopenreactionpicker(currentChannelId, m, opener)
               : undefined}
             onrowfocus={() => {

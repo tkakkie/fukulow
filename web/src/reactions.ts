@@ -1,11 +1,18 @@
-import type { Message, ReactionEmoji, ReactionRequest, ReactionResponse, Result } from './api'
+import {
+  historyObservation,
+  type Message,
+  type ReactionEmoji,
+  type ReactionRequest,
+  type ReactionResponse,
+  type Result,
+} from './api'
+import type { AccessLifetime, HistoryObservation, HistoryObservationResult, SyncView } from './protocol-types'
 import {
   REACTION_LIMIT_MESSAGE,
   REACTION_RETRY_EXPIRED_MESSAGE,
   reactionWriteErrorMessage,
 } from './reaction-errors'
 import { reactionWritesEnabled as defaultWritesEnabled } from './reaction-writes'
-import type { SyncView } from './protocol-types'
 
 export const MAX_DISTINCT_REACTIONS = 20
 export const REACTION_SETTLE_MS = 300
@@ -25,9 +32,9 @@ export type ReactionWriteApi = (
 ) => Promise<Result<ReactionResponse>>
 
 export type ReactionSync = {
-  get(): Pick<SyncView, 'historyGeneration' | 'channels'>
+  get(): Pick<SyncView, 'historyGeneration' | 'historyEpoch' | 'channels'>
   historyIssue(): number | undefined
-  observeHistoryGeneration(generation?: string): unknown
+  observeHistoryResult(result: HistoryObservation, issue: number | undefined, lifetime: AccessLifetime): HistoryObservationResult | undefined
   applyReactionAck(channel: string, response: ReactionResponse, issue: number, subscription: number): Promise<unknown>
 }
 
@@ -39,6 +46,11 @@ export type ReactionsOptions = {
   maxOperationAgeMs?: number
   now?: () => number
   newId?: () => string
+  accessLifetime?: () => AccessLifetime
+  resolveMessage?: (
+    channelId: string,
+    messageId: string,
+  ) => Pick<Message, 'id' | 'deleted' | 'reactions' | 'my_reactions'> | undefined
   onAccess?: (result: Result<unknown>) => void
 }
 
@@ -52,8 +64,9 @@ type ReactionSlot = {
   channelId: string
   messageId: string
   emoji: ReactionEmoji
-  confirmedPresent: boolean
   desiredPresent: boolean
+  intentVersion: number
+  historyEpoch: number
   pendingOverlay: boolean
   inFlight: boolean
   settleTimer: ReturnType<typeof setTimeout> | null
@@ -70,8 +83,11 @@ export function createReactions(sync: ReactionSync, options: ReactionsOptions) {
   const maxOperationAgeMs = options.maxOperationAgeMs ?? REACTION_OPERATION_TTL_MS
   const now = options.now ?? (() => Date.now())
   const newId = options.newId ?? (() => crypto.randomUUID())
+  const getLifetime = options.accessLifetime ?? (() => (closed ? 'retired_organization' : 'current'))
 
   const slots = new Map<string, ReactionSlot>()
+  const ambiguousOps = new Map<string, { op: PendingOperation; historyEpoch: number }>()
+  const backoffDeadlines = new Map<string, number>()
   const errors = new Map<string, string>()
   const listeners = new Set<() => void>()
   let revision = 0
@@ -100,6 +116,61 @@ export function createReactions(sync: ReactionSync, options: ReactionsOptions) {
     slots.delete(key)
   }
 
+  function currentMessage(
+    channelId: string,
+    messageId: string,
+  ): Pick<Message, 'id' | 'deleted' | 'reactions' | 'my_reactions'> | undefined {
+    const fromSync = sync.get().channels[channelId]?.messages.find(m => m.id === messageId)
+    if (fromSync) return fromSync
+    return options.resolveMessage?.(channelId, messageId)
+  }
+
+  function currentConfirmed(channelId: string, messageId: string, emoji: ReactionEmoji): boolean | 'deleted' | undefined {
+    const msg = currentMessage(channelId, messageId)
+    if (!msg) return undefined
+    if (msg.deleted) return 'deleted'
+    if (msg.my_reactions === undefined) return undefined
+    return msg.my_reactions.includes(emoji)
+  }
+
+  function scheduleFlush(key: string, slot: ReactionSlot, isRetry: boolean): boolean {
+    const currentTime = now()
+    const backoffUntil = backoffDeadlines.get(key) ?? 0
+    if (backoffUntil <= currentTime) backoffDeadlines.delete(key)
+    const targetAt = isRetry ? Math.max(currentTime, backoffUntil) : Math.max(currentTime + settleMs, backoffUntil)
+
+    if (isRetry) {
+      const op = slot.pendingOperation
+      if (!op || currentTime >= op.firstAttemptAt + maxOperationAgeMs || targetAt >= op.firstAttemptAt + maxOperationAgeMs) {
+        return false
+      }
+    }
+
+    const delayMs = Math.max(0, targetAt - currentTime)
+    if (isRetry) {
+      slot.retryTimer = setTimeout(() => { void flushSlot(key, true) }, delayMs)
+    } else {
+      slot.settleTimer = setTimeout(() => { void flushSlot(key, false) }, delayMs)
+    }
+    return true
+  }
+
+  function resetHistory(): void {
+    let changed = false
+    for (const slot of slots.values()) {
+      clearTimers(slot)
+      changed = true
+    }
+    slots.clear()
+    ambiguousOps.clear()
+    backoffDeadlines.clear()
+    if (errors.size > 0) {
+      errors.clear()
+      changed = true
+    }
+    if (changed) notify()
+  }
+
   function displayReactions(channelId: string, message: Pick<Message, 'id' | 'deleted' | 'reactions' | 'my_reactions'>): DisplayReaction[] {
     if (message.deleted) return []
     const confirmedMy = new Set<ReactionEmoji>(message.my_reactions ?? [])
@@ -114,9 +185,10 @@ export function createReactions(sync: ReactionSync, options: ReactionsOptions) {
       }
     }
     if (writesEnabled) {
+      const currentEpoch = sync.get().historyEpoch
       const prefix = `${channelId}\0${message.id}\0`
       for (const [key, slot] of slots) {
-        if (!key.startsWith(prefix) || !slot.pendingOverlay) continue
+        if (!key.startsWith(prefix) || !slot.pendingOverlay || slot.historyEpoch !== currentEpoch) continue
         const existing = byEmoji.get(slot.emoji)
         const wasConfirmed = confirmedMy.has(slot.emoji)
         if (slot.desiredPresent) {
@@ -142,21 +214,51 @@ export function createReactions(sync: ReactionSync, options: ReactionsOptions) {
     if (!slot || slot.inFlight) return
     clearTimers(slot)
 
-    if (!isRetry && slot.desiredPresent === slot.confirmedPresent) {
+    const syncState = sync.get()
+    if (slot.historyEpoch !== syncState.historyEpoch) {
+      deleteSlot(key)
+      notify()
+      return
+    }
+
+    const confirmedBefore = currentConfirmed(slot.channelId, slot.messageId, slot.emoji)
+    if (confirmedBefore === 'deleted') {
+      ambiguousOps.delete(key)
+      deleteSlot(key)
+      notify()
+      return
+    }
+    if (confirmedBefore !== undefined && slot.desiredPresent === confirmedBefore) {
       deleteSlot(key)
       notify()
       return
     }
 
     const currentTime = now()
+    const saved = ambiguousOps.get(key)
+    const reusableSaved =
+      saved &&
+      saved.historyEpoch === syncState.historyEpoch &&
+      saved.op.present === slot.desiredPresent &&
+      currentTime - saved.op.firstAttemptAt < maxOperationAgeMs
+        ? saved.op
+        : null
+    if (saved && (saved.historyEpoch !== syncState.historyEpoch || currentTime - saved.op.firstAttemptAt >= maxOperationAgeMs)) {
+      ambiguousOps.delete(key)
+    }
+
     if (isRetry) {
-      if (!slot.pendingOperation || currentTime - slot.pendingOperation.firstAttemptAt >= maxOperationAgeMs) {
-        slot.pendingOperation = null
+      const op = slot.pendingOperation ?? reusableSaved
+      if (!op || op.present !== slot.desiredPresent || currentTime - op.firstAttemptAt >= maxOperationAgeMs) {
+        ambiguousOps.delete(key)
         deleteSlot(key)
         errors.set(messageKey(slot.channelId, slot.messageId), REACTION_RETRY_EXPIRED_MESSAGE)
         notify()
         return
       }
+      slot.pendingOperation = op
+    } else if (reusableSaved) {
+      slot.pendingOperation = reusableSaved
     } else if (
       !slot.pendingOperation ||
       slot.pendingOperation.present !== slot.desiredPresent ||
@@ -170,7 +272,7 @@ export function createReactions(sync: ReactionSync, options: ReactionsOptions) {
     }
 
     const op = slot.pendingOperation
-    const syncState = sync.get()
+    const dispatchedIntent = slot.intentVersion
     const issue = sync.historyIssue()
     const subscription = syncState.channels[slot.channelId]?.subscription?.id
     const body: ReactionRequest = {
@@ -191,20 +293,59 @@ export function createReactions(sync: ReactionSync, options: ReactionsOptions) {
       result = { ok: false, kind: 'network' }
     }
 
-    if (closed || slots.get(key) !== slot) return
+    if (!result.ok) options.onAccess?.(result)
+    const lifetime = getLifetime()
+    const decision = sync.observeHistoryResult(historyObservation(result), issue, lifetime)
+
+    if (closed || lifetime !== 'current') {
+      if (slots.get(key) === slot) deleteSlot(key)
+      return
+    }
+
+    if (decision === 'reset') {
+      resetHistory()
+      if (!result.ok && result.kind === 'http' && result.status === 409 && result.error === 'history_generation_changed') {
+        errors.set(messageKey(slot.channelId, slot.messageId), reactionWriteErrorMessage(result))
+        notify()
+      }
+      return
+    }
+
+    if (decision === 'stale' || decision === 'ignored') {
+      if (slots.get(key) === slot) {
+        deleteSlot(key)
+        notify()
+      }
+      return
+    }
+
+    if (slots.get(key) !== slot || slot.historyEpoch !== sync.get().historyEpoch) {
+      if (slots.get(key) === slot) {
+        deleteSlot(key)
+        notify()
+      }
+      return
+    }
     slot.inFlight = false
 
     if (result.ok) {
-      slot.confirmedPresent = result.data.my_reactions.includes(slot.emoji)
       slot.pendingOperation = null
+      ambiguousOps.delete(key)
       errors.delete(messageKey(slot.channelId, slot.messageId))
-      sync.observeHistoryGeneration(result.data.history_generation)
       if (issue !== undefined && subscription !== undefined) {
         await sync.applyReactionAck(slot.channelId, result.data, issue, subscription)
       }
-      if (closed || slots.get(key) !== slot) return
-      if (slot.desiredPresent !== slot.confirmedPresent) {
-        slot.settleTimer = setTimeout(() => { void flushSlot(key) }, settleMs)
+      if (closed || slots.get(key) !== slot || slot.historyEpoch !== sync.get().historyEpoch) return
+
+      if (slot.intentVersion > dispatchedIntent) {
+        const confirmedAfter =
+          currentConfirmed(slot.channelId, slot.messageId, slot.emoji) ??
+          (result.data.deleted ? 'deleted' : result.data.my_reactions.includes(slot.emoji))
+        if (confirmedAfter === 'deleted' || slot.desiredPresent === confirmedAfter) {
+          deleteSlot(key)
+        } else {
+          scheduleFlush(key, slot, false)
+        }
       } else {
         deleteSlot(key)
       }
@@ -212,42 +353,55 @@ export function createReactions(sync: ReactionSync, options: ReactionsOptions) {
       return
     }
 
-    options.onAccess?.(result)
-
+    const mKey = messageKey(slot.channelId, slot.messageId)
     const isRetryableBackoff =
       (result.kind === 'http' && result.status === 429) ||
+      (result.kind === 'http' && result.status === 503 && result.retryAfterMs !== undefined) ||
       (result.kind === 'network' && result.error !== 'reaction_writes_disabled' && result.retryAfterMs !== undefined)
 
     if (isRetryableBackoff) {
-      const mKey = messageKey(slot.channelId, slot.messageId)
-      if (now() - op.firstAttemptAt >= maxOperationAgeMs) {
-        slot.pendingOperation = null
-        deleteSlot(key)
-        errors.set(mKey, REACTION_RETRY_EXPIRED_MESSAGE)
-        notify()
-        return
-      }
+      const delayMs = Math.max(0, result.retryAfterMs ?? 1000)
+      const deadline = now() + delayMs
+      backoffDeadlines.set(key, Math.max(backoffDeadlines.get(key) ?? 0, deadline))
+      ambiguousOps.set(key, { op, historyEpoch: slot.historyEpoch })
       errors.set(mKey, reactionWriteErrorMessage(result))
+
       if (slot.desiredPresent !== op.present) {
         slot.pendingOperation = null
-        if (slot.desiredPresent === slot.confirmedPresent) {
+        const confirmedAfter = currentConfirmed(slot.channelId, slot.messageId, slot.emoji)
+        if (confirmedAfter === 'deleted' || (confirmedAfter !== undefined && slot.desiredPresent === confirmedAfter)) {
           deleteSlot(key)
         } else {
-          slot.settleTimer = setTimeout(() => { void flushSlot(key) }, settleMs)
+          scheduleFlush(key, slot, false)
         }
-      } else {
-        const delayMs = Math.max(0, result.retryAfterMs ?? 1000)
-        slot.retryTimer = setTimeout(() => { void flushSlot(key, true) }, delayMs)
+      } else if (!scheduleFlush(key, slot, true)) {
+        ambiguousOps.delete(key)
+        deleteSlot(key)
+        errors.set(mKey, REACTION_RETRY_EXPIRED_MESSAGE)
       }
       notify()
       return
     }
 
-    if (result.kind === 'http' && result.status === 409 && result.error === 'history_generation_changed') {
-      sync.observeHistoryGeneration()
+    const isAmbiguous =
+      (result.kind === 'network' && result.error !== 'reaction_writes_disabled') ||
+      (result.kind === 'http' && (result.status >= 500 || result.status === 408))
+
+    if (isAmbiguous) {
+      if (now() - op.firstAttemptAt < maxOperationAgeMs) {
+        ambiguousOps.set(key, { op, historyEpoch: slot.historyEpoch })
+      } else {
+        ambiguousOps.delete(key)
+      }
+      deleteSlot(key)
+      errors.set(mKey, reactionWriteErrorMessage(result))
+      notify()
+      return
     }
+
+    ambiguousOps.delete(key)
     deleteSlot(key)
-    errors.set(messageKey(slot.channelId, slot.messageId), reactionWriteErrorMessage(result))
+    errors.set(mKey, reactionWriteErrorMessage(result))
     notify()
   }
 
@@ -256,12 +410,14 @@ export function createReactions(sync: ReactionSync, options: ReactionsOptions) {
     message: Pick<Message, 'id' | 'deleted' | 'reactions' | 'my_reactions'>,
     emoji: ReactionEmoji,
   ): void {
-    if (!writesEnabled || closed || message.deleted) return
-    const currentChips = displayReactions(channelId, message)
+    if (!writesEnabled || closed) return
+    const liveMessage = currentMessage(channelId, message.id) ?? message
+    if (liveMessage.deleted) return
+    const currentChips = displayReactions(channelId, liveMessage)
     const existingChip = currentChips.find(c => c.emoji === emoji)
     const desiredPresent = !(existingChip?.reactedByMe ?? false)
-    const confirmedPresent = (message.my_reactions ?? []).includes(emoji)
-    const mKey = messageKey(channelId, message.id)
+    const confirmedPresent = (liveMessage.my_reactions ?? []).includes(emoji)
+    const mKey = messageKey(channelId, liveMessage.id)
 
     if (desiredPresent && !existingChip && currentChips.length >= MAX_DISTINCT_REACTIONS) {
       errors.set(mKey, REACTION_LIMIT_MESSAGE)
@@ -270,12 +426,13 @@ export function createReactions(sync: ReactionSync, options: ReactionsOptions) {
     }
 
     errors.delete(mKey)
-    const key = slotKey(channelId, message.id, emoji)
+    const key = slotKey(channelId, liveMessage.id, emoji)
+    const currentEpoch = sync.get().historyEpoch
     const existingSlot = slots.get(key)
-    if (existingSlot) {
+    if (existingSlot && existingSlot.historyEpoch === currentEpoch) {
       clearTimers(existingSlot)
-      existingSlot.confirmedPresent = confirmedPresent
       existingSlot.desiredPresent = desiredPresent
+      existingSlot.intentVersion += 1
       if (existingSlot.pendingOperation && existingSlot.pendingOperation.present !== desiredPresent) {
         existingSlot.pendingOperation = null
       }
@@ -286,20 +443,22 @@ export function createReactions(sync: ReactionSync, options: ReactionsOptions) {
       }
       existingSlot.pendingOverlay = true
       if (!existingSlot.inFlight) {
-        existingSlot.settleTimer = setTimeout(() => { void flushSlot(key) }, settleMs)
+        scheduleFlush(key, existingSlot, false)
       }
       notify()
       return
     }
+    if (existingSlot) deleteSlot(key)
 
     if (desiredPresent === confirmedPresent) return
 
     const slot: ReactionSlot = {
       channelId,
-      messageId: message.id,
+      messageId: liveMessage.id,
       emoji,
-      confirmedPresent,
       desiredPresent,
+      intentVersion: 1,
+      historyEpoch: currentEpoch,
       pendingOverlay: true,
       inFlight: false,
       settleTimer: null,
@@ -307,7 +466,7 @@ export function createReactions(sync: ReactionSync, options: ReactionsOptions) {
       pendingOperation: null,
     }
     slots.set(key, slot)
-    slot.settleTimer = setTimeout(() => { void flushSlot(key) }, settleMs)
+    scheduleFlush(key, slot, false)
     notify()
   }
 
@@ -319,6 +478,8 @@ export function createReactions(sync: ReactionSync, options: ReactionsOptions) {
     closed = true
     for (const slot of slots.values()) clearTimers(slot)
     slots.clear()
+    ambiguousOps.clear()
+    backoffDeadlines.clear()
     errors.clear()
     listeners.clear()
   }
@@ -330,6 +491,7 @@ export function createReactions(sync: ReactionSync, options: ReactionsOptions) {
     errorFor: (channelId: string, messageId: string) => errors.get(messageKey(channelId, messageId)) ?? null,
     toggle,
     clearError,
+    resetHistory,
     subscribe(listener: () => void) {
       listeners.add(listener)
       return () => { listeners.delete(listener) }

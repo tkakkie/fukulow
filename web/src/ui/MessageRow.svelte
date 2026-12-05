@@ -48,7 +48,8 @@
     replyCount = 0,
     reactions = [],
     reactionWritesEnabled = false,
-    reactionWriteDisabled = false,
+    reactionAddDisabled = false,
+    reactionRemoveDisabled = false,
     reactionError = null,
     focusable = false,
     rovingTabindex = -1,
@@ -78,7 +79,8 @@
     replyCount?: number | null
     reactions?: readonly DisplayReaction[]
     reactionWritesEnabled?: boolean
-    reactionWriteDisabled?: boolean
+    reactionAddDisabled?: boolean
+    reactionRemoveDisabled?: boolean
     reactionError?: string | null
     focusable?: boolean
     rovingTabindex?: 0 | -1
@@ -178,7 +180,8 @@
     <ReactionBar
       {reactions}
       writesEnabled={reactionWritesEnabled}
-      writeDisabled={reactionWriteDisabled}
+      addDisabled={reactionAddDisabled}
+      removeDisabled={reactionRemoveDisabled}
       tabindex={linkTabindex}
       error={reactionError}
       {onopenreactors}

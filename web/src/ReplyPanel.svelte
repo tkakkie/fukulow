@@ -45,6 +45,8 @@
     selfId = '',
     organizationUnavailable = false,
     sendDisabled = false,
+    reactionAddDisabled,
+    reactionRemoveDisabled,
     archived = false,
     composerRef = $bindable(null),
     resolveSenderName,
@@ -74,6 +76,8 @@
     selfId?: string
     organizationUnavailable?: boolean
     sendDisabled?: boolean
+    reactionAddDisabled?: boolean
+    reactionRemoveDisabled?: boolean
     archived?: boolean
     composerRef?: HTMLInputElement | HTMLTextAreaElement | null
     resolveSenderName?: (senderId: string) => string
@@ -745,6 +749,9 @@
         onfocuslost={() => focusTarget(composerRef)}
       >
         {#snippet children(m)}
+          {@const rowReactions = reactions ? reactions.displayReactions(channelId, m) : []}
+          {@const rowAddDisabled = targetUnavailable || (reactionAddDisabled ?? sendDisabled)}
+          {@const rowRemoveDisabled = targetUnavailable || (reactionRemoveDisabled ?? archived)}
           <MessageRow
             searchMatch={searchReply && m.id === anchorMessageId && !m.deleted}
             senderName={resolveSenderName ? resolveSenderName(m.sender) : undefined}
@@ -754,9 +761,10 @@
             {resolveMentionName}
             {selfId}
             replyCount={replyCounts[m.reply_root_id ?? m.id] ?? null}
-            reactions={reactions ? reactions.displayReactions(channelId, m) : []}
+            reactions={rowReactions}
             reactionWritesEnabled={Boolean(reactions?.writesEnabled)}
-            reactionWriteDisabled={targetUnavailable || sendDisabled}
+            reactionAddDisabled={rowAddDisabled}
+            reactionRemoveDisabled={rowRemoveDisabled}
             reactionError={reactions ? reactions.errorFor(channelId, m.id) : null}
             focusable
             rovingTabindex={rovingRowId === m.id ? 0 : -1}
@@ -766,10 +774,14 @@
             onopenreactors={onopenreactors && !targetUnavailable
               ? (emoji, opener) => onopenreactors(channelId, m, emoji, opener)
               : undefined}
-            ontogglereaction={reactions?.writesEnabled && !targetUnavailable && !sendDisabled
-              ? (emoji) => reactions.toggle(channelId, m, emoji)
+            ontogglereaction={reactions?.writesEnabled && (!rowAddDisabled || !rowRemoveDisabled)
+              ? (emoji) => {
+                  const isRemove = rowReactions.some(r => r.emoji === emoji && r.reactedByMe)
+                  if (isRemove ? rowRemoveDisabled : rowAddDisabled) return
+                  reactions.toggle(channelId, m, emoji)
+                }
               : undefined}
-            onopenreactionpicker={reactions?.writesEnabled && onopenreactionpicker && !targetUnavailable && !sendDisabled
+            onopenreactionpicker={reactions?.writesEnabled && onopenreactionpicker && !rowAddDisabled
               ? (opener) => onopenreactionpicker(channelId, m, opener)
               : undefined}
             onrowfocus={() => {

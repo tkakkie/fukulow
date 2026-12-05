@@ -38,6 +38,8 @@
     organizationUnavailable = false,
     currentTimelineUnavailable = false,
     sendDisabled = false,
+    reactionAddDisabled,
+    reactionRemoveDisabled,
     selectedArchived = false,
     archiveStatePending = false,
     members = [],
@@ -80,6 +82,8 @@
     organizationUnavailable?: boolean
     currentTimelineUnavailable?: boolean
     sendDisabled?: boolean
+    reactionAddDisabled?: boolean
+    reactionRemoveDisabled?: boolean
     selectedArchived?: boolean
     archiveStatePending?: boolean
     members?: Member[]
@@ -124,6 +128,8 @@
       selfId={selfId ?? ''}
       {organizationUnavailable}
       {sendDisabled}
+      reactionAddDisabled={reactionAddDisabled ?? sendDisabled}
+      reactionRemoveDisabled={reactionRemoveDisabled ?? (selectedArchived || archiveStatePending)}
       archived={selectedArchived}
       bind:composerRef={replyComposerRef}
       {resolveSenderName}

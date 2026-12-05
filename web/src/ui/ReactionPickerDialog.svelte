@@ -88,7 +88,7 @@
     gap: var(--space-8);
     min-height: var(--touch-target);
     padding: var(--space-8);
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-input);
     border-radius: var(--radius-10);
     background-color: var(--bg);
     color: var(--text);

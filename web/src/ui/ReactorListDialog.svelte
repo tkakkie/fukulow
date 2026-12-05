@@ -74,7 +74,7 @@
           onaction={retryable ? onretry : undefined}
         />
       {/if}
-      {#if hasMore}
+      {#if hasMore && !error}
         <div class="ui-reactor-dialog__more">
           <Button variant="secondary" disabled={loading} onclick={onloadmore}>
             {loading ? '読み込み中…' : 'さらに読み込む'}
