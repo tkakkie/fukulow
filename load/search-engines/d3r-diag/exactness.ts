@@ -4,8 +4,8 @@ import { execute, prepare } from './arguments.ts';
 import { type Census } from './census.ts';
 import { describe } from './census-rules.ts';
 import { censusSql } from './census-sql.ts';
-import { type Fixture } from './fixture.ts';
-import { typical, type Scope } from './plan.ts';
+import { type Fixture, type FixtureScope } from './fixture.ts';
+import { typical } from './plan.ts';
 import { appQuery, transaction, withPsql, type Query } from './psql.ts';
 import { v4Statement, type V4Availability } from './v4.ts';
 import { selectionSql, variants, type Pages, type Variant } from './variants.ts';
@@ -26,7 +26,7 @@ async function pageQuery(query: Query, fixture: Fixture, variant: Variant, prep:
   return output;
 }
 
-export async function chosen(query: Query, fixture: Fixture, pages: Pages, scope: Scope, tokens: string[],
+export async function chosen(query: Query, fixture: Fixture, pages: Pages, scope: FixtureScope, tokens: string[],
   ranked: string[], variant: Variant, cursor: Position = firstPosition, oracle = ranked[0]) {
   const output = await pageQuery(query, fixture, variant, prepare(selectionSql(pages, variant), variant),
     execute(fixture, scope, tokens, ranked, variant, oracle, cursor));
@@ -47,7 +47,7 @@ export async function v4Feasibility(fixture: Fixture, pages: Pages, census: Cens
   })).result;
 }
 
-export type ExactnessRecord = {id: string; scope: Scope; suite: 'A4' | 'census'; variant: Variant;
+export type ExactnessRecord = {id: string; scope: FixtureScope; suite: 'A4' | 'census'; variant: Variant;
   verdict: 'OK' | 'DIFF'; page?: number; expected?: Row[]; actual?: Row[]};
 
 export async function exactness(fixture: Fixture, pages: Pages, census: Census, v4: V4Availability,
