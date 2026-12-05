@@ -269,6 +269,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/orgs/{org}/channels/{id}/messages/{message_id}/reactions/{emoji}/members": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List the Members who reacted to a readable Message with the given emoji. */
+        get: operations["list_reactors"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/orgs/{org}/channels/{id}/read": {
         parameters: {
             query?: never;
@@ -1453,6 +1470,15 @@ export interface components {
             /** Format: int64 */
             reactions_version: number;
         };
+        ReactorPage: {
+            /** @description Member display identities, including deactivated Members. */
+            members: components["schemas"]["DisplayIdentity"][];
+            /**
+             * Format: uuid
+             * @description Null when this page exhausts the list.
+             */
+            next_cursor: string | null;
+        };
         ReadPosition: {
             /** Format: uuid */
             history_generation: string;
@@ -1910,6 +1936,7 @@ export type ReactionEmoji = components['schemas']['ReactionEmoji'];
 export type ReactionEventKind = components['schemas']['ReactionEventKind'];
 export type ReactionRequest = components['schemas']['ReactionRequest'];
 export type ReactionResponse = components['schemas']['ReactionResponse'];
+export type ReactorPage = components['schemas']['ReactorPage'];
 export type ReadPosition = components['schemas']['ReadPosition'];
 export type ReadPositionChanged = components['schemas']['ReadPositionChanged'];
 export type RenameSection = components['schemas']['RenameSection'];
@@ -3698,6 +3725,102 @@ export interface operations {
                 };
             };
             /** @description reaction_writes_disabled before authentication or input processing without Retry-After. Temporary writer admission or limiter saturation includes Retry-After; alternatively, This instance is stopping: graceful shutdown rejects new requests with error shutting_down; retry after Retry-After, keeping the same client_message_id for sends */
+            503: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    /** @description Jittered retry delay in seconds (1 through 5) */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_reactors: {
+        parameters: {
+            query?: {
+                /** @description Exclusive continuation from the previous page. */
+                cursor?: string;
+            };
+            header?: never;
+            path: {
+                org: string;
+                id: string;
+                message_id: string;
+                /** @description Catalog emoji */
+                emoji: components["schemas"]["ReactionEmoji"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current reactors in ascending Member ID order */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReactorPage"];
+                };
+            };
+            /** @description Invalid input */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Account Session unavailable */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description organization_unavailable or channel not found for an inaccessible Channel or Message */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description message_deleted */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description emoji_unknown */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Database failure */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description This instance is stopping: graceful shutdown rejects new requests with error shutting_down; retry after Retry-After, keeping the same client_message_id for sends */
             503: {
                 headers: {
                     /** @description no-store */

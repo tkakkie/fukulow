@@ -315,6 +315,10 @@ pub fn app(
             reactions,
         )
         .route(
+            messages::reactions::member_handlers::PATH,
+            get(messages::reactions::member_handlers::list_reactors),
+        )
+        .route(
             "/api/v1/orgs/{org}/channels/{id}/messages/{message_id}/move",
             axum::routing::post(messages::move_chain),
         )

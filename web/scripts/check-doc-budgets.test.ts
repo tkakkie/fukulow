@@ -94,8 +94,8 @@ describe('total documentation budget', () => {
     ])
   })
 
-  it('keeps the fixed #562 baseline constant', () => {
-    expect(TOTAL_BUDGET_KIB).toBe(684)
+  it('keeps the fixed #562 baseline plus 2 KiB for #629', () => {
+    expect(TOTAL_BUDGET_KIB).toBe(686)
   })
 })
 

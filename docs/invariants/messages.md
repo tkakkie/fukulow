@@ -4,6 +4,7 @@
 
 | Rule | Test |
 |---|---|
+| Bounded Reactor pages use current names and exclusive Member IDs through archive, disabled writes and DM peer loss. | `server/src/messages/tests/reactors.rs::bounded_member_pages`, `server/src/messages/tests/reactors.rs::archive_with_disabled_writes`, `server/src/messages/tests/reactors.rs::dm_peer_loss` |
 | Reaction no-ops record receipts. Retries keep the outcome without reviving state. Expiry replaces the receipt. | `server/src/messages/tests/reaction_writes.rs::reaction_set_receipts_keep_original_outcomes_and_never_revive_state`, `server/src/messages/tests/reaction_writes.rs::reaction_receipts_expire_from_created_at_and_replace_outcome_present` |
 | Cross-Channel losers and log failures roll back Reactions. | `server/src/messages/tests/reaction_writes/concurrency.rs::reaction_cross_channel_move_key_loser_rolls_back`, `server/src/messages/tests/reaction_writes/concurrency.rs::reaction_log_failure_rolls_back_receipt_counts_version_and_counter` |
 | Barrier caps distinct emoji, preserving joins and body versions. | `server/src/messages/tests/reaction_writes/concurrency.rs::reaction_distinct_limit_serializes_and_allows_joining_existing_emoji` |
