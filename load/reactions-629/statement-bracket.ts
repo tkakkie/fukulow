@@ -1,0 +1,105 @@
+import { isDeepStrictEqual } from 'node:util';
+import { config, type Arm, type Surface } from './config.ts';
+
+export type StatementKey = {
+  readonly dbid: number;
+  readonly userid: number;
+  readonly toplevel: boolean;
+  readonly queryid: string; // PostgreSQL bigint, preserved without JS rounding.
+};
+
+export type Counters = {
+  readonly calls: number;
+  readonly sharedHit: number;
+  readonly sharedRead: number;
+  readonly sharedDirtied: number;
+  readonly sharedWritten: number;
+  readonly localHit: number;
+  readonly localRead: number;
+  readonly localDirtied: number;
+  readonly localWritten: number;
+  readonly tempRead: number;
+  readonly tempWritten: number;
+};
+
+type Entry = StatementKey & Counters & { readonly statsSince: string };
+export type ObserverSnapshot = {
+  readonly statementsReset: string | null;
+  readonly dealloc: number;
+  readonly databaseReset: string | null;
+  readonly maintenanceResets: Readonly<Record<string, string | null>>;
+  readonly entries: readonly Entry[];
+};
+export type Bindings = Readonly<Record<string, StatementKey>>;
+
+const counters = ['calls', 'sharedHit', 'sharedRead', 'sharedDirtied', 'sharedWritten', 'localHit', 'localRead',
+  'localDirtied', 'localWritten', 'tempRead', 'tempWritten'] as const satisfies readonly (keyof Counters)[];
+const shared = ['sharedHit', 'sharedRead', 'sharedDirtied', 'sharedWritten'] as const;
+const key = ({ dbid, userid, toplevel, queryid }: StatementKey) => JSON.stringify([dbid, userid, toplevel, queryid]);
+const validCount = (value: number) => Number.isSafeInteger(value) && value >= 0;
+const index = (entries: readonly Entry[]) => new Map(entries.map(entry => [key(entry), entry]));
+
+export function judgeStatementBracket(
+  surface: Surface, arm: Arm, pages: number, bindings: Bindings, before: ObserverSnapshot, after: ObserverSnapshot,
+) {
+  const invalid = (reason: string) => ({ status: 'INVALID' as const, reason });
+  if (!validCount(pages) || pages === 0) return invalid('missing or invalid page count');
+  if (!validCount(before.dealloc) || before.dealloc !== after.dealloc ||
+      before.statementsReset !== after.statementsReset || before.databaseReset !== after.databaseReset ||
+      !isDeepStrictEqual(before.maintenanceResets, after.maintenanceResets)) return invalid('global reset marker changed');
+
+  const { target, support } = config.replay.observer.statements[surface];
+  const purger = config.replay.observer.purgerStatements[arm];
+  const labels = [...target, ...support].map(statement => statement.sql).concat(purger);
+  if (labels.some(label => !Object.hasOwn(bindings, label)) ||
+      new Set(labels.map(label => key(bindings[label]))).size !== labels.length) {
+    return invalid('missing or ambiguous preregistered statement key');
+  }
+  const from = index(before.entries);
+  const to = index(after.entries);
+  if (from.size !== before.entries.length || to.size !== after.entries.length) return invalid('duplicate observer entry');
+  for (const [id, entry] of from) {
+    if (to.get(id)?.statsSince !== entry.statsSince) return invalid(`entry reset or disappeared: ${id}`);
+  }
+
+  const deltas = new Map<string, Counters>();
+  for (const [id, entry] of to) {
+    const earlier = from.get(id);
+    const values = counters.map(counter => [counter, entry[counter] - (earlier?.[counter] ?? 0)] as const);
+    if (!entry.statsSince || !values.every(([counter, delta]) => validCount(delta) &&
+        validCount(entry[counter]) && (!earlier || validCount(earlier[counter])))) {
+      return invalid(`invalid or decreasing counters: ${id}`);
+    }
+    deltas.set(id, Object.fromEntries(values) as Counters);
+  }
+
+  for (const statement of [...target, ...support]) {
+    const id = key(bindings[statement.sql]);
+    if (deltas.get(id)?.calls !== pages * statement.callsPerPage) {
+      return invalid(`unexpected call count: ${statement.sql}`);
+    }
+  }
+  const known = new Set(labels.map(label => key(bindings[label])));
+  for (const [id, delta] of deltas) {
+    if (!known.has(id) && shared.some(counter => delta[counter] > 0)) return invalid(`unexpected shared-buffer activity: ${id}`);
+  }
+  const targetBuffers = [...target].reduce<number>((sum, statement) => {
+    const delta = deltas.get(key(bindings[statement.sql]))!;
+    return sum + delta.sharedHit + delta.sharedRead;
+  }, 0);
+  const background = Object.fromEntries(purger.map(sql => [sql, deltas.get(key(bindings[sql])) ?? null]));
+  return { status: 'PASS' as const, pages, targetBuffers, buffersPerPage: targetBuffers / pages, background };
+}
+
+export function poolStatementBuffers(blocks: readonly ReturnType<typeof judgeStatementBracket>[]): number | null {
+  if (blocks.length !== config.replay.blockOrder.length || blocks.some(block => block.status !== 'PASS')) return null;
+  let pages = 0;
+  let buffers = 0;
+  for (const block of blocks) {
+    if (block.status === 'PASS') {
+      pages += block.pages;
+      buffers += block.targetBuffers;
+    }
+  }
+  return buffers / pages;
+}
