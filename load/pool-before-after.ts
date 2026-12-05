@@ -5,33 +5,41 @@ import { tmpdir, cpus, totalmem, platform, arch, release, hostname } from 'node:
 import { resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { outsideCheckout } from './proxy-target.ts';
+import { bCommit, parseArgs, usage } from './pool-before-after-args.ts';
 import { allowanceSeconds, generatorConfig } from './pool-before-after-config.ts';
 import { condition, minimumRows, planQuery, planReasons, statsQuery, statsReasons } from './pool-before-after-analyze.ts';
 import { plan, sequence as runSequence, settings, scope, timeoutNote, judgeAll, overall, rehearsalChecks, rehearsalForecast, validity, type Run, type Arm, type Counts } from './pool-before-after-summary.ts';
 import { assertDockerHeadroom } from './harness-core/host.ts';
 import type { NativeSessionResponse, SetupRequest, Channel, CreateChannelRequest } from '../web/src/api-schema.d.ts';
 const exec=promisify(execFile);
-if(process.argv.includes('--help')) {
-  console.log(`${scope}\nUsage: node load/pool-before-after.ts --out /absolute/new/external/directory [--smoke | --rehearsal]\nFull: 12 fresh runs, sends and mixed; three B/A, A/B, B/A pairs per scenario.\nSmoke: B only, sends only, 50/s for 10 s; never comparison evidence.\nRehearsal: the full plan, one B and one A run per scenario with every validity check; never evidence.`);
+const args=process.argv.slice(2);
+if(args.includes('--help')) {
+  console.log(`${scope}\n${usage}\n--a-commit requires exactly 40 lowercase hexadecimal characters and must resolve to a commit other than B (956f91e).\nFull: 12 fresh runs, sends and mixed; three B/A, A/B, B/A pairs per scenario.\nSmoke: B only, sends only, 50/s for 10 s; never comparison evidence.\nRehearsal: the full plan, one B and one A run per scenario with every validity check; never evidence.`);
   process.exit(0);
 }
-const args=process.argv.slice(2);
-const outIndex=args.indexOf('--out');
-if(outIndex<0||!args[outIndex+1]||args.some((arg,i)=>i!==outIndex+1&&!['--out','--smoke','--rehearsal'].includes(arg))
-  ||(args.includes('--smoke')&&args.includes('--rehearsal'))) throw new Error('Use --out /absolute/new/external/directory [--smoke | --rehearsal]');
-const output=outsideCheckout(args[outIndex+1]);
+const {out,mode,aCommit}=parseArgs(args);
+const output=outsideCheckout(out);
 if(existsSync(output)) throw new Error('Output directory already exists');
 if(process.version!=='v26.13.1') throw new Error('Use Node 26.13.1');
-const smoke=args.includes('--smoke');
-const rehearsal=args.includes('--rehearsal');
-const mode=smoke?'smoke':rehearsal?'rehearsal':'formal';
+const smoke=mode==='smoke';
+const rehearsal=mode==='rehearsal';
+const command=(file:string,args:string[],input?:string,env=process.env)=>execFileSync(file,args,{input,env,encoding:'utf8',maxBuffer:64*1024*1024,stdio:['pipe','pipe','pipe']}).trim();
+const B=command('git',['rev-parse','--verify',`${bCommit}^{commit}`]);
+let A:string|undefined;
+if(aCommit!==undefined) {
+  try {
+    A=command('git',['rev-parse','--verify',`${aCommit}^{commit}`]);
+  } catch(error) {
+    throw new Error(`--a-commit ${aCommit} does not resolve to a commit.`,{cause:error});
+  }
+  if(A===B) throw new Error('--a-commit must differ from B (956f91e).');
+}
+const commits={B,A};
 mkdirSync(output,{recursive:true});
 const scratch=mkdtempSync(`${tmpdir()}/pool196-`);
 const project=`pool196-${Date.now()}-${randomUUID().slice(0,8)}`;
-const command=(file:string,args:string[],input?:string,env=process.env)=>execFileSync(file,args,{input,env,encoding:'utf8',maxBuffer:64*1024*1024,stdio:['pipe','pipe','pipe']}).trim();
 const docker=(...args:string[])=>command('docker',args);
 const save=(path:string,data:unknown)=>writeFileSync(path,JSON.stringify(data,null,2));
-const commits={B:command('git',['rev-parse','956f91e^{commit}']),A:command('git',['rev-parse','7e3762a^{commit}'])};
 const images:Partial<Record<Arm,string>>={};
 const runs:Run[]=[];
 const cleanupErrors:string[]=[];
@@ -55,8 +63,8 @@ try {
   // Compose pulls this pinned image anyway; make it present first so the probe (--pull never) works on a cold cache.
   try { docker('image','inspect',postgresImage); } catch { docker('pull',postgresImage); }
   const headroom=assertDockerHeadroom(postgresImage,(smoke?5:20)*1024**3);
-  const harnessFiles=['load/pool-before-after.ts','load/pool-before-after-load.ts','load/pool-before-after-config.ts','load/pool-before-after-summary.ts','load/pool-before-after-analyze.ts','load/throughput-summary.ts','load/seed.ts','load/compose.yml','deploy/init-db-roles.sh','deploy/db-roles.sql','deploy/db-role-settings.sql','deploy/db-grants.sql'];
-  save(`${output}/metadata.json`,{scope,harnessCondition:condition,timeoutNote,commits,settings,smoke,rehearsal,scenarios:{send:'sends only',mixed:'sends + 500 Channel-list reads/s + 20 correct sign-ins/s'},
+  const harnessFiles=['load/pool-before-after.ts','load/pool-before-after-args.ts','load/pool-before-after-load.ts','load/pool-before-after-config.ts','load/pool-before-after-summary.ts','load/pool-before-after-analyze.ts','load/throughput-summary.ts','load/seed.ts','load/compose.yml','deploy/init-db-roles.sh','deploy/db-roles.sql','deploy/db-role-settings.sql','deploy/db-grants.sql'];
+  save(`${output}/metadata.json`,{scope,harnessCondition:condition,timeoutNote,commits,...(aCommit===undefined?{}:{aCommit:{given:aCommit,source:'--a-commit'}}),settings,smoke,rehearsal,scenarios:{send:'sends only',mixed:'sends + 500 Channel-list reads/s + 20 correct sign-ins/s'},
     memberArithmetic:'4000 Members; max 2000 sends/s / 4000 = 0.5 sends/s/Member; round robin returns every 2 s; default bucket burst 10, refill 1/s unchanged.',
     poolTimeouts:'Both: SQLx PoolTimedOut -> ApiError::from -> HTTP 500, ErrorBody.error="internal error"; stderr database operation failed: pool timed out while waiting for an open connection. Logs have no request ID, include background/late failures: per-request counts NOT EVALUATED. No server patches.',
     workload:'THROUGHPUT_SCENARIO=many equivalent: 200 public Channels, index % 200; Member index % 4000; no subscribers. Open arrival k6, each send step 60 s, 11 s drains; reader 2/s continuous including drains. Success latency includes drain, successful requests only.',
@@ -71,15 +79,17 @@ try {
   writeFileSync(`${output}/harness.patch`,command('git',['diff','HEAD']));
   for(const arm of (smoke?['B']:['B','A']) as Arm[]) {
     check();
+    const commit=commits[arm];
+    if(!commit) throw new Error(`Missing commit for arm ${arm}`);
     const source=`${scratch}/${arm}`;
     mkdirSync(source);
-    command('git',['archive','--format=tar',`--output=${scratch}/${arm}.tar`,commits[arm]]);
+    command('git',['archive','--format=tar',`--output=${scratch}/${arm}.tar`,commit]);
     command('tar',['-xf',`${scratch}/${arm}.tar`,'-C',source]);
     const tag=`${project}-${arm.toLowerCase()}`;
-    console.log(`${scope}: building ${arm} ${commits[arm]}`);
+    console.log(`${scope}: building ${arm} ${commit}`);
     // Child output stays in an external file; no server source is changed.
     try {
-      const log=await exec('docker',['build','--label',`org.opencontainers.image.revision=${commits[arm]}`,'-t',tag,source],{maxBuffer:64*1024*1024});
+      const log=await exec('docker',['build','--label',`org.opencontainers.image.revision=${commit}`,'-t',tag,source],{maxBuffer:64*1024*1024});
       writeFileSync(`${output}/build-${arm}.log`,log.stdout+log.stderr);
     } catch(error) {
       const log=error as {stdout?:string;stderr?:string};
