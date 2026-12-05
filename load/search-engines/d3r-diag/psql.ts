@@ -9,11 +9,15 @@ export type Target = {container: string; database: string; organization: string}
 export type Query = (sql: string, limitMs?: number) => Promise<string>;
 const end = '__d3r_diag_end__';
 
+export function dockerExecArguments(target: Pick<Target, 'container' | 'database'>): string[] {
+  return ['exec', '-i', '-e', 'LC_ALL=C', ...appSessionArguments, target.container,
+    'psql', '-XqAt', '-F', '\t', '-v', 'ON_ERROR_STOP=1', '-v', 'VERBOSITY=sqlstate',
+    '-U', 'fukulow_app', '-d', target.database];
+}
+
 export async function withPsql<T>(target: Target, work: (query: Query) => Promise<T>) {
   const started = performance.now();
-  const child = spawn('docker', ['exec', '-i', '-e', 'LC_ALL=C', ...appSessionArguments, target.container,
-    'psql', '-XqAt', '-F', '\t', '-v', 'ON_ERROR_STOP=1', '-v', 'VERBOSITY=sqlstate',
-    '-U', 'fukulow_app', '-d', target.database]);
+  const child = spawn('docker', dockerExecArguments(target));
   const exit = new Promise<number | null>(resolve => {
     child.once('error', () => resolve(null));
     child.once('close', resolve);

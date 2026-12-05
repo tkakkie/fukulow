@@ -20,6 +20,29 @@ const fixture: Fixture = {
   a4: Array.from({length: 11}, (_, n) => a4Scopes.map(scope => ({id: `${n}-${scope}`, raw: '開発 API', scope}))).flat(),
 };
 
+function assertFixtureRejected(config: unknown, error: RegExp) {
+  using dir = mkdtempDisposableSync(join(tmpdir(), 'd3r-diag-'));
+  const file = join(dir.path, 'fixture.json');
+  writeFileSync(file, JSON.stringify(config));
+  assert.throws(() => readFixture(file), error);
+}
+
+test('readFixture rejects a #1303 scope with the wrong Channel count', () => {
+  assertFixtureRejected({...fixture, channels: {...fixture.channels, priv2: ids.slice(21, 22)}},
+    /Scope priv2 has the wrong Channel count/);
+});
+
+test('readFixture rejects a #1303 Channel outside channels[224]', () => {
+  const outside = uuid(1000);
+  assertFixtureRejected({...fixture, channels: {...fixture.channels, base0: [outside]}},
+    new RegExp(`Channel outside the 224-Channel scope: ${outside}`));
+});
+
+test('readFixture rejects an unrecognized A4 scope', () => {
+  const [first, ...rest] = fixture.a4;
+  assertFixtureRejected({...fixture, a4: [{...first, scope: 'unknown'}, ...rest]}, /Invalid historical A4 case/);
+});
+
 test('the #1320 Organization check accepts both historical IDs and requires the scope in Org 1', () => {
   function database(organizations: string[], channelCount = 224) {
     return (sql: string) => {
