@@ -13,7 +13,7 @@ import { digest, readStageSBaseline } from './stage-s-baseline.ts';
 import { assertAutovacuumDisabled, stageSClone, termReloptions } from './stage-s-clone.ts';
 import { stageSExactness } from './stage-s-exactness.ts';
 import { stageSPlan, tails, type Tail } from './stage-s-plan.ts';
-import { stageSReport } from './stage-s-report.ts';
+import { stageSReport, type DecisionTails } from './stage-s-report.ts';
 import { matchingCycles, sameVacuumCounts, visibleTail } from './stage-s-validity.ts';
 import { visibility, type Visibility } from './stats.ts';
 import { v4Availability } from './v4.ts';
@@ -52,7 +52,7 @@ function checkSnapshot(context: Measurement, tail: Tail, zeroPages: number, befo
 
 type Options = {fixture?: string; out?: string; 'baseline-run'?: string; 'dry-run'?: boolean; 'check-plan'?: boolean};
 
-export async function stageS(options: Options) {
+export async function stageS(options: Options, decisionTails?: DecisionTails) {
   const plan = stageSPlan();
   if (options['dry-run'] || options['check-plan']) {
     console.log(JSON.stringify(plan, null, 2));
@@ -124,7 +124,7 @@ export async function stageS(options: Options) {
       }
     }
     assert.ok(context.checks.every(check => check.ok), 'Stage S validity failed; see validity.json');
-    const report = stageSReport(order[0], context.records, baseline);
+    const report = stageSReport(order[0], context.records, baseline, decisionTails);
     finish('completed', {r1: report.r1, recommendation: report.recommendation}, report);
   } catch (error) {
     finish('INVALID', {error: String(error)});

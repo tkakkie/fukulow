@@ -100,6 +100,10 @@ node load/search-engines/d3r-diag/run.ts --stage-s --fixture "$fixture" \
 ```
 
 The report gives timings, counters, heap fetches, block deltas, the
-piecewise-linear g(T), and R1 across all measured tails. The original
+piecewise-linear g(T), and R1 across all measured tails. Pass the Step 0
+decision tails with optional `--decision-tails "$T_D0,$T_candidate"` (two
+positive integer Send counts) to include cold and warm g(T) for each cell.
+Values outside the measured range are **NOT DECIDABLE**. Omit the flag to
+record `decision tails not given`. The original
 fixture's 18k data is a separate reference from the clone's 18k level.
 `events.ndjson` retains the raw blocks and `validity.json` records the checks.

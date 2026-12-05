@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { cellId, cells, checkPlan, order } from './plan.ts';
@@ -30,5 +30,16 @@ test('both CLI aliases work without a database and print the whole schedule', ()
     assert.equal(output.seed, 1394);
     assert.equal(output.permutations.length, 3);
     assert.match(output.duration, /6–7 h/);
+  }
+});
+
+test('Stage S accepts decision tails as a pair of positive integers', () => {
+  const args = [fileURLToPath(new URL('./run.ts', import.meta.url)), '--stage-s', '--dry-run'];
+  const valid = spawnSync(process.execPath, [...args, '--decision-tails=1500,116001'], {encoding: 'utf8'});
+  assert.equal(valid.status, 0, valid.stderr);
+  for (const value of ['', '1500', '0,1500', '-1,1500', '1.5,1500', '1500,9007199254740993']) {
+    const invalid = spawnSync(process.execPath, [...args, `--decision-tails=${value}`], {encoding: 'utf8'});
+    assert.equal(invalid.status, 1, value);
+    assert.match(invalid.stderr, /with two positive integers/);
   }
 });

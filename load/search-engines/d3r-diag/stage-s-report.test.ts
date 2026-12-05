@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { cellId } from './plan.ts';
+import { cellId, type Cell } from './plan.ts';
 import type { CellRun } from './records.ts';
 import { stageSOrder, tails } from './stage-s-plan.ts';
 import { evaluateR1, interpolateGain, materialGain, stageSReport } from './stage-s-report.ts';
@@ -17,21 +17,59 @@ test('the schedule maps unsafe rows to distinct V1 cells alongside the fixed anc
   assert.throws(() => stageSOrder([{cell: 'M-L120-224-Vf', risk: 'NOT EVALUATED'}]), /Missing #1395 risk/);
 });
 
-test('warmMs uses cycle medians and warmSamples describes the pooled measurements', () => {
-  const [[cell]] = stageSOrder([]);
+function productionRuns(cell: Cell, phase: CellRun['phase'], sampleTimes: number[][]): CellRun[] {
   const blocks = {read: 0, hit: 0};
   const stats = {termHeap: blocks, termIndex: blocks, messageHeap: blocks, messageIndexes: blocks, sharedRead: 0};
   const datum = {id: cell.query, scope: cell.scope, tokens: [], grams: [], ranked: [], counts: {},
     chosen: {}, saturated: 0, matches: 0};
-  const runs = [1, 2, 3].map((cycle): CellRun => ({
-    cell, datum, cycle, phase: 'S-0', block: 'P', wallMs: 0,
-    data: {production: [10, cycle, cycle, 100].map(ms => ({ms, outcome: 'completed', wallMs: ms, stats})),
+  return sampleTimes.map((times, index) => ({
+    cell, datum, cycle: index + 1, phase, block: 'P', wallMs: 0,
+    data: {production: times.map(ms => ({ms, outcome: 'completed', wallMs: ms, stats})),
       warmOff: [], warmOn: undefined, cold: undefined, selection: undefined,
       postmaster: '', prepared: {generic: 4, custom: 0}},
   }));
+}
+
+test('warmMs uses cycle medians and warmSamples describes the pooled measurements', () => {
+  const [[cell]] = stageSOrder([]);
+  const runs = productionRuns(cell, 'S-0', [1, 2, 3].map(cycle => [10, cycle, cycle, 100]));
   const [zero] = stageSReport([cell], runs, new Map()).cells[0].levels;
   assert.equal(zero.warmMs, 2);
   assert.deepEqual(zero.warmSamples, {min: 1, median: 3, max: 100});
+});
+
+test('the report interpolates cold and warm gains at both decision tails for every cell', () => {
+  const [cells] = stageSOrder([]);
+  const runs = cells.flatMap((cell, index) => tails.flatMap((tail, level) => {
+    const cold = 100 + 20 * level * (index + 1);
+    const warm = 20 + 4 * level * (index + 1);
+    return productionRuns(cell, `S-${tail}`, Array.from({length: 3}, () => [cold, warm, warm, warm]));
+  }));
+  const decisionTails = {T_D0: 1500, T_candidate: 10500};
+  const report = stageSReport(cells, runs, new Map(), decisionTails);
+  assert.deepEqual(report.decisionTails, decisionTails);
+  assert.deepEqual(report.cells.map(row => row.decisionGains), cells.map((_, index) => ({
+    T_D0: {coldMs: 10 * (index + 1), warmMs: 2 * (index + 1)},
+    T_candidate: {coldMs: 30 * (index + 1), warmMs: 6 * (index + 1)},
+  })));
+  assert.equal(report.r1, stageSReport(cells, runs, new Map()).r1);
+});
+
+test('the report marks out-of-range decision tails NOT DECIDABLE', () => {
+  const [[cell]] = stageSOrder([]);
+  const runs = [
+    ...productionRuns(cell, 'S-0', Array.from({length: 3}, () => [100, 20, 20, 20])),
+    ...productionRuns(cell, 'S-3000', Array.from({length: 3}, () => [120, 24, 24, 24])),
+  ];
+  const report = stageSReport([cell], runs, new Map(), {T_D0: 1500, T_candidate: 116001});
+  assert.deepEqual(report.cells[0].decisionGains, {T_D0: {coldMs: 10, warmMs: 2}, T_candidate: 'NOT DECIDABLE'});
+});
+
+test('the report records absent decision tails without selecting defaults', () => {
+  const [cells] = stageSOrder([]);
+  const report = stageSReport(cells, [], new Map());
+  assert.equal(report.decisionTails, 'decision tails not given');
+  assert.ok(report.cells.every(row => row.decisionGains === undefined));
 });
 
 test('g(T) interpolates in range and does not extrapolate or fill a missing timing', () => {

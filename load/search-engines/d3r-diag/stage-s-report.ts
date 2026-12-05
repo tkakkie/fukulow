@@ -6,6 +6,7 @@ import { risk, type Risk } from './verdict-1395.ts';
 
 type Timing = {coldMs: number | null; warmMs: number | null};
 type Point = {tail: Tail; gain: Timing};
+export type DecisionTails = {T_D0: number; T_candidate: number};
 const difference = (value: number | null, base: number | null) => value === null || base === null ? null : value - base;
 
 function slope(left: Point, right: Point) {
@@ -62,7 +63,8 @@ function metrics(runs: CellRun[]) {
     timeouts: summary.timeouts, risk: risk(summary.cold, summary.warm, !!summary.timeouts.length), diagnostics};
 }
 
-export function stageSReport(cells: Cell[], measured: CellRun[], baseline: ReadonlyMap<string, CellRun[]>) {
+export function stageSReport(cells: Cell[], measured: CellRun[], baseline: ReadonlyMap<string, CellRun[]>,
+  decisionTails?: DecisionTails) {
   const rows = cells.map(cell => {
     const id = cellId(cell);
     const samples = measured.filter(record => cellId(record.cell) === id);
@@ -75,10 +77,16 @@ export function stageSReport(cells: Cell[], measured: CellRun[], baseline: Reado
     const interpolation = levels.slice(1).map((right, index) => ({
       from: levels[index].tail, to: right.tail, slopeMsPerSend: slope(levels[index], right),
     }));
-    return {cell: id, levels, interpolation, fixtureReference: {tail: fixtureTail, ...metrics(baseline.get(id) ?? [])}};
+    const decisionGains = decisionTails && {
+      T_D0: interpolateGain(levels, decisionTails.T_D0),
+      T_candidate: interpolateGain(levels, decisionTails.T_candidate),
+    };
+    return {cell: id, levels, interpolation, decisionGains,
+      fixtureReference: {tail: fixtureTail, ...metrics(baseline.get(id) ?? [])}};
   });
   const r1 = evaluateR1(rows.flatMap(row => row.levels.flatMap(level => level.material ? [level.material.result] : [])));
   return {label: 'DIAGNOSTIC', status: 'completed', evidence: false, cells: rows,
+    decisionTails: decisionTails ?? 'decision tails not given',
     interpolation: 'Linear between the four measured clone levels. Outside the measured range is NOT DECIDABLE.',
     r1, recommendation: r1 === 'EARLY REJECT D' ? 'do nothing' : null};
 }
