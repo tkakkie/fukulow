@@ -23,3 +23,17 @@ test('rejects overlapping checkpoint, autovacuum, autoanalyze or missing logs', 
   ] as const) assert.equal(judgeMaintenance('shared-refill', block, [entry]).status, 'INVALID');
   assert.equal(judgeMaintenance('shared-refill', block, null).status, 'INVALID');
 });
+
+test('rejects overlapping maintenance on relations read by timed support SQL', () => {
+  const watermark = { kind: 'autovacuum', relation: 'public.channel_message_sequences', startMs: 105, endMs: 115 } as const;
+  const session = { ...watermark, kind: 'autoanalyze', relation: 'public.account_sessions' } as const;
+  const accounts = { ...session, relation: 'public.accounts' };
+  for (const surface of ['rest-50', 'rest-200'] as const) {
+    assert.equal(judgeMaintenance(surface, block, [watermark]).status, 'INVALID');
+    assert.equal(judgeMaintenance(surface, block, [session]).status, 'INVALID');
+    assert.equal(judgeMaintenance(surface, block, [accounts]).status, 'PASS');
+  }
+  assert.equal(judgeMaintenance('websocket', block, [watermark]).status, 'INVALID');
+  assert.equal(judgeMaintenance('websocket', block, [session]).status, 'PASS');
+  assert.equal(judgeMaintenance('shared-refill', block, [watermark, session]).status, 'PASS');
+});

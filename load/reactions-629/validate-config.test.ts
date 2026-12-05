@@ -22,3 +22,42 @@ test('rejects a drift in blocks, cell a, reactor points, budgets or D6 settings'
     [{ ...config, reclaim: { ...reclaim, sweep: { ...reclaim.sweep, minimumComplete: 2 } } }, /B7 sweep/],
   ] as const) assert.match(validateConfig(candidate).join('\n'), error);
 });
+
+test('requires reset fields, target statements, purger statements and qualified target relations', () => {
+  const { replay } = config;
+  const { observer } = replay;
+  for (const patch of [
+    { entryResetFields: ['stats_since', 'calls'] },
+    { globalResetFields: observer.globalResetFields.slice(1) },
+    { statements: { ...observer.statements, websocket: { ...observer.statements.websocket, target: [] } } },
+    { purgerStatements: { ...observer.purgerStatements, A: [] } },
+    { purgerStatements: { ...observer.purgerStatements, B: [] } },
+    { targetRelations: { ...observer.targetRelations, 'rest-50': [] } },
+    { targetRelations: { ...observer.targetRelations, 'rest-200': ['messages'] } },
+  ]) {
+    assert.match(validateConfig({ ...config, replay: { ...replay, observer: { ...observer, ...patch } } }).join('\n'), /B3–B5/);
+  }
+});
+
+test('requires positive integer calls per page in both target and support SQL', () => {
+  const { replay } = config;
+  const { observer } = replay;
+  const { websocket } = observer.statements;
+  for (const group of ['target', 'support'] as const) {
+    for (const callsPerPage of [0, -1, 1.5]) {
+      const statements = {
+        ...observer.statements,
+        websocket: { ...websocket, [group]: [{ ...websocket[group][0], callsPerPage }, ...websocket[group].slice(1)] },
+      };
+      assert.match(validateConfig({ ...config, replay: { ...replay, observer: { ...observer, statements } } }).join('\n'), /B3–B5/);
+    }
+  }
+});
+
+test('requires the preregistered reclaim sample and comparison rules', () => {
+  const { reclaim } = config;
+  for (const patch of [{ sample: 'rows only' }, { compare: 'compare only to the baseline' }]) {
+    const sweep = { ...reclaim.sweep, ...patch };
+    assert.match(validateConfig({ ...config, reclaim: { ...reclaim, sweep } }).join('\n'), /B7 sweep/);
+  }
+});

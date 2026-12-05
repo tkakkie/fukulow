@@ -51,10 +51,13 @@ export const purgerStatements = {
 } as const;
 
 const pageRelations = ['public.messages', 'public.channel_log', 'public.message_mentions',
-  'public.users', 'public.organizations', 'public.message_reaction_counts'] as const;
+  'public.users', 'public.organizations', 'public.message_reaction_counts',
+  'public.channels', 'public.channel_members'] as const;
+const watermarkRelations = [...pageRelations, 'public.channel_message_sequences'] as const;
+const restRelations = [...watermarkRelations, 'public.account_sessions'] as const;
 export const targetRelations = {
-  'rest-50': [...pageRelations, 'public.channels', 'public.channel_members'],
-  'rest-200': [...pageRelations, 'public.channels', 'public.channel_members'],
-  websocket: [...pageRelations, 'public.channels', 'public.channel_members'],
-  'shared-refill': [...pageRelations, 'public.channels', 'public.channel_members'],
+  'rest-50': restRelations,
+  'rest-200': restRelations,
+  websocket: watermarkRelations,
+  'shared-refill': pageRelations,
 } as const;

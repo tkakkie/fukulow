@@ -9,7 +9,7 @@ node --test load/reactions-629/*.test.ts
 ```
 
 The maintainer approves this config before P-R3 or P-R6 runs. Each run needs its own go.
-The seeds, expanded cursor schedule, warm-up counts, refill subscriber set size, deleted Message distribution Organization mix and sampling per Channel case are proposed.
+The seeds, expanded cursor schedule, warm-up counts, refill subscriber set size, deleted Message distribution, Organization mix and sampling per Channel case are proposed.
 
 The future harness resolves each statement source to its full observer key for the pinned arm before timing. PostgreSQL assigns these keys on the arm's instance. The harness records the bindings with the fixture checksums, samples raw requests, takes observer snapshots around timed blocks, and captures logged maintenance intervals. WebSocket handshakes, discarded warm-ups and the psql pass take place outside those brackets. The statement judge counts page and support calls by key. Purger deltas are recorded separately. Other statements with shared-buffer activity invalidate the bracket.
 

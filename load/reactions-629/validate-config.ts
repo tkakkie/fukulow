@@ -57,14 +57,23 @@ export function validateConfig(candidate: Widen<typeof config> = config): string
       !Number.isSafeInteger(replay.sharedRefillSubscribers) || replay.sharedRefillSubscribers <= 0 ||
       replay.sharedRefillSubscribers > data.members) errors.push('Invalid reader, warm-up or subscriber counts');
 
+  const observedSurfaces = Object.keys(surfaces) as (keyof typeof surfaces)[];
   if (!isDeepStrictEqual(observer.key, ['dbid', 'userid', 'toplevel', 'queryid']) ||
       observer.bracket !== 'timed requests only' || !observer.harnessRoleExclusive || !observer.resetFunctionsObserverOnlyDuringBlocks ||
       !observer.maintenanceCountersRequireResetTimestamp ||
-      !isDeepStrictEqual(observer.entryResetFields, config.replay.observer.entryResetFields) ||
-      !isDeepStrictEqual(observer.globalResetFields, config.replay.observer.globalResetFields) ||
-      !isDeepStrictEqual(observer.statements, config.replay.observer.statements) ||
-      !isDeepStrictEqual(observer.purgerStatements, config.replay.observer.purgerStatements) ||
-      !isDeepStrictEqual(observer.targetRelations, config.replay.observer.targetRelations) ||
+      !isDeepStrictEqual(observer.entryResetFields, ['stats_since', 'calls', 'buffer counters']) ||
+      !isDeepStrictEqual(observer.globalResetFields, [
+        'pg_stat_statements_info.stats_reset', 'pg_stat_statements_info.dealloc', 'pg_stat_database.stats_reset',
+      ]) || observedSurfaces.some(surface => {
+        const statements = observer.statements[surface];
+        return !statements?.target.length || [...statements.target, ...statements.support].some(statement =>
+          !statement.sql.trim() || !Number.isSafeInteger(statement.callsPerPage) || statement.callsPerPage <= 0);
+      }) || [observer.purgerStatements.A, observer.purgerStatements.B].some(statements =>
+        !statements?.length || statements.some(sql => !sql.trim())) ||
+      observedSurfaces.some(surface => {
+        const relations = observer.targetRelations[surface];
+        return !relations?.length || relations.some(relation => !/^\w+\.\w+$/.test(relation));
+      }) ||
       replay.database.rls !== 'runtime role' || replay.database.jit !== 'off' ||
       replay.database.statementTimeoutSeconds !== 10 ||
       !isDeepStrictEqual(replay.database.prepareEachCell, ['analyze', 'checkpoint', 'idle']) ||
@@ -100,9 +109,13 @@ export function validateConfig(candidate: Widen<typeof config> = config): string
       !reclaim.seed.value.trim() || reclaim.seed.expiryDays !== 7 || reclaim.seed.startOffsetSeconds !== 0 ||
       reclaim.seed.endOffsetSecondsExclusive !== reclaim.durationSeconds) errors.push('D6 workload or seeded expirations are inconsistent');
 
-  if (!isDeepStrictEqual(reclaim.sweep, config.reclaim.sweep) || reclaim.sweep.minimumComplete !== 3 ||
-      reclaim.sweep.baseline !== 1 || reclaim.sweep.emptyAge !== 0 || reclaim.sweep.totalAge !== 'max' ||
-      reclaim.sweep.visitOutcome !== 'server purge result') errors.push('B7 sweep rules differ from the Issue');
+  const { sweep } = reclaim;
+  if (sweep.minimumComplete !== 3 || sweep.baseline !== 1 || sweep.emptyAge !== 0 || sweep.totalAge !== 'max' ||
+      sweep.visitOutcome !== 'server purge result' ||
+      sweep.sample !== 'expired-but-present rows and age beyond expiry per Organization and total at sweep end' ||
+      sweep.compare !== 'rows and oldest expired age nonincreasing relative to previous complete sweep') {
+    errors.push('B7 sweep rules differ from the Issue');
+  }
   if (!candidate.approvalRequiredBeforeRun || !candidate.freshGoForEachRun) errors.push('Maintainer approval and a fresh go are required');
 
   return errors;

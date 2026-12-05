@@ -24,8 +24,10 @@ export function judgeBudgets(comparison: CellComparison, evidence: EveryCell) {
     if (![actual, limit].every(value => Number.isFinite(value) && value >= 0)) missing.push(metric);
     else if (actual > limit) failed.push(metric);
   };
-  const relative = (metric: string, actual: number, baseline: number, percent: number) =>
-    check(metric, actual, baseline * (percent / 100));
+  const relative = (metric: string, actual: number, baseline: number, percent: number) => {
+    if (!(baseline > 0)) missing.push(metric);
+    else check(metric, actual, baseline * (percent / 100));
+  };
 
   if (evidence.timelineReaders !== budgets.every.timelineReaders) missing.push('timeline reader count');
   check('timeline p95', evidence.timelineP95Ms, budgets.every.timelineP95Ms);

@@ -45,3 +45,12 @@ test('cell e uses cell c as its reference, and every cell has the same independe
   }
   assert.equal(judgeBudgets(compare, { ...evidence, timelineReaders: 3 }).status, 'INVALID');
 });
+
+test('relative budgets mark non-positive latency and buffer baselines as missing', () => {
+  for (const baseline of [0, -1]) {
+    const cost = { p95: 0, buffersPerPage: 0 };
+    assert.deepEqual(judgeBudgets({
+      cell: 'e', hot: cost, distinct: { p95: baseline, buffersPerPage: baseline },
+    }, evidence), { status: 'INVALID', missing: ['p95', 'buffers per page'], failed: [] });
+  }
+});
