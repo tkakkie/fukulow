@@ -1,5 +1,6 @@
 import type { CDPSession, Page, Request } from '@playwright/test'
 import { isStartupRequest, startupNow as now, type ProxyEvidence } from './first-paint-startup-fault.ts'
+import { listAndTimelineRead } from './first-paint-startup-observation.ts'
 import { classifyStartupPath, type StartupFetch } from './first-paint-startup-path.ts'
 
 export type StartupReadAbort = { path: string; method: string; atMs: number }
@@ -10,7 +11,7 @@ const requestPath = (request: Request) => {
 }
 
 function startupRead(path: string, method: string) {
-  const match = /^\/api\/v1\/orgs\/[^/]+\/(startup|me|channels|message-authors|channels\/[^/]+\/timeline)(?:\?|$)/.exec(path)
+  const match = /^\/api\/v1\/orgs\/[^/]+\/(startup|initial-timeline|me|channels|message-authors|channels\/[^/]+\/timeline)(?:\?|$)/.exec(path)
   if (!match) return null
   const read = match[1].endsWith('/timeline') ? 'timeline' : match[1]
   return method === (read === 'message-authors' ? 'POST' : 'GET') ? read : null
@@ -61,6 +62,24 @@ export function observeStartupRequests(page: Page, cdp: CDPSession) {
     beginTeardown() { active = false },
     observeReadAbort(abort: StartupReadAbort) {
       if (active && startupRead(abort.path, abort.method)) readAborts.push(abort)
+    },
+    observedReads(timeOrigin: number, fetches: StartupFetch[]) {
+      const aborts = readAborts.concat(fetches.flatMap(({ path, signalAbortedAtMs }) =>
+        signalAbortedAtMs === null ? [] : [{ path, method: 'GET', atMs: signalAbortedAtMs }]))
+      const matched = new Set<StartupReadAbort>()
+      return [...entries].flatMap(([request, entry]) => {
+        const path = requestPath(request)
+        if (!listAndTimelineRead(path, request.method())) return []
+        const startMs = entry.start - timeOrigin
+        const match = aborts.find((abort) => !matched.has(abort) && abort.path === path && abort.atMs >= startMs - 5 &&
+          (entry.end === null || abort.atMs <= entry.end - timeOrigin + 5))
+        if (match) matched.add(match)
+        return [{
+          path, startMs, readId: request.headers()['x-fukulow-read-id'] ?? null,
+          headersMs: entry.receivedAt === null ? null : entry.receivedAt - timeOrigin,
+          endMs: entry.end === null ? null : entry.end - timeOrigin, abortedMs: match?.atMs ?? null,
+        }]
+      })
     },
     finish(
       transport: ProxyEvidence, fetches: StartupFetch[], documentUrl: string,

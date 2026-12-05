@@ -9,7 +9,10 @@ import { observeStartupRequests, type StartupReadAbort } from './first-paint-sta
 import type { AppliedProfile } from './first-paint-startup-treatment.ts'
 import { screenSequence, STARTUP_REACH_CAP_MS, startupScreenScript, type ObservedAsset, type ScreenSample } from './first-paint-startup-screen.ts'
 
-export type StartupArm = 'A' | 'B'
+import type { StartupArm } from './first-paint-startup-plan.ts'
+import { followupEnd, startupObservation, startupObservationScript, type StartupMark } from './first-paint-startup-observation.ts'
+
+export type { StartupArm } from './first-paint-startup-plan.ts'
 
 export async function captureStartupNavigation(options: {
   page: Page
@@ -20,11 +23,13 @@ export async function captureStartupNavigation(options: {
   screenshotPrefix: string
   proxy: { beginNavigation(): { beginTeardown(): void; end(): ProxyEvidence } }
   appliedProfile: AppliedProfile
+  observationArm?: StartupArm
 }) {
   const { page, cdp } = options
   const requests = observeStartupRequests(page, cdp)
   const samples: ScreenSample[] = []
   const assets: ObservedAsset[] = []
+  const marks: StartupMark[] = []
   const fetches = new Map<number, StartupFetch>()
   let wasmInitResolved: number | undefined
   let wsSubscribedMs: number | null = null
@@ -112,6 +117,26 @@ export async function captureStartupNavigation(options: {
     if (frameSample.timelineVisibleMs !== null) finish(frameSample.timelineVisibleMs)
   })
   await page.addInitScript(startupScreenScript())
+  if (options.observationArm) {
+    await page.exposeBinding('__fpStartupMarks', ({ frame }, entries: StartupMark[]) => {
+      if (frame === page.mainFrame() && !tearingDown) marks.push(...entries)
+    })
+    await page.addInitScript(startupObservationScript(options.observationArm))
+  }
+
+  function observationAt(timeOrigin: number, cutoffMs: number) {
+    return startupObservation(options.observationArm!, cutoffMs, marks, requests.observedReads(timeOrigin, [...fetches.values()]))
+  }
+
+  async function observeAfterTimeline(timeOrigin: number, timelineMs: number) {
+    const deadline = followupEnd(timelineMs)
+    while (!disconnect) {
+      const remainingMs = deadline - (now() - timeOrigin)
+      if (remainingMs <= 0) break
+      await delay(Math.min(50, remainingMs))
+    }
+    return observationAt(timeOrigin, deadline)
+  }
 
   const navigation = options.proxy.beginNavigation()
   start = now()
@@ -124,12 +149,22 @@ export async function captureStartupNavigation(options: {
   let screenshots: Awaited<typeof shots[number]>[]
   let timeOrigin: number
   let endMs: number
+  let observation: ReturnType<typeof observationAt> | null = null
   try {
     await completion
     clearTimeout(cap)
     if (disconnect) throw new Error(disconnect)
     timeOrigin = samples[0]?.timeOrigin ?? start
     endMs = metrics.timelineVisibleMs ?? STARTUP_REACH_CAP_MS
+    if (options.observationArm) {
+      observation = metrics.timelineVisibleMs === null ? observationAt(timeOrigin, endMs) :
+        await observeAfterTimeline(timeOrigin, metrics.timelineVisibleMs)
+    }
+    if (observation) {
+      // The fixed screenshot schedule may extend past the observation cutoff.
+      requests.beginTeardown()
+      navigation.beginTeardown()
+    }
     screenshots = await Promise.all(shots)
     if (disconnect) throw new Error(disconnect)
   } finally {
@@ -161,7 +196,7 @@ export async function captureStartupNavigation(options: {
       .map(({ requestedAt, ...shot }) => ({ ...shot, requestedAtMs: requestedAt - start })),
     assets: assets.filter(({ responseEndMs }) => responseEndMs <= STARTUP_REACH_CAP_MS)
       .map(({ responseEndMs: _, ...asset }) => asset),
-    wsSubscribedMs, appliedProfile: options.appliedProfile,
+    observation, wsSubscribedMs, appliedProfile: options.appliedProfile,
     ...requestEvidence, ...transport, navigationError,
   }
 }

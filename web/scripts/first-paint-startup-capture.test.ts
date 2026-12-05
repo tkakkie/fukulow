@@ -6,6 +6,7 @@ import { scoreStartupNavigation } from './first-paint-startup-outcome.ts'
 import type { StartupFetch } from './first-paint-startup-path.ts'
 import type { ProxyEvidence, ProxyRequest, StartupFault } from './first-paint-startup-fault.ts'
 import type { StartupReadAbort } from './first-paint-startup-requests.ts'
+import { CHANNEL_READ_MARK, STARTUP_LIST_VISIBLE, STARTUP_SOCKET_READY, type StartupMark } from './first-paint-startup-observation.ts'
 import type { ScreenSample } from './first-paint-startup-screen.ts'
 import { withScenarioProbeGlobals } from './first-paint-scenarios-test-helpers.ts'
 import { installFirstPaintProbe } from './first-paint.ts'
@@ -15,17 +16,18 @@ vi.mock('node:timers/promises', () => ({
   setTimeout: (ms: number, value: unknown) => new Promise((resolve) => setTimeout(() => resolve(value), ms)),
 }))
 
-function request(read: string, method = 'GET', org = 'a') {
+function request(read: string, method = 'GET', org = 'a', headers = {}) {
   return {
     url: () => `https://example.test/api/v1/orgs/${org}/${read}`,
     method: () => method,
+    headers: () => headers,
     timing: () => ({ responseEnd: -1 }),
     failure: () => ({ errorText: 'net::ERR_FAILED' }),
     isNavigationRequest: () => false,
   }
 }
 
-async function fixture(makeEvidence?: (timeOrigin: number) => ProxyEvidence) {
+async function fixture(makeEvidence?: (timeOrigin: number) => ProxyEvidence, observationArm?: 'A′') {
   vi.useFakeTimers()
   const frame = {}
   const bindings = new Map()
@@ -46,7 +48,7 @@ async function fixture(makeEvidence?: (timeOrigin: number) => ProxyEvidence) {
   }) }
   const result = captureStartupNavigation({
     page: page as unknown as Page, cdp: cdp as unknown as CDPSession, url: 'https://example.test/',
-    output: '', screenshotPrefix: 'nav', run: 1, proxy, appliedProfile: null,
+    output: '', screenshotPrefix: 'nav', run: 1, proxy, appliedProfile: null, observationArm,
   })
   await vi.advanceTimersByTimeAsync(0)
   bindings.get('__fpStartupAssets')({ frame }, assets)
@@ -55,6 +57,7 @@ async function fixture(makeEvidence?: (timeOrigin: number) => ProxyEvidence) {
     observeFetch: (fetch: StartupFetch) => bindings.get('__fpStartupRead')({ frame }, 0, fetch),
     observeReadAbort: (abort: StartupReadAbort) => bindings.get('__fpStartupReadAbort')({ frame }, abort),
     markWasmInit: (ms: number) => bindings.get('__fpStartupWasmInit')({ frame }, ms),
+    marks: (entries: StartupMark[]) => bindings.get('__fpStartupMarks')({ frame }, entries),
     paint: (ms: number) => bindings.get('__fpStartupFcp')({ frame }, ms),
     sample: (atMs: number, state: ScreenSample['state'], timelineVisibleMs: number | null = null) =>
       bindings.get('__fpStartupSample')({ frame }, { timeOrigin, atMs, state, timelineVisibleMs }),
@@ -314,4 +317,49 @@ it.each([
       ? { validityFailures: ['browser_proxy_transport'], productOutcomes: [] }
       : { validityFailures: [], productOutcomes: ['never-reached', 'error'] },
   )
+})
+
+it('keeps first Timeline timing and request counts while capturing the completed A11 read after it', async () => {
+  const { page, result, sample, marks, beginTeardown } = await fixture(undefined, 'A′')
+  sample(0, 'loading')
+  await vi.advanceTimersByTimeAsync(100)
+  sample(100, 'timeline', 100)
+  await vi.advanceTimersByTimeAsync(200)
+  expect(beginTeardown).not.toHaveBeenCalled()
+  marks([
+    { name: STARTUP_LIST_VISIBLE, atMs: 250, id: null, reasons: [] },
+    { name: STARTUP_SOCKET_READY, atMs: 270, id: null, reasons: [] },
+    { name: CHANNEL_READ_MARK, atMs: 298, id: 'ch-1', reasons: ['reconcile'] },
+  ])
+  const channels = request('channels', 'GET', 'a', { 'x-fukulow-read-id': 'ch-1' })
+  page.emit('request', channels)
+  await vi.advanceTimersByTimeAsync(100)
+  expect(beginTeardown).not.toHaveBeenCalled()
+  page.emit('response', { request: () => channels, status: () => 200 })
+  page.emit('requestfinished', channels)
+  await vi.advanceTimersByTimeAsync(11_699)
+  expect(beginTeardown).not.toHaveBeenCalled()
+  marks([{ name: CHANNEL_READ_MARK, atMs: 12_099, id: 'ch-2', reasons: ['reconcile'] }])
+  page.emit('request', request('channels', 'GET', 'a', { 'x-fukulow-read-id': 'ch-2' }))
+  await vi.advanceTimersByTimeAsync(1)
+  expect(beginTeardown).toHaveBeenCalled()
+  expect(await result).toMatchObject({
+    timelineVisibleMs: 100, observationEndMs: 100, requestCountBeforeTimelineOrCap: 0,
+    observation: { cutoffMs: 12_100, listVisibleMs: 250, socketReadyMs: 270, reconcileEndMs: 400,
+      requests: [
+        { readId: 'ch-1', postReadyReconcile: true, endMs: 400 },
+        { readId: 'ch-2', postReadyReconcile: true, startMs: 12_099, endMs: null },
+      ] },
+  })
+})
+
+it('ends staged observation exactly twelve seconds after first Timeline when Ready remains absent', async () => {
+  const { result, sample, beginTeardown } = await fixture(undefined, 'A′')
+  sample(0, 'loading')
+  await vi.advanceTimersByTimeAsync(100)
+  sample(100, 'timeline', 100)
+  await vi.advanceTimersByTimeAsync(11_999)
+  expect(beginTeardown).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(1)
+  expect(await result).toMatchObject({ timelineVisibleMs: 100, observation: { cutoffMs: 12_100, socketReadyMs: null } })
 })

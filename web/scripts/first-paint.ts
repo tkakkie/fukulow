@@ -14,7 +14,8 @@ import { applyChannelFirstVisitSetup, verifyChannelFirstVisitSetup } from './fir
 import { formatFirstVisitBodyBytesMarkdown } from './first-paint-channel-first-visit-sizes.ts'
 import { collectAccessSwitchBackCells, validateAccessSwitchBackConfig } from './first-paint-switch-back-cells.ts'
 import { WASM_INIT_MARK, wasmInitDuration } from './first-paint-startup-init.ts'
-import { collectStartupFaultCells, primeStartupCache, startupCaptureConfig } from './first-paint-startup-cells.ts'
+import { primeStartupCache, startupCaptureConfig } from './first-paint-startup-cells.ts'
+import { runStartupCapture } from './first-paint-startup-worker.ts'
 import { startStartupProxy } from './first-paint-startup-fault.ts'
 import type { StartupFetch } from './first-paint-startup-path.ts'
 import type { StartupReadAbort } from './first-paint-startup-requests.ts'
@@ -1004,9 +1005,10 @@ export function installFirstPaintProbe({
         if (state.wsOpenMs === null) state.wsOpenMs = performance.now()
       })
       this.addEventListener('message', (ev) => {
-        if (typeof ev.data === 'string' && (trackAccessRefresh || state.wsSubscribedMs === null)) {
+        if (typeof ev.data === 'string' && (notifyStartupTimeline || trackAccessRefresh || state.wsSubscribedMs === null)) {
           try {
             const parsed = JSON.parse(ev.data) as { type?: string; channel_id?: string }
+            if (notifyStartupTimeline && parsed.type === 'activity_ready') performance.mark('first-paint:activity-ready')
             if (trackAccessRefresh && (parsed.type === 'activity_ready' || parsed.type === 'activity_reset' ||
                 parsed.type === 'members_changed')) state.lastRoleInvalidationMs = performance.now()
             if (
@@ -1537,7 +1539,7 @@ async function main(pilot?: PaintPilot): Promise<void> {
 
       // Trust Caddy's ephemeral SPKI at the CertVerifier layer so Chromium's HTTP disk cache
       // stores immutable static assets just like a production CA-signed deployment.
-      const startupProxy = startupCapture ? await startStartupProxy(new URL(baseUrl), startupCapture.fault) : undefined
+      const startupProxy = startupCapture ? await startStartupProxy(new URL(baseUrl), startupCapture.fault, startupCapture.target) : undefined
       const browser = await chromium.launch({
         headless: true,
         args: [`--ignore-certificate-errors-spki-list=${startupProxy?.spkiHash ?? spkiHashes.join(',')}`,
@@ -1639,7 +1641,7 @@ async function main(pilot?: PaintPilot): Promise<void> {
 
         const resultsPath = join(outDir, 'results.json')
         if (startupCapture && startupProxy) {
-          const results = await collectStartupFaultCells({
+          await runStartupCapture({
             config: startupCapture, paths, profiles: networkProfiles, browser,
             contextOptions: { viewport, storageState }, proxy: startupProxy, output: outDir, runsPerCell,
             prime: (context, path, network) => primeStartupCache(context, `${navigationOrigin}${path}`,
@@ -1650,9 +1652,7 @@ async function main(pilot?: PaintPilot): Promise<void> {
               })
               return configurePageNetwork(page.context(), page, 'warm', network)
             },
-          })
-          writeFileSync(resultsPath, JSON.stringify({ ...reportEnvelope, baseUrl: navigationOrigin, ...results }, null, 2))
-          console.log(`Saved full measurement results to ${resultsPath}`)
+          }, resultsPath, { ...reportEnvelope, baseUrl: navigationOrigin })
           return
         }
 
