@@ -27,8 +27,8 @@ export function incompleteRequest(request: RequestOutcome): boolean {
   } else {
     const succeeded = request.surface === 'shared-refill' ? request.sqlSucceeded : request.status === 200;
     if (!succeeded || !Number.isSafeInteger(request.requested) || request.requested <= 0 ||
-        !Number.isSafeInteger(request.throughSeq) || request.throughSeq < 0) return true;
-    expected = Math.min(request.requested, Math.max(0, request.throughSeq - request.afterSeq));
+        !Number.isSafeInteger(request.throughSeq) || request.throughSeq < request.afterSeq) return true;
+    expected = Math.min(request.requested, request.throughSeq - request.afterSeq);
   }
 
   return request.positions.length !== expected ||

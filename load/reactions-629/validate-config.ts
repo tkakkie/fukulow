@@ -2,6 +2,8 @@ import { isDeepStrictEqual } from 'node:util';
 import { fixture, partC } from '../slice5/config.ts';
 import { config } from './config.ts';
 
+const preregisteredSeed = 'PREREG-629-v1';
+
 type Widen<T> = T extends boolean ? boolean : T extends number ? number : T extends string ? string
   : T extends readonly (infer Item)[] ? readonly Widen<Item>[] : { [K in keyof T]: Widen<T[K]> };
 
@@ -17,8 +19,8 @@ export function validateConfig(candidate: Widen<typeof config> = config): string
       cells.a.reactionFraction !== 0 || cells.a.overlayPositions !== 0) errors.push('Cell a must use the unchanged #515 fixture');
 
   if (data.expansion.members !== 20_000 || !data.expansion.sameInBothArmsAllBlocksAndDPoints ||
-      !data.expansion.recordChecksum || !data.expansion.seed.trim() ||
-      !data.reactionOverlay.seed.trim() || !data.reactionOverlay.recordChecksum ||
+      !data.expansion.recordChecksum || data.expansion.seed !== preregisteredSeed ||
+      data.reactionOverlay.seed !== preregisteredSeed || !data.reactionOverlay.recordChecksum ||
       !data.creationOverlay.sameLengthAndSeedAsA || !data.creationOverlay.recordChecksum ||
       Object.values(cells).slice(1).some(cell => !cell.expandMembers)) errors.push('D4 Member expansion or matched overlays are inconsistent');
 
@@ -42,20 +44,14 @@ export function validateConfig(candidate: Widen<typeof config> = config): string
       schedule.a.rest.window !== partC.recentWindow || schedule.a.rest.limit !== partC.limit ||
       schedule.a.websocketDepth !== partC.limit ||
       !isDeepStrictEqual(schedule.expanded.channels, fixture.replayChannels.map(channel => channel.name)) ||
-      !Object.entries(schedule.expanded.depths).every(([surface, depths]) => {
-        const limit = surfaces[surface as keyof typeof surfaces].limit;
-        return depths.length > 0 && depths.every(depth => Number.isSafeInteger(depth) && depth >= limit &&
-          depth <= Math.min(...[cells.b, cells.c, cells.d, cells.e].map(cell => cell.overlayPositions)) &&
-          (surface !== 'websocket' && surface !== 'shared-refill' || depth === limit));
-      }) || cells.c.overlayPositions !== cells.d.overlayPositions || cells.c.overlayPositions !== cells.e.overlayPositions ||
+      !isDeepStrictEqual(schedule.expanded.depths, { 'rest-50': [50], 'rest-200': [200], websocket: [50], 'shared-refill': [50] }) ||
+      ![cells.b, cells.c, cells.d, cells.e].every(cell => cell.overlayPositions >= surfaces['rest-200'].limit) ||
+      cells.c.overlayPositions !== cells.d.overlayPositions || cells.c.overlayPositions !== cells.e.overlayPositions ||
       surfaces['rest-50'].limit !== 50 || surfaces['rest-200'].limit !== 200 ||
       surfaces.websocket.limit !== 50 || surfaces['shared-refill'].limit !== 50 ||
       schedule.a.sharedRefillDepth !== surfaces['shared-refill'].limit) errors.push('Cursor schedule or page limits are inconsistent');
-  if (!Number.isSafeInteger(replay.readers) || replay.readers <= 0 ||
-      replay.timedRequestsPerBlock % replay.readers !== 0 ||
-      !Number.isSafeInteger(replay.discardedWarmupsPerReaderPerBlock) || replay.discardedWarmupsPerReaderPerBlock <= 0 ||
-      !Number.isSafeInteger(replay.sharedRefillSubscribers) || replay.sharedRefillSubscribers <= 0 ||
-      replay.sharedRefillSubscribers > data.members) errors.push('Invalid reader, warm-up or subscriber counts');
+  if (replay.readers !== 4 || replay.discardedWarmupsPerReaderPerBlock !== 10 ||
+      replay.sharedRefillSubscribers !== 4) errors.push('Invalid reader, warm-up or subscriber counts');
 
   const observedSurfaces = Object.keys(surfaces) as (keyof typeof surfaces)[];
   if (!isDeepStrictEqual(observer.key, ['dbid', 'userid', 'toplevel', 'queryid']) ||
@@ -101,13 +97,11 @@ export function validateConfig(candidate: Widen<typeof config> = config): string
 
   const orgs = reclaim.organizations;
   if (reclaim.durationSeconds !== 600 || reclaim.reactionsPerSecond !== 500 || reclaim.sendsPerSecond !== 2_000 ||
-      new Set(orgs.map(org => org.id)).size !== orgs.length || !orgs.some(org => org.active) || !orgs.some(org => !org.active) ||
-      orgs.some(org => !org.id.trim() || ![org.receiptsPerSecond, org.sendsPerSecond].every(rate =>
-        Number.isFinite(rate) && (org.active ? rate > 0 : rate === 0) && Number.isSafeInteger(rate * reclaim.durationSeconds))) ||
-      orgs.reduce((sum, org) => sum + org.receiptsPerSecond, 0) !== reclaim.reactionsPerSecond ||
-      orgs.reduce((sum, org) => sum + org.sendsPerSecond, 0) !== reclaim.sendsPerSecond ||
-      !reclaim.seed.value.trim() || reclaim.seed.expiryDays !== 7 || reclaim.seed.startOffsetSeconds !== 0 ||
-      reclaim.seed.endOffsetSecondsExclusive !== reclaim.durationSeconds) errors.push('D6 workload or seeded expirations are inconsistent');
+      orgs.length !== 20 || orgs.filter(org => org.active).length !== 4 || orgs.filter(org => !org.active).length !== 16 ||
+      new Set(orgs.map(org => org.id)).size !== orgs.length || orgs.some(org => !org.id.trim() ||
+        org.receiptsPerSecond !== (org.active ? 125 : 0) || org.sendsPerSecond !== (org.active ? 500 : 0)) ||
+      reclaim.seed.value !== preregisteredSeed || reclaim.seed.expiryDays !== 7 || reclaim.seed.startOffsetSeconds !== 0 ||
+      reclaim.seed.endOffsetSecondsExclusive !== 600) errors.push('D6 workload or seeded expirations are inconsistent');
 
   const { sweep } = reclaim;
   if (sweep.minimumComplete !== 3 || sweep.baseline !== 1 || sweep.emptyAge !== 0 || sweep.totalAge !== 'max' ||

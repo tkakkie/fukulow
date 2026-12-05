@@ -18,6 +18,13 @@ test('a short REST tail, exact WebSocket catch-up and full SQL refill are comple
   assert.deepEqual(judgeRequests([rest, websocket, refill]), { status: 'PASS', incomplete: [] });
 });
 
+test('successful REST and shared-refill pages reject regressed cursors but allow an empty tail', () => {
+  const pages = [rest, { ...rest, surface: 'rest-200', requested: 200 }, refill] as const;
+  const emptyTails = pages.map(page => ({ ...page, positions: [], throughSeq: page.afterSeq }));
+  const regressed = emptyTails.map(page => ({ ...page, throughSeq: page.afterSeq - 1 }));
+  assert.deepEqual(judgeRequests([...emptyTails, ...regressed]), { status: 'INVALID', incomplete: [3, 4, 5] });
+});
+
 test('any unsuccessful, short, missing, unhydrated or nonconsecutive request invalidates the cell', () => {
   const bad = [
     { ...rest, transportError: true },

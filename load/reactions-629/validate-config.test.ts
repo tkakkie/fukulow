@@ -23,6 +23,59 @@ test('rejects a drift in blocks, cell a, reactor points, budgets or D6 settings'
   ] as const) assert.match(validateConfig(candidate).join('\n'), error);
 });
 
+test('rejects drift in either replay fixture seed', () => {
+  const { replay } = config;
+  for (const field of ['expansion', 'reactionOverlay'] as const) {
+    const fixture = { ...replay.fixture, [field]: { ...replay.fixture[field], seed: 'PREREG-629-v2' } };
+    assert.match(validateConfig({ ...config, replay: { ...replay, fixture } }).join('\n'), /D4 Member expansion/, field);
+  }
+});
+
+test('rejects drift in each expanded cursor depth schedule', () => {
+  const { replay } = config;
+  const { cursorSchedule } = replay;
+  const { expanded } = cursorSchedule;
+  for (const [surface, depths] of [
+    ['rest-50', [51]],
+    ['rest-200', [200, 200]],
+    ['websocket', [50, 50]],
+    ['shared-refill', [50, 50]],
+  ] as const) {
+    const schedule = { ...cursorSchedule, expanded: { ...expanded, depths: { ...expanded.depths, [surface]: depths } } };
+    assert.match(validateConfig({ ...config, replay: { ...replay, cursorSchedule: schedule } }).join('\n'), /Cursor schedule/, surface);
+  }
+});
+
+for (const field of ['readers', 'discardedWarmupsPerReaderPerBlock', 'sharedRefillSubscribers'] as const) {
+  test(`rejects drift in ${field}`, () => {
+    const replay = { ...config.replay, [field]: 1 };
+    assert.match(validateConfig({ ...config, replay }).join('\n'), /reader, warm-up or subscriber counts/);
+  });
+}
+
+test('rejects drift in the reclaim seed or expiry window', () => {
+  const { reclaim } = config;
+  for (const [field, value] of [
+    ['value', 'PREREG-629-v2'], ['expiryDays', 8], ['startOffsetSeconds', 1], ['endOffsetSecondsExclusive', 601],
+  ] as const) {
+    const seed = { ...reclaim.seed, [field]: value };
+    assert.match(validateConfig({ ...config, reclaim: { ...reclaim, seed } }).join('\n'), /D6 workload/, field);
+  }
+});
+
+test('rejects reclaim Organization mix and rate drift even when aggregate rates match', () => {
+  const { reclaim } = config;
+  const [first, second, ...remaining] = reclaim.organizations;
+  for (const [label, organizations] of [
+    ['fewer idle Organizations', reclaim.organizations.slice(0, -1)],
+    ['fewer active Organizations', [{ ...first, receiptsPerSecond: 250, sendsPerSecond: 1_000 }, ...remaining]],
+    ['unequal receipt rates', [{ ...first, receiptsPerSecond: 124 }, { ...second, receiptsPerSecond: 126 }, ...remaining]],
+    ['unequal send rates', [{ ...first, sendsPerSecond: 499 }, { ...second, sendsPerSecond: 501 }, ...remaining]],
+  ] as const) {
+    assert.match(validateConfig({ ...config, reclaim: { ...reclaim, organizations } }).join('\n'), /D6 workload/, label);
+  }
+});
+
 test('requires reset fields, target statements, purger statements and qualified target relations', () => {
   const { replay } = config;
   const { observer } = replay;
