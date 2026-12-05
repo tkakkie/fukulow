@@ -6,10 +6,10 @@ import type { Census } from './census.ts';
 import type { Counters } from './fixture.ts';
 import { cellId, cells, cycles, planHashes } from './plan.ts';
 import { keyOf, summarize, type CellRun } from './records.ts';
-import { anchorIds, stageSOrder, type RiskRow } from './stage-s-plan.ts';
+import { stageSOrder, type RiskRow } from './stage-s-plan.ts';
 import { fixtureFingerprint } from './stage-s-validity.ts';
 import type { Visibility } from './stats.ts';
-import { allPresent } from './validity.ts';
+import { allPresent, equalCounters, fingerprintV1 } from './validity.ts';
 import { risk } from './verdict-1395.ts';
 import { sourcePin } from './variants.ts';
 
@@ -40,7 +40,11 @@ export function readStageSBaseline(directory: string, fixtureHash: string, head:
   const expected = cells().filter(cell => cell.t1395 && !census.empty.includes(cell.query)).map(cellId);
   assert.ok(allPresent(expected, rows.map(row => row.cell)), 'Incomplete #1395 risk tables');
   const order = stageSOrder(rows);
-  const fingerprints = new Map(rows.map(row => [row.cell, row.counters]));
+  const reportedRows = new Map(rows.map(row => [row.cell, row]));
+  const auditedIds = new Set([
+    ...order[0].map(cellId), ...Object.keys(fingerprintV1),
+    ...rows.filter(row => row.risk !== 'SAFE').map(row => row.cell),
+  ]);
   const baseline = new Map<string, CellRun[]>();
   const eventsText = read('events.ndjson');
   let fixtureVisibility: Visibility | undefined;
@@ -57,20 +61,31 @@ export function readStageSBaseline(directory: string, fixtureHash: string, head:
   }
   assert.ok(fixtureVisibility, 'Missing final W1 visibility snapshot from baseline');
 
-  for (const cell of order[0]) {
+  for (const cell of cells().filter(cell => auditedIds.has(cellId(cell)))) {
     const id = cellId(cell);
     const runs = baseline.get(id) ?? [];
-    const blocks = ['P', ...(anchorIds.includes(id) ? ['A'] : []), ...(cell.t1395 ? ['T'] : [])];
-    const keys = Array.from({length: cycles}, (_, i) => blocks.map(block => `W1/${i + 1}/${id}/${block}`)).flat();
+    const analyzed: ('A' | 'T')[] = [...(cell.a ? ['A' as const] : []), ...(cell.t1395 ? ['T' as const] : [])];
+    const keys = Array.from({length: cycles}, (_, i) =>
+      ['P', ...analyzed].map(block => `W1/${i + 1}/${id}/${block}`)).flat();
     assert.ok(allPresent(keys, runs.map(keyOf)), 'Missing or duplicate W1 baseline block for ' + id);
     assert.ok(runs.filter(run => run.block === 'P').every(run => run.data.production.length === 4),
       'Missing W1 production samples for ' + id);
-    for (const block of blocks.filter(block => block !== 'P')) {
-      const observed = runs.filter(run => run.block === block).map(run => run.data.cold?.facts?.counters);
-      assert.ok(fixtureFingerprint(id, observed, fingerprints.get(id)), 'W1 18k fingerprint mismatch for ' + id + '/' + block);
+    const reported = reportedRows.get(id);
+    for (const block of analyzed) {
+      // The report fingerprints Vf via Block T.
+      if (block === 'A' && cell.variant === 'Vf') continue;
+      const observed = runs.filter(run => run.block === block).map(({data: {cold}}) =>
+        cold && {outcome: cold.outcome, counters: cold.facts?.counters});
+      assert.ok(fixtureFingerprint(id, block, observed, reported?.counters),
+        'W1 18k fingerprint mismatch for ' + id + '/' + block);
     }
     const summary = summarize(runs);
-    const reported = rows.find(row => row.cell === id);
+    const historical = fingerprintV1[id as keyof typeof fingerprintV1];
+    if (historical) {
+      assert.ok(summary.prod.every(({data}) => data.warmOff.length === 3 &&
+        [...data.warmOff, data.warmOn].every(sample => sample?.outcome === 'completed' &&
+          equalCounters(historical, sample.facts?.counters))), 'W1 18k fingerprint mismatch for ' + id + '/P');
+    }
     if (reported) assert.equal(risk(summary.cold, summary.warm, !!summary.timeouts.length), reported.risk,
       'W1 production samples differ from #1395 risk class for ' + id);
   }

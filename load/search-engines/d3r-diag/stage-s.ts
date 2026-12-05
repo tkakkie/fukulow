@@ -45,7 +45,7 @@ function verifyLevel(context: Measurement, tail: Tail, cells: Cell[]) {
 }
 
 function checkSnapshot(context: Measurement, tail: Tail, zeroPages: number, before: Visibility, after: Visibility) {
-  context.check(`Visibility map vs appended pages at T=${tail}`, visibleTail(zeroPages, after),
+  context.check(`Visibility map vs appended pages at T=${tail}`, visibleTail(tail, zeroPages, after),
     {zeroPages, ...after});
   context.check(`Vacuum counts stable at T=${tail}`, sameVacuumCounts(before, after), {before, after});
 }
@@ -61,9 +61,11 @@ export async function stageS(options: Options) {
   assert.ok(options.fixture && options.out && options['baseline-run'], 'Use --stage-s --fixture --out --baseline-run');
   const output = outputDirectory(options.out);
   const notice = {label: 'DIAGNOSTIC', stage: 'Stage S', evidence: false};
-  const finish = (status: 'completed' | 'NOT RUN' | 'INVALID', fields: object = {}) => {
+  const finish = (status: 'completed' | 'NOT RUN' | 'INVALID', fields: {
+    r1?: string; recommendation?: string | null; reason?: string; error?: string;
+  } = {}, details: object = {}) => {
     output.save('status.json', {...notice, status, ...fields});
-    output.save('report.json', {...notice, status, ...fields});
+    output.save('report.json', {...notice, status, ...fields, ...details});
   };
   finish('INVALID');
   try {
@@ -83,7 +85,7 @@ export async function stageS(options: Options) {
     output.save('fixture.json', {head, fixtureHash, sourcePin, ...facts});
     const capacity = cloneCapacity(fixture, facts.databaseBytes);
     output.event({kind: 'stage-s-capacity', ...capacity});
-    if (!capacity.sufficient) return finish('NOT RUN', {reason: 'Free disk below 1.5× database size plus 50 GB', capacity});
+    if (!capacity.sufficient) return finish('NOT RUN', {reason: 'Free disk below 1.5× database size plus 50 GB'}, {capacity});
 
     assert.equal(facts.settings.server_version_num, '180007', 'Stage S requires PostgreSQL 18.7');
     assert.equal(ownerSql(fixture, 'SHOW data_checksums;'), 'on', 'Stage S requires data_checksums=on');
@@ -95,12 +97,20 @@ export async function stageS(options: Options) {
     const levelCensus = structuredClone(census);
     const context = measurement(fixture, pages, levelCensus, lock.session, output, v4Availability(() => {}));
     try {
-      const clone = stageSClone(fixture, output.event);
+      const clone = stageSClone(fixture, output.event, undefined, (signal, errors) => {
+        try {
+          context.restore();
+        } catch (error) {
+          errors.push(`PostgreSQL settings restore failed: ${String(error)}`);
+        }
+        finish('INVALID', {error: [`Interrupted by ${signal}`, ...errors].join('. ')});
+      });
       try {
         await measureTails(context, clone, pages, levelCensus, order);
-      } finally {
-        clone.drop();
+      } catch (error) {
+        clone.dropAfterFailure(error);
       }
+      clone.drop();
     } finally {
       try {
         context.restore();
@@ -114,7 +124,8 @@ export async function stageS(options: Options) {
       }
     }
     assert.ok(context.checks.every(check => check.ok), 'Stage S validity failed; see validity.json');
-    finish('completed', stageSReport(order[0], context.records, baseline));
+    const report = stageSReport(order[0], context.records, baseline);
+    finish('completed', {r1: report.r1, recommendation: report.recommendation}, report);
   } catch (error) {
     finish('INVALID', {error: String(error)});
     throw error;

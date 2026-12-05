@@ -1,18 +1,37 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { cellId } from './plan.ts';
+import type { CellRun } from './records.ts';
 import { stageSOrder, tails } from './stage-s-plan.ts';
-import { evaluateR1, interpolateGain, materialGain } from './stage-s-report.ts';
+import { evaluateR1, interpolateGain, materialGain, stageSReport } from './stage-s-report.ts';
 
-test('the schedule includes every unsafe reported cell, including Vf, alongside the fixed anchors', () => {
+test('the schedule maps unsafe rows to distinct V1 cells alongside the fixed anchors', () => {
   const schedule = stageSOrder([{cell: 'T1-224-V1', risk: 'AT RISK'}, {cell: 'M-L120-224-Vf', risk: 'OUT'},
+    {cell: 'M-L120-224-V1', risk: 'AT RISK'},
     {cell: 'N-L29-20-V1', risk: 'AT RISK'}, {cell: 'M-L16-224-V1', risk: 'SAFE'}]);
   assert.deepEqual(tails, [0, 3000, 18000, 116000]);
   assert.equal(schedule.length, 3);
   for (const cycle of schedule) {
-    assert.deepEqual(cycle.map(cellId).sort(), ['L1-224-V1', 'M-L120-224-Vf', 'N-L29-20-V1', 'T1-224-V1', 'T4a-224-V1']);
+    assert.deepEqual(cycle.map(cellId).sort(), ['L1-224-V1', 'M-L120-224-V1', 'N-L29-20-V1', 'T1-224-V1', 'T4a-224-V1']);
   }
   assert.throws(() => stageSOrder([{cell: 'M-L120-224-Vf', risk: 'NOT EVALUATED'}]), /Missing #1395 risk/);
+});
+
+test('warmMs uses cycle medians and warmSamples describes the pooled measurements', () => {
+  const [[cell]] = stageSOrder([]);
+  const blocks = {read: 0, hit: 0};
+  const stats = {termHeap: blocks, termIndex: blocks, messageHeap: blocks, messageIndexes: blocks, sharedRead: 0};
+  const datum = {id: cell.query, scope: cell.scope, tokens: [], grams: [], ranked: [], counts: {},
+    chosen: {}, saturated: 0, matches: 0};
+  const runs = [1, 2, 3].map((cycle): CellRun => ({
+    cell, datum, cycle, phase: 'S-0', block: 'P', wallMs: 0,
+    data: {production: [10, cycle, cycle, 100].map(ms => ({ms, outcome: 'completed', wallMs: ms, stats})),
+      warmOff: [], warmOn: undefined, cold: undefined, selection: undefined,
+      postmaster: '', prepared: {generic: 4, custom: 0}},
+  }));
+  const [zero] = stageSReport([cell], runs, new Map()).cells[0].levels;
+  assert.equal(zero.warmMs, 2);
+  assert.deepEqual(zero.warmSamples, {min: 1, median: 3, max: 100});
 });
 
 test('g(T) interpolates in range and does not extrapolate or fill a missing timing', () => {

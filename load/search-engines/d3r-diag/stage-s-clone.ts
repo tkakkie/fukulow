@@ -33,10 +33,16 @@ export function churnRanges(previous: Tail, next: Tail) {
   return ranges;
 }
 
-export function stageSClone(fixture: Fixture, record: (event: unknown) => void, run = ownerSql) {
+type Interrupt = 'SIGINT' | 'SIGTERM';
+
+export function stageSClone(fixture: Fixture, record: (event: unknown) => void, run = ownerSql,
+  onInterrupt?: (signal: Interrupt, errors: string[]) => void) {
   const target = {...fixture, database: 'd3r_diag_s_' + randomBytes(8).toString('hex')};
   assertStageSTarget(fixture, target);
-  const admin = (sql: string) => run(fixture, sql, 'postgres');
+  // A timed-out Docker client can leave FILE_COPY running in PostgreSQL.
+  // The session lock makes DROP wait for that CREATE to finish or roll back.
+  const admin = (sql: string) => run(fixture,
+    `SELECT pg_advisory_lock(hashtextextended('${target.database}', 0));\n${sql}`, 'postgres');
   const mutate = (sql: string) => {
     assertStageSTarget(fixture, target);
     return run(target, `SELECT 1 / (current_database() = '${target.database}')::int;\n${sql}`);
@@ -45,8 +51,51 @@ export function stageSClone(fixture: Fixture, record: (event: unknown) => void, 
   assertAutovacuumDisabled(options);
   record({kind: 'fixture-reloptions', options});
   record({kind: 'stage-s-clone', database: target.database});
-  // The name is recorded before FILE_COPY, which can outlive an interrupted client.
-  admin(`CREATE DATABASE "${target.database}" TEMPLATE "${fixture.database}" STRATEGY FILE_COPY;`);
+
+  function drop() {
+    try {
+      assertStageSTarget(fixture, target);
+      admin(`DROP DATABASE IF EXISTS "${target.database}" WITH (FORCE);`);
+    } finally {
+      process.off('SIGINT', sigint);
+      process.off('SIGTERM', sigterm);
+    }
+  }
+
+  function dropAfterFailure(error: unknown): never {
+    try {
+      drop();
+    } catch (cleanupError) {
+      throw new AggregateError([error, cleanupError], `${String(error)}. Clone cleanup failed: ${String(cleanupError)}`);
+    }
+    throw error;
+  }
+
+  function interrupt(signal: Interrupt, code: number) {
+    const errors: string[] = [];
+    try {
+      drop();
+    } catch (error) {
+      errors.push(`Clone cleanup failed: ${String(error)}`);
+      console.error(errors[0]);
+    }
+    try {
+      onInterrupt?.(signal, errors);
+    } catch (error) {
+      console.error(String(error));
+    } finally {
+      process.exit(code);
+    }
+  }
+  const sigint = () => interrupt('SIGINT', 130);
+  const sigterm = () => interrupt('SIGTERM', 143);
+  process.on('SIGINT', sigint);
+  process.on('SIGTERM', sigterm);
+  try {
+    admin(`CREATE DATABASE "${target.database}" TEMPLATE "${fixture.database}" STRATEGY FILE_COPY;`);
+  } catch (error) {
+    dropAfterFailure(error);
+  }
   return {
     target,
     vacuum() {
@@ -70,9 +119,7 @@ export function stageSClone(fixture: Fixture, record: (event: unknown) => void, 
         record({kind: 'stage-s-append', lo, hi, sends, terms});
       }
     },
-    drop() {
-      assertStageSTarget(fixture, target);
-      admin(`DROP DATABASE "${target.database}";`);
-    },
+    drop,
+    dropAfterFailure,
   };
 }

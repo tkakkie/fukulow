@@ -58,7 +58,7 @@ function metrics(runs: CellRun[]) {
   });
   return {coldMs: summary.cold.length === cycles ? median(summary.cold) : null,
     warmMs: warmByCycle.length === cycles ? median(warmByCycle) : null,
-    coldProduction: summary.timing.coldProduction, warmProduction: spread(summary.warm),
+    coldProduction: summary.timing.coldProduction, warmSamples: spread(summary.warm),
     timeouts: summary.timeouts, risk: risk(summary.cold, summary.warm, !!summary.timeouts.length), diagnostics};
 }
 

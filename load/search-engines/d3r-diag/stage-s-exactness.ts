@@ -2,7 +2,7 @@ import { firstPosition, pageSize, type Position } from '../d3r/path.ts';
 import { execute, prepare } from './arguments.ts';
 import { queryAt, type Census } from './census.ts';
 import { censusSql } from './census-sql.ts';
-import { chosen, parseRows, sameRows } from './exactness.ts';
+import { parseRows, sameRows } from './exactness.ts';
 import type { Fixture } from './fixture.ts';
 import type { Measurement } from './measurement.ts';
 import type { Cell } from './plan.ts';
@@ -28,9 +28,6 @@ export async function stageSExactness(fixture: Fixture, pages: Pages, census: Ce
         if (actual.length <= pageSize) break;
         const [message, at] = actual[pageSize - 1];
         cursor = [at, message];
-      }
-      if (cells.some(cell => cell.variant === 'Vf' && cell.query === id && cell.scope === scope)) {
-        datum.chosen[16384] = await chosen(query, fixture, pages, scope, tokens, ranked, 'V1');
       }
     }
   });

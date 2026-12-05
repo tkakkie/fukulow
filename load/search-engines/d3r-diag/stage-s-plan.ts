@@ -12,10 +12,11 @@ export function stageSCells(rows: RiskRow[]) {
   const ids = new Set(anchorIds);
   const seen = new Set<string>();
   for (const row of rows) {
-    assert.ok(byId.get(row.cell)?.t1395 && !seen.has(row.cell), 'Unexpected or duplicate #1395 cell: ' + row.cell);
+    const cell = byId.get(row.cell);
+    assert.ok(cell?.t1395 && !seen.has(row.cell), 'Unexpected or duplicate #1395 cell: ' + row.cell);
     assert.ok(['SAFE', 'AT RISK', 'OUT'].includes(row.risk), 'Missing #1395 risk classification: ' + row.cell);
     seen.add(row.cell);
-    if (row.risk !== 'SAFE') ids.add(row.cell);
+    if (row.risk !== 'SAFE') ids.add(cellId({...cell, variant: 'V1'}));
   }
   return [...ids].map(id => {
     const cell = byId.get(id);
@@ -34,5 +35,5 @@ export function stageSPlan() {
     fixtureTail: {sends: fixtureTail, source: 'existing #1394/#1395 artifacts'},
     clone: 'CREATE DATABASE TEMPLATE STRATEGY FILE_COPY, then VACUUM message_search_terms',
     capacity: '1.5 × database bytes + 50 GB', blocks: ['P', 'A'], anchorOrder: stageSOrder([]),
-    additionalCells: 'Every AT RISK or OUT cell from the #1395 report'};
+    additionalCells: 'V1 at the query and scope of every AT RISK or OUT row in the #1395 report'};
 }
