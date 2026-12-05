@@ -1,3 +1,6 @@
+import type { Message } from './api'
+import { applyReactionFields } from './message-reactions'
+
 // Weak keys keep response ordering metadata within the lifetime of retained payloads.
 const orders = new WeakMap<object, number>()
 let order = 0
@@ -30,26 +33,36 @@ export function newerMentionResponse(held: readonly import('./api').Message[], m
   return old?.id === message.id && identityOrder(message.mentions) > identityOrder(old.mentions ?? old)
 }
 
-/** Complete Message states replace only at a higher version; names have independent response freshness. */
-export function mergeMessageState(held: import('./api').Message | undefined, incoming: import('./api').Message): import('./api').Message {
+/** Body and Mention selection are independent of the Reaction fields. */
+export function mergeMessageState(held: Message | undefined, incoming: Message): Message {
   if (held === incoming) return held
-  if (held && incoming.version < held.version) return held
-  if (held && incoming.version === held.version) {
-    if (held.deleted || !incoming.mentions || identityOrder(incoming.mentions) < identityOrder(held.mentions ?? held)) return held
-    if (held.mentions === incoming.mentions || (!held.mentions?.length && !incoming.mentions.length)) return held
-    return { ...held, mentions: incoming.mentions }
+  let body = incoming
+  if (held && incoming.version <= held.version) {
+    body = held
+    if (incoming.version === held.version && !held.deleted && incoming.mentions &&
+        identityOrder(incoming.mentions) >= identityOrder(held.mentions ?? held) &&
+        held.mentions !== incoming.mentions && (held.mentions?.length || incoming.mentions.length)) {
+      body = { ...held, mentions: incoming.mentions }
+    }
   }
-  if (!incoming.deleted) return incoming
-  const { body: _body, mentions: _mentions, ...tombstone } = incoming
-  return tombstone
+  if (body.deleted) {
+    const tombstone = applyReactionFields(body, {})
+    if (!('body' in tombstone) && !('mentions' in tombstone)) return tombstone
+    const { body: _body, mentions: _mentions, ...sanitized } = tombstone
+    return sanitized
+  }
+  const reactions = !held || (incoming.reactions_version !== undefined &&
+    incoming.reactions_version >= (held.reactions_version ?? 0)) ? incoming : held
+  return applyReactionFields(body, reactions)
 }
 
 export function knownMessageState(channel: Pick<import('./protocol-types').ChannelState, 'versions' | 'messages'> | undefined,
   held: import('./api').Message | undefined, incoming: import('./api').Message): import('./api').Message | undefined {
   const version = channel?.versions[incoming.id]
   if (version && (version[0] > incoming.version || (version[1] && !incoming.deleted))) {
-    return channel?.messages.find(m => m.id === incoming.id && m.version >= version[0]) ??
+    const current = channel?.messages.find(m => m.id === incoming.id && m.version >= version[0]) ??
       (held && held.version >= version[0] ? held : undefined)
+    return current && (version[1] ? current : mergeMessageState(current, incoming))
   }
   return mergeMessageState(held, incoming)
 }

@@ -123,7 +123,7 @@ it('same-Channel non-chain records cannot settle a pending Reply', async () => {
   await c.replies.loadMore('A')
   expect(c.sync.get().channels.A.pending).toMatchObject([{ clientMessageId: 'send1', state: 'unknown' }])
   expect(c.replies.get('A').pending).toHaveLength(1)
-  expect(settle).toHaveBeenLastCalledWith('A', [reply(4)])
+  expect(settle).toHaveBeenLastCalledWith('A', [reply(4)], 5)
   expect(c.replies.get('A').messages.map(m => m.created_seq)).toEqual([1, 3, 4])
   await c.sync.close()
 })

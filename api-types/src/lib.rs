@@ -11,7 +11,7 @@ pub struct Mention {
     pub name: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
 pub struct ReactionCount {
     pub emoji: String,
@@ -64,6 +64,31 @@ pub struct Message {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false, minimum = 0))]
     pub reactions_version: Option<i64>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct ReactionResponse {
+    pub history_generation: Uuid,
+    pub operation_id: Uuid,
+    pub message_id: Uuid,
+    pub member_id: Uuid,
+    pub emoji: String,
+    /// Outcome of this operation, including on a retry.
+    pub present: bool,
+    /// Position allocated by the original operation, null for a no-op.
+    #[cfg_attr(feature = "openapi", schema(required = true, minimum = 1))]
+    pub operation_event_seq: Option<i64>,
+    #[cfg_attr(feature = "openapi", schema(minimum = 0))]
+    pub reactions_version: i64,
+    /// Channel position observed alongside the current Reaction state.
+    #[cfg_attr(feature = "openapi", schema(minimum = 0))]
+    pub observed_seq: i64,
+    #[cfg_attr(feature = "openapi", schema(max_items = 20))]
+    pub reactions: Vec<ReactionCount>,
+    #[cfg_attr(feature = "openapi", schema(max_items = 20))]
+    pub my_reactions: Vec<String>,
+    pub deleted: bool,
 }
 
 /// Idempotency key: (organization, sender, client_message_id), derived from the session.
@@ -124,7 +149,8 @@ pub struct MessagePage {
     #[cfg_attr(feature = "openapi", schema(minimum = 0))]
     pub as_of_seq: i64,
     /// Committed Channel position seen by the page snapshot, even for a fixed as_of_seq.
-    #[cfg_attr(feature = "openapi", schema(minimum = 0))]
+    #[serde(default = "missing_observed_seq")]
+    #[cfg_attr(feature = "openapi", schema(required = true, minimum = 0))]
     pub observed_seq: i64,
     /// Always ascending created_seq (newest last), including latest and before_seq pages.
     pub messages: Vec<Message>,
@@ -132,6 +158,11 @@ pub struct MessagePage {
     /// newer for after_seq). Continue after_seq with the last created_seq or before_seq
     /// with the first created_seq; continue the latest page toward older messages with before_seq.
     pub has_more: bool,
+}
+
+// An absent observation must fall below every valid coverage start.
+fn missing_observed_seq() -> i64 {
+    -1
 }
 
 /// Bounded ascending Channel log page, with the same envelopes as WebSocket replay.

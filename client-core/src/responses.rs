@@ -22,6 +22,8 @@ impl Step<'_> {
             channel: id,
             page,
             mutation_seq,
+            seq,
+            baseline_retry,
             stale,
             ..
         }) = self.core.requests.remove(&request)
@@ -137,11 +139,25 @@ impl Step<'_> {
             }
             Ok(HistoryPage::Messages(result)) => {
                 let before = c.cursor;
+                let start = c
+                    .stream_base
+                    .or((page == Page::Latest).then_some(result.as_of_seq));
+                let retry_baseline = !baseline_retry
+                    && start.is_some_and(|start| result.observed_seq < start)
+                    && result
+                        .messages
+                        .iter()
+                        .any(|m| !m.deleted && m.my_reactions.is_some());
+                if retry_baseline {
+                    self.request_history(id, page, seq, true);
+                    return;
+                }
                 let bootstrap = c.cursor.is_none() && page == Page::Latest;
                 if bootstrap {
                     c.cursor = Some(result.as_of_seq);
-                    c.stream_base = c.cursor;
+                    self.start_reaction_coverage(id, result.as_of_seq);
                 }
+                let c = self.channel(id);
                 c.snapshot_seq = Some(result.as_of_seq);
                 let first = result.messages.first().map(|m| m.created_seq);
                 if page == Page::Latest {
@@ -155,7 +171,7 @@ impl Step<'_> {
                             .filter(|through| *through > 0);
                     }
                 }
-                self.merge(id, result.messages, Source::Window);
+                self.merge(id, result.messages, Source::Window(result.observed_seq));
                 let c = self.channel(id);
                 if page != Page::After
                     && (page == Page::Before

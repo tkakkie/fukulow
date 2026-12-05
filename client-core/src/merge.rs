@@ -4,11 +4,11 @@ use std::{collections::BTreeMap, rc::Rc};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Source {
-    Window,
+    Window(i64),
     Ack,
     Stream,
     Events,
-    Projection,
+    Projection(Option<i64>),
 }
 
 pub(super) fn same_message(a: &Message, b: &Message) -> bool {
@@ -25,6 +25,7 @@ pub(super) fn same_message(a: &Message, b: &Message) -> bool {
         && a.reply_to == b.reply_to
         && a.reply_root_id == b.reply_root_id
         && a.mentions == b.mentions
+        && crate::reactions::same_reactions(a, b)
 }
 impl Step<'_> {
     pub(super) fn reaction_position_consistent(event: &fukulow_api::MessageReactionEvent) -> bool {
@@ -33,7 +34,6 @@ impl Step<'_> {
             && event.deleted == event.reactions.is_none()
     }
 
-    // Reaction state merging is introduced before Reaction writes are enabled.
     pub fn merge_reaction_position(
         &mut self,
         event: fukulow_api::MessageReactionEvent,
@@ -43,7 +43,9 @@ impl Step<'_> {
             self.restart_channel_history(event.channel_id);
             return false;
         }
-        self.merge_event(event.channel_id, Vec::new(), source, Some(event.seq));
+        let (id, seq) = (event.channel_id, event.seq);
+        self.observe_reaction_event(event);
+        self.merge_event(id, Vec::new(), source, Some(seq));
         true
     }
 
@@ -127,14 +129,23 @@ impl Step<'_> {
     pub fn merge_event(
         &mut self,
         id: Uuid,
-        records: Vec<Message>,
+        mut records: Vec<Message>,
         source: Source,
         event_seq: Option<i64>,
     ) {
-        let Some((accepted, positions)) = self.admit(id, records, source, event_seq) else {
+        let observed_seq = match source {
+            Source::Window(observed) => Some(observed),
+            Source::Projection(observed) => observed,
+            _ => None,
+        };
+        self.observe_message_reactions(id, &mut records, observed_seq);
+        let Some((mut accepted, positions)) = self.admit(id, records, source, event_seq) else {
             return;
         };
-        self.emit_records(id, source, accepted);
+        if matches!(source, Source::Projection(_)) {
+            accepted.retain(|m| m.deleted || m.version > m.created_seq);
+        }
+        self.emit_records(id, accepted);
         self.advance_cursor(id, source, &positions);
     }
 
@@ -156,7 +167,7 @@ impl Step<'_> {
                 m
             })
             .collect();
-        if source == Source::Projection
+        if matches!(source, Source::Projection(_))
             && valid.iter().all(|m| {
                 !m.deleted
                     && m.version == m.created_seq
@@ -264,7 +275,7 @@ impl Step<'_> {
                 }
             } else {
                 accepted.push(m.clone());
-                if source == Source::Projection {
+                if matches!(source, Source::Projection(_)) {
                     continue;
                 }
             }
@@ -282,14 +293,14 @@ impl Step<'_> {
         if let Some(messages) = messages {
             c.messages = Rc::new(messages);
         }
-        if source != Source::Projection
+        if !matches!(source, Source::Projection(_))
             && let Some(max) = positions.iter().copied().max()
             && (c.held_through.is_some() || c.cursor.is_none_or(|cursor| max > cursor))
         {
             c.held_through = Some(c.held_through.unwrap_or(0).max(max));
         }
         if c.messages.len() > MAIN_MESSAGE_LIMIT {
-            let older = source == Source::Window
+            let older = matches!(source, Source::Window(_))
                 && valid
                     .last()
                     .zip(c.messages.last())
@@ -312,10 +323,7 @@ impl Step<'_> {
         Some((accepted, positions))
     }
 
-    fn emit_records(&mut self, id: Uuid, source: Source, mut accepted: Vec<Message>) {
-        if source == Source::Projection {
-            accepted.retain(|m| m.deleted || m.version > m.created_seq);
-        }
+    pub(super) fn emit_records(&mut self, id: Uuid, accepted: Vec<Message>) {
         if !accepted.is_empty() {
             if let Some((_, records)) = self
                 .out
@@ -337,7 +345,7 @@ impl Step<'_> {
     }
 
     fn advance_cursor(&mut self, id: Uuid, source: Source, positions: &[i64]) {
-        if source == Source::Window || source == Source::Projection {
+        if matches!(source, Source::Window(_) | Source::Projection(_)) {
             return;
         }
         let c = self.channel(id);
@@ -359,14 +367,17 @@ impl Step<'_> {
                 .checked_add(1)
                 .is_some_and(|next| positions.contains(&next))
         {
+            let previous = cursor;
             while merged
                 .first()
                 .is_some_and(|r| r.start <= cursor.saturating_add(1))
             {
                 cursor = cursor.max(merged.remove(0).end);
             }
-            c.cursor = Some(cursor);
+            self.cover_reaction_creates(id, previous, cursor);
+            self.channel(id).cursor = Some(cursor);
         }
+        let c = self.channel(id);
         if merged.len() > MAIN_MESSAGE_LIMIT {
             c.forgotten_through = Some(
                 c.forgotten_through

@@ -1,6 +1,6 @@
 //! Typed bridge output. Borrow payload fields until the boundary encoder runs.
 use crate::*;
-use fukulow_api::{Mention, Message};
+use fukulow_api::{Mention, Message, ReactionCount};
 use serde::Serialize;
 use std::{collections::HashMap, rc::Rc};
 
@@ -37,6 +37,12 @@ struct MessageDelta<'a> {
     reply_root_id: Option<Uuid>,
     #[serde(skip_serializing_if = "Option::is_none")]
     mentions: Option<&'a [Mention]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reactions: Option<&'a [ReactionCount]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    my_reactions: Option<&'a [String]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reactions_version: Option<i64>,
 }
 
 impl<'a> MessageDelta<'a> {
@@ -56,7 +62,9 @@ impl<'a> MessageDelta<'a> {
             reply_to,
             reply_root_id,
             mentions,
-            ..
+            reactions,
+            my_reactions,
+            reactions_version,
         } = message;
         Self {
             history_generation: *history_generation,
@@ -73,6 +81,9 @@ impl<'a> MessageDelta<'a> {
             reply_to: *reply_to,
             reply_root_id: *reply_root_id,
             mentions: mentions.as_deref(),
+            reactions: reactions.as_deref(),
+            my_reactions: my_reactions.as_deref(),
+            reactions_version: *reactions_version,
         }
     }
 }
@@ -289,6 +300,8 @@ struct StepDelta<'a> {
     changed_channels: &'a [Uuid],
     effects: Vec<EffectDelta<'a>>,
     records: Vec<(Uuid, Vec<MessageDelta<'a>>)>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    reaction_updates: &'a BTreeMap<Uuid, BTreeMap<Uuid, ReactionUpdate>>,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     send_transitions: &'a [SendTransition],
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
@@ -327,7 +340,7 @@ impl Boundary {
         for &id in &result.changed_channels {
             match self.core.channel(id) {
                 Some(view) => {
-                    self.previous.insert(id, view.clone());
+                    self.previous.insert(id, view.snapshot());
                 }
                 None => {
                     self.previous.remove(&id);
@@ -343,6 +356,7 @@ impl Boundary {
             effects,
             changed_channels,
             records,
+            reaction_updates,
             send_transitions,
             moves,
             state_changed,
@@ -379,6 +393,7 @@ impl Boundary {
             changed_channels,
             effects,
             records,
+            reaction_updates,
             send_transitions,
             moves,
             state_changed: *state_changed,

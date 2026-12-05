@@ -1,7 +1,7 @@
 use crate::{AccessLifetime, HistoryObservation, HistoryObservationResult};
 use fukulow_api::{Message, MessagePage, ServerEvent};
 use serde::{Deserialize, Serialize};
-use std::rc::Rc;
+use std::{collections::BTreeMap, rc::Rc};
 use uuid::Uuid;
 
 pub type Token = i64;
@@ -158,6 +158,8 @@ pub struct ChannelView {
     pub(crate) moved_roots: Rc<std::collections::BTreeMap<Uuid, i64>>,
     #[serde(skip)]
     pub(crate) retired_move_through: i64,
+    #[serde(skip)]
+    pub(crate) reactions: Rc<std::collections::BTreeMap<Uuid, crate::reactions::Reactions>>,
     pub messages: Rc<Vec<Rc<Message>>>,
     pub versions: Rc<std::collections::BTreeMap<Uuid, (i64, bool, i64)>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -191,6 +193,13 @@ pub struct ChannelView {
     pub subscription: Option<Rc<Subscription>>,
 }
 impl ChannelView {
+    // Reaction evidence is internal to the live Channel, outside change comparisons.
+    pub(crate) fn snapshot(&self) -> Self {
+        Self {
+            reactions: Rc::default(),
+            ..self.clone()
+        }
+    }
     pub(crate) fn same(&self, other: &Self) -> bool {
         let Self {
             state,
@@ -203,6 +212,7 @@ impl ChannelView {
             // Move floors guard incoming updates inside the core. Neither is sent in Channel patches.
             moved_roots: _,
             retired_move_through: _,
+            reactions: _,
             messages,
             versions,
             retired_through,
@@ -267,6 +277,8 @@ pub enum Request {
         page: Page,
         #[serde(skip_serializing_if = "Option::is_none")]
         seq: Option<i64>,
+        #[serde(skip)]
+        baseline_retry: bool,
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         stale: bool,
     },
@@ -412,6 +424,8 @@ pub enum Input {
     SettleHistory {
         channel: Uuid,
         messages: Vec<Message>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        observed_seq: Option<i64>,
     },
     SendFailed {
         request: Token,
@@ -426,6 +440,12 @@ pub enum Input {
     Ack {
         request: Token,
         message: Message,
+    },
+    ReactionAck {
+        channel: Uuid,
+        response: fukulow_api::ReactionResponse,
+        issue: Token,
+        subscription: Token,
     },
     DropRequest {
         request: Token,
@@ -528,6 +548,8 @@ pub struct StepResult {
     pub effects: Vec<Effect>,
     pub changed_channels: Vec<Uuid>,
     pub records: Vec<(Uuid, Vec<Message>)>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub reaction_updates: BTreeMap<Uuid, BTreeMap<Uuid, ReactionUpdate>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub send_transitions: Vec<SendTransition>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -537,6 +559,15 @@ pub struct StepResult {
     pub socket_delivery: Option<SocketDelivery>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub history_observation: Option<HistoryObservationResult>,
+}
+#[derive(Debug, Serialize)]
+pub struct ReactionUpdate {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reactions_version: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reactions: Option<Vec<fukulow_api::ReactionCount>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub my_reactions: Option<Vec<String>>,
 }
 #[derive(Debug, Serialize)]
 pub struct MoveVersion {
