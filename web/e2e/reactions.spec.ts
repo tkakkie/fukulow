@@ -211,6 +211,8 @@ test('Reaction read-only UI hides all write controls across Main, Topic, and Rep
 
   await replyThumbs.click()
   await expect(dialog).toBeVisible()
+  // Escape after the first page arrives: a page load must not detach the open dialog.
+  await expect(dialog.locator('.ui-reactor-list__item')).toHaveCount(REACTOR_PAGE_SIZE)
   await page.keyboard.press('Escape')
   await expect(dialog).toBeHidden()
 
@@ -226,6 +228,7 @@ test('Reaction read-only UI hides all write controls across Main, Topic, and Rep
 
   await topicThumbs.click()
   await expect(dialog).toBeVisible()
+  await expect(dialog.locator('.ui-reactor-list__item')).toHaveCount(REACTOR_PAGE_SIZE)
   await page.keyboard.press('Escape')
   await expect(dialog).toBeHidden()
 

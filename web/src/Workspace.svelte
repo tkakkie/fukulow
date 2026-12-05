@@ -210,6 +210,8 @@
   let shortcutListOpen = $state(false)
   let reactionPickerTarget = $state<{ channelId: string; messageId: string } | null>(null)
   const reactorListState = $derived(session.reactorList?.state ?? null)
+  // A primitive, so Dialog's open effect does not re-run (and close the native dialog) on every page load.
+  const reactorListOpen = $derived(reactorListState?.open ?? false)
 
   function resolveWorkspaceMessage(channelId: string, messageId: string): Message | null {
     if (selected?.id !== channelId) return null
@@ -1294,7 +1296,7 @@
   />
   {#if session.reactorList && reactorListState}
     <ReactorListDialog
-      open={reactorListState.open}
+      open={reactorListOpen}
       emoji={reactorListState.emoji}
       members={reactorListState.members}
       hasMore={reactorListState.nextCursor !== null}
