@@ -36,6 +36,28 @@
   } = $props()
 
   const title = $derived(emoji ? `${emoji} ${reactionEmojiLabel(emoji)} のリアクション` : 'リアクションしたメンバー')
+
+  let rootEl: HTMLDivElement | undefined = $state()
+  let loadMoreFocused = false
+
+  function loadMore() {
+    loadMoreFocused = true
+    onloadmore?.()
+  }
+
+  // The load-more button is disabled while loading and removed after the last page, which drops focus to <body>
+  // where the dialog's Escape and Tab handling cannot see it; keep focus in the scrollable body instead (docs/ui.md §9).
+  $effect(() => {
+    void hasMore
+    void loading
+    void error
+    if (!loadMoreFocused || !rootEl) return
+    const active = document.activeElement
+    if (active && active !== document.body && rootEl.contains(active)) return
+    loadMoreFocused = false
+    const region = rootEl.closest<HTMLElement>('[role="region"]')
+    if (region && (!active || active === document.body)) region.focus()
+  })
 </script>
 
 <Dialog
@@ -46,7 +68,7 @@
   {returnFocusFallback}
   oncancel={onclose}
 >
-  <div class="ui-reactor-dialog">
+  <div class="ui-reactor-dialog" bind:this={rootEl}>
     {#if loading && members.length === 0}
       <Skeleton rows={3} label="リアクションしたメンバーを読み込み中" />
     {:else if error && members.length === 0}
@@ -76,7 +98,7 @@
       {/if}
       {#if hasMore && !error}
         <div class="ui-reactor-dialog__more">
-          <Button variant="secondary" disabled={loading} onclick={onloadmore}>
+          <Button variant="secondary" disabled={loading} onclick={loadMore}>
             {loading ? '読み込み中…' : 'さらに読み込む'}
           </Button>
         </div>
