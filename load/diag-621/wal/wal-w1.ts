@@ -9,16 +9,22 @@ import { restoredRowCounts, withWalFixture, type RestoreOptions } from './wal-fi
 import type { walInputs } from './wal-inputs.ts';
 import { prepareWalArm } from './wal-options.ts';
 
-type W1Case = { organization: string; channels: string[]; candidates: string[]; tokens: string[];
+export type W1Case = { organization: string; channels: string[]; candidates: string[]; tokens: string[];
   beforeAt: string; beforeId: string; pageSize: number };
 
-function sqlArguments(test: W1Case) {
+export function validateW1Case(test: W1Case) {
   const { organization, channels, candidates, tokens, beforeAt, beforeId, pageSize } = test;
-  if (![organization, beforeId].every(id => uuidPattern.test(id)) ||
-      !Array.isArray(channels) || !channels.length || !channels.every(id => uuidPattern.test(id)) ||
+  const isUuid = (value: unknown) => typeof value === 'string' && uuidPattern.test(value);
+  if (![organization, beforeId].every(isUuid) ||
+      !Array.isArray(channels) || !channels.length || !channels.every(isUuid) ||
       ![candidates, tokens].every(list => Array.isArray(list) && list.length && list.every(s => typeof s === 'string' && s.length)) ||
       typeof beforeAt !== 'string' || !beforeAt || !Number.isSafeInteger(pageSize) || pageSize <= 0)
     throw new Error('INVALID #1303 W1 page parameters');
+  return test;
+}
+
+function sqlArguments(test: W1Case) {
+  const { organization, channels, candidates, tokens, beforeAt, beforeId, pageSize } = validateW1Case(test);
   const array = (values: string[]) => `ARRAY[${values.map(literal).join(',')}]::text[]`;
   return [literal(organization), literal(`{${channels.join(',')}}`), array(candidates), array(tokens),
     literal(beforeAt), literal(beforeId), pageSize].join(', ');

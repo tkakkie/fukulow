@@ -23,6 +23,7 @@ const walImports = new Set([
   'search-engines/d3r/session.ts', 'slice5/child.ts', 'slice5/ubuntu-placement.ts',
   'sql-probes/515-send/client.ts', 'sql-probes/515-send/config.ts', 'sql-probes/515-send/window.ts',
 ]);
+const w1FixtureImports = new Set(['search-engines/d3r/path.ts', 'search-engines/runtime.ts']);
 
 function localImports(file: string, source: string) {
   return ts.preProcessFile(source, true, true).importedFiles
@@ -34,7 +35,8 @@ function localImports(file: string, source: string) {
 function checkDiagnosticImports(file: string, source: string) {
   for (const imported of localImports(file, source)) {
     assert.ok(imported.startsWith('diag-621/') || helperImports.has(imported) ||
-      (file.startsWith('diag-621/wal/') && walImports.has(imported)),
+      (file.startsWith('diag-621/wal/') && walImports.has(imported)) ||
+      (file.startsWith('diag-621/w1-fixture/') && w1FixtureImports.has(imported)),
     `${file} cannot import ${imported}`);
   }
 }
