@@ -113,15 +113,22 @@ export function report(samples: Sample[], db: Attribution[]) {
   const estimates = routes.flatMap((route) => (['fast', 'paced'] as const).map((drain) => {
     const batch = attribution.find((row) => row.arm === 'Aprime' && row.route === route && row.endpoint === 'T');
     const savings = batch ? timelineSavings(batch.rows, batch.samples, route) : null;
-    const replayA = select({ arm: 'A', route, target: 'caddy', mode: 'parallel', drain });
-    const replayPrime = select({ arm: 'Aprime', route, target: 'caddy', mode: 'parallel', drain });
-    const a = present(replayA.map((row) => setTimes(row.requests).upstreamSumMs))?.p50 ?? null;
-    const aprime = present(replayPrime.map((row) => setTimes(row.requests).upstreamSumMs))?.p50 ?? null;
-    const replayEstimated = present(replayPrime.map((row) => {
-      const sum = setTimes(row.requests).upstreamSumMs;
+    const upstreamSets = (arm: Sample['arm']) =>
+      select({ arm, route, target: 'caddy', mode: 'parallel', drain }).flatMap((row) => {
+        const sum = setTimes(row.requests).upstreamSumMs;
+        return sum === null ? [] : [{ row, sum }];
+      });
+    const replayA = upstreamSets('A');
+    const replayPrime = upstreamSets('Aprime');
+    const a = distribution(replayA.map(({ sum }) => sum))?.p50 ?? null;
+    const aprime = distribution(replayPrime.map(({ sum }) => sum))?.p50 ?? null;
+    const adjusted = present(replayPrime.map(({ row, sum }) => {
       const t = request(row, 'T').proxy?.upstreamMs;
-      return sum == null || t == null || savings?.totalMs == null ? null : sum - Math.min(t, savings.totalMs);
-    }))?.p50 ?? null;
+      return t == null || savings?.totalMs == null ? null : sum - Math.min(t, savings.totalMs);
+    }));
+    const replayEstimated = adjusted?.p50 ?? null;
+    const baselineRounds = new Set(replayA.map(({ row }) => row.round));
+    const pairedN = replayPrime.filter(({ row }) => baselineRounds.has(row.round)).length;
     const baseline = rehearsalCell(route, drain);
     const historicalBound = c7Bound(baseline.a);
     const historicalEstimated = savings?.totalMs == null ? null : Math.max(0, baseline.aprime - savings.totalMs);
@@ -132,6 +139,7 @@ export function report(samples: Sample[], db: Attribution[]) {
     return {
       route, drain, savings, isolatedTtfbMs: tP50('T'), parallelTtfbMs: tP50('parallel'),
       replay: { a, aprime, bound: replayBound, estimated: replayEstimated,
+        pairedN, aN: replayA.length, aprimeN: replayPrime.length, estimatedN: adjusted?.n ?? 0,
         gap: replayEstimated === null || replayBound === null ? null : replayEstimated - replayBound },
       rehearsal: { ...baseline, bound: historicalBound, estimated: historicalEstimated,
         gap: historicalEstimated === null ? null : historicalEstimated - historicalBound },
@@ -159,21 +167,23 @@ export function markdown(data: ReturnType<typeof report>) {
       metric(r.headersSumMs), metric(r.headersUnionMs), metric(r.upstreamSumMs),
     ])),
     '## Contention',
-    table(['Arm', 'Route', 'Target', 'Drain', 'Request', 'Parallel − isolated TTFB ms'],
-      contentionRows.flatMap((r) => r.requests.filter((s) => s.deltaMs)
-        .map((s) => [r.arm, r.route, r.target, r.drain, s.endpoint, metric(s.deltaMs)]))),
-    table(['Arm', 'Route', 'Target', 'Parallel − serial last-byte sum ms', 'Parallel − serial last-byte union ms',
+    table(['Arm', 'Route', 'Target', 'Drain', 'Request', 'N', 'Parallel − isolated TTFB ms'],
+      contentionRows.flatMap((r) => r.requests.flatMap((s) => s.deltaMs
+        ? [[r.arm, r.route, r.target, r.drain, s.endpoint, s.deltaMs.n, metric(s.deltaMs)]] : []))),
+    table(['Arm', 'Route', 'Target', 'N', 'Parallel − serial last-byte sum ms', 'Parallel − serial last-byte union ms',
       'Parallel − serial header sum ms', 'Parallel − serial header union ms', 'Parallel − serial upstream sum ms'],
     contentionRows.flatMap((r) => {
       const s = r.serialToParallel;
-      return s?.sumMs ? [[r.arm, r.route, r.target, metric(s.sumMs), metric(s.unionMs), metric(s.headersSumMs),
+      return s?.sumMs ? [[r.arm, r.route, r.target, s.sumMs.n, metric(s.sumMs), metric(s.unionMs), metric(s.headersSumMs),
         metric(s.headersUnionMs), metric(s.upstreamSumMs)]] : [];
     })),
     '## Transfer',
-    table(['Arm', 'Route', 'Target', 'Set', 'Request', 'Paced body ms', 'Paced − fast TTFB ms',
+    table(['Arm', 'Route', 'Target', 'Set', 'Request', 'N', 'Paced body ms', 'Paced − fast TTFB ms',
       'Paced − fast body ms', 'Paced − fast last byte ms', 'Paced − fast upstream ms', 'Paced − fast bytes'],
-    transfers.filter((r) => r.pacedBodyMs).map((r) => [r.arm, r.route, r.target, r.mode, r.endpoint, metric(r.pacedBodyMs),
-      metric(r.headersDeltaMs), metric(r.bodyDeltaMs), metric(r.endDeltaMs), metric(r.upstreamDeltaMs), metric(r.bytesDelta)])),
+    transfers.flatMap((r) => r.pacedBodyMs
+      ? [[r.arm, r.route, r.target, r.mode, r.endpoint, r.pacedBodyMs.n, metric(r.pacedBodyMs),
+        metric(r.headersDeltaMs), metric(r.bodyDeltaMs), metric(r.endDeltaMs), metric(r.upstreamDeltaMs), metric(r.bytesDelta)]]
+      : [])),
     '## Database attribution',
     'The residual is an inference. It subtracts the isolated DB batch mean executor time from the uninstrumented direct-port mean TTFB.',
     table(['Arm', 'Route', 'Request', 'Samples', 'Statements / req', 'DB exec ms / req', 'BEGIN / COMMIT / ROLLBACK per req',
@@ -189,11 +199,13 @@ export function markdown(data: ReturnType<typeof report>) {
       ]))),
     '## Counterfactual estimate',
     `**${label}.** The estimate retains the watermark barrier and snapshot checks. It counts executor time from T’s initial Session resolution, the extra Channel-route visibility check, and one setup/commit envelope each for that resolution and the separate page snapshot. Root candidate selection is retained. A missing statement-count match leaves the estimate blank.`,
-    table(['Route', 'Drain', 'T isolated / parallel TTFB p50 ms', 'Session SQL ms', 'Pre-barrier SQL ms',
+    'Paired replay N counts rounds with complete upstream timing in both arms. Each replay median uses all available samples for its column.',
+    table(['Route', 'Drain', 'Paired replay N', 'Replay N (A / A′ / estimate)', 'T isolated / parallel TTFB p50 ms', 'Session SQL ms', 'Pre-barrier SQL ms',
       'Visibility saved ms', 'Auth tx / page tx ms', 'Estimated saving ms', 'Replay A / A′ ms', 'Replay bound ms',
       'Estimated replay / gap ms', 'Rehearsal A / A′ ms', 'Rehearsal bound ms', 'Estimated rehearsal / gap ms'],
     estimates.map((r) => [
-      r.route, r.drain, `${fmt(r.isolatedTtfbMs)} / ${fmt(r.parallelTtfbMs)}`,
+      r.route, r.drain, r.replay.pairedN, `${r.replay.aN} / ${r.replay.aprimeN} / ${r.replay.estimatedN}`,
+      `${fmt(r.isolatedTtfbMs)} / ${fmt(r.parallelTtfbMs)}`,
       fmt(r.savings?.sessionMs), fmt(r.savings?.preBarrierMs), fmt(r.savings?.extraVisibilityMs),
       `${fmt(r.savings?.authTransactionMs)} / ${fmt(r.savings?.separatePageTransactionMs)}`,
       fmt(r.savings?.totalMs), `${fmt(r.replay.a)} / ${fmt(r.replay.aprime)}`, fmt(r.replay.bound),

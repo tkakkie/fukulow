@@ -6,7 +6,8 @@ import { httpRead, openProxySession, proxyRead } from './http.ts';
 import { channel, endpoints, requestPath, routes, type Arm, type Endpoint, type Replay } from './plan.ts';
 
 export type StartProxy = typeof startStartupProxy;
-type ProxyRecord = ReturnType<Awaited<ReturnType<StartProxy>>['beginNavigation']>['proxyRequests'][number];
+type Navigation = ReturnType<Awaited<ReturnType<StartProxy>>['beginNavigation']>;
+type ProxyRecord = Navigation['proxyRequests'][number];
 export type RequestSample = {
   endpoint: Endpoint;
   start: number;
@@ -16,6 +17,22 @@ export type RequestSample = {
   proxy?: ProxyRecord;
 };
 export type Sample = Replay & { round: number; warmup: boolean; requests: RequestSample[] };
+
+function finishCapture(nav: Navigation, route: Replay['route'], requests: RequestSample[]) {
+  const capture = nav.end();
+  if (requests.length === 0) return;
+  assert.equal(capture.heldRequests, 0);
+  assert.deepEqual(capture.transportErrors, []);
+  assert.equal(capture.proxyRequests.length, requests.length);
+  for (const request of requests) {
+    const path = requestPath(route, request.endpoint);
+    const match = capture.proxyRequests.find((candidate) => candidate.path === path);
+    assert.ok(match && match.method === 'GET' && match.status === 200 && match.outcome === 'response' &&
+      match.upstreamMs !== null && Number.isFinite(match.upstreamMs) && match.upstreamMs >= 0,
+      `Missing completed proxy record for ${path}`);
+    request.proxy = match;
+  }
+}
 
 export async function replayer(input: { direct: URL; caddy: URL; cookie: string }, arm: Arm, startProxy: StartProxy,
   signal: AbortSignal) {
@@ -27,6 +44,7 @@ export async function replayer(input: { direct: URL; caddy: URL; cookie: string 
       const read = await httpRead(input.direct, requestPath(route, endpoint),
         { cookie: input.cookie, capture, paced, signal }, agent);
       assert.equal(read.status, 200, `Direct ${route} ${endpoint}`);
+      assert.ok(read.bytes > 0, `Empty body for direct ${route} ${endpoint}`);
       return read;
     }
     return {
@@ -61,6 +79,7 @@ export async function replayer(input: { direct: URL; caddy: URL; cookie: string 
           assert.ok(result.bytes > 0, `Empty body for ${path}`);
           return { endpoint, start: result.start, headers: result.headers, end: result.end, bytes: result.bytes };
         };
+        let requestFailure: { error: unknown } | undefined;
         try {
           if (row.mode === 'parallel') {
             for (const result of await Promise.allSettled(endpoints(arm).map(read))) {
@@ -71,21 +90,17 @@ export async function replayer(input: { direct: URL; caddy: URL; cookie: string 
             for (const endpoint of row.mode === 'serial' ? endpoints(arm) : [row.mode]) requests.push(await read(endpoint));
           }
           if (nav) await setImmediate();
+        } catch (error) {
+          requestFailure = { error };
+          throw error;
         } finally {
           if (nav) {
-            const capture = nav.end();
-            if (requests.length > 0) {
-              assert.equal(capture.heldRequests, 0);
-              assert.deepEqual(capture.transportErrors, []);
-              assert.equal(capture.proxyRequests.length, requests.length);
-              for (const request of requests) {
-                const path = requestPath(row.route, request.endpoint);
-                const match = capture.proxyRequests.find((candidate) => candidate.path === path);
-                assert.ok(match && match.method === 'GET' && match.status === 200 && match.outcome === 'response' &&
-                  match.upstreamMs !== null && Number.isFinite(match.upstreamMs) && match.upstreamMs >= 0,
-                `Missing completed proxy record for ${path}`);
-                request.proxy = match;
-              }
+            try {
+              finishCapture(nav, row.route, requests);
+            } catch (error) {
+              if (!requestFailure) throw error;
+              const original = requestFailure.error;
+              throw new AggregateError([original, error], `${String(original)} | Proxy capture: ${String(error)}`);
             }
           }
         }

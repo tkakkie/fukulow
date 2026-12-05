@@ -89,7 +89,7 @@ export function timelineSavings(statements: Statement[], samples: number, route:
   const tenantMs = unit(tenant, 2);
   const transaction = beginMs === null || commitMs === null || tenantMs === null ? null : beginMs + tenantMs + commitMs;
   // Root's pre-barrier SELECT also chooses the candidate. Retain it in the estimate.
-  const extraVisibility = route === 'channel' ? beforeBarrier : 0;
+  const extraVisibility = beforeBarrier === null || route === 'channel' ? beforeBarrier : 0;
   return {
     sessionMs: session, preBarrierMs: beforeBarrier, extraVisibilityMs: extraVisibility,
     authTransactionMs: transaction, separatePageTransactionMs: transaction,

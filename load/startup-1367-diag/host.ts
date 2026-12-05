@@ -8,22 +8,22 @@ import { label } from './plan.ts';
 
 export const busy = join(runs, 'HOST-BUSY');
 
-export function refuseBusy() {
-  if (lstatSync(busy, { throwIfNoEntry: false })) throw new Error(`HOST-BUSY already exists at ${busy}`);
+export function refuseBusy(busyPath = busy) {
+  if (lstatSync(busyPath, { throwIfNoEntry: false })) throw new Error(`HOST-BUSY already exists at ${busyPath}`);
 }
 
-export function claim(out: string) {
+export function claim(out: string, busyPath = busy) {
   const marker = join(out, 'host-claim');
   writeFileSync(marker, `${label}\npid=${process.pid}\nout=${out}\n`, { flag: 'wx' });
-  linkSync(marker, busy);
+  linkSync(marker, busyPath);
   const owner = lstatSync(marker);
   function assertOwned() {
-    const current = lstatSync(busy, { throwIfNoEntry: false });
+    const current = lstatSync(busyPath, { throwIfNoEntry: false });
     if (!current || current.ino !== owner.ino || current.dev !== owner.dev) {
       throw new Error('HOST-BUSY missing or replaced');
     }
   }
-  return { assertOwned, release() { assertOwned(); unlinkSync(busy); } };
+  return { assertOwned, release() { assertOwned(); unlinkSync(busyPath); } };
 }
 
 export async function waitQuiet(findForeign: (comm: string, args: string, pid: number) => string[],
