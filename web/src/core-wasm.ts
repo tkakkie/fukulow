@@ -2,6 +2,7 @@ import init, { WasmActivityRouting, WasmCore } from '../wasm/fukulow_client_core
 import { referenceMessageBodies, restoreMessageBody, type EncodedMessage } from './core-message-bodies'
 import { createValues } from './core-values'
 import { identityOrder, rememberIdentityResponse } from './identity-order'
+import { sameReactions } from './message-reactions'
 import type { Channel, Message } from './api'
 import type { ActivityNotice, Invalidation } from './activity-target'
 import type { AccessEndpoint, AccessLifetime, AccessOutcome, ChannelState, CoreResult, Failure, Input, Pending, Purpose, State, SyncCore, SyncView } from './protocol-types'
@@ -112,13 +113,6 @@ const sameFields = (a: object, b: object) => {
   const left = a as Record<string, unknown>, right = b as Record<string, unknown>
   return [...Object.keys(a), ...Object.keys(b)].every(key => left[key] === right[key])
 }
-const sameReactions = (a: Message, b: Message) =>
-  a.reactions_version === b.reactions_version &&
-  a.reactions?.length === b.reactions?.length &&
-  (a.reactions ?? []).every((r, i) => r.emoji === b.reactions![i].emoji && r.count === b.reactions![i].count) &&
-  a.my_reactions?.length === b.my_reactions?.length &&
-  (a.my_reactions ?? []).every((emoji, i) => emoji === b.my_reactions![i])
-
 const sameMessageState = (a: Message, b: Message) => a.history_generation === b.history_generation && a.id === b.id && a.channel_id === b.channel_id && a.created_seq === b.created_seq && a.version === b.version && a.deleted === b.deleted &&
   a.client_message_id === b.client_message_id && a.sender === b.sender && a.body === b.body && a.created_at === b.created_at &&
   (!a.deleted || (!('body' in a) && !('mentions' in a))) && a.topic_id === b.topic_id && a.reply_to === b.reply_to && a.reply_root_id === b.reply_root_id &&
@@ -223,6 +217,7 @@ export function createCore(selfId: string): SyncCore {
       }
       const effects = out.effects.map(e => e.type === 'send' ? expandBody<Send>(e, bodies) : e)
       return { effects, changedChannels: new Set(out.changedChannels), records,
+        ...(out.reactionUpdates ? { reactionUpdates: out.reactionUpdates } : {}),
         ...(out.moves ? { moves: out.moves } : {}),
         ...(out.sendTransitions ? { sendTransitions: out.sendTransitions } : {}),
         ...(out.socketDelivery ? { socketDelivery: out.socketDelivery } : {}),

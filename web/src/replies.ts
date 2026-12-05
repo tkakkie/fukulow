@@ -2,6 +2,7 @@ import * as api from './api'
 import { createChannelAccess, type ChannelAccess } from './channel-access'
 import { createRequestDeadlines } from './request-deadlines'
 import { knownMessageState } from './identity-order'
+import { refreshMessageReactions } from './message-reactions'
 import { observeGeneration } from './observe-generation'
 import { isBelowMutationFloor, observeReadAccess } from './projection-read-fences'
 import type { Message, ReplyChainPage, ReplyChainQuery, Result } from './api'
@@ -109,7 +110,7 @@ export function createReplies(sync: Sync, options: { api: RepliesApi; requestTim
     }
     return changed
   }
-  const unsubscribe = sync.subscribe((_changed, records) => {
+  const unsubscribe = sync.subscribe((_changed, records, _moves, reactionUpdates) => {
     const next = sync.get()
     const changed = new Set<string>()
     for (const id of new Set([...chains.keys(), ...snapshots.keys()])) {
@@ -130,6 +131,17 @@ export function createReplies(sync: Sync, options: { api: RepliesApi; requestTim
         else {
           const oldPending = pending(w, before)
           if ((before?.messages !== after.messages || records?.has(id)) && mergeStream(id, w, records?.get(id))) changed.add(id)
+          const reactions = reactionUpdates?.[id]
+          if (reactions) {
+            for (const [messageId, message] of w.messages) {
+              const updated = refreshMessageReactions(message, reactions)
+              if (updated !== message) { w.messages.set(messageId, updated); changed.add(id) }
+            }
+            if (w.anchorCurrent) {
+              const anchor = refreshMessageReactions(w.anchor, reactions)
+              if (anchor !== w.anchor) { w.anchor = anchor; changed.add(id) }
+            }
+          }
           if ((changed.has(id) || before?.cursor !== after.cursor || before?.advancing !== after.advancing) && advanceMoveBaseline(w, after)) changed.add(id)
           if (before?.pending !== after.pending || changed.has(id)) {
             const newPending = pending(w, after)

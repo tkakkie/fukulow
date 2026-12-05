@@ -120,8 +120,11 @@ export type SendTransition = { channel_id: string; client_message_id: string } &
   | { admission: 'awaiting' | 'refused' | 'throttled' | 'unknown' | 'closed'; confirmation: 'unconfirmed'; attempt?: 'refused' }
 )
 type SocketDelivery = { type: 'sync'; subscription?: number } | { type: 'activity' }
+export type ReactionFields = Pick<Message, 'reactions_version' | 'reactions' | 'my_reactions'>
+export type ReactionUpdates = Readonly<Record<string, Readonly<Record<string, ReactionFields>>>>
 export type CoreResult = {
   effects: Effect[]; changedChannels: ReadonlySet<string>; records: ReadonlyMap<string, Message[]>
+  reactionUpdates?: ReactionUpdates
   moves?: readonly MoveVersion[]; stateChanged: boolean; socketDelivery?: SocketDelivery
   sendTransitions?: readonly SendTransition[]
   historyObservation?: HistoryObservationResult

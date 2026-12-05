@@ -360,6 +360,7 @@ impl<'a> Step<'a> {
         self.out.state_changed = self.force_changed
             || self.metadata_changed
             || !self.out.changed_channels.is_empty()
+            || !self.out.reaction_updates.is_empty()
             || self.before != self.core.session;
         self.out
     }

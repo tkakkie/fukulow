@@ -31,6 +31,7 @@ mod tests {
         no_fetch: bool,
         #[serde(default)]
         record: bool,
+        projection_reactions: Option<Value>,
     }
 
     impl Contract {
@@ -82,11 +83,11 @@ mod tests {
         core.step(serde_json::from_value::<StepInput>(input).unwrap())
     }
 
-    #[test]
-    fn live_and_replay_reaction_fixtures_converge() {
+    fn run_scenarios(select: impl Fn(&Scenario) -> bool) {
         let contract: Contract =
             serde_json::from_str(include_str!("../../contract/realtime/reactions.json")).unwrap();
-        for scenario in &contract.scenarios {
+        assert!(contract.scenarios.iter().any(&select));
+        for scenario in contract.scenarios.iter().filter(|s| select(s)) {
             let mut core = Core::new(contract.viewer);
             step(
                 &mut core,
@@ -109,6 +110,16 @@ mod tests {
                 let result = step(&mut core, input.clone());
                 let view = core.channel(contract.channel).unwrap();
                 assert_eq!(view.cursor, expected.cursor, "{context}");
+                if let Some(reactions) = &expected.projection_reactions {
+                    assert!(view.messages.is_empty(), "{context}");
+                    assert!(result.records.is_empty(), "{context}");
+                    let result = serde_json::to_value(&result).unwrap();
+                    assert_eq!(
+                        result["reactionUpdates"][contract.channel.to_string()],
+                        *reactions,
+                        "{context}"
+                    );
+                }
                 if input["event"]["kind"] == "reaction" || input["type"] == "reaction_ack" {
                     assert_eq!(view.mutation_seq, before, "{context}");
                 }
@@ -165,5 +176,29 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn live_and_replay_reaction_fixtures_converge() {
+        run_scenarios(|scenario| {
+            !scenario
+                .steps
+                .iter()
+                .any(|s| s.projection_reactions.is_some())
+        });
+    }
+
+    #[test]
+    fn a_reaction_only_delta_updates_projection_records_on_live_delivery_and_replay() {
+        run_scenarios(|scenario| {
+            scenario.name == "a projection-only Message receives live and replay Reaction updates"
+        });
+    }
+
+    #[test]
+    fn a_stale_projection_response_emits_the_newer_reaction_state() {
+        run_scenarios(|scenario| {
+            scenario.name == "a stale projection page receives the converged Reaction fields"
+        });
     }
 }

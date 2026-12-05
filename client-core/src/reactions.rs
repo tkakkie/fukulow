@@ -1,5 +1,5 @@
 //! Merge current Reaction aggregates independently of Message body versions.
-use crate::{Availability, ChannelView, Core, Token, engine::Step};
+use crate::{Availability, ChannelView, Core, ReactionUpdate, Token, engine::Step};
 use fukulow_api::{Message, MessageReactionEvent, ReactionCount, ReactionResponse};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -46,20 +46,30 @@ impl Reactions {
         }
     }
 
-    fn apply(&self, message: &mut Message) {
-        message.reactions_version = self.aggregate.as_ref().map(|(version, _)| *version);
-        message.reactions = self
-            .aggregate
-            .as_ref()
-            .map(|(_, reactions)| reactions.clone());
+    fn update(&self) -> ReactionUpdate {
         // Preserve the compact zero-version Create encoding until there is an aggregate.
-        message.my_reactions = self.own_version.zip(self.aggregate.as_ref()).map(|_| {
+        let my_reactions = self.own_version.zip(self.aggregate.as_ref()).map(|_| {
             self.own
                 .iter()
                 .filter(|(_, (_, present))| *present)
                 .map(|(emoji, _)| emoji.clone())
                 .collect()
         });
+        ReactionUpdate {
+            reactions_version: self.aggregate.as_ref().map(|(version, _)| *version),
+            reactions: self
+                .aggregate
+                .as_ref()
+                .map(|(_, reactions)| reactions.clone()),
+            my_reactions,
+        }
+    }
+
+    fn apply(&self, message: &mut Message) {
+        let update = self.update();
+        message.reactions_version = update.reactions_version;
+        message.reactions = update.reactions;
+        message.my_reactions = update.my_reactions;
     }
 
     fn latest_position(&self) -> i64 {
@@ -110,6 +120,13 @@ impl Step<'_> {
         for message in messages.iter_mut().filter(|m| m.channel_id == channel_id) {
             let id = message.id;
             if message.deleted {
+                if channel
+                    .reactions
+                    .get(&id)
+                    .is_some_and(|state| state.aggregate.is_some())
+                {
+                    changed.push(id);
+                }
                 Rc::make_mut(&mut channel.reactions).insert(
                     id,
                     Reactions {
@@ -117,7 +134,6 @@ impl Step<'_> {
                         ..Reactions::default()
                     },
                 );
-                changed.push(id);
             } else if !known_deleted(channel, id) {
                 let version = message.reactions_version.unwrap_or_default();
                 if version > 0 || ((covered || awaiting_coverage) && message.my_reactions.is_some())
@@ -139,10 +155,18 @@ impl Step<'_> {
                             state.pending_baseline = Some((observed, version, own.clone()));
                         }
                     }
-                    changed.push(id);
                 }
             }
             if let Some(state) = channel.reactions.get(&id) {
+                // A projection page may have just installed a stale copy, even if
+                // this observation changed none of the retained Reaction evidence.
+                if state.aggregate.is_some()
+                    || message.reactions.is_some()
+                    || message.my_reactions.is_some()
+                    || message.reactions_version.is_some()
+                {
+                    changed.push(id);
+                }
                 state.apply(message);
             } else {
                 message.my_reactions = None;
@@ -270,6 +294,12 @@ impl Step<'_> {
             return;
         }
         let channel = self.channel(channel_id);
+        // The owner holds Topic and Reply projections outside the sync window.
+        // Publish fields by identity so those projections can update held rows.
+        let projection_updates = ids
+            .iter()
+            .filter_map(|id| channel.reactions.get(id).map(|state| (*id, state.update())))
+            .collect::<BTreeMap<_, _>>();
         let mut updated = Vec::new();
         for (index, held) in channel
             .messages
@@ -295,6 +325,11 @@ impl Step<'_> {
                 updated.into_iter().map(|(_, message)| message).collect(),
             );
         }
+        self.out
+            .reaction_updates
+            .entry(channel_id)
+            .or_default()
+            .extend(projection_updates);
     }
 
     pub(super) fn cap_reactions(&mut self, id: Uuid, limit: usize) {

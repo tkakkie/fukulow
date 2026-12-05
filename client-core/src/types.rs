@@ -1,7 +1,7 @@
 use crate::{AccessLifetime, HistoryObservation, HistoryObservationResult};
 use fukulow_api::{Message, MessagePage, ServerEvent};
 use serde::{Deserialize, Serialize};
-use std::rc::Rc;
+use std::{collections::BTreeMap, rc::Rc};
 use uuid::Uuid;
 
 pub type Token = i64;
@@ -548,6 +548,8 @@ pub struct StepResult {
     pub effects: Vec<Effect>,
     pub changed_channels: Vec<Uuid>,
     pub records: Vec<(Uuid, Vec<Message>)>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub reaction_updates: BTreeMap<Uuid, BTreeMap<Uuid, ReactionUpdate>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub send_transitions: Vec<SendTransition>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -557,6 +559,15 @@ pub struct StepResult {
     pub socket_delivery: Option<SocketDelivery>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub history_observation: Option<HistoryObservationResult>,
+}
+#[derive(Debug, Serialize)]
+pub struct ReactionUpdate {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reactions_version: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reactions: Option<Vec<fukulow_api::ReactionCount>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub my_reactions: Option<Vec<String>>,
 }
 #[derive(Debug, Serialize)]
 pub struct MoveVersion {

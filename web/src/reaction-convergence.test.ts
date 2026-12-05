@@ -4,7 +4,7 @@ import { createCore } from './core-wasm'
 import { deferred, ok, reply, replyClient, root } from './reply-test-helpers'
 import { msg, replyPage, topicClient } from './topic-test-helpers'
 import type { Message, MessagePage, ReplyChainPage, Result } from './api'
-import type { Input, SyncCore } from './protocol-types'
+import type { Input, ReactionFields, SyncCore } from './protocol-types'
 
 const contract = JSON.parse(readFileSync(new URL('../../contract/realtime/reactions.json', import.meta.url), 'utf8')) as {
   channel: string
@@ -13,7 +13,8 @@ const contract = JSON.parse(readFileSync(new URL('../../contract/realtime/reacti
   events: Record<string, unknown>
   scenarios: {
     name: string
-    steps: { input: unknown; cursor: number | null; message?: { id: string }; record?: boolean; fetch?: string; no_fetch?: boolean }[]
+    steps: { input: unknown; cursor: number | null; message?: { id: string }; record?: boolean; fetch?: string; no_fetch?: boolean;
+      projection_reactions?: Record<string, ReactionFields> }[]
   }[]
 }
 const { channel, viewer } = contract
@@ -48,6 +49,11 @@ it('converges across shared live and replay Reaction fixtures', () => {
       const result = core.step(input)
       const view = core.get().channels[channel]
       expect(view.cursor, context).toBe(expected.cursor)
+      if (expected.projection_reactions) {
+        expect(view.messages, context).toEqual([])
+        expect(result.records.size, context).toBe(0)
+        expect(result.reactionUpdates?.[channel], context).toEqual(expected.projection_reactions)
+      }
       if ((input.type === 'event' && 'kind' in input.event && input.event.kind === 'reaction') || input.type === 'reaction_ack') {
         expect(view.mutationSeq, context).toBe(previous.mutationSeq)
       }

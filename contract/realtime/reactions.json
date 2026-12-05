@@ -29,6 +29,25 @@
   },
   "scenarios": [
     {
+      "name": "a projection-only Message receives live and replay Reaction updates",
+      "steps": [
+        {"input": {"type": "history_result", "request": "latest", "page": {"history_generation": "00000000-0000-4000-8000-000000000004", "as_of_seq": 1, "has_more": false, "messages": [], "observed_seq": 1}}, "cursor": 1},
+        {"input": {"type": "settle_history", "channel": "00000000-0000-4000-8000-000000000001", "messages": [{"message": "zero"}], "observed_seq": 1}, "cursor": 1},
+        {"input": {"type": "event", "connection": "connection", "event": {"event": "own-add-live"}}, "cursor": 2, "projection_reactions": {"00000000-0000-4000-8000-000000000011": {"reactions_version": 2, "reactions": [{"emoji": "👍", "count": 1}], "my_reactions": ["👍"]}}},
+        {"input": {"type": "event", "connection": "connection", "event": {"type": "subscribed", "channel_id": "00000000-0000-4000-8000-000000000001", "caught_up_seq": 4, "history_generation": "00000000-0000-4000-8000-000000000004"}}, "cursor": 2, "fetch": "after"},
+        {"input": {"type": "events_result", "request": "fill", "page": {"history_generation": "00000000-0000-4000-8000-000000000004", "has_more": false, "events": [{"event": "peer-add-replay"}, {"event": "own-remove-replay"}]}}, "cursor": 4, "projection_reactions": {"00000000-0000-4000-8000-000000000011": {"reactions_version": 4, "reactions": [{"emoji": "😮", "count": 1}], "my_reactions": []}}}
+      ]
+    },
+    {
+      "name": "a stale projection page receives the converged Reaction fields",
+      "steps": [
+        {"input": {"type": "history_result", "request": "latest", "page": {"history_generation": "00000000-0000-4000-8000-000000000004", "as_of_seq": 2, "has_more": false, "messages": [], "observed_seq": 2}}, "cursor": 2},
+        {"input": {"type": "settle_history", "channel": "00000000-0000-4000-8000-000000000001", "messages": [{"message": "old-own"}], "observed_seq": 2}, "cursor": 2},
+        {"input": {"type": "event", "connection": "connection", "event": {"event": "last-own-remove"}}, "cursor": 3},
+        {"input": {"type": "settle_history", "channel": "00000000-0000-4000-8000-000000000001", "messages": [{"message": "old-own"}], "observed_seq": 2}, "cursor": 3, "projection_reactions": {"00000000-0000-4000-8000-000000000011": {"reactions_version": 3, "reactions": [], "my_reactions": []}}}
+      ]
+    },
+    {
       "name": "a newer empty Reaction frame clears the last emoji",
       "steps": [
         {"input": {"type": "history_result", "request": "latest", "page": {"history_generation": "00000000-0000-4000-8000-000000000004", "as_of_seq": 2, "has_more": false, "messages": [{"message": "old-own"}], "observed_seq": 2}}, "cursor": 2, "message": {"id": "00000000-0000-4000-8000-000000000011", "reactions_version": 2, "reactions": [{"emoji": "👍", "count": 1}], "my_reactions": ["👍"], "deleted": false}},

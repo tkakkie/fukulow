@@ -13,8 +13,9 @@ import { completeCountFields } from './unread-counts'
 import type { createSync } from './sync'
 import { selectMainTimeline, selectTopicMessages, type TopicBaseline } from './topic-selectors'
 import { countSequencesAfter, rememberTopicMessages, trimMessages, topicEvidence, boundTopicEvidence } from './message-window'
-import { INACTIVE_CHANNEL_LIMIT, MAIN_MESSAGE_LIMIT, TOPIC_MESSAGE_LIMIT, type ChannelState } from './protocol-types'
+import { INACTIVE_CHANNEL_LIMIT, MAIN_MESSAGE_LIMIT, TOPIC_MESSAGE_LIMIT, type ChannelState, type ReactionUpdates } from './protocol-types'
 import { latestMessageCopy, knownMessageState } from './identity-order'
+import { refreshMessageReactions } from './message-reactions'
 
 type Sync = ReturnType<typeof createSync>
 export type TopicsApi = {
@@ -215,7 +216,7 @@ export function createTopics(sync: Sync, options: {
     trimMain(w, w.main.hasNewer ? 'older' : 'newer')
     for (const t of w.topics.values()) trimTopic(t, 'newer')
   }
-  const reconcileSync = (syncChanged?: ReadonlySet<string>, records?: ReadonlyMap<string, Message[]>) => {
+  const reconcileSync = (syncChanged?: ReadonlySet<string>, records?: ReadonlyMap<string, Message[]>, reactionUpdates?: ReactionUpdates) => {
     const next = sync.get()
     if (next === previous) return false
     const globalChange = previous.running !== next.running ||
@@ -224,7 +225,7 @@ export function createTopics(sync: Sync, options: {
       previous.connected !== next.connected
     const candidates = globalChange
       ? new Set([...windows.keys(), ...snapshots.keys(), ...channelListeners.keys()])
-      : syncChanged ?? new Set(
+      : syncChanged ? new Set([...syncChanged, ...Object.keys(reactionUpdates ?? {})]) : new Set(
           [...windows.keys(), ...snapshots.keys(), ...channelListeners.keys(), ...Object.keys(previous.channels), ...Object.keys(next.channels)].filter(
             id => previous.channels[id] !== next.channels[id],
           ),
@@ -301,6 +302,19 @@ export function createTopics(sync: Sync, options: {
           }
           if (before?.messages !== after.messages || records?.has(id)) {
             applyIncomingRecords(id, w, before, after, records)
+          }
+          const reactions = reactionUpdates?.[id]
+          if (reactions) {
+            for (const messages of [w.messages, ...Array.from(w.topics.values(), t => t.messages)]) {
+              for (const [seq, message] of messages) {
+                const updated = refreshMessageReactions(message, reactions)
+                if (updated !== message) messages.set(seq, updated)
+              }
+            }
+            for (const baseline of w.baselines.values()) {
+              const latest_message = refreshMessageReactions(baseline.summary.latest_message, reactions)
+              if (latest_message !== baseline.summary.latest_message) baseline.summary = { ...baseline.summary, latest_message }
+            }
           }
           if (w.awaitingConfirmation && (after.subscription?.confirmed || (isDm && before?.latest !== undefined && after.latest === undefined && !after.historyError))) {
             w.awaitingConfirmation = false
@@ -404,8 +418,8 @@ export function createTopics(sync: Sync, options: {
       notify(change.channelId)
     }
   })
-  const unsubscribe = sync.subscribe((changedChannels, records) => {
-    reconcileSync(changedChannels, records)
+  const unsubscribe = sync.subscribe((changedChannels, records, _moves, reactionUpdates) => {
+    reconcileSync(changedChannels, records, reactionUpdates)
     if (!batching) notify([])
   })
   const current = (channel: string, w: Window) => {

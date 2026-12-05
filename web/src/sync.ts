@@ -17,7 +17,7 @@ import { accessOutcome, syncDelay } from './core-wasm'
 import { messageBodyError, topicNameError } from './message-rules'
 import { createSendObservers, type SendObserver, type SubmitReceipt } from './send-observers'
 import type { SyncCore } from './protocol-types'
-import type { AccessLifetime, ChannelState, Effect, HistoryObservation, HistoryObservationResult, Input, MoveVersion } from './protocol-types'
+import type { AccessLifetime, ChannelState, Effect, HistoryObservation, HistoryObservationResult, Input, MoveVersion, ReactionUpdates } from './protocol-types'
 
 export { foldTopicName, MESSAGE_BODY_MAX, messageBodyError, TOPIC_NAME_MAX, topicNameError } from './message-rules'
 export type { ChannelComposerState, TopicComposerState }
@@ -76,7 +76,8 @@ export type TimelineState = {
   olderError: boolean
 }
 
-type SyncListener = (changedChannels: ReadonlySet<string>, records?: ReadonlyMap<string, Message[]>, moves?: readonly MoveVersion[]) => void
+type SyncListener = (changedChannels: ReadonlySet<string>, records?: ReadonlyMap<string, Message[]>,
+  moves?: readonly MoveVersion[], reactionUpdates?: ReactionUpdates) => void
 
 /** One controller per signed-in session; subscribers only observe, never control its lifetime. */
 export function createSync(options: SyncOptions) {
@@ -217,7 +218,7 @@ export function createSync(options: SyncOptions) {
       }
     }
     if (result.sendTransitions) sendObservers.publish(result.sendTransitions, channelAccess.isBlocked)
-    if (result.stateChanged) listeners.forEach(l => l(result.changedChannels, result.records, result.moves))
+    if (result.stateChanged) listeners.forEach(l => l(result.changedChannels, result.records, result.moves, result.reactionUpdates))
     for (const channel of result.changedChannels) {
       channelListeners.get(channel)?.forEach(l => l())
     }
