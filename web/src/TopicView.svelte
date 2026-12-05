@@ -3,7 +3,8 @@
   import type { MentionName } from './mentions'
   import { onMount, tick, untrack } from 'svelte'
   import { createSubscriber } from 'svelte/reactivity'
-  import type { Message } from './api'
+  import type { Message, ReactionEmoji } from './api'
+  import type { ReactionsAdapter } from './reactions.svelte'
   import { resolveRovingMessageId } from './composer-keys'
   import Composer from './Composer.svelte'
   import VirtualRows from './ui/VirtualRows.svelte'
@@ -39,6 +40,7 @@
     topics,
     replies = null,
     unread = null,
+    reactions = null,
     channelId,
     topicId,
     topicName,
@@ -48,6 +50,8 @@
     awaitingInitialSenders = false,
     organizationUnavailable = false,
     sendDisabled = false,
+    reactionAddDisabled,
+    reactionRemoveDisabled = false,
     reconnecting = false,
     resolveSenderName,
     resolveMentionName,
@@ -55,6 +59,8 @@
     onmentionrequest,
     composerRef = $bindable(null),
     onopenreplies,
+    onopenreactors,
+    onopenreactionpicker,
     onretrytopicmeta,
     search,
     ongoToChannelList,
@@ -66,6 +72,7 @@
     topics: TopicsAdapter
     replies?: RepliesAdapter | null
     unread?: UnreadAdapter | null
+    reactions?: ReactionsAdapter | null
     channelId: string
     topicId: string
     topicName: string
@@ -75,6 +82,8 @@
     awaitingInitialSenders?: boolean
     organizationUnavailable?: boolean
     sendDisabled?: boolean
+    reactionAddDisabled?: boolean
+    reactionRemoveDisabled?: boolean
     reconnecting?: boolean
     resolveSenderName?: (senderId: string) => string
     resolveMentionName?: MentionName
@@ -82,6 +91,8 @@
     onmentionrequest?: () => void
     composerRef?: HTMLInputElement | HTMLTextAreaElement | null
     onopenreplies?: (message: Message, opener?: HTMLElement | null) => void
+    onopenreactors?: (channelId: string, message: Message, emoji: ReactionEmoji, opener?: HTMLElement | null) => void
+    onopenreactionpicker?: (channelId: string, message: Message, opener?: HTMLElement | null) => void
     onretrytopicmeta?: () => void
     search?: SearchPresentation
     ongoToChannelList?: () => void
@@ -610,6 +621,9 @@
           {#if firstUnreadMessageId === m.id}
             <ReadMarker />
           {/if}
+          {@const rowReactions = reactions ? reactions.displayReactions(currentChannelId, m) : []}
+          {@const rowAddDisabled = targetUnavailable || (reactionAddDisabled ?? sendDisabled)}
+          {@const rowRemoveDisabled = targetUnavailable || reactionRemoveDisabled}
           <MessageRow
             senderName={resolveSenderName ? resolveSenderName(m.sender) : undefined}
             createdAt={m.created_at}
@@ -619,10 +633,28 @@
             {resolveMentionName}
             {selfId}
             replyCount={replyCounts[m.reply_root_id ?? m.id] ?? null}
+            reactions={rowReactions}
+            reactionWritesEnabled={Boolean(reactions?.writesEnabled)}
+            reactionAddDisabled={rowAddDisabled}
+            reactionRemoveDisabled={rowRemoveDisabled}
+            reactionError={reactions ? reactions.errorFor(currentChannelId, m.id) : null}
             focusable
             rovingTabindex={rovingRowId === m.id ? 0 : -1}
             onopenreplies={onopenreplies && !targetUnavailable
               ? (opener) => onopenreplies(m, opener)
+              : undefined}
+            onopenreactors={onopenreactors && !targetUnavailable
+              ? (emoji, opener) => onopenreactors(currentChannelId, m, emoji, opener)
+              : undefined}
+            ontogglereaction={reactions?.writesEnabled && (!rowAddDisabled || !rowRemoveDisabled)
+              ? (emoji) => {
+                  const isRemove = rowReactions.some(r => r.emoji === emoji && r.reactedByMe)
+                  if (isRemove ? rowRemoveDisabled : rowAddDisabled) return
+                  reactions.toggle(currentChannelId, m, emoji)
+                }
+              : undefined}
+            onopenreactionpicker={reactions?.writesEnabled && onopenreactionpicker && !rowAddDisabled
+              ? (opener) => onopenreactionpicker(currentChannelId, m, opener)
               : undefined}
             onrowfocus={() => {
               activeRowId = m.id

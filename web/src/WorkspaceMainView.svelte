@@ -1,5 +1,6 @@
 <script lang="ts">
-  import type { Channel, DmDiscovery, Member, Message, SearchHit } from './api'
+  import type { Channel, DmDiscovery, Member, Message, ReactionEmoji, SearchHit } from './api'
+  import type { ReactionsAdapter } from './reactions.svelte'
   import DmSendStatus from './DmSendStatus.svelte'
   import { formatAriaLabelWithShortcut } from './keymap-format'
   import type { MentionName } from './mentions'
@@ -34,6 +35,7 @@
     currentProjection = null,
     currentReplies = null,
     currentUnread = null,
+    reactions = null,
     activeTopicId = null,
     resolvedTopicName = '',
     topicStatus = 'idle',
@@ -46,6 +48,8 @@
     selectedArchived = false,
     archiveStatePending = false,
     sendDisabled = false,
+    reactionAddDisabled,
+    reactionRemoveDisabled,
     organizationUnavailable = false,
     reconnecting = false,
     channelListStatus,
@@ -76,6 +80,8 @@
     onmentionrequest,
     onopentopic,
     onopenreplies,
+    onopenreactors,
+    onopenreactionpicker,
     onretrytopicmeta,
     ongoToChannelList,
     onrecheckmembership,
@@ -95,6 +101,7 @@
     currentProjection?: TopicsAdapter | null
     currentReplies?: RepliesAdapter | null
     currentUnread?: UnreadAdapter | null
+    reactions?: ReactionsAdapter | null
     activeTopicId?: string | null
     resolvedTopicName?: string
     topicStatus?: 'idle' | 'loading' | 'ready' | 'unavailable' | 'error'
@@ -107,6 +114,8 @@
     selectedArchived?: boolean
     archiveStatePending?: boolean
     sendDisabled?: boolean
+    reactionAddDisabled?: boolean
+    reactionRemoveDisabled?: boolean
     organizationUnavailable?: boolean
     reconnecting?: boolean
     channelListStatus: 'loading' | 'ready' | 'error'
@@ -137,6 +146,8 @@
     onmentionrequest?: () => void
     onopentopic?: (topicId: string) => void
     onopenreplies?: (message: Message, opener?: HTMLElement | null) => void
+    onopenreactors?: (channelId: string, message: Message, emoji: ReactionEmoji, opener?: HTMLElement | null) => void
+    onopenreactionpicker?: (channelId: string, message: Message, opener?: HTMLElement | null) => void
     onretrytopicmeta?: () => void
     ongoToChannelList?: () => void
     onrecheckmembership?: () => void
@@ -266,6 +277,7 @@
             topics={currentTopics}
             replies={currentReplies}
             unread={currentUnread}
+            {reactions}
             channelId={selected.id}
             topicId={activeTopicId}
             topicName={resolvedTopicName}
@@ -276,6 +288,8 @@
             {awaitingInitialSenders}
             {organizationUnavailable}
             {sendDisabled}
+            reactionAddDisabled={reactionAddDisabled ?? sendDisabled}
+            reactionRemoveDisabled={reactionRemoveDisabled ?? (selectedArchived || archiveStatePending)}
             {reconnecting}
             {resolveSenderName}
             {resolveMentionName}
@@ -283,6 +297,8 @@
             {onmentionrequest}
             bind:composerRef={composerRef}
             {onopenreplies}
+            {onopenreactors}
+            {onopenreactionpicker}
             {onretrytopicmeta}
             {ongoToChannelList}
             {onrecheckmembership}
@@ -299,8 +315,11 @@
             projection={currentProjection}
             replies={currentReplies}
             unread={currentUnread}
+            {reactions}
             channelId={selected.id}
             {sendDisabled}
+            reactionAddDisabled={reactionAddDisabled ?? sendDisabled}
+            reactionRemoveDisabled={reactionRemoveDisabled ?? (selectedArchived || archiveStatePending)}
             {search}
             {selfId}
             viewSelected={mainViewSelected}
@@ -315,6 +334,8 @@
             bind:topicInputRef={topicInputRef}
             {onopentopic}
             {onopenreplies}
+            {onopenreactors}
+            {onopenreactionpicker}
             {ongoToChannelList}
             {onrecheckmembership}
             {onswitchorganization}

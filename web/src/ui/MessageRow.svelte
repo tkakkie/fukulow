@@ -26,9 +26,11 @@
   import { shouldOpenRepliesFromRowKey } from '../composer-keys'
   import Button from './Button.svelte'
   import MessageBody from './MessageBody.svelte'
+  import ReactionBar from './ReactionBar.svelte'
   import SenderName from './SenderName.svelte'
-  import type { Message } from '../api'
+  import type { Message, ReactionEmoji } from '../api'
   import type { MentionName } from '../mentions'
+  import type { DisplayReaction } from '../reactions'
 
   let {
     body,
@@ -44,6 +46,11 @@
     targetUnavailable = false,
     failureCode,
     replyCount = 0,
+    reactions = [],
+    reactionWritesEnabled = false,
+    reactionAddDisabled = false,
+    reactionRemoveDisabled = false,
+    reactionError = null,
     focusable = false,
     rovingTabindex = -1,
     rowRef = $bindable(null),
@@ -51,6 +58,9 @@
     onrestore,
     ondiscard,
     onopenreplies,
+    onopenreactors,
+    ontogglereaction,
+    onopenreactionpicker,
     onrowfocus,
     onrowkeydown,
   }: {
@@ -67,6 +77,11 @@
     targetUnavailable?: boolean
     failureCode?: string
     replyCount?: number | null
+    reactions?: readonly DisplayReaction[]
+    reactionWritesEnabled?: boolean
+    reactionAddDisabled?: boolean
+    reactionRemoveDisabled?: boolean
+    reactionError?: string | null
     focusable?: boolean
     rovingTabindex?: 0 | -1
     rowRef?: HTMLElement | null
@@ -74,6 +89,9 @@
     onrestore?: () => void
     ondiscard?: () => void
     onopenreplies?: (opener?: HTMLElement | null) => void
+    onopenreactors?: (emoji: ReactionEmoji, opener?: HTMLElement | null) => void
+    ontogglereaction?: (emoji: ReactionEmoji) => void
+    onopenreactionpicker?: (opener?: HTMLElement | null) => void
     onrowfocus?: () => void
     onrowkeydown?: (e: KeyboardEvent) => void
   } = $props()
@@ -157,6 +175,20 @@
   <div class="ui-message-row__content">
     <MessageBody {body} {mentions} {resolveMentionName} pending={Boolean(pendingStatus)} {linkTabindex} />
   </div>
+
+  {#if !pendingStatus}
+    <ReactionBar
+      {reactions}
+      writesEnabled={reactionWritesEnabled}
+      addDisabled={reactionAddDisabled}
+      removeDisabled={reactionRemoveDisabled}
+      tabindex={linkTabindex}
+      error={reactionError}
+      {onopenreactors}
+      ontoggle={ontogglereaction}
+      onopenpicker={onopenreactionpicker}
+    />
+  {/if}
 
   {#if pendingStatus === 'sending'}
     <footer class="ui-message-row__footer">
