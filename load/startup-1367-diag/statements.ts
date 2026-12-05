@@ -85,9 +85,10 @@ export function timelineSavings(statements: Statement[], samples: number, route:
     ? query.includes('select visible from (')
     : query.includes('select c.id from (') && query.includes('left join channels')), 1);
   const beginMs = unit(snapshotBegin, 2);
-  const commitMs = unit(commit, 3); // Auth, watermark, page snapshot. COMMIT is pooled across all three.
+  // Both snapshots are READ ONLY and end with ROLLBACK; only the watermark barrier commits.
+  const rollbackMs = unit(rollback, 2);
   const tenantMs = unit(tenant, 2);
-  const transaction = beginMs === null || commitMs === null || tenantMs === null ? null : beginMs + tenantMs + commitMs;
+  const transaction = beginMs === null || rollbackMs === null || tenantMs === null ? null : beginMs + tenantMs + rollbackMs;
   // Root's pre-barrier SELECT also chooses the candidate. Retain it in the estimate.
   const extraVisibility = beforeBarrier === null || route === 'channel' ? beforeBarrier : 0;
   return {

@@ -198,7 +198,7 @@ export function markdown(data: ReturnType<typeof report>) {
         fmt(c.rowsPerRequest), fmt(c.sharedIoMsPerRequest),
       ]))),
     '## Counterfactual estimate',
-    `**${label}.** The estimate retains the watermark barrier and snapshot checks. It counts executor time from T’s initial Session resolution, the extra Channel-route visibility check, and one setup/commit envelope each for that resolution and the separate page snapshot. Root candidate selection is retained. A missing statement-count match leaves the estimate blank.`,
+    `**${label}.** The estimate retains the watermark barrier and snapshot checks. It counts executor time from T’s initial Session resolution, the extra Channel-route visibility check, and one setup/rollback envelope each for that resolution and the separate page snapshot. Root candidate selection is retained. A missing statement-count match leaves the estimate blank.`,
     'Paired replay N counts rounds with complete upstream timing in both arms. Each replay median uses all available samples for its column.',
     table(['Route', 'Drain', 'Paired replay N', 'Replay N (A / A′ / estimate)', 'T isolated / parallel TTFB p50 ms', 'Session SQL ms', 'Pre-barrier SQL ms',
       'Visibility saved ms', 'Auth tx / page tx ms', 'Estimated saving ms', 'Replay A / A′ ms', 'Replay bound ms',

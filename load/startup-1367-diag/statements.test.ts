@@ -51,7 +51,7 @@ test('DB aggregation divides by requests and counts explicit transactions separa
 
 test('counterfactual avoids duplicate charge, retains Root candidate and leaves missing estimates blank', () => {
   const tx = [row(begin, 10, 10), row('BEGIN ISOLATION LEVEL READ COMMITTED', 5, 99),
-    row('COMMIT', 15, 15), row(tenant, 10, 10), row(auth, 5, 5),
+    row('ROLLBACK', 10, 10), row('COMMIT', 5, 99), row(tenant, 10, 10), row(auth, 5, 5),
     row('SELECT EXISTS (SELECT 1 FROM account_sessions WHERE token_hash=$1)', 5, 9)];
   assert.deepEqual(timelineSavings([...tx, row(visibility, 5, 5)], 5, 'channel'), {
     sessionMs: 1, preBarrierMs: 1, extraVisibilityMs: 1,
@@ -60,4 +60,9 @@ test('counterfactual avoids duplicate charge, retains Root candidate and leaves 
   assert.equal(timelineSavings([...tx, row(rootCandidate, 5, 5)], 5, 'root').totalMs, 7);
   assert.equal(timelineSavings(tx, 5, 'channel').totalMs, null);
   assert.equal(timelineSavings([...tx, row(visibility, 6, 6)], 5, 'channel').totalMs, null);
+});
+
+test('counterfactual prices the read-only envelope with ROLLBACK, not the watermark COMMIT', () => {
+  const tx = [row(begin, 10, 10), row('COMMIT', 15, 15), row(tenant, 10, 10), row(auth, 5, 5)];
+  assert.equal(timelineSavings([...tx, row(visibility, 5, 5)], 5, 'channel').totalMs, null);
 });

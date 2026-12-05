@@ -28,7 +28,8 @@ function batch(includeRoot = true): Attribution {
   const statements = [
     statement('SELECT s.account_id, s.id FROM account_sessions s', 1, 1),
     statement('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY', 2, 1),
-    statement('COMMIT', 3, 1),
+    statement('ROLLBACK', 2, 1),
+    statement('COMMIT', 1, 1),
     statement("SELECT set_config('tenant', $1, true)", 2, 1),
   ];
   if (includeRoot) statements.push(statement(
@@ -36,7 +37,7 @@ function batch(includeRoot = true): Attribution {
   return {
     arm: 'Aprime', route: 'root', endpoint: 'T', samples: 1, timing: [], idleStatements: [],
     databaseTransactions: {
-      observed: { commits: 3, rollbacks: 0 }, observedPerRequest: { commits: 3, rollbacks: 0 },
+      observed: { commits: 1, rollbacks: 2 }, observedPerRequest: { commits: 1, rollbacks: 2 },
       idle: { commits: 0, rollbacks: 0 },
     },
     ...summarizeStatements(statements, 1),
