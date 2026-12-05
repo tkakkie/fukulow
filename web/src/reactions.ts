@@ -72,7 +72,12 @@ type ReactionSlot = {
   settleTimer: ReturnType<typeof setTimeout> | null
   retryTimer: ReturnType<typeof setTimeout> | null
   pendingOperation: PendingOperation | null
+  // The ambiguous operation this slot may retry, taken when the slot is tapped, so its 24 h check does not depend on
+  // whether another key's flush has pruned the shared map in between.
+  retryOperation: SavedOperation | null
 }
+
+type SavedOperation = { op: PendingOperation; historyEpoch: number }
 
 const slotKey = (channelId: string, messageId: string, emoji: ReactionEmoji) => `${channelId}\0${messageId}\0${emoji}`
 const messageKey = (channelId: string, messageId: string) => `${channelId}\0${messageId}`
@@ -86,7 +91,7 @@ export function createReactions(sync: ReactionSync, options: ReactionsOptions) {
   const getLifetime = options.accessLifetime ?? (() => (closed ? 'retired_organization' : 'current'))
 
   const slots = new Map<string, ReactionSlot>()
-  const ambiguousOps = new Map<string, { op: PendingOperation; historyEpoch: number }>()
+  const ambiguousOps = new Map<string, SavedOperation>()
   const backoffDeadlines = new Map<string, number>()
   const errors = new Map<string, string>()
   const listeners = new Set<() => void>()
@@ -245,7 +250,7 @@ export function createReactions(sync: ReactionSync, options: ReactionsOptions) {
     }
 
     const currentTime = now()
-    const saved = ambiguousOps.get(key)
+    const saved = slot.retryOperation ?? ambiguousOps.get(key)
     pruneExpired(currentTime)
     if (saved && saved.historyEpoch !== syncState.historyEpoch) {
       ambiguousOps.delete(key)
@@ -345,6 +350,7 @@ export function createReactions(sync: ReactionSync, options: ReactionsOptions) {
 
     if (result.ok) {
       slot.pendingOperation = null
+      slot.retryOperation = null
       ambiguousOps.delete(key)
       backoffDeadlines.delete(key)
       errors.delete(messageKey(slot.channelId, slot.messageId))
@@ -379,7 +385,8 @@ export function createReactions(sync: ReactionSync, options: ReactionsOptions) {
       const delayMs = Math.max(0, result.retryAfterMs ?? 1000)
       const deadline = now() + delayMs
       backoffDeadlines.set(key, Math.max(backoffDeadlines.get(key) ?? 0, deadline))
-      ambiguousOps.set(key, { op, historyEpoch: slot.historyEpoch })
+      slot.retryOperation = { op, historyEpoch: slot.historyEpoch }
+      ambiguousOps.set(key, slot.retryOperation)
       errors.set(mKey, reactionWriteErrorMessage(result))
 
       if (slot.desiredPresent !== op.present) {
@@ -445,6 +452,7 @@ export function createReactions(sync: ReactionSync, options: ReactionsOptions) {
       clearTimers(existingSlot)
       existingSlot.desiredPresent = desiredPresent
       existingSlot.intentVersion += 1
+      existingSlot.retryOperation ??= ambiguousOps.get(key) ?? null
       if (existingSlot.pendingOperation && existingSlot.pendingOperation.present !== desiredPresent) {
         existingSlot.pendingOperation = null
       }
@@ -476,6 +484,7 @@ export function createReactions(sync: ReactionSync, options: ReactionsOptions) {
       settleTimer: null,
       retryTimer: null,
       pendingOperation: null,
+      retryOperation: ambiguousOps.get(key) ?? null,
     }
     slots.set(key, slot)
     scheduleFlush(key, slot, false)

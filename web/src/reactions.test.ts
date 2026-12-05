@@ -517,6 +517,49 @@ describe('createReactions controller (writesEnabled: true)', () => {
     controller.close()
   })
 
+  it('keeps the 24h boundary drop for a straddling retap when another key flush prunes its operation first', async () => {
+    const message = makeMessage()
+    const other = makeMessage({ id: 'm2' })
+    const sync = makeSync([message, other])
+    let idSeq = 0
+    const api = vi.fn<(...args: [string, string, ReactionRequest]) => Promise<Result<ReactionResponse>>>()
+      .mockResolvedValueOnce({ ok: false, kind: 'network' })
+      .mockImplementation(async (_ch, _msg, body) => okReaction(body))
+    const controller = createReactions(sync, {
+      api,
+      selfId: () => 'me',
+      writesEnabled: true,
+      newId: () => `op-${++idSeq}`,
+    })
+
+    // A: the first attempt is lost, so op-1 is kept for a retry
+    controller.toggle('c1', message, '👍')
+    await vi.advanceTimersByTimeAsync(REACTION_SETTLE_MS)
+    expect(api.mock.calls.map(c => c[2].operation_id)).toEqual(['op-1'])
+
+    // B is tapped 200 ms and A retapped 50 ms before A's 24h boundary: B's settle fires 100 ms past it,
+    // pruning A's expired operation from the shared map, and A's settle fires 150 ms after that
+    await vi.advanceTimersByTimeAsync(REACTION_OPERATION_TTL_MS - 200)
+    controller.toggle('c1', other, '🎉')
+    await vi.advanceTimersByTimeAsync(150)
+    controller.toggle('c1', message, '👍')
+    await vi.advanceTimersByTimeAsync(REACTION_SETTLE_MS - 150)
+    expect(api.mock.calls.map(c => [c[1], c[2].operation_id])).toEqual([['m1', 'op-1'], ['m2', 'op-2']])
+
+    // A's straddling retap is dropped, not sent under a fresh operation_id
+    await vi.advanceTimersByTimeAsync(150)
+    expect(api).toHaveBeenCalledTimes(2)
+    expect(controller.displayReactions('c1', message)).toEqual([])
+    expect(controller.errorFor('c1', 'm1')).toBe(REACTION_RETRY_EXPIRED_MESSAGE)
+    expect(controller.retainedCount()).toBe(0)
+
+    // A later tap is a new intent and sends once with a fresh operation_id
+    controller.toggle('c1', message, '👍')
+    await vi.advanceTimersByTimeAsync(REACTION_SETTLE_MS)
+    expect(api.mock.calls.map(c => [c[1], c[2].operation_id])).toEqual([['m1', 'op-1'], ['m2', 'op-2'], ['m1', 'op-3']])
+    controller.close()
+  })
+
   it('prunes ambiguous operations past 24 h and clears backoff on success, bounding retained state', async () => {
     const message = makeMessage()
     const other = makeMessage({ id: 'm2' })
