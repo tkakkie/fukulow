@@ -32,6 +32,7 @@ if(aCommit!==undefined) {
   } catch(error) {
     throw new Error(`--a-commit ${aCommit} does not resolve to a commit.`,{cause:error});
   }
+  if(A!==aCommit) throw new Error(`--a-commit ${aCommit} is not a commit object (it resolves to ${A}).`);
   if(A===B) throw new Error('--a-commit must differ from B (956f91e).');
 }
 const commits={B,A};
