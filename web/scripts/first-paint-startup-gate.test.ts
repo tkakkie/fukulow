@@ -1,6 +1,8 @@
+import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { afterEach, expect, it } from 'vitest'
 import { checkFirstPaintEligibility } from './first-paint-eligibility.ts'
 import { STARTUP_FAULT_REVISION, summarizeStartupCell, type StartupAttempt, validStartupRuns } from './first-paint-startup-cells.ts'
@@ -126,10 +128,51 @@ function matrix() {
   return { dir, manifestPath, summaryPath, manifest, selected, writeSummaries }
 }
 
-it('accepts a rev 5 A′ rehearsal cell in the eligibility command', () => {
+const gateDirections = 'Rev 5 startup-fault results require the #1367 rehearsal gate. ' +
+  'Run node web/scripts/first-paint-startup-gate.ts --reh <rehearsal-dir>'
+
+it('redirects a valid rev 5 A′ rehearsal cell from the generic eligibility CLI', () => {
   const result = report(aPrimeF0)
   expect(checkStagedStartupReport(result, aPrimeF0, '--rehearsal', source['A′'], images['A′'])).toEqual([])
-  expect(checkFirstPaintEligibility([result])).toEqual({ ok: true, failures: [] })
+  const dir = directory = mkdtempSync(join(tmpdir(), 'fp1367-eligibility-test-'))
+  const path = join(dir, 'results.json')
+  writeFileSync(path, JSON.stringify(result))
+  const script = fileURLToPath(new URL('./first-paint-eligibility.ts', import.meta.url))
+  expect(spawnSync(process.execPath, [script, path], { encoding: 'utf8' })).toMatchObject({
+    status: 1, stderr: `${path}: Result 1: ${gateDirections}\n`,
+  })
+})
+
+type FixtureNavigation = ReturnType<typeof report>['rawCells'][string][number]
+
+it.each([
+  {
+    name: 'a failed fault injection',
+    corrupt: (run: FixtureNavigation) => { run.injections[0].outcome = 'failed' },
+    error: 'recorded outcomes disagree with captured evidence',
+  },
+  {
+    name: 'missing observation data',
+    corrupt: (run: FixtureNavigation) => { Reflect.deleteProperty(run, 'observation') },
+    error: 'malformed startup observation',
+  },
+  {
+    name: 'a shortened 12-second observation window',
+    corrupt: (run: FixtureNavigation) => { run.observation.cutoffMs -= 1 },
+    error: 'malformed startup observation',
+  },
+  {
+    name: 'missing warm-cache validity evidence',
+    corrupt: (run: FixtureNavigation) => { run.assets = [] },
+    error: 'recorded outcomes disagree with captured evidence',
+  },
+])('rejects rev 5 eligibility with $name', ({ corrupt, error }) => {
+  const cell = startupCells.find(({ condition }) => condition === 'D2-T')!
+  const result = report(cell)
+  corrupt(result.rawCells[startupCellKey(cell)][0])
+  expect(checkStagedStartupReport(result, cell, '--rehearsal', source[cell.arm], images[cell.arm]))
+    .toEqual([`Navigation 1: ${error}`])
+  expect(checkFirstPaintEligibility([result])).toEqual({ ok: false, failures: [`Result 1: ${gateDirections}`] })
 })
 
 it('checks all 56 rehearsal cells with formal scoring code and marks the criteria as rehearsal', () => {

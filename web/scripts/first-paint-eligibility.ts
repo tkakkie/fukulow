@@ -349,8 +349,12 @@ export function checkFirstPaintEligibility(results: readonly unknown[]): { ok: b
       continue
     }
     if (result.scenario === 'startup-fault' || Object.hasOwn(result, 'startupFaultRevision') || Object.hasOwn(result, 'startupFault')) {
-      const staged = result.startupFaultRevision === STAGED_STARTUP_FAULT_REVISION
-      for (const failure of checkStartupFaultReport(result, true, staged)) fail(failure)
+      if (result.startupFaultRevision === STAGED_STARTUP_FAULT_REVISION) {
+        fail('Rev 5 startup-fault results require the #1367 rehearsal gate. ' +
+          'Run node web/scripts/first-paint-startup-gate.ts --reh <rehearsal-dir>')
+        continue
+      }
+      for (const failure of checkStartupFaultReport(result)) fail(failure)
       continue
     }
     // The default load report has no scenario field.

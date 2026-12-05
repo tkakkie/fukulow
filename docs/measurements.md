@@ -175,7 +175,7 @@ Run `node load/signin-owner-burst.ts --recorded` ×3 and its `-aggregate.ts`. [R
 
 #1184 Organization switch **MET**: p50 −181/−707 ms at 80/250 ms RTT. Old path +12–17 ms accepted (#1043).
 
-Before any formal first-paint run, require `node web/scripts/first-paint-eligibility.ts <results.json>...` to pass on all rehearsal results.
+Before formal first-paint runs, gate rehearsals with `node web/scripts/first-paint-eligibility.ts <results.json>...` or, for #1367 rev 5, `node web/scripts/first-paint-startup-gate.ts --reh <rehearsal-dir>`.
 
 ## Readiness connection setup (#1066)
 
