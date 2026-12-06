@@ -110,3 +110,16 @@ export function parseProbeLogs(log: string) {
   }
   return {samples:samples.sort((a,b) => a.second-b.second),malformed};
 }
+
+export function parseRequestTimings(log: string) {
+  const keys = ['index','at','status','errorCode','duration','blocked','connecting','sending','waiting','receiving','wallMs'] as const;
+  return log.split('\n').flatMap(line => {
+    if (!line.startsWith('POOL_TIMING ')) return [];
+    try {
+      const row = JSON.parse(line.slice('POOL_TIMING '.length));
+      if (!['send','reads','signin','reader'].includes(row.kind) ||
+          keys.some(key => !Number.isFinite(row[key]) || row[key] < 0)) return [];
+      return [{kind:row.kind,...numbers(row,[...keys])}];
+    } catch { return []; }
+  });
+}

@@ -1,16 +1,20 @@
 import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { tmpdir, cpus, totalmem, platform, arch, release, hostname } from 'node:os';
 import { resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { outsideCheckout } from './proxy-target.ts';
 import { bCommit, parseArgs, usage } from './pool-before-after-args.ts';
 import { assertGeneratorVuCap, generatorConfig, generatorMetadata } from './pool-before-after-config.ts';
-import { diagnosticACommit, diagnosticLabel, diagnosticNotes, diagnosticScope, diagnosticSequence, diagnosticTimeoutNotes } from './pool-before-after-diagnostic-plan.ts';
+import { comparisonSequence, diagnosticACommit, diagnosticLabel, diagnosticNotes, diagnosticScope, diagnosticSequence, diagnosticTimeoutNotes,
+  diagnosticWorkloadLabel, validateDiagnosticMatrix } from './pool-before-after-diagnostic-plan.ts';
 import { stageCoverageMetadata, summarizeStages } from './pool-before-after-diagnostic-coverage.ts';
 import { diagnosticTelemetry } from './pool-before-after-diagnostic-telemetry.ts';
-import { removeGenerator, saveGeneratorExit } from './pool-before-after-generator.ts';
+import { openPsql } from './pool-before-after-diagnostic-sampler.ts';
+import { gatedGeneratorCommand, generatorPlacementEnd, generatorShortfall, placementGate, removeWorkloadContainer, saveGeneratorExit } from './pool-before-after-generator.ts';
+import { diagnosticContainerOptions, diagnosticPlacement, hostPlacement, placementProblems, PlacementError, verifyHostTopology } from './pool-before-after-diagnostic-placement.ts';
 import { condition, minimumRows, planQuery, planReasons, statsQuery, statsReasons } from './pool-before-after-analyze.ts';
 import { plan, sequence as runSequence, settings, scope as formalScope, timeoutNote, judgeAll, overall, rehearsalChecks, rehearsalForecast, runProblems, validity, type Run, type Arm, type Counts } from './pool-before-after-summary.ts';
 import { assertDockerHeadroom } from './harness-core/host.ts';
@@ -18,10 +22,27 @@ import type { NativeSessionResponse, SetupRequest, Channel, CreateChannelRequest
 const exec=promisify(execFile);
 const args=process.argv.slice(2);
 if(args.includes('--help')) {
-  console.log(`${formalScope}\n${usage}\n--a-commit requires exactly 40 lowercase hexadecimal characters and must resolve to a commit other than B (956f91e).\nFull: 12 fresh runs, sends and mixed; three B/A, A/B, B/A pairs per scenario.\nSmoke: B only, sends only, 50/s for 10 s; never comparison evidence.\nRehearsal: the full plan, one B and one A run per scenario with every validity check; never evidence.\nDiagnostic (Linux only): four fresh first-step cells with telemetry, one attempt each. ${diagnosticLabel}. A must be ${diagnosticACommit}.`);
+  console.log(`${formalScope}\n${usage}\n--a-commit requires exactly 40 lowercase hexadecimal characters and must resolve to a commit other than B (956f91e).\nFull: 12 fresh runs, sends and mixed; three B/A, A/B, B/A pairs per scenario.\nSmoke: B only, sends only, 50/s for 10 s; never comparison evidence.\nRehearsal: the full plan, one B and one A run per scenario with every validity check; never evidence.\nDiagnostic (Linux only): four first-step cells by default or 12 with --matrix comparison, one attempt per fresh stack. ${diagnosticLabel}. A must be ${diagnosticACommit}.`);
   process.exit(0);
 }
-const {out,mode,aCommit}=parseArgs(args);
+const cli=parseArgs(args);
+const diagnosticCells=cli.comparison?comparisonSequence:diagnosticSequence;
+const batchNotes=cli.comparison?{attemptsPerCell:diagnosticNotes.attemptsPerCell,automaticRerun:diagnosticNotes.automaticRerun}:diagnosticNotes;
+const expectedPlacement=cli.mode==='diagnostic'||cli.mode==='check'?diagnosticPlacement(cli.cpuSets,cli.legacyPlacement):undefined;
+const diagnosticPlans=new Map((expectedPlacement?diagnosticCells:[]).map(cell=>[cell.id,generatorConfig(false,cell.scenario==='mixed',cell.workload)]));
+for(const [id,config] of diagnosticPlans) {
+  assertGeneratorVuCap(config.scenarios,id);
+  if(config.scenarios.step_1_reads && (config.scenarios.step_1_send.maxVUs!==1414||config.scenarios.step_1_reads.maxVUs!==2827)) {
+    throw new Error(`Mixed send and Channel-list VU ceilings changed in ${id}`);
+  }
+}
+const timeBudget=expectedPlacement?validateDiagnosticMatrix(diagnosticCells,[...diagnosticPlans.values()].map(config=>config.duration),!!cli.comparison):undefined;
+if(cli.mode==='check') {
+  console.log(JSON.stringify({scope:diagnosticScope,label:diagnosticLabel,placement:expectedPlacement,timeBudget,
+    cells:diagnosticCells.map(cell=>({...cell,generator:diagnosticPlans.get(cell.id)}))},null,2));
+  process.exit(0);
+}
+const {out,mode,aCommit}=cli;
 const diagnostic=mode==='diagnostic';
 if(diagnostic && platform()!=='linux') throw new Error('--diagnostic requires a Linux host with local Docker for /proc and cgroup v2 telemetry.');
 if(diagnostic && aCommit!==diagnosticACommit) throw new Error(`--diagnostic requires --a-commit ${diagnosticACommit}`);
@@ -32,14 +53,11 @@ if(process.version!=='v26.13.1') throw new Error('Use Node 26.13.1');
 const smoke=mode==='smoke';
 const rehearsal=mode==='rehearsal';
 const generatorPlan=generatorMetadata(smoke);
-const diagnosticPlans=new Map((diagnostic?diagnosticSequence:[]).map(cell=>[cell.id,generatorConfig(false,cell.scenario==='mixed',cell.workload)]));
-if(diagnostic) {
-  for(const [id,config] of diagnosticPlans) assertGeneratorVuCap(config.scenarios,id);
-} else {
+if(!diagnostic) {
   assertGeneratorVuCap(generatorPlan.send,'send');
   if(!smoke) assertGeneratorVuCap(generatorPlan.mixed,'mixed');
 }
-const sequence=mode==='diagnostic'?diagnosticSequence:runSequence(mode);
+const sequence=mode==='diagnostic'?diagnosticCells:runSequence(mode);
 const stepsPlan=plan(smoke,diagnostic);
 const diagnosticSettings={...settings,rates:[settings.rates[0]],drainSeconds:settings.timeoutSeconds+1};
 const diagnosticTags={scope,label:diagnosticLabel,evidence:false};
@@ -66,13 +84,24 @@ const docker=(...args:string[])=>command('docker',args);
 const save=(path:string,data:unknown)=>writeFileSync(path,JSON.stringify(data,null,2));
 const images:Partial<Record<Arm,string>>={};
 const runs:Run[]=[];
-const cells=diagnosticSequence.map(({id,arm,description})=>({id,arm,description,
-  status:'not started' as 'not started'|'complete'|'invalid'|'failed',telemetryFailures:0}));
+const cells=diagnosticCells.map(({id,arm,description})=>({id,arm,description,
+  status:'not started' as 'not started'|'complete'|'invalid'|'failed'|'setup-failure'|'setup-invalid',
+  telemetryFailures:0,reason:undefined as string|undefined}));
 const cleanupErrors:string[]=[];
 let activeCompose:string[]|undefined;
 let activeEnv:NodeJS.ProcessEnv|undefined;
 let generator:ChildProcess|undefined;
 let generatorName:string|undefined;
+let activeSampler:{name:string;connection:ReturnType<typeof openPsql>}|undefined;
+async function removeSampler() {
+  if(!activeSampler)return;
+  const {name,connection}=activeSampler;
+  try { await connection.close(); }
+  finally {
+    removeWorkloadContainer(docker,name);
+    activeSampler=undefined;
+  }
+}
 let interrupted=false;
 const stop=()=>{interrupted=true;generator?.kill('SIGTERM'); if(generatorName) {try{docker('kill',generatorName);}catch{/* finally cleans up */}}};
 process.on('SIGINT',stop);process.on('SIGTERM',stop);
@@ -82,7 +111,8 @@ const summary=(complete=false)=>{const judgement=judgeAll(runs,complete&&mode===
   judgement,overall:overall(judgement),cleanupErrors};};
 const saveSummary=(complete=false, final=false)=> {
   if(diagnostic) {
-    save(`${output}/summary.json`,{...diagnosticTags,commits,...diagnosticNotes,cells,cleanupErrors,complete});
+    save(`${output}/summary.json`,{...diagnosticTags,commits,...batchNotes,placement:expectedPlacement,
+      matrix:cli.comparison?'comparison':'original',cells,cleanupErrors,complete,setupFailure});
     return;
   }
   const report=summary(complete);
@@ -90,24 +120,35 @@ const saveSummary=(complete=false, final=false)=> {
   save(`${output}/summary.json`,final?{...report,complete,...(rehearsal?{rehearsalClean}:{})}:report);
 };
 let failed=false;
+let setupFailure:string|undefined;
 let rehearsalClean=false;
 // Docker Desktop volumes live in its VM; probe that disk before building (load/harness-core/README.md).
 const postgresImage=/image: (postgres:\S+)/.exec(readFileSync('load/compose.yml','utf8'))?.[1];
 if(!postgresImage) throw new Error('No Postgres image in load/compose.yml');
 try {
+  if(expectedPlacement) {
+    await verifyHostTopology();
+    const host=await hostPlacement();
+    const problems=placementProblems(expectedPlacement,host,{});
+    if(problems.length) throw new PlacementError(problems.join('; '));
+    if(docker('info','--format','{{.CgroupDriver}} {{.CgroupVersion}}')!=='systemd 2') {
+      throw new PlacementError('Diagnostic placement requires the systemd cgroup v2 driver');
+    }
+  }
   // Compose pulls this pinned image anyway; make it present first so the probe (--pull never) works on a cold cache.
   try { docker('image','inspect',postgresImage); } catch { docker('pull',postgresImage); }
+  const psqlClientImageId=diagnostic?docker('image','inspect','--format','{{.Id}}',postgresImage):undefined;
   const headroom=assertDockerHeadroom(postgresImage,(smoke?5:20)*1024**3);
   const harnessFiles=['load/pool-before-after.ts','load/pool-before-after-args.ts','load/pool-before-after-load.ts','load/pool-before-after-config.ts','load/pool-before-after-summary.ts','load/pool-before-after-analyze.ts','load/throughput-summary.ts','load/seed.ts','load/compose.yml','deploy/init-db-roles.sh','deploy/db-roles.sql','deploy/db-role-settings.sql','deploy/db-grants.sql'];
   harnessFiles.push('load/pool-before-after-generator.ts',k6Dockerfile,'load/move/k6-exact-arrivals.patch');
-  if(diagnostic) harnessFiles.push('load/harness-core/cpusets.ts',
-    ...['plan','telemetry','linux','logs','pg','counters','coverage','placement'].map(part=>`load/pool-before-after-diagnostic-${part}.ts`));
-  const design=diagnostic?{...diagnosticTags,...diagnosticNotes,...stageCoverageMetadata,harnessCondition:condition,commits,aCommit:{given:aCommit,source:'--a-commit'},
-    settings:diagnosticSettings,scenarios:diagnosticSequence,poolTimeouts:diagnosticTimeoutNotes,
+  if(diagnostic) harnessFiles.push('load/harness-core/cpusets.ts','load/harness-core/frequency-layout.ts',
+    ...['plan','telemetry','linux','logs','pg','sampler','counters','coverage','placement'].map(part=>`load/pool-before-after-diagnostic-${part}.ts`));
+  const design=diagnostic?{...diagnosticTags,...batchNotes,...stageCoverageMetadata,harnessCondition:condition,commits,aCommit:{given:aCommit,source:'--a-commit'},
+    settings:diagnosticSettings,scenarios:diagnosticCells,poolTimeouts:diagnosticTimeoutNotes,placement:expectedPlacement,timeBudget,psqlClientImageId,
     generator:{budgetMiB:generatorPlan.budgetMiB,vuCap:generatorPlan.vuCap,socketOptions:generatorPlan.socketOptions,
       cells:Object.fromEntries(diagnosticPlans)},
-    sampling:'One-second Unix ms samples on the existing harness clock, the app pool sampler, and the generator scenario clock.',
-    poolStats:'A emits v3 stats per pool. B emits no pool_stats. Diagnostic telemetry does not affect outcome validity.',
+    sampling:'One-second Unix ms samples. The persistent psql sampler reads PostgreSQL activity each tick and shared counters every tenth tick.',
+    poolStats:'A emits v3 stats per pool. B emits no pool_stats. Stage readouts add no validity criteria.',
   }:{scope,harnessCondition:condition,timeoutNote,commits,...(aCommit===undefined?{}:{aCommit:{given:aCommit,source:'--a-commit'}}),settings,smoke,rehearsal,scenarios:{send:'sends only',mixed:'sends + 500 Channel-list reads/s + 20 correct sign-ins/s'},
     memberArithmetic:'4000 Members; max 2000 sends/s / 4000 = 0.5 sends/s/Member; round robin returns every 2 s; default bucket burst 10, refill 1/s unchanged.',
     poolTimeouts:'Both: SQLx PoolTimedOut -> ApiError::from -> HTTP 500, ErrorBody.error="internal error"; stderr database operation failed: pool timed out while waiting for an open connection. Logs have no request ID, include background/late failures: per-request counts NOT EVALUATED. No server patches.',
@@ -169,10 +210,15 @@ try {
       LOAD_PROJECT:`${project}-${id.toLowerCase()}`,LOAD_PORT:'18196',LOAD_DB_PASSWORD:randomUUID(),LOAD_APP_PASSWORD:randomUUID(),
       LOAD_SETUP_TOKEN:randomUUID(),LOAD_APP_IMAGE:images[cell.arm],LOAD_SERVER_SOURCE:`${scratch}/${cell.arm}`,LOAD_SEND_BURST:'10',LOAD_SEND_REFILL_PER_SECOND:'1'};
     const override=`${privateDir}/compose.json`;
-    save(override,{services:{app:{environment:{FUKULOW_CLIENT_IP_HEADER:'x-load-client-ip',FUKULOW_TRUSTED_PROXIES:'0.0.0.0/0,::/0',
+    const appPlacement=diagnosticContainerOptions(expectedPlacement,'app');
+    const dbPlacement=diagnosticContainerOptions(expectedPlacement,'db');
+    const labels=diagnosticCell?{labels:[diagnosticWorkloadLabel]}:{};
+    save(override,{services:{app:{...appPlacement,...labels,environment:{FUKULOW_CLIENT_IP_HEADER:'x-load-client-ip',FUKULOW_TRUSTED_PROXIES:'0.0.0.0/0,::/0',
       ...diagnosticCell?.appEnvironment},
       // Diagnostic cells read pool_stats from docker logs; keep A's per-request lines from rotating them out.
-      ...(diagnosticCell?{logging:{driver:'json-file',options:{'max-size':'100m','max-file':'3'}}}:{})}}});
+      ...(diagnosticCell?{logging:{driver:'json-file',options:{'max-size':'100m','max-file':'3'}}}:{})},
+      ...(diagnosticCell?{migrate:{...dbPlacement,...labels},db:{...dbPlacement,...labels,
+        ports:[{host_ip:'127.0.0.1',target:5432,protocol:'tcp'}]}}:{})}});
     const compose=['compose','--env-file','/dev/null','-p',env.LOAD_PROJECT!,'-f',resolve('load/compose.yml'),'-f',override];
     activeCompose=compose;activeEnv=env;
     const dc=(...args:string[])=>command('docker',[...compose,...args],undefined,env);
@@ -184,13 +230,17 @@ try {
     const sampleErrorTimes:number[]=[];
     let startMs:number|undefined;
     let result:(Omit<Run,'pair'|'arm'|'scenario'|'smoke'|'reader'> & {lanes:unknown[];continuousReaderComplete:boolean;runMetrics:Record<string,Counts>})|undefined;
-    const telemetry=diagnosticCell?diagnosticTelemetry(dir,cell.arm,env):undefined;
+    const telemetry=diagnosticCell&&expectedPlacement?diagnosticTelemetry(dir,cell.arm,env,expectedPlacement):undefined;
     let app:string|undefined,db:string|undefined,launchAt:number|undefined,endAt:number|undefined,workloadEndAt:number|undefined;
     let stdout='',stderr='';
     let stage='stack startup';
     let diagnosticOutcome:unknown;
     let diagnosticError:string|undefined;
+    let earlyStop:ReturnType<ReturnType<typeof generatorShortfall>>;
+    let stopGenerator:Promise<void>|undefined;
+    let placementFailed=false;
     try {
+      if(cellStatus) cellStatus.status='failed';
       console.log(`${scope}: starting ${id}`);
       dc('up','-d','--no-build','--wait');check();
       const appId=app=dc('ps','-q','app'),dbId=db=dc('ps','-q','db');
@@ -253,58 +303,121 @@ try {
       save(`${privateDir}/data.json`,{organization,otherOrganization,reader:reader.token,password});
       save(`${privateDir}/channels.json`,channels);
       save(`${privateDir}/tokens.json`,tokens);
-      save(`${dir}/metadata.json`,{...(diagnosticCell?{...diagnosticTags,...diagnosticNotes,settings:{...diagnosticSettings,
+      save(`${dir}/metadata.json`,{...(diagnosticCell?{...diagnosticTags,...batchNotes,settings:{...diagnosticSettings,
         readRate:cell.scenario==='mixed'?settings.readRate:0,signinRate:diagnosticCell.workload==='signin'?settings.signinRate:0},
         timeoutNote:diagnosticTimeoutNotes[cell.arm],
         generator:diagnosticConfig}:{scope,settings,smoke,rehearsal}),harnessCondition:condition,...cell,commit:commits[cell.arm],
         appImage:docker('inspect','--format','{{.Image}}',appId),dbImage:docker('inspect','--format','{{.Image}}',dbId),
         dbSettings:sql("SELECT name||'='||setting FROM pg_settings WHERE name IN ('max_connections','shared_buffers','statement_timeout','lock_timeout') ORDER BY name"),
         roleSettings:sql("SELECT rolname,rolconfig FROM pg_roles WHERE rolname IN ('fukulow','fukulow_app')"),started:new Date().toISOString()});
+      if(telemetry && expectedPlacement) {
+        stage='PostgreSQL sampler setup';
+        const port=Number(/^127\.0\.0\.1:(\d+)$/.exec(dc('port','db','5432'))?.[1]);
+        if(!Number.isInteger(port)||port<1||port>65535)throw new Error('Missing loopback PostgreSQL sampler port');
+        let statementsEnabled=false;
+        try { sql('CREATE EXTENSION IF NOT EXISTS pg_stat_statements');statementsEnabled=true; } catch { /* recorded as unavailable */ }
+        const name=`${env.LOAD_PROJECT}-psql`;
+        const connection=openPsql({name,image:postgresImage,housekeeping:expectedPlacement.housekeeping,port},env);
+        activeSampler={name,connection};
+        await telemetry.preparePostgres(name,connection,statementsEnabled);
+      }
       stage='generator launch or execution';
       check();
+      let tick=0;
+      let sampledFrom=0;
       const sample=()=> {
         const at=Date.now();
         if(launchAt!==undefined && generatorName) telemetry?.sample(at,appId,dbId,generatorName);
+        const store=(stat:string,status:string,connections:number,active:number)=> {
+          const fields=stat.slice(stat.indexOf(')')+2).split(/\s+/);
+          const cpuTicks=Number(fields[11])+Number(fields[12]);
+          const rssKiB=Number(status.match(/^VmRSS:\s+(\d+)/m)?.[1]);
+          if(![cpuTicks,rssKiB,connections,active].every(Number.isFinite))throw new Error('Invalid sample');
+          const previous=samples.at(-1);
+          samples.push({at,cpuTicks,rssKiB,connections,active,cpuPercent:previous?(cpuTicks-previous.cpuTicks)*1000/(at-previous.at):null});
+        };
+        if(telemetry) {
+          const pendingAppSample=pending!==undefined;
+          const reachedTick=Math.floor((performance.now()-sampledFrom)/1000);
+          for(;tick<reachedTick;tick++)telemetry.missPostgres(at,tick,launchAt!+1000*tick);
+          const pg=telemetry.samplePostgres(at,tick,launchAt!+1000*tick);
+          tick++;
+          if(pendingAppSample) return;
+          const pid=telemetry.appPid();
+          pending=pg.then(async result => {
+            if(result.status==='pending')return; // A pending tick still widens the resource gap, as before.
+            if(result.status!=='sample')throw new Error('Invalid PostgreSQL sample');
+            const row=result.sample;
+            const [stat,status]=await Promise.all([readFile(`/proc/${pid}/stat`,'utf8'),readFile(`/proc/${pid}/status`,'utf8')]);
+            store(stat,status,Object.values(row.state).reduce((sum,count)=>sum+count,0),row.state.active??0);
+          }).catch(()=>{sampleErrorTimes.push(at);}).finally(()=>{pending=undefined;});
+          return;
+        }
         if(pending) return;
         pending=Promise.all([
           exec('docker',['exec',appId,'cat','/proc/1/stat','/proc/1/status'],{env}),
           exec('docker',['exec',dbId,'psql','-X','-U','fukulow','-d','fukulow','-Atc',"SELECT count(*),count(*) FILTER (WHERE state='active') FROM pg_stat_activity WHERE datname=current_database() AND usename='fukulow_app' AND backend_type='client backend' AND pid<>pg_backend_pid()"],{env}),
         ]).then(([proc,pg])=> {
-          const fields=proc.stdout.slice(proc.stdout.indexOf(')')+2).split(/\s+/);
-          const cpuTicks=Number(fields[11])+Number(fields[12]);
-          const rssKiB=Number(proc.stdout.match(/^VmRSS:\s+(\d+)/m)?.[1]);
           const [connections,active]=pg.stdout.trim().split('|').map(Number);
-          if(![cpuTicks,rssKiB,connections,active].every(Number.isFinite))throw new Error('Invalid sample');
-          const previous=samples.at(-1);
-          samples.push({at,cpuTicks,rssKiB,connections,active,cpuPercent:previous?(cpuTicks-previous.cpuTicks)*1000/(at-previous.at):null});
+          store(proc.stdout,proc.stdout,connections,active);
         }).catch(()=>{sampleErrorTimes.push(at);}).finally(()=>{pending=undefined;});
       };
-      sample();timer=setInterval(sample,1000);
       generatorName=`${project}-generator`;
-      launchAt=Date.now();
+      if(!telemetry) { sample();timer=setInterval(sample,1000);launchAt=Date.now(); }
+      const {cpuset,cgroup_parent}=diagnosticContainerOptions(expectedPlacement,'generator');
+      const generatorPlacement=[...(cpuset?['--cpuset-cpus',cpuset]:[]),...(cgroup_parent?['--cgroup-parent',cgroup_parent]:[])];
       // Run as the host user: the 0700 fixture dir is unreadable to k6's default uid on Linux (#519).
       generator=spawn('docker',['run','--name',generatorName,'--network',`${env.LOAD_PROJECT}_default`,...generatorPlan.socketOptions,
         '--memory',generatorMemoryLimit,'--memory-swap',generatorMemoryLimit,'--user',`${process.getuid!()}:${process.getgid!()}`,
         '-v',`${resolve('.') }:/work:ro`,'-v',`${privateDir}:/fixture:ro`,'-w','/work',
         '-e','BASE_URL=http://app:8080','-e',`POOL_SMOKE=${smoke?'1':'0'}`,'-e',`POOL_SCENARIO=${cell.scenario}`,
-        ...(diagnosticCell?['-e',`POOL_DIAGNOSTIC=${diagnosticCell.workload}`]:[]),k6Id,'run',
-        ...(diagnosticCell?['--log-format=raw']:[]),'load/pool-before-after-load.ts'],{env,stdio:['ignore','pipe','pipe']});
+        ...(diagnosticCell?['-e',`POOL_DIAGNOSTIC=${diagnosticCell.workload}`,'--label',diagnosticWorkloadLabel,...generatorPlacement,...placementGate]:[]),
+        k6Id,...(diagnosticCell?gatedGeneratorCommand:['run','load/pool-before-after-load.ts'])],{env,stdio:['ignore','pipe','pipe']});
+      const exited=new Promise<number|null>(done=>{
+        generator!.on('error',()=>done(null));generator!.on('close',done);
+      });
+      const detectShortfall=generatorShortfall(diagnosticConfig?.lanes.map(lane=>diagnosticConfig.scenarios[lane.name].maxVUs)??[]);
       // POOL_RESULT is parsed from stdout alone so stderr chunks can never split it.
       generator.stdout!.on('data',(chunk:Buffer)=>{stdout+=chunk.toString();});
       generator.stderr!.on('data',(chunk:Buffer)=>{
         stderr+=chunk.toString();
-        if(telemetry && workloadEndAt===undefined && /^POOL_PLACEMENT_END\r?$/m.test(stderr)) {
+        const shortfall=detectShortfall(chunk.toString());
+        if(telemetry && workloadEndAt===undefined && (shortfall || generatorPlacementEnd.test(stderr))) {
           workloadEndAt=Date.now();
           clearInterval(timer);timer=undefined;
-          telemetry.captureEndPlacement(appId,dbId,generatorName);
+          const endPlacement=telemetry.captureEndPlacement(appId,dbId,generatorName);
+          if(shortfall) {
+            earlyStop=shortfall;
+            const name=generatorName!;
+            stopGenerator=endPlacement.then(async () => {
+              try { await exec('docker',['kill','--signal','KILL',name],{env,timeout:5000}); }
+              catch { generator?.kill('SIGTERM'); }
+            });
+          }
         }
       });
-      const code=await new Promise<number|null>((done,reject)=>{generator!.on('error',reject);generator!.on('close',done);});
+      if(telemetry) {
+        stage='generator placement before load';
+        await telemetry.verifyGenerator(appId,dbId,generatorName,check);
+        check();
+        stage='generator launch or execution';
+        launchAt=Date.now();
+        sampledFrom=performance.now();
+        sample();timer=setInterval(sample,1000);
+        writeFileSync(`${privateDir}/placement-ready`,'');
+      }
+      const code=await exited;await stopGenerator;
       endAt=Date.now();
       saveGeneratorExit(dir,docker,generatorName,code);
       clearInterval(timer);timer=undefined;await pending;
       writeFileSync(`${dir}/generator.log`,stderr);writeFileSync(`${dir}/generator.stdout.log`,stdout);
       const marker=(stderr+'\n'+stdout).match(/POOL_START (\d+)/);startMs=marker?Number(marker[1]):undefined;
+      if(earlyStop && cellStatus) {
+        cellStatus.status='setup-invalid';
+        cellStatus.reason=earlyStop.reason;
+        diagnosticOutcome={earlyStop,samples};
+        continue;
+      }
       if(code!==0)throw new Error('Generator failed');
       stage='generator outcome parsing';
       const line=stdout.split('\n').find(l=>l.startsWith('POOL_RESULT '));
@@ -343,8 +456,10 @@ try {
       }
     } catch(error) {
       if(!cellStatus) throw error;
-      cellStatus.status='failed';
-      diagnosticError=interrupted?'Interrupted':`Failed during ${stage}`;
+      placementFailed=error instanceof PlacementError;
+      cellStatus.status=placementFailed?'setup-failure':'failed';
+      diagnosticError=interrupted?'Interrupted':error instanceof PlacementError?error.message:`Failed during ${stage}`;
+      cellStatus.reason=diagnosticError;
       failed=true;
       console.error(`${scope}: ${id} ${diagnosticError}`);
     } finally {
@@ -352,33 +467,48 @@ try {
       let diagnosticReport:unknown;
       if(telemetry && diagnosticConfig && cellStatus) {
         const telemetrySummary=await telemetry.finish({app,db,generator:generatorName,stdout,stderr,launchAt,endAt,workloadEndAt,startAt:startMs,
-          stepSeconds:diagnosticSettings.seconds,duration:diagnosticConfig.duration,probe:diagnosticConfig.probe!}).catch(() => ({
+          stepSeconds:diagnosticSettings.seconds,duration:diagnosticConfig.duration,probe:diagnosticConfig.probe!,earlyStop:!!earlyStop}).catch(() => ({
           appLogs:'not available' as const,stages:summarizeStages(cell.arm),failures:[{source:'Telemetry collection',reason:'Unexpected finalization error'}],
+          placement:{endProblems:launchAt===undefined?[]:['End placement could not be verified']},
         }));
+        if(telemetrySummary.placement.endProblems.length) {
+          placementFailed=true;
+          failed=true;
+          cellStatus.status='setup-failure';
+          diagnosticError=cellStatus.reason=telemetrySummary.placement.endProblems.join('; ');
+        }
         cellStatus.telemetryFailures=telemetrySummary.failures.length;
         if(cellStatus.telemetryFailures) console.error(`${scope}: ${id} recorded ${cellStatus.telemetryFailures} telemetry issues`);
         diagnosticReport={...diagnosticTags,...stageCoverageMetadata,cell:diagnosticCell,commit:commits[cell.arm],status:cellStatus.status,
-          timeoutNote:diagnosticTimeoutNotes[cell.arm],outcomes:diagnosticOutcome,error:diagnosticError,
+          timeoutNote:diagnosticTimeoutNotes[cell.arm],outcomes:placementFailed?undefined:diagnosticOutcome,error:diagnosticError,
           poolAcquireTimeouts:telemetrySummary.appLogs==='not available'?'not available':telemetrySummary.appLogs.poolAcquireTimeouts,
           telemetry:telemetrySummary};
       }
+      try{await removeSampler();}catch{cleanupErrors.push(`${id}: PostgreSQL sampler cleanup failed`);}
       if(generatorName){
-        try{removeGenerator(docker,generatorName);generatorName=undefined;}
+        try{removeWorkloadContainer(docker,generatorName);generatorName=undefined;}
         catch{cleanupErrors.push(`${id}: Generator cleanup failed`);}
       }
       try{dc('down','--volumes','--remove-orphans');activeCompose=undefined;activeEnv=undefined;}catch{cleanupErrors.push(`${id}: Compose cleanup failed`);}
       rmSync(privateDir,{recursive:true,force:true});
       if(diagnosticReport) save(`${dir}/diagnostic-summary.json`,diagnosticReport);
+      if(diagnosticCell) saveSummary();
+      if(cleanupErrors.length)throw new Error('Cleanup failed');
+      if(placementFailed)throw new Error('Placement verification failed');
     }
-    saveSummary();
-    if(cleanupErrors.length)throw new Error('Cleanup failed');
+    if(!diagnosticCell)saveSummary();
   }
 } catch(error) {
   failed=true;
+  if(error instanceof PlacementError) {
+    setupFailure=error.message;
+    console.error(`${scope}: setup failure: ${setupFailure}`);
+  }
   // Child-process errors may contain seed SQL and credentials. Never serialize them.
   console.error(`${scope}: runner failed (${error instanceof Error&&error.message==='Interrupted'?'interrupted':'details suppressed'}); inspect completed external artifacts.`);
 } finally {
-  if(generatorName){try{removeGenerator(docker,generatorName);}catch{cleanupErrors.push('Final generator cleanup failed');}}
+  try{await removeSampler();}catch{cleanupErrors.push('Final PostgreSQL sampler cleanup failed');}
+  if(generatorName){try{removeWorkloadContainer(docker,generatorName);}catch{cleanupErrors.push('Final generator cleanup failed');}}
   if(activeCompose){try{command('docker',[...activeCompose,'down','--volumes','--remove-orphans'],undefined,activeEnv);}catch{cleanupErrors.push('Final Compose cleanup failed');}}
   for(const arm of ['B','A']) {try{const tag=`${project}-${arm.toLowerCase()}`;if(docker('image','ls','-q',tag))docker('image','rm',tag);}catch{cleanupErrors.push(`${arm}: image cleanup failed`);}}
   try{if(docker('image','ls','-q',k6Tag))docker('image','rm',k6Tag);}catch{cleanupErrors.push('Generator image cleanup failed');}

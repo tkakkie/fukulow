@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parseArgs } from './pool-before-after-args.ts';
 import { assertGeneratorVuCap, generatorConfig } from './pool-before-after-config.ts';
-import { diagnosticACommit, diagnosticLabel, diagnosticNotes, diagnosticScope, diagnosticSequence } from './pool-before-after-diagnostic-plan.ts';
+import { comparisonSequence, diagnosticACommit, diagnosticLabel, diagnosticNotes, diagnosticScope, diagnosticSequence, validateDiagnosticMatrix } from './pool-before-after-diagnostic-plan.ts';
 import { plan, runProblems, type Lane, type Run } from './pool-before-after-summary.ts';
 
 test('diagnostic CLI accepts the approved A and rejects mode combinations', () => {
@@ -10,6 +10,20 @@ test('diagnostic CLI accepts the approved A and rejects mode combinations', () =
   assert.equal(parseArgs(args).mode,'diagnostic');
   for (const mode of ['--smoke','--rehearsal']) assert.throws(() => parseArgs([...args,mode]),/cannot be combined/);
   assert.throws(() => parseArgs(['--out','/tmp/diagnostic','--diagnostic']),/--a-commit is required/);
+});
+
+test('offline check validates options, the repeated order and the Ubuntu budget', () => {
+  assert.deepEqual(parseArgs(['--check','--matrix','comparison']),{mode:'check',comparison:true});
+  assert.throws(() => parseArgs(['--check','--legacy-placement','--cpu-sets','server=1;client=2']),/cannot be combined/);
+  assert.throws(() => parseArgs(['--check','--out','/tmp/new']),/does not accept/);
+  assert.throws(() => parseArgs(['--smoke','--out','/tmp/new','--legacy-placement']),/require --diagnostic/);
+  const durations = comparisonSequence.map(cell => generatorConfig(false,cell.scenario==='mixed',cell.workload).duration);
+  assert.equal(validateDiagnosticMatrix(comparisonSequence,durations,true).totalSeconds,7296);
+  assert.deepEqual(comparisonSequence.slice(0,4).map(cell => cell.workload),['signin','nosignin','nosignin','signin']);
+  const allocations = comparisonSequence.slice(4).map(cell => cell.poolSplit);
+  assert.deepEqual(allocations.slice(4),allocations.slice(0,4).reverse());
+  assert.throws(() => validateDiagnosticMatrix([...comparisonSequence].reverse(),durations,true),/order/);
+  assert.throws(() => validateDiagnosticMatrix(comparisonSequence,[...durations.slice(0,11),72],true),/duration/);
 });
 
 test('the one-attempt Ubuntu diagnostic schedules exactly four fresh cells in order', () => {

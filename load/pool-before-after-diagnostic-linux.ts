@@ -163,11 +163,14 @@ export function linuxSampler(docker: Docker, fail: ReportFailure) {
     }
   }
 
-  async function discover(role: string, name: string) {
+  async function discover(role: string, name: string, refresh = false) {
     const target = await inspect(role,name);
-    if (!('placement' in target)) return;
+    if (!('placement' in target)) {
+      if (refresh) start.delete(role);
+      return;
+    }
     containers.set(role,target);
-    if ((target.placement.pid > 0 || role !== 'generator') && !start.has(role)) {
+    if ((target.placement.pid > 0 || role !== 'generator') && (refresh || !start.has(role))) {
       const snapshot = await containerPlacement(target.placement,target.cgroup);
       start.set(role,snapshot);
     }
@@ -241,8 +244,14 @@ export function linuxSampler(docker: Docker, fail: ReportFailure) {
   }
   return {
     initialize,
+    inspect,
     discover,
     async captureHostStart() { hostStart = await hostPlacement(); },
+    startPlacement() {
+      return {host:hostStart ?? missingPlacement('No host start snapshot'),containers:Object.fromEntries(start)};
+    },
+    appPid: () => containers.get('app')?.placement.pid,
+    dbCgroup: () => containers.get('db')?.cgroup,
     finishPlacement,
     async sample(at: number, names: Record<string,string>) {
       const [containers,pressure,disk,frequencyKHz,temperatureMilliC] = await Promise.all([

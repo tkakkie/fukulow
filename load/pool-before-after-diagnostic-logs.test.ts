@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { parseAppLog, parseProbeLogs, summarizeAppLogs } from './pool-before-after-diagnostic-logs.ts';
+import { parseAppLog, parseProbeLogs, parseRequestTimings, summarizeAppLogs } from './pool-before-after-diagnostic-logs.ts';
 
 const timestamp = '2026-12-05T00:00:00.000000000Z';
 const at = Date.parse(timestamp);
@@ -54,4 +54,15 @@ test('parses raw generator probes without mixing them into lane outcomes', () =>
   const sample = {second:2,at:at+2010,scheduledAt:at+2000,dispatchLagMs:10,activeVUs:123};
   assert.deepEqual(parseProbeLogs(`POOL_RESULT {}\nPOOL_PROBE ${JSON.stringify(sample)}\nPOOL_PROBE broken\n`),
     {samples:[sample],malformed:1});
+});
+
+test('retains correlation and numeric timing fields from known diagnostic lanes only', () => {
+  const timing = {kind:'reads',index:500,at,status:200,errorCode:0,duration:50,blocked:1,connecting:0,
+    sending:0.1,waiting:49.5,receiving:0.4,wallMs:51};
+  assert.deepEqual(parseRequestTimings([
+    'POOL_TIMING broken',
+    'POOL_TIMING '+JSON.stringify({...timing,kind:'unknown'}),
+    'POOL_TIMING '+JSON.stringify({...timing,waiting:-1}),
+    'POOL_TIMING '+JSON.stringify({...timing,body:'discarded'}),
+  ].join('\n')),[timing]);
 });

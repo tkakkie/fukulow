@@ -3,6 +3,34 @@ import { join } from 'node:path';
 
 type Docker = (...args: string[]) => string;
 
+// The shell becomes k6 with the same PID and affinity after host verification.
+export const placementGate = [
+  '--entrypoint','/bin/sh',
+] as const;
+export const gatedGeneratorCommand = [
+  '-ec','i=0; while [ ! -f /fixture/placement-ready ]; do i=$((i + 1)); [ "$i" -lt 300 ] || exit 78; sleep 0.1; done; exec /usr/bin/k6 "$@"',
+  'pool-519','run','--log-format=raw','load/pool-before-after-load.ts',
+] as const;
+
+// k6 sends console.log through the same raw stderr logger as its warnings.
+export const generatorPlacementEnd = /^POOL_PLACEMENT_END\r?$/m;
+
+export function generatorShortfall(ceilings: readonly number[]) {
+  let partial = '';
+  let stopped = false;
+  return (chunk: string) => {
+    if (stopped) return;
+    const lines = (partial+chunk).split('\n');
+    partial = lines.pop() ?? '';
+    for (const line of lines) {
+      const match = /^Insufficient VUs, reached (\d+) active VUs and cannot initialize more\r?$/.exec(line);
+      if (!match || !ceilings.includes(Number(match[1]))) continue;
+      stopped = true;
+      return {reason:'target load not generated',signal:line.trim(),ceiling:Number(match[1]),observedAt:Date.now()};
+    }
+  };
+}
+
 export function saveGeneratorExit(dir: string, docker: Docker, name: string, dockerRunExitCode: number | null) {
   let exitCode: number | null = null;
   let oomKilled: boolean | null = null;
@@ -20,7 +48,7 @@ export function saveGeneratorExit(dir: string, docker: Docker, name: string, doc
   writeFileSync(join(dir,'generator-exit.json'),JSON.stringify({dockerRunExitCode,exitCode,oomKilled,inspectError},null,2));
 }
 
-export function removeGenerator(docker: Docker, name: string) {
+export function removeWorkloadContainer(docker: Docker, name: string) {
   try {
     docker('rm','-f',name);
   } catch (error) {

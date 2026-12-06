@@ -2,10 +2,12 @@ import { execFile } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { missingPlacement } from './pool-before-after-diagnostic-placement.ts';
+import { setTimeout as delay } from 'node:timers/promises';
+import { missingPlacement, placementProblems, PlacementError, type PlacementPlan } from './pool-before-after-diagnostic-placement.ts';
 import { linuxSampler, unavailable } from './pool-before-after-diagnostic-linux.ts';
-import { parseAppLog, parseProbeLogs, summarizeAppLogs } from './pool-before-after-diagnostic-logs.ts';
-import { parsePgSample, pgDeltas, pgSampleQuery, pgStatementsInstalledQuery, pgStatementsQuery } from './pool-before-after-diagnostic-pg.ts';
+import { parseAppLog, parseProbeLogs, parseRequestTimings, summarizeAppLogs } from './pool-before-after-diagnostic-logs.ts';
+import { parsePgSample, pgDeltas, pgIdentityQuery, pgSampleQuery, pgStatementsQuery, statementDeltas } from './pool-before-after-diagnostic-pg.ts';
+import { openPsql, pgCounterPeriod, samplerBackend, samplerCpu, samplerName, samplerTicks, verifySamplerAffinity } from './pool-before-after-diagnostic-sampler.ts';
 import { summarizeStages } from './pool-before-after-diagnostic-coverage.ts';
 import type { Arm } from './pool-before-after-summary.ts';
 
@@ -18,16 +20,9 @@ function peaks(samples: Record<string,number>[]) {
   return max;
 }
 
-export function diagnosticTelemetry(dir: string, arm: Arm, env: NodeJS.ProcessEnv) {
+export function diagnosticTelemetry(dir: string, arm: Arm, env: NodeJS.ProcessEnv, expected: PlacementPlan) {
   const failures = new Map<string,{source:string;reason:string;count:number;firstAt:number;lastAt:number}>();
-  // The generator container appears a moment after launch; misses in that window are expected.
-  let generatorGraceUntil: number | undefined;
-  let generatorStartupMisses = 0;
   function fail(source: string, reason: string) {
-    if (/^generator\b/i.test(source) && generatorGraceUntil !== undefined && Date.now() < generatorGraceUntil) {
-      generatorStartupMisses++;
-      return;
-    }
     const key = `${source}: ${reason}`;
     const at = Date.now();
     const previous = failures.get(key);
@@ -40,16 +35,17 @@ export function diagnosticTelemetry(dir: string, arm: Arm, env: NodeJS.ProcessEn
     } catch { fail(file,'Could not write telemetry artifact'); }
   }
   const docker = async (...args:string[]) => (await exec('docker',args,{env,timeout:5000})).stdout.trim();
-  const sql = (db:string, query:string) => docker('exec',db,'psql','-X','-q','-v','ON_ERROR_STOP=1',
-    '-U','fukulow','-d','fukulow','-Atc',query);
   let linux: ReturnType<typeof linuxSampler> | undefined;
   let dockerPlacement: unknown = unavailable;
   let cpuTopology: unknown = unavailable;
   const hostSamples: Awaited<ReturnType<ReturnType<typeof linuxSampler>['sample']>>[] = [];
-  const postgres: {at:number;elapsedMs:number|null;sample:ReturnType<typeof parsePgSample>;deltas:ReturnType<typeof pgDeltas>}[] = [];
   let pendingHost: Promise<void> | undefined;
-  let pendingPg: Promise<void> | undefined;
+  let psql: ReturnType<typeof openPsql> | undefined;
+  let pg: ReturnType<typeof samplerTicks<ReturnType<typeof parsePgSample>>> | undefined;
+  let observer: {containerPid:number;hostPid:number;clientPid:number;clientCgroup:string;applicationName:string;clientAllowedCpus:number[]} | undefined;
+  let baseline: {at:number;snapshot:Parameters<typeof statementDeltas>[0]} | undefined;
   let liveEndPlacement: ReturnType<typeof capturePlacement> | undefined;
+  const startProblems: string[] = [];
   async function capturePlacement(app?:string, db?:string, generator?:string) {
     if (!linux) return missingPlacement('Linux sampler did not start');
     try { return await linux.finishPlacement({app,db,generator}); }
@@ -58,11 +54,21 @@ export function diagnosticTelemetry(dir: string, arm: Arm, env: NodeJS.ProcessEn
       return missingPlacement('Could not capture end placement');
     }
   }
+  function verifyStart(roles: ('app'|'db'|'generator')[]) {
+    const start = linux?.startPlacement();
+    if (!start) throw new PlacementError('Linux placement sampler did not start');
+    const containers = Object.fromEntries(roles.map(role => [role,start.containers[role] ?? missingPlacement('No start snapshot')]));
+    startProblems.push(...placementProblems(expected,start.host,containers));
+    try {
+      writeFileSync(join(dir,'placement-start.json'),JSON.stringify({expected,...start,problems:startProblems},null,2)+'\n');
+    } catch { throw new PlacementError('Could not write start placement readback'); }
+    if (startProblems.length) throw new PlacementError(startProblems.join('; '));
+  }
 
   return {
     async prepare(app:string, db:string) {
+      linux = linuxSampler(docker,fail);
       try {
-        linux = linuxSampler(docker,fail);
         const topology = async () => {
           try {
             const {stdout} = await exec('lscpu',['--json','--extended=CPU,CORE,SOCKET,NODE,ONLINE'],
@@ -74,26 +80,65 @@ export function diagnosticTelemetry(dir: string, arm: Arm, env: NodeJS.ProcessEn
           linux.initialize(),topology(),linux.captureHostStart(),linux.discover('app',app),linux.discover('db',db),
         ]);
       } catch { fail('Linux sampler','Could not initialize host telemetry'); }
+      verifyStart(['app','db']);
+    },
+    async verifyGenerator(app: string, db: string, generator: string, check: () => void) {
+      const deadline = performance.now()+15_000;
+      while (performance.now()<deadline) {
+        check();
+        const pid = await docker('inspect','--format','{{.State.Pid}}',generator).catch(() => '0');
+        if (Number(pid)>0) {
+          await Promise.all([linux?.discover('app',app,true),linux?.discover('db',db,true),
+            linux?.discover('generator',generator),linux?.captureHostStart()]);
+          verifyStart(['app','db','generator']);
+          return;
+        }
+        await delay(100);
+      }
+      throw new PlacementError('Generator did not reach the placement gate');
+    },
+    async preparePostgres(name: string, connection: ReturnType<typeof openPsql>, statementsEnabled: boolean) {
+      psql = connection;
+      const dbCgroup = linux?.dbCgroup();
+      if (typeof dbCgroup !== 'string') throw new PlacementError('Missing verified PostgreSQL cgroup');
+      const {pid,applicationName} = JSON.parse(await connection.query(pgIdentityQuery));
+      if (applicationName !== samplerName) throw new Error('Invalid PostgreSQL sampler identity');
+      const client = await linux?.inspect('PostgreSQL sampler',name);
+      if (!client || !('placement' in client) || typeof client.cgroup !== 'string') {
+        throw new PlacementError('Missing verified psql client cgroup');
+      }
+      const {placement:{pid:clientPid},cgroup:clientCgroup} = client;
+      const backend = await samplerBackend(dbCgroup,pid);
+      const clientAllowedCpus = await verifySamplerAffinity(clientCgroup,clientPid,expected.housekeeping);
+      observer = {...backend,clientPid,clientCgroup,applicationName,clientAllowedCpus};
+      const cpu = () => samplerCpu(clientCgroup,backend.hostPid);
+      await cpu();
+      await connection.query(pgSampleQuery(true)).then(raw => parsePgSample(raw,true));
+      pg = samplerTicks(heavy => connection.query(pgSampleQuery(heavy)).then(raw => parsePgSample(raw,heavy)),cpu);
+      if (statementsEnabled) {
+        try { baseline = {at:Date.now(),snapshot:JSON.parse(await connection.query(pgStatementsQuery))}; }
+        catch { fail('pg_stat_statements','Baseline snapshot failed'); }
+      } else fail('pg_stat_statements','Could not install extension in the disposable database');
+    },
+    appPid() { return linux?.appPid(); },
+    samplePostgres(at: number, tick: number, scheduledAt: number) {
+      return pg!.tick({at,tick,scheduledAt});
+    },
+    missPostgres(at: number, tick: number, scheduledAt: number) {
+      pg!.missedTimer({at,tick,scheduledAt});
     },
     sample(at:number, app:string, db:string, generator:string) {
-      generatorGraceUntil ??= at+3000;
       if (pendingHost) fail('Linux sampler','Previous host sample still pending');
       else if (linux) pendingHost = linux.sample(at,{app,db,generator}).then(row => {
         hostSamples.push(row);
       }).catch(() => fail('Linux sampler','Could not sample host metrics')).finally(() => { pendingHost = undefined; });
-      if (pendingPg) fail('PostgreSQL sampler','Previous PostgreSQL sample still pending');
-      else pendingPg = sql(db,pgSampleQuery).then(raw => {
-        const sample = parsePgSample(raw);
-        const previous = postgres.at(-1);
-        postgres.push({at,elapsedMs:previous ? at-previous.at : null,sample,deltas:pgDeltas(sample,previous?.sample)});
-      }).catch(() => fail('PostgreSQL sampler','psql query or sample parsing failed')).finally(() => { pendingPg = undefined; });
     },
     captureEndPlacement(app:string, db:string, generator?:string) {
-      liveEndPlacement ??= capturePlacement(app,db,generator);
+      return liveEndPlacement ??= capturePlacement(app,db,generator);
     },
     async finish(input: {app?:string;db?:string;generator?:string;stderr:string;stdout:string;launchAt?:number;
-      endAt?:number;workloadEndAt?:number;startAt?:number;stepSeconds:number;duration:number;probe:'reader'|'dedicated'}) {
-      await Promise.all([pendingHost,pendingPg]);
+      endAt?:number;workloadEndAt?:number;startAt?:number;stepSeconds:number;duration:number;probe:'reader'|'dedicated';earlyStop:boolean}) {
+      await Promise.all([pendingHost,pg?.drain()]);
       const {app,db,generator,stderr,stdout,launchAt,endAt,workloadEndAt,startAt,stepSeconds,duration,probe} = input;
       let stages = summarizeStages(arm);
       const appLogs = async () => {
@@ -122,7 +167,7 @@ export function diagnosticTelemetry(dir: string, arm: Arm, env: NodeJS.ProcessEn
             return [pool,{samples:rows.length,peaks:peaksByField,acquireTimeouts:knownTimeouts.length
               ? knownTimeouts.reduce((sum,count) => sum+count,0) : null}];
           }));
-          if (arm === 'A') for (const pool of ['general','send_preflight','send_admitted']) {
+          if (arm === 'A' && !input.earlyStop) for (const pool of ['general','send_preflight','send_admitted']) {
             const count = pools[pool]?.samples ?? 0;
             if (count < duration-3) fail(`pool_stats ${pool}`,`Only ${count} samples in the generator window`);
           }
@@ -136,29 +181,60 @@ export function diagnosticTelemetry(dir: string, arm: Arm, env: NodeJS.ProcessEn
         }
       };
       const statements = async () => {
-        if (!db || !launchAt) return {status:unavailable,reason:'Generator did not start on an available stack'};
+        if (!psql || !baseline || launchAt === undefined) return {status:unavailable,reason:'Missing sampler or pre-load statement snapshot'};
         try {
-          const installed = await sql(db,pgStatementsInstalledQuery);
-          if (installed === 'f') return {status:unavailable,reason:'Extension is not installed in this database'};
-          if (installed !== 't') throw new Error('Invalid extension check');
-          return {status:'available',totals:JSON.parse(await sql(db,pgStatementsQuery))};
+          const end = {at:Date.now(),snapshot:JSON.parse(await psql.query(pgStatementsQuery))};
+          return {status:'available',startAt:baseline.at,endAt:end.at,
+            deltas:statementDeltas(baseline.snapshot,end.snapshot),
+            scope:'App role, top-level matching statements only; completed statement execution, including other-Organization Channel-list reads.'};
         } catch {
-          fail('pg_stat_statements','Could not check or read extension');
-          return {status:unavailable,reason:'Extension query failed'};
+          fail('pg_stat_statements','End snapshot or delta unavailable');
+          return {status:unavailable,reason:'Extension query failed, statistics reset or entries evicted'};
         }
       };
       const [logs,pgStatStatements,effectivePlacement] = await Promise.all([
         appLogs(),statements(),liveEndPlacement ?? capturePlacement(app,db,generator),
       ]);
-      const placement = {docker:dockerPlacement,cpuTopology,
+      const endProblems = launchAt === undefined ? [] : 'containers' in effectivePlacement
+        ? placementProblems(expected,effectivePlacement.host.end,Object.fromEntries(
+          Object.entries(effectivePlacement.containers).map(([role,row]) => [role,row.end])))
+        : ['End placement unavailable'];
+      if (launchAt !== undefined && 'containers' in effectivePlacement) {
+        for (const [role,{start,end}] of Object.entries(effectivePlacement.containers)) {
+          if ('container' in start && 'pid' in start.container && 'container' in end && 'pid' in end.container &&
+              (start.container.pid !== end.container.pid || start.container.id !== end.container.id)) {
+            endProblems.push(`${role}: container identity changed during the cell`);
+          }
+        }
+      }
+      const placement = {expected,docker:dockerPlacement,cpuTopology,startProblems,endProblems,
         endSource:liveEndPlacement ? 'Generator workload completion' : 'Cell finalization',
         ...effectivePlacement};
       write('placement.json',placement);
       write('host-per-second.jsonl',hostSamples,true);
-      write('postgres-per-second.jsonl',postgres,true);
+      let previousHeavy: ReturnType<typeof parsePgSample> | undefined;
+      let previousHeavyAt: number | undefined;
+      const rows = pg?.rows ?? [];
+      const postgres = rows.flatMap(row => 'sample' in row ? [row] : []);
+      const ticks = rows.sort((a,b) => a.tick-b.tick).map(row => {
+        if ('miss' in row) {
+          fail('PostgreSQL sampler',row.miss);
+          return row;
+        }
+        if (row.cpuNs === null) fail('PostgreSQL sampler','Sampler CPU runtime unavailable');
+        if (!row.heavy) return row;
+        const deltas = pgDeltas(row.sample,previousHeavy);
+        const counterElapsedMs = previousHeavyAt === undefined ? null : row.at-previousHeavyAt;
+        previousHeavy = row.sample;
+        previousHeavyAt = row.at;
+        return {...row,deltas,counterElapsedMs};
+      });
+      write('postgres-per-second.jsonl',ticks,true);
+      const requestTimings = parseRequestTimings(stderr+'\n'+stdout);
+      write('generator-request-timings.jsonl',requestTimings,true);
       const {samples:probeSamples,malformed} = parseProbeLogs(stderr+'\n'+stdout);
       const missing = duration-new Set(probeSamples.filter(row => row.second<duration).map(row => row.second)).size;
-      if (missing || malformed || probeSamples.length!==duration) {
+      if (launchAt && !input.earlyStop && (missing || malformed || probeSamples.length!==duration)) {
         fail('Generator dispatch probe',`Expected ${duration} unique ticks; missing ${missing}, read ${probeSamples.length}, malformed ${malformed}`);
       }
       write('generator-probe.jsonl',probeSamples,true);
@@ -166,10 +242,14 @@ export function diagnosticTelemetry(dir: string, arm: Arm, env: NodeJS.ProcessEn
       if (launchAt && !postgres.length) fail('PostgreSQL sampler','No sample collected');
       const lags = probeSamples.map(row => row.dispatchLagMs);
       const summary = {
-        appLogs:logs,stages,generatorStartupMisses,linuxSamples:hostSamples.length,postgresSamples:postgres.length,pgStatStatements,
+        appLogs:logs,stages,linuxSamples:hostSamples.length,postgresSamples:postgres.length,pgStatStatements,
+        postgresSampler:{observer,counterPeriodTicks:pgCounterPeriod,successes:postgres.length,
+          misses:ticks.length-postgres.length,pendingMisses:ticks.filter(row => 'miss' in row && row.miss==='pending').length,
+          note:'Query wall time covers the psql round trip. Client CPU comes from container cpu.stat and backend CPU from schedstat.'},
+        requestTimingSamples:requestTimings.length,
         postgresPeaks:{state:peaks(postgres.map(row => row.sample.state)),wait:peaks(postgres.map(row => row.sample.wait))},
-        postgresScope:'Activity covers the app role. Database counters include sampler transactions. WAL, checkpointer and bgwriter counters are cluster-wide.',
-        walTiming:postgres.some(row => row.sample.counters.wal_io.counters.wal_sync_time!=null)
+        postgresScope:'Activity covers the app role and excludes the sampler backend. Transaction and active-query ages are point-in-time, length-biased observations, with only the current or last statement labeled. Database counters include sampler transactions. WAL, checkpointer and bgwriter counters are cluster-wide.',
+        walTiming:postgres.some(row => row.sample.counters.wal_io?.counters.wal_sync_time!=null)
           ? 'pg_stat_io WAL fsync_time' : unavailable,
         placement,
         generatorProbe:{source:probe,samples:probeSamples.length,missing,malformed,

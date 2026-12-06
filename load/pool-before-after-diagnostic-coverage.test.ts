@@ -63,7 +63,7 @@ test('stage telemetry leaves unavailable stages nonnumeric and copies only docum
       assert.equal(summary.send.writerPoolCheckoutWait.samples[0].fields.wait_count,9);
       assert.equal(summary.channelList.listAdmissionWait.samples[0].fields.waiting_peak,2);
       assert.equal(summary.channelList.dbCheckoutWait.samples[0].fields.wait_count,8);
-      assert.deepEqual(summary.signIn.dbCheckoutWait,summary.channelList.dbCheckoutWait);
+      assert.equal(summary.signIn.dbCheckoutWait,'not available');
     }
   }
   assert.deepEqual(summarizeStages('A',parsed,at+1,at+2),summarizeStages('A'));
