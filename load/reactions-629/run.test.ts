@@ -16,7 +16,7 @@ test('formal requires a go comment before reaching the shared HOST-BUSY claim', 
   const path = fileURLToPath(new URL('./run.ts', import.meta.url));
   const run = (mode: string, ...args: string[]) =>
     spawnSync(process.execPath, [path, mode, '--candidate', 'a'.repeat(40), ...args], { cwd, encoding: 'utf8' });
-  for (const mode of ['--formal-pr6']) {
+  for (const mode of ['--formal-pr6', '--formal-pr3']) {
     for (const args of [[], ['--go'], ['--go', 'yes'], ['--go', 'https://github.com/tkakkie/fukulow/issues/629']]) {
       const result = run(mode, ...args);
       assert.equal(result.status, 1);
@@ -27,11 +27,6 @@ test('formal requires a go comment before reaching the shared HOST-BUSY claim', 
     assert.equal(approved.status, 1);
     assert.match(approved.stderr, /HOST-BUSY exists/);
   }
-  // P-R3 stays unrunnable until its write workload PR lands, whatever the go.
-  const pr3 = run('--formal-pr3', '--go', 'https://github.com/tkakkie/fukulow/issues/629#issuecomment-1');
-  assert.equal(pr3.status, 1);
-  assert.match(pr3.stderr, /--formal-pr3 is disabled/);
-  assert.doesNotMatch(pr3.stderr, /HOST-BUSY/);
   assert.match(run('--formal', '--go', 'https://github.com/tkakkie/fukulow/issues/629#issuecomment-1').stderr, /Usage:/);
   assert.equal(readFileSync(marker, 'utf8'), 'existing run\n');
 });
@@ -44,7 +39,7 @@ test('each formal suite refuses a go already recorded by the other suite', t => 
   mkdirSync(prior, { recursive: true });
   const path = fileURLToPath(new URL('./run.ts', import.meta.url));
   const go = 'https://github.com/tkakkie/fukulow/issues/629#issuecomment-1';
-  for (const [mode, suite, other] of [['--formal-pr6', 'P-R6', 'P-R3']]) {
+  for (const [mode, suite, other] of [['--formal-pr6', 'P-R6', 'P-R3'], ['--formal-pr3', 'P-R3', 'P-R6']]) {
     writeFileSync(join(prior, 'configuration.json'), JSON.stringify({ go, suite: other }));
     const run = () => spawnSync(process.execPath, [path, mode, '--candidate', 'a'.repeat(40), '--go', go],
       { cwd, encoding: 'utf8' });
