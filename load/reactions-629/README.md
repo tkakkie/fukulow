@@ -69,22 +69,10 @@ cell INVALID.
 
 ## Formal P-R3 on the Mac
 
-After the maintainer's separate go for P-R3:
-
-```sh
-node load/reactions-629/run.ts --formal-pr3 --candidate <full-candidate-git-sha> --go '<issue-comment-url>'
-```
-
-The launcher records the suite and link in `runs/reactions-629-pr3-*/configuration.json`.
-Each formal mode refuses a go link already recorded for the other suite.
-See P-R3's `formal.json` for the write latency and per-arm D6 verdicts.
-
-A formal P-R3 workload also requires Reaction writes. The runner issues Sends
-on both arms and Reaction writes on the candidate along with D6, using the
-configured rates and 600-second window. It measures HTTP acknowledgments or
-responses and delivery to a separate WebSocket peer or subscriber, applying
-the registered absolute limits and Send regression limit. A candidate with
-Reaction writes disabled yields INVALID.
+`--formal-pr3` is disabled. The P-R3 write workload (Sends on both arms and
+Reaction writes on the candidate alongside D6) lands in its own PR, which
+re-enables the mode. P-R3 then needs its own go. Each formal mode refuses a
+go link already recorded for the other suite.
 
 Before D6 observation, the launcher verifies the seeded keys and counts,
 rebases expiry times and checks each Organization's expiry distribution in one
