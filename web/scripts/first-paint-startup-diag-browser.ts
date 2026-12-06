@@ -15,7 +15,9 @@ import { observeDiagnosticNetwork } from './first-paint-startup-diag-network.ts'
 import { installLongTasks, pageScriptResults, pageTimings, scriptDocument } from './first-paint-startup-diag-page.ts'
 import { browserAttempt, initialNetworkReads, validateBrowserBodies, waitForInitialReads } from './first-paint-startup-diag-attempt.ts'
 import { STARTUP_THROTTLE, warmCacheConfirmed } from './first-paint-startup-treatment.ts'
-import { collectRunMetrics, configurePageNetwork, installFirstPaintProbe } from './first-paint.ts'
+import { collectRunMetrics } from './first-paint-extract.ts'
+import { installFirstPaintProbe } from './first-paint-probe.ts'
+import { configurePageNetwork } from './first-paint.ts'
 
 const profileSettings = (profile: Profile): import('./first-paint.ts').NetworkProfile => ({ label: profile, rttMs: null, cdp: profile === 'throttled' ? { ...STARTUP_THROTTLE, offline: false } : null })
 const probe = { expectedOrg: org, expectedChannel: channel }

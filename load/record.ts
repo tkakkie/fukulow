@@ -146,7 +146,7 @@ try {
     hostNode: process.version,
     harness: harnessHashes(['Makefile', 'Dockerfile', 'compose.yml', 'deploy/Caddyfile', 'deploy/nginx.conf', 'deploy/nginx-acme.sh', 'web/scripts/first-paint.ts', 'load/scenario.ts', 'load/record.ts', 'load/scheduler.ts',
       'load/seed.ts', 'load/session-layout.ts', 'load/proxy-target.ts', 'load/proxy-judgment.ts', 'load/proxy-results.ts', 'load/proxy-compare.ts', 'load/proxy-run.ts', 'load/generator.ts', 'load/app-evidence.ts', 'load/throughput.ts', 'load/throughput-summary.ts', 'load/sessions.ts', 'web/src/reconnect.ts', 'load/compat.ts', 'load/delivery.ts', 'load/summary.ts', 'load/compose.yml',
-      'web/scripts/first-paint-summary.ts', 'web/scripts/first-paint-startup-init.ts', 'web/scripts/read-reasons.ts', 'web/scripts/measure-stats.ts', 'web/scripts/mixed-traces.ts',
+      'web/scripts/first-paint-probe.ts', 'web/scripts/first-paint-extract.ts', 'web/scripts/first-paint-summary.ts', 'web/scripts/first-paint-startup-init.ts', 'web/scripts/read-reasons.ts', 'web/scripts/measure-stats.ts', 'web/scripts/mixed-traces.ts',
       'web/scripts/measure-receive-path.ts', 'web/scripts/receive-cases.ts', 'load/harness-core/nearest-rank.ts', 'load/harness-core/provenance.ts', 'load/events.ts', 'web/src/api-schema.d.ts',
       'load/subscriptions.ts', 'load/subscriptions-plan.ts', 'load/subscriptions-outcomes.ts', 'load/subscriptions-attribution.ts', 'load/subscriptions-record.ts',
       'load/subscriptions-burst-cpu.ts', 'load/subscriptions-cpu-sampler.ts', 'load/subscriptions-timing.ts', 'load/pool-stats-schema.ts']),
