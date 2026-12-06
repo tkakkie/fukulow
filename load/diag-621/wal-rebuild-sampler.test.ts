@@ -35,8 +35,8 @@ test('phase and lock bounds use neighboring samples or markers and allow an unob
   ]);
   const result = summarizeRebuildSamples(path, window);
   assert.equal(result.failure, undefined);
-  assert.deepEqual(result.phases?.[scan], { firstSampleMs: 250, lastSampleMs: 500, lowerMs: 250, upperMs: 1125 });
-  assert.deepEqual(result.phases?.[load], { firstSampleMs: 1250, lastSampleMs: 1250, lowerMs: 0, upperMs: 875 });
+  assert.deepEqual(result.phases?.[scan], { firstSampleMs: 250, lastSampleMs: 500, lowerMs: 250, upperMs: 625 });
+  assert.deepEqual(result.phases?.[load], { firstSampleMs: 1250, lastSampleMs: 1250, lowerMs: 0, upperMs: 375 });
   assert.equal(result.phases?.[sort], 'unobserved (shorter than the sampling interval)');
   assert.deepEqual(result.locks?.[share], { firstSampleMs: 250, lastSampleMs: 1250, lowerMs: 1000, upperMs: 1250 });
   assert.deepEqual(result.locks?.[accessShare], { firstSampleMs: 500, lastSampleMs: 500, lowerMs: 0, upperMs: 500 });
@@ -55,7 +55,7 @@ test('sampler reports a missing or unreadable, empty, or malformed file as INVAL
   assert.match(summarizeRebuildSamples(path, window).failure ?? '', /INVALID malformed rebuild sampler output/);
 });
 
-test('sampler must bracket the markers, run without long gaps and show the build backend', t => {
+test('sampler must bracket the markers and run without long gaps', t => {
   const path = samplePath(t);
   const check = (series: RebuildSample[], failure: RegExp) => {
     writeSamples(path, series);
@@ -67,10 +67,33 @@ test('sampler must bracket the markers, run without long gaps and show the build
   check([sample(0), sample(250, scan), sample(2251)], /INVALID.*gap of 2001 ms/);
   check([sample(150, scan), sample(1500)], /INVALID first rebuild sample.*before/);
   check([sample(0), sample(250, scan), sample(1300)], /INVALID last rebuild sample.*after/);
-  check([sample(0), sample(250, scan, [share], 99), sample(1500, scan, [share])], /INVALID no sample.*build backend/);
   check([sample(0), sample(250, scan), sample(250), sample(1500)], /INVALID.*timestamps are not increasing/);
-  writeSamples(path, [sample(0), sample(250, undefined, [share]), sample(2250)]);
-  assert.equal(summarizeRebuildSamples(path, window).failure, undefined);
+});
+
+test('a build longer than the maximum sample gap requires a sample showing the build backend', t => {
+  const path = samplePath(t), longWindow = { ...window, endMs: 2250 };
+  writeSamples(path, [sample(0), sample(250, scan, [share], 99), sample(1500), sample(2500, scan, [share])]);
+  const result = summarizeRebuildSamples(path, longWindow);
+  assert.match(result.failure ?? '', /INVALID no sample.*build backend/);
+  const counts = { autovacuum_count: 0, autoanalyze_count: 0 };
+  assert.equal(rebuildValidity(counts, counts, undefined, result.failure).validity, 'INVALID');
+
+  writeSamples(path, [sample(0), sample(250, undefined, [share]), sample(2250), sample(2500)]);
+  assert.equal(summarizeRebuildSamples(path, longWindow).failure, undefined);
+});
+
+test('a build between healthy bracketing samples is valid with every phase unobserved', t => {
+  const path = samplePath(t);
+  writeSamples(path, [sample(0), sample(250)]);
+  const result = summarizeRebuildSamples(path, { startMs: 125, endMs: 225, pid });
+  assert.equal(result.failure, undefined);
+  const counts = { autovacuum_count: 0, autoanalyze_count: 0 };
+  assert.equal(rebuildValidity(counts, counts, undefined, result.failure).validity, 'VALID');
+  const unobserved = 'unobserved (shorter than the sampling interval)';
+  assert.deepEqual(result.phases, {
+    initializing: unobserved, 'building index: initializing': unobserved,
+    [scan]: unobserved, [sort]: unobserved, [load]: unobserved,
+  });
 });
 
 test('sampler takes a first and final sample on one session and writes the durations after stopping', async t => {

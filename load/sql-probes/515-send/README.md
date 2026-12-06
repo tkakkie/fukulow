@@ -75,7 +75,7 @@ Add `--dry-run` to preview the build without Docker, or `--scale small` for a sm
 
 ### Run 4 isolated rebuild
 
-Use the full W1 dump in an approved #796 launcher job with workload label `io.fukulow.diagnostic=621`. Set `--out` and `--chain-dir` or set `FUKULOW_621_OUT` and `FUKULOW_621_CHAIN_DIR` in the job environment. Use separate fresh outputs for `--rehearsal` and the default probe. Both rebuild the same fixture.
+Use the full W1 `fixture.dump` in an approved #796 launcher job with workload label `io.fukulow.diagnostic=621`. Put `fixture-meta.json` and `case.json` next to the dump. Both must contain JSON objects, and the metadata must specify `"scale": "full"`, the row counts and the dump size. Set `--out` and `--chain-dir` or set `FUKULOW_621_OUT` and `FUKULOW_621_CHAIN_DIR` in the job environment. Use separate fresh outputs for `--rehearsal` and the default probe. Both rebuild the same fixture.
 
 ```sh
 node load/sql-probes/515-send/run.ts --wal-breakdown --rebuild-only --rebuild-index "$fixture_dir/fixture.dump" --out "$probe_out" --chain-dir "$probe_chain"
@@ -83,9 +83,9 @@ node load/sql-probes/515-send/run.ts --wal-breakdown --rebuild-only --rebuild-in
 
 `--rebuild-only` uses the R PostgreSQL pin in a disposable cluster and skips WAL windows and app images. Add `--dry-run` to print the order without Docker. Setup checks the restored rows and index definition, reads back `checkpoint_timeout=1h` and the WAL ceiling of at least 8 GiB or twice the restored index size times `1 + checkpoint_completion_target`, rounded up to whole MiB. After drop, freeze, analyze and checkpoint, PGDATA needs free bytes for that ceiling plus twice the restored index size. Setup failures produce no result.
 
-`rebuild-setup.json` records settings and capacity. `rebuild-index.json` reports server wall time, WAL bytes, restored and rebuilt index sizes, term row counts and `reltuples`, temp counters and logged totals, PostgreSQL I/O by backend type, host disk and memory counters, lock and phase bounds, and worker counts when available. Per-million-row figures are for reading only, not an extrapolation. Cache state is **post-restore OS page cache, not dropped**. Default `maintenance_work_mem` and `max_parallel_maintenance_workers` are recorded.
+`rebuild-setup.json` records settings and capacity. Both it and `rebuild-index.json` record the fixture scale. `rebuild-index.json` reports server wall time, WAL bytes, restored and rebuilt index sizes, term row counts and `reltuples`, temp counters and logged totals, PostgreSQL I/O by backend type, host disk and memory counters, lock and phase bounds, and worker counts when available. Per-million-row figures are for reading only, not an extrapolation. Cache state is **post-restore OS page cache, not dropped**. Default `maintenance_work_mem` and `max_parallel_maintenance_workers` are recorded.
 
-A checkpoint start, completion or counter change, or a change in term-table autovacuum or autoanalyze counts, makes the run INVALID. The report includes checkpoint starting flags. `rebuild-samples.jsonl` records 250 ms samples and query durations. The samples must bracket the markers, show the build backend and have no gap over 2 s. Missing output is INVALID. Phases missed by sampling are listed as unobserved. Check `status.json` before reading the DIAGNOSTIC result (`evidence: false`).
+A checkpoint start, completion or counter change, or a change in term-table autovacuum or autoanalyze counts, makes the run INVALID. The report includes checkpoint starting flags. `rebuild-samples.jsonl` records 250 ms samples and query durations. The samples must bracket the markers and have no gap over 2 s. Builds longer than 2 s also require a sample showing the build backend. Missing output is INVALID. Phases missed by sampling are listed as unobserved. Check `status.json` before reading the DIAGNOSTIC result (`evidence: false`).
 
 ## Stage 1 P2 repeat
 

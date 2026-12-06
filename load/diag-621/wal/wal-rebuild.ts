@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { docker } from '../../slice5/stack.ts';
 import { maintenance } from './relation-wal.ts';
 import { restoredRowCounts, withWalFixture, type RestoreOptions } from './wal-fixture.ts';
-import { rebuildFixtureMetadata } from './wal-inputs.ts';
+import type { RebuildFixture } from './wal-inputs.ts';
 import { prepareWalArm } from './wal-options.ts';
 import { startRebuildSampler, summarizeRebuildSamples } from './wal-rebuild-sampler.ts';
 import { configureRebuild, rebuildDiskCapacity, rebuildPostgresArguments } from './wal-rebuild-setup.ts';
@@ -37,8 +37,8 @@ export function validateRestoredRows(restored: Awaited<ReturnType<typeof restore
     throw new Error(`INVALID restored fixture row counts differ from fixture-meta.json (restored ${JSON.stringify(restored)}, expected ${JSON.stringify(expected)})`);
 }
 
-export function rebuildMaintenanceIndex(restore: RestoreOptions, { out, markStart, save }: Capture) {
-  const { expectedRows, ...sidecars } = rebuildFixtureMetadata(restore.dump);
+export function rebuildMaintenanceIndex(restore: RestoreOptions & { dump: RebuildFixture }, { out, markStart, save }: Capture) {
+  const { expectedRows, ...metadata } = restore.dump.metadata;
   return withWalFixture(restore, async fixture => {
     const { container, db, owner, psql, logs } = fixture;
     const definition = owner(`SET search_path = pg_catalog; SELECT pg_get_indexdef('${maintenance}'::regclass);`)
@@ -48,7 +48,7 @@ export function rebuildMaintenanceIndex(restore: RestoreOptions, { out, markStar
     validateRestoredRows(restoredRows, expectedRows);
     const restoredIndexBytes = Number(owner(`SELECT pg_relation_size('${maintenance}');`));
     const { settings, ceiling, failure: settingsFailure } = await configureRebuild(owner, restoredIndexBytes);
-    const setup = { fixture: { dump: restore.dump.identity, restoredRows, ...sidecars, expectedRows },
+    const setup = { fixture: { dump: restore.dump.identity, restoredRows, ...metadata, expectedRows },
       definition, cacheState, settings, ...ceiling };
     if (settingsFailure) {
       save('rebuild-setup.json', { ...setup, failure: settingsFailure });

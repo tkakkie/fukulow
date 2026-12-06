@@ -102,13 +102,13 @@ export function summarizeRebuildSamples(path: string, window: Boundaries) {
     epochMs: s.epochMs, progress: s.progress.find(p => p.pid === pid),
     modes: s.locks.filter(lock => lock.pid === pid).map(lock => lock.mode),
   }));
-  if (!inBuild.some(s => s.progress || s.modes.length))
+  if (endMs - startMs > maxGapMs && !inBuild.some(s => s.progress || s.modes.length))
     return { failure: 'INVALID no sample shows the rebuild backend' };
 
-  const observed = inBuild.flatMap(s => s.progress ? [{ epochMs: s.epochMs, ...s.progress }] : []);
+  const observed = inBuild.flatMap(s => s.progress ? [s.progress] : []);
   const phaseNames = new Set([...expectedPhases, ...observed.map(p => p.phase)]);
   const phases = Object.fromEntries([...phaseNames].map(phase => [
-    phase, bounds(observed, s => s.phase === phase, window) ?? 'unobserved (shorter than the sampling interval)',
+    phase, bounds(inBuild, s => s.progress?.phase === phase, window) ?? 'unobserved (shorter than the sampling interval)',
   ]));
   const modes = new Set(inBuild.flatMap(s => s.modes));
   const locks = Object.fromEntries([...modes].map(mode => [mode, bounds(inBuild, s => s.modes.includes(mode), window)]));

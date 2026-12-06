@@ -23,25 +23,64 @@ function sidecar(dir: string, name: string) {
     const raw = readFileSync(join(dir, name));
     return { raw, identity: { name, sha256: createHash('sha256').update(raw).digest('hex') } };
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error(`Setup failure: cannot read ${name}`);
   }
 }
 
-export function rebuildFixtureMetadata(dump: FixtureDump) {
+function isJsonObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function sidecarObject({ raw, identity }: NonNullable<ReturnType<typeof sidecar>>) {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw.toString('utf8'));
+  } catch {
+    throw new Error(`Setup failure: malformed JSON in ${identity.name}`);
+  }
+  if (!isJsonObject(parsed)) throw new Error(`Setup failure: ${identity.name} must contain a JSON object`);
+  return parsed;
+}
+
+type RebuildFixtureMetadata = {
+  metaFile?: FixtureDump['identity'];
+  caseFile?: FixtureDump['identity'];
+  expectedRows?: { messages: number; messageSearchTerms: number };
+  scale?: 'full';
+};
+
+function rebuildFixtureMetadata(dump: FixtureDump, requireW1: boolean): RebuildFixtureMetadata {
   const dir = dirname(dump.path);
   const meta = sidecar(dir, 'fixture-meta.json');
   const caseFile = sidecar(dir, 'case.json');
+  if (requireW1) {
+    if (!meta) throw new Error('Setup failure: --rebuild-only requires fixture-meta.json');
+    if (!caseFile) throw new Error('Setup failure: --rebuild-only requires case.json');
+    sidecarObject(caseFile);
+  }
   if (!meta) return { caseFile: caseFile?.identity };
-  const { rowCounts, sizesBytes } = JSON.parse(meta.raw.toString('utf8'));
-  const messages = rowCounts?.messages, messageSearchTerms = rowCounts?.messageSearchTerms;
-  if (![messages, messageSearchTerms].every(n => Number.isSafeInteger(n) && n > 0) ||
-      sizesBytes?.dump !== statSync(dump.path).size)
-    throw new Error('Invalid fixture-meta.json row counts or dump size');
-  return { metaFile: meta.identity, caseFile: caseFile?.identity, expectedRows: { messages, messageSearchTerms } };
+  const { rowCounts, sizesBytes, scale } = sidecarObject(meta);
+  if (requireW1 && scale !== 'full') throw new Error('Setup failure: fixture-meta.json scale must be "full"');
+  const { messages, messageSearchTerms } = isJsonObject(rowCounts) ? rowCounts : {};
+  if (typeof messages !== 'number' || typeof messageSearchTerms !== 'number' ||
+      ![messages, messageSearchTerms].every(n => Number.isSafeInteger(n) && n > 0) ||
+      !isJsonObject(sizesBytes) || sizesBytes.dump !== statSync(dump.path).size)
+    throw new Error('Setup failure: invalid fixture-meta.json row counts or dump size');
+  return { metaFile: meta.identity, caseFile: caseFile?.identity, expectedRows: { messages, messageSearchTerms },
+    ...(requireW1 && { scale: 'full' }) };
 }
 
-export async function walInputs({ w1Fixture, rebuildFixture }: ReturnType<typeof walOptions>) {
-  const rebuild = rebuildFixture ? await fixtureDump(rebuildFixture) : undefined;
+async function readRebuildFixture(path: string, requireW1: boolean) {
+  if (requireW1 && basename(path) !== 'fixture.dump')
+    throw new Error('Setup failure: --rebuild-only requires a W1 dump named fixture.dump');
+  const dump = await fixtureDump(path);
+  return { ...dump, metadata: rebuildFixtureMetadata(dump, requireW1) };
+}
+
+export type RebuildFixture = Awaited<ReturnType<typeof readRebuildFixture>>;
+
+export async function walInputs({ w1Fixture, rebuildFixture, rebuildOnly }: ReturnType<typeof walOptions>) {
+  const rebuild = rebuildFixture ? await readRebuildFixture(rebuildFixture, rebuildOnly) : undefined;
   if (!w1Fixture) return { rebuild, w1: undefined };
   const name = 'case.json';
   let raw: Buffer;

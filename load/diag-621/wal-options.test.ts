@@ -66,7 +66,7 @@ test('isolated dry-run prints the rebuild steps in execution order without Docke
   assert.equal(result.rebuildOnly, true);
   assert.deepEqual(result.order, [
     'Check launcher and host preflight',
-    'Fingerprint the fixture dump',
+    'Fingerprint the W1 fixture dump and validate its sidecars',
     'Check the R PostgreSQL image pin',
     'Start disposable PostgreSQL and restore the fixture',
     'Verify restored rows and index definition, measure the index and set the WAL ceiling',
