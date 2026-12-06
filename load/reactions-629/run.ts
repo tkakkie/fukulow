@@ -11,7 +11,7 @@ import { observeReclaim } from './reclaim-observation.ts';
 import { calibrateReplay, type ReplayArm } from './replay-calibration.ts';
 import { materializeReplay } from './replay-fixture.ts';
 import { replayPoints } from './replay-schedule.ts';
-import { archiveRuntime, armStack, requireLocalMac, roles } from './runner-stack.ts';
+import { archiveRuntime, armStack, requireLocalMac } from './runner-stack.ts';
 import { validateConfig } from './validate-config.ts';
 
 const usage = 'Usage: node load/reactions-629/run.ts --calibrate --candidate <full git SHA>';
@@ -96,8 +96,7 @@ async function main() {
             } catch (error) {
               issues.push(name + ': ' + errorMessage(error));
             }
-            const purgerRole = arm === 'A' ? roles.purger : roles.api;
-            const input: ReplayArm = { ...point, arm, candidate, build, stack: current, fixture, purgerRole };
+            const input: ReplayArm = { ...point, arm, candidate, build, stack: current, fixture };
             const faults = await calibrateReplay(input, (file, evidence) => save(name + '-' + file, evidence));
             issues.push(...faults.map(fault => name + ': ' + fault));
           }

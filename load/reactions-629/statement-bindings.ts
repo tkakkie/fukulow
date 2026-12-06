@@ -6,10 +6,9 @@ import { matchesRefillStatement, matchesStatement, statementSources } from './st
 const oid = (value: number) => Number.isInteger(value) && value > 0 && value <= 0xffffffff;
 
 // Observer text is evidence of an execution under the intended database, role and query level.
-export function bindStatements(arm: Arm, observation: StatementObservation, diagnosticSharedPurger = false) {
+export function bindStatements(arm: Arm, observation: StatementObservation) {
   const { instance, dbid, observer, roles, entries } = observation;
-  const userids = [observer, roles.api, roles.refill];
-  if (!diagnosticSharedPurger || roles.purger !== roles.api) userids.push(roles.purger);
+  const userids = [observer, roles.api, roles.refill, roles.purger];
   if (!instance || !oid(dbid) || !userids.every(oid) || new Set(userids).size !== userids.length) {
     throw new Error('Invalid statement observer identity or harness roles');
   }

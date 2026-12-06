@@ -47,7 +47,7 @@ export async function prepareReplayBlock(input: Input, record: (evidence: Eviden
   if (initial.container !== database.app) throw new Error('Replay arm changed before preflight');
   const mixed = cell === 'b' ? await verifyMixedPages(arm, input.channels, input.readPage) : null;
   const observation = readStatementObservation(database.sql, database.roles);
-  const statements = bindStatements(arm, observation, input.calibration === true);
+  const statements = bindStatements(arm, observation);
   const provenance = verifyArm();
   if (provenance.container !== initial.container || provenance.startedAt !== initial.startedAt) {
     throw new Error('Replay arm changed during preflight');

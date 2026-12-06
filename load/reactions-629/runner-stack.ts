@@ -6,6 +6,10 @@ import { config, type Arm } from './config.ts';
 import type { buildReplayArm } from './arm-provenance.ts';
 
 export const roles = { api: 'fukulow_app', observer: 'replay_observer', refill: 'replay_refill', purger: 'replay_purger' } as const;
+const receiptDiscovery = {
+  A: 'fukulow_receipt_discovery_organizations',
+  B: 'fukulow_next_maintenance_organization',
+} as const;
 
 export function archiveRuntime(commit: string, directory: string) {
   mkdirSync(directory);
@@ -25,7 +29,7 @@ export function armStack(arm: Arm, build: ReturnType<typeof buildReplayArm>, sou
       '-c', 'log_timezone=UTC', '-c', 'log_line_prefix=%m [%p] '],
     appEnvironment: {
       FUKULOW_RECEIPT_PURGE_MEASUREMENT: prepare ? '1' : '0',
-      ...(arm === 'A' && { FUKULOW_RECEIPT_PURGE_DATABASE_URL: `postgres://${roles.purger}:${password}@db:5432/fukulow` }),
+      FUKULOW_RECEIPT_PURGE_DATABASE_URL: `postgres://${roles.purger}:${password}@db:5432/fukulow`,
     },
     prepareDatabase(sql) {
       sql(`CREATE EXTENSION pg_stat_statements;
@@ -39,10 +43,10 @@ export function armStack(arm: Arm, build: ReturnType<typeof buildReplayArm>, sou
         REVOKE EXECUTE ON FUNCTION pg_stat_statements_reset(oid,oid,bigint,boolean),
           pg_stat_reset(), pg_stat_reset_shared(text), pg_stat_reset_single_table_counters(oid),
           pg_stat_reset_single_function_counters(oid) FROM PUBLIC;
-        ${arm === 'A' ? `CREATE ROLE ${roles.purger} LOGIN PASSWORD '${password}';
-          GRANT USAGE ON SCHEMA public TO ${roles.purger};
-          GRANT SELECT, DELETE, UPDATE (created_at) ON operation_receipts TO ${roles.purger};
-          GRANT EXECUTE ON FUNCTION public.fukulow_receipt_discovery_organizations(uuid) TO ${roles.purger};` : ''}`);
+        CREATE ROLE ${roles.purger} LOGIN PASSWORD '${password}';
+        GRANT USAGE ON SCHEMA public TO ${roles.purger};
+        GRANT SELECT, DELETE, UPDATE (created_at) ON operation_receipts TO ${roles.purger};
+        GRANT EXECUTE ON FUNCTION public.${receiptDiscovery[arm]}(uuid) TO ${roles.purger};`);
       prepare?.(sql);
     },
   });

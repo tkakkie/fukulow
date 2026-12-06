@@ -15,13 +15,13 @@ import type { Stack } from '../slice5/stack.ts';
 
 export type ReplayArm = {
   arm: Arm; candidate: string; build: ReturnType<typeof buildReplayArm>; stack: Stack;
-  fixture: ReplayFixture; cell: Cell; purgerRole: string; reactors: number;
+  fixture: ReplayFixture; cell: Cell; reactors: number;
 };
 export type RecordEvidence = (file: string, value: unknown) => void;
 
 export function runPreflight(input: ReplayArm, save: RecordEvidence, calibration: boolean) {
-  const { fixture, stack, arm, cell, purgerRole } = input;
-  return prepareReplayBlock({ ...input, calibration, observerRole: roles.observer, refillRole: roles.refill, purgerRole,
+  const { fixture, stack, arm, cell } = input;
+  return prepareReplayBlock({ ...input, calibration, observerRole: roles.observer, refillRole: roles.refill, purgerRole: roles.purger,
     fixture: fixture.hashes,
     ...(cell === 'b' ? { cell, channels: fixture.cases, async readPage(page: MixedPage) {
       const result = await readPage(stack, arm, fixture, page);
@@ -32,9 +32,9 @@ export function runPreflight(input: ReplayArm, save: RecordEvidence, calibration
 }
 
 export async function calibrateReplay(input: ReplayArm, save: RecordEvidence) {
-  const { stack, arm, candidate, build, fixture, cell, purgerRole } = input;
+  const { stack, arm, candidate, build, fixture, cell } = input;
   save('provenance', verifyReplayArm(arm, candidate, build, stack.app));
-  const database = replayDatabase(stack, roles.observer, roles.refill, purgerRole);
+  const database = replayDatabase(stack, roles.observer, roles.refill, roles.purger);
   const observe = () => readStatementObservation(database.sql, database.roles);
   const issues: string[] = [];
   for (const [index, unit] of replayUnits(cell, fixture).entries()) {
@@ -64,7 +64,6 @@ export async function calibrateReplay(input: ReplayArm, save: RecordEvidence) {
   } catch (error) {
     issues.push(error instanceof Error ? error.message : 'preflight failed');
   }
-  if (purgerRole === roles.api) issues.push('Pinned arm shares its API role with the purger');
   save('checks', { issues });
   return issues;
 }

@@ -16,9 +16,11 @@ export const config = freeze({
   freshGoForEachRun: true,
   replay: {
     arms: {
-      B: 'ae1cb3b3f2738da94af3b231c89f81175bb95e45',
+      B: '6e76829ceb9af0508657bd2c54110c82ca8cf103',
       A: '#629 candidate SHA recorded before run',
     },
+    // B adds only the opt-in purger pool and visit trace to this base.
+    base: 'ae1cb3b3f2738da94af3b231c89f81175bb95e45',
     sameHostInSameRun: true,
     host: 'qualified #796 Linux host, otherwise Mac under the existing rules',
     mac: { timelineCeilingApplies: true, passEvidence: 'relative only, separate from #431' },

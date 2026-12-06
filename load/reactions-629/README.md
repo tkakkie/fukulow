@@ -29,12 +29,18 @@ arm's deployment files. Evidence goes in `runs/reactions-629-*`. Calibration
 records request completeness, statement counts, and purge evidence. It exits
 nonzero when a check cannot be evidenced. Its only CLI mode is untimed.
 
-The A candidate needs the optional `FUKULOW_RECEIPT_PURGE_DATABASE_URL` startup
-setting and the receipt visit trace. Pinned B uses its API pool for receipt
-purging and emits a general failure event. The receipt, Invite and DM workers also share B's discovery query.
-Calibration records the shared-role statement keys and missing visit evidence.
+P-R6 arm B is pinned to B′ (`6e76829ceb9af0508657bd2c54110c82ca8cf103`).
+B′ adds the opt-in one-connection purger pool and the PR 1426 receipt visit
+trace to `ae1cb3b3`. All 11 preregistered SQL statements were re-derived from
+B′ and are byte-identical to the original SQL. The source identity test reads
+both commits from the local Git object store.
 
-The timed replay code uses the strict role binding and produces an INVALID
-result for missing evidence. Formal execution needs a maintainer decision
-on B, per-iteration refill row evidence, and cell a round-trip evidence.
+Both arms use `FUKULOW_RECEIPT_PURGE_DATABASE_URL` with a dedicated purger
+role. Calibration and timed replay require distinct observer, API, refill
+and purger roles. D6 stacks enable `FUKULOW_RECEIPT_PURGE_MEASUREMENT=1`
+to record purge visit outcomes on both arms.
+
+The timed replay code produces an INVALID result for missing evidence.
+Formal execution still needs per-iteration refill row evidence and cell a
+round-trip evidence.
 A formal P-R3 workload also requires Reaction writes.

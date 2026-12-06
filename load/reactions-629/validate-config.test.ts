@@ -23,6 +23,14 @@ test('rejects a drift in blocks, cell a, reactor points, budgets or D6 settings'
   ] as const) assert.match(validateConfig(candidate).join('\n'), error);
 });
 
+test('requires the instrumented B pin and its original base', () => {
+  const { replay } = config;
+  for (const changed of [
+    { ...replay, arms: { ...replay.arms, B: replay.base } },
+    { ...replay, base: replay.arms.B },
+  ]) assert.match(validateConfig({ ...config, replay: changed }).join('\n'), /pinned instrumented baseline/);
+});
+
 test('rejects drift in either replay fixture seed', () => {
   const { replay } = config;
   for (const field of ['expansion', 'reactionOverlay'] as const) {

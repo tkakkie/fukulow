@@ -71,10 +71,17 @@ test('refuses missing, ambiguous and invisible observer keys', () => {
 });
 
 test('rejects every pair of shared harness roles', () => {
-  const model = observation('A');
-  const { api, refill } = model.roles;
-  for (const collision of [{ refill: api }, { purger: api }, { purger: refill }]) {
-    assert.throws(() => bindStatements('A', { ...model, roles: { ...model.roles, ...collision } }), /Invalid statement observer identity or harness roles/);
+  for (const arm of ['A', 'B'] as const) {
+    const model = observation(arm);
+    const { api, refill, purger } = model.roles;
+    const shared = [
+      ...[api, refill, purger].map(observer => ({ ...model, observer })),
+      ...[{ refill: api }, { purger: api }, { purger: refill }].map(collision =>
+        ({ ...model, roles: { ...model.roles, ...collision } })),
+    ];
+    for (const input of shared) {
+      assert.throws(() => bindStatements(arm, input), /Invalid statement observer identity or harness roles/);
+    }
   }
 });
 

@@ -74,5 +74,6 @@ export function verifyReplayArm(
       after.startedAt !== before.startedAt || binarySha256 !== build.binarySha256) {
     throw new Error(`Running executable does not match arm ${arm} build`);
   }
-  return { arm, commit, image: before.image, container: before.id, startedAt: before.startedAt, binarySha256 };
+  return { arm, commit, ...(arm === 'B' && { base: config.replay.base }),
+    image: before.image, container: before.id, startedAt: before.startedAt, binarySha256 };
 }
