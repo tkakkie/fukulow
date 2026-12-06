@@ -74,7 +74,9 @@ it.each([null, 'A'])('opens one Stage 1 from the early fallback before the silen
       expect(marks(name)).toHaveLength(1)
       expect(marks(name)[0].detail).toMatchObject(observation!.request)
     }
-    expect(marks(STARTUP_MARKS.timelineLoserRetired)[0].detail).toMatchObject({ attempt: 1 })
+    expect(marks(STARTUP_MARKS.timelineLoserRetired).map(mark => mark.detail)).toEqual([
+      expect.objectContaining({ attempt: 1, settled: false }),
+    ])
     await vi.advanceTimersByTimeAsync(8_750)
     expect(h.readStartupTimeline.mock.calls[0][3]?.aborted).toBe(true)
     expect(h.openSession).toHaveBeenCalledOnce()
@@ -104,6 +106,9 @@ it.each([
     expect(h.session.sync.get().channels.A.cursor).toBe(watermark)
     expect(h.session.unread.get('A').entry?.boundary).toBe(watermark - 1)
     expect(h.seedTimelineAuthors).toHaveBeenCalledExactlyOnceWith([{ id: 'Accepted T', name: 'Accepted T', deactivated: false }])
+    expect(performance.getEntriesByName(STARTUP_MARKS.timelineLoserRetired).map(mark => (mark as PerformanceMark).detail)).toEqual([
+      expect.objectContaining({ attempt: loser === 'original' ? 1 : 2, settled: loser === 'tie' }),
+    ])
     expect(h.openSession).toHaveBeenCalledOnce()
     expect(h.readInitialTimeline).not.toHaveBeenCalled()
     expect(h.loadTimeline).not.toHaveBeenCalled()
@@ -326,6 +331,40 @@ it('withdraws a rooted default on an unordered same-Channel 404 after URL initia
     expect(host.textContent).not.toContain('Previously authorized')
     expect(host.textContent).not.toContain('このチャンネルは利用できません')
     expect(h.loadTimeline.mock.calls.map(([id]) => id)).toEqual(['B'])
+  } finally { await h.close() }
+})
+
+it.each([
+  { route: 'explicit', hint: 'A', action: 'navigate away', next: 'B' },
+  { route: 'explicit', hint: 'A', action: 'reselect', next: 'A' },
+  { route: 'root', hint: null, action: 'navigate away', next: 'B' },
+  { route: 'root', hint: null, action: 'reselect', next: 'B' },
+])('withdraws the denied startup Channel on $route after $action', async ({ hint, action, next }) => {
+  const h = harness(hint)
+  try {
+    const fallback = await startRace(h)
+    h.t.resolve(namedSnapshot('Previously authorized'))
+    await h.loading; await settle()
+    const host = h.renderWorkspace()
+    expect(host.textContent).toContain('Previously authorized')
+    if (action === 'navigate away') {
+      h.navigation.navigate({ type: 'channel', organizationId: 'o', channelId: 'B' })
+    } else h.session.channels.select('A')
+    await settle()
+    expect(h.session.channels.get().selectedId).toBe(action === 'navigate away' ? 'B' : 'A')
+    if (action === 'reselect') expect(h.session.topics.get('A').lines).not.toEqual([])
+
+    fallback.resolve(channelDenied)
+    await settle()
+    expect(h.session.sync.get().channels.A.state).toBe('unavailable')
+    expect(h.session.topics.get('A').lines).toEqual([])
+    expect(h.session.channels.get().channels.map(row => row.id)).toEqual(['B'])
+    expect(h.session.channels.get().selectedId).toBe(next)
+    expect(h.navigation.get().target?.channelId).toBe(next)
+    expect(host.textContent).not.toContain('Previously authorized')
+    expect(h.readStartupTimeline).toHaveBeenCalledTimes(2)
+    expect(h.readInitialTimeline).not.toHaveBeenCalled()
+    expect(h.loadTimeline.mock.calls.map(([id]) => id)).toEqual(next === 'B' ? ['B'] : [])
   } finally { await h.close() }
 })
 

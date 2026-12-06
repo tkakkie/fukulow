@@ -355,7 +355,7 @@ export function createSession(options: SessionOptions) {
       staged: options.staged,
       loadInitial,
       waitForReady: () => listSuperseded && !activityReady,
-      onDefaultDrift: id => {
+      onStartupAccessLost: id => {
         options.initialTimeline?.discard(id)
         channelAccess.revoke(id)
         void sync.channelUnavailable(id)
@@ -579,8 +579,8 @@ export function createSession(options: SessionOptions) {
   if (options.staged?.observeDenials) {
     const startupAccess = channelAccess.capture()
     options.staged.observeDenials(id => {
-      if (accessLifetime() !== 'current' || !startupAccess.isCurrent(id) || !channels.acceptsStartupDenial()) return false
-      if (options.staged?.root) channels.retireStartupDefault(id)
+      if (accessLifetime() !== 'current' || !startupAccess.isCurrent(id)) return false
+      if (options.staged?.root) channels.retireStartupChannel(id)
       else {
         options.initialTimeline?.discard(id)
         channelAccess.revoke(id)

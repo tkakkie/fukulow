@@ -1,4 +1,4 @@
-import { type ChannelList, type getInitialTimeline, type InitialTimelineResponse, type Result, type StartupTimelineRequest } from './api'
+import { type ChannelList, type getInitialTimeline, type InitialTimelineResponse, type InitialTimelineSnapshot, type Result, type StartupTimelineRequest } from './api'
 import { markPerformance, STARTUP_MARKS } from './channels'
 import { createRequestDeadlines } from './request-deadlines'
 
@@ -12,6 +12,7 @@ type Response = Result<InitialTimelineResponse>
 type Attempt = {
   channelId: string | null
   request: StartupTimelineRequest
+  issued: boolean
   headers: boolean
   settled: boolean
   grantRetired?: boolean
@@ -24,23 +25,31 @@ export const isStartupChannelDenial = (result: Response | undefined) =>
 export const isStartupHistoryConflict = (result: Response | undefined) =>
   result?.ok === false && result.kind === 'http' && result.status === 409 && result.error === 'history_generation_changed'
 
+function eligibleChannel(timeline: InitialTimelineSnapshot, channelId: string | null, fallback: boolean) {
+  const channel = timeline.channel
+  const requiresActiveOrdinary = fallback || channelId === null
+  return channel && typeof timeline.channel_id === 'string' &&
+    (channelId === null || channelId === timeline.channel_id) &&
+    (channel.kind === 'dm' || channel.kind === 'channel') && typeof channel.archived === 'boolean' &&
+    (!requiresActiveOrdinary || activeOrdinary(channel))
+}
+
+function wellFormedPage(timeline: InitialTimelineSnapshot) {
+  const { page, authors } = timeline
+  return Array.isArray(page?.items) && page.items.every(item =>
+    item?.kind === 'message' ? item.message?.channel_id === timeline.channel_id
+      : item?.kind === 'topic' && item.topic?.latest_message?.channel_id === timeline.channel_id) &&
+    Array.isArray(authors?.identities) && authors.identities.every(identity =>
+      typeof identity?.id === 'string' && typeof identity.name === 'string' && typeof identity.deactivated === 'boolean') &&
+    typeof page.history_generation === 'string' && typeof page.has_more === 'boolean' &&
+    isSequence(page.as_of_seq) && isSequence(page.observed_seq) && isSequence(timeline.read_seq)
+}
+
 function validate(result: Response, channelId: string | null, fallback: boolean): Response {
   if (!result.ok) return result
   const timeline = result.data?.timeline
-  if (timeline === null) return channelId === null ? result : networkFailure
-  if (timeline?.channel && typeof timeline.channel_id === 'string' &&
-    (channelId === null || channelId === timeline.channel_id) &&
-    (timeline.channel.kind === 'dm' || timeline.channel.kind === 'channel') &&
-    typeof timeline.channel.archived === 'boolean' &&
-    ((!fallback && channelId !== null) || activeOrdinary(timeline.channel)) &&
-    Array.isArray(timeline.page?.items) && timeline.page.items.every(item =>
-      item?.kind === 'message' ? item.message?.channel_id === timeline.channel_id
-        : item?.kind === 'topic' && item.topic?.latest_message?.channel_id === timeline.channel_id) &&
-    Array.isArray(timeline.authors?.identities) && timeline.authors.identities.every(identity =>
-      typeof identity?.id === 'string' && typeof identity.name === 'string' && typeof identity.deactivated === 'boolean') &&
-    typeof timeline.page.history_generation === 'string' && typeof timeline.page.has_more === 'boolean' &&
-    isSequence(timeline.page.as_of_seq) && isSequence(timeline.page.observed_seq) && isSequence(timeline.read_seq)) return result
-  return networkFailure
+  if (timeline === null) return channelId === null && !fallback ? result : networkFailure
+  return timeline && eligibleChannel(timeline, channelId, fallback) && wellFormedPage(timeline) ? result : networkFailure
 }
 
 export function startStartupTimeline(options: {
@@ -78,14 +87,17 @@ export function startStartupTimeline(options: {
         : raw.ok ? 'ineligible' : 'failed'
       markPerformance(STARTUP_MARKS.timelineFallbackOutcome, { ...attempt.request, outcome })
     }
-    if (selectionSignal.aborted) return
-    if (isStartupChannelDenial(result) && attempt.channelId !== null) {
-      const id = attempt.channelId
-      if (attempt.grantRetired || (claimed && !onLateDenial?.(id))) return
-      if (hint !== null) explicitDenial = result
-      discardedBeforePick.add(id)
+    const deniedId = isStartupChannelDenial(result) ? attempt.channelId : null
+    if (claimed) {
+      if (deniedId !== null && !attempt.grantRetired && onLateDenial?.(deniedId)) discardedBeforePick.add(deniedId)
+      return
     }
-    if (claimed) return
+    if (selectionSignal.aborted) return
+    if (deniedId !== null) {
+      if (attempt.grantRetired) return
+      if (hint !== null) explicitDenial = result
+      discardedBeforePick.add(deniedId)
+    }
     attempt.result = result
     cancelGrace()
     schedule()
@@ -93,7 +105,7 @@ export function startStartupTimeline(options: {
 
   function issue(reason: StartupTimelineRequest['reason'], channelId: string | null, generation?: string): Attempt {
     const request: StartupTimelineRequest = { requestId: `tl-${++nextReadId}`, endpoint: 'initial-timeline', attempt: reason === 'initial' ? 1 : 2, reason }
-    const attempt: Attempt = { request, channelId, headers: false, settled: false }
+    const attempt: Attempt = { request, channelId, issued: false, headers: false, settled: false }
     const reread = reason === 'generation-mismatch'
     const transport = reread ? new AbortController() : raceTransport
     const signal = AbortSignal.any([accountSignal, transport.signal])
@@ -118,9 +130,12 @@ export function startStartupTimeline(options: {
       if (!reread && original.settled && (!second || second.settled)) raceDeadline.clear()
       settle(attempt, result, !signal.aborted)
     }
-    void Promise.resolve().then(() => signal.aborted || selectionSignal.aborted ? networkFailure
-      : options.load(options.organizationId, { channel_id: channelId ?? undefined, history_generation: generation },
-        undefined, signal, { request, onHeaders })).then(receive, () => receive(networkFailure))
+    void Promise.resolve().then(() => {
+      if (signal.aborted || selectionSignal.aborted) return networkFailure
+      attempt.issued = true
+      return options.load(options.organizationId, { channel_id: channelId ?? undefined, history_generation: generation },
+        undefined, signal, { request, onHeaders })
+    }).then(receive, () => receive(networkFailure))
     return attempt
   }
 
@@ -203,7 +218,9 @@ export function startStartupTimeline(options: {
       const chosen = active ? winner() : undefined
       const result = active ? explicitDenial ?? chosen?.result : undefined
       for (const attempt of [original, second]) {
-        if (attempt && attempt !== chosen && second) markPerformance(STARTUP_MARKS.timelineLoserRetired, attempt.request)
+        if (second?.issued && attempt?.issued && attempt !== chosen) {
+          markPerformance(STARTUP_MARKS.timelineLoserRetired, { ...attempt.request, settled: attempt.settled })
+        }
         if (attempt) attempt.result = undefined
       }
       const fallbackList = chosen?.request.reason === 'headers-grace' ? list : undefined

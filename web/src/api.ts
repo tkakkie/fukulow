@@ -176,6 +176,8 @@ export const getStartupChannels = (organizationId: string, f: typeof fetch = fet
 export type { InitialTimeline as InitialTimelineSnapshot, InitialTimelineResponse } from './api-schema'
 export type InitialTimelineQuery = NonNullable<import('./api-schema').operations['get_initial_timeline']['parameters']['query']>
 export const TIMELINE_READ_ID_HEADER = 'x-fukulow-timeline-read-id'
+export const TIMELINE_READ_ATTEMPT_HEADER = 'x-fukulow-timeline-read-attempt'
+export const TIMELINE_READ_REASON_HEADER = 'x-fukulow-timeline-read-reason'
 export type StartupTimelineRequest = {
   requestId: string
   endpoint: 'initial-timeline' | 'timeline'
@@ -184,8 +186,8 @@ export type StartupTimelineRequest = {
 }
 const startupTimelineHeaders = (request?: StartupTimelineRequest) => request && {
   [TIMELINE_READ_ID_HEADER]: request.requestId,
-  'x-fukulow-timeline-read-attempt': String(request.attempt),
-  'x-fukulow-timeline-read-reason': request.reason,
+  [TIMELINE_READ_ATTEMPT_HEADER]: String(request.attempt),
+  [TIMELINE_READ_REASON_HEADER]: request.reason,
 }
 export const getInitialTimeline = (organizationId: string, query: InitialTimelineQuery, f: typeof fetch = fetch, signal?: AbortSignal,
   options?: { onHeaders(): void; request: StartupTimelineRequest }) =>

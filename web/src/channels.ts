@@ -93,7 +93,7 @@ type ChannelDetails = {
   }
   loadInitial?(signal: AbortSignal): Promise<Result<{ channels: Channel[] }> | typeof supersededRead> | undefined
   waitForReady?(): boolean
-  onDefaultDrift?(id: string): void
+  onStartupAccessLost?(id: string): void
   canOpen(id: string, existingOpen?: boolean): boolean
   verifyOrdinary(id: string, signal: AbortSignal): Promise<Result<unknown>>
   unavailable(id: string): void
@@ -257,7 +257,7 @@ export function createChannels(api: ChannelsApi, onReselect?: (id: string) => vo
       const drift = defaultChannel && !rows.some(c => c.id === defaultChannel && !c.archived) ? defaultChannel : null
       const reusedFallbackList = staged?.consumeFallbackList?.(data)
       if (drift || !reusedFallbackList) defaultChannel = null
-      if (drift) details?.onDefaultDrift?.(drift)
+      if (drift) details?.onStartupAccessLost?.(drift)
       hasList = true
       onSnapshot?.(rows)
       const priorSelection = state.selectedId
@@ -283,6 +283,15 @@ export function createChannels(api: ChannelsApi, onReselect?: (id: string) => vo
     (!startupSelection || !details?.staged?.discardedBeforePick?.has(c.id)))?.id ?? null
   const release = target && activity?.hold('channels', target)
   const isOrdinary = (id: string) => (id === state.selectedId && selectedKind === 'channel') || state.channels.some(c => c.id === id) || !!state.archivedList?.channels.some(c => c.id === id)
+  function withoutChannel(id: string) {
+    const list = state.archivedList
+    return {
+      channels: state.channels.filter(c => c.id !== id),
+      ...(state.startupChannel?.channel_id === id ? { startupChannel: undefined } : {}),
+      archivedList: list && { ...list, channels: list.channels.filter(c => c.id !== id) },
+      ...(state.openChannel?.id === id ? { openChannel: undefined, openChannelPending: false } : {}),
+    }
+  }
   async function update(id: string, body: UpdateChannelRequest): Promise<string | null> {
     if (closed) return sessionEndedMessage
     if (!api.updateChannel) return genericError
@@ -308,23 +317,18 @@ export function createChannels(api: ChannelsApi, onReselect?: (id: string) => vo
       },
       ready() { awaitingReady = false },
     },
-    acceptsStartupDenial: () => startupSelection,
-    retireStartupDefault(id: string) {
-      const rows = state.channels.filter(c => c.id !== id)
-      const selected = state.selectedId === id
-      const next = selected ? firstActive(rows) : state.selectedId
-      if (selected) details?.onDefaultDrift?.(id)
-      set({ channels: rows, selectedId: next })
-      if (selected) details?.staged?.onDefaultChanged?.(id, next)
+    retireStartupChannel(id: string) {
+      details?.onStartupAccessLost?.(id)
+      const patch = withoutChannel(id)
+      const reselect = startupSelection && state.selectedId === id
+      const next = reselect ? firstActive(patch.channels) : state.selectedId
+      set({ ...patch, selectedId: next })
+      if (reselect) details?.staged?.onDefaultChanged?.(id, next)
       setAuthorized(authorized.channels.filter(c => c.id !== id), authorized.current)
     },
     revoke(id: string) {
       generation++; loadSeq++
-      const list = state.archivedList
-      set({ channels: state.channels.filter(c => c.id !== id),
-        ...(state.startupChannel?.channel_id === id ? { startupChannel: undefined } : {}),
-        archivedList: list && { ...list, channels: list.channels.filter(c => c.id !== id) },
-        ...(state.openChannel?.id === id ? { openChannel: undefined, openChannelPending: false } : {}) })
+      set(withoutChannel(id))
       setAuthorized(authorized.channels.filter(c => c.id !== id), false)
     },
     get: () => state,
@@ -392,8 +396,10 @@ export function createChannels(api: ChannelsApi, onReselect?: (id: string) => vo
     select(id: string) {
       if (closed || !isOrdinary(id)) return
       const same = state.selectedId === id
-      startupSelection = false
-      defaultChannel = null
+      if (!same) {
+        startupSelection = false
+        defaultChannel = null
+      }
       set({ selectedId: id })
       if (same) onReselect?.(id)
     },

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { supersededRead } from './activity-target'
-import { CHANNEL_READ_ID_HEADER, TIMELINE_READ_ID_HEADER, getInitialTimeline, type ChannelList, type InitialTimelineResponse, type Result, type TimelinePage } from './api'
+import { CHANNEL_READ_ID_HEADER, TIMELINE_READ_ATTEMPT_HEADER, TIMELINE_READ_ID_HEADER, TIMELINE_READ_REASON_HEADER,
+  getInitialTimeline, type ChannelList, type InitialTimelineResponse, type Result, type TimelinePage } from './api'
 import { channel, ok } from './adapter-test-helpers.svelte'
 import type { StartupResponse } from './api-schema'
 import { startInitialSelection } from './startup-read'
@@ -143,8 +144,8 @@ it.each([null, 'c'])('cancels the armed grace at Fetch headers while JSON is sta
     const request = new Headers(fetch.mock.calls[0][1]?.headers)
     expect(request.get(CHANNEL_READ_ID_HEADER)).toBeNull()
     expect(request.get(TIMELINE_READ_ID_HEADER)).toMatch(/^tl-/)
-    expect(request.get('x-fukulow-timeline-read-attempt')).toBe('1')
-    expect(request.get('x-fukulow-timeline-read-reason')).toBe('initial')
+    expect(request.get(TIMELINE_READ_ATTEMPT_HEADER)).toBe('1')
+    expect(request.get(TIMELINE_READ_REASON_HEADER)).toBe('initial')
     body.resolve(timeline.data)
     await s.selection.waitForTimeline?.()
     expect(s.selection.stage().staged?.selectedId).toBe('c')
