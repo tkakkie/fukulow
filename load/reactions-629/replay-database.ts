@@ -1,4 +1,5 @@
 import { command, docker, type Stack } from '../slice5/stack.ts';
+import { boundedExec, type CommandBudget } from './bounded-exec.ts';
 
 type Container = {
   Id: string;
@@ -36,5 +37,11 @@ export function replayDatabase(
     db: db.Id,
     roles: { api: url.username, purger, refill },
     sql: (query: string) => command('docker', psqlArgs, query),
+    sqlWithin: (query: string, budget: CommandBudget) => {
+      // Killing the Docker client cannot cancel a query already running inside the container.
+      const remainingMs = Math.max(1, Math.ceil(budget.deadline - budget.now()));
+      const boundedArgs = ['exec', '-e', `PGOPTIONS=-c statement_timeout=${remainingMs}`, ...psqlArgs.slice(1)];
+      return boundedExec('docker', boundedArgs, budget, query);
+    },
   };
 }

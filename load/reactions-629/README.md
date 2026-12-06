@@ -61,10 +61,20 @@ to record purge visit outcomes on both arms.
   eight replay points yield 576 blocks and 921,600 timed replay samples.
   Apply the 10% rule to the spread of the same four block p95 values per arm.
 - Discard 20 warm-up pages per lane or 80 refill probes per block. Run the
-  diagnostic outside timing, settle for two seconds, then require three quiet
-  samples one second apart. Record another sample at the end of the block.
-  Allow two seconds of cooldown after each block. The timeline ceiling probe
-  uses the same warm-up, settle, quiet checks and cooldown.
+  diagnostic outside timing, settle for two seconds, then sample one second
+  apart until three consecutive samples are quiet. The 120 s preparation
+  bound includes settling, all host sample commands and any Session window
+  alignment, including its SQL observations. Each command uses the time left
+  on that bound. A timeout, interruption or command failure makes the run
+  INVALID and saves the samples so far, the failure reason and any affected
+  command. Save wait start, end and duration, non-quiet count and whether the
+  bound was hit. Results list the blocks that
+  retried or hit the bound, their count, total and max wait, and the busiest
+  foreign process in each non-quiet sample. Sample again at block end and
+  cool down for two seconds. The timeline ceiling probe follows the same rules.
+  Initial Docker inspection and each block or timeline end capture have a
+  separate 20 s limit. If an end capture fails, the harness saves the timed
+  samples and any completed bracket.
 - Use a local Docker Desktop VM with 10 vCPUs and a 20 GiB memory allocation.
   Record the daemon's reported CPU count and effective memory. The harness
   requires 19–20 GiB of usable VM memory and the same reported byte count
@@ -78,8 +88,10 @@ to record purge visit outcomes on both arms.
   Each Account alternates between two sockets opened before timing, with at
   most 250 subscribe/unsubscribe pairs. The observer finds the next exact
   Account Session recheck, allows five seconds for the worker to finish,
-  then brackets one block before the next possible 30-second tick. A block
-  that crosses the window is INVALID. Each fresh subscription still requires
+  then brackets one block before the next possible 30-second tick. If quiet
+  qualification misses the opening, observe a fresh window and require three
+  quiet samples again within the same 120 s bound. A block that crosses the
+  window is INVALID. Each fresh subscription still requires
   exactly four access reads for registration, post-registration refresh,
   catch-up refresh and confirmation refresh.
 - Reserve five hours for one full-size rehearsal. The estimate is about

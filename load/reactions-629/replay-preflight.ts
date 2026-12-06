@@ -1,5 +1,6 @@
 import { verifyReplayArm } from './arm-provenance.ts';
 import type { Stack } from '../slice5/stack.ts';
+import type { CommandBudget } from './bounded-exec.ts';
 import { config, type Arm, type Cell, type Surface } from './config.ts';
 import { verifyMixedPages, type MixedChannel, type MixedPage, type MixedPosition } from './mixed-overlay.ts';
 import { assertStatementLoggingOff } from './protocol-logging.ts';
@@ -70,8 +71,8 @@ export async function prepareReplayBlock(input: Input, record: (evidence: Eviden
       entry.dbid === key.dbid && entry.userid === key.userid && entry.toplevel === key.toplevel && entry.queryid === key.queryid));
   return {
     assertLoggingOff: () => assertStatementLoggingOff(database.sql),
-    sessionRecheckCalls: () => {
-      const current = readStatementObservation(database.sql, database.roles);
+    sessionRecheckCalls: async (budget: CommandBudget) => {
+      const current = await readStatementObservation(query => database.sqlWithin(query, budget), database.roles);
       if (!sameDatabase(current) || current.roles.api !== statements.roles.api)
         throw new Error('Session recheck observer changed database or role');
       return sessionRecheckCalls(current);

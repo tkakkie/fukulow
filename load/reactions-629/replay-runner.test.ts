@@ -8,6 +8,10 @@ test('records INVALID when a replay point returns no results', async () => {
     /Expected 16 replay results for a-0, received 0/);
   assert.deepEqual(saved.results, {
     status: 'INVALID', stoppedAt: { cell: 'a', reactors: 0 }, completed: [],
+    quietWait: {
+      blocks: { count: 0, totalMs: 0, maxMs: 0, entries: [] },
+      timelineProbes: { count: 0, totalMs: 0, maxMs: 0, entries: [] },
+    },
     reason: 'Expected 16 replay results for a-0, received 0',
   });
 });
