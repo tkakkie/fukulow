@@ -17,17 +17,19 @@
   import { detectPlatform } from './keymap'
   import { formatAriaLabelWithShortcut } from './keymap-format'
   import ShortcutListDialog from './ShortcutListDialog.svelte'
+  import { focusAfterPanelClose } from './dialog-focus'
   import {
-    createTopicSummaryFocusController,
-    focusAfterPanelClose,
     focusIfVisible,
     focusTarget,
     resolveChannelListNavigation,
-    resolveMainTimelineFocusStatus,
     resolveSkipLinkTargetId,
     type FocusableTarget,
     type SkipLinkTargetId,
   } from './focus-management'
+  import {
+    createTopicSummaryFocusController,
+    resolveMainTimelineFocusStatus,
+  } from './topic-summary-focus'
   import type { membersAdapter } from './members.svelte'
   import type { SearchTarget } from './search'
   import type { SearchSource } from './search-source'

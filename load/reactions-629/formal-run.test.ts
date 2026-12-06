@@ -21,6 +21,10 @@ test('formal P-R6 provisions both replay arms and retains INVALID replay evidenc
   assert.equal(status, 'INVALID');
   assert.deepEqual(records.get('results'), {
     status, suite: 'P-R6', go, stoppedAt: { cell: 'a', reactors: 0 }, completed: [], reason: 'Fixture failed',
+    quietWait: {
+      blocks: { count: 0, totalMs: 0, maxMs: 0, entries: [] },
+      timelineProbes: { count: 0, totalMs: 0, maxMs: 0, entries: [] },
+    },
   });
   assert.deepEqual(records.get('formal'), {
     status, suite: 'P-R6', go, replay: 'INVALID', issues: ['replay: Fixture failed'],

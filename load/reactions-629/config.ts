@@ -52,6 +52,7 @@ export const config = freeze({
       cooldownMs: 2_000,
       quietSamples: 3,
       quietSampleSpacingMs: 1_000,
+      maxQuietWaitMs: 120_000,
       maxLoadPerCpu: 0.5,
       maxForeignProcessCpu: 20,
       maxTotalForeignCpu: 80,
