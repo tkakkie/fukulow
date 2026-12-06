@@ -1,14 +1,15 @@
 import { config, type Arm, type Surface } from './config.ts';
 import type { Bindings } from './statement-bracket.ts';
 import type { StatementObservation } from './statement-observer.ts';
-import { matchesStatement, statementSources } from './statement-sources.ts';
+import { matchesRefillStatement, matchesStatement, statementSources } from './statement-sources.ts';
 
 const oid = (value: number) => Number.isInteger(value) && value > 0 && value <= 0xffffffff;
 
 // Observer text is evidence of an execution under the intended database, role and query level.
-export function bindStatements(arm: Arm, observation: StatementObservation) {
+export function bindStatements(arm: Arm, observation: StatementObservation, diagnosticSharedPurger = false) {
   const { instance, dbid, observer, roles, entries } = observation;
-  const userids = [observer, roles.api, roles.refill, roles.purger];
+  const userids = [observer, roles.api, roles.refill];
+  if (!diagnosticSharedPurger || roles.purger !== roles.api) userids.push(roles.purger);
   if (!instance || !oid(dbid) || !userids.every(oid) || new Set(userids).size !== userids.length) {
     throw new Error('Invalid statement observer identity or harness roles');
   }
@@ -20,8 +21,9 @@ export function bindStatements(arm: Arm, observation: StatementObservation) {
     const matches = [...sources].map(([source, user]) => {
       const querySource = canonical.get(source);
       if (!querySource) throw new Error(`No canonical SQL for ${source} on arm ${arm}`);
+      const matches = user === roles.refill ? matchesRefillStatement : matchesStatement;
       const candidates = entries.filter(entry => entry.dbid === dbid && entry.userid === user &&
-        entry.toplevel === true && entry.query !== null && matchesStatement(querySource, entry.query));
+        entry.toplevel === true && entry.query !== null && matches(querySource, entry.query));
       if (candidates.length !== 1) {
         throw new Error(`${surface}: ${candidates.length === 0 ? 'missing' : 'ambiguous'} observer key for ${source}`);
       }

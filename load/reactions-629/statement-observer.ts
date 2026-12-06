@@ -1,3 +1,4 @@
+import type { judgeMaintenance } from './maintenance.ts';
 import type { ObserverSnapshot, StatementKey } from './statement-bracket.ts';
 
 export type ObservedStatement = StatementKey & Readonly<{ query: string | null; calls: number }>;
@@ -37,17 +38,27 @@ export function readStatementObservation(sql: ObserverSql, roles: { api: string;
 
 export type SnapshotRead = Readonly<{
   instance: string; dbid: number; snapshot: ObserverSnapshot;
+  atMs?: number; activeMaintenance?: NonNullable<Parameters<typeof judgeMaintenance>[2]>;
 }>;
 
 // Use the same dedicated observer connection settings for both sides of the bracket.
 export function readStatementSnapshot(
   sql: ObserverSql, maintenanceResets: Readonly<Record<string, string | null>>,
 ): SnapshotRead {
-  const { instance, dbid, ...snapshot } = JSON.parse(sql(`
+  const { instance, dbid, atMs, activeMaintenance, ...snapshot } = JSON.parse(sql(`
     SET pg_stat_statements.track = 'none';
     SELECT json_build_object(
       'instance', (pg_control_system()).system_identifier::text || '/' || extract(epoch FROM pg_postmaster_start_time())::text,
       'dbid', d.datid::bigint,
+      'atMs', extract(epoch FROM clock_timestamp()) * 1000,
+      'activeMaintenance', COALESCE((SELECT json_agg(json_build_object(
+        'kind', p.kind, 'startMs', extract(epoch FROM a.query_start) * 1000, 'endMs', null,
+        'relation', n.nspname || '.' || c.relname))
+        FROM (SELECT pid, datid, relid, 'autovacuum' AS kind FROM pg_stat_progress_vacuum
+              UNION ALL SELECT pid, datid, relid, 'autoanalyze' FROM pg_stat_progress_analyze) p
+        JOIN pg_stat_activity a USING (pid) JOIN pg_class c ON c.oid=p.relid
+        JOIN pg_namespace n ON n.oid=c.relnamespace
+        WHERE p.datid=d.datid AND a.backend_type='autovacuum worker'), '[]'::json),
       'statementsReset', i.stats_reset, 'dealloc', i.dealloc, 'databaseReset', d.stats_reset,
       'entries', COALESCE((SELECT json_agg(json_build_object(
         'dbid', s.dbid::bigint, 'userid', s.userid::bigint, 'toplevel', s.toplevel, 'queryid', s.queryid::text,
@@ -60,5 +71,5 @@ export function readStatementSnapshot(
         FROM pg_stat_statements s WHERE s.dbid = d.datid), '[]'::json)
     ) FROM pg_stat_database d CROSS JOIN pg_stat_statements_info i WHERE d.datname = current_database();
   `));
-  return { instance, dbid, snapshot: { ...snapshot, maintenanceResets } };
+  return { instance, dbid, atMs, activeMaintenance, snapshot: { ...snapshot, maintenanceResets } };
 }

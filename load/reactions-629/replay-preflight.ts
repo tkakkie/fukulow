@@ -17,6 +17,7 @@ type Input = {
   observerRole: string;
   refillRole: string;
   purgerRole: string;
+  calibration?: boolean;
 } & ({ cell: 'b'; channels: readonly MixedChannel[]; readPage: (page: MixedPage) => Promise<readonly MixedPosition[]> }
   | { cell: Exclude<Cell, 'b'> });
 
@@ -46,7 +47,7 @@ export async function prepareReplayBlock(input: Input, record: (evidence: Eviden
   if (initial.container !== database.app) throw new Error('Replay arm changed before preflight');
   const mixed = cell === 'b' ? await verifyMixedPages(arm, input.channels, input.readPage) : null;
   const observation = readStatementObservation(database.sql, database.roles);
-  const statements = bindStatements(arm, observation);
+  const statements = bindStatements(arm, observation, input.calibration === true);
   const provenance = verifyArm();
   if (provenance.container !== initial.container || provenance.startedAt !== initial.startedAt) {
     throw new Error('Replay arm changed during preflight');
@@ -67,10 +68,11 @@ export async function prepareReplayBlock(input: Input, record: (evidence: Eviden
       entry.dbid === key.dbid && entry.userid === key.userid && entry.toplevel === key.toplevel && entry.queryid === key.queryid));
   return {
     before(surface: Surface, maintenanceResets: Readonly<Record<string, string | null>>) {
+      if (input.calibration) throw new Error('Calibration cannot open a timed bracket');
+      checkArm();
       const read = snapshot(maintenanceResets);
       if (!sameDatabase(read)) throw new Error('Observer instance or database changed before timing');
       if (missingAtStart(surface, read)) throw new Error('Preregistered statement missing before timing');
-      checkArm();
       return read;
     },
     after: snapshot,

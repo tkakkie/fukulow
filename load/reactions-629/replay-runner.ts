@@ -1,0 +1,76 @@
+import { quantiles } from '../sql-probes/515-replay/measure.ts';
+import { config, type Arm } from './config.ts';
+import { readTimeline } from './http-replay.ts';
+import { runPreflight, type RecordEvidence, type ReplayArm } from './replay-calibration.ts';
+import { replayPoints, replayUnits } from './replay-schedule.ts';
+import { readPage } from './replay-traffic.ts';
+import { timedBlock, type BlockResult } from './timed-block.ts';
+import { replayResults, type Result } from './replay-results.ts';
+
+export async function runReplayPoint(arms: Record<Arm, ReplayArm>, save: RecordEvidence): Promise<Result[]> {
+  const units = { A: replayUnits(arms.A.cell, arms.A.fixture), B: replayUnits(arms.B.cell, arms.B.fixture) };
+  const prepare = async (arm: Arm) => {
+    const input = arms[arm];
+    for (const unit of units[arm]) await readPage(input.stack, arm, input.fixture, unit.page(0, 0));
+    return runPreflight(input, (name, value) => save(`${arm}-${name}`, value), false);
+  };
+  const preflight = { B: await prepare('B'), A: await prepare('A') };
+  const results: Result[] = [];
+  const timeline = new Map<string, number>();
+  for (const [index, unit] of units.A.entries()) {
+    const blocks: Record<Arm, BlockResult[]> = { A: [], B: [] };
+    for (const [block, order] of config.replay.blockOrder.entries()) {
+      for (const arm of order) {
+        const prefix = [unit.label, unit.surface, block + 1, arm].join('-');
+        const result = await timedBlock(arms[arm], units[arm][index], index * config.replay.blockOrder.length + block,
+          preflight[arm], (name, value) => save(prefix + '-' + name, value));
+        blocks[arm].push(result);
+      }
+    }
+    const { stack, fixture, cell, reactors } = arms.A;
+    const channel = unit.page(0, 0).channel.id;
+    if (!timeline.has(channel)) {
+      const lane = async (reader: number) => {
+        for (let i = 0; i < config.replay.discardedWarmupsPerReaderPerBlock; i++)
+          await readTimeline(stack.base, fixture, channel, reader, false);
+        const samples = [];
+        for (let i = 0; i < config.replay.timedRequestsPerBlock / config.replay.readers; i++)
+          samples.push((await readTimeline(stack.base, fixture, channel, reader, true))!);
+        return samples;
+      };
+      const raw = (await Promise.all(Array.from({ length: config.replay.readers }, (_, i) => lane(i)))).flat();
+      save(unit.label + '-timeline', raw);
+      timeline.set(channel, quantiles(raw).p95);
+    }
+    results.push({ cell, reactors, label: unit.label, surface: unit.surface, blocks, timelineP95Ms: timeline.get(channel)! });
+  }
+  return results;
+}
+
+// Provision fresh arm databases for each point. The caller owns the host claim
+// and approval record, including cleanup if provisioning or preflight fails.
+export async function runReplaySuite(
+  withPoint: (point: typeof replayPoints[number], run: (arms: Record<Arm, ReplayArm>) => Promise<Result[]>) => Promise<Result[]>,
+  save: RecordEvidence,
+) {
+  const results: Result[] = [];
+  for (const point of replayPoints) {
+    const prefix = `${point.cell}-${point.reactors}`;
+    try {
+      results.push(...await withPoint(point, arms => {
+        if (arms.B.stack.db === arms.A.stack.db || arms.B.fixture.hashes.base !== arms.A.fixture.hashes.base ||
+            arms.B.fixture.hashes.expansion !== arms.A.fixture.hashes.expansion) throw new Error('Unmatched replay fixture or database');
+        return runReplayPoint(arms, (file, data) => save(prefix + '-' + file, data));
+      }));
+    } catch (error) {
+      save('results', { status: 'INVALID', stoppedAt: point, completed: replayResults(results),
+        reason: error instanceof Error && !('stderr' in error) ? error.message : 'Replay command failed' });
+      throw error;
+    }
+  }
+  const cells = replayResults(results);
+  const status = cells.some(cell => cell.verdict.status === 'INVALID') ? 'INVALID'
+    : cells.some(cell => cell.verdict.status === 'FAIL') ? 'FAIL' : 'PASS';
+  save('results', { status, cells });
+  return { status, cells };
+}

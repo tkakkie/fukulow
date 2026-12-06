@@ -16,3 +16,25 @@ The future harness resolves each statement source to its full observer key for t
 Each surface, Channel case and reactor point runs four matched 1,000-request blocks per arm. Cell a uses the #515 Part C REST schedule from the settled fixture, including for REST limit 200, plus its 50-position WebSocket gap. Expanded overlay pages use fixed depths. Cell f's tail has 50 positions on directly seeded tombstones, so REST limit 200 also returns 50. The judge applies the #137 timeline ceiling on Mac and Linux.
 
 For D6, the harness records every Organization visit's purge outcome, then samples the expired backlog at the end of each complete sweep. It supplies the per-Organization sample plus the summed row count and maximum age. The first complete sweep is the baseline, and comparisons continue across complete sweeps. A discovery cursor wrap is insufficient evidence of purge success.
+
+## Untimed calibration on the Mac
+
+```sh
+node load/reactions-629/run.ts --calibrate --candidate <full-candidate-git-sha>
+```
+
+The launcher uses the main checkout's `runs/HOST-BUSY` as an exclusive claim.
+It builds both Git objects and starts disposable Compose stacks from each
+arm's deployment files. Evidence goes in `runs/reactions-629-*`. Calibration
+records request completeness, statement counts, and purge evidence. It exits
+nonzero when a check cannot be evidenced. Its only CLI mode is untimed.
+
+The A candidate needs the optional `FUKULOW_RECEIPT_PURGE_DATABASE_URL` startup
+setting and the receipt visit trace. Pinned B uses its API pool for receipt
+purging and emits a general failure event. The receipt, Invite and DM workers also share B's discovery query.
+Calibration records the shared-role statement keys and missing visit evidence.
+
+The timed replay code uses the strict role binding and produces an INVALID
+result for missing evidence. Formal execution needs a maintainer decision
+on B, per-iteration refill row evidence, and cell a round-trip evidence.
+A formal P-R3 workload also requires Reaction writes.

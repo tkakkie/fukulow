@@ -48,3 +48,10 @@ export function matchesStatement(canonical: string, observed: string): boolean {
     return true;
   });
 }
+
+// pg_stat_statements uses the SQL PREPARE text as the representative for the
+// executed SELECT when the refill client uses SQL-level PREPARE/EXECUTE.
+export function matchesRefillStatement(canonical: string, observed: string): boolean {
+  const prepared = /^PREPARE (?:refill|recipients) \([^()]+\) AS ([\s\S]+)$/i.exec(observed);
+  return matchesStatement(canonical, prepared?.[1] ?? observed);
+}
