@@ -40,6 +40,73 @@ async fn initial_timeline_rechecks_session_after_commit_barrier(pool: PgPool) {
 }
 
 #[fukulow_test::test]
+async fn initial_timeline_denies_private_grant_revoked_at_barrier(pool: PgPool) {
+    let (app, org, viewer, _, token) = fixture(&pool).await;
+    let list_path = format!("/api/v1/orgs/{org}/startup?timeline=false");
+    for stale in [false, true] {
+        let private = Uuid::new_v4();
+        channel(&pool, org, private, viewer, true).await;
+        let list = request(&app, "GET", &list_path, &token, Value::Null).await;
+        assert_eq!(list.status(), StatusCode::OK);
+        let list = body(list).await;
+        assert!(
+            list["channel_list"]["channels"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["id"] == json!(private))
+        );
+        let generation: Uuid =
+            serde_json::from_value(list["channel_list"]["history_generation"].clone()).unwrap();
+        let path = format!("/api/v1/orgs/{org}/initial-timeline?channel_id={private}");
+        let control = request(
+            &app,
+            "GET",
+            &format!("{path}&history_generation={generation}"),
+            &token,
+            Value::Null,
+        )
+        .await;
+        assert_eq!(control.status(), StatusCode::OK);
+        assert_eq!(
+            body(control).await["timeline"]["channel_id"],
+            json!(private)
+        );
+
+        let gate = GATES.register((private, "barrier"));
+        let requested = if stale { Uuid::new_v4() } else { generation };
+        let read = {
+            let (app, token) = (app.clone(), token.clone());
+            tokio::spawn(async move {
+                request(
+                    &app,
+                    "GET",
+                    &format!("{path}&history_generation={requested}"),
+                    &token,
+                    Value::Null,
+                )
+                .await
+            })
+        };
+        gate.entered().await;
+        let removed = sqlx::query(
+            "DELETE FROM channel_members WHERE organization_id=$1 AND channel_id=$2 AND member_id=$3",
+        )
+        .bind(org)
+        .bind(private)
+        .bind(viewer)
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(removed.rows_affected(), 1);
+        gate.release();
+        let response = read.await.unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(body(response).await, json!({"error":"channel not found"}));
+    }
+}
+
+#[fukulow_test::test]
 async fn initial_timeline_default_rechecks_order_after_commit_barrier(pool: PgPool) {
     let (app, org, sender, first, token) = fixture(&pool).await;
     let replacement = Uuid::new_v4();

@@ -103,10 +103,12 @@ async function call<T>(
   init: RequestInit,
   parse: boolean,
   successStatus?: number,
+  onHeaders?: () => void,
 ): Promise<Result<T>> {
   try {
     // Cookie auth only: the HttpOnly session cookie is sent by the browser; no token is stored.
     const res = await fetchFn(path, { credentials: 'same-origin', ...init })
+    onHeaders?.()
     if (res.status >= 500) {
       const header = res.headers.get('Retry-After')
       if (header !== null) {
@@ -173,9 +175,24 @@ export const getStartupChannels = (organizationId: string, f: typeof fetch = fet
 
 export type { InitialTimeline as InitialTimelineSnapshot, InitialTimelineResponse } from './api-schema'
 export type InitialTimelineQuery = NonNullable<import('./api-schema').operations['get_initial_timeline']['parameters']['query']>
-export const getInitialTimeline = (organizationId: string, query: InitialTimelineQuery, f: typeof fetch = fetch, signal?: AbortSignal) =>
+export const TIMELINE_READ_ID_HEADER = 'x-fukulow-timeline-read-id'
+export const TIMELINE_READ_ATTEMPT_HEADER = 'x-fukulow-timeline-read-attempt'
+export const TIMELINE_READ_REASON_HEADER = 'x-fukulow-timeline-read-reason'
+export type StartupTimelineRequest = {
+  requestId: string
+  endpoint: 'initial-timeline' | 'timeline'
+  attempt: 1 | 2 | 3
+  reason: 'initial' | 'headers-grace' | 'generation-mismatch' | 'legacy-fallback' | 'startup-recovery'
+}
+const startupTimelineHeaders = (request?: StartupTimelineRequest) => request && {
+  [TIMELINE_READ_ID_HEADER]: request.requestId,
+  [TIMELINE_READ_ATTEMPT_HEADER]: String(request.attempt),
+  [TIMELINE_READ_REASON_HEADER]: request.reason,
+}
+export const getInitialTimeline = (organizationId: string, query: InitialTimelineQuery, f: typeof fetch = fetch, signal?: AbortSignal,
+  options?: { onHeaders(): void; request: StartupTimelineRequest }) =>
   call<components['schemas']['InitialTimelineResponse']>(f, `${orgPath(organizationId)}/initial-timeline${querySuffix(query)}`,
-    { cache: 'no-store', signal }, true)
+    { cache: 'no-store', signal, headers: startupTimelineHeaders(options?.request) }, true, undefined, options?.onHeaders)
 
 export const isSessionEnded = (r: Result<unknown>) =>
   !r.ok && r.kind === 'http' && r.status === 401
@@ -299,8 +316,8 @@ export const getChannel = (org: string, id: string, f: typeof fetch = fetch, sig
 export const updateChannel = (org: string, id: string, body: components['schemas']['UpdateChannelRequest'], f: typeof fetch = fetch) =>
   call<undefined>(f, channelPath(org, id), { ...json(body), method: 'PATCH' }, false, 204)
 
-export const listTimeline = (organizationId: string, channelId: string, query: ListTimelineQuery = {}, f: typeof fetch = fetch, signal?: AbortSignal) =>
-  call<TimelinePage>(f, `${channelPath(organizationId, channelId)}/timeline${querySuffix(query)}`, { cache: 'no-store', ...(signal ? { signal } : {}) }, true)
+export const listTimeline = (organizationId: string, channelId: string, query: ListTimelineQuery = {}, f: typeof fetch = fetch, signal?: AbortSignal, request?: StartupTimelineRequest) =>
+  call<TimelinePage>(f, `${channelPath(organizationId, channelId)}/timeline${querySuffix(query)}`, { cache: 'no-store', signal, headers: startupTimelineHeaders(request) }, true)
 
 export const listTopics = (organizationId: string, channelId: string, query: ListTopicsQuery = {}, f: typeof fetch = fetch, signal?: AbortSignal) =>
   call<TopicPage>(f, `${channelPath(organizationId, channelId)}/topics${querySuffix(query)}`, { cache: 'no-store', ...(signal ? { signal } : {}) }, true)

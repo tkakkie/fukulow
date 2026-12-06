@@ -42,6 +42,7 @@ export function createNavigation(browser: NavigationBrowser = window) {
   }
   let opener: HTMLElement | null = null
   let returningTopicId: string | null = null
+  let startupListTarget: NavigationTarget | undefined
   const listeners = new Set<() => void>()
   const publish = (target: NavigationTarget | null, focus: NavigationFocus, previousTab: PanelTab | null = null, searchResult?: SearchResultTarget) => {
     snapshot = { target, focus, previousTab, ...(searchResult ? { searchResult } : {}), revision: snapshot.revision + 1 }
@@ -69,6 +70,14 @@ export function createNavigation(browser: NavigationBrowser = window) {
       browser.history.replaceState(null, '', serializeNavigation(target))
       // The initial Channel list can resolve after the user has started interacting.
       publish(target, 'composer-if-unfocused')
+    },
+    replaceStartupDefault(organizationId: string, previous: string | null, channelId: string | null) {
+      if (snapshot.target?.organizationId !== organizationId || snapshot.target.channelId !== previous ||
+        (previous === null && snapshot.target !== startupListTarget)) return
+      const target = { organizationId, channelId, topicId: null, panel: null }
+      startupListTarget = channelId === null ? target : undefined
+      browser.history.replaceState(null, '', serializeNavigation(target))
+      publish(target, channelId === null ? 'list' : 'composer-if-unfocused')
     },
     getOpener: () => opener,
     getReturningTopicId: () => returningTopicId,

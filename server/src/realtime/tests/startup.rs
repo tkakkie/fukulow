@@ -429,6 +429,19 @@ async fn startup_denies_revoked_private_grant(pool: PgPool) {
     let (viewer, token) = member(&pool, f.organization).await;
     let private = channel(&pool, f.organization, viewer, true).await;
     name_channel(&pool, &f, private, "A revoked Channel").await;
+    let list = request(
+        &f.app,
+        "GET",
+        &format!("/api/v1/orgs/{}/startup?timeline=false", f.organization),
+        &token,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(list.status(), StatusCode::OK);
+    let list = body(list).await;
+    assert_eq!(list["channel_list"]["channels"][0]["id"], json!(private));
+    let generation: Uuid =
+        serde_json::from_value(list["channel_list"]["history_generation"].clone()).unwrap();
     assert_eq!(
         startup(&f, &token, Some(private)).await.status(),
         StatusCode::OK
@@ -445,6 +458,12 @@ async fn startup_denies_revoked_private_grant(pool: PgPool) {
     .unwrap();
     assert_eq!(removed.rows_affected(), 1);
     assert_channel_denial(&f, &token, private).await;
+    assert_startup_error(
+        initial_timeline(&f, &token, Some(private), Some(generation)).await,
+        StatusCode::NOT_FOUND,
+        "channel not found",
+    )
+    .await;
     assert_eq!(initial_selection(&f, &token).await, json!(f.channel));
 }
 
