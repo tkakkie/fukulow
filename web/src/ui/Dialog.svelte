@@ -5,8 +5,8 @@
     focusDialogOnOpen,
     restoreFocusAfterDialogClose,
     stepDialogTab,
-    type FocusableTarget,
-  } from '../focus-management'
+  } from '../dialog-focus'
+  import type { FocusableTarget } from '../focus-management'
   import Button from './Button.svelte'
 
   const FOCUSABLE_SELECTOR =
