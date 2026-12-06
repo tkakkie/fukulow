@@ -9,9 +9,9 @@ Raw logs, artifacts and paths outside Git may be gone. [Check](../load/measureme
 ## Measurement hosts (#796)
 
 - **Mac (M5):** development; #689, #519, #426 B7 and Mac-approved plans keep Mac conditions.
-- **Ubuntu (Zen 5/Zen 5c):** formal, default for new series since #796 PASS, no Mac comparison or gate. AC, masked sleep, performance governor, held updates, HOST-BUSY, fixed CPU sets, pre/post records. Formal series keep the #997 setup (#515 Q5).
+- **Ubuntu (Zen 5/Zen 5c):** formal, default for new series since #796 PASS, no Mac comparison or gate. AC, masked sleep, performance governor, HOST-BUSY, fixed CPU sets, pre/post records. Automatic updates are off. OS, kernel and Docker are updated only between series, then this setup is re-checked and versions are recorded on that update's Issue. Formal series keep the #997 setup (#515 Q5).
 - **#796 PASS:** 3/3 formal runs valid at `2b441bd9`; spread TPS ≤ 0.68 % (limit 5 %), WAL/send ≤ 0.29 % (limit 2 %). [Full record](../load/measurements-archive.md#ubuntu-host-qualification-796-2026-11-25) · [Harness](../load/harness-core/README.md#796-frequency-validity-v3)
-- Move series only with fresh Ubuntu baselines and criteria fixed first, never for Mac failures. First: #515.
+- Move series only with fresh Ubuntu baselines and criteria fixed first, never for Mac failures.
 
 ## Topic projection paging (#137)
 
@@ -129,7 +129,7 @@ Use `load/hot-plans/seed.sql` and `EXPLAIN (ANALYZE, BUFFERS)` on the before/aft
 
 ## Lazy Topic read positions (#403, Mac)
 
-2026-11-28, `0d6ce046`, DB only, warm, 3 repeats. Lazy cut write time 28–36 % to over 99 % (public 10,000 × 1,000: 248,664 → 22.9 ms) but slowed counts (10,000 Topics, reactivate: 534 → 12,085 ms). Equality held. **Not adopted (2026-12-02):** eager and grant-time `initial_seq` stay. Write growth: #1330. [Record](../load/measurements-archive.md#lazy-topic-read-positions-403-2026-11-28-mac)
+2026-11-28, `0d6ce046`, DB only, warm, 3 repeats. Lazy cut write time 28–36 % to over 99 % but slowed counts (10,000 Topics, reactivate: 534 → 12,085 ms). **Not adopted (2026-12-02):** eager and grant-time `initial_seq` stay. Write growth: #1330. [Record](../load/measurements-archive.md#lazy-topic-read-positions-403-2026-11-28-mac)
 
 ## Bounded fan-out candidates (#354)
 
