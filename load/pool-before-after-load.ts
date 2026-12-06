@@ -84,6 +84,13 @@ export function diagnosticProbe() {
 for(const step of steps) for(const [metric,threshold] of [...countNames.map(n=>[`pool_${n}`,'count>=0']),['pool_success_ms','max>=0']])
   options.thresholds![`${metric}{scenario:${step.name}_reader}`]=[threshold];
 export function handleSummary(data:unknown) {
+  if (diagnostic) {
+    console.log('POOL_PLACEMENT_END');
+    // The load is complete. Keep the init PID alive briefly for host readback.
+    // k6's sleep() needs VU state, which handleSummary lacks, so wait on the clock.
+    const until=Date.now()+2000;
+    while(Date.now()<until) { /* end-placement readback window */ }
+  }
   const metrics=(data as {metrics:Record<string,{values:Record<string,number>}>}).metrics;
   function row(name:string):Counts {
     const value=(metric:string,stat='count')=>metrics[`${metric}{scenario:${name}}`]?.values[stat];

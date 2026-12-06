@@ -1,7 +1,7 @@
 import { counterDeltas } from './pool-before-after-diagnostic-counters.ts';
 import type { Arm } from './pool-before-after-summary.ts';
 
-const waitFields = [100,500,1000,5000,10000,25000,50000,100000,500000,1000000,5000000]
+export const waitFields = [100,500,1000,5000,10000,25000,50000,100000,500000,1000000,5000000]
   .map(edge => `wait_le_${edge}_us`).concat('wait_count');
 const poolFields = ['version','interval_ms','sample_sequence','sample_elapsed_ms','sample_started_unix_ms',
   'in_use','idle','waiting','checkout_in_use','checkout_in_use_peak','acquire_in_flight_peak',
@@ -22,7 +22,7 @@ const legacyAdmission = new RegExp(`^admission_rejected operation=(send|watermar
 const legacyDeadline = new RegExp(`^work_deadline_expired operation=(send|watermark) organization=(${uuid}) channel=(${uuid})$`);
 const legacyTimeout = /^(?:database operation failed|expired-session cleanup failed): pool timed out while waiting for an open connection$/;
 
-type AppLog = {at:number; event:string; fields:Record<string,unknown>};
+export type AppLog = {at:number; event:string; fields:Record<string,unknown>};
 function numbers(fields: Record<string, unknown>, keys: string[]) {
   return Object.fromEntries(keys.flatMap(key => typeof fields[key] === 'number' && Number.isFinite(fields[key])
     ? [[key,fields[key] as number]] : []));

@@ -2,9 +2,11 @@ import { execFile } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
+import { missingPlacement } from './pool-before-after-diagnostic-placement.ts';
 import { linuxSampler, unavailable } from './pool-before-after-diagnostic-linux.ts';
 import { parseAppLog, parseProbeLogs, summarizeAppLogs } from './pool-before-after-diagnostic-logs.ts';
 import { parsePgSample, pgDeltas, pgSampleQuery, pgStatementsInstalledQuery, pgStatementsQuery } from './pool-before-after-diagnostic-pg.ts';
+import { summarizeStages } from './pool-before-after-diagnostic-coverage.ts';
 import type { Arm } from './pool-before-after-summary.ts';
 
 const exec = promisify(execFile);
@@ -47,6 +49,15 @@ export function diagnosticTelemetry(dir: string, arm: Arm, env: NodeJS.ProcessEn
   const postgres: {at:number;elapsedMs:number|null;sample:ReturnType<typeof parsePgSample>;deltas:ReturnType<typeof pgDeltas>}[] = [];
   let pendingHost: Promise<void> | undefined;
   let pendingPg: Promise<void> | undefined;
+  let liveEndPlacement: ReturnType<typeof capturePlacement> | undefined;
+  async function capturePlacement(app?:string, db?:string, generator?:string) {
+    if (!linux) return missingPlacement('Linux sampler did not start');
+    try { return await linux.finishPlacement({app,db,generator}); }
+    catch {
+      fail('Linux placement','Could not capture end placement');
+      return missingPlacement('Could not capture end placement');
+    }
+  }
 
   return {
     async prepare(app:string, db:string) {
@@ -60,7 +71,7 @@ export function diagnosticTelemetry(dir: string, arm: Arm, env: NodeJS.ProcessEn
           } catch { fail('CPU topology','Could not read lscpu topology'); }
         };
         [dockerPlacement] = await Promise.all([
-          linux.initialize(),topology(),linux.discover('app',app),linux.discover('db',db),
+          linux.initialize(),topology(),linux.captureHostStart(),linux.discover('app',app),linux.discover('db',db),
         ]);
       } catch { fail('Linux sampler','Could not initialize host telemetry'); }
     },
@@ -77,10 +88,14 @@ export function diagnosticTelemetry(dir: string, arm: Arm, env: NodeJS.ProcessEn
         postgres.push({at,elapsedMs:previous ? at-previous.at : null,sample,deltas:pgDeltas(sample,previous?.sample)});
       }).catch(() => fail('PostgreSQL sampler','psql query or sample parsing failed')).finally(() => { pendingPg = undefined; });
     },
+    captureEndPlacement(app:string, db:string, generator?:string) {
+      liveEndPlacement ??= capturePlacement(app,db,generator);
+    },
     async finish(input: {app?:string;db?:string;generator?:string;stderr:string;stdout:string;launchAt?:number;
-      endAt?:number;startAt?:number;stepSeconds:number;duration:number;probe:'reader'|'dedicated'}) {
+      endAt?:number;workloadEndAt?:number;startAt?:number;stepSeconds:number;duration:number;probe:'reader'|'dedicated'}) {
       await Promise.all([pendingHost,pendingPg]);
-      const {app,db,generator,stderr,stdout,launchAt,endAt,startAt,stepSeconds,duration,probe} = input;
+      const {app,db,generator,stderr,stdout,launchAt,endAt,workloadEndAt,startAt,stepSeconds,duration,probe} = input;
+      let stages = summarizeStages(arm);
       const appLogs = async () => {
         if (!app || !launchAt) {
           fail('App logs','Generator did not start on an available stack');
@@ -96,7 +111,8 @@ export function diagnosticTelemetry(dir: string, arm: Arm, env: NodeJS.ProcessEn
           const {poolSamples,timeoutTimes,eventCounts} = summarizeAppLogs(events);
           write('pool-per-second.jsonl',poolSamples,true);
           const windowStart = startAt ?? launchAt;
-          const windowEnd = endAt ?? Date.now();
+          const windowEnd = workloadEndAt ?? endAt ?? Date.now();
+          stages = summarizeStages(arm,events,windowStart,windowEnd);
           const inWindow = timeoutTimes.filter(at => at>=windowStart && at<=windowEnd);
           const pools = Object.fromEntries([...new Set(poolSamples.map(row => row.pool))].map(pool => {
             const rows = poolSamples.filter(row => row.pool===pool && row.at>=windowStart && row.at<=windowEnd);
@@ -112,7 +128,7 @@ export function diagnosticTelemetry(dir: string, arm: Arm, env: NodeJS.ProcessEn
           }
           return {eventCounts,poolStats:arm==='B' ? unavailable : {samples:poolSamples.length,pools},
             poolAcquireTimeouts:{total:inWindow.length,load:inWindow.filter(at => at<windowStart+stepSeconds*1000).length,
-              afterGeneratorExit:timeoutTimes.filter(at => at>windowEnd).length,windowStart,windowEnd,
+              afterGeneratorExit:timeoutTimes.filter(at => at>(endAt ?? windowEnd)).length,windowStart,windowEnd,
               note:'Observed log events by emission time. Includes background work and has no per-request attribution.'}};
         } catch {
           fail('App logs','Could not collect or parse timestamped Docker app logs');
@@ -131,9 +147,12 @@ export function diagnosticTelemetry(dir: string, arm: Arm, env: NodeJS.ProcessEn
           return {status:unavailable,reason:'Extension query failed'};
         }
       };
-      const [logs,pgStatStatements] = await Promise.all([appLogs(),statements()]);
-      if (generator && linux?.placement().generator === unavailable) await linux.discover('generator',generator);
-      const placement = {docker:dockerPlacement,cpuTopology,containers:linux?.placement() ?? unavailable};
+      const [logs,pgStatStatements,effectivePlacement] = await Promise.all([
+        appLogs(),statements(),liveEndPlacement ?? capturePlacement(app,db,generator),
+      ]);
+      const placement = {docker:dockerPlacement,cpuTopology,
+        endSource:liveEndPlacement ? 'Generator workload completion' : 'Cell finalization',
+        ...effectivePlacement};
       write('placement.json',placement);
       write('host-per-second.jsonl',hostSamples,true);
       write('postgres-per-second.jsonl',postgres,true);
@@ -147,7 +166,7 @@ export function diagnosticTelemetry(dir: string, arm: Arm, env: NodeJS.ProcessEn
       if (launchAt && !postgres.length) fail('PostgreSQL sampler','No sample collected');
       const lags = probeSamples.map(row => row.dispatchLagMs);
       const summary = {
-        appLogs:logs,generatorStartupMisses,linuxSamples:hostSamples.length,postgresSamples:postgres.length,pgStatStatements,
+        appLogs:logs,stages,generatorStartupMisses,linuxSamples:hostSamples.length,postgresSamples:postgres.length,pgStatStatements,
         postgresPeaks:{state:peaks(postgres.map(row => row.sample.state)),wait:peaks(postgres.map(row => row.sample.wait))},
         postgresScope:'Activity covers the app role. Database counters include sampler transactions. WAL, checkpointer and bgwriter counters are cluster-wide.',
         walTiming:postgres.some(row => row.sample.counters.wal_io.counters.wal_sync_time!=null)

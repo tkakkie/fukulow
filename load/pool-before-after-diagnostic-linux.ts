@@ -2,6 +2,8 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { readdir, readFile, realpath } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { counterDeltas } from './pool-before-after-diagnostic-counters.ts';
+import { comparePlacement, containerPlacement, hostPlacement, missingPlacement, type DockerPlacement }
+  from './pool-before-after-diagnostic-placement.ts';
 
 export const unavailable = 'not available' as const;
 type Unavailable = typeof unavailable;
@@ -101,7 +103,9 @@ function sensors() {
   });
 }
 
-type Placement = {id:string;pid:number;cpusetCpus:string;nanoCpus:number;memoryBytes:number};
+type Target = {placement:DockerPlacement;cgroup:Parameters<typeof containerPlacement>[1]};
+type Snapshot = Awaited<ReturnType<typeof containerPlacement>>;
+const roles = ['app','db','generator'];
 
 export function linuxSampler(docker: Docker, fail: ReportFailure) {
   let mounts: ReturnType<typeof parseMounts> = [];
@@ -109,7 +113,9 @@ export function linuxSampler(docker: Docker, fail: ReportFailure) {
   catch { fail('host mountinfo','Cannot read /proc/self/mountinfo'); }
   const frequencies = matching(cpus,/^cpu\d+$/).map(cpu => ({key:cpu,path:join(cpus,cpu,'cpufreq/scaling_cur_freq')}));
   const temperatures = sensors();
-  const containers = new Map<string,{placement:Placement;cgroup?:string}>();
+  const containers = new Map<string,Target>();
+  const start = new Map<string,Snapshot>();
+  let hostStart: Awaited<ReturnType<typeof hostPlacement>> | undefined;
   const lastCpu = new Map<string,{at:number;counters:ReturnType<typeof parseCpuStat>}>();
   let diskDevice: string | undefined;
 
@@ -137,17 +143,52 @@ export function linuxSampler(docker: Docker, fail: ReportFailure) {
       return unavailable;
     }
   }
-  async function discover(role: string, container: string) {
+  async function inspect(role: string, container: string): Promise<Target | ReturnType<typeof missingPlacement>> {
     try {
-      const placement: Placement = JSON.parse(await docker('inspect','--format',
+      const placement: DockerPlacement = JSON.parse(await docker('inspect','--format',
         '{"id":{{json .Id}},"pid":{{.State.Pid}},"cpusetCpus":{{json .HostConfig.CpusetCpus}},"nanoCpus":{{.HostConfig.NanoCpus}},"memoryBytes":{{.HostConfig.Memory}}}',container));
-      const proc = placement.pid > 0 ? await read(`${role} proc cgroup`,`/proc/${placement.pid}/cgroup`,String) : unavailable;
-      const cgroup = proc === unavailable ? undefined : containerCgroupPath(proc,placement.id,mounts);
-      containers.set(role,{placement,cgroup});
-      return containers.get(role)!;
+      if (!(placement.pid > 0)) return {placement,cgroup:missingPlacement('Container has no running init PID')};
+      let cgroup: Target['cgroup'];
+      try {
+        const proc = await readFile(`/proc/${placement.pid}/cgroup`,'utf8');
+        cgroup = containerCgroupPath(proc,placement.id,mounts) ??
+          missingPlacement('Init PID could not be matched to a local container cgroup v2 mount');
+      } catch (error) {
+        cgroup = missingPlacement(`/proc/${placement.pid}/cgroup: ${(error as NodeJS.ErrnoException).code ?? 'unreadable'}`);
+      }
+      return {placement,cgroup};
     } catch {
       fail(`${role} placement`,'Cannot inspect container');
+      return missingPlacement('Cannot inspect container');
     }
+  }
+
+  async function discover(role: string, name: string) {
+    const target = await inspect(role,name);
+    if (!('placement' in target)) return;
+    containers.set(role,target);
+    if ((target.placement.pid > 0 || role !== 'generator') && !start.has(role)) {
+      const snapshot = await containerPlacement(target.placement,target.cgroup);
+      start.set(role,snapshot);
+    }
+    return target;
+  }
+
+  async function finishPlacement(names: Record<string,string|undefined>) {
+    const [hostEnd,ends] = await Promise.all([
+      hostPlacement(),
+      Promise.all(roles.map(async role => {
+        const name = names[role];
+        const target = name ? await inspect(role,name) : missingPlacement('Container was not started');
+        const end = 'placement' in target ? await containerPlacement(target.placement,target.cgroup) :
+          await containerPlacement(target,target);
+        return [role,comparePlacement(start.get(role) ?? missingPlacement('No start snapshot'),end)] as const;
+      })),
+    ]);
+    const host = comparePlacement(hostStart ?? missingPlacement('No host start snapshot'),hostEnd);
+    return {host,containers:Object.fromEntries(ends),
+      changedDuringCell:host.changedDuringCell || ends.some(([,role]) => role.changedDuringCell),
+      note:'Changes compare values observed at both boundaries.'};
   }
 
   async function sampleContainer(role: string, name: string, at: number) {
@@ -157,7 +198,7 @@ export function linuxSampler(docker: Docker, fail: ReportFailure) {
     const {placement:{pid},cgroup} = target;
     const process = async () => {
       if (role !== 'generator') return undefined;
-      if (!cgroup) return {fdCount:unavailable,sockstat:unavailable};
+      if (typeof cgroup !== 'string') return {fdCount:unavailable,sockstat:unavailable};
       const fdCount = readdir(`/proc/${pid}/fd`).then(fds => fds.length).catch(() => {
         fail('generator FD count','Cannot read /proc/<pid>/fd as the harness user');
         return unavailable;
@@ -168,7 +209,7 @@ export function linuxSampler(docker: Docker, fail: ReportFailure) {
       return {fdCount:fds,sockstat,sockstat6};
     };
     const cgroupSample = async () => {
-      if (!cgroup) {
+      if (typeof cgroup !== 'string') {
         fail(`${role} cgroup`,'Container does not have a readable local cgroup v2 path');
         return unavailable;
       }
@@ -201,7 +242,8 @@ export function linuxSampler(docker: Docker, fail: ReportFailure) {
   return {
     initialize,
     discover,
-    placement: () => Object.fromEntries(['app','db','generator'].map(role => [role,containers.get(role) ?? unavailable])),
+    async captureHostStart() { hostStart = await hostPlacement(); },
+    finishPlacement,
     async sample(at: number, names: Record<string,string>) {
       const [containers,pressure,disk,frequencyKHz,temperatureMilliC] = await Promise.all([
         Promise.all(Object.entries(names).map(async ([role,name]) => [role,await sampleContainer(role,name,at)] as const)),

@@ -8,6 +8,7 @@ import { outsideCheckout } from './proxy-target.ts';
 import { bCommit, parseArgs, usage } from './pool-before-after-args.ts';
 import { assertGeneratorVuCap, generatorConfig, generatorMetadata } from './pool-before-after-config.ts';
 import { diagnosticACommit, diagnosticLabel, diagnosticNotes, diagnosticScope, diagnosticSequence, diagnosticTimeoutNotes } from './pool-before-after-diagnostic-plan.ts';
+import { stageCoverageMetadata, summarizeStages } from './pool-before-after-diagnostic-coverage.ts';
 import { diagnosticTelemetry } from './pool-before-after-diagnostic-telemetry.ts';
 import { removeGenerator, saveGeneratorExit } from './pool-before-after-generator.ts';
 import { condition, minimumRows, planQuery, planReasons, statsQuery, statsReasons } from './pool-before-after-analyze.ts';
@@ -99,8 +100,9 @@ try {
   const headroom=assertDockerHeadroom(postgresImage,(smoke?5:20)*1024**3);
   const harnessFiles=['load/pool-before-after.ts','load/pool-before-after-args.ts','load/pool-before-after-load.ts','load/pool-before-after-config.ts','load/pool-before-after-summary.ts','load/pool-before-after-analyze.ts','load/throughput-summary.ts','load/seed.ts','load/compose.yml','deploy/init-db-roles.sh','deploy/db-roles.sql','deploy/db-role-settings.sql','deploy/db-grants.sql'];
   harnessFiles.push('load/pool-before-after-generator.ts',k6Dockerfile,'load/move/k6-exact-arrivals.patch');
-  if(diagnostic) harnessFiles.push(...['plan','telemetry','linux','logs','pg','counters'].map(part=>`load/pool-before-after-diagnostic-${part}.ts`));
-  const design=diagnostic?{...diagnosticTags,...diagnosticNotes,harnessCondition:condition,commits,aCommit:{given:aCommit,source:'--a-commit'},
+  if(diagnostic) harnessFiles.push('load/harness-core/cpusets.ts',
+    ...['plan','telemetry','linux','logs','pg','counters','coverage','placement'].map(part=>`load/pool-before-after-diagnostic-${part}.ts`));
+  const design=diagnostic?{...diagnosticTags,...diagnosticNotes,...stageCoverageMetadata,harnessCondition:condition,commits,aCommit:{given:aCommit,source:'--a-commit'},
     settings:diagnosticSettings,scenarios:diagnosticSequence,poolTimeouts:diagnosticTimeoutNotes,
     generator:{budgetMiB:generatorPlan.budgetMiB,vuCap:generatorPlan.vuCap,socketOptions:generatorPlan.socketOptions,
       cells:Object.fromEntries(diagnosticPlans)},
@@ -183,7 +185,7 @@ try {
     let startMs:number|undefined;
     let result:(Omit<Run,'pair'|'arm'|'scenario'|'smoke'|'reader'> & {lanes:unknown[];continuousReaderComplete:boolean;runMetrics:Record<string,Counts>})|undefined;
     const telemetry=diagnosticCell?diagnosticTelemetry(dir,cell.arm,env):undefined;
-    let app:string|undefined,db:string|undefined,launchAt:number|undefined,endAt:number|undefined;
+    let app:string|undefined,db:string|undefined,launchAt:number|undefined,endAt:number|undefined,workloadEndAt:number|undefined;
     let stdout='',stderr='';
     let stage='stack startup';
     let diagnosticOutcome:unknown;
@@ -288,7 +290,15 @@ try {
         ...(diagnosticCell?['-e',`POOL_DIAGNOSTIC=${diagnosticCell.workload}`]:[]),k6Id,'run',
         ...(diagnosticCell?['--log-format=raw']:[]),'load/pool-before-after-load.ts'],{env,stdio:['ignore','pipe','pipe']});
       // POOL_RESULT is parsed from stdout alone so stderr chunks can never split it.
-      generator.stdout!.on('data',(chunk:Buffer)=>{stdout+=chunk.toString();});generator.stderr!.on('data',(chunk:Buffer)=>{stderr+=chunk.toString();});
+      generator.stdout!.on('data',(chunk:Buffer)=>{stdout+=chunk.toString();});
+      generator.stderr!.on('data',(chunk:Buffer)=>{
+        stderr+=chunk.toString();
+        if(telemetry && workloadEndAt===undefined && /^POOL_PLACEMENT_END\r?$/m.test(stderr)) {
+          workloadEndAt=Date.now();
+          clearInterval(timer);timer=undefined;
+          telemetry.captureEndPlacement(appId,dbId,generatorName);
+        }
+      });
       const code=await new Promise<number|null>((done,reject)=>{generator!.on('error',reject);generator!.on('close',done);});
       endAt=Date.now();
       saveGeneratorExit(dir,docker,generatorName,code);
@@ -320,7 +330,7 @@ try {
       if(diagnosticCell && diagnosticConfig && cellStatus) {
         const problems=runProblems(run,{signin:diagnosticCell.workload==='signin',duration:diagnosticConfig.duration});
         cellStatus.status=problems.length?'invalid':'complete';
-        diagnosticOutcome={...run,lanes:result.lanes,runMetrics:result.runMetrics,resources:resources(startMs,endAt),samples,validityProblems:problems};
+        diagnosticOutcome={...run,lanes:result.lanes,runMetrics:result.runMetrics,resources:resources(startMs,workloadEndAt??endAt),samples,validityProblems:problems};
       } else {
         const logs=dc('logs','--no-color','--timestamps','app');
         // Only this exact SQLx Display text is counted. Never infer from HTTP statuses.
@@ -341,13 +351,13 @@ try {
       if(timer)clearInterval(timer);await pending;
       let diagnosticReport:unknown;
       if(telemetry && diagnosticConfig && cellStatus) {
-        const telemetrySummary=await telemetry.finish({app,db,generator:generatorName,stdout,stderr,launchAt,endAt,startAt:startMs,
+        const telemetrySummary=await telemetry.finish({app,db,generator:generatorName,stdout,stderr,launchAt,endAt,workloadEndAt,startAt:startMs,
           stepSeconds:diagnosticSettings.seconds,duration:diagnosticConfig.duration,probe:diagnosticConfig.probe!}).catch(() => ({
-          appLogs:'not available' as const,failures:[{source:'Telemetry collection',reason:'Unexpected finalization error'}],
+          appLogs:'not available' as const,stages:summarizeStages(cell.arm),failures:[{source:'Telemetry collection',reason:'Unexpected finalization error'}],
         }));
         cellStatus.telemetryFailures=telemetrySummary.failures.length;
         if(cellStatus.telemetryFailures) console.error(`${scope}: ${id} recorded ${cellStatus.telemetryFailures} telemetry issues`);
-        diagnosticReport={...diagnosticTags,cell:diagnosticCell,commit:commits[cell.arm],status:cellStatus.status,
+        diagnosticReport={...diagnosticTags,...stageCoverageMetadata,cell:diagnosticCell,commit:commits[cell.arm],status:cellStatus.status,
           timeoutNote:diagnosticTimeoutNotes[cell.arm],outcomes:diagnosticOutcome,error:diagnosticError,
           poolAcquireTimeouts:telemetrySummary.appLogs==='not available'?'not available':telemetrySummary.appLogs.poolAcquireTimeouts,
           telemetry:telemetrySummary};
