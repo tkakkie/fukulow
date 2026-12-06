@@ -29,7 +29,14 @@ export function verifyImages() {
       throw new Error(`Image ID or source label mismatch for ${arm}`);
     }
   }
-  for (const image of [config.postgres, config.caddy]) docker(['image', 'inspect', image]);
+  for (const image of [config.postgres, config.caddy]) docker(['image', 'inspect', digestReference(image)]);
+}
+
+// Docker's containerd image store cannot inspect a name:tag@digest reference; name@digest works in both stores.
+export function digestReference(image: string) {
+  const match = /^([^@\s]+?)(?::[\w][\w.-]{0,127})?@(sha256:[0-9a-f]{64})$/.exec(image);
+  if (!match) throw new Error(`Image pin is not name[:tag]@sha256:<digest>: ${image}`);
+  return `${match[1]}@${match[2]}`;
 }
 
 export function stack(project: string, arm: Arm, edgePrefix: string, signal: AbortSignal) {
