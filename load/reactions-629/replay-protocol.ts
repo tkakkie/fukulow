@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { config } from './config.ts';
 import { containerLogs } from './maintenance-log.ts';
 import { protocolRequestCounts, type ProtocolSteps } from './protocol-log.ts';
@@ -6,49 +7,67 @@ import { withProtocolLogging } from './protocol-logging.ts';
 import { withProtocolMarkers } from './protocol-markers.ts';
 import type { RecordEvidence, ReplayArm } from './replay-calibration.ts';
 import { replayDatabase } from './replay-database.ts';
-import type { ReplayUnit } from './replay-schedule.ts';
+import { replayUnitCount, type ReplayUnit } from './replay-schedule.ts';
 import { withSerialReplayPages } from './replay-traffic.ts';
 import { incompleteRequest } from './requests.ts';
 import { roles } from './runner-stack.ts';
+import { assertSessionWindow, nextSessionWindow, type SessionWindow } from './session-window.ts';
+import { sessionRecheckCalls } from './statement-bindings.ts';
+import { readStatementObservation } from './statement-observer.ts';
 
 export async function replayProtocol(input: ReplayArm, units: readonly ReplayUnit[], save: RecordEvidence, signal?: AbortSignal) {
   const { stack, arm, fixture } = input;
   const database = replayDatabase(stack, roles.observer, roles.refill, roles.purger);
+  const calls = () => sessionRecheckCalls(readStatementObservation(database.sql, database.roles));
   return withProtocolLogging(database.sql, async () => {
     const evidence: (ProtocolSteps[] | null)[] = [];
     for (const [index, unit] of units.entries()) {
       signal?.throwIfAborted();
-      const id = randomUUID();
       const name = [unit.label, unit.surface, arm, 'protocol'].join('-');
       const refill = unit.surface === 'shared-refill';
       const role = refill ? database.roles.refill : database.roles.api;
       const expected = config.replay.timedRequestsPerBlock;
-      let requests = 0;
-      let raw: string | undefined;
-      let counts: ProtocolSteps[] | null = null;
+      const cohorts = config.replay.blockOrder.length;
+      const cohort = (index + replayUnitCount(input.cell)) * cohorts;
+      const batches: { id: string; requests: number; expected: number; raw?: string; window?: SessionWindow }[] = [];
+      const steps: ProtocolSteps[] = [];
       let reason: string | undefined;
+      let window: SessionWindow | undefined;
       try {
-        const since = database.sql(`SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"');`);
-        await withProtocolMarkers(database.psqlArgs, id, async mark => {
-          await withSerialReplayPages(stack, arm, fixture, unit, index * config.replay.blockOrder.length, async read => {
-            signal?.throwIfAborted();
-            await mark(requests * 2);
-            const page = await read();
-            if (incompleteRequest(page.outcome)) throw new Error('Incomplete protocol evidence request');
-            await mark(requests * 2 + 1);
-            requests++;
+        await withSerialReplayPages(stack, arm, fixture, unit, cohort, async pages => {
+          if (unit.surface === 'websocket') {
+            if (!window || window.closeAt - performance.now() < config.replay.websocketSchedule.protocolBatchReserveMs)
+              window = await nextSessionWindow(calls);
+            await delay(Math.max(0, window.openAt - performance.now()), undefined, { signal });
+            assertSessionWindow(window);
+          }
+          const since = database.sql(`SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"');`);
+          const batch: typeof batches[number] = { id: randomUUID(), requests: 0, expected: pages.length, window };
+          batches.push(batch);
+          await withProtocolMarkers(database.psqlArgs, batch.id, async mark => {
+            for (const page of pages) {
+              signal?.throwIfAborted();
+              await mark(batch.requests * 2);
+              if (incompleteRequest((await page()).outcome)) throw new Error('Incomplete protocol evidence request');
+              await mark(batch.requests * 2 + 1);
+              batch.requests++;
+            }
           });
+          const finishedAt = performance.now();
+          batch.raw = await containerLogs(database.db, since);
+          if (window) assertSessionWindow(window, finishedAt);
+          const measured = protocolRequestCounts(batch.raw, batch.id, pages.length, database.name, roles.observer, role, refill);
+          if (!measured) throw new Error('Missing or unparseable per-request protocol evidence');
+          steps.push(...measured);
         });
-        raw = await containerLogs(database.db, since);
-        counts = requests === expected
-          ? protocolRequestCounts(raw, id, expected, database.name, roles.observer, role, refill) : null;
-        if (!counts) reason = 'Missing or unparseable per-request protocol evidence';
       } catch (error) {
         signal?.throwIfAborted();
         reason = error instanceof Error && !('stderr' in error) ? error.message : 'Protocol evidence capture failed';
       }
+      const counts = !reason && steps.length === expected ? steps : null;
       evidence.push(counts);
-      save(name, { id, requests, expected, counts, reason, raw });
+      save(name, { requests: batches.reduce((sum, batch) => sum + batch.requests, 0), expected, counts, reason,
+        batches, timeOriginMs: performance.timeOrigin });
     }
     return evidence;
   });

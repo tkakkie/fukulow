@@ -23,7 +23,7 @@ export const statements = {
     target: [authorizedPage],
     support: [
       { sql: 'messages::history::authorized_generation (initial + confirmation)', callsPerPage: 2 },
-      { sql: 'channels::access::access_rows_sql (registration + three refreshes)', callsPerPage: 4 },
+      { sql: 'channels::access::access_rows_sql (registration, post-registration, catch-up, confirmation)', callsPerPage: 4 },
       { sql: barrier, callsPerPage: 2 },
       { sql: watermark, callsPerPage: 2 },
     ],

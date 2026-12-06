@@ -7,18 +7,43 @@ import type { ReplayFixture } from './replay-fixture.ts';
 import type { ReplayUnit } from './replay-schedule.ts';
 import { incompleteRequest } from './requests.ts';
 
-async function withSockets<T>(base: string, fixture: ReplayFixture, readers: readonly number[], count: number,
+const { readers, timedRequestsPerBlock, discardedWarmupsPerReaderPerBlock: warmups,
+  websocketSchedule: { socketsPerAccount, pagesPerAccount }, protocolBatchSize } = config.replay;
+const accountsPerLane = Math.ceil((warmups + timedRequestsPerBlock / readers) / pagesPerAccount);
+
+export function socketSlot(cohort: number, lane: number, ordinal: number) {
+  if (ordinal < 0 || ordinal >= accountsPerLane * pagesPerAccount) throw new Error('WebSocket schedule exceeded its Account allocation');
+  const account = Math.floor(ordinal / pagesPerAccount);
+  return { reader: (cohort * readers + lane) * accountsPerLane + account, account, socket: ordinal % socketsPerAccount };
+}
+
+async function withSockets<T>(base: string, fixture: ReplayFixture, readerIds: readonly number[], count: number,
   run: (sockets: WebSocket[][]) => Promise<T>) {
-  const opened = await Promise.allSettled(readers.map(async reader =>
+  const opened = await Promise.all(readerIds.map(reader =>
     Promise.allSettled(Array.from({ length: count }, () => openReplaySocket(base, fixture, reader)))));
-  const sockets = opened.map(result => result.status === 'fulfilled'
-    ? result.value.flatMap(value => value.status === 'fulfilled' ? [value.value] : []) : []);
+  const sockets = opened.map(result => result.flatMap(value => value.status === 'fulfilled' ? [value.value] : []));
   try {
     if (sockets.some(group => group.length !== count)) throw new Error('WebSocket handshake failed');
     return await run(sockets);
   } finally {
     for (const group of sockets) for (const socket of group) socket.close();
   }
+}
+
+async function withReplaySockets<T>(stack: Stack, fixture: ReplayFixture, cohort: number,
+  run: (socketFor: (lane: number, ordinal: number) => WebSocket) => Promise<T>) {
+  const ids = Array.from({ length: readers * accountsPerLane }, (_, index) => cohort * readers * accountsPerLane + index);
+  return withSockets(stack.base, fixture, ids, socketsPerAccount, sockets => run((lane, ordinal) => {
+    const { reader, socket } = socketSlot(cohort, lane, ordinal);
+    return sockets[reader - ids[0]][socket];
+  }));
+}
+
+async function readSubscription(socket: WebSocket, fixture: ReplayFixture, page: MixedPage, timed: boolean) {
+  const result = await readSocket(socket, fixture, page, timed);
+  // The next subscribe on this socket is a fresh subscription.
+  if (!incompleteRequest(result.outcome)) unsubscribe(socket, page.channel.id);
+  return result;
 }
 
 export async function readPage(stack: Stack, arm: Arm, fixture: ReplayFixture, page: MixedPage, reader = 0) {
@@ -29,57 +54,46 @@ export async function readPage(stack: Stack, arm: Arm, fixture: ReplayFixture, p
 
 export async function withReplayTraffic<T>(stack: Stack, arm: Arm, fixture: ReplayFixture, unit: ReplayUnit,
   cohort: number, run: (traffic: (count: number, offset: number, timed: boolean) => Promise<PageRead[]>) => Promise<T>) {
-  const readers = Array.from({ length: config.replay.readers }, (_, index) => cohort * config.replay.readers + index);
-  const readerTraffic = (sockets?: WebSocket[][]) => run(async (count, offset, timed) => {
-    const groups = await Promise.all(readers.map(async (reader, lane) => {
+  const readerTraffic = (socketFor?: (lane: number, ordinal: number) => WebSocket) => run(async (count, offset, timed) => {
+    const groups = await Promise.all(Array.from({ length: readers }, async (_, lane) => {
       const samples: PageRead[] = [];
       for (let iteration = 0; iteration < count; iteration++) {
-        const page = unit.page(lane, offset + iteration);
-        if (sockets) {
-          // Two sockets keep even a 250-request block below the per-socket control burst.
-          const socket = sockets[lane][(offset + iteration) % sockets[lane].length];
-          const result = await readSocket(socket, fixture, page, timed);
-          samples.push(result);
-          if (!incompleteRequest(result.outcome)) unsubscribe(socket, page.channel.id);
-        } else {
-          samples.push(await readRest(stack.base, fixture, page, reader, timed));
-        }
+        const ordinal = offset + iteration;
+        const page = unit.page(lane, ordinal);
+        samples.push(socketFor ? await readSubscription(socketFor(lane, ordinal), fixture, page, timed)
+          : await readRest(stack.base, fixture, page, cohort * readers + lane, timed));
       }
       return samples;
     }));
     return groups.flat();
   });
   if (unit.surface === 'shared-refill') {
-    return run(async count => Array.from({ length: count }, () => refillProbe(stack, arm, fixture, unit.page(0, 0)).probe()));
+    const probe = refillProbe(stack, arm, fixture, unit.page(0, 0));
+    return run(async count => Array.from({ length: count }, probe.probe));
   }
-  if (unit.surface === 'websocket') return withSockets(stack.base, fixture, readers, 2, readerTraffic);
+  if (unit.surface === 'websocket') return withReplaySockets(stack, fixture, cohort, readerTraffic);
   return readerTraffic();
 }
 
-// Serial requests give each log interval a single page, with WebSocket handshakes outside the markers.
+export type SerialPage = () => PageRead | Promise<PageRead>;
+
+// Each batch is captured before Docker rotates the duration log. Requests
+// remain strictly serial, in the same lane and cursor order.
 export async function withSerialReplayPages(stack: Stack, arm: Arm, fixture: ReplayFixture, unit: ReplayUnit,
-  cohort: number, visit: (read: () => PageRead | Promise<PageRead>) => Promise<void>) {
-  const { readers, discardedWarmupsPerReaderPerBlock: offset, timedRequestsPerBlock: count } = config.replay;
-  if (unit.surface === 'shared-refill') {
-    const refill = refillProbe(stack, arm, fixture, unit.page(0, offset));
-    for (let i = 0; i < count; i++) await visit(refill.probe);
-    return;
-  }
-  const readerIds = Array.from({ length: readers }, (_, lane) => cohort * readers + lane);
-  const run = async (sockets?: WebSocket[][]) => {
-    for (const [lane, reader] of readerIds.entries()) {
-      for (let i = offset; i < offset + count / readers; i++) {
-        const page = unit.page(lane, i);
-        await visit(async () => {
-          if (!sockets) return readRest(stack.base, fixture, page, reader, false);
-          const socket = sockets[lane][i % sockets[lane].length];
-          const result = await readSocket(socket, fixture, page, false);
-          if (!incompleteRequest(result.outcome)) unsubscribe(socket, page.channel.id);
-          return result;
-        });
-      }
-    }
+  cohort: number, visit: (pages: readonly SerialPage[]) => Promise<void>) {
+  const run = async (socketFor?: (lane: number, ordinal: number) => WebSocket) => {
+    const refill = unit.surface === 'shared-refill' ? refillProbe(stack, arm, fixture, unit.page(0, warmups)) : null;
+    const pages = Array.from({ length: timedRequestsPerBlock }, (_, index): SerialPage => {
+      if (refill) return refill.probe;
+      const perLane = timedRequestsPerBlock / readers;
+      const lane = Math.floor(index / perLane);
+      const ordinal = warmups + index % perLane;
+      const page = unit.page(lane, ordinal);
+      return socketFor ? () => readSubscription(socketFor(lane, ordinal), fixture, page, false)
+        : () => readRest(stack.base, fixture, page, cohort * readers + lane, false);
+    });
+    for (let i = 0; i < pages.length; i += protocolBatchSize) await visit(pages.slice(i, i + protocolBatchSize));
   };
-  if (unit.surface === 'websocket') await withSockets(stack.base, fixture, readerIds, 2, run);
+  if (unit.surface === 'websocket') await withReplaySockets(stack, fixture, cohort, run);
   else await run();
 }

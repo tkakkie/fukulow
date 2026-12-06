@@ -4,7 +4,7 @@ import { config, type Arm, type Cell, type Surface } from './config.ts';
 import { verifyMixedPages, type MixedChannel, type MixedPage, type MixedPosition } from './mixed-overlay.ts';
 import { assertStatementLoggingOff } from './protocol-logging.ts';
 import { replayDatabase } from './replay-database.ts';
-import { bindStatements } from './statement-bindings.ts';
+import { bindBackground, bindStatements, sessionRecheckCalls } from './statement-bindings.ts';
 import { judgeStatementBracket } from './statement-bracket.ts';
 import { readStatementObservation, readStatementSnapshot, type SnapshotRead } from './statement-observer.ts';
 
@@ -63,12 +63,19 @@ export async function prepareReplayBlock(input: Input, record: (evidence: Eviden
   await record(structuredClone({ cell, candidate, provenance, databaseContainer: database.db, fixture, overlayLabel, mixed, statements }));
   const snapshot = (maintenanceResets: Readonly<Record<string, string | null>>) =>
     readStatementSnapshot(database.sql, maintenanceResets);
-  const sameDatabase = (read: SnapshotRead) => read.instance === statements.instance && read.dbid === statements.dbid;
+  const sameDatabase = (read: Pick<SnapshotRead, 'instance' | 'dbid'>) =>
+    read.instance === statements.instance && read.dbid === statements.dbid;
   const missingAtStart = (surface: Surface, read: SnapshotRead) =>
     Object.values(statements.surfaces[surface].bindings).some(key => !read.snapshot.entries.some(entry =>
       entry.dbid === key.dbid && entry.userid === key.userid && entry.toplevel === key.toplevel && entry.queryid === key.queryid));
   return {
     assertLoggingOff: () => assertStatementLoggingOff(database.sql),
+    sessionRecheckCalls: () => {
+      const current = readStatementObservation(database.sql, database.roles);
+      if (!sameDatabase(current) || current.roles.api !== statements.roles.api)
+        throw new Error('Session recheck observer changed database or role');
+      return sessionRecheckCalls(current);
+    },
     before(surface: Surface, maintenanceResets: Readonly<Record<string, string | null>>) {
       if (input.calibration) throw new Error('Calibration cannot open a timed bracket');
       checkArm();
@@ -95,7 +102,12 @@ export async function prepareReplayBlock(input: Input, record: (evidence: Eviden
       if (missingAtStart(surface, before)) {
         return { status: 'INVALID' as const, reason: 'preregistered statement missing at block start' };
       }
-      return judgeStatementBracket(surface, arm, pages, statements.surfaces[surface].bindings, before.snapshot, after.snapshot);
+      try {
+        const background = bindBackground(arm, statements, after.snapshot.entries);
+        return judgeStatementBracket(surface, arm, pages, statements.surfaces[surface].bindings, before.snapshot, after.snapshot, background);
+      } catch (error) {
+        return { status: 'INVALID' as const, reason: error instanceof Error ? error.message : 'Background statement binding failed' };
+      }
     },
   };
 }
