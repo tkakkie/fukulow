@@ -2,7 +2,7 @@ import type { Mode } from './pool-before-after-summary.ts';
 
 export const bCommit = '956f91e17138dbdd710cca1e21aa05913773f2c2';
 export const usage = `Usage:
-  node load/pool-before-after.ts --out /absolute/new/external/directory --a-commit <40-hex SHA> [--rehearsal]
+  node load/pool-before-after.ts --out /absolute/new/external/directory --a-commit <40-hex SHA> [--rehearsal | --diagnostic]
   node load/pool-before-after.ts --out /absolute/new/external/directory --smoke`;
 
 export function parseArgs(args: readonly string[]): { out: string; mode: Mode; aCommit?: string } {
@@ -26,9 +26,10 @@ export function parseArgs(args: readonly string[]): { out: string; mode: Mode; a
         break;
       }
       case '--smoke':
+      case '--diagnostic':
       case '--rehearsal': {
-        const requestedMode = arg === '--smoke' ? 'smoke' : 'rehearsal';
-        if (mode !== 'formal' && mode !== requestedMode) throw new Error(`--smoke and --rehearsal cannot be combined.\n${usage}`);
+        const requestedMode = arg === '--smoke' ? 'smoke' : arg === '--diagnostic' ? 'diagnostic' : 'rehearsal';
+        if (mode !== 'formal' && mode !== requestedMode) throw new Error(`--${mode} and ${arg} cannot be combined.\n${usage}`);
         mode = requestedMode;
         break;
       }

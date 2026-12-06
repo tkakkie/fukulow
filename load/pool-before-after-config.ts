@@ -1,4 +1,5 @@
 import { plan, settings } from './pool-before-after-summary.ts';
+import type { DiagnosticWorkload } from './pool-before-after-diagnostic-plan.ts';
 
 export const vuMarginSeconds = 1;
 export const generatorSocketOptions = ['--ulimit', 'nofile=65536:65536',
@@ -36,12 +37,15 @@ function allocateStepVUs(demands: number[], available: number) {
   return shares.map(share => share.vus);
 }
 
-export function generatorConfig(smoke = false, mixed = false) {
-  const steps = plan(smoke);
+export function generatorConfig(smoke = false, mixed = false, diagnostic?: DiagnosticWorkload) {
+  const steps = plan(smoke, !!diagnostic);
+  const signin = mixed && diagnostic !== 'nosignin';
   const stepLanes = steps.map(step => [
     {name:`${step.name}_send`,rate:step.rate,seconds:step.seconds,start:step.startSeconds,exec:'send'},
     ...(mixed ? [
       {name:`${step.name}_reads`,rate:settings.readRate,seconds:step.seconds,start:step.startSeconds,exec:'reads'},
+    ] : []),
+    ...(mixed ? [
       {name:`${step.name}_signin`,rate:settings.signinRate,seconds:step.seconds,start:step.startSeconds,exec:'signin'},
     ] : []),
   ]);
@@ -53,7 +57,8 @@ export function generatorConfig(smoke = false, mixed = false) {
     const caps = allocateStepVUs(group.map(l => vuDemand(l.rate)), generatorMemory.vuCap - readerVUs);
     return group.map((l,i) => [l.name, caps[i]] as const);
   }));
-  const lanes = [...stepLanes.flat(), reader];
+  // Allocate against the original mixed workload before removing its sign-in lane.
+  const lanes = [...stepLanes.flat().filter(l => signin || l.exec !== 'signin'), reader];
   const scenarios = Object.fromEntries(lanes.map(l => {
     const maxVUs = l.name === reader.name ? readerVUs : shares[l.name];
     // k6 grows VUs only after a drop, which invalidates the step. Its scheduler
@@ -62,7 +67,14 @@ export function generatorConfig(smoke = false, mixed = false) {
     return [l.name, {executor:'constant-arrival-rate' as const,rate:l.rate,timeUnit:'1s',duration:`${l.seconds}s`,
       startTime:`${l.start}s`,exec:l.exec,preAllocatedVUs:maxVUs,maxVUs,gracefulStop:`${drainSeconds}s`}];
   }));
-  return {lanes,duration,scenarios};
+  // Full mixed load already reserves all 4,376 VUs. Sample its 2/s reader
+  // every other iteration to preserve the workload reservation and memory cap.
+  const probe: 'reader' | 'dedicated' | undefined = diagnostic === 'signin' ? 'reader' : diagnostic ? 'dedicated' : undefined;
+  if (probe === 'dedicated') {
+    scenarios.diagnostic_probe = {executor:'constant-arrival-rate',rate:1,timeUnit:'1s',duration:`${duration}s`,
+      startTime:'0s',exec:'diagnosticProbe',preAllocatedVUs:1,maxVUs:1,gracefulStop:'0s'};
+  }
+  return {lanes,duration,scenarios,probe};
 }
 
 type GeneratorScenarios = ReturnType<typeof generatorConfig>['scenarios'];
