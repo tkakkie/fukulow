@@ -17,8 +17,23 @@ node --test load/search-engines/d3r-diag/*.test.ts
 Run each database stage on the approved Ubuntu host with the launcher holding
 `runs/HOST-BUSY`. Use the #1320 fixture with its two Organizations and measure
 Org 1 (`00000000-0000-4000-8000-000000000001`). Use the #1320 grants and install
-`pg_visibility`. Cold blocks use a local Docker restart followed by noninteractive
-`sudo` for `sync` and the Linux cache drop. Each output directory must be new and
+`pg_visibility`. Cold blocks use a local Docker restart followed by
+`sudo -n /usr/local/sbin/fukulow-drop-caches`, which runs `sync` and the Linux cache
+drop. The maintainer installs it once from `drop-caches.sh` and allows exactly that
+path via `visudo -f /etc/sudoers.d/fukulow-dropcaches` (sudo-rs matches arguments word
+by word, so a shell-command entry never matches). A bare path in sudoers permits any
+arguments; the script itself refuses them, and the harness passes none:
+
+```sh
+sudo install -o root -g root -m 0755 load/search-engines/d3r-diag/drop-caches.sh /usr/local/sbin/fukulow-drop-caches
+```
+
+```sudoers
+MEASUREMENT_USER ALL=(root) NOPASSWD: /usr/local/sbin/fukulow-drop-caches
+```
+
+Check it on the idle host with `sudo -n /usr/local/sbin/fukulow-drop-caches`, not
+`sudo -l`, which also succeeds through a general password rule. Each output directory must be new and
 outside the checkout. The run takes an approved census and a successful preflight
 from the same checkout and inputs.
 
