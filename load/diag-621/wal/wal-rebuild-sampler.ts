@@ -102,7 +102,7 @@ export function summarizeRebuildSamples(path: string, window: Boundaries) {
     epochMs: s.epochMs, progress: s.progress.find(p => p.pid === pid),
     modes: s.locks.filter(lock => lock.pid === pid).map(lock => lock.mode),
   }));
-  if (endMs - startMs > maxGapMs && !inBuild.some(s => s.progress || s.modes.length))
+  if (!inBuild.some(s => s.progress || s.modes.length))
     return { failure: 'INVALID no sample shows the rebuild backend' };
 
   const observed = inBuild.flatMap(s => s.progress ? [s.progress] : []);

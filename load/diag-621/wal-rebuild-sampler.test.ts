@@ -70,11 +70,11 @@ test('sampler must bracket the markers and run without long gaps', t => {
   check([sample(0), sample(250, scan), sample(250), sample(1500)], /INVALID.*timestamps are not increasing/);
 });
 
-test('a build longer than the maximum sample gap requires a sample showing the build backend', t => {
+test('only an in-window sample for the build backend satisfies the sampler requirement', t => {
   const path = samplePath(t), longWindow = { ...window, endMs: 2250 };
   writeSamples(path, [sample(0), sample(250, scan, [share], 99), sample(1500), sample(2500, scan, [share])]);
   const result = summarizeRebuildSamples(path, longWindow);
-  assert.match(result.failure ?? '', /INVALID no sample.*build backend/);
+  assert.equal(result.failure, 'INVALID no sample shows the rebuild backend');
   const counts = { autovacuum_count: 0, autoanalyze_count: 0 };
   assert.equal(rebuildValidity(counts, counts, undefined, result.failure).validity, 'INVALID');
 
@@ -82,18 +82,20 @@ test('a build longer than the maximum sample gap requires a sample showing the b
   assert.equal(summarizeRebuildSamples(path, longWindow).failure, undefined);
 });
 
-test('a build between healthy bracketing samples is valid with every phase unobserved', t => {
+test('a short bracketed build requires backend evidence and can miss a phase', t => {
   const path = samplePath(t);
-  writeSamples(path, [sample(0), sample(250)]);
-  const result = summarizeRebuildSamples(path, { startMs: 125, endMs: 225, pid });
-  assert.equal(result.failure, undefined);
+  const shortWindow = { startMs: 125, endMs: 375, pid };
   const counts = { autovacuum_count: 0, autoanalyze_count: 0 };
+  writeSamples(path, [sample(0), sample(500)]);
+  const missing = summarizeRebuildSamples(path, shortWindow);
+  assert.equal(missing.failure, 'INVALID no sample shows the rebuild backend');
+  assert.equal(rebuildValidity(counts, counts, undefined, missing.failure).validity, 'INVALID');
+
+  writeSamples(path, [sample(0), sample(250, scan), sample(500)]);
+  const result = summarizeRebuildSamples(path, shortWindow);
+  assert.equal(result.failure, undefined);
   assert.equal(rebuildValidity(counts, counts, undefined, result.failure).validity, 'VALID');
-  const unobserved = 'unobserved (shorter than the sampling interval)';
-  assert.deepEqual(result.phases, {
-    initializing: unobserved, 'building index: initializing': unobserved,
-    [scan]: unobserved, [sort]: unobserved, [load]: unobserved,
-  });
+  assert.equal(result.phases?.[sort], 'unobserved (shorter than the sampling interval)');
 });
 
 test('sampler takes a first and final sample on one session and writes the durations after stopping', async t => {
