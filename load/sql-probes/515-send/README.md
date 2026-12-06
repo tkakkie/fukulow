@@ -60,7 +60,7 @@ Each sample requires HTTP 201 responses matched to committed Messages and succes
 - Each `relation-wal.json` records the measured LSN range, the starting distance in bytes from the last checkpoint's redo LSN, and raw stats from the recorded `pg_waldump --version`. It reports record bytes, full-page-image (FPI) bytes and record counts per verified commit and per verified term row. Compare the record bytes for the per-Send comparison. FPI bytes reflect first touches since the checkpoint and can vary with the checkpoint distance, warmup and number of index pages touched.
 - The relation inventory includes foreign-key targets such as `channels` and `users`. The `messages` filter includes locks from the term table's foreign-key check. The unfiltered total uses the same LSN range. A WAL record can match several filters, so the report bounds the attributed share between the largest filter and the lesser of their sum and the whole-window total. The unattributed bounds are the complement. LSN distance also includes WAL page and segment overhead. Changed relation identity or an unreadable range marks the run INVALID.
 - `--without-maintenance --w1-fixture DIR` pairs R and R-without-maintenance on fresh disposable stacks. R runs first for original and short. R-without-maintenance runs first for control. `wal-summary.json` shows that order with verified-commit WAL, term INSERT and lock-to-COMMIT percentiles. The W1 check restores the original synthetic W1 database from `DIR/fixture.dump` (custom-format pg_dump). `DIR/case.json` supplies the original page parameters `organization`, `channels`, `candidates`, `tokens`, `beforeAt`, `beforeId` and `pageSize`. Use UUID strings for IDs, string arrays for Channels, candidate terms and tokens, a timestamp or `infinity` for the cursor timestamp and an integer for page size. `w1-explain.json` compares the generic #1303 Search plan, logical work counters and returned rows before and after dropping the index. It retains raw EXPLAIN buffers and timings for context.
-- `--rebuild-index DUMP` restores the full-scale synthetic #689 custom-format database dump in its own disposable cluster. It drops the restored index, runs `VACUUM (FREEZE, ANALYZE)` on the term table and checkpoints before rebuilding. The archived #689 index was 2.3 GB, so this cluster alone uses `max_wal_size=8GB`. `rebuild-index.json` records effective PostgreSQL settings, elapsed milliseconds from server timestamps around CREATE INDEX, index bytes, cluster WAL bytes and the post-build term table `reltuples`. Checkpoint activity during the build makes the result INVALID.
+- `--rebuild-index DUMP` adds a maintenance index rebuild from a custom-format synthetic fixture dump, including W1.
 - Fixture provenance uses basenames and SHA-256 digests in metadata and the corresponding W1 or rebuild report. Each report also records the restored Message and term row counts.
 
 Both index options default to off and require their own measurement approval. Use a fresh output directory for each approved run. Check `status.json` for validity before interpreting the report.
@@ -72,6 +72,20 @@ node load/diag-621/w1-fixture/run.ts --out "$fixture_dir"
 ```
 
 Add `--dry-run` to preview the build without Docker, or `--scale small` for a smoke fixture. Use the default full fixture for Run 3.
+
+### Run 4 isolated rebuild
+
+Use the full W1 dump in an approved #796 launcher job with workload label `io.fukulow.diagnostic=621`. Set `--out` and `--chain-dir` or set `FUKULOW_621_OUT` and `FUKULOW_621_CHAIN_DIR` in the job environment. Use separate fresh outputs for `--rehearsal` and the default probe. Both rebuild the same fixture.
+
+```sh
+node load/sql-probes/515-send/run.ts --wal-breakdown --rebuild-only --rebuild-index "$fixture_dir/fixture.dump" --out "$probe_out" --chain-dir "$probe_chain"
+```
+
+`--rebuild-only` uses the R PostgreSQL pin in a disposable cluster and skips WAL windows and app images. Add `--dry-run` to print the order without Docker. Setup checks the restored rows and index definition, reads back `checkpoint_timeout=1h` and the WAL ceiling of at least 8 GiB or twice the restored index size times `1 + checkpoint_completion_target`, rounded up to whole MiB. After drop, freeze, analyze and checkpoint, PGDATA needs free bytes for that ceiling plus twice the restored index size. Setup failures produce no result.
+
+`rebuild-setup.json` records settings and capacity. `rebuild-index.json` reports server wall time, WAL bytes, restored and rebuilt index sizes, term row counts and `reltuples`, temp counters and logged totals, PostgreSQL I/O by backend type, host disk and memory counters, lock and phase bounds, and worker counts when available. Per-million-row figures are for reading only, not an extrapolation. Cache state is **post-restore OS page cache, not dropped**. Default `maintenance_work_mem` and `max_parallel_maintenance_workers` are recorded.
+
+A checkpoint start, completion or counter change, or a change in term-table autovacuum or autoanalyze counts, makes the run INVALID. The report includes checkpoint starting flags. `rebuild-samples.jsonl` records 250 ms samples and query durations. The samples must bracket the markers, show the build backend and have no gap over 2 s. Missing output is INVALID. Phases missed by sampling are listed as unobserved. Check `status.json` before reading the DIAGNOSTIC result (`evidence: false`).
 
 ## Stage 1 P2 repeat
 
