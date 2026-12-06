@@ -5,6 +5,11 @@ import { callerLock, checkIdle, hostPlacement } from '../d3r-leak/host.ts';
 import { boundedCommand, command, docker } from '../bench.ts';
 import { noOtherClients, ownerSql, type Fixture } from './fixture.ts';
 
+// The installed copy of drop-caches.sh (README). No arguments: sudo-rs matches sudoers arguments word by
+// word, so the former `sh -ec 'sync; echo 3 > …'` call never matched its NOPASSWD entry (#1394).
+export const dropCachesPath = '/usr/local/sbin/fukulow-drop-caches';
+export const dropCachesArgv = ['-n', dropCachesPath];
+
 export type HostCheck = {lock: boolean; idle: boolean; performance: boolean; governors: string[]; errors: string[]};
 export function hostCheck(fixture: Fixture, session?: string): HostCheck {
   const errors: string[] = [];
@@ -63,8 +68,7 @@ export function cacheController(fixture: Fixture, session: string) {
         assert.equal(ownerSql(fixture, 'SHOW track_io_timing;'), trackIo ? 'on' : 'off');
         proof.restarted = true;
         proof.postmaster = after;
-        execFileSync('sudo', ['-n', 'sh', '-ec', 'sync; echo 3 > /proc/sys/vm/drop_caches'],
-          {stdio: 'pipe', timeout: 60_000});
+        execFileSync('sudo', dropCachesArgv, {stdio: 'pipe', timeout: 60_000});
         proof.dropped = true;
       } finally {
         record(proof);
