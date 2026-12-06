@@ -11,7 +11,7 @@ import { assertGeneratorVuCap, generatorConfig, generatorMetadata } from './pool
 import { comparisonSequence, diagnosticACommit, diagnosticLabel, diagnosticNotes, diagnosticScope, diagnosticSequence, diagnosticTimeoutNotes,
   diagnosticWorkloadLabel, serverStageSequence, validateDiagnosticMatrix } from './pool-before-after-diagnostic-plan.ts';
 import { stageCoverageMetadata, summarizeStages } from './pool-before-after-diagnostic-coverage.ts';
-import { checkStageArchives, extractStageArchive, stagePatches } from './pool-before-after-stage-patches.ts';
+import { checkStageArchives, extractStageArchive, poolRepositoryRoot, stagePatches } from './pool-before-after-stage-patches.ts';
 import { stageTelemetryNotes, unmeasuredStages } from './pool-before-after-stage-telemetry.ts';
 import { diagnosticTelemetry } from './pool-before-after-diagnostic-telemetry.ts';
 import { openPsql } from './pool-before-after-diagnostic-sampler.ts';
@@ -53,6 +53,8 @@ const {out,mode,aCommit}=cli;
 const diagnostic=mode==='diagnostic';
 if(diagnostic && platform()!=='linux') throw new Error('--diagnostic requires a Linux host with local Docker for /proc and cgroup v2 telemetry.');
 if(diagnostic && aCommit!==diagnosticACommit) throw new Error(`--diagnostic requires --a-commit ${diagnosticACommit}`);
+// Repository-relative build inputs, bind mounts, and checkout checks use the same root.
+process.chdir(poolRepositoryRoot);
 const scope=diagnostic?diagnosticScope:formalScope;
 const output=outsideCheckout(out);
 if(existsSync(output)) throw new Error('Output directory already exists');
@@ -240,6 +242,7 @@ try {
     const diagnosticCell='id' in cell?cell:undefined;
     const stageHooks=hooked(diagnosticCell);
     const stageBuild=stageHooks?commits[cell.arm]:undefined;
+    const stageControl=diagnosticCell?.stageHooks===false;
     const image=(stageHooks?hookedImages:images)[cell.arm];
     if(!image) throw new Error(`Missing image for ${cell.arm}`);
     const id=diagnosticCell?.id??`${cell.scenario}-${cell.pair}-${cell.arm}`;
@@ -271,7 +274,8 @@ try {
     const sampleErrorTimes:number[]=[];
     let startMs:number|undefined;
     let result:(Omit<Run,'pair'|'arm'|'scenario'|'smoke'|'reader'> & {lanes:unknown[];continuousReaderComplete:boolean;runMetrics:Record<string,Counts>})|undefined;
-    const telemetry=diagnosticCell&&expectedPlacement?diagnosticTelemetry(dir,cell.arm,env,expectedPlacement,stageBuild):undefined;
+    const telemetry=diagnosticCell&&expectedPlacement?diagnosticTelemetry(
+      dir,cell.arm,env,expectedPlacement,stageControl?false:stageBuild):undefined;
     let app:string|undefined,db:string|undefined,launchAt:number|undefined,endAt:number|undefined,workloadEndAt:number|undefined;
     let stdout='',stderr='';
     let stage='stack startup';
@@ -514,7 +518,8 @@ try {
         const telemetrySummary=await telemetry.finish({app,db,generator:generatorName,stdout,stderr,launchAt,endAt,workloadEndAt,startAt:startMs,
           stepSeconds:diagnosticSettings.seconds,duration:diagnosticConfig.duration,probe:diagnosticConfig.probe!,earlyStop:!!earlyStop}).catch(() => ({
           appLogs:'not available' as const,stages:stageHooks?unmeasuredStages(cell.arm):summarizeStages(cell.arm),
-          ...(stageHooks?{stageHooks:{status:'invalid',reason:'Unexpected finalization error'}}:{}),failures:[{source:'Telemetry collection',reason:'Unexpected finalization error'}],
+          ...(stageHooks||stageControl?{stageHooks:{status:'invalid',reason:'Unexpected finalization error'}}:{}),
+          failures:[{source:'Telemetry collection',reason:'Unexpected finalization error'}],
           placement:{endProblems:launchAt===undefined?[]:['End placement could not be verified']},
         }));
         if(telemetrySummary.placement.endProblems.length) {
@@ -522,6 +527,11 @@ try {
           failed=true;
           cellStatus.status='setup-failure';
           diagnosticError=cellStatus.reason=telemetrySummary.placement.endProblems.join('; ');
+        }
+        if(stageControl && telemetrySummary.stageHooks && 'reason' in telemetrySummary.stageHooks &&
+          (cellStatus.status==='complete'||cellStatus.status==='invalid')) {
+          cellStatus.status='invalid';
+          diagnosticError=cellStatus.reason=telemetrySummary.stageHooks.reason;
         }
         cellStatus.telemetryFailures=telemetrySummary.failures.length;
         if(cellStatus.telemetryFailures) console.error(`${scope}: ${id} recorded ${cellStatus.telemetryFailures} telemetry issues`);

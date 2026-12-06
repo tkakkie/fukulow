@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { bCommit } from './pool-before-after-args.ts';
 import { diagnosticACommit } from './pool-before-after-diagnostic-plan.ts';
+import { diagnosticPlacement } from './pool-before-after-diagnostic-placement.ts';
+import { diagnosticTelemetry } from './pool-before-after-diagnostic-telemetry.ts';
 import { aOnlyStages, commonStages, rawStageLines, stageTelemetry, unmeasuredStages } from './pool-before-after-stage-telemetry.ts';
 
 type StageRow = [number,number,number,number,number[],number,number[],number,number[]];
@@ -78,6 +83,24 @@ test('raw stage artifacts preserve malformed hook lines and omit unrelated Docke
   const raw = ['2026-12-07T00:00:00.000000010Z '+wire(frame(0)),
     '2026-12-07T00:00:01.000000010Z POOL_STAGE_V1 snapshot contention at tick 1'];
   assert.deepEqual(rawStageLines(['unrelated debug',raw[0],'application info',raw[1],''].join('\n')),raw);
+});
+
+test('unhooked controls reject even malformed stage lines from before generator launch', async t => {
+  const dir = mkdtempSync(join(tmpdir(),'pool-stage-control-test-'));
+  t.after(() => rmSync(dir,{recursive:true,force:true}));
+  const log = join(dir,'fixture.log');
+  writeFileSync(join(dir,'docker'), '#!/bin/sh\n[ "$#" -eq 3 ] || exit 1\n/bin/cat "$STAGE_TEST_LOG" >&2\n', {mode:0o700});
+  const finish = () => diagnosticTelemetry(dir,'A',{PATH:dir,STAGE_TEST_LOG:log},diagnosticPlacement(),false)
+    .finish({app:'test-app',launchAt:Date.parse('2026-12-07T00:01:00Z'),stdout:'',stderr:'',
+      stepSeconds:60,duration:71,probe:'dedicated',earlyStop:true});
+  writeFileSync(log,'2026-12-07T00:00:00Z unrelated app log\n');
+  assert.equal((await finish()).stageHooks,undefined);
+  for (const line of [wire(frame(0,'A')),'POOL_STAGE_V1 snapshot contention at tick 0']) {
+    writeFileSync(log,`2026-12-07T00:00:00Z ${line}\n`);
+    const result = await finish();
+    assert.deepEqual(result.stageHooks,{status:'invalid',reason:'Unexpected stage telemetry in unhooked control'});
+    assert.ok(result.failures.some(row => row.source==='Stage hooks'));
+  }
 });
 
 test('A stage presence differs from B and overflow percentiles are open-ended', () => {

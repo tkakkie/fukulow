@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { extractStageArchive, stagePatches, verifyStagePatch } from './pool-before-after-stage-patches.ts';
+import { extractStageArchive, poolRepositoryRoot, stagePatches, verifyStagePatch } from './pool-before-after-stage-patches.ts';
 import { aOnlyStages, commonStages } from './pool-before-after-stage-telemetry.ts';
 
 const arms = ['A','B'] as const;
@@ -23,7 +23,7 @@ for (const arm of arms) {
 
 test('stage patches apply cleanly to the pinned git archives using the same recorder and wire schema', t => {
   const unavailable = arms.filter(arm => {
-    const result = spawnSync('git',['cat-file','-t',stagePatches[arm].commit],{encoding:'utf8'});
+    const result = spawnSync('git',['cat-file','-t',stagePatches[arm].commit],{cwd:poolRepositoryRoot,encoding:'utf8'});
     if (result.status===128 && /could not get object info/i.test(result.stderr)) return true;
     assert.equal(result.status,0,result.stderr);
     assert.equal(result.stdout.trim(),'commit');

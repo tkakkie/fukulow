@@ -21,7 +21,7 @@ function peaks(samples: Record<string,number>[]) {
   return max;
 }
 
-export function diagnosticTelemetry(dir: string, arm: Arm, env: NodeJS.ProcessEnv, expected: PlacementPlan, stageBuild?: string) {
+export function diagnosticTelemetry(dir: string, arm: Arm, env: NodeJS.ProcessEnv, expected: PlacementPlan, stageBuild?: string | false) {
   const failures = new Map<string,{source:string;reason:string;count:number;firstAt:number;lastAt:number}>();
   function fail(source: string, reason: string) {
     const key = `${source}: ${reason}`;
@@ -145,18 +145,24 @@ export function diagnosticTelemetry(dir: string, arm: Arm, env: NodeJS.ProcessEn
       let stages = summarizeStages(arm);
       let stageHooks: Omit<ReturnType<typeof stageTelemetry> & {status:'valid'},'perSecond'> |
         {status:'invalid';reason:string} | undefined;
-      if (stageBuild) stageHooks = {status:'invalid',reason:'Stage snapshots could not be collected'};
+      const stageControl = stageBuild === false;
+      if (stageBuild !== undefined) stageHooks = {status:'invalid',reason:stageControl
+        ? 'Control app logs could not be checked for stage snapshots' : 'Stage snapshots could not be collected'};
+      const controlRejection = {status:'invalid',reason:'Unexpected stage telemetry in unhooked control'} as const;
       const appLogs = async () => {
-        if (!app || (!launchAt && !stageBuild)) {
+        if (!app || (!launchAt && stageBuild === undefined)) {
           fail('App logs','Generator did not start on an available stack');
           return unavailable;
         }
         // Include a pre-run pool snapshot as a delta baseline. Never write raw Docker output.
         try {
-          const since = launchAt === undefined ? [] : ['--since',new Date(launchAt-2500).toISOString()];
+          const sinceMs = launchAt === undefined ? undefined : launchAt-2500;
+          const since = stageControl || sinceMs === undefined ? [] : ['--since',new Date(sinceMs).toISOString()];
           const log = await exec('docker',['logs','--timestamps',...since,app],
             {env,timeout:15000,maxBuffer:64*1024*1024});
-          if (stageBuild) {
+          if (stageControl) {
+            stageHooks = rawStageLines(log.stdout+'\n'+log.stderr).length ? controlRejection : undefined;
+          } else if (stageBuild) {
             const raw = rawStageLines(log.stdout+'\n'+log.stderr);
             try {
               writeFileSync(join(dir,'stage-snapshots.log'),raw.length ? raw.join('\n')+'\n' : '');
@@ -171,6 +177,7 @@ export function diagnosticTelemetry(dir: string, arm: Arm, env: NodeJS.ProcessEn
             }
           }
           const events = (log.stdout+'\n'+log.stderr).split('\n').flatMap(line => parseAppLog(line,arm) ?? [])
+            .filter(row => !stageControl || sinceMs === undefined || row.at >= sinceMs)
             .sort((a,b) => a.at-b.at);
           write('app-events.jsonl',events,true);
           const {poolSamples,timeoutTimes,eventCounts} = summarizeAppLogs(events);
@@ -196,10 +203,12 @@ export function diagnosticTelemetry(dir: string, arm: Arm, env: NodeJS.ProcessEn
               afterGeneratorExit:timeoutTimes.filter(at => at>(endAt ?? windowEnd)).length,windowStart,windowEnd,
               note:'Observed log events by emission time. Includes background work and has no per-request attribution.'}};
         } catch (error) {
-          if (stageBuild) {
+          if (stageBuild !== undefined) {
             const partial = error as {stdout?:string;stderr?:string};
             const raw = rawStageLines((partial.stdout ?? '')+'\n'+(partial.stderr ?? ''));
-            if (raw.length) {
+            if (stageControl && raw.length) {
+              stageHooks = controlRejection;
+            } else if (raw.length) {
               try { writeFileSync(join(dir,'stage-snapshots.log'),raw.join('\n')+'\n'); }
               catch { fail('stage-snapshots.log','Could not save partial stage snapshots'); }
             }

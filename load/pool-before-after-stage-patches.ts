@@ -3,14 +3,17 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { bCommit } from './pool-before-after-args.ts';
 import { diagnosticACommit } from './pool-before-after-diagnostic-plan.ts';
 import type { Arm } from './pool-before-after-summary.ts';
 
+export const poolRepositoryRoot = fileURLToPath(new URL('../',import.meta.url));
+
 export const stagePatches = {
-  A:{commit:diagnosticACommit,path:'load/pool-stage-cac02bda.patch',sha256:'285911a01ed492b74d87d2bf5931ddaf2a09ffcf6e77154b9ef4c1caa5494ddc'},
-  B:{commit:bCommit,path:'load/pool-stage-956f91e1.patch',sha256:'143739430e6e527551cea84d7354203fb210f8a94fb01510345547fead2fd709'},
+  A:{commit:diagnosticACommit,path:'load/pool-stage-cac02bda.patch',sha256:'4758c02b99f3383f756047ee7d23974d87f255a9375ba5f1d4f344b09daaa675'},
+  B:{commit:bCommit,path:'load/pool-stage-956f91e1.patch',sha256:'b8757527f2e3d1ec3533415abfb8058da83b25de6cd0c9f4fa18b7e02639f87c'},
 } as const;
 
 export function verifyStagePatch(arm: Arm, commit: string, patch: Buffer) {
@@ -25,7 +28,7 @@ export function verifyStagePatch(arm: Arm, commit: string, patch: Buffer) {
 export function extractStageArchive(arm: Arm, commit: string, archive: string, source: string) {
   const patch = readFileSync(new URL(`../${stagePatches[arm].path}`,import.meta.url));
   verifyStagePatch(arm,commit,patch);
-  execFileSync('git',['archive','--format=tar',`--output=${archive}`,commit]);
+  execFileSync('git',['archive','--format=tar',`--output=${resolve(archive)}`,commit],{cwd:poolRepositoryRoot});
   execFileSync('tar',['-xf',archive,'-C',source]);
   const options = {cwd:source,input:patch};
   execFileSync('git',['apply','--check','-'],options);
