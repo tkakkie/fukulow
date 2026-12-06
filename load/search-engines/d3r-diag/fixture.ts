@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { docker, sql } from '../bench.ts';
-import { verifyRls } from '../d3r/rls.ts';
-import { appSessionSettings } from '../manifest.ts';
 import { literal, org } from '../seed.ts';
 import { scopes, type Scope } from './plan.ts';
 import type { Target } from './psql.ts';
+import { verifyAppRls } from './rls.ts';
 
 export type Counters = {driving: number; probes: number; visits: number; selection: number};
 const historicalScopes = {
@@ -92,7 +91,7 @@ export function verifyFixture(fixture: Fixture, inspect = docker, runSql = sql) 
       AND (category LIKE 'Query Tuning%' OR category LIKE 'Resource Usage%'
         OR category LIKE 'Write-Ahead Log%' OR category = 'Autovacuum');`)) as Record<string, string>;
   assert.deepEqual(overrides, {}, 'Unexpected PostgreSQL tuning override');
-  const rls = verifyRls(text => runSql(fixture.container, fixture.database, text, 'fukulow_app'), appSessionSettings);
+  const rls = verifyAppRls(text => runSql(fixture.container, fixture.database, text, 'fukulow_app'));
   const organizations = verifyFixtureScope(fixture, owner);
   const fixtureCounts = JSON.parse(owner(`SELECT json_build_object(
     'termsEstimate', (SELECT reltuples FROM pg_class WHERE oid='public.message_search_terms'::regclass),

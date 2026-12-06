@@ -71,20 +71,27 @@ test('the #1320 Organization check accepts both historical IDs and requires the 
     database(historicalOrganizations)), /Scope base0 differs from #1303/);
 });
 
-test('fixture verification checks the app settings, role and active RLS', () => {
+test('fixture verification requires jit=off as the sole app planner override and checks session, role and RLS', () => {
   const appRole = 'fukulow_app|f|f\n0\n0';
   const tables = Object.fromEntries(searchTables.map(table => [table, [true, true, true]]));
-  function verify({session = appSessionSettings, role = appRole, rls = tables} = {}) {
+  function verify({session = appSessionSettings, role = appRole, rls = tables,
+    planner = {jit: 'off'} as Record<string, string>} = {}) {
     return verifyFixture(fixture, () => 'image-id', (container, database, sql, login) => {
       assert.equal(container, fixture.container);
       assert.equal(database, fixture.database);
       if (login === 'fukulow_app') {
-        if (sql.includes('json_object_agg(name,setting)')) {
+        if (sql.includes('Query Tuning%')) {
+          assert.match(sql, /setting IS DISTINCT FROM boot_val/);
+          const excluded = sql.match(/name NOT IN \(([^)]+)\)/)?.[1].match(/'[^']+'/g);
+          assert.deepEqual(excluded?.map(name => name.slice(1, -1)), Object.keys(appSessionSettings));
+          return JSON.stringify(Object.fromEntries(Object.entries(planner)
+            .filter(([name, setting]) => name !== 'jit' || setting !== 'on')));
+        }
+        if (sql.includes('json_object_agg(name, setting)')) {
           const names = [...sql.matchAll(/'([^']+)'/g)].map(match => match[1]);
           return JSON.stringify(names.length ? Object.fromEntries(Object.entries(session)
             .filter(([name]) => names.includes(name))) : null);
         }
-        if (sql.includes('Query Tuning%')) return '0';
         if (sql.includes('FROM pg_roles')) return role;
         assert.match(sql, /row_security_active/);
         return JSON.stringify(rls);
@@ -102,10 +109,20 @@ test('fixture verification checks the app settings, role and active RLS', () => 
       return '{"termsEstimate":1,"databaseBytes":1}';
     });
   }
-  assert.deepEqual(verify().rls.session.settings, appSessionSettings);
+  assert.deepEqual(verify().rls, {
+    session: {settings: appSessionSettings, plannerOverrides: {jit: 'off'}}, role: appRole, tables,
+  });
+  const rejected: Record<string, string>[] = [{}, {jit: 'on'}, {jit: 'unexpected'},
+    {jit: 'off', enable_seqscan: 'off'}];
+  for (const planner of rejected) {
+    assert.throws(() => verify({planner}), /Expected jit=off as the only app planner override/);
+  }
   assert.throws(() => verify({session: {...appSessionSettings, statement_timeout: '0'}}), /Frozen session settings mismatch/);
-  assert.throws(() => verify({role: 'fukulow_app|f|t\n0\n0'}), /app role or RLS settings differ/);
-  assert.throws(() => verify({rls: {...tables, messages: [true, true, false]}}), /app role or RLS settings differ/);
+  for (const role of ['postgres|f|f\n0\n0', 'fukulow_app|t|f\n0\n0', 'fukulow_app|f|t\n0\n0',
+    'fukulow_app|f|f\n1\n0', 'fukulow_app|f|f\n0\n1']) {
+    assert.throws(() => verify({role}), /app role settings differ/);
+  }
+  assert.throws(() => verify({rls: {...tables, messages: [true, true, false]}}), /app table RLS settings differ/);
 });
 
 test('fixture dimensions count all Messages and only the 224 scoped Channels', () => {
