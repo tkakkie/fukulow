@@ -26,7 +26,7 @@ export function armStack(arm: Arm, build: ReturnType<typeof buildReplayArm>, sou
     project: runId, id: arm, source, image: build.image, privateDir: dir, burst: 10, refill: 1, port: '0',
     dbOptions: ['-c', 'log_checkpoints=' + database.logCheckpoints,
       '-c', 'log_autovacuum_min_duration=' + database.logAutovacuumMinDurationMs,
-      '-c', 'log_timezone=UTC', '-c', 'log_line_prefix=%m [%p] '],
+      '-c', 'log_timezone=UTC', '-c', 'log_line_prefix=%m [%p] [%u@%d] ', '-c', 'log_parameter_max_length=0'],
     appEnvironment: {
       FUKULOW_RECEIPT_PURGE_MEASUREMENT: prepare ? '1' : '0',
       FUKULOW_RECEIPT_PURGE_DATABASE_URL: `postgres://${roles.purger}:${password}@db:5432/fukulow`,

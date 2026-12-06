@@ -55,3 +55,31 @@ export async function withReplayTraffic<T>(stack: Stack, arm: Arm, fixture: Repl
   if (unit.surface === 'websocket') return withSockets(stack.base, fixture, readers, 2, readerTraffic);
   return readerTraffic();
 }
+
+// Serial requests give each log interval a single page, with WebSocket handshakes outside the markers.
+export async function withSerialReplayPages(stack: Stack, arm: Arm, fixture: ReplayFixture, unit: ReplayUnit,
+  cohort: number, visit: (read: () => PageRead | Promise<PageRead>) => Promise<void>) {
+  const { readers, discardedWarmupsPerReaderPerBlock: offset, timedRequestsPerBlock: count } = config.replay;
+  if (unit.surface === 'shared-refill') {
+    const refill = refillProbe(stack, arm, fixture, unit.page(0, offset));
+    for (let i = 0; i < count; i++) await visit(refill.probe);
+    return;
+  }
+  const readerIds = Array.from({ length: readers }, (_, lane) => cohort * readers + lane);
+  const run = async (sockets?: WebSocket[][]) => {
+    for (const [lane, reader] of readerIds.entries()) {
+      for (let i = offset; i < offset + count / readers; i++) {
+        const page = unit.page(lane, i);
+        await visit(async () => {
+          if (!sockets) return readRest(stack.base, fixture, page, reader, false);
+          const socket = sockets[lane][i % sockets[lane].length];
+          const result = await readSocket(socket, fixture, page, false);
+          if (!incompleteRequest(result.outcome)) unsubscribe(socket, page.channel.id);
+          return result;
+        });
+      }
+    }
+  };
+  if (unit.surface === 'websocket') await withSockets(stack.base, fixture, readerIds, 2, run);
+  else await run();
+}

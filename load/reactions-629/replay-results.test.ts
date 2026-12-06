@@ -23,5 +23,16 @@ test('cell a uses observed statement counts and requires independent round-trip 
   const [result] = replayResults([input]);
   assert.equal(result.A.statementsPerPage, 5);
   assert.equal(result.B.statementsPerPage, 6);
-  assert.deepEqual(result.verdict, { status: 'INVALID', missing: ['roundTripsPerPage'], failed: ['statementsPerPage'] });
+  assert.deepEqual(result.verdict, { status: 'INVALID', missing: ['protocolStepsPerRequest'], failed: ['statementsPerPage'] });
+
+  const cached = { parse: 0, bind: 5, execute: 5, simple: 2 };
+  const fresh = { ...cached, parse: 1 };
+  const counts = [fresh, ...Array.from({ length: pages - 1 }, () => cached)];
+  const matched: Result = { ...input, blocks: { A: blocks(5), B: blocks(5) }, protocolRequests: { A: counts, B: counts } };
+  assert.equal(replayResults([matched])[0].verdict.status, 'PASS');
+  assert.deepEqual(replayResults([{ ...input, protocolRequests: matched.protocolRequests }])[0].verdict,
+    { status: 'FAIL', missing: [], failed: ['statementsPerPage'] });
+  const reordered = [...counts.slice(1), fresh];
+  assert.deepEqual(replayResults([{ ...matched, protocolRequests: { A: counts, B: reordered } }])[0].verdict,
+    { status: 'INVALID', missing: [], failed: ['protocolStepsPerRequest'] });
 });

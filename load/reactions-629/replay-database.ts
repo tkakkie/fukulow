@@ -27,11 +27,14 @@ export function replayDatabase(
       !/^[a-z_][a-z0-9_]*$/.test(url.username) || !/^[a-z_][a-z0-9_]*$/.test(observer)) {
     throw new Error('Cannot identify the pinned arm database on its Compose network');
   }
+  const name = url.pathname.slice(1);
+  const psqlArgs = ['exec', '-i', db.Id, 'psql', '-XqAt', '-w',
+    '-v', 'ON_ERROR_STOP=1', '-h', '/var/run/postgresql', '-U', observer, '-d', name];
   return {
+    name, psqlArgs,
     app: app.Id,
     db: db.Id,
     roles: { api: url.username, purger, refill },
-    sql: (query: string) => command('docker', ['exec', '-i', db.Id, 'psql', '-XqAt', '-w',
-      '-v', 'ON_ERROR_STOP=1', '-h', '/var/run/postgresql', '-U', observer, '-d', url.pathname.slice(1)], query),
+    sql: (query: string) => command('docker', psqlArgs, query),
   };
 }

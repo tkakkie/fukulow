@@ -18,6 +18,7 @@ const observed = observation('B');
 test('rechecks app identity and start time before timing and when judging the bracket', async t => {
   let running = { id, image, startedAt, running: true };
   let completed = false;
+  let durationLogging = '-1';
   mockArmRuntime(t, (args, sql) => {
     if (args[0] === 'container') {
       if (args[3] !== '{{json .}}') {
@@ -33,6 +34,7 @@ test('rechecks app identity and start time before timing and when judging the br
       return binarySha256 + '  /proc/1/exe';
     }
     assert.equal(args[2], db.Id);
+    if (sql.trim() === 'SHOW log_min_duration_statement;') return durationLogging;
     if (sql.includes("'privileged'")) return JSON.stringify({ ...observed, privileged: true });
 
     return JSON.stringify({
@@ -55,6 +57,13 @@ test('rechecks app identity and start time before timing and when judging the br
   completed = true;
   const after = block.after({});
   assert.equal(block.judge('rest-50', 1, before, after).status, 'PASS');
+
+  for (const setting of ['0', '10ms', '']) {
+    durationLogging = setting;
+    assert.throws(() => block.before('rest-50', {}), /duration logging must be off/);
+    assert.throws(() => block.after({}), /duration logging must be off/);
+  }
+  durationLogging = '-1';
 
   for (const change of [{ startedAt: '2026-12-06T00:01:00Z' }, { id: 'e'.repeat(64) }]) {
     running = { id, image, startedAt, running: true, ...change };

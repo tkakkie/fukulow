@@ -5,6 +5,7 @@ import { runPreflight, type RecordEvidence, type ReplayArm } from './replay-cali
 import { replayPoints, replayUnitCount, replayUnits } from './replay-schedule.ts';
 import { readPage } from './replay-traffic.ts';
 import { timedBlock, type BlockResult } from './timed-block.ts';
+import { replayProtocol } from './replay-protocol.ts';
 import { replayResults, type Result } from './replay-results.ts';
 
 export async function runReplayPoint(arms: Record<Arm, ReplayArm>, save: RecordEvidence, signal?: AbortSignal): Promise<Result[]> {
@@ -43,11 +44,20 @@ export async function runReplayPoint(arms: Record<Arm, ReplayArm>, save: RecordE
           samples.push((await readTimeline(stack.base, fixture, channel, reader, true))!);
         return samples;
       };
+      preflight.A.assertLoggingOff();
       const raw = (await Promise.all(Array.from({ length: config.replay.readers }, (_, i) => lane(i)))).flat();
+      preflight.A.assertLoggingOff();
       save(unit.label + '-timeline', raw);
       timeline.set(channel, quantiles(raw).p95);
     }
     results.push({ cell, reactors, label: unit.label, surface: unit.surface, blocks, timelineP95Ms: timeline.get(channel)! });
+  }
+  // Collect protocol evidence after both arms finish timing, before either stack is torn down.
+  if (arms.A.cell === 'a') {
+    signal?.throwIfAborted();
+    const B = await replayProtocol(arms.B, units.B, save, signal);
+    const A = await replayProtocol(arms.A, units.A, save, signal);
+    for (const [index, row] of results.entries()) row.protocolRequests = { A: A[index], B: B[index] };
   }
   return results;
 }

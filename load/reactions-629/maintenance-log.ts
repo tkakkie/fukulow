@@ -4,11 +4,11 @@ import { judgeMaintenance } from './maintenance.ts';
 
 const exec = promisify(execFile);
 type Intervals = NonNullable<Parameters<typeof judgeMaintenance>[2]>;
-const timestamp = /^(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d\.\d+) UTC \[(\d+)\] LOG:\s+(.*)$/;
+const timestamp = /^(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d\.\d+) UTC \[(\d+)\] (?:\[[^\]]*\] )?LOG:\s+(.*)$/;
 const automaticMaintenance = /^automatic (?:(?:aggressive )?(vacuum)(?: to prevent wraparound)?|(analyze)) of table/;
 
-export async function containerLogs(container: string) {
-  const { stdout, stderr } = await exec('docker', ['logs', container], { maxBuffer: 32 * 1024 * 1024, timeout: 20000 });
+export async function containerLogs(container: string, since?: string) {
+  const { stdout, stderr } = await exec('docker', ['logs', ...(since ? ['--since', since] : []), container], { maxBuffer: 32 * 1024 * 1024, timeout: 20000 });
   return stdout + stderr;
 }
 
@@ -22,6 +22,7 @@ export function maintenanceIntervals(log: string): Intervals | null {
     const parsed = timestamp.exec(line);
     if (!parsed) continue;
     const [, day, time, pid, message] = parsed;
+    if (message.startsWith('duration:')) continue;
     const endMs = Date.parse(day + 'T' + time + 'Z');
     if (!Number.isFinite(endMs)) return null;
     usable = true;

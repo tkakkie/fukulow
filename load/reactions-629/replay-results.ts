@@ -2,12 +2,13 @@ import { judgeBudgets } from './budgets.ts';
 import { config, type Arm, type Cell, type Surface } from './config.ts';
 import { judgeLatency } from './latency.ts';
 import { observedStatementsPerPage, poolStatementBuffers } from './statement-bracket.ts';
+import type { ProtocolSteps } from './protocol-log.ts';
 import type { BlockResult } from './timed-block.ts';
 
 export type Result = {
   cell: Cell; reactors: number; label: string; surface: Surface; blocks: Record<Arm, BlockResult[]>;
   timelineP95Ms: number;
-  roundTripsPerPage?: Record<Arm, number>;
+  protocolRequests?: Record<Arm, readonly ProtocolSteps[] | null>;
 };
 
 export function replayResults(results: readonly Result[]) {
@@ -21,13 +22,12 @@ export function replayResults(results: readonly Result[]) {
         p50: latency.arms?.[arm].p50 ?? NaN, p95: latency.arms?.[arm].p95 ?? NaN,
         buffersPerPage: poolStatementBuffers(statements) ?? NaN,
         statementsPerPage: observedStatementsPerPage(statements) ?? NaN,
-        roundTripsPerPage: row.roundTripsPerPage?.[arm] ?? NaN,
       };
     };
     const status = latency.status === 'INVALID' || blocks.some(block =>
       block.maintenance.status !== 'PASS' || block.requests.status !== 'PASS' || block.statements.status !== 'PASS') ? 'INVALID' : 'VALID';
     return { cell: row.cell, reactors: row.reactors, label: row.label, surface: row.surface,
-      latency, status, A: costs('A'), B: costs('B'),
+      latency, status, protocolRequests: row.protocolRequests, A: costs('A'), B: costs('B'),
       evidence: {
         timelineP95Ms: row.timelineP95Ms, timelineReaders: config.replay.readers,
         http5xx: blocks.flatMap(block => block.samples).filter(({ outcome }) =>
@@ -58,6 +58,7 @@ export function replayResults(results: readonly Result[]) {
         return small?.status === 'VALID' && medium?.status === 'VALID' && large?.status === 'VALID'
           ? judgeBudgets({ cell, reactors200: small.A, reactors2000: medium.A, reactors20000: large.A }, evidence) : invalid;
       }
+      if (cell === 'a') return judgeBudgets({ cell, A, B, protocolRequests: row.protocolRequests }, evidence);
       return judgeBudgets({ cell, A, B }, evidence);
     })();
     return { cell, reactors, label, surface, evidence, A, B, latency: row.latency, expandedB, verdict };

@@ -54,9 +54,13 @@ role. Calibration and timed replay require distinct observer, API, refill
 and purger roles. D6 stacks enable `FUKULOW_RECEIPT_PURGE_MEASUREMENT=1`
 to record purge visit outcomes on both arms.
 
-Cell a reports observed target and support statement calls per page from the
-timed block snapshots. Round-trip evidence is still missing because statement
-statistics do not record PostgreSQL protocol exchanges.
+Cell a combines target and support statement calls per page from timed snapshots
+with per-request PostgreSQL protocol counts from one serialized pass of the
+same request schedule on each arm. The pass runs after timing, with statement
+duration logging enabled and verified for capture, then reset and verified.
+WebSocket handshakes and shared-refill SQL preparation are outside the page
+counts. The evidence records Parse, Bind, Execute and simple Query separately.
+Missing, unparseable or mismatched protocol evidence makes cell a INVALID.
 Before each shared-refill block, an untimed pass runs the same statements for
 the block's cursor and subscriber set. The harness checks the rows and hydration
 and records their SHA-256 checksum with the cursor outside the observer bracket.
