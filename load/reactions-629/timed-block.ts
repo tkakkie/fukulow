@@ -12,7 +12,7 @@ import { judgeRequests } from './requests.ts';
 import type { SnapshotRead } from './statement-observer.ts';
 import type { MacStability } from './mac-stability.ts';
 import { assertSessionWindow } from './session-window.ts';
-import { waitForQuietHost, type HostEvidence, type RecordHostEvidence } from './quiet-wait.ts';
+import { captureAfter, waitForQuietHost, type HostEvidence, type RecordHostEvidence } from './quiet-wait.ts';
 
 type Preflight = Awaited<ReturnType<typeof runPreflight>>;
 
@@ -64,20 +64,27 @@ export async function timedBlock(input: ReplayArm, unit: ReplayUnit, cohort: num
       samples = pages;
       requests = judgeRequests(pages.map(page => page.outcome));
     }
-    const post = host.capture();
-    if (hostEvidence) saveHost({ ...hostEvidence, after: post, sessionWindowOverrun });
-    else save('host', { before: [], after: post, sessionWindowOverrun, timeOriginMs: performance.timeOrigin });
-    const rawLog = await containerLogs(stack.db);
-    const maintenance = judgeBracketMaintenance(unit.surface, maintenanceIntervals(rawLog), before, after);
-    const checked = before && after ? preflight.judge(unit.surface, samples.length, before, after)
-      : { status: 'INVALID' as const, reason: 'timed bracket did not run' };
-    const statements = checked.status === 'PASS' && sessionWindowOverrun
-      ? { status: 'INVALID' as const, reason: 'WebSocket replay crossed its Session recheck window' } : checked;
-    save('samples', samples);
-    save('bracket', { startMs, endMs, before, after, maintenance, statements, requests });
-    save('postgres-log', rawLog);
-    if (!post.quiet) throw new Error('Mac was outside preregistered limits at block end');
-    return { requests, maintenance, statements, samples };
+    let rawLog: string | undefined;
+    let maintenance: ReturnType<typeof judgeBracketMaintenance> | undefined;
+    let statements: ReturnType<Preflight['judge']> | undefined;
+    try {
+      const post = await captureAfter(host, evidence => {
+        if (hostEvidence) saveHost({ ...hostEvidence, ...evidence, sessionWindowOverrun });
+        else save('host', { before: [], ...evidence, sessionWindowOverrun, timeOriginMs: performance.timeOrigin });
+      }, signal);
+      rawLog = await containerLogs(stack.db);
+      maintenance = judgeBracketMaintenance(unit.surface, maintenanceIntervals(rawLog), before, after);
+      const checked = before && after ? preflight.judge(unit.surface, samples.length, before, after)
+        : { status: 'INVALID' as const, reason: 'timed bracket did not run' };
+      statements = checked.status === 'PASS' && sessionWindowOverrun
+        ? { status: 'INVALID', reason: 'WebSocket replay crossed its Session recheck window' } : checked;
+      if (!post.quiet) throw new Error('Mac was outside preregistered limits at block end');
+      return { requests, maintenance, statements, samples };
+    } finally {
+      save('samples', samples);
+      save('bracket', { startMs, endMs, before, after, maintenance, statements, requests });
+      if (rawLog !== undefined) save('postgres-log', rawLog);
+    }
   });
 }
 

@@ -1,25 +1,29 @@
 import { setTimeout as delay } from 'node:timers/promises';
+import { commandBudget, observationFailure, type CommandBudget } from './bounded-exec.ts';
 import { config } from './config.ts';
 import type { MacStability } from './mac-stability.ts';
 import { nextSessionWindow, waitForSessionWindow, type SessionWindow } from './session-window.ts';
 
-type MacSample = ReturnType<MacStability['capture']>;
+type MacSample = Awaited<ReturnType<MacStability['capture']>>;
+type ObservationFailure = ReturnType<typeof observationFailure>;
 export type HostEvidence = {
   before: MacSample[];
   quietWait: {
     startedAtMs: number; endedAtMs: number; durationMs: number;
     nonQuietSamples: number; boundHit: boolean; sessionWindowRealignments: number;
+    failure?: ObservationFailure;
   };
   sessionWindow?: SessionWindow;
   timeOriginMs: number;
   after?: MacSample;
+  afterFailure?: ObservationFailure;
   sessionWindowOverrun?: boolean;
 };
 export type RecordHostEvidence = (evidence: HostEvidence) => void;
 
 type QuietWaitOptions = {
   signal?: AbortSignal;
-  sessionRecheckCalls?: () => number;
+  sessionRecheckCalls?: (budget: CommandBudget) => number | Promise<number>;
   failureMessage?: string;
 };
 
@@ -30,8 +34,10 @@ export async function waitForQuietHost(host: MacStability, saveHost: RecordHostE
   clock = { now: () => performance.now(), delay: (ms: number): Promise<void> => delay(ms, undefined, { signal }) }) {
   const startedAt = clock.now();
   const deadline = startedAt + maxQuietWaitMs;
+  const budget = { deadline, now: clock.now, signal };
   const before: MacSample[] = [];
   let boundHit = false;
+  let failure: ObservationFailure | undefined;
   let sessionWindow: SessionWindow | undefined;
   let sessionWindowRealignments = 0;
   let nextSampleAt = startedAt;
@@ -50,9 +56,9 @@ export async function waitForQuietHost(host: MacStability, saveHost: RecordHostE
       check();
     },
   };
-  const observe = sessionRecheckCalls && (() => nextSessionWindow(() => {
+  const observe = sessionRecheckCalls && (() => nextSessionWindow(async () => {
     check();
-    const calls = sessionRecheckCalls();
+    const calls = await sessionRecheckCalls(budget);
     check();
     return calls;
   }, signal, boundedClock));
@@ -62,7 +68,7 @@ export async function waitForQuietHost(host: MacStability, saveHost: RecordHostE
       while (clock.now() < nextSampleAt) await boundedClock.delay(Math.ceil(nextSampleAt - clock.now()));
       check();
       if (latestSampleAt !== undefined && clock.now() > latestSampleAt) break;
-      const sample = host.capture();
+      const sample = await host.capture(budget);
       before.push(sample);
       nextSampleAt = clock.now() + quietSampleSpacingMs;
       check();
@@ -91,14 +97,32 @@ export async function waitForQuietHost(host: MacStability, saveHost: RecordHostE
       sessionWindowRealignments++;
       sessionWindow = await observe?.();
     }
+  } catch (error) {
+    failure = observationFailure(error, signal, boundHit);
+    boundHit = failure.kind === 'timeout';
+    throw error;
   } finally {
     const endedAt = clock.now();
     const timeOriginMs = performance.timeOrigin;
     evidence = { before, sessionWindow, timeOriginMs, quietWait: {
       startedAtMs: timeOriginMs + startedAt, endedAtMs: timeOriginMs + endedAt, durationMs: endedAt - startedAt,
       nonQuietSamples: before.filter(sample => !sample.quiet).length, boundHit, sessionWindowRealignments,
+      ...(failure && { failure }),
     } };
     saveHost(evidence);
   }
   return evidence;
+}
+
+export async function captureAfter(host: MacStability,
+  save: (post: Pick<HostEvidence, 'after' | 'afterFailure'>) => void, signal?: AbortSignal) {
+  let after: MacSample;
+  try {
+    after = await host.capture(commandBudget(signal));
+  } catch (error) {
+    save({ afterFailure: observationFailure(error, signal) });
+    throw error;
+  }
+  save({ after });
+  return after;
 }

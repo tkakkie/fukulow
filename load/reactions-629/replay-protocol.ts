@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { commandBudget } from './bounded-exec.ts';
 import { config } from './config.ts';
 import { containerLogs } from './maintenance-log.ts';
 import { protocolRequestCounts, type ProtocolSteps } from './protocol-log.ts';
@@ -17,7 +18,10 @@ import { readStatementObservation } from './statement-observer.ts';
 export async function replayProtocol(input: ReplayArm, units: readonly ReplayUnit[], save: RecordEvidence, signal?: AbortSignal) {
   const { stack, arm, fixture } = input;
   const database = replayDatabase(stack, roles.observer, roles.refill, roles.purger);
-  const calls = () => sessionRecheckCalls(readStatementObservation(database.sql, database.roles));
+  const calls = async () => {
+    const budget = commandBudget(signal);
+    return sessionRecheckCalls(await readStatementObservation(query => database.sqlWithin(query, budget), database.roles));
+  };
   return withProtocolLogging(database.sql, async () => {
     const evidence: (ProtocolSteps[] | null)[] = [];
     for (const [index, unit] of units.entries()) {
@@ -59,13 +63,13 @@ export async function replayProtocol(input: ReplayArm, units: readonly ReplayUni
           steps.push(...measured);
         });
       } catch (error) {
-        signal?.throwIfAborted();
         reason = error instanceof Error && !('stderr' in error) ? error.message : 'Protocol evidence capture failed';
       }
       const counts = !reason && steps.length === expected ? steps : null;
       evidence.push(counts);
       save(name, { requests: batches.reduce((sum, batch) => sum + batch.requests, 0), expected, counts, reason,
         batches, timeOriginMs: performance.timeOrigin });
+      signal?.throwIfAborted();
     }
     return evidence;
   });

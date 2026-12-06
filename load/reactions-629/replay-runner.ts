@@ -1,5 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { quantiles } from '../sql-probes/515-replay/measure.ts';
+import { commandBudget, observationFailure } from './bounded-exec.ts';
 import { config, type Arm } from './config.ts';
 import { readTimeline } from './http-replay.ts';
 import { runPreflight, type RecordEvidence, type ReplayArm } from './replay-calibration.ts';
@@ -9,7 +10,7 @@ import { timedBlock, type BlockResult } from './timed-block.ts';
 import { replayProtocol } from './replay-protocol.ts';
 import { macStability } from './mac-stability.ts';
 import { quietWaitEntry, replayResults, summarizeQuietWaits, type Result } from './replay-results.ts';
-import { waitForQuietHost, type HostEvidence } from './quiet-wait.ts';
+import { captureAfter, waitForQuietHost, type HostEvidence } from './quiet-wait.ts';
 
 type QuietWaitKind = 'blocks' | 'timelineProbes';
 type RecordQuietWait = (kind: QuietWaitKind, file: string, evidence: HostEvidence) => void;
@@ -26,7 +27,10 @@ async function runReplayPoint(arms: Record<Arm, ReplayArm>, save: RecordEvidence
     return runPreflight(input, (name, value) => save(`${arm}-${name}`, value), false);
   };
   const preflight = { B: await prepare('B'), A: await prepare('A') };
-  const host = macStability([arms.A.stack, arms.B.stack]);
+  const host = await macStability([arms.A.stack, arms.B.stack], commandBudget(signal)).catch(error => {
+    save('host-initial', { failure: observationFailure(error, signal) });
+    throw error;
+  });
   const saveHost = (kind: QuietWaitKind, file: string) => (evidence: HostEvidence) => {
     recordQuietWait(kind, file, evidence);
     save(file, evidence);
@@ -68,8 +72,7 @@ async function runReplayPoint(arms: Record<Arm, ReplayArm>, save: RecordEvidence
       const raw = (await Promise.all(Array.from({ length: readers }, (_, i) => lane(i)))).flat();
       preflight.A.assertLoggingOff();
       save(unit.label + '-timeline', raw);
-      const post = host.capture();
-      saveTimelineHost({ ...hostEvidence, after: post });
+      const post = await captureAfter(host, evidence => saveTimelineHost({ ...hostEvidence, ...evidence }), signal);
       if (!post.quiet) throw new Error('Mac was outside preregistered limits at timeline end');
       timeline.set(channel, quantiles(raw).p95);
       await delay(config.replay.stabilization.cooldownMs, undefined, { signal });

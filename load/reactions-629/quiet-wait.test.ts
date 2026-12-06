@@ -15,7 +15,7 @@ const spotlight = { pid: 42, cpu: 35, command: 'mds' };
 
 function fakeMac(read: () => number, isQuiet: (at: number) => boolean): MacStability {
   return {
-    capture() {
+    async capture() {
       const at = read();
       const quiet = isQuiet(at);
       return {

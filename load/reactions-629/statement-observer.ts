@@ -11,14 +11,18 @@ export type StatementObservation = Readonly<{
 }>;
 
 export type ObserverSql = (sql: string) => string;
+type AsyncObserverSql = (sql: string) => Promise<string>;
+type ObserverRoles = { api: string; refill: string; purger: string };
 
 // Run on the same instance the pinned arm is connected to, using the dedicated observer.
-export function readStatementObservation(sql: ObserverSql, roles: { api: string; refill: string; purger: string }): StatementObservation {
+export function readStatementObservation(sql: ObserverSql, roles: ObserverRoles): StatementObservation;
+export function readStatementObservation(sql: AsyncObserverSql, roles: ObserverRoles): Promise<StatementObservation>;
+export function readStatementObservation(sql: ObserverSql | AsyncObserverSql, roles: ObserverRoles) {
   const role = (name: string) => {
     if (!/^[a-z_][a-z0-9_]*$/.test(name)) throw new Error('Invalid observer role identifier');
     return `'${name}'::regrole::oid::bigint`;
   };
-  const { privileged, ...observation } = JSON.parse(sql(`
+  const raw = sql(`
     SET pg_stat_statements.track = 'none';
     SELECT json_build_object(
       'instance', (pg_control_system()).system_identifier::text || '/' || extract(epoch FROM pg_postmaster_start_time())::text,
@@ -32,7 +36,12 @@ export function readStatementObservation(sql: ObserverSql, roles: { api: string;
         'calls', s.calls, 'query', s.query))
         FROM pg_stat_statements s WHERE s.dbid = d.oid), '[]'::json)
     ) FROM pg_database d WHERE d.datname = current_database();
-  `));
+  `);
+  return typeof raw === 'string' ? parseObservation(raw) : raw.then(parseObservation);
+}
+
+function parseObservation(raw: string): StatementObservation {
+  const { privileged, ...observation } = JSON.parse(raw);
   if (privileged !== true) throw new Error('The observer must be able to read all statement statistics');
   return observation;
 }

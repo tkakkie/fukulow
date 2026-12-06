@@ -1,5 +1,6 @@
 import { availableParallelism, loadavg } from 'node:os';
-import { command, docker, type Stack } from '../slice5/stack.ts';
+import type { Stack } from '../slice5/stack.ts';
+import { boundedExec, type CommandBudget } from './bounded-exec.ts';
 import { config } from './config.ts';
 
 const limits = config.replay.stabilization;
@@ -58,22 +59,23 @@ export function judgeQuietMac(sample: {
     thermalIsNominal(sample.thermal) && sample.dockerPinned && sample.foreignContainers.length === 0;
 }
 
-export function macStability(stacks: readonly Pick<Stack, 'app' | 'db'>[]) {
+export async function macStability(stacks: readonly Pick<Stack, 'app' | 'db'>[], initialBudget: CommandBudget) {
   const known = new Set(stacks.flatMap(stack => [stack.app.slice(0, 12), stack.db.slice(0, 12)]));
-  const readDockerInfo = () => JSON.parse(docker('info', '--format',
-    '{"NCPU":{{.NCPU}},"MemTotal":{{.MemTotal}},"OperatingSystem":{{json .OperatingSystem}}}'));
-  const initial = readDockerInfo();
-  const capture = () => {
+  const readDockerInfo = async (budget: CommandBudget) => JSON.parse(await boundedExec('docker', ['info', '--format',
+    '{"NCPU":{{.NCPU}},"MemTotal":{{.MemTotal}},"OperatingSystem":{{json .OperatingSystem}}}'], budget));
+  const initial = await readDockerInfo(initialBudget);
+  const capture = async (budget: CommandBudget) => {
     const at = Date.now();
-    const dockerInfo = readDockerInfo();
-    const running = docker('ps', '--no-trunc', '--format', '{{.ID}}');
+    const dockerInfo = await readDockerInfo(budget);
+    const running = await boundedExec('docker', ['ps', '--no-trunc', '--format', '{{.ID}}'], budget);
     const runningIds = running ? running.split('\n').map(id => id.slice(0, 12)) : [];
     const foreignContainers = runningIds.filter(id => !known.has(id));
     const missingContainers = [...known].filter(id => !runningIds.includes(id));
     const load = loadavg();
     const hostCpus = availableParallelism();
-    const foreign = foreignProcesses(command('/bin/ps', ['-axww', '-o', 'pid=,ppid=,%cpu=,comm=']), process.pid);
-    const sample = { at, load, hostCpus, loadPerCpu: load[0] / hostCpus, thermal: command('/usr/bin/pmset', ['-g', 'therm']),
+    const foreign = foreignProcesses(await boundedExec('/bin/ps', ['-axww', '-o', 'pid=,ppid=,%cpu=,comm='], budget), process.pid);
+    const thermal = await boundedExec('/usr/bin/pmset', ['-g', 'therm'], budget);
+    const sample = { at, load, hostCpus, loadPerCpu: load[0] / hostCpus, thermal,
       dockerInfo, dockerPinned: dockerIsPinned(initial) && dockerIsPinned(dockerInfo) &&
         initial.MemTotal === dockerInfo.MemTotal, foreignContainers, missingContainers,
       maxForeignProcessCpu: foreign[0]?.cpu ?? 0, totalForeignCpu: foreign.reduce((sum, row) => sum + row.cpu, 0),
@@ -83,4 +85,4 @@ export function macStability(stacks: readonly Pick<Stack, 'app' | 'db'>[]) {
   return { capture };
 }
 
-export type MacStability = ReturnType<typeof macStability>;
+export type MacStability = Awaited<ReturnType<typeof macStability>>;

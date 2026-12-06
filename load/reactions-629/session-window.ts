@@ -13,15 +13,20 @@ const sessionClock = (signal?: AbortSignal) => ({
 // A count delta locates the finished Session query. The tick could have
 // started up to one worker deadline earlier. Wait one deadline for the rest
 // of that pass and close before the earliest possible next tick.
-export async function nextSessionWindow(readCalls: () => number, signal?: AbortSignal,
+export async function nextSessionWindow(readCalls: () => number | Promise<number>, signal?: AbortSignal,
   clock = sessionClock(signal)): Promise<SessionWindow> {
   const started = clock.now();
   let previousRead = started;
-  const original = readCalls();
+  signal?.throwIfAborted();
+  const original = await readCalls();
+  signal?.throwIfAborted();
   while (clock.now() < started + interval + timeout) {
+    signal?.throwIfAborted();
     await clock.delay(poll);
+    signal?.throwIfAborted();
     const readAt = clock.now();
-    const calls = readCalls();
+    const calls = await readCalls();
+    signal?.throwIfAborted();
     if (calls === original) {
       previousRead = readAt;
       continue;
@@ -40,6 +45,7 @@ export async function waitForSessionWindow(window: SessionWindow, signal?: Abort
   while (clock.now() < window.openAt) {
     await clock.delay(Math.ceil(window.openAt - clock.now()));
   }
+  signal?.throwIfAborted();
   assertSessionWindow(window, clock.now());
 }
 

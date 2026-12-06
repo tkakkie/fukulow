@@ -63,12 +63,18 @@ to record purge visit outcomes on both arms.
 - Discard 20 warm-up pages per lane or 80 refill probes per block. Run the
   diagnostic outside timing, settle for two seconds, then sample one second
   apart until three consecutive samples are quiet. The 120 s preparation
-  bound includes settling and any Session window alignment. Hitting it makes
-  the run INVALID. Save every host sample, wait start, end and duration,
-  non-quiet count and whether the bound was hit. Results list the blocks that
+  bound includes settling, all host sample commands and any Session window
+  alignment, including its SQL observations. Each command uses the time left
+  on that bound. A timeout, interruption or command failure makes the run
+  INVALID and saves the samples so far, the failure reason and any affected
+  command. Save wait start, end and duration, non-quiet count and whether the
+  bound was hit. Results list the blocks that
   retried or hit the bound, their count, total and max wait, and the busiest
   foreign process in each non-quiet sample. Sample again at block end and
   cool down for two seconds. The timeline ceiling probe follows the same rules.
+  Initial Docker inspection and each block or timeline end capture have a
+  separate 20 s limit. If an end capture fails, the harness saves the timed
+  samples and any completed bracket.
 - Use a local Docker Desktop VM with 10 vCPUs and a 20 GiB memory allocation.
   Record the daemon's reported CPU count and effective memory. The harness
   requires 19–20 GiB of usable VM memory and the same reported byte count
