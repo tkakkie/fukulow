@@ -80,6 +80,7 @@ export function nodeTransport(base: URL, agent: Agent) {
       const [reply] = await once(req, 'response', { signal });
       req.on('error', error => reply.destroy(error));
       const result = await drain(reply, reply.headers, reply.statusCode ?? null, start, paced, signal);
+      if (!reply.complete) throw new Error('Incomplete HTTP response');
       return { ...result, protocol: reply.httpVersion === '1.1' ? 'http/1.1' : null, socket: socketTrace };
     },
   };

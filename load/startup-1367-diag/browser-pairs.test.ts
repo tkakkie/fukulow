@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { canLaunch } from './browser-deadline.ts';
 import { budget, pairBudget, schedule } from './browser-matrix.ts';
-import { missingPairs, newPairState, visitPair } from './browser-pairs.ts';
+import { missingPairs, newPairState, visitPair, visitScheduledPairs } from './browser-pairs.ts';
 
 const okay = { reads: [], hops: [], failures: [] };
 test('reserve is protected before launching the full pair', () => {
@@ -11,6 +11,26 @@ test('reserve is protected before launching the full pair', () => {
   assert.equal(canLaunch(budget.stopLaunchMs - pairBudget(pair.row), pair), true);
   assert.equal(canLaunch(budget.stopLaunchMs - pairBudget(pair.row) + 1, pair), false);
   assert.equal(canLaunch(budget.stopLaunchMs, pair), false);
+});
+
+test('checkpoints the completed Primary phase when the reserve blocks Secondary', async () => {
+  const pairs = schedule();
+  const secondary = pairs.findIndex(pair => pair.row.phase === 'secondary');
+  const remaining = pairs.slice(secondary - 2, secondary + 1);
+  const state = newPairState();
+  const signal = new AbortController().signal;
+  let elapsed = budget.stopLaunchMs - 3 * pairBudget(remaining[2].row);
+  const checkpoints: number[] = [];
+  const complete = await visitScheduledPairs(remaining, () => elapsed, async (pair, index) => {
+    await visitPair(pair, state, signal, async () => okay, () => {});
+    if (index === 1) elapsed = budget.stopLaunchMs - pairBudget(remaining[2].row) + 1;
+    return true;
+  }, () => checkpoints.push(state.visits.length));
+
+  assert.equal(complete, false);
+  assert.deepEqual(checkpoints, [4]);
+  assert.equal(state.pairs.length, 2);
+  assert.deepEqual(missingPairs(remaining, state.pairs, 'stop-launch-reserve').map(item => item.row), [remaining[2].row.id]);
 });
 
 test('preserves complete pairs and writes one interrupted attempt without replacement', async () => {

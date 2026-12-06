@@ -13,7 +13,7 @@ import { startStartupProxy } from './first-paint-startup-fault.ts'
 import { diagnosticProxy } from './first-paint-startup-diag-proxy.ts'
 import { observeDiagnosticNetwork } from './first-paint-startup-diag-network.ts'
 import { installLongTasks, pageScriptResults, pageTimings, scriptDocument } from './first-paint-startup-diag-page.ts'
-import { browserAttempt, initialNetworkReads, validateBrowserBodies } from './first-paint-startup-diag-attempt.ts'
+import { browserAttempt, initialNetworkReads, validateBrowserBodies, waitForInitialReads } from './first-paint-startup-diag-attempt.ts'
 import { STARTUP_THROTTLE, warmCacheConfirmed } from './first-paint-startup-treatment.ts'
 import { collectRunMetrics, configurePageNetwork, installFirstPaintProbe } from './first-paint.ts'
 
@@ -161,23 +161,26 @@ export const launchWorker: LaunchWorker = async (input, arm, output, signal) => 
         boundaries.captureStart = performance.now()
         warmAtCapture = proxy.diagnosticIdleSockets?.() ?? null
         if (full) {
+          const observationEnded = new AbortController()
           const result = await captureStartupNavigation({
             cdp, page, url, run, output, screenshotPrefix: `diagnostic-${arm}-${run}`,
             proxy, appliedProfile: profileSettings(profile).cdp, observationArm: arm === 'A' ? 'A' : 'A′',
             diagnostic: { label, screenshots: mode !== 'screenshots-off', observe(remainingMs) {
               boundaries.followupTarget = performance.now() + Math.max(0, remainingMs)
               if (remainingMs <= 0) return
+              const followup = AbortSignal.any([signal, observationEnded.signal, AbortSignal.timeout(Math.ceil(remainingMs))])
+              void validateBrowserBodies(network, expected, followup)
+                .then(result => { shapes = result }, () => {})
               void (async () => {
-                shapes = await validateBrowserBodies(network, expected, signal)
-                pageTiming = await bounded(pageTimings(page), AbortSignal.any([signal, AbortSignal.timeout(1500)]))
+                pageTiming = await bounded(pageTimings(page), AbortSignal.any([followup, AbortSignal.timeout(1500)]))
                 // Sample near the cutoff without holding the page open past the rev-5 window.
                 const refreshIn = boundaries.followupTarget - performance.now() - 400
                 if (refreshIn <= 0) return
-                await delay(refreshIn, undefined, { signal })
-                pageTiming = await bounded(pageTimings(page), AbortSignal.any([signal, AbortSignal.timeout(300)]))
+                await delay(refreshIn, undefined, { signal: followup })
+                pageTiming = await bounded(pageTimings(page), AbortSignal.any([followup, AbortSignal.timeout(300)]))
               })().catch(() => {})
             } },
-          })
+          }).finally(() => observationEnded.abort())
           boundaries.captureClosed = performance.now()
           if (!result.reachedTimeline || result.documentStatus !== 200) failures.push('full-timeline-unconfirmed')
           if (!warmCacheConfirmed(result.assets, true)) failures.push('warm-assets-unconfirmed')
@@ -198,10 +201,8 @@ export const launchWorker: LaunchWorker = async (input, arm, output, signal) => 
               await page.waitForFunction('Boolean(window.diagnosticReads)', undefined, { timeout: 6000 })
               script = await pageScriptResults(page)
             }
-            while (!initialNetworkReads(network, expected).every(({ event }) => event && event.end !== null)) {
-              await delay(5, undefined, { signal: compact })
-            }
             if (natural) shapes = await validateBrowserBodies(network, expected, compact)
+            else await waitForInitialReads(network, expected, compact)
             pageTiming = await pageTimings(page)
           })(), compact)
           boundaries.compactCutoff = performance.now()
@@ -231,8 +232,9 @@ export const launchWorker: LaunchWorker = async (input, arm, output, signal) => 
       boundaries.closeEnd = performance.now()
       const { hops, unfinished } = scope.end()
       const loopStats = measureLoop()
-      const result = browserAttempt({ network: observation, page: pageTiming, hops, expected, shapes, script, failures })
-      if (pageTiming?.navigationPath !== path) failures.push('document-route-unconfirmed')
+      const result = browserAttempt({ network: observation, page: pageTiming, hops, expected, shapes, script, failures,
+        document: { path, resolvedPath: full && route === 'root' ? routePath('channel') : undefined },
+      })
       const initial = observation ? initialNetworkReads(observation, expected) : []
       const first = initial[0]?.event
       if (first && initial.some(({ event }) => event && event.start < first.start)) failures.push('account-predecessor-unconfirmed')

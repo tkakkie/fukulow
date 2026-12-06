@@ -55,11 +55,13 @@ export async function pageTimings(page: Page) {
     for (const entry of scope.diagnosticTaskObserver?.takeRecords() ?? []) {
       longTasks?.push({ start: entry.startTime, duration: entry.duration })
     }
-    const timings = [...performance.getEntriesByType('navigation'), ...performance.getEntriesByType('resource')] as PerformanceResourceTiming[]
+    const navigation = performance.getEntriesByType('navigation')
+    const timings = [...navigation, ...performance.getEntriesByType('resource')] as PerformanceResourceTiming[]
     return {
       now: performance.now(), timeOrigin: performance.timeOrigin,
       longTasks: PerformanceObserver.supportedEntryTypes.includes('longtask') ? longTasks ?? null : null,
-      navigationPath: location.pathname,
+      navigationPath: navigation[0]?.name ?? null,
+      resolvedPath: location.pathname,
       resources: timings.map(entry => ({
         path: entry.name, type: entry.initiatorType,
         start: entry.startTime, fetchStart: entry.fetchStart, dnsStart: entry.domainLookupStart, dnsEnd: entry.domainLookupEnd,
@@ -75,7 +77,8 @@ export async function pageTimings(page: Page) {
   })
   const after = performance.now()
   return {
-    ...snapshot, navigationPath: diagnosticPath(snapshot.navigationPath),
+    ...snapshot, navigationPath: snapshot.navigationPath === null ? null : diagnosticPath(snapshot.navigationPath),
+    resolvedPath: diagnosticPath(snapshot.resolvedPath),
     resources: snapshot.resources.map(entry => ({ ...entry, path: diagnosticPath(entry.path) })),
     calibration: { offset: (before + after) / 2 - snapshot.now, uncertainty: (after - before) / 2, before, after },
   }

@@ -1,4 +1,5 @@
 import type { Attempt } from './browser-artifact.ts';
+import { canLaunch } from './browser-deadline.ts';
 import type { Pair } from './browser-matrix.ts';
 import type { Arm } from './plan.ts';
 
@@ -7,6 +8,17 @@ export type PairLog = { row: string; round: number; warmup: boolean; order: read
 export type PairState = { visits: Visit[]; pairs: PairLog[] };
 
 export function newPairState(): PairState { return { visits: [], pairs: [] }; }
+
+export async function visitScheduledPairs(schedule: Pair[], elapsed: () => number,
+  visit: (pair: Pair, index: number) => Promise<boolean>, savePrimary: () => void) {
+  for (const [index, pair] of schedule.entries()) {
+    if (!canLaunch(elapsed(), pair)) return false;
+    const completed = await visit(pair, index);
+    if (!completed) return false;
+    if (pair.row.phase === 'primary' && schedule[index + 1]?.row.phase !== 'primary') savePrimary();
+  }
+  return schedule.length > 0;
+}
 
 export async function visitPair(pair: Pair, state: PairState, signal: AbortSignal,
   navigate: (arm: Arm) => Promise<Attempt>, save: (visit: Visit) => void) {

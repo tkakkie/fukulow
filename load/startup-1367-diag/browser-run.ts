@@ -8,11 +8,11 @@ import { docker, stack, verifyImages } from './stack.ts';
 import { arms, config, label, routes, type Arm, type Route } from './plan.ts';
 import { STARTUP_THROTTLE } from '../../web/scripts/first-paint-startup-treatment.ts';
 import type { BrowserInput, BrowserWorker, LaunchWorker } from './browser-artifact.ts';
-import { bounded, canLaunch } from './browser-deadline.ts';
+import { bounded } from './browser-deadline.ts';
 import { createBrowserOutput, refuseBrowserRun, watchCpu } from './browser-host.ts';
 import { budget, pairBudget, type Pair } from './browser-matrix.ts';
 import { nodeWorker, type NodeWorker } from './browser-node.ts';
-import { newPairState, visitPair } from './browser-pairs.ts';
+import { newPairState, visitPair, visitScheduledPairs } from './browser-pairs.ts';
 import type { FrozenRead } from './browser-reads.ts';
 import { browserMarkdown, browserReport } from './browser-report.ts';
 
@@ -51,7 +51,7 @@ export async function runBrowserDiagnostic(out: string, schedule: Pair[]) {
   const elapsed = () => start === undefined ? null : performance.now() - start;
 
   function writeReport(file: string, reportPhase?: string) {
-    const report = browserReport(schedule, state, reason, reportPhase);
+    const report = browserReport(schedule, state, reportPhase === 'primary' ? 'primary-complete' : reason, reportPhase);
     const metadata = {
       config: { images: config.images, postgres: config.postgres, caddy: config.caddy, fixture: config.seedHash, seed: config.seed,
         rehearsal: config.rehearsal, budget, profile: STARTUP_THROTTLE, bytesPerSecond: config.bytesPerSecond },
@@ -98,7 +98,8 @@ export async function runBrowserDiagnostic(out: string, schedule: Pair[]) {
     const findForeign = await check();
     await waitQuiet(findForeign, note, stop.signal);
     stop.signal.throwIfAborted();
-    ownership = claim(out);
+    const hostClaim = claim(out);
+    ownership = hostClaim;
     if (docker(['ps', '-q'])) throw new Error('Host no longer clear');
     verifyImages();
     const workerModule = '../../web/scripts/first-paint-startup-diag-browser.ts';
@@ -114,7 +115,7 @@ export async function runBrowserDiagnostic(out: string, schedule: Pair[]) {
     const subnet = randomInt(128, 255);
     const block = randomInt(0, 255);
     for (const [i, arm] of arms.entries()) {
-      ownership.assertOwned();
+      hostClaim.assertOwned();
       runSignal.throwIfAborted();
       const local = stack(`fukulow-1367-browser-${uid}-${arm.toLowerCase()}`, arm, `10.${subnet}.${block + i}`, runSignal);
       stacks.set(arm, local);
@@ -155,18 +156,10 @@ export async function runBrowserDiagnostic(out: string, schedule: Pair[]) {
     phase = 'primary';
     reason = 'stop-launch-reserve';
     let run = 0;
-    for (const [index, pair] of schedule.entries()) {
-      if (!canLaunch(elapsed() ?? Infinity, pair)) break;
+    complete = await visitScheduledPairs(schedule, () => elapsed() ?? Infinity, async (pair, index) => {
       runSignal.throwIfAborted();
-      ownership.assertOwned();
-      if (phase !== pair.row.phase) {
-        if (phase === 'primary') {
-          reason = 'primary-complete';
-          writeReport('primary', 'primary');
-        }
-        phase = pair.row.phase;
-        reason = 'stop-launch-reserve';
-      }
+      hostClaim.assertOwned();
+      phase = pair.row.phase;
       const deadline = AbortSignal.any([runSignal, AbortSignal.timeout(pairBudget(pair.row) - 6500)]);
       const timing = new Map<Arm, { start: number; end?: number; load1: number }>();
       const log = await visitPair(pair, state, deadline, async arm => {
@@ -187,16 +180,16 @@ export async function runBrowserDiagnostic(out: string, schedule: Pair[]) {
       raw('pairs.jsonl', { phase, elapsedMs: elapsed(), ...log });
       if (log.reason) {
         reason = log.reason;
-        break;
+        return false;
       }
       if (index === 0) {
         phase = 'replay-preflight';
-        if ((elapsed() ?? Infinity) + 120_000 > budget.stopLaunchMs) break;
+        if ((elapsed() ?? Infinity) + 120_000 > budget.stopLaunchMs) return false;
         await preflight(AbortSignal.any([runSignal, AbortSignal.timeout(120_000)]));
         phase = 'primary';
       }
-      complete = index === schedule.length - 1;
-    }
+      return true;
+    }, () => writeReport('primary', 'primary'));
     if (complete) reason = 'complete';
   } catch {
     reason = stop.signal.aborted ? 'interrupted' :

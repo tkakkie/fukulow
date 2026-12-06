@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises'
 import type { Attempt, Timing } from '../../load/startup-1367-diag/browser-artifact.ts'
 import { channel, org } from '../../load/startup-1367-diag/plan.ts'
 import { validReadShape, type Read } from '../../load/startup-1367-diag/browser-reads.ts'
@@ -13,8 +14,18 @@ export function initialNetworkReads(network: Pick<Network, 'reads'>, reads: Read
   return reads.map(read => ({ read, event: network.reads.find(event => event.path === read.path && event.method === 'GET') }))
 }
 
+export async function waitForInitialReads(network: Pick<Network, 'reads'>, reads: Read[], signal: AbortSignal) {
+  while (true) {
+    signal.throwIfAborted()
+    const initial = initialNetworkReads(network, reads)
+    if (initial.every(({ event }) => event && event.end !== null)) return initial
+    await delay(5, undefined, { signal })
+  }
+}
+
 export async function validateBrowserBodies(network: Network, reads: Read[], signal: AbortSignal) {
-  return new Map(await Promise.all(initialNetworkReads(network, reads).map(async ({ read, event }) => {
+  const initial = await waitForInitialReads(network, reads, signal)
+  return new Map(await Promise.all(initial.map(async ({ read, event }) => {
     const shape = event && event.status === 200 ? await network.body(event, signal)
       .then(body => validReadShape(body, read.name, org, channel), () => null) : null
     return [read.name, shape] as const
@@ -23,10 +34,15 @@ export async function validateBrowserBodies(network: Network, reads: Read[], sig
 
 export function browserAttempt(input: {
   network?: Network; page?: PageTimes; hops: Hop[]; expected: Read[];
+  document: { path: string; resolvedPath?: string };
   shapes?: Awaited<ReturnType<typeof validateBrowserBodies>>; script?: Awaited<ReturnType<typeof pageScriptResults>>;
   failures: string[];
 }): Attempt {
-  const { network, page, hops, expected, shapes, script, failures } = input
+  const { network, page, hops, expected, document, shapes, script, failures } = input
+  if (page?.navigationPath !== document.path) failures.push('document-route-unconfirmed')
+  if (document.resolvedPath !== undefined && page?.resolvedPath !== document.resolvedPath) {
+    failures.push('resolved-route-unconfirmed')
+  }
   const capture = hops.filter(hop => hop.stage === 'capture')
   const proxy = capture.map(hop => ({ method: hop.method, path: hop.path, start: hop.arrival, end: hop.end ?? hop.close, hop }))
   const joins = joinOccurrences(network?.reads.filter(event => !event.fromCache) ?? [], proxy)

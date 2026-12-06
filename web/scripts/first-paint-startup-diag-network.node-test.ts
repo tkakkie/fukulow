@@ -2,8 +2,48 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { test } from 'node:test'
 import type { CDPSession } from '@playwright/test'
+import { initialReads } from '../../load/startup-1367-diag/browser-reads.ts'
+import { channel } from '../../load/startup-1367-diag/plan.ts'
+import { validateBrowserBodies } from './first-paint-startup-diag-attempt.ts'
 import { observeDiagnosticNetwork } from './first-paint-startup-diag-network.ts'
 import { joinOccurrences } from './first-paint-startup-diag-join.ts'
+
+test('Arm A′ body validation waits for L when T has already finished', async () => {
+  const origin = 'https://localhost:4242'
+  const expected = initialReads('Aprime', 'channel').filter(({ name }) => name === 'L' || name === 'T')
+  const bodies = {
+    L: { channel_list: { channels: Array(50).fill({}) }, timeline: null },
+    T: { timeline: { channel_id: channel, page: {}, authors: {} } },
+  }
+  const requested: string[] = []
+  const cdp = Object.assign(new EventEmitter(), {
+    async send(method: string, { requestId }: { requestId: keyof typeof bodies }) {
+      assert.equal(method, 'Network.getResponseBody')
+      requested.push(requestId)
+      return { body: JSON.stringify(bodies[requestId]), base64Encoded: false }
+    },
+  })
+  const network = observeDiagnosticNetwork(cdp as unknown as CDPSession, origin)
+  for (const { name, path } of expected) {
+    cdp.emit('Network.requestWillBeSent', {
+      requestId: name, timestamp: 1, wallTime: 4, request: { url: origin + path, method: 'GET', headers: {} },
+    })
+    cdp.emit('Network.responseReceived', { requestId: name, timestamp: 2, response: {
+      status: 200, protocol: 'h2', connectionId: 1, connectionReused: true, headers: {},
+    } })
+  }
+  const finish = (requestId: string) => cdp.emit('Network.loadingFinished', { requestId, timestamp: 3, encodedDataLength: 10 })
+  finish('T')
+  await assert.rejects(validateBrowserBodies(network, expected, AbortSignal.timeout(20)), { name: 'AbortError' })
+  assert.deepEqual(requested, [])
+
+  const validation = validateBrowserBodies(network, expected, AbortSignal.timeout(1000))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(requested, [])
+  finish('L')
+  assert.deepEqual(await validation, new Map([['L', true], ['T', true]]))
+  assert.deepEqual(requested, ['L', 'T'])
+})
 
 test('CDP extra-info is allowlisted in either event order and payloads never leave the collector', () => {
   const origin = 'https://localhost:4242'

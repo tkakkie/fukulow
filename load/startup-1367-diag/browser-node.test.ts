@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
+import { Agent, IncomingMessage, type ClientRequest } from 'node:http';
+import { Socket } from 'node:net';
 import { test } from 'node:test';
 import { brotliCompressSync, gzipSync } from 'node:zlib';
-import { decodeRead } from './browser-node-http.ts';
+import { decodeRead, nodeTransport } from './browser-node-http.ts';
 import { replayReads } from './browser-node.ts';
 import { initialReads } from './browser-reads.ts';
 
@@ -23,6 +25,28 @@ test('header, encoding, offset and Account predecessor factors change independen
 
 test('decodes chained encodings for validation after drain', async () => {
   assert.deepEqual(await decodeRead(brotliCompressSync(gzipSync(Buffer.from('{"ok":true}'))), 'gzip, br'), { ok: true });
+});
+
+test('direct HTTP rejects an incomplete message even when draining yields parseable JSON', async () => {
+  class IncompleteAgent extends Agent {
+    addRequest(req: ClientRequest) {
+      const reply = new IncomingMessage(new Socket());
+      reply.httpVersion = '1.1';
+      reply.statusCode = 200;
+      queueMicrotask(() => {
+        req.emit('response', reply);
+        reply.push(Buffer.from('{"ok":true}'));
+        reply.push(null);
+      });
+    }
+  }
+  const agent = new IncompleteAgent();
+  const io = nodeTransport(new URL('http://127.0.0.1'), agent);
+  try {
+    await assert.rejects(io.read('/', {}, false, AbortSignal.timeout(1000)), { message: 'Incomplete HTTP response' });
+  } finally {
+    agent.destroy();
+  }
 });
 
 test('paced transport drains the same bytes at the configured body rate', async t => {
