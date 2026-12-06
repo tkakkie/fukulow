@@ -11,7 +11,7 @@ import { cloneCapacity, hostCheck, localDocker } from './host.ts';
 import { measurement } from './measurement.ts';
 import { outputDirectory } from './output.ts';
 import { phaseV } from './phase-v.ts';
-import { cellId, cells, checkPlan, planHashes, schedule, seed } from './plan.ts';
+import { cellId, cells, checkPlan, fixtureLimitations, planHashes, schedule, seed } from './plan.ts';
 import { preflight } from './preflight.ts';
 import { probeProfile } from './probes.ts';
 import { withPsql } from './psql.ts';
@@ -219,7 +219,8 @@ async function main() {
     output.save('status.json', {...status('INVALID'), ...(mode === 'run' ? failedRun : {}), error: message});
     if (mode === 'run') {
       output.save('report.json', {label: notice.label, ...failed,
-        1394: {verdict: failed.issueValidity[1394]}, 1395: {verdict: failed.issueValidity[1395]},
+        1394: {verdict: failed.issueValidity[1394], fixtureLimitations: fixtureLimitations[1394]},
+        1395: {verdict: failed.issueValidity[1395], fixtureLimitations: fixtureLimitations[1395]},
         v4Disposition: v4.status, error: message});
     }
     throw error;

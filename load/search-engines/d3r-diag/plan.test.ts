@@ -2,15 +2,30 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { cellId, cells, checkPlan, order } from './plan.ts';
+import { cellId, cells, checkPlan, coldSelection, margin, order, typical } from './plan.ts';
 
-test('the draft matrix has 58 and 22 cells with exactly four P cells shared', () => {
+test('the amended matrix has 53 and 20 cells with exactly four P cells shared', () => {
   const design = checkPlan();
   assert.equal(design.label, 'DIAGNOSTIC');
-  assert.equal(design.cells.length, 76);
+  assert.equal(design.cells.length, 69);
   assert.deepEqual(design.cells.filter(c => c.p1394 && c.t1395).map(cellId).sort(),
     ['L1-224-V1', 'L1-224-Vf', 'T1-224-V1', 'T1-224-Vf']);
-  assert.deepEqual(design.coldRestartsPerCycle, {P: 76, A: 6, T: 22, selection: 2});
+  assert.deepEqual(design.coldRestartsPerCycle, {P: 69, A: 6, T: 20, selection: 2});
+  assert.deepEqual(design.aliases, {'M-L2': 'T1', 'M-L29': 'L1'});
+  assert.deepEqual(design.cells.filter(c => c.query === 'N-L29').map(cellId).sort(),
+    ['N-L29-1-V1', 'N-L29-20-V1', 'N-L29-224-V1']);
+});
+
+test('the schedule removes retired cells from each original permutation', () => {
+  const retired = ['T5', 'R-L16', 'R-L120'];
+  assert.ok([...typical, ...margin].every(query => !retired.includes(query)));
+  const plan = checkPlan();
+  assert.ok(plan.cells.every(cell => !retired.includes(cell.query)));
+  const ids = plan.cells.map(cellId);
+  const original = [...ids.slice(0, 27), ...['V1', 'Vf', 'V3a', 'V3b', 'V4'].map(variant => `T5-224-${variant}`),
+    ...ids.slice(27), 'R-L16-224-V1', 'R-L120-224-V1', ...coldSelection];
+  assert.deepEqual(plan.permutations.map(cycle => cycle.map(e => e.kind === 'cell' ? cellId(e.cell) : e.query)),
+    order(original).map(cycle => cycle.filter(id => !retired.some(query => id.startsWith(query + '-')))));
 });
 
 test('seeded permutation is reproducible, varies by cycle and covers every cell', () => {

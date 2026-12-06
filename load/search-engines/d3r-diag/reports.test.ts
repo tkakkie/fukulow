@@ -6,6 +6,9 @@ import { cells, type Cell } from './plan.ts';
 import type { CellRun } from './records.ts';
 import { report1394 } from './report-1394.ts';
 import { report1395 } from './report-1395.ts';
+import { stageSCells } from './stage-s-plan.ts';
+
+const fixtureLimitation = 'not representable on the W1 fixture; not verified safe';
 
 function production(cell: Cell, ms: number, gramTotal = 2): CellRun[] {
   const sample: Sample = {ms, wallMs: ms, outcome: 'completed',
@@ -24,19 +27,21 @@ test('D1 judges measured classes after census exclusions and still detects missi
   const runs = cells().filter(cell => cell.query === 'T1' && cell.scope === 224 && ['V1', 'Vf'].includes(cell.variant))
     .flatMap(cell => production(cell, 30));
   const v4 = {status: 'NOT RUN', reason: 'V4 SQL failed'} as const;
-  const excluded = report1394(runs, [], {}, true, ['T2a', 'T2b', 'T3', 'T5'], v4);
+  const excluded = report1394(runs, [], {}, true, ['T2a', 'T2b', 'T3'], v4);
   assert.equal(excluded.verdict, 'keep');
   assert.deepEqual(excluded.d1?.find(row => row.query === 'T3'), {query: 'T3', status: 'excluded by census'});
   assert.deepEqual(excluded.d3d4?.find(row => row.variant === 'V4'), {variant: 'V4', ...v4,
     eligible: false, effective: false, t1WarmReduction: null});
 
-  const missing = report1394(runs, [], {}, true, ['T2a', 'T2b', 'T5'], v4);
+  const missing = report1394(runs, [], {}, true, ['T2a', 'T2b'], v4);
   assert.equal(missing.verdict, 'NOT EVALUATED');
   assert.deepEqual(missing.d1?.find(row => row.query === 'T3'), {query: 'T3', status: 'missing data',
     warmMs: null, coldMs: null, material: false});
 
-  const allExcluded = report1394([], [], {}, true, ['T1', 'T2a', 'T2b', 'T3', 'T5'], v4);
+  const allExcluded = report1394([], [], {}, true, ['T1', 'T2a', 'T2b', 'T3'], v4);
   assert.equal(allExcluded.verdict, 'NOT EVALUATED');
+  assert.deepEqual(excluded.d1?.map(row => row.query), ['T1', 'T2a', 'T2b', 'T3']);
+  assert.deepEqual(excluded.fixtureLimitations, {T5: fixtureLimitation});
 });
 
 test('L254 substitute contributes its actual gram count to the matching risk boundary', () => {
@@ -48,4 +53,15 @@ test('L254 substitute contributes its actual gram count to the matching risk bou
   assert.equal(report.tables.find(row => row.label === 'M-L254')?.gramTotal, 137);
   assert.deepEqual(Array.isArray(report.matching) && report.matching.find(row => row.scope === 224),
     {scope: 224, atRisk: 120, out: 137});
+});
+
+test('fixture limitations never become risk rows or Stage S inputs', () => {
+  const nearMiss = cells().find(c => c.query === 'N-L29' && c.scope === 224)!;
+  const staleRuns = ['R-L16', 'R-L120'].flatMap(query =>
+    production({...nearMiss, query} as unknown as Cell, 30));
+  const report = report1395([...production(nearMiss, 1600, 29), ...staleRuns], true);
+  assert.deepEqual(report.fixtureLimitations, {'R-L16': fixtureLimitation, 'R-L120': fixtureLimitation});
+  assert.deepEqual(report.tables.map(({cell, risk}) => ({cell, risk})), [{cell: 'N-L29-224-V1', risk: 'AT RISK'}]);
+  assert.deepEqual(report.nearMissAndRare, [{label: 'N-L29', scope: 224, risk: 'AT RISK'}]);
+  assert.deepEqual(stageSCells(report.tables).map(cell => cell.query), ['T1', 'L1', 'T4a', 'N-L29']);
 });
