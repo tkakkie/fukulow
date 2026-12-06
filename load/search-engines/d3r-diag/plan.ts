@@ -19,8 +19,8 @@ export type QueryId = typeof typical[number] | typeof margin[number];
 export const anchors = {T1: '開発 API', T2a: 'api', T2b: '開発', T4a: '開発 ticket42',
   L1: 'ProjectAlpha42 buildStatus deployment'} as const;
 export const planHashes = {
-  1394: 'bbd96ea9ba9633a385e5a861ed1ca977966bf6d05c720fc4f6e684b6270f8794',
-  1395: 'e7fddbb2a5e73d7380b48186665d50d0b234ac9088fe7280957014d2f64442fc',
+  1394: '954b283ec7e33be5b518be90818a74e443bd720d9e140f835b9f5b6573c8659e',
+  1395: 'd7bbacfdadb3ab95acca3db670dd41b4aedb38f5e65ea2dcb79775ea6b36b9c3',
 };
 
 export type Cell = { query: QueryId; scope: Scope; variant: Variant; p1394: boolean; t1395: boolean; a: boolean };
