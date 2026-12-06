@@ -42,9 +42,9 @@ export function overlaySQL(arm: Arm, cell: Exclude<Cell, 'a'>, reactors: number,
       SELECT '${org}', '${id}', p.seq, 'reaction', p.message_id, u.id, p.operation_id, e.emoji, true
       FROM reaction_positions p JOIN overlay_members u ON u.n=${cell === 'e' ? `p.seq - ${first} - 1` : 0}
       JOIN overlay_emoji e ON e.n=u.n % ${emojis.length} ORDER BY p.seq;
-    UPDATE messages m SET reactions_version=p.version, deleted=${deleted}
-      FROM (SELECT message_id, count(*) AS version FROM reaction_positions GROUP BY message_id) p
-      WHERE m.organization_id='${org}' AND m.id=p.message_id;
+    UPDATE messages m SET reactions_version=p.version${deleted ? ", deleted=true, body=''" : ''}
+      FROM (SELECT message_id, max(seq) AS version FROM reaction_positions GROUP BY message_id) p
+      WHERE m.organization_id='${org}' AND m.channel_id='${id}' AND m.id=p.message_id;
     ${deleted ? '' : `INSERT INTO message_reactions (organization_id,message_id,member_id,emoji)
       SELECT '${org}', p.message_id, u.id, e.emoji
       FROM (SELECT DISTINCT message_id FROM reaction_positions) p CROSS JOIN overlay_members u
