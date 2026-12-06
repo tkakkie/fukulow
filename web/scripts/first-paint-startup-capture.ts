@@ -1,3 +1,4 @@
+import { labelStartupPng, startupScreenshotSchedule } from './first-paint-startup-diag-shots.ts'
 import { wasmInitDuration } from './first-paint-startup-init.ts'
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -24,6 +25,7 @@ export async function captureStartupNavigation(options: {
   proxy: { beginNavigation(): { beginTeardown(): void; end(): ProxyEvidence } }
   appliedProfile: AppliedProfile
   observationArm?: StartupArm
+  diagnostic?: { label: string; screenshots: boolean; observe: (remainingMs: number) => void }
 }) {
   const { page, cdp } = options
   const requests = observeStartupRequests(page, cdp)
@@ -33,7 +35,8 @@ export async function captureStartupNavigation(options: {
   const fetches = new Map<number, StartupFetch>()
   let wasmInitResolved: number | undefined
   let wsSubscribedMs: number | null = null
-  const shots: Array<ReturnType<typeof screenshot>> = []
+  const shots: Array<Promise<Awaited<ReturnType<typeof screenshot>> | null>> = []
+  const shot = (label: string) => startupScreenshotSchedule(screenshot, label, options.diagnostic?.screenshots ?? true)
   let complete = () => {}
   const completion = new Promise<void>((resolve) => { complete = resolve })
   let finished = false
@@ -65,7 +68,8 @@ export async function captureStartupNavigation(options: {
           timer = setTimeout(() => reject(new Error('Screenshot timed out')), 2_000)
         }),
       ])
-      await writeFile(join(options.output, file), Buffer.from(data, 'base64'))
+      const png = Buffer.from(data, 'base64')
+      await writeFile(join(options.output, file), options.diagnostic ? labelStartupPng(png, options.diagnostic.label) : png)
       return { label, requestedAt, file }
     } catch (error) {
       return { label, requestedAt, file: null, error: String(error) }
@@ -78,7 +82,7 @@ export async function captureStartupNavigation(options: {
     if (finished) return
     finished = true
     metrics.timelineVisibleMs = timeline
-    shots.push(screenshot(timeline === null ? 'cap' : 'timeline'))
+    shots.push(shot(timeline === null ? 'cap' : 'timeline'))
     complete()
   }
 
@@ -113,7 +117,7 @@ export async function captureStartupNavigation(options: {
     }
     const previous = samples.at(-1)?.state
     samples.push({ ...frameSample, atMs: frameSample.timelineVisibleMs ?? frameSample.atMs })
-    if (frameSample.state === 'error' && previous !== 'error') shots.push(screenshot(`error-${++errorFrames}`))
+    if (frameSample.state === 'error' && previous !== 'error') shots.push(shot(`error-${++errorFrames}`))
     if (frameSample.timelineVisibleMs !== null) finish(frameSample.timelineVisibleMs)
   })
   await page.addInitScript(startupScreenScript())
@@ -141,12 +145,12 @@ export async function captureStartupNavigation(options: {
   const navigation = options.proxy.beginNavigation()
   start = now()
   cap = setTimeout(() => finish(null), STARTUP_REACH_CAP_MS)
-  shots.push(delay(1_000).then(() => screenshot('1s')), delay(5_000).then(() => screenshot('5s')))
+  shots.push(delay(1_000).then(() => shot('1s')), delay(5_000).then(() => shot('5s')))
   void page.goto(options.url, { waitUntil: 'commit', timeout: STARTUP_REACH_CAP_MS }).catch((error) => {
     if (!finished && !(error instanceof errors.TimeoutError)) metrics.navigationError = String(error)
   })
   let transport: ProxyEvidence
-  let screenshots: Awaited<typeof shots[number]>[]
+  let screenshots: Array<NonNullable<Awaited<typeof shots[number]>>>
   let timeOrigin: number
   let endMs: number
   let observation: ReturnType<typeof observationAt> | null = null
@@ -157,6 +161,10 @@ export async function captureStartupNavigation(options: {
     timeOrigin = samples[0]?.timeOrigin ?? start
     endMs = metrics.timelineVisibleMs ?? STARTUP_REACH_CAP_MS
     if (options.observationArm) {
+      if (options.diagnostic) {
+        const remainingMs = metrics.timelineVisibleMs === null ? 0 : followupEnd(metrics.timelineVisibleMs) - (now() - timeOrigin)
+        options.diagnostic.observe(remainingMs)
+      }
       observation = metrics.timelineVisibleMs === null ? observationAt(timeOrigin, endMs) :
         await observeAfterTimeline(timeOrigin, metrics.timelineVisibleMs)
     }
@@ -165,7 +173,7 @@ export async function captureStartupNavigation(options: {
       requests.beginTeardown()
       navigation.beginTeardown()
     }
-    screenshots = await Promise.all(shots)
+    screenshots = (await Promise.all(shots)).filter((shot) => shot !== null)
     if (disconnect) throw new Error(disconnect)
   } finally {
     clearTimeout(cap)

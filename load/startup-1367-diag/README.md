@@ -41,3 +41,28 @@ A runs `/me` and one `/startup`. A′ runs `/me`, L (`/startup?timeline=false`) 
 - **Database attribution** follows both timing passes. Statement collection and I/O timing are disabled during replay. The attribution pass enables them in the diagnostic PostgreSQL instances, resets `pg_stat_statements` for each isolated batch, and records 50 serial requests of one type. It reports normalized top-level statements for the app role, including calls, total and mean executor time, rows and shared block I/O time. Whole statements get one category. For example, the Channel-list Unread query includes Topic reads, and tenant setup inside a visibility CTE stays with that visibility statement. The explicit transaction counts come from SQL. Database-wide commit/rollback deltas include implicit transactions, observer transactions and background work, and can lag. A matched idle interval shows the observed floor. Unmatched SQL stays in the “other” bucket. [PostgreSQL 18 pg_stat_statements](https://www.postgresql.org/docs/18/pgstatstatements.html)
 - **Residual** is uninstrumented isolated direct mean TTFB minus attributed DB mean executor time. It can include connection or pool waits, DB round-trip and planning time, SQL result transfer, handler work and JSON serialization. Separate passes, background activity, measurement noise and incomplete SQL attribution can also shift it.
 - **Counterfactual estimate** has two bases, reported in separate rows. The **guarantee-preserving** saving is the measured SQL cost of T’s repeated Session lookup plus one read-only `BEGIN`/tenant/`ROLLBACK` envelope each for that lookup and the separate page transaction. It keeps the pre-barrier visibility check, the snapshot Session recheck, page visibility, the watermark barrier, snapshot consistency and read work. The **theoretical upper bound** also removes the Channel route's pre-barrier visibility statement. Today's authorization order needs that statement, so the bound is not achievable without a separate authorization design. Root keeps its pre-barrier candidate lookup in both bases. The report shows the isolated and parallel T TTFB, subtracts the savings from T's upstream contribution (capped at that contribution) before taking replay p50, and applies the same savings to the existing rehearsal medians for context. A missing expected statement count leaves the corresponding estimate blank. Each route/profile uses the original `max(A × 1.10, A + 3 ms)` formula with its named A baseline. Gap is estimate minus bound. The rehearsal column maps paced replay to the original throttled cell only for that estimate. Executor costs do not resolve how much the wall clock would change under concurrency, and the estimate assumes no change to transfer or contention. Auth, authorization, the watermark barrier and snapshot consistency are exercised by the original images. C1–C6 and the formal C7 definition are outside the diagnostic judgement.
+
+## Option (d) browser-path diagnostic
+
+**DIAGNOSTIC / NOT EVIDENCE.** Check the schedule without starting Docker or Chromium:
+
+```sh
+mise exec node@26.13.1 -- node load/startup-1367-diag/browser.ts --check
+mise exec node@26.13.1 -- node --test load/startup-1367-diag/browser-*.test.ts web/scripts/first-paint-startup-diag-*.node-test.ts
+```
+
+For the separately approved Mac run, invoke the same entry point with
+`--out <new-directory>` on the runs filesystem. Chromium must already be
+installed for the pinned Playwright. The runner reuses the waiter's quiet
+window and exclusive claim. Allow 54.3–74.2 minutes after the host becomes
+quiet. The cap starts at stack setup. Pair launches stop by 115 minutes
+with up to five more minutes for teardown and reporting.
+
+`setup.jsonl` includes warmups, frozen inputs and replay preflight.
+`attempts.jsonl`, `pairs.jsonl` and `host.jsonl` hold navigation and set
+traces, pair disposition and CPU samples. `primary.{json,md}` is saved
+before secondary sampling. `summary.{json,md}` includes partial coverage
+and unstarted attempts when a run stops. Proxy, CDP and page timings use
+local monotonic clocks. Raw records include browser clock calibration.
+Read the bridge against its late anchors and its per-request phase
+coverage. Caddy-to-app phases remain unmeasured.

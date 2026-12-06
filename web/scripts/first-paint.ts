@@ -1309,7 +1309,7 @@ async function getServerSpkiHashes(port: number): Promise<string[]> {
   })
 }
 
-async function configurePageNetwork(
+export async function configurePageNetwork(
   context: import('@playwright/test').BrowserContext,
   page: import('@playwright/test').Page,
   cache: 'cold' | 'warm',

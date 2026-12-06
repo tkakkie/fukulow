@@ -73,8 +73,10 @@ export function summarizeStartupCell(pathLabel: Path['label'], path: string, net
   }
 }
 
-export async function primeStartupCache(context: BrowserContext, url: string, preparePage: (page: Page) => Promise<unknown>) {
+export async function primeStartupCache(context: BrowserContext, url: string, preparePage: (page: Page) => Promise<unknown>,
+  beforeClose?: (outcome: 'ready' | 'load-incomplete' | 'assets-timeout') => Promise<void>) {
   const page = await context.newPage()
+  let outcome: Parameters<NonNullable<typeof beforeClose>>[0] = 'load-incomplete'
   try {
     await preparePage(page)
     const response = await page.goto(url, { waitUntil: 'load', timeout: 20_000 }).catch((error) => {
@@ -83,14 +85,18 @@ export async function primeStartupCache(context: BrowserContext, url: string, pr
     })
     // Score the next navigation even if the product failed to boot during priming.
     if (!response?.ok()) return
-    await page.waitForFunction(() => {
-      const paths = performance.getEntriesByType('resource').map(({ name }) => new URL(name).pathname)
-      return ['.js', '.css', '.wasm'].every((suffix) => paths.some((path) => path.startsWith('/assets/') && path.endsWith(suffix)))
-    }, undefined, { timeout: 5_000 }).catch((error) => {
+    outcome = 'assets-timeout'
+    try {
+      await page.waitForFunction(() => {
+        const paths = performance.getEntriesByType('resource').map(({ name }) => new URL(name).pathname)
+        return ['.js', '.css', '.wasm'].every((suffix) => paths.some((path) => path.startsWith('/assets/') && path.endsWith(suffix)))
+      }, undefined, { timeout: 5_000 })
+      outcome = 'ready'
+    } catch (error) {
       if (!(error instanceof errors.TimeoutError)) throw error
-    })
+    }
   } finally {
-    await page.close()
+    try { if (beforeClose) await beforeClose(outcome) } finally { await page.close() }
   }
 }
 
