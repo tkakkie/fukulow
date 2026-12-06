@@ -9,7 +9,7 @@ Raw logs, artifacts and paths outside Git may be gone. [Check](../load/measureme
 ## Measurement hosts (#796)
 
 - **Mac (M5):** development; #689, #519, #426 B7 and Mac-approved plans keep Mac conditions.
-- **Ubuntu (Zen 5/Zen 5c):** formal, default for new series since #796 PASS, no Mac comparison or gate. AC, masked sleep, performance governor, HOST-BUSY, fixed CPU sets, pre/post records. Automatic updates are off. OS, kernel and Docker are updated only between series, then this setup is re-checked and versions are recorded on the Issue. Formal series keep the #997 setup (#515 Q5).
+- **Ubuntu (Zen 5/Zen 5c):** formal, default for new series since #796 PASS, no Mac comparison or gate. AC, masked sleep, performance governor, HOST-BUSY, fixed CPU sets, pre/post records. Automatic updates are off. OS, kernel and Docker are updated only between series, then this setup is re-checked and versions are recorded on that update's Issue. Formal series keep the #997 setup (#515 Q5).
 - **#796 PASS:** 3/3 formal runs valid at `2b441bd9`; spread TPS ≤ 0.68 % (limit 5 %), WAL/send ≤ 0.29 % (limit 2 %). [Full record](../load/measurements-archive.md#ubuntu-host-qualification-796-2026-11-25) · [Harness](../load/harness-core/README.md#796-frequency-validity-v3)
 - Move series only with fresh Ubuntu baselines and criteria fixed first, never for Mac failures.
 
