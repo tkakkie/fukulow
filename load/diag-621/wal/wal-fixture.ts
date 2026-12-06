@@ -14,7 +14,7 @@ export type Fixture = { container: string; db: string; owner: (sql: string) => s
   psql: (...statements: string[]) => Promise<string>; logs: () => Promise<string> };
 
 export async function withWalFixture<T>(options: RestoreOptions, action: (fixture: Fixture) => Promise<T>,
-  postgresOptions: string[] = []) {
+  postgresArguments = argumentsForPostgres) {
   const dump = options.dump.path;
   const container = 'fukulow-621-' + randomUUID();
   const volume = container + '-data';
@@ -32,7 +32,7 @@ export async function withWalFixture<T>(options: RestoreOptions, action: (fixtur
       '--network=none', ...containerCpuArgs('server'), '--mount', `type=volume,source=${volume},target=/var/lib/postgresql`,
       '--mount', `type=bind,"source=${dump.replaceAll('"', '""')}",target=/fixture.dump,readonly`,
       '-e', 'POSTGRES_USER=fukulow', '-e', `POSTGRES_DB=${db}`, '-e', 'POSTGRES_PASSWORD', options.image,
-      ...argumentsForPostgres, '-c', 'autovacuum=off', ...postgresOptions],
+      ...postgresArguments, '-c', 'autovacuum=off'],
     timeouts.docker, undefined, { ...process.env, POSTGRES_PASSWORD: randomUUID() });
     options.verify(container, 'server');
     if (docker('inspect', '--format', '{{.Image}}', container) !== options.image)

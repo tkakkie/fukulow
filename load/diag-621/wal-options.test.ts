@@ -45,3 +45,38 @@ test('CLI dry-run reports DIAGNOSTIC output with no restore or load execution', 
   assert.equal(paired.w1Check, true);
   assert.equal(paired.rebuildIndex, true);
 });
+
+test('--rebuild-only requires both WAL breakdown and a dump and rejects either paired-arm flag', () => {
+  const rebuild = { 'wal-breakdown': true, 'rebuild-only': true, 'rebuild-index': 'fixture.dump' };
+  assert.equal(walOptions(rebuild).rebuildOnly, true);
+  assert.throws(() => walOptions({ ...rebuild, 'wal-breakdown': false }), /--wal-breakdown/);
+  assert.throws(() => walOptions({ ...rebuild, 'rebuild-index': undefined }), /--rebuild-only requires --rebuild-index/);
+  assert.throws(() => walOptions({ ...rebuild, 'rebuild-index': ' ' }), /requires a synthetic fixture dump/);
+  assert.throws(() => walOptions({ ...rebuild, 'without-maintenance': true }), /--rebuild-only rejects --without-maintenance/);
+  assert.throws(() => walOptions({ ...rebuild, 'w1-fixture': 'w1' }), /--rebuild-only rejects.*--w1-fixture/);
+});
+
+test('isolated dry-run prints the rebuild steps in execution order without Docker on PATH', () => {
+  const entry = fileURLToPath(new URL('../sql-probes/515-send/run.ts', import.meta.url));
+  const result = JSON.parse(execFileSync(process.execPath,
+    [entry, '--wal-breakdown', '--rebuild-only', '--rebuild-index', '/nonexistent.dump', '--dry-run'],
+    { encoding: 'utf8', timeout: 3000, env: { ...process.env, PATH: '/nonexistent' } }));
+  assert.equal(result.classification, 'DIAGNOSTIC');
+  assert.equal(result.evidence, false);
+  assert.equal(result.rebuildOnly, true);
+  assert.deepEqual(result.order, [
+    'Check launcher and host preflight',
+    'Fingerprint the W1 fixture dump and validate its sidecars',
+    'Check the R PostgreSQL image pin',
+    'Start disposable PostgreSQL and restore the fixture',
+    'Verify restored rows and index definition, measure the index and set the WAL ceiling',
+    'Drop the maintenance index, freeze and analyze the term table, then checkpoint',
+    'Check PGDATA free space',
+    'Start the 250 ms sampler and record pre-build counters',
+    'Mark and run plain CREATE INDEX',
+    'Record post-build counters and stop the sampler',
+    'Write rebuild-index.json',
+    'Remove the PostgreSQL container and volume',
+    'Check the host and write status.json',
+  ]);
+});
