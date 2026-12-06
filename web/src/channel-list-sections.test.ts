@@ -18,6 +18,10 @@ function makeHarness(overrides: Partial<ChannelListSectionsHost> = {}) {
   ]
   let uuidSeq = 0
   const expandSection = vi.fn()
+  const resolvePendingFocus = vi.fn<ChannelListSectionsHost['resolvePendingFocus']>(() => ({
+    candidates: [],
+    fallback: [],
+  }))
   const mutations: { [K in keyof ChannelListSectionsMutations]: ReturnType<typeof vi.fn<ChannelListSectionsMutations[K]>> } = {
     create: vi.fn(async () => ({ ok: true as const, data: { id: 'created', generation: '2' } })),
     rename: vi.fn(async () => ({ ok: true as const, data: undefined })),
@@ -34,8 +38,7 @@ function makeHarness(overrides: Partial<ChannelListSectionsHost> = {}) {
     getControlsDisabled: () => controlsDisabled,
     getLayoutRevision: () => layoutRevision,
     getDialogFocusFallback: () => null,
-    getContainerEl: () => null,
-    getChannelListHeading: () => null,
+    resolvePendingFocus,
     expandSection,
     waitTick: () => Promise.resolve(),
     getDoc: () => null,
@@ -47,6 +50,7 @@ function makeHarness(overrides: Partial<ChannelListSectionsHost> = {}) {
     controller,
     mutations,
     expandSection,
+    resolvePendingFocus,
     setWriting(v: boolean) { writing = v },
     setControlsDisabled(v: boolean) { controlsDisabled = v },
     setLayoutRevision(v: number) { layoutRevision = v },
@@ -145,6 +149,79 @@ describe('createChannelListSections', () => {
     h.setWriting(false)
     h.controller.closeDialog()
     expect(h.controller.get().dialogMode).toBeNull()
+    h.controller.destroy()
+  })
+
+  it.each([
+    {
+      name: 'section-move (1 tick)',
+      expectedTicks: 1,
+      trigger: (h: ReturnType<typeof makeHarness>) => h.controller.reorderSection('s2', 1, 'up'),
+      customGroupIds: ['s2', 's1'],
+      expectedIntent: { kind: 'section-move', sectionId: 's2', direction: 'up' },
+    },
+    {
+      name: 'channel-move-order (1 tick)',
+      expectedTicks: 1,
+      trigger: (h: ReturnType<typeof makeHarness>) => h.controller.reorderChannel('s1', [row('A'), row('B')], 1, 'up'),
+      customGroupIds: ['s1', 's2'],
+      expectedIntent: { kind: 'channel-move-order', channelId: 'B', direction: 'up' },
+    },
+    {
+      name: 'channel-move-group (2 ticks)',
+      expectedTicks: 2,
+      trigger: (h: ReturnType<typeof makeHarness>) => h.controller.moveChannel('A', 's2'),
+      customGroupIds: ['s1', 's2'],
+      expectedIntent: { kind: 'channel-move-group', channelId: 'A', destinationKey: sectionGroupKey('s2') },
+    },
+    {
+      name: 'section-delete (2 ticks)',
+      expectedTicks: 2,
+      trigger: (h: ReturnType<typeof makeHarness>) => h.controller.deleteSection('s1'),
+      customGroupIds: ['s2'],
+      expectedIntent: { kind: 'section-delete', deletedId: 's1', nextSectionIds: ['s2'], prevSectionIds: [] },
+    },
+  ])('waits the expected ticks and hands intent and layout to resolvePendingFocus for $name', async ({
+    expectedTicks,
+    trigger,
+    customGroupIds,
+    expectedIntent,
+  }) => {
+    const tickResolvers: Array<() => void> = []
+    const focus = vi.fn()
+    const resolvePendingFocus = vi.fn<ChannelListSectionsHost['resolvePendingFocus']>(() => ({
+      candidates: [() => ({ focus })],
+      fallback: [],
+    }))
+    const h = makeHarness({
+      waitTick: () => new Promise<void>((resolve) => { tickResolvers.push(resolve) }),
+      resolvePendingFocus,
+    })
+
+    await trigger(h)
+    h.controller.syncPendingFocus({
+      layoutRevision: 2,
+      writing: false,
+      dialogOpen: false,
+      customGroupIds,
+      otherIsVisible: true,
+    })
+
+    for (let i = 0; i < expectedTicks; i++) {
+      expect(tickResolvers).toHaveLength(1)
+      expect(resolvePendingFocus).not.toHaveBeenCalled()
+      expect(focus).not.toHaveBeenCalled()
+      tickResolvers.shift()!()
+      await Promise.resolve()
+    }
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    expect(tickResolvers).toHaveLength(0)
+    expect(resolvePendingFocus).toHaveBeenCalledWith(expectedIntent, {
+      customGroupIds,
+      otherIsVisible: true,
+    })
+    expect(focus).toHaveBeenCalledTimes(1)
     h.controller.destroy()
   })
 })

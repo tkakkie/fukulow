@@ -1,4 +1,6 @@
 import { sectionGroupKey } from './column-navigation'
+import type { FocusableTarget } from './focus-management'
+import type { PendingFocusCandidate } from './pending-focus'
 import { resolveDeleteFocusTargets } from './section-ui'
 
 export type PendingFocusIntent =
@@ -13,7 +15,6 @@ export type PendingFocusIntent =
     }
 
 export type PendingFocusPlan = {
-  ticks: 1 | 2
   selectors: readonly string[]
 }
 
@@ -22,7 +23,6 @@ export type PendingFocusLayout = {
   readonly otherIsVisible: boolean
 }
 
-// Wait two ticks for dialog-driven mutations so restoration runs after Dialog's close focus restoration.
 const PENDING_FOCUS_PLANS: {
   [K in PendingFocusIntent['kind']]: (
     intent: Extract<PendingFocusIntent, { kind: K }>,
@@ -30,28 +30,24 @@ const PENDING_FOCUS_PLANS: {
   ) => PendingFocusPlan
 } = {
   'section-move': (p) => ({
-    ticks: 1,
     selectors: [
       `[data-testid="section-move-${p.direction}-${CSS.escape(p.sectionId)}"]`,
       `[data-section-heading="${CSS.escape(p.sectionId)}"]`,
     ],
   }),
   'channel-move-order': (p) => ({
-    ticks: 1,
     selectors: [
       `[data-testid="channel-move-${p.direction}-${CSS.escape(p.channelId)}"]`,
       `[data-channel-id="${CSS.escape(p.channelId)}"] .ui-list-row`,
     ],
   }),
   'channel-move-group': (p) => ({
-    ticks: 2,
     selectors: [
       `[data-channel-id="${CSS.escape(p.channelId)}"] .ui-list-row`,
       `[data-section-heading="${CSS.escape(p.destinationKey)}"]`,
     ],
   }),
   'section-delete': (p, layout) => ({
-    ticks: 2,
     selectors: resolveDeleteFocusTargets(
       layout.customGroupIds,
       p.nextSectionIds,
@@ -79,5 +75,32 @@ export function buildPendingFocusPlan(
       return PENDING_FOCUS_PLANS['channel-move-group'](intent, layout)
     case 'section-delete':
       return PENDING_FOCUS_PLANS['section-delete'](intent, layout)
+  }
+}
+
+export type PendingFocusTargets = {
+  readonly candidates: readonly PendingFocusCandidate[]
+  readonly fallback: readonly PendingFocusCandidate[]
+}
+
+const FALLBACK_FOCUS_SELECTORS = [
+  '[data-section-heading]',
+  '.section-channel-list__toolbar button',
+] as const
+
+/** Builds lazy DOM candidate and fallback resolvers for a personal-section edit focus intent. */
+export function resolvePendingFocusTargets(
+  intent: PendingFocusIntent,
+  layout: PendingFocusLayout,
+  getContainer: () => Pick<HTMLElement, 'querySelector'> | null,
+  getHeading: () => FocusableTarget | null,
+): PendingFocusTargets {
+  const plan = buildPendingFocusPlan(intent, layout)
+  return {
+    candidates: plan.selectors.map((sel) => () => getContainer()?.querySelector<HTMLElement>(sel)),
+    fallback: [
+      () => getHeading(),
+      ...FALLBACK_FOCUS_SELECTORS.map((sel) => () => getContainer()?.querySelector<HTMLElement>(sel)),
+    ],
   }
 }

@@ -1,5 +1,5 @@
 import type { Channel } from './api'
-import { buildPendingFocusPlan, type PendingFocusIntent } from './channel-list-focus-plan'
+import type { PendingFocusIntent, PendingFocusLayout, PendingFocusTargets } from './channel-list-focus-plan'
 import { sectionGroupKey } from './column-navigation'
 import type { FocusableTarget } from './focus-management'
 import { createPendingFocus, defaultFocusDocument, type FocusDocument } from './pending-focus'
@@ -39,8 +39,7 @@ export type ChannelListSectionsHost = {
   getControlsDisabled: () => boolean
   getLayoutRevision: () => number
   getDialogFocusFallback: () => FocusableTarget | null
-  getContainerEl: () => Pick<HTMLElement, 'querySelector'> | null
-  getChannelListHeading: () => FocusableTarget | null
+  resolvePendingFocus: (intent: PendingFocusIntent, layout: PendingFocusLayout) => PendingFocusTargets
   expandSection: (key: string) => void
   waitTick: () => Promise<void>
   getDoc?: () => FocusDocument | null
@@ -332,24 +331,20 @@ export function createChannelListSections(host: ChannelListSectionsHost) {
       if (state.customGroupIds.includes(deletedId)) return
     }
     p.phase = 'applying'
-    const plan = buildPendingFocusPlan(p.intent, {
+    const layout: PendingFocusLayout = {
       customGroupIds: state.customGroupIds,
       otherIsVisible: state.otherIsVisible,
-    })
-    const wait = plan.ticks === 2 ? host.waitTick().then(() => host.waitTick()) : host.waitTick()
+    }
+    // Wait two ticks for dialog-driven mutations so restoration runs after Dialog's close focus restoration.
+    const ticks = p.intent.kind === 'channel-move-group' || p.intent.kind === 'section-delete' ? 2 : 1
+    const wait = ticks === 2 ? host.waitTick().then(() => host.waitTick()) : host.waitTick()
     void wait.then(() => {
       if (unmounted || pendingWrite !== p) return
-      pendingFocus.apply(
-        plan.selectors.map((sel) => () => host.getContainerEl()?.querySelector<HTMLElement>(sel)),
-        {
-          token: p.token,
-          fallback: [
-            () => host.getChannelListHeading(),
-            () => host.getContainerEl()?.querySelector<HTMLElement>('[data-section-heading]'),
-            () => host.getContainerEl()?.querySelector<HTMLElement>('.section-channel-list__toolbar button'),
-          ],
-        },
-      )
+      const { candidates, fallback } = host.resolvePendingFocus(p.intent, layout)
+      pendingFocus.apply(candidates, {
+        token: p.token,
+        fallback,
+      })
       if (pendingWrite === p) pendingWrite = null
     })
   }

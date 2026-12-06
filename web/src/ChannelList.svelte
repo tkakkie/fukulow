@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy, tick } from 'svelte'
-  import { createChannelListSections, findAuthorizedChannel } from './channel-list-sections'
+  import { resolvePendingFocusTargets } from './channel-list-focus-plan'
+  import { channelListSectionsAdapter, findAuthorizedChannel } from './channel-list-sections.svelte'
   import type { Channel } from './channels.svelte'
   import {
     COLUMN_RECENT_TOPICS_MAX,
@@ -82,28 +83,24 @@
     )
   })
 
-  const editing = createChannelListSections({
+  const editing = channelListSectionsAdapter({
     getSections: () => sections,
     getCustomGroups: () => customGroups,
     getWriting: () => writing,
     getControlsDisabled: () => controlsDisabled,
     getLayoutRevision: () => sections?.state.layoutRevision ?? 0,
     getDialogFocusFallback: () => dialogFocusFallback,
-    getContainerEl: () => containerEl,
-    getChannelListHeading: () => channelListHeading,
+    resolvePendingFocus: (intent, layout) =>
+      resolvePendingFocusTargets(intent, layout, () => containerEl, () => channelListHeading),
     expandSection: (key) => {
       if (collapsedSections[key]) collapsedSections[key] = false
     },
     waitTick: tick,
   })
-  let editingState = $state.raw(editing.get())
-  const unsubscribeEditing = editing.subscribe(() => {
-    editingState = editing.get()
-  })
-  const dialogMode = $derived(editingState.dialogMode)
-  const dialogError = $derived(editingState.dialogError)
-  const inlineError = $derived(editingState.inlineError)
-  const pendingFocusTrigger = $derived(editingState.pendingFocusTrigger)
+  const dialogMode = $derived(editing.state.dialogMode)
+  const dialogError = $derived(editing.state.dialogError)
+  const inlineError = $derived(editing.state.inlineError)
+  const pendingFocusTrigger = $derived(editing.state.pendingFocusTrigger)
 
   const resolvedDialogMode = $derived.by<SectionDialogMode>(() => {
     if (!dialogMode) return null
@@ -131,7 +128,6 @@
   }
 
   onDestroy(() => {
-    unsubscribeEditing()
     editing.destroy()
   })
 
