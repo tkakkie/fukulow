@@ -28,9 +28,9 @@ test('drops events containing Session tokens, passwords, emails or malformed leg
   assert.equal(parseAppLog(timestamp+' '+legacy+' password=secret','B'),undefined);
   assert.equal(parseAppLog(timestamp+' '+legacy,'B')?.fields.kind,'pool_timeout');
   assert.equal(parseAppLog(timestamp+' '+legacy,'A'),undefined);
-  const key = '55b00b01-3432-41b6-a124-5966ad108230';
-  assert.equal(parseAppLog(timestamp+` admission_rejected operation=send scope=global_queue organization=${key} channel=${key}`,'B')?.fields.scope,'global_queue');
-  assert.equal(parseAppLog(timestamp+` work_deadline_expired operation=send organization=${key} channel=secret`,'B'),undefined);
+  const scopeId = '55b00b01-3432-41b6-a124-5966ad108230';
+  assert.equal(parseAppLog(timestamp+` admission_rejected operation=send scope=global_queue organization=${scopeId} channel=${scopeId}`,'B')?.fields.scope,'global_queue');
+  assert.equal(parseAppLog(timestamp+` work_deadline_expired operation=send organization=${scopeId} channel=secret`,'B'),undefined);
 });
 
 test('pool counters are differenced independently per pool with a missing first baseline', () => {
