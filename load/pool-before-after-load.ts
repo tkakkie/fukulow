@@ -5,9 +5,10 @@ import { Counter, Trend } from 'k6/metrics';
 import type { Options } from 'k6/options';
 import type { SendMessageRequest, SignInRequest } from '../web/src/api-schema.d.ts';
 import { uuid } from './seed.ts';
-import { plan, settings, scope, timeoutNote, type Counts } from './pool-before-after-summary.ts';
+import { continuousReaderComplete, plan, settings, scope, timeoutNote, type Counts } from './pool-before-after-summary.ts';
 import { generatorConfig } from './pool-before-after-config.ts';
-const fixture=JSON.parse(open('/fixture/data.json')) as {organization:string;otherOrganization:string;reader:string;channels:string[];password:string};
+const fixture=JSON.parse(open('/fixture/data.json')) as {organization:string;otherOrganization:string;reader:string;password:string};
+const channels=new SharedArray<string>('channels',()=>JSON.parse(open('/fixture/channels.json')));
 const tokens=new SharedArray<string>('members',()=>JSON.parse(open('/fixture/tokens.json')));
 const steps=plan(__ENV.POOL_SMOKE==='1');
 const mixed=__ENV.POOL_SCENARIO==='mixed';
@@ -16,7 +17,7 @@ const counts=Object.fromEntries(countNames.map(n=>[n,new Counter(`pool_${n}`)]))
 const latency=new Trend('pool_success_ms',true);
 const {lanes,duration,scenarios}=generatorConfig(__ENV.POOL_SMOKE==='1',mixed);
 export const options:Options={
-  scenarios,
+  scenarios,discardResponseBodies:true,
   summaryTrendStats:['p(95)','p(99)'],systemTags:['scenario','status','name'],
   thresholds:Object.fromEntries(lanes.flatMap(l=>[...countNames.map(n=>[`pool_${n}{scenario:${l.name}}`,['count>=0']]),
     [`dropped_iterations{scenario:${l.name}}`,['count>=0']], [`pool_success_ms{scenario:${l.name}}`,['max>=0']]])),
@@ -32,13 +33,13 @@ function request(kind:'send'|'reads'|'signin'|'reader') {
   const headers:Record<string,string>={'Content-Type':'application/json',Authorization:`Bearer ${token}`};
   const ip=index%10000;
   headers['X-Load-Client-IP']=`10.${(ip>>>16)&255}.${(ip>>>8)&255}.${ip&255}`;
-  const body:SendMessageRequest|SignInRequest=kind==='signin'?{email:`member-${index%4000}@example.invalid`,password:fixture.password}:
-    {client_message_id:uuid(),body:'Load test message'};
+  const body:SendMessageRequest|SignInRequest|null=kind==='signin'?{email:`member-${index%4000}@example.invalid`,password:fixture.password}:
+    kind==='send'?{client_message_id:uuid(),body:'Load test message'}:null;
   const start=Date.now();
-  const path=kind==='signin'?'/api/v1/native/session':`/api/v1/orgs/${org}/channels`+(kind==='send'?`/${fixture.channels[index%fixture.channels.length]}/messages`:'');
+  const path=kind==='signin'?'/api/v1/native/session':`/api/v1/orgs/${org}/channels`+(kind==='send'?`/${channels[index%channels.length]}/messages`:'');
   counts.attempted.add(1);
-  const r=http.request(kind==='send'||kind==='signin'?'POST':'GET',base+path,kind==='send'||kind==='signin'?JSON.stringify(body):null,
-    {headers,timeout:'10s',redirects:0,tags:{name:kind}});
+  const r=http.request(body?'POST':'GET',base+path,body?JSON.stringify(body):null,
+    {headers,timeout:`${settings.timeoutSeconds}s`,redirects:0,tags:{name:kind}});
   const outcome=r.error_code===1050?'clientTimeouts':r.status>=200&&r.status<300?'accepted':r.status===429?'rejected429':r.status===503?'rejected503':
     r.status===0?(r.error_code===1050?'clientTimeouts':'transportErrors'):'otherErrors';
   for(const name of countNames.filter(n=>n!=='attempted')) counts[name].add(Number(outcome===name));
@@ -81,7 +82,7 @@ export function handleSummary(data:unknown) {
   // Global counters include tagged reader duplicates; aggregate unique scenario rows instead.
   return {stdout:'POOL_RESULT '+JSON.stringify({scope,timeoutNote,steps:steps.map(s=>({...s,send:{...row(`${s.name}_send`),rate:s.rate,seconds:s.seconds},
     reader:{...row(`${s.name}_reader`),droppedIterations:readerTotals.droppedIterations,rate:2,seconds:s.seconds},...(mixed?{reads:{...row(`${s.name}_reads`),rate:500,seconds:s.seconds},signin:{...row(`${s.name}_signin`),rate:20,seconds:s.seconds}}:{})})),
-    continuousReaderComplete:readerTotals.droppedIterations===0&&readerTotals.attempted>=2*duration*settings.minimumOfferedFraction,
+    continuousReaderComplete:continuousReaderComplete(readerTotals,duration),
     runMetrics:Object.fromEntries(['send',...(mixed?['reads','signin']:[]),'reader'].map(kind=>[kind,kind==='reader'?readerTotals:{...row(`run_${kind}`),
       droppedIterations:steps.reduce((sum,s)=>sum+row(`${s.name}_${kind}`).droppedIterations,0)}])),
     lanes:lanes.map(l=>({...l,...row(l.name)})),poolAcquireTimeouts:'NOT EVALUATED'})+'\n'};

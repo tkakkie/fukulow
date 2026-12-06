@@ -25,6 +25,9 @@ export type Lane = Counts & { rate:number; seconds:number };
 export type Evidence = { complete:boolean; samples:number; maxSampleGapMs:number; samplingErrors:number };
 export type Row = { rate:number; seconds:number; send:Lane; reader:Lane; reads?:Lane; signin?:Lane; evidence:Evidence };
 export type Run = { scope:string; pair:number; arm:Arm; scenario:Scenario; smoke:boolean; rehearsal?:boolean; steps:Row[]; reader:Lane };
+export function continuousReaderComplete(reader:Pick<Counts,'attempted'|'droppedIterations'>, seconds:number) {
+  return reader.droppedIterations===0 && reader.attempted>=settings.otherOrganizationRate*seconds*settings.minimumOfferedFraction;
+}
 export function validity(row:Row) {
   const reasons:string[]=[];
   if (!row.evidence?.complete || !Number.isInteger(row.evidence.samples) || row.evidence.samples<=0 || row.evidence.samplingErrors!==0 ||

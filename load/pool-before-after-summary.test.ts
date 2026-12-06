@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { judge, judgeAll, overall, rehearsalChecks, rehearsalForecast, runProblems, settings, validity, pairs, plan, scope, sequence, type Row, type Run, type Lane } from './pool-before-after-summary.ts';
+import { continuousReaderComplete, judge, judgeAll, overall, rehearsalChecks, rehearsalForecast, runProblems, settings, validity, pairs, plan, scope, sequence, type Row, type Run, type Lane } from './pool-before-after-summary.ts';
 const lane=(rate=250):Lane=>({rate,seconds:60,attempted:rate*60,accepted:rate*60,rejected429:0,rejected503:0,otherErrors:0,clientTimeouts:0,transportErrors:0,droppedIterations:0,p95:10,p99:20});
 const row=():Row=>({rate:250,seconds:60,send:lane(),reader:lane(2),evidence:{complete:true,samples:60,maxSampleGapMs:1000,samplingErrors:0}});
 const runs=():Run[]=>pairs().flatMap((arms,i)=>arms.map(arm=>({scope,pair:i+1,arm,scenario:'send',smoke:false,steps:[row()],reader:{...lane(2),seconds:284,attempted:568,accepted:568}})));
@@ -26,6 +26,29 @@ test('drops, short offers, limiter 429s and missing evidence invalidate',()=>{
 test('95 percent tolerance is inclusive; explicit drops always invalidate',()=>{
   const r=row();r.send.attempted=r.send.accepted=14250;assert.deepEqual(validity(r),[]);
   r.send.attempted=r.send.accepted=14249;assert.ok(validity(r).length);
+});
+test('mixed B rehearsal sample gaps pass when the continuous reader delivers its schedule',()=>{
+  const run=mixedRuns()[0];
+  const baseline=run.steps[0];
+  baseline.send.accepted=150;
+  baseline.send.clientTimeouts=baseline.send.attempted-baseline.send.accepted;
+  baseline.evidence={complete:continuousReaderComplete(run.reader,284),samples:57,maxSampleGapMs:2001,samplingErrors:0};
+  assert.deepEqual(validity(baseline),[]);
+
+  // Attempt 2 collected enough resource evidence but lost two reader arrivals.
+  run.reader={...run.reader,attempted:567,accepted:567,droppedIterations:2};
+  baseline.reader.droppedIterations=2;
+  baseline.evidence.complete=continuousReaderComplete(run.reader,284);
+  assert.ok(runProblems(run).includes('missing continuous other-Organization evidence'));
+  assert.deepEqual(validity(baseline),['missing resource/run evidence','reader: target load not generated']);
+
+  assert.equal(continuousReaderComplete({attempted:539,droppedIterations:0},284),false);
+  assert.equal(continuousReaderComplete({attempted:540,droppedIterations:0},284),true);
+  // Even a complete reader cannot stand in for genuinely absent resource evidence.
+  const noSamples={...baseline,reader:lane(2),evidence:{...baseline.evidence,complete:true,samples:0}};
+  assert.deepEqual(validity(noSamples),['missing resource/run evidence']);
+  const delayed={...noSamples,evidence:{...noSamples.evidence,samples:57,maxSampleGapMs:2501}};
+  assert.deepEqual(validity(delayed),['missing resource/run evidence']);
 });
 test('candidate must independently reach 99 percent and satisfy each latency percentile',()=>{
   for(const edit of [(r:Row)=>{r.send.accepted=14849;r.send.rejected503=151;},(r:Row)=>{r.send.p95=11.01;},
