@@ -10,9 +10,12 @@ const scopedFragment = (start: string, end: string) => (sql: string) => fragment
 const matchesPage = (authorized: boolean) => (sql: string, arm: Arm) => {
   const start = authorized ? 'WITH access AS MATERIALIZED' : arm === 'A' ? 'WITH candidates AS' : 'WITH log_page AS MATERIALIZED';
   const access = authorized ? ' AND access.visible' : '';
+  const mentions = arm === 'A'
+    ? 'FROM message_mentions WHERE organization_id=$?'
+    : 'FROM mention_page p JOIN message_mentions mm ON mm.organization_id=$?';
   return scopedFragment(`WITH mention_page AS MATERIALIZED (${start}`, 'ORDER BY p.event_seq' + scopedSuffix + ' ORDER BY event_seq')(sql)
     && sql.includes(`FROM channel_log WHERE organization_id=$? AND channel_id=$? AND event_seq>$? AND event_seq<=$?${access}`)
-    && sql.includes('FROM message_mentions WHERE organization_id=$?')
+    && sql.includes(mentions)
     && sql.includes('AS history_generation')
     && sql.includes('reaction_states AS MATERIALIZED') === (arm === 'A');
 };

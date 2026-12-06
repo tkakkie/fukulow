@@ -11,6 +11,7 @@ const executable = '/usr/local/bin/fukulow-server';
 
 type Build = Readonly<{ commit: string; image: string; binarySha256: string }>;
 type Running = Readonly<{ id: string; image: string; startedAt: string; running: boolean }>;
+const builds = new WeakSet<Build>();
 
 function expectedCommit(arm: Arm, candidate: string) {
   if (!sha.test(candidate) || candidate === config.replay.arms.B) throw new Error('Record a full candidate SHA distinct from B');
@@ -39,7 +40,9 @@ export function buildReplayArm(arm: Arm, candidate: string, repository = process
     const container = docker('create', image);
     try {
       docker('cp', container + ':' + executable, binary);
-      return Object.freeze({ commit, image, binarySha256: createHash('sha256').update(readFileSync(binary)).digest('hex') });
+      const build = Object.freeze({ commit, image, binarySha256: createHash('sha256').update(readFileSync(binary)).digest('hex') });
+      builds.add(build);
+      return build;
     } finally {
       docker('rm', container);
     }
@@ -58,7 +61,7 @@ export function verifyReplayArm(
   runtime = { inspect, executableHash: (id: string) => docker('exec', id, 'sha256sum', '/proc/1/exe').split(/\s+/)[0] },
 ) {
   const commit = expectedCommit(arm, candidate);
-  if (build.commit !== commit || !imageId.test(build.image) || !/^[a-f0-9]{64}$/.test(build.binarySha256)) {
+  if (!builds.has(build) || build.commit !== commit) {
     throw new Error(`Invalid build provenance for arm ${arm}: expected ${commit}`);
   }
   const before = runtime.inspect(container);
@@ -66,7 +69,7 @@ export function verifyReplayArm(
     throw new Error(`Running image does not match arm ${arm} build`);
   }
   const binarySha256 = runtime.executableHash(before.id);
-  const after = runtime.inspect(before.id);
+  const after = runtime.inspect(container);
   if (!after.running || after.id !== before.id || after.image !== before.image ||
       after.startedAt !== before.startedAt || binarySha256 !== build.binarySha256) {
     throw new Error(`Running executable does not match arm ${arm} build`);

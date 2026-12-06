@@ -11,7 +11,7 @@ const inspect = (id: string): Container => JSON.parse(docker('container', 'inspe
 
 // Resolve the observer through the arm's disposable Compose network and PostgreSQL socket.
 export function replayDatabase(
-  stack: Pick<Stack, 'app' | 'db' | 'network'>, observer: string, refill: string,
+  stack: Pick<Stack, 'app' | 'db' | 'network'>, observer: string, refill: string, purger: string,
   readContainer = inspect,
 ) {
   const app = readContainer(stack.app);
@@ -30,7 +30,7 @@ export function replayDatabase(
   return {
     app: app.Id,
     db: db.Id,
-    roles: { api: url.username, purger: url.username, refill },
+    roles: { api: url.username, purger, refill },
     sql: (query: string) => command('docker', ['exec', '-i', db.Id, 'psql', '-XqAt', '-w',
       '-v', 'ON_ERROR_STOP=1', '-h', '/var/run/postgresql', '-U', observer, '-d', url.pathname.slice(1)], query),
   };

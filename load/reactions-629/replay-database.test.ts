@@ -17,15 +17,15 @@ const containers = {
 const read = (id: string) => containers[id as keyof typeof containers];
 
 test('ties observer routing to the pinned arm network and database alias', () => {
-  const database = replayDatabase(stack, 'observer', 'refill', read);
+  const database = replayDatabase(stack, 'observer', 'refill', 'purger', read);
   assert.equal(database.app, 'fixed-app-id');
   assert.equal(database.db, 'fixed-db-id');
-  assert.deepEqual(database.roles, { api: 'runtime', purger: 'runtime', refill: 'refill' });
+  assert.deepEqual(database.roles, { api: 'runtime', purger: 'purger', refill: 'refill' });
 
-  assert.throws(() => replayDatabase(stack, 'observer', 'refill', id => id === 'db'
+  assert.throws(() => replayDatabase(stack, 'observer', 'refill', 'purger', id => id === 'db'
     ? { ...read(id), NetworkSettings: { Networks: { replay: { NetworkID: 'other-network', Aliases: ['db'] } } } }
     : read(id)), /Cannot identify/);
-  assert.throws(() => replayDatabase(stack, 'observer', 'refill', id => id === 'app'
+  assert.throws(() => replayDatabase(stack, 'observer', 'refill', 'purger', id => id === 'app'
     ? { ...read(id), Config: { Env: ['DATABASE_URL=postgres://runtime@other-db/fukulow'] } }
     : read(id)), /Cannot identify/);
 });
