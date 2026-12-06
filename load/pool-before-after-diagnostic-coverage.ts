@@ -46,17 +46,29 @@ export const stageCoverage: Record<Arm, Flows> = {
         scope:'Channel-list aggregate cumulative wait histogram for queued exits, including cancellations and expirations. Peaks are per reporting interval. No per-request attribution.'},
       dbCheckoutWait:generalCheckout,listSqlHold:a,
     },
-    signIn:{passwordAdmissionWait:a,hashTime:a,dbCheckoutWait:generalCheckout,transactionHold:a},
+    signIn:{passwordAdmissionWait:a,hashTime:a,
+      dbCheckoutWait:missing('The general pool histogram is shared; A emits no sign-in-specific checkout timing.'),
+      transactionHold:a},
   },
 };
 
 export const stageCoverageMetadata = {
   stageCoverage,
-  attributionRule:'Stages marked not available are not measured; no cause is attributed to them. Attribution may use only available signals.',
+  attributionRule:'For stages marked not available: not measured; no cause attributed.',
   stageSampleNote:'Histograms and counters are cumulative from process startup, including pre-window observations. Samples are read as logged. Peaks cover their reporting interval.',
   stageCoverageNotes:{
     B:'Legacy send admission rejections (scope) and work deadlines (operation) are outcome events. Pool timeout logs are shared across flows.',
     A:'Admission rejections (kind, count), work deadlines (operation), and pool occupancy are supporting signals. Rejections and deadlines count outcomes. Occupancy measures concurrency. The send_preflight histogram covers preflight DB checkouts.',
+  },
+  supportingReadouts:{
+    channelLaneWait:'Refusals by Channel scope count outcomes.',
+    preparation:'A reports preparation refusals and preflight DB checkout separately. Neither times preparation.',
+    globalAdmissionWait:'Refusals by global scope count outcomes.',
+    admittedTransactionHold:'Message INSERT execution plus point-in-time transaction/query ages for matching last statements.',
+    listSqlHold:'Channel-list count statement execution includes both Organizations. The list transaction may run other SQL.',
+    passwordAdmissionWait:'A records password admission refusals.',
+    hashTime:'Client request timings and app CPU provide context only.',
+    signInDbCheckoutAndHold:'Account lookup and Account Session INSERT execution plus last-statement ages. A general pool wait is shared.',
   },
 };
 

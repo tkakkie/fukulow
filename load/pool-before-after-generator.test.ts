@@ -3,7 +3,19 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { removeGenerator, saveGeneratorExit } from './pool-before-after-generator.ts';
+import { generatorShortfall, removeWorkloadContainer, saveGeneratorExit } from './pool-before-after-generator.ts';
+
+test('stops once at the first complete k6 VU warning for a configured lane', () => {
+  const inspect = generatorShortfall([1414,2827]);
+  assert.equal(inspect('Insufficient VUs, reached 22 active VUs and cannot initialize more\n'),undefined);
+  assert.equal(inspect('unrelated Insufficient VUs, reached 1414 active VUs and cannot initialize more\n'),undefined);
+  assert.equal(inspect('POOL_TIMING {}\nInsuffi'),undefined);
+  assert.equal(inspect('cient VUs, reached 1414 active VUs'),undefined);
+  const result = inspect(' and cannot initialize more\r\nPOOL_PROBE {}\n');
+  assert.equal(result?.reason,'target load not generated');
+  assert.equal(result?.ceiling,1414);
+  assert.equal(inspect('Insufficient VUs, reached 2827 active VUs and cannot initialize more\n'),undefined);
+});
 
 test('generator exit evidence distinguishes an OOM kill from other exits', (t) => {
   const dir = mkdtempSync(join(tmpdir(),'pool-generator-'));
@@ -31,7 +43,7 @@ test('failed generator removal is tolerated only when Docker confirms the contai
   const removalError = new Error('Removal failed');
   for (const listed of ['', 'container-id']) {
     const calls: string[][] = [];
-    const remove = () => removeGenerator((...args) => {
+    const remove = () => removeWorkloadContainer((...args) => {
       calls.push(args);
       if (args[0] === 'rm') throw removalError;
       return listed;

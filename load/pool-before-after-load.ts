@@ -21,10 +21,11 @@ const latency=new Trend('pool_success_ms',true);
 const {lanes,duration,scenarios,probe}=generatorConfig(__ENV.POOL_SMOKE==='1',mixed,diagnostic);
 export const options:Options={
   scenarios,discardResponseBodies:true,
-  summaryTrendStats:['p(95)','p(99)'],systemTags:['scenario','status','name'],
+  summaryTrendStats:diagnostic?['avg','med','p(95)','p(99)']:['p(95)','p(99)'],systemTags:['scenario','status','name'],
   thresholds:Object.fromEntries(lanes.flatMap(l=>[...countNames.map(n=>[`pool_${n}{scenario:${l.name}}`,['count>=0']]),
     [`dropped_iterations{scenario:${l.name}}`,['count>=0']], [`pool_success_ms{scenario:${l.name}}`,['max>=0']]])),
 };
+if (diagnostic) for (const lane of lanes) options.thresholds![`iteration_duration{scenario:${lane.name}}`]=['max>=0'];
 const runKinds=['send',...(mixed?['reads']:[]),...(signinEnabled?['signin']:[])];
 for(const kind of (diagnostic?runKinds:['send','reads','signin'])) for(const [metric,threshold] of [...countNames.map(n=>[`pool_${n}`,'count>=0']),['pool_success_ms','max>=0']])
   options.thresholds![`${metric}{scenario:run_${kind}}`]=[threshold];
@@ -47,6 +48,12 @@ function request(kind:'send'|'reads'|'signin'|'reader') {
     {headers,timeout:`${settings.timeoutSeconds}s`,redirects:0,tags:{name:kind}});
   const outcome=r.error_code===1050?'clientTimeouts':r.status>=200&&r.status<300?'accepted':r.status===429?'rejected429':r.status===503?'rejected503':
     r.status===0?(r.error_code===1050?'clientTimeouts':'transportErrors'):'otherErrors';
+  const rate=kind==='reader'?settings.otherOrganizationRate:kind==='reads'?settings.readRate:kind==='signin'?settings.signinRate:steps[0].rate;
+  if (diagnostic && index%rate===0) {
+    const {duration,blocked,connecting,sending,waiting,receiving}=r.timings;
+    console.log('POOL_TIMING '+JSON.stringify({kind,index,at:start,status:r.status,errorCode:r.error_code ?? 0,
+      duration,blocked,connecting,sending,waiting,receiving,wallMs:Date.now()-start}));
+  }
   for(const name of countNames.filter(n=>n!=='attempted')) counts[name].add(Number(outcome===name));
   if(outcome==='accepted') latency.add(r.timings.duration);
   if(kind!=='reader') {
@@ -108,5 +115,8 @@ export function handleSummary(data:unknown) {
     continuousReaderComplete:continuousReaderComplete(readerTotals,duration),
     runMetrics:Object.fromEntries([...runKinds,'reader'].map(kind=>[kind,kind==='reader'?readerTotals:{...row(`run_${kind}`),
       droppedIterations:steps.reduce((sum,s)=>sum+row(`${s.name}_${kind}`).droppedIterations,0)}])),
-    lanes:lanes.map(l=>({...l,...row(l.name)})),...(diagnostic?{}:{poolAcquireTimeouts:'NOT EVALUATED'})})+'\n'};
+    lanes:lanes.map(l=>({...l,...row(l.name),...(diagnostic?{
+      successP50Ms:metrics[`pool_success_ms{scenario:${l.name}}`]?.values.med??null,
+      meanCompletedIterationMs:metrics[`iteration_duration{scenario:${l.name}}`]?.values.avg??null,
+    }:{})})),...(diagnostic?{}:{poolAcquireTimeouts:'NOT EVALUATED'})})+'\n'};
 }

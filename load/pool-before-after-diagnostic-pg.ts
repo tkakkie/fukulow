@@ -3,18 +3,35 @@ import { counterDeltas } from './pool-before-after-diagnostic-counters.ts';
 type Counters = Record<string, number | null>;
 type Group = { reset: string | null; counters: Counters };
 
-export const pgSampleQuery = `
+// Classify inside PostgreSQL so neither activity text nor normalized SQL leaves the database.
+const statementClass = String.raw`CASE
+  WHEN query ~* '^\s*INSERT INTO messages \(' THEN 'messageInsert'
+  WHEN query ~* '^\s*(WITH unread_topics AS MATERIALIZED \(|SELECT c\.channel_id, COALESCE\(s\.seq, 0\))'
+    AND query LIKE '%AS main_unread_count%' AND query LIKE '%missing_position%' THEN 'channelListCounts'
+  WHEN query ~* '^\s*SELECT id, password_hash FROM accounts WHERE email = .* FOR UPDATE' THEN 'signInLookup'
+  WHEN query ~* '^\s*INSERT INTO account_sessions \(token_hash, account_id\)' THEN 'sessionInsert'
+END`;
+
+export const pgIdentityQuery = "SELECT json_build_object('pid',pg_backend_pid(),'applicationName',current_setting('application_name'))";
+export const pgSampleQuery = (heavy: boolean) => `
 WITH activity AS MATERIALIZED (
   SELECT coalesce(state, 'none') AS state,
-    coalesce(wait_event_type, 'none') || ':' || coalesce(wait_event, 'none') AS wait
+    coalesce(wait_event_type, 'none') || ':' || coalesce(wait_event, 'none') AS wait,
+    ${statementClass} AS statement,
+    extract(epoch FROM (statement_timestamp()-xact_start))*1000 AS xact_ms,
+    extract(epoch FROM (statement_timestamp()-query_start))*1000 AS query_ms
   FROM pg_stat_activity
-  WHERE datname=current_database() AND usename='fukulow_app' AND backend_type='client backend'
+  WHERE datname=current_database() AND usename='fukulow_app' AND backend_type='client backend' AND pid<>pg_backend_pid()
 )
 SELECT json_build_object(
   'state', (SELECT coalesce(json_object_agg(state, n), '{}') FROM
     (SELECT state, count(*) AS n FROM activity GROUP BY state) AS counts),
   'wait', (SELECT coalesce(json_object_agg(wait, n), '{}') FROM
     (SELECT wait, count(*) AS n FROM activity GROUP BY wait) AS counts),
+  'activity', (SELECT coalesce(json_agg(row_to_json(a)), '[]') FROM
+    (SELECT statement AS "lastStatement", state, wait, greatest(0,xact_ms) AS "transactionAgeMs",
+      CASE WHEN state='active' AND query_ms IS NOT NULL THEN greatest(0,query_ms) END AS "activeQueryAgeMs"
+      FROM activity WHERE xact_ms IS NOT NULL) AS a)${heavy ? `,
   'database', (SELECT row_to_json(d) FROM
     (SELECT xact_commit, blks_read, blks_hit, temp_files, temp_bytes, stats_reset
      FROM pg_stat_database WHERE datname=current_database()) AS d),
@@ -23,7 +40,7 @@ SELECT json_build_object(
     'wal_sync_time', CASE WHEN current_setting('track_wal_io_timing')='on' THEN sum(fsync_time) END,
     'stats_reset', max(stats_reset)) FROM pg_stat_io WHERE object='wal'),
   'checkpointer', (SELECT row_to_json(c) FROM pg_stat_checkpointer AS c),
-  'bgwriter', (SELECT row_to_json(b) FROM pg_stat_bgwriter AS b));
+  'bgwriter', (SELECT row_to_json(b) FROM pg_stat_bgwriter AS b)` : ''});
 `;
 
 const groups = {
@@ -43,10 +60,12 @@ function counts(input: Record<string, unknown>): Record<string, number> {
   return input as Record<string, number>;
 }
 
-export function parsePgSample(raw: string) {
+type Activity = {lastStatement:string|null; state:string; wait:string; transactionAgeMs:number; activeQueryAgeMs:number|null};
+const statementNames = ['messageInsert','channelListCounts','signInLookup','sessionInsert'];
+export function parsePgSample(raw: string, heavy: boolean) {
   const data = JSON.parse(raw);
   const counters: Record<string, Group> = {};
-  for (const [name, keys] of Object.entries(groups)) {
+  for (const [name, keys] of heavy ? Object.entries(groups) : []) {
     const group = data[name];
     if (!group || typeof group !== 'object') throw new Error('Missing PostgreSQL counter group');
     counters[name] = {reset: group.stats_reset ?? null, counters: Object.fromEntries(keys.map(key => {
@@ -56,7 +75,14 @@ export function parsePgSample(raw: string) {
       return [key, value];
     }))};
   }
-  return {state: counts(data.state), wait: counts(data.wait), counters};
+  const activity: Activity[] = data.activity;
+  const validAge = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value >= 0;
+  if (!Array.isArray(activity) || activity.some(row => !row || (row.lastStatement !== null && !statementNames.includes(row.lastStatement)) ||
+      typeof row.state !== 'string' || typeof row.wait !== 'string' || !validAge(row.transactionAgeMs) ||
+      (row.activeQueryAgeMs !== null && (row.state !== 'active' || !validAge(row.activeQueryAgeMs))))) {
+    throw new Error('Invalid PostgreSQL activity sample');
+  }
+  return {state: counts(data.state), wait: counts(data.wait), counters, activity};
 }
 
 type PgSample = ReturnType<typeof parsePgSample>;
@@ -67,12 +93,31 @@ export function pgDeltas(current: PgSample, previous?: PgSample) {
   }));
 }
 
-export const pgStatementsInstalledQuery =
-  "SELECT EXISTS (SELECT FROM pg_extension WHERE extname='pg_stat_statements')";
 export const pgStatementsQuery = `
-SELECT json_build_object('entries', count(*), 'calls', coalesce(sum(calls),0),
-  'total_exec_time_ms', coalesce(sum(total_exec_time),0))
-FROM pg_stat_statements
-WHERE dbid=(SELECT oid FROM pg_database WHERE datname=current_database())
-  AND userid=(SELECT oid FROM pg_roles WHERE rolname='fukulow_app');
+WITH labeled AS (
+  SELECT ${statementClass} AS stage, calls, total_exec_time FROM pg_stat_statements
+  WHERE dbid=(SELECT oid FROM pg_database WHERE datname=current_database())
+    AND userid=(SELECT oid FROM pg_roles WHERE rolname='fukulow_app') AND toplevel
+), grouped AS (
+  SELECT stage, sum(calls) AS calls, sum(total_exec_time) AS "executionMs" FROM labeled WHERE stage IS NOT NULL GROUP BY stage
+)
+SELECT json_build_object('reset',stats_reset,'dealloc',dealloc,
+  'statements',(SELECT coalesce(json_object_agg(stage,json_build_object('calls',calls,'executionMs',"executionMs")),'{}') FROM grouped))
+FROM pg_stat_statements_info;
 `;
+
+type StatementSnapshot = {reset:string;dealloc:number;statements:Record<string,{calls:number;executionMs:number}>};
+export function statementDeltas(before: StatementSnapshot, after: StatementSnapshot) {
+  if (before.reset !== after.reset || before.dealloc !== after.dealloc) throw new Error('Statement statistics reset or evicted entries');
+  return Object.fromEntries(statementNames.flatMap(name => {
+    const start = before.statements[name];
+    const end = after.statements[name];
+    if (!start && !end) return [];
+    const calls = (end?.calls ?? 0)-(start?.calls ?? 0);
+    const executionMs = (end?.executionMs ?? 0)-(start?.executionMs ?? 0);
+    if (!Number.isSafeInteger(calls) || calls < 0 || !Number.isFinite(executionMs) || executionMs < 0) {
+      throw new Error('Invalid statement statistics delta');
+    }
+    return [[name,{calls,executionMs,meanExecutionMs:calls ? executionMs/calls : null}]];
+  }));
+}

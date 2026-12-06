@@ -3,12 +3,18 @@ import type { Mode } from './pool-before-after-summary.ts';
 export const bCommit = '956f91e17138dbdd710cca1e21aa05913773f2c2';
 export const usage = `Usage:
   node load/pool-before-after.ts --out /absolute/new/external/directory --a-commit <40-hex SHA> [--rehearsal | --diagnostic]
-  node load/pool-before-after.ts --out /absolute/new/external/directory --smoke`;
+  node load/pool-before-after.ts --out /absolute/new/external/directory --smoke
+  node load/pool-before-after.ts --check
+Diagnostic and --check options: [--matrix comparison] [--cpu-sets 'server=LIST;client=LIST;housekeeping=LIST' | --legacy-placement]`;
 
-export function parseArgs(args: readonly string[]): { out: string; mode: Mode; aCommit?: string } {
+type DiagnosticOptions = {comparison?: true; cpuSets?: string; legacyPlacement?: true};
+type RunArgs = DiagnosticOptions & ({out: string; mode: Mode; aCommit?: string} | {mode:'check'});
+
+export function parseArgs(args: readonly string[]): RunArgs {
   let out: string | undefined;
   let aCommit: string | undefined;
-  let mode: Mode = 'formal';
+  let mode: Mode | 'check' = 'formal';
+  const diagnostic: DiagnosticOptions = {};
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     switch (arg) {
@@ -27,17 +33,38 @@ export function parseArgs(args: readonly string[]): { out: string; mode: Mode; a
       }
       case '--smoke':
       case '--diagnostic':
-      case '--rehearsal': {
-        const requestedMode = arg === '--smoke' ? 'smoke' : arg === '--diagnostic' ? 'diagnostic' : 'rehearsal';
+      case '--rehearsal':
+      case '--check': {
+        const requestedMode = arg.slice(2) as Exclude<Mode,'formal'> | 'check';
         if (mode !== 'formal' && mode !== requestedMode) throw new Error(`--${mode} and ${arg} cannot be combined.\n${usage}`);
         mode = requestedMode;
         break;
       }
+      case '--matrix':
+        if (diagnostic.comparison || args[++i] !== 'comparison') throw new Error('--matrix accepts comparison once.');
+        diagnostic.comparison = true;
+        break;
+      case '--cpu-sets': {
+        const value = args[++i];
+        if (diagnostic.cpuSets || !value || value.startsWith('--')) throw new Error('--cpu-sets requires one CPU-set specification.');
+        diagnostic.cpuSets = value;
+        break;
+      }
+      case '--legacy-placement':
+        if (diagnostic.legacyPlacement) throw new Error('Duplicate --legacy-placement.');
+        diagnostic.legacyPlacement = true;
+        break;
       default:
         throw new Error(`Unknown argument: ${arg}.\n${usage}`);
     }
   }
 
+  if (diagnostic.cpuSets && diagnostic.legacyPlacement) throw new Error('--cpu-sets and --legacy-placement cannot be combined.');
+  if (mode === 'check') {
+    if (out || aCommit) throw new Error('--check does not accept --out or --a-commit.');
+    return { mode, ...diagnostic };
+  }
+  if (mode !== 'diagnostic' && Object.keys(diagnostic).length) throw new Error('Placement and matrix options require --diagnostic or --check.');
   if (!out) throw new Error(`--out is required.\n${usage}`);
   if (mode === 'smoke') {
     if (aCommit !== undefined) throw new Error(`--smoke does not accept --a-commit.\n${usage}`);
@@ -48,5 +75,5 @@ export function parseArgs(args: readonly string[]): { out: string; mode: Mode; a
     throw new Error(`--a-commit requires exactly 40 lowercase hexadecimal characters.\n${usage}`);
   }
   if (aCommit === bCommit) throw new Error('--a-commit must differ from B (956f91e).');
-  return { out, mode, aCommit };
+  return { out, mode, aCommit, ...diagnostic };
 }

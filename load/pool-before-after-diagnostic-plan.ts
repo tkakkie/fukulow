@@ -4,6 +4,7 @@ import type { Arm, Scenario } from './pool-before-after-summary.ts';
 export const diagnosticACommit = 'cac02bdadce60c319e6bd461b7b5a420baa3706f';
 export const diagnosticScope = `#519 diagnostic batch on Ubuntu host (B ${bCommit}, A ${diagnosticACommit})`;
 export const diagnosticLabel = 'DIAGNOSTIC / NOT EVIDENCE';
+export const diagnosticWorkloadLabel = 'io.fukulow.load=519-pool';
 export const diagnosticNotes = {
   attemptsPerCell: 1,
   automaticRerun: false,
@@ -37,3 +38,54 @@ export const diagnosticSequence: readonly DiagnosticCell[] = [
     appEnvironment:{RUST_LOG:'fukulow=info',FUKULOW_DB_MAX_CONNECTIONS:'20',
       FUKULOW_DB_SEND_PREFLIGHT_CONNECTIONS:'2',FUKULOW_DB_SEND_CONNECTIONS:'8'}},
 ];
+
+const aAllocations = [
+  [14,2,4], [10,2,8], [8,4,8], [12,4,4],
+] as const;
+const [bSignin,bNoSignin] = diagnosticSequence;
+
+export const comparisonSequence: readonly DiagnosticCell[] = [
+  ...[bSignin,bNoSignin,bNoSignin,bSignin].map((cell,index) => ({...cell,
+    id:`${cell.id}-${index+1}`,pair:index+1})),
+  ...[...aAllocations,...[...aAllocations].reverse()].map((poolSplit,index) => ({
+    id:`send-A-${poolSplit.join('-')}-${index+1}`,arm:'A' as const,scenario:'send' as const,workload:'send' as const,
+    pair:index+1,description:send,poolSplit,globalSendPermits:poolSplit[2],
+    appEnvironment:{RUST_LOG:'fukulow=info',FUKULOW_DB_MAX_CONNECTIONS:'20',
+      FUKULOW_DB_SEND_PREFLIGHT_CONNECTIONS:String(poolSplit[1]),FUKULOW_DB_SEND_CONNECTIONS:String(poolSplit[2])},
+  })),
+];
+
+export const generatorReadbackSeconds = 2;
+export const ubuntuBudget = {prepSeconds:45*60,cooldownSeconds:20*60,
+  setupPerCellSeconds:150,cleanupPerCellSeconds:60,limitSeconds:130*60};
+
+export function validateDiagnosticMatrix(cells: readonly DiagnosticCell[], durations: readonly number[], comparison: boolean) {
+  if (cells.length !== (comparison ? 12 : 4) || new Set(cells.map(cell => cell.id)).size !== cells.length ||
+      durations.length !== cells.length || durations.some(seconds => seconds !== 71)) {
+    throw new Error('Invalid diagnostic cell count, identity or workload duration');
+  }
+  for (const cell of cells) {
+    if ((cell.workload === 'send') !== (cell.scenario === 'send') || (cell.arm === 'A') !== (cell.workload === 'send')) {
+      throw new Error(`Unexpected diagnostic workload for ${cell.id}`);
+    }
+    if (cell.arm === 'A' && cell.poolSplit) {
+      const [general,preflight,admitted] = cell.poolSplit;
+      const env = cell.appEnvironment;
+      if (general < 1 || preflight < 1 || preflight > 8 || admitted < 1 || admitted > 8 ||
+          general+preflight+admitted !== 20 || cell.globalSendPermits !== admitted ||
+          (env ? env.FUKULOW_DB_MAX_CONNECTIONS !== '20' || env.FUKULOW_DB_SEND_PREFLIGHT_CONNECTIONS !== String(preflight) ||
+            env.FUKULOW_DB_SEND_CONNECTIONS !== String(admitted) : comparison || cell.poolSplit.join('/') !== '14/2/4')) {
+        throw new Error(`Invalid pool allocation for ${cell.id}`);
+      }
+    } else if (cell.arm === 'A') throw new Error(`Missing pool allocation for ${cell.id}`);
+  }
+  if (comparison && (cells.slice(0,4).map(cell => cell.workload).join(',') !== 'signin,nosignin,nosignin,signin' ||
+      cells.slice(4).map(cell => cell.poolSplit?.join('/')).join(',') !==
+        [...aAllocations,...[...aAllocations].reverse()].map(split => split.join('/')).join(','))) {
+    throw new Error('Comparison order differs from the counterbalanced matrix');
+  }
+  const totalSeconds = ubuntuBudget.prepSeconds+ubuntuBudget.cooldownSeconds+durations.reduce((total,seconds) =>
+    total+seconds+generatorReadbackSeconds+ubuntuBudget.setupPerCellSeconds+ubuntuBudget.cleanupPerCellSeconds,0);
+  if (totalSeconds > ubuntuBudget.limitSeconds) throw new Error('Diagnostic estimate exceeds the Ubuntu time budget');
+  return {...ubuntuBudget,totalSeconds};
+}

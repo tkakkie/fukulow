@@ -1,6 +1,46 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { allowedCpus, parseCpuList } from './harness-core/cpusets.ts';
+import { allowedCpus, cpuList, parseCpuList, parseCpuSets } from './harness-core/cpusets.ts';
+import { cpus796, measuredCpus, measurementSlice, sets796 } from './harness-core/frequency-layout.ts';
+
+const defaultSets = 'server=1-4,9-12;client=5-6,13-14;housekeeping=0,7,8,15';
+const sameCpus = (actual: unknown, expected: number[]) =>
+  Array.isArray(actual) && cpuList(actual) === cpuList(expected);
+
+export function diagnosticPlacement(cpuSets?: string, legacy = false) {
+  const {server,client,housekeeping} = parseCpuSets(cpuSets ?? defaultSets,cpus796.length);
+  if (!sameCpus(housekeeping,sets796.housekeeping) || !sameCpus([...server,...client].sort((a,b) => a-b),measuredCpus) ||
+      [server,client].some(set => set.some(cpu => !set.includes((cpu+8)%16)))) {
+    throw new Error('Diagnostic CPU sets must partition all #796 measurement CPUs by whole SMT cores and preserve housekeeping');
+  }
+  return {mode:legacy ? 'legacy' : 'isolated',parent:legacy ? null : measurementSlice,
+    app:legacy ? sets796.housekeeping : server,db:legacy ? sets796.housekeeping : server,
+    generator:legacy ? sets796.housekeeping : client,housekeeping:sets796.housekeeping};
+}
+
+export type PlacementPlan = ReturnType<typeof diagnosticPlacement>;
+
+export class PlacementError extends Error {}
+
+export function placementProblems(plan: PlacementPlan, host: Awaited<ReturnType<typeof hostPlacement>> | Missing,
+  containers: Partial<Record<'app'|'db'|'generator',Awaited<ReturnType<typeof containerPlacement>> | Missing>>) {
+  const problems: string[] = [];
+  if (!('values' in host) || !sameCpus(host.values.harnessAllowedCpus,plan.housekeeping) ||
+      !sameCpus(host.values.onlineCpus,cpus796)) problems.push('Harness affinity or online CPU set differs from #796');
+  for (const [role,row] of Object.entries(containers) as ['app'|'db'|'generator',Awaited<ReturnType<typeof containerPlacement>> | Missing][]) {
+    if (!('values' in row)) {
+      problems.push(`${role}: placement unavailable`);
+      continue;
+    }
+    for (const field of ['cpuset.cpus.effective','Cpus_allowed_list'] as const) {
+      if (!sameCpus(row.values[field],plan[role])) problems.push(`${role}: unexpected ${field}`);
+    }
+    if (plan.parent && (typeof row.cgroup !== 'string' || !row.cgroup.split('/').includes(plan.parent))) {
+      problems.push(`${role}: not under ${plan.parent}`);
+    }
+  }
+  return problems;
+}
 
 export type DockerPlacement = {id:string;pid:number;cpusetCpus:string;nanoCpus:number;memoryBytes:number};
 type Missing = {status:'not available';reason:string};
@@ -47,6 +87,16 @@ export async function hostPlacement(read = readHost) {
     readValue(read,'/sys/devices/system/cpu/online',parseCpuList),
   ]);
   return {at,values:{harnessAllowedCpus,onlineCpus}};
+}
+
+export async function verifyHostTopology(read = readHost) {
+  const mismatches = await Promise.all(cpus796.map(async cpu => {
+    const siblings = [cpu%8,cpu%8+8];
+    const path = `/sys/devices/system/cpu/cpu${cpu}/topology/thread_siblings_list`;
+    const actual = await readValue(read,path,parseCpuList);
+    return sameCpus(actual,siblings) ? [] : [cpu];
+  }));
+  if (mismatches.flat().length) throw new PlacementError(`Unexpected or unreadable SMT siblings on CPUs ${mismatches.flat().join(',')}`);
 }
 
 export async function containerPlacement(
