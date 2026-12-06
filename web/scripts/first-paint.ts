@@ -18,6 +18,7 @@ import { primeStartupCache, startupCaptureConfig } from './first-paint-startup-c
 import { runStartupCapture } from './first-paint-startup-worker.ts'
 import { startStartupProxy } from './first-paint-startup-fault.ts'
 import type { StartupFetch } from './first-paint-startup-path.ts'
+import { STARTUP_SERVICES, STARTUP_WORKLOAD_LABEL } from './first-paint-startup-plan.ts'
 import type { StartupReadAbort } from './first-paint-startup-requests.ts'
 import type { PaintPilot } from './wasm-cap-pilot/paint.ts'
 import { PRIVATE_CHANNEL_ID, SEED_OWNER_EMAIL } from './first-paint-switch-back-fixture.ts'
@@ -837,9 +838,14 @@ export function installFirstPaintProbe({
     if (!path.startsWith('/api/')) return origFetch(input, init)
 
     let readId: string | null = null
+    let timelineRequestId: string | null = null
     try {
       const headers = init?.headers ?? (input instanceof Request ? input.headers : undefined)
-      if (headers !== undefined) readId = new Headers(headers).get('x-fukulow-read-id')
+      if (headers !== undefined) {
+        const fields = new Headers(headers)
+        readId = fields.get('x-fukulow-read-id')
+        timelineRequestId = fields.get('x-fukulow-timeline-read-id')
+      }
     } catch {
       readId = null
     }
@@ -910,6 +916,7 @@ export function installFirstPaintProbe({
       const markAbort = () => {
         void startupEvidence.__fpStartupReadAbort?.({
           path: parsedUrl.pathname + parsedUrl.search, method, atMs: performance.now(),
+          ...(timelineRequestId === null ? {} : { requestId: timelineRequestId }),
         }).catch(() => {})
       }
       signal.addEventListener('abort', markAbort, { once: true })
@@ -1405,14 +1412,12 @@ async function main(pilot?: PaintPilot): Promise<void> {
   if (!external) writeFileSync(
     overridePath,
     placement ? placement.placedComposeOverride() : `services:
-  app:
-    image: ${image}
-  migrate:
-    image: ${image}
-  caddy:
-    ports: !override
-      - "127.0.0.1::443"
-`,
+${(startupCapture?.mode ? STARTUP_SERVICES : ['app', 'migrate', 'caddy']).map((service) => {
+      const labels = startupCapture?.mode ? `    labels: ["${STARTUP_WORKLOAD_LABEL}"]\n` : ''
+      const settings = service === 'caddy' ? '    ports: !override\n      - "127.0.0.1::443"\n' :
+        service === 'app' || service === 'migrate' ? `    image: ${image}\n` : ''
+      return `  ${service}:\n${labels}${settings}`
+    }).join('')}`,
   )
 
   try {
@@ -1539,7 +1544,7 @@ async function main(pilot?: PaintPilot): Promise<void> {
 
       // Trust Caddy's ephemeral SPKI at the CertVerifier layer so Chromium's HTTP disk cache
       // stores immutable static assets just like a production CA-signed deployment.
-      const startupProxy = startupCapture ? await startStartupProxy(new URL(baseUrl), startupCapture.fault, startupCapture.target) : undefined
+      const startupProxy = startupCapture ? await startStartupProxy(new URL(baseUrl), startupCapture.fault, startupCapture.target, undefined, startupCapture.faultMode) : undefined
       const browser = await chromium.launch({
         headless: true,
         args: [`--ignore-certificate-errors-spki-list=${startupProxy?.spkiHash ?? spkiHashes.join(',')}`,

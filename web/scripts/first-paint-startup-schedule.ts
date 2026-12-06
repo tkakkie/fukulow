@@ -1,6 +1,6 @@
 import type { StartupAttempt } from './first-paint-startup-cells.ts'
 import { SCORED_NAVIGATIONS, validStartupRuns } from './first-paint-startup-cells.ts'
-import { isF0Pair, pairedStartupCell, startupCellId, startupCells, type StartupCell } from './first-paint-startup-plan.ts'
+import { startupGroup, startupCellId, startupCells, type StartupCell } from './first-paint-startup-plan.ts'
 export { startupCellId, startupCellKey, startupCells, STARTUP_BASELINE_SHA } from './first-paint-startup-plan.ts'
 
 export const FORMAL_ROUNDS = 3
@@ -10,10 +10,10 @@ const MAX_LOAD1 = 3
 const LOAD_SAMPLE_MS = 15_000
 const LOAD_SETTLE_TIMEOUT_MS = 600_000
 
-export function startupMatrix(seed: number, rounds: number) {
+export function startupMatrix(seed: number, rounds: number, planned = startupCells) {
   let state = seed
   return Array.from({ length: rounds }, () => {
-    const order = startupCells.filter(({ arm }) => arm !== 'A')
+    const order = planned.filter(({ arm }) => arm === 'B' || arm === 'A′')
     for (let i = order.length - 1; i > 0; i--) {
       state = (Math.imul(1_664_525, state) + 1_013_904_223) >>> 0
       const j = Math.floor(state / 2 ** 32 * (i + 1))
@@ -26,7 +26,7 @@ export function startupMatrix(seed: number, rounds: number) {
 export type CellRound = { runs: StartupAttempt[]; report?: string; failure?: string }
 type SelectedCell = { runs: ReturnType<typeof validStartupRuns>; reports: string[]; failures: string[] }
 type CellLog = { id: string; settleWaitSeconds: number; load1AtStart: number | null; inCellLoad1Max: number | null }
-type RoundLog = {
+export type RoundLog = {
   round: number; makeUp: boolean; order: string[]; hostFailures: string[]; voidCells: string[]; cells: CellLog[]
 }
 type LoadCheck = {
@@ -35,7 +35,7 @@ type LoadCheck = {
   sleep: (ms: number) => Promise<void>
 }
 type CellExecution = CellRound & { inCellLoad1Max: number }
-type PairExecution = CellExecution & { paired: CellRound }
+type GroupExecution = { members: Record<string, CellRound>; inCellLoad1Max: number }
 export type ScheduleResult = Record<string, SelectedCell>
 
 export async function settleStartupLoad({ readLoad1, now, sleep }: LoadCheck) {
@@ -66,12 +66,13 @@ export async function runStartupSchedule(options: {
   guard: () => string[]
   settle: () => ReturnType<typeof settleStartupLoad>
   runCell: (cell: StartupCell, round: number, hostFailures: string[]) => Promise<CellExecution>
-  runPair: (cell: StartupCell, round: number, hostFailures: string[]) => Promise<PairExecution>
+  runGroup: (cells: StartupCell[], round: number, hostFailures: string[]) => Promise<GroupExecution>
+  planned?: StartupCell[]
   record: (round: RoundLog) => void
 }): Promise<ScheduleResult> {
-  const { rounds, guard, settle, runCell, runPair, record } = options
-  const order = startupMatrix(options.seed, rounds + MAX_VOID_ROUNDS + 1)
-  const accepted: ScheduleResult = Object.fromEntries(startupCells.map((cell) =>
+  const { rounds, guard, settle, runCell, runGroup, record, planned = startupCells } = options
+  const order = startupMatrix(options.seed, rounds + MAX_VOID_ROUNDS + 1, planned)
+  const accepted: ScheduleResult = Object.fromEntries(planned.map((cell) =>
     [startupCellId(cell), { runs: [], reports: [], failures: [] }]))
   const makeUp = new Set<string>()
   let next = 0
@@ -103,23 +104,20 @@ export async function runStartupSchedule(options: {
     log.cells.push(diagnostic)
     if (hostFailures.length) return
 
-    const result = isF0Pair(cell) ? await runPair(cell, log.round, hostFailures) : await runCell(cell, log.round, hostFailures)
+    const group = startupGroup(cell, log.round)
+    if (group.length === 1) {
+      const result = await runCell(cell, log.round, hostFailures)
+      diagnostic.inCellLoad1Max = result.inCellLoad1Max
+      hostFailures.push(...guard())
+      return [[diagnostic.id, result] as const]
+    }
+    const result = await runGroup(group, log.round, hostFailures)
     diagnostic.inCellLoad1Max = result.inCellLoad1Max
     hostFailures.push(...guard())
-    return result
-  }
-
-  function members(cell: StartupCell) {
-    return isF0Pair(cell) ? [cell, pairedStartupCell(cell)] : [cell]
-  }
-
-  function results(cell: StartupCell, result: CellExecution) {
-    if (!isF0Pair(cell)) return [[startupCellId(cell), result]] as const
-    const paired = (result as PairExecution).paired
-    const complete = [result, paired].every(({ runs }) => validStartupRuns(runs).length === SCORED_NAVIGATIONS)
-    const failure = { runs: [], failure: result.failure ?? paired.failure ?? 'Interleaved F0 pair shortfall' }
-    return [[startupCellId(cell), complete ? result : failure],
-      [startupCellId(pairedStartupCell(cell)), complete ? paired : failure]] as const
+    const ids = group.map(startupCellId)
+    const complete = ids.every((id) => validStartupRuns(result.members[id]?.runs ?? []).length === SCORED_NAVIGATIONS)
+    const failure = ids.map((id) => result.members[id]?.failure).find(Boolean) ?? 'Interleaved group navigation shortfall'
+    return ids.map((id) => [id, complete ? result.members[id] : { runs: [], failure }] as const)
   }
 
   async function runRound() {
@@ -133,7 +131,7 @@ export async function runStartupSchedule(options: {
       if (log.hostFailures.length) break
       const result = await runGuardedCell(cell, log, log.hostFailures)
       if (!result) break
-      for (const [id, cellResult] of results(cell, result)) {
+      for (const [id, cellResult] of result) {
         provisional.set(id, cellResult)
         if (validStartupRuns(cellResult.runs).length !== SCORED_NAVIGATIONS) {
           log.voidCells.push(id)
@@ -169,14 +167,14 @@ export async function runStartupSchedule(options: {
       const hostFailures: string[] = []
       const result = await runGuardedCell(cell, log, hostFailures)
       if (!result || hostFailures.length) {
-        for (const member of members(cell)) {
+        for (const member of startupGroup(cell, log.round)) {
           const id = startupCellId(member)
           log.hostFailures.push(...hostFailures.map((failure) => `${id}: ${failure}`))
           log.voidCells.push(id)
           accept(id, { runs: [], failure: `Make-up host guard: ${hostFailures.join('; ')}` }, log.round)
         }
       } else {
-        for (const [id, cellResult] of results(cell, result)) {
+        for (const [id, cellResult] of result) {
           if (validStartupRuns(cellResult.runs).length !== SCORED_NAVIGATIONS) log.voidCells.push(id)
           accept(id, cellResult, log.round)
         }

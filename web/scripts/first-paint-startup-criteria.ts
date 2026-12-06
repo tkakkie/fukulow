@@ -1,7 +1,8 @@
 import { nearestRank } from './measure-stats.ts'
 import { isInitialTimelineRequest, isListRequest, isStartupRequest, type ProxyRequest } from './first-paint-startup-fault.ts'
 import { isChannelsRead, STARTUP_LIST_SUPERSEDED, STARTUP_TIMELINE_REREAD, type StartupObservation } from './first-paint-startup-observation.ts'
-import type { StartupArm } from './first-paint-startup-plan.ts'
+import { timelineEndpoint } from './first-paint-startup-timeline-evidence.ts'
+import { isStagedArm, type StartupArm } from './first-paint-startup-plan.ts'
 
 export function countStartupReads(observation: StartupObservation, arm: StartupArm) {
   const { requests, marks } = observation
@@ -13,6 +14,18 @@ export function countStartupReads(observation: StartupObservation, arm: StartupA
     timelineRereads: Math.max(0, requests.filter(({ path }) => isInitialTimelineRequest(path, 'GET')).length - 1,
       marks.filter(({ name }) => name === STARTUP_TIMELINE_REREAD).length),
     postReadyReconcile: requests.filter(({ postReadyReconcile }) => postReadyReconcile).length,
+  }
+}
+
+export function countTimelineStarts(observation: StartupObservation) {
+  const initial = observation.requests.filter(({ path }) => isInitialTimelineRequest(path, 'GET'))
+  const ordinary = observation.requests.filter(({ path }) => timelineEndpoint(path) === 'timeline')
+  return {
+    initialTimelineStarts: initial.length,
+    graceTimelineStarts: initial.filter(({ timeline }) => timeline?.reason === 'headers-grace').length,
+    generationTimelineStarts: initial.filter(({ reasons }) => reasons.includes('generation-mismatch')).length,
+    ordinaryTimelineStarts: ordinary.length,
+    untaggedOrdinaryTimelineStarts: ordinary.filter(({ timeline }) => !timeline).length,
   }
 }
 
@@ -31,7 +44,7 @@ export function parallelInitialReads(observation: StartupObservation) {
 }
 
 export function sumStartupUpstreamMs(
-  proxyRequests: ProxyRequest[], timeOrigin: number, observation: StartupObservation, arm: 'A' | 'A′',
+  proxyRequests: ProxyRequest[], timeOrigin: number, observation: StartupObservation, arm: 'A' | 'A′' | 'A″',
 ) {
   const cutoff = timeOrigin + observation.cutoffMs
   const beforeReady = observation.socketReadyMs === null ? cutoff : timeOrigin + observation.socketReadyMs
@@ -43,7 +56,7 @@ export function sumStartupUpstreamMs(
   const me = early.find(({ path, method, startAt }) =>
     method === 'GET' && path === `/api/v1/orgs/${org}/me` && startAt < beforeReady)
   const reads = [me, startup]
-  if (arm === 'A′') reads.push(early.find(({ path, method }) => isInitialTimelineRequest(path, method) &&
+  if (isStagedArm(arm)) reads.push(early.find(({ path, method }) => isInitialTimelineRequest(path, method) &&
     path.split('/')[4] === org && !new URL(path, 'https://localhost').searchParams.has('history_generation')))
   let sum = 0
   for (const read of reads) {

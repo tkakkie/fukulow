@@ -1,5 +1,6 @@
 import { writeFileSync } from 'node:fs'
 import type { ChildProcess } from 'node:child_process'
+import { faultLabel } from './first-paint-startup-plan.ts'
 import { prepareStartupFaultCells, replaceStartupNavigations, type StartupAttempt } from './first-paint-startup-cells.ts'
 
 type Command = { kind: 'navigate'; run: number } | { kind: 'report'; attempts: StartupAttempt[] } | { kind: 'stop' }
@@ -87,13 +88,18 @@ export async function runStartupCapture(
   resultsPath: string,
   reportEnvelope: object,
 ) {
+  const { config } = options
+  if (config.mode) {
+    const label = faultLabel(config.faultMode, config.target === 'timeline')
+    console.log(`Startup fault mode ${config.faultMode}${label ? ` (${label})` : ''}`)
+  }
   const { cells, envelope } = await prepareStartupFaultCells(options)
   function save(rawCells: Record<string, StartupAttempt[]>) {
     writeFileSync(resultsPath, JSON.stringify({ ...reportEnvelope, ...envelope(rawCells) }, null, 2))
     console.log(`Saved full measurement results to ${resultsPath}`)
   }
   if (process.env.FIRST_PAINT_STARTUP_WORKER === '1') {
-    if (cells.length !== 1 || options.config.fault.kind !== 'none') throw new Error('Expected one F0 worker cell')
+    if (cells.length !== 1 || !options.config.mode) throw new Error('Expected one matrix worker cell')
     const [cell] = cells
     await serveStartupWorker(cell.navigate, (attempts) => save({ [cell.key]: attempts }))
     return
