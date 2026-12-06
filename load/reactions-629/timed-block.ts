@@ -12,7 +12,7 @@ import { authorizedExplain } from './authorized-explain.ts';
 import { judgeRequests } from './requests.ts';
 import type { SnapshotRead } from './statement-observer.ts';
 import type { MacStability } from './mac-stability.ts';
-import { assertSessionWindow, nextSessionWindow, type SessionWindow } from './session-window.ts';
+import { assertSessionWindow, nextSessionWindow, waitForSessionWindow, type SessionWindow } from './session-window.ts';
 
 type Preflight = Awaited<ReturnType<typeof runPreflight>>;
 
@@ -35,14 +35,14 @@ export async function timedBlock(input: ReplayArm, unit: ReplayUnit, cohort: num
       quiet = await host.quietWindow();
       save('host', { before: quiet, sessionWindow, timeOriginMs: performance.timeOrigin });
       if (quiet.some(sample => !sample.quiet)) throw new Error('Mac was outside the preregistered quiet window');
-      if (sessionWindow) await delay(Math.max(0, sessionWindow.openAt - performance.now()));
+      if (sessionWindow) await waitForSessionWindow(sessionWindow);
     };
     let before: SnapshotRead | undefined, after: SnapshotRead | undefined;
     let startMs = NaN, endMs = NaN;
     let sessionWindowOverrun = false;
     const begin = () => {
-      before = preflight.before(unit.surface, {});
       if (sessionWindow) assertSessionWindow(sessionWindow);
+      before = preflight.before(unit.surface, {});
       startMs = Date.now();
     };
     const end = () => {

@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { setTimeout as delay } from 'node:timers/promises';
 import { config } from './config.ts';
 import { containerLogs } from './maintenance-log.ts';
 import { protocolRequestCounts, type ProtocolSteps } from './protocol-log.ts';
@@ -11,7 +10,7 @@ import { replayUnitCount, type ReplayUnit } from './replay-schedule.ts';
 import { withSerialReplayPages } from './replay-traffic.ts';
 import { incompleteRequest } from './requests.ts';
 import { roles } from './runner-stack.ts';
-import { assertSessionWindow, nextSessionWindow, type SessionWindow } from './session-window.ts';
+import { assertSessionWindow, nextSessionWindow, waitForSessionWindow, type SessionWindow } from './session-window.ts';
 import { sessionRecheckCalls } from './statement-bindings.ts';
 import { readStatementObservation } from './statement-observer.ts';
 
@@ -37,9 +36,8 @@ export async function replayProtocol(input: ReplayArm, units: readonly ReplayUni
         await withSerialReplayPages(stack, arm, fixture, unit, cohort, async pages => {
           if (unit.surface === 'websocket') {
             if (!window || window.closeAt - performance.now() < config.replay.websocketSchedule.protocolBatchReserveMs)
-              window = await nextSessionWindow(calls);
-            await delay(Math.max(0, window.openAt - performance.now()), undefined, { signal });
-            assertSessionWindow(window);
+              window = await nextSessionWindow(calls, signal);
+            await waitForSessionWindow(window, signal);
           }
           const since = database.sql(`SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"');`);
           const batch: typeof batches[number] = { id: randomUUID(), requests: 0, expected: pages.length, window };
