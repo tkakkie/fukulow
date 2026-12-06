@@ -23,7 +23,7 @@ test('direct Message fixtures append Create rows only when supporting the legacy
     .map(path => relative(root, path)).filter(path => /INSERT INTO messages\s*\(/i.test(readFileSync(join(root, path), 'utf8')));
   const replayable = seeding.filter(path => !noReplay.some(prefix => path.startsWith(prefix)));
   assert.deepEqual(replayable.sort(), ['dms-formal-seed.ts', 'dms-history.ts', 'dms-seed.ts',
-    'move/fixture.ts', 'reactions-629/overlay-fixture.ts', 'slice5/fixture.ts', 'topic-send/fixture.ts']);
+    'move/fixture.ts', 'reactions-629/overlay-fixture.ts', 'reactions-629/write-fixture.ts', 'slice5/fixture.ts', 'topic-send/fixture.ts']);
   for (const path of replayable) {
     const source = readFileSync(join(root, path), 'utf8');
     if (path === 'dms-formal-seed.ts') assert.doesNotMatch(source, /createLog\(|INSERT INTO channel_log/i, path);
@@ -36,7 +36,8 @@ test('direct Message fixtures append Create rows only when supporting the legacy
       assert.match(logRows('B'), /SELECT[^\n]+'create'/, path);
       assert.match(logRows('A'), /SELECT[^\n]+'reaction'/, path);
       assert.doesNotMatch(logRows('A'), /'create'/, path);
-    } else assert.match(source, /createLog\(org, /, path);
+    } else if (path === 'reactions-629/write-fixture.ts') assert.match(source, /replayCreateLogSQL\(arm, /, path);
+    else assert.match(source, /createLog\(org, /, path);
   }
 });
 

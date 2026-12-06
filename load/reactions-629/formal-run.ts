@@ -4,23 +4,36 @@ import type { Result } from './replay-results.ts';
 import { runReplaySuite } from './replay-runner.ts';
 import type { replayPoints } from './replay-schedule.ts';
 
-type Verdict = 'PASS' | 'FAIL' | 'INVALID';
+export type Verdict = 'PASS' | 'FAIL' | 'INVALID';
+export type FormalSuite = 'P-R6' | 'P-R3';
 type WithReplayArm = (arm: Arm, point: typeof replayPoints[number], run: (input: ReplayArm) => Promise<Result[]>) => Promise<Result[]>;
 
-export async function runFormal(go: string, withReplayArm: WithReplayArm, reclaim: (arm: Arm) => Promise<Verdict>,
+const combine = (issues: string[], ...verdicts: Verdict[]): Verdict =>
+  issues.length || verdicts.includes('INVALID') ? 'INVALID' : verdicts.includes('FAIL') ? 'FAIL' : 'PASS';
+
+export async function runFormalReplay(go: string, withReplayArm: WithReplayArm,
   save: RecordEvidence, signal: AbortSignal, issues: string[]) {
+  const suite = 'P-R6';
   let replay: Verdict = 'INVALID';
   try {
     const result = await runReplaySuite((point, run) =>
       withReplayArm('B', point, B => withReplayArm('A', point, A => run({ A, B }))),
-    (name, value) => save(name, name === 'results' ? { ...(value as object), go } : value), signal);
+    (name, value) => save(name, name === 'results' ? { ...(value as object), suite, go } : value), signal);
     replay = result.status;
   } catch (error) {
     issues.push('replay: ' + (error instanceof Error && !('stderr' in error) ? error.message : 'Replay command failed'));
   }
-  const reclaimStatus = { B: await reclaim('B'), A: await reclaim('A') };
-  const verdicts = [replay, reclaimStatus.B, reclaimStatus.A];
-  const status = issues.length || verdicts.includes('INVALID') ? 'INVALID' : verdicts.includes('FAIL') ? 'FAIL' : 'PASS';
-  save('formal', { status, go, replay, reclaim: reclaimStatus, issues });
+  const status = combine(issues, replay);
+  save('formal', { status, suite, go, replay, issues });
+  return status;
+}
+
+export async function runFormalWrites(go: string, run: (arm: Arm) => Promise<Verdict>,
+  judgeLatency: () => Verdict, save: RecordEvidence, issues: string[]) {
+  const suite = 'P-R3';
+  const reclaim = { B: await run('B'), A: await run('A') };
+  const latency = judgeLatency();
+  const status = combine(issues, reclaim.B, reclaim.A, latency);
+  save('formal', { status, suite, go, reclaim, latency, issues });
   return status;
 }

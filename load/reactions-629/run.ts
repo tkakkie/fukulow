@@ -4,19 +4,24 @@ import { dirname, join } from 'node:path';
 import { command, sleep, type Stack } from '../slice5/stack.ts';
 import { buildReplayArm, verifyReplayArm } from './arm-provenance.ts';
 import { config, type Arm } from './config.ts';
-import { runFormal } from './formal-run.ts';
+import { requireSeparateGo } from './formal-approval.ts';
+import { runFormalReplay, runFormalWrites } from './formal-run.ts';
 import { claimHost } from './host-lock.ts';
 import { containerLogs } from './maintenance-log.ts';
 import { scheduleExpirations, seedReclaim } from './reclaim-fixture.ts';
-import { observeReclaim } from './reclaim-observation.ts';
+import { asyncReclaimSql, observeReclaim } from './reclaim-observation.ts';
 import { calibrateReplay, type ReplayArm } from './replay-calibration.ts';
 import { materializeReplay } from './replay-fixture.ts';
 import { replayPoints } from './replay-schedule.ts';
 import { archiveRuntime, armStack, requireLocalMac } from './runner-stack.ts';
 import { validateConfig } from './validate-config.ts';
+import { seedWriteTraffic } from './write-fixture.ts';
+import { judgeWriteLatency } from './write-latency.ts';
+import { prepareWriteWorkload, type WriteSamples } from './write-workload.ts';
 
 const usage = 'Usage: node load/reactions-629/run.ts --calibrate --candidate <full git SHA>\n' +
-  '       node load/reactions-629/run.ts --formal --candidate <full git SHA> --go <issue-comment-url>';
+  '       node load/reactions-629/run.ts --formal-pr6 --candidate <full git SHA> --go <issue-comment-url>\n' +
+  '       node load/reactions-629/run.ts --formal-pr3 --candidate <full git SHA> --go <issue-comment-url>';
 const goLink = /^https:\/\/github\.com\/tkakkie\/fukulow\/issues\/[1-9]\d*#issuecomment-[1-9]\d*$/;
 
 const errorMessage = (error: unknown) => {
@@ -27,9 +32,9 @@ const errorMessage = (error: unknown) => {
 
 async function main() {
   const [mode, option, candidate, goOption, go = '', ...extra] = process.argv.slice(2);
-  const formal = mode === '--formal';
+  const suite = mode === '--formal-pr6' ? 'P-R6' : mode === '--formal-pr3' ? 'P-R3' : undefined;
   if (option !== '--candidate' || !/^[a-f0-9]{40}$/.test(candidate ?? '') ||
-      !(formal ? goOption === '--go' && goLink.test(go) && extra.length === 0
+      !(suite ? goOption === '--go' && goLink.test(go) && extra.length === 0
         : mode === '--calibrate' && goOption === undefined))
     throw new Error(usage);
   if (candidate === config.replay.arms.B) throw new Error('Candidate must differ from the pinned baseline');
@@ -39,7 +44,7 @@ async function main() {
   const runs = join(dirname(gitDir), 'runs');
   mkdirSync(runs, { recursive: true });
   const lock = join(runs, 'HOST-BUSY');
-  const id = 'reactions-629-' + randomUUID().slice(0, 12);
+  const id = 'reactions-629-' + (suite ? mode.slice('--formal-'.length) + '-' : '') + randomUUID().slice(0, 12);
   const release = claimHost(lock, id);
   let scratch: string | undefined;
   const cancelled = new AbortController();
@@ -48,6 +53,7 @@ async function main() {
   process.on('SIGINT', interrupt);
   process.on('SIGTERM', interrupt);
   try {
+    if (suite) requireSeparateGo(runs, suite, go);
     requireLocalMac();
     const out = join(runs, id);
     mkdirSync(out, { mode: 0o700 });
@@ -56,8 +62,8 @@ async function main() {
     const save = (name: string, value: unknown) => writeFileSync(join(out, name + '.json'),
       JSON.stringify(value, null, 2) + '\n', { mode: 0o600 });
     const issues: string[] = [];
-    save('configuration', { mode: formal ? 'formal' : 'untimed calibration', candidate, ...(formal && { go }), config });
-    console.log(`${formal ? 'Formal run' : 'Calibration'} evidence: runs/${id}`);
+    save('configuration', { mode: suite ? 'formal' : 'untimed calibration', candidate, ...(suite && { suite, go }), config });
+    console.log(`${suite ?? 'Calibration'} evidence: runs/${id}`);
     const fixtureChecks = new Map<string, ReplayArm['fixture']['hashes']>();
     const builds = new Map<Arm, { build: ReturnType<typeof buildReplayArm>; source: string }>();
     for (const arm of ['B', 'A'] as const) {
@@ -108,27 +114,60 @@ async function main() {
         try {
           await primePurge(stack, fixture, signal);
         } catch (error) {
-          if (formal) throw error;
+          if (suite === 'P-R6') throw error;
           issues.push(name + ': ' + errorMessage(error));
         }
         return run({ ...point, arm, candidate, build, stack, fixture });
       });
     };
 
+    const writes: Partial<Record<Arm, WriteSamples>> = {};
     const reclaim = async (arm: Arm) => {
       try {
         return await withStack(arm, 'reclaim', async (stack, build) => {
           const name = arm + '-reclaim';
           save(name + '-provenance', verifyReplayArm(arm, candidate, build, stack.app));
-          const start = new Date(Date.now() + 1000).toISOString();
-          scheduleExpirations(stack.sql, start);
-          const duration = formal ? Math.max(0, Date.parse(start) + config.reclaim.durationSeconds * 1000 - Date.now()) : 45000;
-          const report = await observeReclaim(stack, AbortSignal.any([signal, AbortSignal.timeout(duration)]), !formal);
-          save(name + '-visits', { start, ...report });
-          signal.throwIfAborted();
-          if (!formal && (report.sampleTimes.length !== 1 || report.faults.length))
-            issues.push(name + ': no evidenced successful sweep');
-          return report.verdict?.status ?? ('INVALID' as const);
+          let traffic: Awaited<ReturnType<typeof prepareWriteWorkload>> | undefined;
+          if (suite === 'P-R3') {
+            try {
+              traffic = await prepareWriteWorkload(stack.base, seedWriteTraffic(stack, arm), arm, signal);
+            } catch (error) {
+              issues.push(name + ': ' + errorMessage(error));
+            }
+          }
+          try {
+            const verification = scheduleExpirations(stack.sql);
+            save(name + '-verification', verification);
+            if (verification.status === 'INVALID') {
+              issues.push(name + ': ' + verification.reason);
+              return verification.status;
+            }
+            if (suite === 'P-R3' && !traffic) return 'INVALID' as const;
+            const { start } = verification;
+            const calibration = suite === undefined;
+            const startMs = Date.parse(start);
+            const observation = async () => {
+              await sleep(Math.max(0, startMs - Date.now()));
+              const duration = calibration ? 45000 : Math.max(0, startMs + config.reclaim.durationSeconds * 1000 - Date.now());
+              return observeReclaim({ app: stack.app, sql: query => asyncReclaimSql(stack, query) },
+                AbortSignal.any([signal, AbortSignal.timeout(duration)]), calibration, start);
+            };
+            const [report, workload] = await Promise.allSettled([observation(), traffic?.run(start)]);
+            if (workload.status === 'fulfilled' && workload.value) {
+              writes[arm] = workload.value;
+              save(name + '-writes', workload.value);
+            } else if (workload.status === 'rejected') {
+              issues.push(name + ': ' + errorMessage(workload.reason));
+            }
+            if (report.status === 'rejected') throw report.reason;
+            save(name + '-visits', { start, ...report.value });
+            signal.throwIfAborted();
+            if (calibration && (report.value.sampleTimes.length !== 1 || report.value.faults.length))
+              issues.push(name + ': no evidenced successful sweep');
+            return report.value.verdict?.status ?? ('INVALID' as const);
+          } finally {
+            traffic?.close();
+          }
         });
       } catch (error) {
         issues.push(arm + '-reclaim: ' + errorMessage(error));
@@ -136,8 +175,14 @@ async function main() {
       }
     };
 
-    if (formal) {
-      const status = await runFormal(go, withReplayArm, reclaim, save, signal, issues);
+    if (suite) {
+      const status = suite === 'P-R6'
+        ? await runFormalReplay(go, withReplayArm, save, signal, issues)
+        : await runFormalWrites(go, reclaim, () => {
+          const latency = judgeWriteLatency(writes);
+          save('write-latency', latency);
+          return latency.status;
+        }, save, issues);
       if (status !== 'PASS') process.exitCode = 1;
       return;
     }

@@ -26,22 +26,21 @@ node load/reactions-629/run.ts --calibrate --candidate <full-candidate-git-sha>
 The launcher uses the main checkout's `runs/HOST-BUSY` as an exclusive claim.
 It builds both Git objects and starts disposable Compose stacks from each
 arm's deployment files. Evidence goes in `runs/reactions-629-*`. Calibration
-records request completeness, statement counts, and purge evidence. It exits
-nonzero when a check cannot be evidenced.
+records request completeness, statement counts, purge evidence, and D6 fixture
+verification. It exits nonzero when a check cannot be evidenced.
 
 ## Formal P-R6 on the Mac
 
 After the maintainer's go for this run:
 
 ```sh
-node load/reactions-629/run.ts --formal --candidate <full-candidate-git-sha> --go '<issue-comment-url>'
+node load/reactions-629/run.ts --formal-pr6 --candidate <full-candidate-git-sha> --go '<issue-comment-url>'
 ```
 
-Use a fukulow issue-comment permalink for the go. The launcher records it in
-the configuration and results, shares calibration's exclusive host claim,
-and provisions fresh matched arm stacks for each replay point. D6 observes
-the seeded receipt expirations on fresh stacks for 600 seconds per arm.
-See `formal.json` for the replay and reclaim verdicts.
+Use a fukulow issue-comment permalink for the go. The launcher records the
+suite and link in `runs/reactions-629-pr6-*/configuration.json` with the replay
+verdict in `formal.json`. It shares calibration's exclusive host claim and
+provisions fresh matched arm stacks for each replay point.
 
 P-R6 arm B is pinned to B′ (`6e76829ceb9af0508657bd2c54110c82ca8cf103`).
 B′ adds the opt-in one-connection purger pool and the PR 1426 receipt visit
@@ -67,4 +66,29 @@ and records their SHA-256 checksum with the cursor outside the observer bracket.
 It saves the timed pgbench transaction log and failure output. Incomplete
 untimed evidence, failed timed iterations or missing timed samples make the
 cell INVALID.
-A formal P-R3 workload also requires Reaction writes.
+
+## Formal P-R3 on the Mac
+
+After the maintainer's separate go for P-R3:
+
+```sh
+node load/reactions-629/run.ts --formal-pr3 --candidate <full-candidate-git-sha> --go '<issue-comment-url>'
+```
+
+The launcher records the suite and link in `runs/reactions-629-pr3-*/configuration.json`.
+Each formal mode refuses a go link already recorded for the other suite.
+See P-R3's `formal.json` for the write latency and per-arm D6 verdicts.
+
+A formal P-R3 workload also requires Reaction writes. The runner issues Sends
+on both arms and Reaction writes on the candidate along with D6, using the
+configured rates and 600-second window. It measures HTTP acknowledgments or
+responses and delivery to a separate WebSocket peer or subscriber, applying
+the registered absolute limits and Send regression limit. A candidate with
+Reaction writes disabled yields INVALID.
+
+Before D6 observation, the launcher verifies the seeded keys and counts,
+rebases expiry times and checks each Organization's expiry distribution in one
+transaction. The arm's `*-reclaim-verification.json` records the counts, bounds,
+histogram summary and the database clock sampled immediately after commit.
+A mismatch rolls back. Missing evidence of a commit before the scheduled
+start makes the arm INVALID and is an issue during calibration.
