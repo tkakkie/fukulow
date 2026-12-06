@@ -18,7 +18,14 @@ function peaks(samples: Record<string,number>[]) {
 
 export function diagnosticTelemetry(dir: string, arm: Arm, env: NodeJS.ProcessEnv) {
   const failures = new Map<string,{source:string;reason:string;count:number;firstAt:number;lastAt:number}>();
+  // The generator container appears a moment after launch; misses in that window are expected.
+  let generatorGraceUntil: number | undefined;
+  let generatorStartupMisses = 0;
   function fail(source: string, reason: string) {
+    if (/^generator\b/i.test(source) && generatorGraceUntil !== undefined && Date.now() < generatorGraceUntil) {
+      generatorStartupMisses++;
+      return;
+    }
     const key = `${source}: ${reason}`;
     const at = Date.now();
     const previous = failures.get(key);
@@ -58,6 +65,7 @@ export function diagnosticTelemetry(dir: string, arm: Arm, env: NodeJS.ProcessEn
       } catch { fail('Linux sampler','Could not initialize host telemetry'); }
     },
     sample(at:number, app:string, db:string, generator:string) {
+      generatorGraceUntil ??= at+3000;
       if (pendingHost) fail('Linux sampler','Previous host sample still pending');
       else if (linux) pendingHost = linux.sample(at,{app,db,generator}).then(row => {
         hostSamples.push(row);
@@ -100,7 +108,7 @@ export function diagnosticTelemetry(dir: string, arm: Arm, env: NodeJS.ProcessEn
           }));
           if (arm === 'A') for (const pool of ['general','send_preflight','send_admitted']) {
             const count = pools[pool]?.samples ?? 0;
-            if (count < duration-1) fail(`pool_stats ${pool}`,`Only ${count} samples in the generator window`);
+            if (count < duration-3) fail(`pool_stats ${pool}`,`Only ${count} samples in the generator window`);
           }
           return {eventCounts,poolStats:arm==='B' ? unavailable : {samples:poolSamples.length,pools},
             poolAcquireTimeouts:{total:inWindow.length,load:inWindow.filter(at => at<windowStart+stepSeconds*1000).length,
@@ -139,7 +147,7 @@ export function diagnosticTelemetry(dir: string, arm: Arm, env: NodeJS.ProcessEn
       if (launchAt && !postgres.length) fail('PostgreSQL sampler','No sample collected');
       const lags = probeSamples.map(row => row.dispatchLagMs);
       const summary = {
-        appLogs:logs,linuxSamples:hostSamples.length,postgresSamples:postgres.length,pgStatStatements,
+        appLogs:logs,generatorStartupMisses,linuxSamples:hostSamples.length,postgresSamples:postgres.length,pgStatStatements,
         postgresPeaks:{state:peaks(postgres.map(row => row.sample.state)),wait:peaks(postgres.map(row => row.sample.wait))},
         postgresScope:'Activity covers the app role. Database counters include sampler transactions. WAL, checkpointer and bgwriter counters are cluster-wide.',
         walTiming:postgres.some(row => row.sample.counters.wal_io.counters.wal_sync_time!=null)

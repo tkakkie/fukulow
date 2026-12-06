@@ -168,7 +168,9 @@ try {
       LOAD_SETUP_TOKEN:randomUUID(),LOAD_APP_IMAGE:images[cell.arm],LOAD_SERVER_SOURCE:`${scratch}/${cell.arm}`,LOAD_SEND_BURST:'10',LOAD_SEND_REFILL_PER_SECOND:'1'};
     const override=`${privateDir}/compose.json`;
     save(override,{services:{app:{environment:{FUKULOW_CLIENT_IP_HEADER:'x-load-client-ip',FUKULOW_TRUSTED_PROXIES:'0.0.0.0/0,::/0',
-      ...diagnosticCell?.appEnvironment}}}});
+      ...diagnosticCell?.appEnvironment},
+      // Diagnostic cells read pool_stats from docker logs; keep A's per-request lines from rotating them out.
+      ...(diagnosticCell?{logging:{driver:'json-file',options:{'max-size':'100m','max-file':'3'}}}:{})}}});
     const compose=['compose','--env-file','/dev/null','-p',env.LOAD_PROJECT!,'-f',resolve('load/compose.yml'),'-f',override];
     activeCompose=compose;activeEnv=env;
     const dc=(...args:string[])=>command('docker',[...compose,...args],undefined,env);
