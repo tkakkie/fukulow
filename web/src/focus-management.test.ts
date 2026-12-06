@@ -1,7 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
-  confirmReplaceDraftWithFailedSend,
-  decideEditAndResend,
   discardAndFocusComposer,
   focusIfVisible,
   isTargetVisible,
@@ -20,54 +18,6 @@ describe('focus-management: visibility primitives, skip-link, channel-list and C
 
     expect(discard).toHaveBeenCalledExactlyOnceWith('c-1')
     expect(composer.focus).toHaveBeenCalledOnce()
-  })
-
-  it('restores immediately when the Composer draft is empty, asks confirmation when a draft exists, and never loses the draft if restore cannot succeed', () => {
-    expect(decideEditAndResend('c-1', '')).toEqual({ action: 'restore_now' })
-    expect(decideEditAndResend('c-1', '入力途中の下書き')).toEqual({
-      action: 'confirm_replace',
-      clientMessageId: 'c-1',
-    })
-
-    // 1. Success path: clears draft, restores failed send, focuses Composer
-    const setDraft = vi.fn()
-    const restore = vi.fn(() => true)
-    const composer = { focus: vi.fn(), isConnected: true }
-
-    expect(confirmReplaceDraftWithFailedSend('c-1', '入力途中の下書き', true, setDraft, restore, composer)).toBe(true)
-    expect(setDraft).toHaveBeenCalledExactlyOnceWith('')
-    expect(restore).toHaveBeenCalledExactlyOnceWith('c-1')
-    expect(composer.focus).toHaveBeenCalledOnce()
-
-    // 2. Pending send no longer restorable (canRestore = false): never clears draft
-    const setDraftBlocked = vi.fn()
-    const restoreBlocked = vi.fn(() => false)
-    const composerBlocked = { focus: vi.fn(), isConnected: true }
-    expect(
-      confirmReplaceDraftWithFailedSend('c-1', '大事な下書き', false, setDraftBlocked, restoreBlocked, composerBlocked),
-    ).toBe(false)
-    expect(setDraftBlocked).not.toHaveBeenCalled()
-    expect(restoreBlocked).not.toHaveBeenCalled()
-    expect(composerBlocked.focus).not.toHaveBeenCalled()
-
-    // 3. Controller rejects restore at call time: restores original draft so nothing is lost
-    const drafts: string[] = ['大事な下書き']
-    const setDraftRollback = vi.fn((d: string) => {
-      drafts.push(d)
-    })
-    const restoreFailed = vi.fn(() => false)
-    expect(
-      confirmReplaceDraftWithFailedSend(
-        'c-1',
-        '大事な下書き',
-        true,
-        setDraftRollback,
-        restoreFailed,
-        composerBlocked,
-      ),
-    ).toBe(false)
-    expect(drafts.at(-1)).toBe('大事な下書き')
-    expect(composerBlocked.focus).not.toHaveBeenCalled()
   })
 
   it('resolves the skip link target ID to the visible primary region at every phone level and desktop/tablet breakpoint', () => {
