@@ -10,7 +10,8 @@ import { STARTUP_BASELINE_SHA, startupCellId, startupCellKey, startupCells as st
   type StartupCell as StagedCell } from './first-paint-startup-plan.ts'
 
 type StartupCell = Omit<StagedCell, 'arm'> & { arm: 'A' | 'B' }
-const startupCells: StartupCell[] = stagedCells.filter((cell) => cell.arm !== 'A' && !timelineFault(cell.condition))
+const startupCells: StartupCell[] = stagedCells.filter((cell) =>
+  (cell.arm === 'B' || cell.arm === 'A′') && !timelineFault(cell.condition))
   .map((cell) => ({ ...cell, arm: cell.arm === 'B' ? 'B' : 'A' }))
 import { cappedStartupTimes } from './first-paint-startup-stats.ts'
 import { STARTUP_THROTTLE } from './first-paint-startup-treatment.ts'

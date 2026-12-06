@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import { runStartupSchedule, settleStartupLoad, startupCellId, startupCells, startupMatrix } from './first-paint-startup-schedule.ts'
-import { faultTarget, pairedStartupCell } from './first-paint-startup-plan.ts'
+import { faultTarget, isStagedArm, plannedStartupCells, startupGroup } from './first-paint-startup-plan.ts'
 import { replaceStartupNavigations, type StartupAttempt } from './first-paint-startup-cells.ts'
 
 const valid = (run: number): StartupAttempt => ({ run, timelineVisibleMs: 100, validityFailures: [] }) as unknown as StartupAttempt
@@ -12,8 +12,11 @@ function fakeHost(readLoad1 = () => 2) {
   let elapsed = 0
   const now = () => elapsed
   const sleep = async (ms: number) => { elapsed += ms }
-  return { guard: () => [], now, runPair: async () => ({ runs: goodRound(), report: '1',
-    paired: { runs: goodRound(), report: '1' }, inCellLoad1Max: 8 }), settle: () => settleStartupLoad({ readLoad1, now, sleep }) }
+  const runGroup: Parameters<typeof runStartupSchedule>[0]['runGroup'] = async (cells, round) => ({
+    members: Object.fromEntries(cells.map((cell) => [startupCellId(cell), { runs: goodRound(), report: String(round) }])),
+    inCellLoad1Max: 8,
+  })
+  return { guard: () => [], now, runGroup, settle: () => settleStartupLoad({ readLoad1, now, sleep }) }
 }
 
 it('replays the same shuffle and schedules the complete cell matrix in every round', () => {
@@ -23,10 +26,10 @@ it('replays the same shuffle and schedules the complete cell matrix in every rou
   expect(order[0]).not.toEqual(order[1])
   expect(order).toHaveLength(3)
   const keys = (round: typeof order[number]) =>
-    round.map(({ arm, condition, path, profile }) => [arm, condition, path, profile].join('|')).sort()
+    round.map(startupCellId).sort()
   for (const round of order) {
-    expect(round).toHaveLength(52)
-    expect(new Set(keys(round)).size).toBe(52)
+    expect(round).toHaveLength(60)
+    expect(new Set(keys(round)).size).toBe(60)
     expect(keys(round)).toEqual(keys(order[0]))
     expect(round.filter((cell) => cell.arm === 'B')).toHaveLength(4)
     expect(round.filter((cell) => cell.arm === 'B').every((cell) => cell.fault === 'none')).toBe(true)
@@ -56,10 +59,10 @@ it('waits for consecutive low readings before the first cell and settles again b
       return { runs: goodRound(), inCellLoad1Max: 2.5 }
     },
   })
-  expect(starts.slice(0, 2)).toEqual([60_000, 75_000])
-  expect(log[0].cells).toHaveLength(52)
+  expect(starts).toHaveLength(4)
+  expect(log[0].cells).toHaveLength(60)
   expect(log[0].cells[0]).toEqual({
-    id: log[0].order[0], settleWaitSeconds: 60, load1AtStart: 2, inCellLoad1Max: 2.5,
+    id: log[0].order[0], settleWaitSeconds: 60, load1AtStart: 2, inCellLoad1Max: log[0].order[0].startsWith('B-') ? 2.5 : 8,
   })
   expect(log[0].cells.slice(1).every((cell) => cell.settleWaitSeconds === 15)).toBe(true)
 })
@@ -73,6 +76,10 @@ it('voids the round when load1 times out and discards any cells that already ran
     async runCell(_cell, round) {
       if (round === 1) busyUntil = host.now() + 600_001
       return { runs: goodRound(), report: String(round), inCellLoad1Max: 3 }
+    },
+    async runGroup(cells, round, failures) {
+      if (round === 1) busyUntil = host.now() + 600_001
+      return { ...await host.runGroup(cells, round, failures), inCellLoad1Max: 3 }
     },
   })
   expect(log.map(({ round }) => round)).toEqual([1, 2])
@@ -111,11 +118,10 @@ it('settles before the first cell of a reshuffled replacement round and discards
         readings.push(5, 3, 2)
       }
     },
-    async runPair(_cell, round, failures) {
+    async runGroup(cells, round, failures) {
       starts.push({ round, at: host.now() })
       if (round === 2) failures.push('AC power missing')
-      const result = { runs: goodRound(), report: String(round) }
-      return { ...result, paired: result, inCellLoad1Max: 2 }
+      return { ...await host.runGroup(cells, round, failures), inCellLoad1Max: 2 }
     },
     async runCell(_cell, round, failures) {
       starts.push({ round, at: host.now() })
@@ -161,7 +167,11 @@ it('stops on the third void round or the fifth cell requiring a make-up', async 
   })).rejects.toThrow('more than two rounds')
   await expect(runStartupSchedule({
     ...fakeHost(), seed: 3, rounds: 3, record: () => {},
-    async runCell(cell) { return { runs: startupCells.indexOf(cell) < 4 || cell.condition === 'D1' ? [] : goodRound(), inCellLoad1Max: 2 } },
+    async runCell() { return { runs: [], inCellLoad1Max: 2 } },
+    async runGroup(cells) {
+      return { inCellLoad1Max: 2, members: Object.fromEntries(cells.map((cell) =>
+        [startupCellId(cell), { runs: cell.condition === 'D1' ? [] : goodRound() }])) }
+    },
   })).rejects.toThrow('More than four cells')
 })
 
@@ -215,35 +225,43 @@ it('voids a make-up cell that cannot settle and still settles before the next ma
   expect(result[accepted].runs).toHaveLength(5)
 })
 
-it('constructs exactly eight diagnostic T-fault cells and runs each A control with its A′ F0 cell', () => {
+it('constructs 104 first-only cells and 16 additional all-matching-T diagnostic cells', () => {
+  expect(plannedStartupCells(['first-only'])).toHaveLength(104)
+  expect(startupCells).toHaveLength(120)
   const diagnostics = startupCells.filter((cell) => cell.condition.endsWith('-T'))
-  expect(diagnostics).toHaveLength(8)
+  expect(diagnostics).toHaveLength(32)
   expect(new Set(diagnostics.map(({ path, profile }) => `${path}|${profile}`)).size).toBe(4)
   for (const cell of diagnostics) {
-    expect(cell.arm).toBe('A′')
+    expect(isStagedArm(cell.arm)).toBe(true)
     expect(cell.fault).toBe(cell.condition === 'D2-T' ? 'delay:1000' : 'hang')
     expect(faultTarget(cell)).toBe('timeline')
+    expect(startupCellId(cell)).toContain(cell.faultMode)
   }
   expect(startupCells.filter((cell) => cell.arm === 'A')).toHaveLength(4)
   expect(startupCells.filter((cell) => cell.arm === 'A' || cell.arm === 'B').every((cell) => cell.condition === 'F0')).toBe(true)
-  expect(startupCells.some((cell) => cell.arm === 'A′' && cell.condition === 'D2' && faultTarget(cell) === 'list')).toBe(true)
+  expect(startupCells.some((cell) => cell.arm === 'A″' && cell.condition === 'D2' && faultTarget(cell) === 'list')).toBe(true)
+  const order = startupMatrix(1173, 3)
+  for (const [index, round] of order.entries()) {
+    expect(round.flatMap((cell) => startupGroup(cell, index + 1)).map(startupCellId).sort()).toEqual(startupCells.map(startupCellId).sort())
+  }
 })
 
-it('makes up both F0 arms together if only one arm falls short', async () => {
+it.each(['F0', 'T1-T'])('makes up every %s group member when one arm falls short', async (condition) => {
   const log: RoundLog[] = []
-  const paired = startupCells.find((cell) => cell.arm === 'A′' && cell.condition === 'F0')!
-  const id = startupCellId(paired)
-  const a = startupCellId(pairedStartupCell(paired))
+  const lead = startupCells.find((cell) => cell.arm === 'A′' && cell.condition === condition)!
+  const id = startupCellId(lead)
+  const host = fakeHost()
   const result = await runStartupSchedule({
-    ...fakeHost(), seed: 3, rounds: 1, record: (round) => log.push(round),
+    ...host, seed: 3, rounds: 1, record: (round) => log.push(round),
     async runCell() { return { runs: goodRound(), inCellLoad1Max: 2 } },
-    async runPair(cell, round) {
-      return { runs: goodRound(), report: `staged-${round}`, inCellLoad1Max: 2,
-        paired: { runs: round === 1 && startupCellId(cell) === id ? [] : goodRound(), report: `combined-${round}` } }
+    async runGroup(cells, round, failures) {
+      const result = await host.runGroup(cells, round, failures)
+      if (round === 1 && cells.some((cell) => startupCellId(cell) === id)) result.members[id].runs = []
+      return result
     },
   })
-  expect(log[0].voidCells).toEqual([id, a])
+  const ids = startupGroup(lead, 1).map(startupCellId)
+  expect(log[0].voidCells).toEqual(ids)
   expect(log[1].order).toEqual([id])
-  expect(result[id].reports).toEqual(['staged-2'])
-  expect(result[a].reports).toEqual(['combined-2'])
+  for (const member of ids) expect(result[member].reports).toEqual(['2'])
 })

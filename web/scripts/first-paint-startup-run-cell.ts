@@ -4,12 +4,11 @@ import { loadavg } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { SCORED_NAVIGATIONS, STARTUP_WARMUPS, type StartupAttempt } from './first-paint-startup-cells.ts'
-import { checkStartupF0Interleave, interleaveStartupF0 } from './first-paint-startup-interleave.ts'
-import { faultTarget, pairedStartupCell, startupCellId, startupCellKey, type StartupArm, type StartupCell } from './first-paint-startup-plan.ts'
+import { checkStartupInterleave, interleaveStartupGroup } from './first-paint-startup-interleave.ts'
+import { faultTarget, STARTUP_PROJECTS, startupCellId, startupCellKey, type StartupArm, type StartupCell } from './first-paint-startup-plan.ts'
 import { checkStagedStartupReport } from './first-paint-startup-report.ts'
 import { startupWorker } from './first-paint-startup-worker.ts'
 
-export const STARTUP_PROJECT = 'fukulow-fp1367'
 const harness = fileURLToPath(new URL('./first-paint.ts', import.meta.url))
 const cwd = fileURLToPath(new URL('../..', import.meta.url))
 
@@ -27,21 +26,22 @@ export function startupCellRunner(options: {
     if (options.inspectImage(options.pins[arm]) !== options.images[arm]) throw new Error(`Image changed for arm ${arm}`)
   }
 
-  function launch(cell: StartupCell, round: number, paired = false) {
+  function launch(cell: StartupCell, round: number, interleaved = false) {
     const out = join(options.attemptRoot, `r${round}-${startupCellId(cell)}`)
     mkdirSync(out)
     verifyImage(cell.arm)
     const log = openSync(join(out, 'run.log'), 'wx')
     let child: ChildProcess
     try {
-      child = spawn(process.execPath, [harness], { cwd, stdio: ['ignore', log, log, ...(paired ? ['ipc' as const] : [])], env: {
+      child = spawn(process.execPath, [harness], { cwd, stdio: ['ignore', log, log, ...(interleaved ? ['ipc' as const] : [])], env: {
         ...process.env, FIRST_PAINT_EXTERNAL: '0', FIRST_PAINT_DOMAIN: 'localhost',
-        FIRST_PAINT_PROJECT: paired ? `${STARTUP_PROJECT}-${cell.arm === 'A' ? 'a' : 'staged'}` : STARTUP_PROJECT,
+        FIRST_PAINT_PROJECT: STARTUP_PROJECTS[cell.arm],
         FIRST_PAINT_OUT: out, FIRST_PAINT_IMAGE: options.images[cell.arm], FIRST_PAINT_SOURCE_SHA: '',
-        FIRST_PAINT_IMAGE_DIGEST: options.images[cell.arm], FIRST_PAINT_STARTUP_WORKER: paired ? '1' : '0',
+        FIRST_PAINT_IMAGE_DIGEST: options.images[cell.arm], FIRST_PAINT_STARTUP_WORKER: interleaved ? '1' : '0',
         FIRST_PAINT_RTT_MS: '', FIRST_PAINT_WARMUP: String(STARTUP_WARMUPS), FIRST_PAINT_RUNS: String(SCORED_NAVIGATIONS),
         FIRST_PAINT_SCENARIO: cell.path, FIRST_PAINT_STARTUP_ARM: cell.arm, FIRST_PAINT_STARTUP_MODE: options.mode,
-        FIRST_PAINT_STARTUP_PROFILE: cell.profile, FIRST_PAINT_STARTUP_FAULT: cell.fault, FIRST_PAINT_STARTUP_TARGET: faultTarget(cell),
+        FIRST_PAINT_STARTUP_FAULT_MODE: cell.faultMode, FIRST_PAINT_STARTUP_PROFILE: cell.profile,
+        FIRST_PAINT_STARTUP_FAULT: cell.fault, FIRST_PAINT_STARTUP_TARGET: faultTarget(cell),
       } })
     } finally {
       closeSync(log)
@@ -85,38 +85,35 @@ export function startupCellRunner(options: {
         return code === 0 ? run.readReport(false) : { runs: [], failure: `Round ${round}: cell harness exited ${code}; see run.log` }
       })
     },
-    runPair(cell: StartupCell, round: number, failures: string[]) {
+    runGroup(cells: StartupCell[], round: number, failures: string[]) {
       return monitored(failures, async () => {
-        const a = launch(pairedStartupCell(cell), round, true)
-        const combined = startupWorker(a.child)
-        let staged: ReturnType<typeof startupWorker> | undefined
-        let readStaged: typeof a.readReport | undefined
+        const order = cells.map(({ arm }) => arm)
+        const workers = new Map<StartupArm, ReturnType<typeof startupWorker> & { readReport: ReturnType<typeof launch>['readReport'] }>()
         let failure: string | undefined
-        const first = round % 2 === 1 ? 'A' : 'A′'
         try {
-          await combined.ready
-          const ap = launch(cell, round, true)
-          staged = startupWorker(ap.child)
-          await staged.ready
-          const workers = { A: combined, 'A′': staged }
-          const capture = await interleaveStartupF0(first, (arm, run) => workers[arm].navigate(run))
-          await combined.save(capture.attempts.A)
-          await staged.save(capture.attempts['A′'])
-          if (capture.complete) readStaged = ap.readReport
-          else failure = 'Interleaved F0 pair exhausted the navigation replacement budget'
+          for (const cell of cells) {
+            const { child, readReport } = launch(cell, round, true)
+            const worker = { ...startupWorker(child), readReport }
+            workers.set(cell.arm, worker)
+            await worker.ready
+          }
+          const capture = await interleaveStartupGroup(order, (arm, run) => workers.get(arm)!.navigate(run))
+          for (const arm of order) await workers.get(arm)!.save(capture.attempts[arm]!)
+          if (!capture.complete) failure = 'Interleaved group exhausted the navigation replacement budget'
         } catch (error) {
-          failure = `Interleaved F0 capture failed: ${String(error)}`
+          failure = `Interleaved capture failed: ${String(error)}`
         } finally {
-          const statuses = await Promise.allSettled([combined.close(), staged?.close()])
-          if (statuses.some((status) => status.status === 'rejected' || (status.value !== 0 && status.value !== undefined))) {
-            failure ??= 'Interleaved F0 worker failed to exit cleanly; see run.log'
+          const statuses = await Promise.allSettled([...workers.values()].map((worker) => worker.close()))
+          if (statuses.some((status) => status.status === 'rejected' || status.value !== 0)) {
+            failure ??= 'Interleaved worker failed to exit cleanly; see run.log'
           }
         }
-        if (!readStaged || failure) return { runs: [], paired: { runs: [] }, failure }
-        const completed = readStaged(true)
-        const paired = a.readReport(true)
-        if (!checkStartupF0Interleave(paired.runs, completed.runs, first)) throw new Error('F0 report order disagrees with interleaved capture')
-        return { ...completed, paired }
+        if (failure) return { members: Object.fromEntries(cells.map((cell) => [startupCellId(cell), { runs: [], failure }])) }
+        const reports = cells.map((cell) => ({ cell, result: workers.get(cell.arm)!.readReport(true) }))
+        if (!checkStartupInterleave(Object.fromEntries(reports.map(({ cell, result }) => [cell.arm, result.runs])), order)) {
+          throw new Error('Report order disagrees with interleaved capture')
+        }
+        return { members: Object.fromEntries(reports.map(({ cell, result }) => [startupCellId(cell), result])) }
       })
     },
   }

@@ -66,3 +66,45 @@ and unstarted attempts when a run stops. Proxy, CDP and page timings use
 local monotonic clocks. Raw records include browser clock calibration.
 Read the bridge against its late anchors and its per-request phase
 coverage. Caddy-to-app phases remain unmeasured.
+
+## Four-arm startup matrix
+
+Inspect the rev 6 plan from the repository root without starting Docker or Chromium.
+
+```sh
+node web/scripts/first-paint-startup-matrix.ts <config.json> --check
+```
+
+The config supplies `out`, a uint32 `seed`, the local `hostGuard` module, and
+`images` with an image reference and full `sha` for each of `B`, `A`, `A′`, and
+`A″`. The accepted `tFaultModes` arrays are `["first-only"]` and
+`["first-only", "all-matching-T"]`. The check prints the selected count and
+these clean-run estimates from the previous Mac rehearsal.
+
+| T fault modes | Cells | Rehearsal, 1 round | Formal, 3 rounds |
+| --- | ---: | --- | --- |
+| `first-only` | 104 | 520 scored, ~3 h 36 min | 1,560 scored, ~10 h 48 min |
+| Also `all-matching-T` (DIAGNOSTIC) | 120 | 600 scored, ~4 h 09 min | 1,800 scored, ~12 h 28 min |
+
+Estimates exclude image preparation, host wait, replacements and make-ups.
+A round uses 12 warm-ups and five scored navigations per cell, with a cache
+prime before each scored attempt. F0 interleaves A/A′/A″. Other matched cells
+interleave A′/A″. Each group completes a replacement before advancing to the
+next arm, and reverses arm order on even rounds.
+
+Each run requires its own maintainer approval. The Mac queue in
+`load/launch.ts` uses `io.fukulow.first-paint-startup=1367` as
+`workloadLabel` for cleanup across the four Compose projects. Use
+`--rehearsal` for the rehearsal and `--formal <rehearsal-dir>` for formal
+capture with the rehearsal's image IDs and T fault modes. The standalone
+check of saved rehearsal artifacts is
+`node web/scripts/first-paint-startup-gate.ts --reh <rehearsal-dir>`.
+
+The matrix writes `summary.json` and `summary.md`. The T treatments have
+separate rows and are diagnostic. D2-T holds headers after the proxy finishes
+reading upstream. T1-T sends zero requests upstream for the streams it hangs.
+The proxy reports body bytes received and written on its two legs. For
+readiness margins, `timelineGraceArmed` supplies the full gate time when A″
+emits it. The transport and Wasm timestamps supply a lower bound on readiness
+when all inputs are present. The original transport margins retain the
+maximum of the Organization `/me` and L body-end times as their basis.

@@ -1,27 +1,28 @@
 import { once } from 'node:events'
-import { createServer, type IncomingMessage } from 'node:http'
+import { createServer, IncomingMessage, type ClientRequest } from 'node:http'
 import { connect, constants, type IncomingHttpHeaders, type OutgoingHttpHeaders } from 'node:http2'
 import { request } from 'node:https'
 import { brotliCompressSync } from 'node:zlib'
-import type { Socket } from 'node:net'
+import { Socket } from 'node:net'
 import { expect, it, vi } from 'vitest'
 import { startupCaptureConfig } from './first-paint-startup-cells.ts'
-import { parseStartupFault, startStartupProxy, type StartupFaultTarget } from './first-paint-startup-fault.ts'
+import { parseStartupFault, startStartupProxy, type StartupFaultMode, type StartupFaultTarget } from './first-paint-startup-fault.ts'
 import { treatmentFailures } from './first-paint-startup-treatment.ts'
+import * as upstreamModule from './first-paint-startup-upstream.ts'
 
 const compressed = brotliCompressSync(Buffer.from('original Brotli bytes'))
 const path = '/api/v1/orgs/a/startup?channel_id=b'
 
-async function fixture(raw: string, target?: StartupFaultTarget) {
+async function fixture(raw: string, target?: StartupFaultTarget, mode?: StartupFaultMode, heldPath = '/hold') {
   const calls: string[] = []
   const requests: IncomingMessage[] = []
   let releaseHold = () => {}
   const server = createServer(async (req, res) => {
     calls.push(req.url ?? '')
     requests.push(req)
-    if (req.url === '/hold') {
-      res.writeHead(200).flushHeaders()
+    if (req.url === heldPath) {
       releaseHold = () => res.end('still open')
+      if (heldPath === '/hold') res.writeHead(200).flushHeaders()
       return
     }
     if (req.url === '/compressed') {
@@ -56,7 +57,7 @@ async function fixture(raw: string, target?: StartupFaultTarget) {
   if (!address || typeof address === 'string') throw new Error('Missing upstream address')
   const upstream = new URL(`http://127.0.0.1:${address.port}`)
   const fault = parseStartupFault(raw)!
-  const proxy = await startStartupProxy(upstream, fault, target)
+  const proxy = await startStartupProxy(upstream, fault, target, undefined, mode)
   const client = connect(proxy.origin, { rejectUnauthorized: false })
   const open = (path: string, headers: OutgoingHttpHeaders = {}) => client.request({ ':path': path, ...headers })
   async function fetch(path: string, options: { method?: string; body?: string; headers?: OutgoingHttpHeaders } = {}) {
@@ -261,6 +262,52 @@ it('records a client-canceled delay before navigation teardown', async () => {
   }
 })
 
+it.each(['client abort', 'teardown'])('ignores buffered upstream events after %s', async (boundary) => {
+  const startupUpstream = upstreamModule.startupUpstream
+  let target: ClientRequest | undefined
+  const upstream = vi.spyOn(upstreamModule, 'startupUpstream').mockImplementation((url) => {
+    const pool = startupUpstream(url)
+    return { ...pool, request: (req) => target = pool.request(req) }
+  })
+  const test = await fixture('delay:9000', undefined, undefined, path).finally(() => upstream.mockRestore())
+  let restoreDestroy: (() => void) | undefined
+  try {
+    const nav = test.proxy.beginNavigation()
+    const stream = test.open(path).end()
+    await vi.waitFor(() => expect(test.calls).toEqual([path]))
+    if (!target) throw new Error('Missing upstream request')
+    const request = target
+    // Keep the upstream request open so the test can deliver the buffered callbacks.
+    const destroy = vi.spyOn(request, 'destroy').mockReturnValue(request)
+    restoreDestroy = () => destroy.mockRestore()
+    const [entry] = nav.proxyRequests
+    if (boundary === 'client abort') {
+      stream.close(constants.NGHTTP2_CANCEL)
+      await vi.waitFor(() => expect(entry.outcome).toBe('client-abort'))
+    } else {
+      nav.beginTeardown()
+    }
+
+    // Deliver callbacks in the late order independently of socket scheduling.
+    const reply = new IncomingMessage(new Socket())
+    reply.statusCode = 200
+    expect(request.emit('response', reply)).toBe(true)
+    await Promise.resolve()
+    expect(reply.emit('data', Buffer.from('late bytes'))).toBe(true)
+    expect(reply.emit('end')).toBe(true)
+
+    expect(nav.end().proxyRequests[0]).toMatchObject({
+      outcome: boundary === 'client abort' ? 'client-abort' : 'released',
+      status: null, upstreamMs: null,
+      transfer: { upstreamDispatchAt: expect.any(Number), upstreamCompleteAt: null, upstreamBodyBytes: 0, downstreamBodyBytes: 0 },
+    })
+  } finally {
+    restoreDestroy?.()
+    target?.destroy()
+    await test.close()
+  }
+})
+
 it('releases a hang at the end of the navigation', async () => {
   const test = await fixture('hang')
   try {
@@ -327,6 +374,66 @@ it.each(['', '?channel_id=b'])('injects a T delay only on the first matching GET
     expect(evidence.injections[0]).toMatchObject({ requestIndex: 2, outcome: 'applied' })
     expect(treatmentFailures(evidence, test.fault, 'timeline')).toEqual([])
     expect(treatmentFailures(evidence, test.fault, 'list')).toEqual(['fault_not_applied'])
+  } finally {
+    await test.close()
+  }
+})
+
+it.each(['hang', 'delay:1000'])('applies %s to two concurrent T streams and records abort and teardown individually', async (fault) => {
+  const test = await fixture(fault, 'timeline', 'all-matching-T')
+  try {
+    const nav = test.proxy.beginNavigation()
+    const path = '/api/v1/orgs/a/initial-timeline'
+    const stream = (id: number, reason: string) => test.open(path, {
+      'x-fukulow-timeline-read-id': `tl-${id}`, 'x-fukulow-timeline-read-attempt': String(id),
+      'x-fukulow-timeline-read-reason': reason,
+    })
+    const original = stream(1, 'initial')
+    const grace = stream(2, 'headers-grace')
+    const onResponse = vi.fn()
+    original.once('response', onResponse).end()
+    grace.once('response', onResponse).end()
+    await vi.waitFor(() => expect(nav.injections.map(({ requestIndex }) => requestIndex)).toEqual([0, 1]))
+    if (fault.startsWith('delay')) {
+      await vi.waitFor(() => expect(nav.proxyRequests.every(({ transfer }) => transfer?.upstreamBodyBytes === 8 &&
+        transfer?.upstreamCompleteAt !== null)).toBe(true))
+    } else expect(test.calls).toEqual([])
+    grace.close(constants.NGHTTP2_CANCEL)
+    await vi.waitFor(() => expect(nav.proxyRequests[1].outcome).toBe('client-abort'))
+    nav.beginTeardown()
+    original.close(constants.NGHTTP2_CANCEL)
+    const evidence = nav.end()
+    expect(onResponse).not.toHaveBeenCalled()
+    expect(evidence.heldRequests).toBe(0)
+    expect(evidence.proxyRequests).toMatchObject([
+      { timeline: { requestId: 'tl-1', reason: 'initial' }, outcome: 'released', transfer: { downstreamBodyBytes: 0 } },
+      { timeline: { requestId: 'tl-2', reason: 'headers-grace' }, outcome: 'client-abort', transfer: { downstreamBodyBytes: 0 } },
+    ])
+    expect(treatmentFailures(evidence, test.fault, 'timeline', 'all-matching-T')).toEqual([])
+    expect(treatmentFailures(evidence, test.fault, 'timeline', 'first-only')).toEqual(['fault_not_applied'])
+    expect(treatmentFailures({ ...evidence, injections: evidence.injections.slice(0, 1) }, test.fault, 'timeline', 'all-matching-T'))
+      .toEqual(['fault_not_applied'])
+  } finally {
+    await test.close()
+  }
+})
+
+it('records dispatch, completion and encoded bytes for both held and streamed replies', async () => {
+  const test = await fixture('delay:20', 'timeline')
+  try {
+    const nav = test.proxy.beginNavigation()
+    const path = '/api/v1/orgs/a/initial-timeline'
+    await test.fetch(path)
+    await test.fetch(path)
+    const evidence = nav.end()
+    expect(evidence.injections).toHaveLength(1)
+    for (const request of evidence.proxyRequests) {
+      expect(request.transfer).toMatchObject({ upstreamBodyBytes: 8, downstreamBodyBytes: 8 })
+      expect(request.transfer!.upstreamDispatchAt!).toBeGreaterThanOrEqual(request.startAt)
+      expect(request.bodyEndAt!).toBeGreaterThanOrEqual(request.transfer!.upstreamCompleteAt!)
+    }
+    expect(evidence.proxyRequests[0].transfer!.upstreamCompleteAt!).toBeLessThan(evidence.proxyRequests[0].headersAt!)
+    expect(treatmentFailures(evidence, test.fault, 'timeline')).toEqual([])
   } finally {
     await test.close()
   }

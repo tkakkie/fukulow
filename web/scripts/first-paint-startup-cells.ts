@@ -3,13 +3,13 @@ import { mkdir } from 'node:fs/promises'
 import { errors, type Browser, type BrowserContext, type Page } from '@playwright/test'
 import type { NetworkProfile } from './first-paint.ts'
 import { captureStartupNavigation, type StartupArm } from './first-paint-startup-capture.ts'
-import { parseStartupFault, type StartupFaultTarget, type startStartupProxy } from './first-paint-startup-fault.ts'
+import { parseStartupFault, type StartupFaultTarget, type StartupFaultMode, type startStartupProxy } from './first-paint-startup-fault.ts'
 import {
   STARTUP_PATHS, STARTUP_PROFILES,
   type StartupProfile,
 } from './first-paint-startup-treatment.ts'
 import { scoreStartupNavigation } from './first-paint-startup-outcome.ts'
-import { STARTUP_REHEARSAL_LABEL } from './first-paint-startup-plan.ts'
+import { faultLabel, isStagedArm, STARTUP_ARMS, STARTUP_REHEARSAL_LABEL } from './first-paint-startup-plan.ts'
 import { cappedStartupTimes } from './first-paint-startup-stats.ts'
 
 type Path = { label: typeof STARTUP_PATHS[number]; path: string }
@@ -19,7 +19,7 @@ export type StartupAttempt = ((StartupRun & ReturnType<typeof scoreStartupNaviga
 export const SCORED_NAVIGATIONS = 5
 export const STARTUP_WARMUPS = 12
 export const MAX_NAVIGATION_REPLACEMENTS = 5
-export const STARTUP_FAULT_REVISION = 5
+export const STARTUP_FAULT_REVISION = 6
 
 export function startupCaptureConfig(env: NodeJS.ProcessEnv) {
   const fault = parseStartupFault(env.FIRST_PAINT_STARTUP_FAULT)
@@ -33,17 +33,23 @@ export function startupCaptureConfig(env: NodeJS.ProcessEnv) {
   }
   if (env.FIRST_PAINT_RTT_MS?.trim()) throw new Error('Startup capture requires the standard CDP network profiles')
   const arm = env.FIRST_PAINT_STARTUP_ARM
-  if (arm !== undefined && arm !== 'A' && arm !== 'B' && arm !== 'A′') throw new Error('FIRST_PAINT_STARTUP_ARM must be A, A′ or B')
+  if (arm !== undefined && !STARTUP_ARMS.some((expected) => expected === arm)) throw new Error('Invalid FIRST_PAINT_STARTUP_ARM')
   const target = env.FIRST_PAINT_STARTUP_TARGET
   if (target !== undefined && target !== 'startup' && target !== 'list' && target !== 'timeline') {
     throw new Error('Invalid FIRST_PAINT_STARTUP_TARGET')
   }
-  if ((arm === 'A′') !== (target === 'list' || target === 'timeline')) throw new Error('A′ requires a staged fault target')
+  if (isStagedArm(arm) !== (target === 'list' || target === 'timeline')) throw new Error('Staged arm requires a staged fault target')
   const mode = env.FIRST_PAINT_STARTUP_MODE
   if (mode !== undefined && mode !== '--rehearsal' && mode !== '--formal') throw new Error('Invalid FIRST_PAINT_STARTUP_MODE')
   if ((target === undefined) !== (mode === undefined)) throw new Error('Startup matrix mode and fault target must be specified together')
   if (arm === 'B' && fault.kind !== 'none') throw new Error('Startup Arm B requires FIRST_PAINT_STARTUP_FAULT=none')
-  return { fault, path, profile, arm: (arm ?? 'A') as StartupArm, target: target as StartupFaultTarget | undefined, mode }
+  const rawFaultMode = env.FIRST_PAINT_STARTUP_FAULT_MODE
+  if ((mode && !rawFaultMode) || (rawFaultMode && rawFaultMode !== 'first-only' && rawFaultMode !== 'all-matching-T') ||
+      (rawFaultMode === 'all-matching-T' && (target !== 'timeline' || !['delay', 'hang'].includes(fault.kind)))) {
+    throw new Error('Invalid FIRST_PAINT_STARTUP_FAULT_MODE')
+  }
+  const faultMode: StartupFaultMode = rawFaultMode === 'all-matching-T' ? rawFaultMode : 'first-only'
+  return { fault, faultMode, path, profile, arm: (arm ?? 'A') as StartupArm, target: target as StartupFaultTarget | undefined, mode }
 }
 
 export async function replaceStartupNavigations(target: number, navigate: (attempt: number) => Promise<StartupAttempt>) {
@@ -131,7 +137,7 @@ export async function prepareStartupFaultCells(options: {
             observationArm: config.mode ? config.arm : undefined,
             screenshotPrefix: `${screenshotDir}/${path.label === '/' ? 'root' : 'channel'}-${profile}-${run}`,
           })
-          return { ...evidence, ...scoreStartupNavigation(evidence, config.fault, profile, config.arm, config.target) }
+          return { ...evidence, ...scoreStartupNavigation(evidence, config.fault, profile, config.arm, config.target, config.faultMode) }
         } catch (error) {
           return { run, captureError: String(error), validityFailures: ['capture_failed'] }
         } finally {
@@ -146,7 +152,8 @@ export async function prepareStartupFaultCells(options: {
   function envelope(rawCells: Record<string, StartupAttempt[]>) {
     return {
       scenario: 'startup-fault', startupFaultRevision: config.mode ? STARTUP_FAULT_REVISION : 4,
-      startupFault: config.fault, arm: config.arm, target: config.target, mode: config.mode,
+      startupFault: config.fault,
+      ...(config.mode ? { faultMode: config.faultMode, faultLabel: faultLabel(config.faultMode, config.target === 'timeline') } : {}), arm: config.arm, target: config.target, mode: config.mode,
       label: config.mode === '--rehearsal' ? STARTUP_REHEARSAL_LABEL : undefined,
       summaries: cells.map((cell) => cell.summarize(rawCells[cell.key])), rawCells,
     }

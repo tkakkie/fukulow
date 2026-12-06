@@ -1,18 +1,16 @@
-import type { StartupAttempt } from './first-paint-startup-cells.ts'
-import { MAX_NAVIGATION_REPLACEMENTS, SCORED_NAVIGATIONS } from './first-paint-startup-cells.ts'
+import { MAX_NAVIGATION_REPLACEMENTS, SCORED_NAVIGATIONS, type StartupAttempt } from './first-paint-startup-cells.ts'
+import type { StartupArm } from './first-paint-startup-plan.ts'
 
-type PairArm = 'A' | 'A′'
-type PairAttempt = StartupAttempt & { interleaveIndex?: number }
+type GroupAttempts = Partial<Record<StartupArm, StartupAttempt[]>>
 
-export async function interleaveStartupF0(first: PairArm, navigate: (arm: PairArm, run: number) => Promise<StartupAttempt>) {
-  const attempts: Record<PairArm, PairAttempt[]> = { A: [], 'A′': [] }
-  const order: PairArm[] = first === 'A' ? ['A', 'A′'] : ['A′', 'A']
+export async function interleaveStartupGroup(order: StartupArm[], navigate: (arm: StartupArm, run: number) => Promise<StartupAttempt>) {
+  const attempts: GroupAttempts = Object.fromEntries(order.map((arm) => [arm, []]))
   let index = 0
-  for (let pair = 0; pair < SCORED_NAVIGATIONS; pair++) {
+  for (let sample = 0; sample < SCORED_NAVIGATIONS; sample++) {
     for (const arm of order) {
-      const runs = attempts[arm]
+      const runs = attempts[arm]!
       let valid = false
-      while (!valid && runs.length - pair <= MAX_NAVIGATION_REPLACEMENTS) {
+      while (!valid && runs.length - sample <= MAX_NAVIGATION_REPLACEMENTS) {
         const result = await navigate(arm, runs.length + 1)
         runs.push({ ...result, interleaveIndex: ++index })
         valid = result.validityFailures.length === 0
@@ -23,19 +21,21 @@ export async function interleaveStartupF0(first: PairArm, navigate: (arm: PairAr
   return { complete: true, attempts }
 }
 
-export function checkStartupF0Interleave(a: PairAttempt[], staged: PairAttempt[], first: PairArm) {
-  const merged = [
-    ...a.map((run) => ({ ...run, arm: 'A' as const })),
-    ...staged.map((run) => ({ ...run, arm: 'A′' as const })),
-  ].sort((left, right) => (left.interleaveIndex ?? 0) - (right.interleaveIndex ?? 0))
-  let next = first
-  const valid = { A: 0, 'A′': 0 }
-  for (const [index, run] of merged.entries()) {
-    if (run.arm !== next || run.interleaveIndex !== index + 1) return false
-    if (!run.validityFailures.length) {
-      valid[next]++
-      next = next === 'A' ? 'A′' : 'A'
+export function checkStartupInterleave(attempts: GroupAttempts, order: StartupArm[]) {
+  if (Object.keys(attempts).length !== order.length || order.some((arm) => !attempts[arm])) return false
+  const merged = order.flatMap((arm) => attempts[arm]!.map((run) => ({ run, arm })))
+    .sort((left, right) => (left.run.interleaveIndex ?? 0) - (right.run.interleaveIndex ?? 0))
+  let valid = 0
+  const failures = new Map<StartupArm, number>()
+  for (const [index, { run, arm }] of merged.entries()) {
+    if (valid === order.length * SCORED_NAVIGATIONS || arm !== order[valid % order.length] ||
+        run.interleaveIndex !== index + 1) return false
+    if (!run.validityFailures.length) valid++
+    else {
+      const replacements = (failures.get(arm) ?? 0) + 1
+      if (replacements > MAX_NAVIGATION_REPLACEMENTS) return false
+      failures.set(arm, replacements)
     }
   }
-  return valid.A === SCORED_NAVIGATIONS && valid['A′'] === SCORED_NAVIGATIONS
+  return valid === order.length * SCORED_NAVIGATIONS
 }

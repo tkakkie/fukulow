@@ -1,4 +1,4 @@
-import { matchesFaultTarget, type ProxyEvidence, type StartupFault, type StartupFaultTarget } from './first-paint-startup-fault.ts'
+import { matchesFaultTarget, type ProxyEvidence, type StartupFault, type StartupFaultMode, type StartupFaultTarget } from './first-paint-startup-fault.ts'
 
 export const STARTUP_PATHS = ['/', '/o/:org/c/:channel'] as const
 export const STARTUP_PROFILES = ['unthrottled', 'throttled'] as const
@@ -32,23 +32,37 @@ export function sameFault(left: StartupFault, right: StartupFault) {
     (left.kind !== 'status' || (right.kind === 'status' && left.status === right.status))
 }
 
-export function treatmentFailures(evidence: ProxyEvidence, fault: StartupFault, target: StartupFaultTarget = 'startup'): HarnessFailure[] {
+export function treatmentFailures(evidence: ProxyEvidence, fault: StartupFault, target: StartupFaultTarget = 'startup',
+  mode: StartupFaultMode = 'first-only'): HarnessFailure[] {
   const failures: HarnessFailure[] = []
-  const [injection] = evidence.injections
   if (fault.kind === 'none') {
     if (evidence.injections.length !== 0) failures.push('unexpected_injection')
   } else {
-    const first = evidence.proxyRequests.findIndex(({ path, method }) => matchesFaultTarget(target, path, method))
-    const request = evidence.proxyRequests[first]
-    const outcome = fault.kind === 'hang' ? 'released' : 'applied'
-    if ((target !== 'startup' || first >= 0 || evidence.injections.length !== 0) && (evidence.injections.length !== 1 || !injection || !sameFault(injection.fault, fault) ||
-        injection.outcome !== outcome || injection.requestIndex !== first || !request ||
-        (fault.kind === 'delay' && request.outcome !== 'client-abort' && request.outcome !== 'released' &&
-          (request.upstreamMs === null || injection.delayEndAt === null || injection.heldMs === null || injection.heldMs < fault.ms - 1)) ||
-        (fault.kind === 'reset' && request.outcome !== 'reset') ||
-        (fault.kind === 'hang' && request.outcome !== 'client-abort' && request.outcome !== 'released') ||
-        (fault.kind === 'status' && request.status !== fault.status) ||
-        (fault.kind === 'invalid' && request.status !== 200))) failures.push('fault_not_applied')
+    const matching = evidence.proxyRequests.flatMap(({ path, method }, index) => matchesFaultTarget(target, path, method) ? [index] : [])
+    const expected = mode === 'all-matching-T' ? matching : matching.slice(0, 1)
+    if ((!expected.length && target !== 'startup') || evidence.injections.length !== expected.length ||
+        evidence.injections.some((injection, i) => {
+          const request = evidence.proxyRequests[expected[i]]
+          if (!request || injection.requestIndex !== expected[i] || !sameFault(injection.fault, fault)) return true
+          if (fault.kind === 'hang') return injection.outcome !== 'released' ||
+            !['client-abort', 'released'].includes(request.outcome) || request.headersAt !== null || request.bodyEndAt !== null ||
+            (request.transfer !== undefined && (request.transfer.upstreamDispatchAt !== null ||
+              request.transfer.upstreamCompleteAt !== null || request.transfer.upstreamBodyBytes !== 0 ||
+              request.transfer.downstreamBodyBytes !== 0))
+          if (injection.outcome !== 'applied') return true
+          if (fault.kind === 'delay') {
+            if (!['response', 'client-abort', 'released'].includes(request.outcome)) return true
+            if (request.headersAt === null) return request.outcome === 'response' || injection.delayEndAt !== null
+            return request.upstreamMs === null || injection.delayEndAt === null || request.headersAt < injection.delayEndAt ||
+              injection.heldMs === null || injection.heldMs < fault.ms - 1 ||
+              (request.transfer !== undefined && (request.transfer.upstreamCompleteAt === null ||
+                injection.delayEndAt - request.transfer.upstreamCompleteAt < fault.ms - 1 ||
+                (request.outcome === 'response' && request.transfer.upstreamBodyBytes !== request.transfer.downstreamBodyBytes)))
+          }
+          if (fault.kind === 'reset') return request.outcome !== 'reset'
+          if (fault.kind === 'status') return request.status !== fault.status
+          return request.status !== 200
+        })) failures.push('fault_not_applied')
   }
   if (evidence.proxyRequests.some(({ outcome }) => outcome === 'error')) failures.push('proxy_error')
   if (evidence.heldRequests) failures.push('proxy_held_request')
@@ -65,8 +79,8 @@ export type NavigationTreatment = ProxyEvidence & {
   navigationError: string | null
 }
 
-export function validateTreatment(run: NavigationTreatment, fault: StartupFault, profile: StartupProfile, target?: StartupFaultTarget): HarnessFailure[] {
-  const failures = treatmentFailures(run, fault, target)
+export function validateTreatment(run: NavigationTreatment, fault: StartupFault, profile: StartupProfile, target?: StartupFaultTarget, mode?: StartupFaultMode): HarnessFailure[] {
+  const failures = treatmentFailures(run, fault, target, mode)
   const booted = run.reachedTimeline || run.apiRequestCountBeforeTimelineOrCap > 0
   if (!warmCacheConfirmed(run.assets, run.documentStatus === 200 && booted)) {
     failures.push('warm_asset_cache_unconfirmed')

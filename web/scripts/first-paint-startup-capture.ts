@@ -99,7 +99,7 @@ export async function captureStartupNavigation(options: {
     if (frame === page.mainFrame() && !tearingDown) wsSubscribedMs = ms
   })
   await page.exposeBinding('__fpStartupWasmInit', ({ frame }, ms: number) => {
-    if (frame === page.mainFrame() && !tearingDown && ms <= STARTUP_REACH_CAP_MS) wasmInitResolved = ms
+    if (frame === page.mainFrame() && !tearingDown) wasmInitResolved = ms
   })
   await page.exposeBinding('__fpStartupFcp', ({ frame }, ms: number) => {
     if (frame === page.mainFrame() && !tearingDown && metrics.fcpMs === null) metrics.fcpMs = ms
@@ -128,18 +128,12 @@ export async function captureStartupNavigation(options: {
     await page.addInitScript(startupObservationScript(options.observationArm))
   }
 
-  function observationAt(timeOrigin: number, cutoffMs: number) {
-    return startupObservation(options.observationArm!, cutoffMs, marks, requests.observedReads(timeOrigin, [...fetches.values()]))
-  }
-
-  async function observeAfterTimeline(timeOrigin: number, timelineMs: number) {
-    const deadline = followupEnd(timelineMs)
+  async function observeAfterTimeline(timeOrigin: number, deadline: number) {
     while (!disconnect) {
       const remainingMs = deadline - (now() - timeOrigin)
       if (remainingMs <= 0) break
       await delay(Math.min(50, remainingMs))
     }
-    return observationAt(timeOrigin, deadline)
   }
 
   const navigation = options.proxy.beginNavigation()
@@ -153,7 +147,7 @@ export async function captureStartupNavigation(options: {
   let screenshots: Array<NonNullable<Awaited<typeof shots[number]>>>
   let timeOrigin: number
   let endMs: number
-  let observation: ReturnType<typeof observationAt> | null = null
+  let cutoffMs: number | undefined
   try {
     await completion
     clearTimeout(cap)
@@ -161,17 +155,16 @@ export async function captureStartupNavigation(options: {
     timeOrigin = samples[0]?.timeOrigin ?? start
     endMs = metrics.timelineVisibleMs ?? STARTUP_REACH_CAP_MS
     if (options.observationArm) {
+      cutoffMs = metrics.timelineVisibleMs === null ? endMs : followupEnd(metrics.timelineVisibleMs)
       if (options.diagnostic) {
         const remainingMs = metrics.timelineVisibleMs === null ? 0 : followupEnd(metrics.timelineVisibleMs) - (now() - timeOrigin)
         options.diagnostic.observe(remainingMs)
       }
-      observation = metrics.timelineVisibleMs === null ? observationAt(timeOrigin, endMs) :
-        await observeAfterTimeline(timeOrigin, metrics.timelineVisibleMs)
-    }
-    if (observation) {
+      if (metrics.timelineVisibleMs !== null) await observeAfterTimeline(timeOrigin, cutoffMs)
       // The fixed screenshot schedule may extend past the observation cutoff.
       requests.beginTeardown()
       navigation.beginTeardown()
+      tearingDown = true
     }
     screenshots = (await Promise.all(shots)).filter((shot) => shot !== null)
     if (disconnect) throw new Error(disconnect)
@@ -189,13 +182,18 @@ export async function captureStartupNavigation(options: {
   const { timelineVisibleMs, fcpMs, navigationError } = metrics
   const states = screenSequence(samples, endMs)
   const allFetches = [...fetches.values()]
-  const requestEvidence = requests.finish(transport, allFetches, options.url, timeOrigin, endMs, timelineVisibleMs !== null)
+  const observation = options.observationArm && cutoffMs !== undefined
+    ? startupObservation(options.observationArm, cutoffMs, marks,
+        requests.observedReads(timeOrigin, allFetches, transport, cutoffMs), wasmInitResolved ?? null)
+    : null
+  const requestEvidence = requests.finish(transport, allFetches, options.url, timeOrigin, endMs, timelineVisibleMs !== null, cutoffMs)
   if (requestEvidence.documentStatus === 200 && !samples.length) throw new Error('Missing first-paint page probe')
   const wasm = assets.filter(({ path }) => path.endsWith('.wasm'))
   const delayEnd = transport.injections[0]?.delayEndAt ?? null
+  const initByCap = wasmInitResolved !== undefined && wasmInitResolved <= STARTUP_REACH_CAP_MS ? wasmInitResolved : undefined
   return {
     run: options.run, timeOrigin, fcpMs: fcpMs !== null && fcpMs <= STARTUP_REACH_CAP_MS ? fcpMs : null,
-    wasmInitMs: wasmInitDuration(wasmInitResolved, wasm.length === 1 ? wasm[0].responseEndMs : undefined),
+    wasmInitMs: wasmInitDuration(initByCap, wasm.length === 1 ? wasm[0].responseEndMs : undefined),
     timelineVisibleMs, reachedTimeline: timelineVisibleMs !== null,
     delayEndToTimelineMs: timelineVisibleMs !== null && delayEnd !== null ? timelineVisibleMs - (delayEnd - timeOrigin) : null,
     capMs: STARTUP_REACH_CAP_MS, observationEndMs: endMs,

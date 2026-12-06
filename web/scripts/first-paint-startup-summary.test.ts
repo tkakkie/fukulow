@@ -1,6 +1,9 @@
 import { expect, it } from 'vitest'
 import { startupCells, startupCellId, type ScheduleResult } from './first-paint-startup-schedule.ts'
-import { summarizeStartupMatrix } from './first-paint-startup-summary.ts'
+import { renderStartupSummary, summarizeStartupMatrix } from './first-paint-startup-summary.ts'
+
+import { CHANNEL_READ_MARK, STARTUP_SOCKET_READY, startupObservation } from './first-paint-startup-observation.ts'
+import { TIMELINE_GRACE_ARMED, type TimelineTag } from './first-paint-startup-timeline-evidence.ts'
 
 function run(timeline: number | null, fields: Record<string, unknown> = {}) {
   return {
@@ -131,7 +134,7 @@ it('requires every C6 navigation to pass and reports the same counts in unjudged
     readId: 'ch-1', abortedMs: null, reasons: ['startup-fallback'], postReadyReconcile: false }
   const records = [...reference.slice(0, 14).map(() => run(100, { observation: emptyObservation })),
     run(100, { observation: { ...emptyObservation, requests: [fallback] } })]
-  for (const condition of ['D1', 'D2', 'D3', 'D4', 'T1', 'D2-T']) result[`A′-${condition}-root-unthrottled`].runs = records
+  for (const condition of ['D1', 'D2', 'D3', 'D4', 'T1', 'D2-T']) result[`A′-${condition}-root-unthrottled${condition === 'D2-T' ? '-first-only' : ''}`].runs = records
   const cells = summarizeStartupMatrix(result, false)
   expect(cells.find(({ id }) => id === 'A′-D1-root-unthrottled')).toMatchObject({ criteria: { C6: 'NOT MET' } })
   for (const condition of ['D2', 'D3', 'D4', 'T1']) {
@@ -139,5 +142,83 @@ it('requires every C6 navigation to pass and reports the same counts in unjudged
     expect(cell?.criteria).not.toHaveProperty('C6')
     expect(cell?.readCounts?.at(-1)).toMatchObject({ channelsFallback: 1 })
   }
-  expect(cells.find(({ id }) => id === 'A′-D2-T-root-unthrottled')?.criteria).toEqual({})
+  expect(cells.find(({ id }) => id === 'A′-D2-T-root-unthrottled-first-only')?.criteria).toEqual({})
+})
+
+it('keeps A″ C6 independent of zero-added-read evidence and isolates both T fault modes', () => {
+  const result = matrix()
+  const t = '/api/v1/orgs/a/initial-timeline'
+  const observed = (path: string, timeline?: TimelineTag) => ({
+    path, headersMs: 40, endMs: 60, startMs: 20, abortedMs: null, readId: null, timeline,
+  })
+  const initial = { requestId: 'tl-1', endpoint: 'initial-timeline', reason: 'initial', attempt: 1 } as const
+  const grace = { requestId: 'tl-2', endpoint: 'initial-timeline', reason: 'headers-grace', attempt: 2 } as const
+  const healthy = startupObservation('A″', 12_100, [], [observed(t, initial)])
+  const ordinary = startupObservation('A″', 12_100, [], [observed(t, initial), observed('/api/v1/orgs/a/channels/b/timeline')])
+  const raced = startupObservation('A″', 12_100, [], [observed(t, initial), observed(t + '?history_generation=1', grace)])
+  result['A″-F0-root-unthrottled'].runs = reference.map(() => run(100, { observation: healthy }))
+  result['A″-D1-root-unthrottled'].runs = reference.map(() => run(100, { observation: ordinary }))
+  for (const mode of ['first-only', 'all-matching-T']) {
+    result[`A″-D2-T-root-unthrottled-${mode}`].runs = reference.map(() => run(100, { observation: raced }))
+  }
+  const cells = Object.fromEntries(summarizeStartupMatrix(result, false).map((cell) => [cell.id, cell]))
+  expect(cells['A″-F0-root-unthrottled']).toMatchObject({ criteria: { C6: 'MET' }, zeroAddedReads: 'MET' })
+  expect(cells['A″-D1-root-unthrottled']).toMatchObject({ criteria: { C6: 'MET' }, zeroAddedReads: 'NOT MET' })
+  for (const mode of ['first-only', 'all-matching-T']) {
+    expect(cells[`A″-D2-T-root-unthrottled-${mode}`]).toMatchObject({
+      faultMode: mode, faultLabel: 'DIAGNOSTIC', status: 'DIAGNOSTIC', criteria: {},
+      timelineStarts: expect.arrayContaining([{ initialTimelineStarts: 2, ordinaryTimelineStarts: 0,
+        untaggedOrdinaryTimelineStarts: 0, graceTimelineStarts: 1, generationTimelineStarts: 0 }]),
+    })
+  }
+})
+
+it.each([
+  [false, 'NOT EVALUATED'],
+  [true, 'REHEARSAL / NOT EVIDENCE'],
+] as const)('keeps diagnostic labeling separate from cell status with rehearsal=%s', (rehearsal, status) => {
+  const result = matrix()
+  const planned = startupCells.filter(({ condition }) => condition === 'D2-T' || condition === 'T1-T')
+  for (const cell of planned) result[startupCellId(cell)].runs = reference.slice(0, 1)
+  const summaries = summarizeStartupMatrix(result, rehearsal, planned)
+  expect(summaries.length).toBeGreaterThan(0)
+  for (const cell of summaries) expect(cell).toMatchObject({ faultLabel: 'DIAGNOSTIC', status })
+})
+
+it('reports full grace margins beside transport margins and labels incomplete observations by basis', () => {
+  const result = matrix()
+  const id = 'A″-D2-T-root-unthrottled-all-matching-T'
+  const observed = (path: string, endMs: number | null, timeline?: TimelineTag) => ({
+    path: '/api/v1/orgs/a/' + path, startMs: 10, headersMs: endMs === null ? null : endMs - 10, endMs,
+    abortedMs: null, readId: path.startsWith('startup') ? 'ch-1' : null, status: endMs === null ? null : 200, timeline,
+  })
+  const initial = { requestId: 'tl-1', endpoint: 'initial-timeline', reason: 'initial', attempt: 1 } as const
+  const reads = [observed('me', 60), observed('startup?timeline=false', 70), observed('initial-timeline', 110, initial),
+    { ...observed('channels', 180), readId: 'ch-3', startMs: 140 }]
+  const marks = [{ name: STARTUP_SOCKET_READY, atMs: 130, id: null, reasons: [] },
+    { name: CHANNEL_READ_MARK, atMs: 139, id: 'ch-3', reasons: ['reconcile'] }]
+  const armed = { name: TIMELINE_GRACE_ARMED, atMs: 90, id: null, reasons: [], timeline: initial }
+  const unarmed = startupObservation('A″', 12_100, marks, reads, 80)
+  const exact = startupObservation('A″', 12_100, [...marks, armed], reads, 80)
+  const noHeaders = startupObservation('A″', 12_100, marks, [...reads.slice(0, 2), observed('initial-timeline', null, initial)])
+  result[id].runs = [unarmed, exact, noHeaders].map((observation) => run(100, { observation }))
+  const summaries = summarizeStartupMatrix(result, false)
+  const cell = summaries.find((cell) => cell.id === id)!
+  expect(cell.diagnostics).toMatchObject({
+    a11DurationMs: { measured: { p50: 40 }, 'not-measured': { count: 1 } },
+    listTimelineOverlapMs: { measured: { p50: 60 } },
+    transportMargins: { source: 'max(Organization /me body end, L body end)',
+      headersMs: { measured: { p50: 30 }, 'not-measured': { count: 1 } }, bodyMs: { measured: { p50: 40 } } },
+    readinessMarginsBySource: {
+      timelineGraceArmed: {
+        gateMs: { measured: { p50: 90 } }, headersMs: { measured: { p50: 10 } }, bodyMs: { measured: { p50: 20 } },
+      },
+      'max(Organization /me body end, L body end, Wasm init resolved)': {
+        gateMs: { 'lower-bound': { p50: 80 } }, headersMs: { estimate: { p50: 20 }, 'not-measured': { count: 1 } },
+      },
+    },
+  })
+  const markdown = renderStartupSummary([cell], false)
+  expect(markdown).toContain('## all-matching-T — DIAGNOSTIC')
+  for (const basis of ['estimate', 'lower-bound', 'not-measured']) expect(markdown).toContain(basis)
 })

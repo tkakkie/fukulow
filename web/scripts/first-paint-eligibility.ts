@@ -4,7 +4,7 @@ import { join } from 'node:path'
 const loadPaths = ['/', '/o/:org/c/:channel']
 // Keep the gate self-contained so runners can pin this file by hash (#1249).
 const STARTUP_FAULT_REVISION = 4
-const STAGED_STARTUP_FAULT_REVISION = 5
+const STAGED_STARTUP_FAULT_REVISION = 6
 const accessSwitchBackScenarios = ['switch-back-confirmed', 'switch-back-unconfirmed', 'switch-back-revoked'] as const
 type AccessSwitchBackScenario = typeof accessSwitchBackScenarios[number]
 function isAccessSwitchBackScenario(value: string): value is AccessSwitchBackScenario {
@@ -252,7 +252,7 @@ function startupValidEvidence(run: Record<string, unknown>, network: unknown, co
 export function checkStartupFaultReport(value: unknown, requireComplete = true, staged = false): string[] {
   const revision = staged ? STAGED_STARTUP_FAULT_REVISION : STARTUP_FAULT_REVISION
   if (!isRecord(value) || value.scenario !== 'startup-fault' || value.startupFaultRevision !== revision ||
-      !oneOf(value.arm, staged ? ['A', 'A′', 'B'] : ['A', 'B']) || !isString(value.sourceSha) || !sha.test(value.sourceSha) ||
+      !oneOf(value.arm, staged ? ['A', 'A′', 'A″', 'B'] : ['A', 'B']) || !isString(value.sourceSha) || !sha.test(value.sourceSha) ||
       !isString(value.imageDigest) || !digest.test(value.imageDigest) || !isString(value.image) ||
       !isString(value.baseUrl) || !/^https:\/\/localhost:[1-9]\d{0,4}$/.test(value.baseUrl) ||
       value.runsPerCell !== 5 || value.warmupRuns !== 12 || !isRecord(value.rawCells) ||
@@ -349,8 +349,8 @@ export function checkFirstPaintEligibility(results: readonly unknown[]): { ok: b
       continue
     }
     if (result.scenario === 'startup-fault' || Object.hasOwn(result, 'startupFaultRevision') || Object.hasOwn(result, 'startupFault')) {
-      if (result.startupFaultRevision === STAGED_STARTUP_FAULT_REVISION) {
-        fail('Rev 5 startup-fault results require the #1367 rehearsal gate. ' +
+      if (result.startupFaultRevision === 5 || result.startupFaultRevision === STAGED_STARTUP_FAULT_REVISION) {
+        fail(`Rev ${result.startupFaultRevision} startup-fault results require the #1367 rehearsal gate. ` +
           'Run node web/scripts/first-paint-startup-gate.ts --reh <rehearsal-dir>')
         continue
       }
