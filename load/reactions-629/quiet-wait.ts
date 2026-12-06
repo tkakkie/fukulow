@@ -56,17 +56,19 @@ export async function waitForQuietHost(host: MacStability, saveHost: RecordHostE
     check();
     return calls;
   }, signal, boundedClock));
-  const waitForSamples = async () => {
+  const waitForSamples = async (latestSampleAt?: number) => {
     let consecutive = 0;
-    while (consecutive < quietSamples) {
+    while (latestSampleAt === undefined ? consecutive < quietSamples : nextSampleAt <= latestSampleAt) {
       while (clock.now() < nextSampleAt) await boundedClock.delay(Math.ceil(nextSampleAt - clock.now()));
       check();
+      if (latestSampleAt !== undefined && clock.now() > latestSampleAt) break;
       const sample = host.capture();
       before.push(sample);
       nextSampleAt = clock.now() + quietSampleSpacingMs;
       check();
       consecutive = sample.quiet ? consecutive + 1 : 0;
     }
+    return consecutive >= quietSamples;
   };
 
   let evidence: HostEvidence;
@@ -74,11 +76,14 @@ export async function waitForQuietHost(host: MacStability, saveHost: RecordHostE
     sessionWindow = await observe?.();
     await boundedClock.delay(settleMs);
     for (;;) {
-      await waitForSamples();
+      // Realignment skips settling, so keep sampling with one spacing interval left for the last capture.
+      const latestSampleAt = sessionWindow && sessionWindowRealignments > 0
+        ? sessionWindow.openAt - quietSampleSpacingMs : undefined;
+      const qualified = await waitForSamples(latestSampleAt);
       if (!sessionWindow) break;
       // A timed block has no shorter reserved duration. Keep the full window
       // available by qualifying before it opens.
-      if (clock.now() <= sessionWindow.openAt) {
+      if (qualified && clock.now() <= sessionWindow.openAt) {
         await waitForSessionWindow(sessionWindow, signal, boundedClock);
         check();
         break;

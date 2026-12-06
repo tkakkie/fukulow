@@ -93,6 +93,16 @@ test('aborting a quiet wait saves the samples collected before cancellation', as
 
 const sessionCalls = (now: number) => 1 + Math.floor((now + 29_000) / 30_000);
 
+test('WebSocket first pass settles before taking three quiet samples', async () => {
+  const clock = fakeClock();
+  const host = fakeMac(clock.now, () => true);
+  const evidence = await waitForQuietHost(host, () => {}, { sessionRecheckCalls: () => sessionCalls(clock.now()) }, clock);
+  assert.equal(evidence.sessionWindow?.openAt, 6_000);
+  assert.equal(evidence.quietWait.sessionWindowRealignments, 0);
+  assert.equal(clock.now(), 6_000);
+  assert.deepEqual(evidence.before.map(sample => sample.at), [3_000, 4_000, 5_000]);
+});
+
 test('WebSocket waits for a fresh recheck after a long spike and qualifies again', async () => {
   const clock = fakeClock();
   const host = fakeMac(clock.now, at => at >= 24_000 && at !== 32_000);
@@ -104,6 +114,19 @@ test('WebSocket waits for a fresh recheck after a long spike and qualifies again
   assert.deepEqual(evidence.before.slice(-8).map(({ at, quiet }) => [at, quiet]), [
     [24_000, true], [25_000, true], [26_000, true],
     [31_000, true], [32_000, false], [33_000, true], [34_000, true], [35_000, true],
+  ]);
+});
+
+test('WebSocket samples until the opening margin after realignment and catches a late spike', async () => {
+  const clock = fakeClock();
+  const host = fakeMac(clock.now, at => at >= 24_000 && at !== 34_000);
+  const evidence = await waitForQuietHost(host, () => {}, { sessionRecheckCalls: () => sessionCalls(clock.now()) }, clock);
+  assert.deepEqual(evidence.sessionWindow, { observedAt: 61_000, openAt: 66_000, closeAt: 85_750, calls: 4 });
+  assert.equal(evidence.quietWait.sessionWindowRealignments, 2);
+  assert.equal(evidence.quietWait.durationMs, 66_000);
+  assert.deepEqual(evidence.before.slice(-10).map(({ at, quiet }) => [at, quiet]), [
+    [31_000, true], [32_000, true], [33_000, true], [34_000, false], [35_000, true],
+    [61_000, true], [62_000, true], [63_000, true], [64_000, true], [65_000, true],
   ]);
 });
 
