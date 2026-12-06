@@ -38,7 +38,8 @@ export function scheduleExpirations(sql: (query: string) => string, start: strin
 export function sampleReclaim(sql: (query: string) => string, atUs: number): NonNullable<Sweep['sample']> {
   if (!Number.isSafeInteger(atUs) || atUs <= 0) throw new Error('Invalid purge visit clock');
   const values = Object.entries(reclaimOrganizations).map(([label, id]) => `('${label}','${id}'::uuid)`).join(',');
-  const sampled = JSON.parse(sql(`SET pg_stat_statements.track='none';
+  const sampled = JSON.parse(sql(`\\set QUIET on
+    SET pg_stat_statements.track='none';
     WITH cutoff AS (SELECT to_timestamp(${atUs}/1000000.0)-interval '${seed.expiryDays} days' AS ts)
     SELECT json_object_agg(o.label,json_build_object('rows',b.rows,'oldestExpiredAgeMs',b.age))
     FROM (VALUES ${values}) o(label,id) CROSS JOIN cutoff

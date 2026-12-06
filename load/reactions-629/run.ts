@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path';
 import { command, sleep, type Stack } from '../slice5/stack.ts';
 import { buildReplayArm, verifyReplayArm } from './arm-provenance.ts';
 import { config, type Arm } from './config.ts';
+import { runFormal } from './formal-run.ts';
 import { claimHost } from './host-lock.ts';
 import { containerLogs } from './maintenance-log.ts';
 import { scheduleExpirations, seedReclaim } from './reclaim-fixture.ts';
@@ -14,17 +15,22 @@ import { replayPoints } from './replay-schedule.ts';
 import { archiveRuntime, armStack, requireLocalMac } from './runner-stack.ts';
 import { validateConfig } from './validate-config.ts';
 
-const usage = 'Usage: node load/reactions-629/run.ts --calibrate --candidate <full git SHA>';
+const usage = 'Usage: node load/reactions-629/run.ts --calibrate --candidate <full git SHA>\n' +
+  '       node load/reactions-629/run.ts --formal --candidate <full git SHA> --go <issue-comment-url>';
+const goLink = /^https:\/\/github\.com\/tkakkie\/fukulow\/issues\/[1-9]\d*#issuecomment-[1-9]\d*$/;
 
 const errorMessage = (error: unknown) => {
   // Command arguments and stderr can contain disposable credentials.
   if (error && typeof error === 'object' && 'stderr' in error) return 'External command failed';
-  return error instanceof Error ? error.message : 'Calibration failed';
+  return error instanceof Error ? error.message : 'Replay launcher failed';
 };
 
 async function main() {
-  const [mode, option, candidate, ...extra] = process.argv.slice(2);
-  if (mode !== '--calibrate' || option !== '--candidate' || !/^[a-f0-9]{40}$/.test(candidate ?? '') || extra.length)
+  const [mode, option, candidate, goOption, go = '', ...extra] = process.argv.slice(2);
+  const formal = mode === '--formal';
+  if (option !== '--candidate' || !/^[a-f0-9]{40}$/.test(candidate ?? '') ||
+      !(formal ? goOption === '--go' && goLink.test(go) && extra.length === 0
+        : mode === '--calibrate' && goOption === undefined))
     throw new Error(usage);
   if (candidate === config.replay.arms.B) throw new Error('Candidate must differ from the pinned baseline');
   const errors = validateConfig();
@@ -37,26 +43,28 @@ async function main() {
   const release = claimHost(lock, id);
   let scratch: string | undefined;
   const cancelled = new AbortController();
-  const interrupt = () => cancelled.abort(new Error('Calibration interrupted'));
+  const signal = cancelled.signal;
+  const interrupt = () => cancelled.abort(new Error('Replay launcher interrupted'));
   process.on('SIGINT', interrupt);
   process.on('SIGTERM', interrupt);
   try {
     requireLocalMac();
     const out = join(runs, id);
     mkdirSync(out, { mode: 0o700 });
-    scratch = mkdtempSync(join(out, '.scratch-'));
+    const working = mkdtempSync(join(out, '.scratch-'));
+    scratch = working;
     const save = (name: string, value: unknown) => writeFileSync(join(out, name + '.json'),
       JSON.stringify(value, null, 2) + '\n', { mode: 0o600 });
     const issues: string[] = [];
-    save('configuration', { mode: 'untimed calibration', candidate, config });
-    console.log(`Calibration evidence: runs/${id}`);
+    save('configuration', { mode: formal ? 'formal' : 'untimed calibration', candidate, ...(formal && { go }), config });
+    console.log(`${formal ? 'Formal run' : 'Calibration'} evidence: runs/${id}`);
     const fixtureChecks = new Map<string, ReplayArm['fixture']['hashes']>();
     const builds = new Map<Arm, { build: ReturnType<typeof buildReplayArm>; source: string }>();
     for (const arm of ['B', 'A'] as const) {
-      cancelled.signal.throwIfAborted();
+      signal.throwIfAborted();
       try {
         const build = buildReplayArm(arm, candidate);
-        const source = join(scratch, 'source-' + arm);
+        const source = join(working, 'source-' + arm);
         archiveRuntime(build.commit, source);
         builds.set(arm, { build, source });
         save(arm + '-build', build);
@@ -65,56 +73,95 @@ async function main() {
       }
     }
 
-    for (const [arm, { build, source }] of builds) {
-      for (const point of [...replayPoints, 'reclaim'] as const) {
-        cancelled.signal.throwIfAborted();
-        const name = arm + '-' + (point === 'reclaim' ? point : `${point.cell}-${point.reactors}`);
-        const directory = join(scratch, name);
-        mkdirSync(directory);
-        let stack: Stack | undefined;
+    const withStack = async <T>(arm: Arm, label: string, run: (stack: Stack, build: ReplayArm['build']) => Promise<T>) => {
+      signal.throwIfAborted();
+      const built = builds.get(arm);
+      if (!built) throw new Error(`Missing replay build for arm ${arm}`);
+      const { build, source } = built;
+      const name = `${arm}-${label}`;
+      const directory = join(working, name);
+      mkdirSync(directory);
+      const stack = await armStack(arm, build, source, directory, id + '-' + name,
+        label === 'reclaim' ? sql => seedReclaim(sql, arm) : undefined);
+      try {
+        signal.throwIfAborted();
+        return await run(stack, build);
+      } finally {
         try {
-          stack = await armStack(arm, build, source, directory, id + '-' + name,
-            point === 'reclaim' ? sql => seedReclaim(sql, arm) : undefined);
-          const current = stack;
-          if (point === 'reclaim') {
-            save(name + '-provenance', verifyReplayArm(arm, candidate, build, current.app));
-            const start = new Date(Date.now() + 1000).toISOString();
-            scheduleExpirations(current.sql, start);
-            const report = await observeReclaim(current, AbortSignal.any([cancelled.signal, AbortSignal.timeout(45000)]), true);
-            save(name + '-visits', { start, ...report });
-            if (report.sampleTimes.length !== 1 || report.faults.length) issues.push(name + ': no evidenced successful sweep');
-          } else {
-            const fixture = await materializeReplay(current, arm, point.cell, point.reactors);
-            const compared = fixtureChecks.get(`${point.cell}-${point.reactors}`);
-            if (compared && (compared.base !== fixture.hashes.base || compared.expansion !== fixture.hashes.expansion))
-              issues.push(name + ': base or expansion differs between arms');
-            fixtureChecks.set(`${point.cell}-${point.reactors}`, fixture.hashes);
-            save(name + '-fixture', { checksums: fixture.hashes, channels: fixture.cases,
-              overlayLabel: point.cell === 'f' ? config.replay.cells.f.checksumLabel : null });
-            try {
-              await primePurge(current, fixture, cancelled.signal);
-            } catch (error) {
-              issues.push(name + ': ' + errorMessage(error));
-            }
-            const input: ReplayArm = { ...point, arm, candidate, build, stack: current, fixture };
-            const faults = await calibrateReplay(input, (file, evidence) => save(name + '-' + file, evidence));
-            issues.push(...faults.map(fault => name + ': ' + fault));
-          }
-        } catch (error) {
-          issues.push(name + ': ' + errorMessage(error));
+          save(name + '-server-log', await containerLogs(stack.app));
+          save(name + '-postgres-log', await containerLogs(stack.db));
+        } catch {
+          issues.push(name + ': log capture failed');
         } finally {
-          if (stack) {
-            try {
-              save(name + '-server-log', await containerLogs(stack.app));
-              save(name + '-postgres-log', await containerLogs(stack.db));
-            } catch {
-              issues.push(name + ': log capture failed');
-            } finally {
-              try { stack.down(); } catch { issues.push(name + ': stack cleanup failed'); }
-            }
-          }
+          try { stack.down(); } catch { issues.push(name + ': stack cleanup failed'); }
         }
       }
+    };
+
+    const withReplayArm = async <T>(arm: Arm, point: typeof replayPoints[number], run: (input: ReplayArm) => Promise<T>) => {
+      const label = `${point.cell}-${point.reactors}`;
+      const name = `${arm}-${label}`;
+      return withStack(arm, label, async (stack, build) => {
+        const fixture = await materializeReplay(stack, arm, point.cell, point.reactors);
+        save(name + '-fixture', { checksums: fixture.hashes, channels: fixture.cases,
+          overlayLabel: point.cell === 'f' ? config.replay.cells.f.checksumLabel : null });
+        try {
+          await primePurge(stack, fixture, signal);
+        } catch (error) {
+          if (formal) throw error;
+          issues.push(name + ': ' + errorMessage(error));
+        }
+        return run({ ...point, arm, candidate, build, stack, fixture });
+      });
+    };
+
+    const reclaim = async (arm: Arm) => {
+      try {
+        return await withStack(arm, 'reclaim', async (stack, build) => {
+          const name = arm + '-reclaim';
+          save(name + '-provenance', verifyReplayArm(arm, candidate, build, stack.app));
+          const start = new Date(Date.now() + 1000).toISOString();
+          scheduleExpirations(stack.sql, start);
+          const duration = formal ? Math.max(0, Date.parse(start) + config.reclaim.durationSeconds * 1000 - Date.now()) : 45000;
+          const report = await observeReclaim(stack, AbortSignal.any([signal, AbortSignal.timeout(duration)]), !formal);
+          save(name + '-visits', { start, ...report });
+          signal.throwIfAborted();
+          if (!formal && (report.sampleTimes.length !== 1 || report.faults.length))
+            issues.push(name + ': no evidenced successful sweep');
+          return report.verdict?.status ?? ('INVALID' as const);
+        });
+      } catch (error) {
+        issues.push(arm + '-reclaim: ' + errorMessage(error));
+        return 'INVALID' as const;
+      }
+    };
+
+    if (formal) {
+      const status = await runFormal(go, withReplayArm, reclaim, save, signal, issues);
+      if (status !== 'PASS') process.exitCode = 1;
+      return;
+    }
+
+    for (const arm of builds.keys()) {
+      for (const point of replayPoints) {
+        signal.throwIfAborted();
+        const label = `${point.cell}-${point.reactors}`;
+        const name = `${arm}-${label}`;
+        try {
+          await withReplayArm(arm, point, async input => {
+            const { hashes } = input.fixture;
+            const compared = fixtureChecks.get(label);
+            if (compared && (compared.base !== hashes.base || compared.expansion !== hashes.expansion))
+              issues.push(name + ': base or expansion differs between arms');
+            fixtureChecks.set(label, hashes);
+            const faults = await calibrateReplay(input, (file, evidence) => save(name + '-' + file, evidence));
+            issues.push(...faults.map(fault => name + ': ' + fault));
+          });
+        } catch (error) {
+          issues.push(name + ': ' + errorMessage(error));
+        }
+      }
+      await reclaim(arm);
     }
     save('calibration', { completed: issues.length === 0, issues });
     if (issues.length) process.exitCode = 1;
@@ -146,7 +193,7 @@ async function primePurge(stack: Stack, fixture: ReplayArm['fixture'], signal: A
     }
     await sleep(1000);
   }
-  throw new Error('Built-in purger did not clear the calibration receipt');
+  throw new Error('Built-in purger did not clear the probe receipt');
 }
 
 await main().catch(error => {

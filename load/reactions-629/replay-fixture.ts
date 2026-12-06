@@ -1,11 +1,23 @@
 import { createHash } from 'node:crypto';
+import { createLog } from '../channel-log.ts';
 import { seed, sleep, type Stack } from '../slice5/stack.ts';
-import { channelLogSQL, checksumSQL, prefillSQL, settleSQL } from '../slice5/fixture.ts';
+import { checksumSQL, prefillSQL, settleSQL } from '../slice5/fixture.ts';
 import { config, type Arm, type Cell } from './config.ts';
 import { overlaySQL } from './overlay-fixture.ts';
 
 const { fixture } = config.replay;
 export const checksum = (value: string) => createHash('sha256').update(value).digest('hex');
+
+// B′ predates #620 and still reads Create positions from the legacy log.
+export function replayCreateLogSQL(arm: Arm, organization: string, channels: string[]) {
+  const assertShape = `DO $$ BEGIN
+    IF to_regclass('public.channel_log') IS NULL OR EXISTS (
+      SELECT FROM pg_attribute WHERE attrelid=to_regclass('public.channel_log')
+        AND attname='client_message_id' AND NOT attisdropped
+    ) <> ${arm === 'B'} THEN RAISE EXCEPTION 'channel_log shape does not match replay arm ${arm}'; END IF;
+  END $$;`;
+  return arm === 'B' ? assertShape + '\n' + createLog(organization, channels) : assertShape;
+}
 
 export async function materializeReplay(stack: Stack, arm: Arm, cell: Cell, reactors: number) {
   const seeded = await seed(stack);
@@ -13,7 +25,7 @@ export async function materializeReplay(stack: Stack, arm: Arm, cell: Cell, reac
   const cases = fixture.replayChannels.map(({ name, messages }, index) =>
     ({ name, id: channels[index], base: messages, tail: messages + config.replay.cells[cell].overlayPositions }));
   stack.sql(prefillSQL(organization, cases.map(channel => channel.id), cases.map(channel => channel.base)));
-  stack.sql(channelLogSQL('A', organization, cases.map(channel => channel.id)));
+  stack.sql(replayCreateLogSQL(arm, organization, cases.map(channel => channel.id)));
   const fingerprint = stack.sql(checksumSQL);
   if (!/^[a-f0-9]{32}$/.test(fingerprint)) throw new Error('Missing #515 fixture checksum');
   const base = checksum(fingerprint);

@@ -27,7 +27,21 @@ The launcher uses the main checkout's `runs/HOST-BUSY` as an exclusive claim.
 It builds both Git objects and starts disposable Compose stacks from each
 arm's deployment files. Evidence goes in `runs/reactions-629-*`. Calibration
 records request completeness, statement counts, and purge evidence. It exits
-nonzero when a check cannot be evidenced. Its only CLI mode is untimed.
+nonzero when a check cannot be evidenced.
+
+## Formal P-R6 on the Mac
+
+After the maintainer's go for this run:
+
+```sh
+node load/reactions-629/run.ts --formal --candidate <full-candidate-git-sha> --go '<issue-comment-url>'
+```
+
+Use a fukulow issue-comment permalink for the go. The launcher records it in
+the configuration and results, shares calibration's exclusive host claim,
+and provisions fresh matched arm stacks for each replay point. D6 observes
+the seeded receipt expirations on fresh stacks for 600 seconds per arm.
+See `formal.json` for the replay and reclaim verdicts.
 
 P-R6 arm B is pinned to B′ (`6e76829ceb9af0508657bd2c54110c82ca8cf103`).
 B′ adds the opt-in one-connection purger pool and the PR 1426 receipt visit
@@ -41,6 +55,5 @@ and purger roles. D6 stacks enable `FUKULOW_RECEIPT_PURGE_MEASUREMENT=1`
 to record purge visit outcomes on both arms.
 
 The timed replay code produces an INVALID result for missing evidence.
-Formal execution still needs per-iteration refill row evidence and cell a
-round-trip evidence.
+Per-iteration refill row evidence and cell a round-trip evidence are still missing.
 A formal P-R3 workload also requires Reaction writes.

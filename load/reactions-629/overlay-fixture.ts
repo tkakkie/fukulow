@@ -65,12 +65,17 @@ export function overlaySQL(arm: Arm, cell: Exclude<Cell, 'a'>, reactors: number,
       ) THEN RAISE EXCEPTION 'Incorrect reactor fixture'; END IF;
     END $$;`}`}
     UPDATE channel_message_sequences SET seq=${tail} WHERE organization_id='${org}' AND channel_id='${id}';
-    SELECT md5(string_agg(concat_ws('/', p.seq, p.kind, p.client_id,
-      ${arm === 'A' ? 'l.operation_id, l.message_id, l.emoji, l.present, m.deleted, m.reactions_version' : 'l.message_id'},
-      c.id, c.body), ',' ORDER BY p.seq))
+    ${arm === 'B' ? `SELECT md5(concat_ws('|', s.seq,
+      string_agg(concat_ws('/', m.seq, m.id, m.client_message_id, u.email, m.body), ',' ORDER BY m.seq)))
+    FROM channel_message_sequences s
+    JOIN messages m USING (organization_id, channel_id)
+    JOIN overlay_members u ON u.id=m.sender
+    WHERE s.organization_id='${org}' AND s.channel_id='${id}' AND m.seq>${first}
+    GROUP BY s.seq;` : `SELECT md5(string_agg(concat_ws('/', p.seq, p.kind, p.client_id,
+      l.operation_id, l.message_id, l.emoji, l.present, m.deleted, m.reactions_version, c.id, c.body), ',' ORDER BY p.seq))
     FROM overlay_positions p LEFT JOIN channel_log l ON l.organization_id='${org}' AND l.channel_id='${id}' AND l.event_seq=p.seq
     LEFT JOIN messages c ON c.organization_id='${org}' AND c.channel_id='${id}' AND c.seq=p.seq
-    ${arm === 'A' ? `LEFT JOIN messages m ON m.organization_id='${org}' AND m.id=l.message_id` : ''};
+    LEFT JOIN messages m ON m.organization_id='${org}' AND m.channel_id='${id}' AND m.id=l.message_id;`}
     ${arm === 'A' && !deleted ? `SELECT count(*) || '|' || md5(string_agg(concat_ws('/', message_id, emoji, count, members), ',' ORDER BY message_id, emoji))
       FROM (SELECT r.message_id, r.emoji, count(*) AS count, md5(string_agg(u.email, ',' ORDER BY u.email)) AS members
         FROM message_reactions r JOIN overlay_members u ON u.id=r.member_id WHERE r.organization_id='${org}'

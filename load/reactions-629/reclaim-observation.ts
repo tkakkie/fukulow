@@ -51,5 +51,5 @@ export async function observeReclaim(stack: Pick<Stack, 'app' | 'sql'>, signal: 
   signal.removeEventListener('abort', stop);
   for (const stream of streams) stream.close();
   return { ...evidence, sampleTimes, faults,
-    ...(!calibration && { verdict: faults.length ? { status: 'INVALID' } : judgeReclaim(evidence.sweeps) }) };
+    ...(!calibration && { verdict: faults.length ? { status: 'INVALID' as const } : judgeReclaim(evidence.sweeps) }) };
 }
