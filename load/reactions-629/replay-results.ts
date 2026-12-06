@@ -4,12 +4,27 @@ import { judgeLatency } from './latency.ts';
 import { observedStatementsPerPage, poolStatementBuffers } from './statement-bracket.ts';
 import type { ProtocolSteps } from './protocol-log.ts';
 import type { BlockResult } from './timed-block.ts';
+import type { HostEvidence } from './quiet-wait.ts';
 
 export type Result = {
   cell: Cell; reactors: number; label: string; surface: Surface; blocks: Record<Arm, BlockResult[]>;
   timelineP95Ms: number;
   protocolRequests?: Record<Arm, readonly ProtocolSteps[] | null>;
 };
+
+export function quietWaitEntry(hostEvidenceFile: string, { before, quietWait }: HostEvidence) {
+  return { hostEvidenceFile, ...quietWait, busiestForeignProcesses: before.filter(sample => !sample.quiet)
+    .map(sample => ({ at: sample.at, process: sample.busiestForeignProcesses[0] ?? null })) };
+}
+
+export function summarizeQuietWaits(entries: readonly ReturnType<typeof quietWaitEntry>[]) {
+  return {
+    count: entries.length,
+    totalMs: entries.reduce((total, entry) => total + entry.durationMs, 0),
+    maxMs: entries.reduce((max, entry) => Math.max(max, entry.durationMs), 0),
+    entries,
+  };
+}
 
 export function replayResults(results: readonly Result[]) {
   const summaries = results.map(row => {

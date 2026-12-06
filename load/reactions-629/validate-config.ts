@@ -18,7 +18,7 @@ export function validateConfig(candidate: Widen<typeof config> = config): string
   if (!isDeepStrictEqual(replay.blockOrder, [['B', 'A'], ['A', 'B'], ['B', 'A'], ['A', 'B']]) ||
       replay.timedRequestsPerBlock !== 1_600) errors.push('P-R6 requires four alternating blocks of 1,600 requests per arm');
   if (!isDeepStrictEqual(replay.stabilization, {
-    settleMs: 2_000, cooldownMs: 2_000, quietSamples: 3, quietSampleSpacingMs: 1_000,
+    settleMs: 2_000, cooldownMs: 2_000, quietSamples: 3, quietSampleSpacingMs: 1_000, maxQuietWaitMs: 120_000,
     maxLoadPerCpu: 0.5, maxForeignProcessCpu: 20, maxTotalForeignCpu: 80,
     dockerCpus: 10, dockerMemoryMiB: 20_480, dockerMemoryOverheadMiB: 1_024,
   }) || !isDeepStrictEqual(replay.websocketSchedule, {

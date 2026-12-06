@@ -1,4 +1,3 @@
-import { setTimeout as delay } from 'node:timers/promises';
 import type { PageRead } from './http-replay.ts';
 import type { ReplayArm, RecordEvidence, runPreflight } from './replay-calibration.ts';
 import type { ReplayUnit } from './replay-schedule.ts';
@@ -12,42 +11,42 @@ import { authorizedExplain } from './authorized-explain.ts';
 import { judgeRequests } from './requests.ts';
 import type { SnapshotRead } from './statement-observer.ts';
 import type { MacStability } from './mac-stability.ts';
-import { assertSessionWindow, nextSessionWindow, waitForSessionWindow, type SessionWindow } from './session-window.ts';
+import { assertSessionWindow } from './session-window.ts';
+import { waitForQuietHost, type HostEvidence, type RecordHostEvidence } from './quiet-wait.ts';
 
 type Preflight = Awaited<ReturnType<typeof runPreflight>>;
 
 export async function timedBlock(input: ReplayArm, unit: ReplayUnit, cohort: number, preflight: Preflight,
-  host: MacStability, save: RecordEvidence) {
+  host: MacStability, save: RecordEvidence, saveHost: RecordHostEvidence, signal?: AbortSignal) {
   const { arm, stack, fixture } = input;
   const { readers, discardedWarmupsPerReaderPerBlock: warmups, timedRequestsPerBlock: count } = config.replay;
   return withReplayTraffic(stack, arm, fixture, unit, cohort, async traffic => {
     const isRefill = unit.surface === 'shared-refill';
     // Shared refill uses one fixed cursor per unit in the preregistered schedule.
     const refill = isRefill ? refillProbe(stack, arm, fixture, unit.page(0, warmups)) : null;
-    let sessionWindow: SessionWindow | undefined;
-    let quiet: Awaited<ReturnType<MacStability['quietWindow']>> = [];
+    let hostEvidence: HostEvidence | undefined;
+    const sessionRecheckCalls = unit.surface === 'websocket' ? preflight.sessionRecheckCalls : undefined;
     const prepare = async () => {
       const warm = await traffic(isRefill ? readers * warmups : warmups, 0, false);
       if (judgeRequests(warm.map(page => page.outcome)).status !== 'PASS') throw new Error('Incomplete replay warm-up');
       save('explain', refill ? refill.explain() : authorizedExplain(input, unit.page(0, warmups)));
-      if (unit.surface === 'websocket') sessionWindow = await nextSessionWindow(preflight.sessionRecheckCalls);
-      await delay(config.replay.stabilization.settleMs);
-      quiet = await host.quietWindow();
-      save('host', { before: quiet, sessionWindow, timeOriginMs: performance.timeOrigin });
-      if (quiet.some(sample => !sample.quiet)) throw new Error('Mac was outside the preregistered quiet window');
-      if (sessionWindow) await waitForSessionWindow(sessionWindow);
+      hostEvidence = await waitForQuietHost(host, saveHost, { sessionRecheckCalls, signal });
     };
     let before: SnapshotRead | undefined, after: SnapshotRead | undefined;
     let startMs = NaN, endMs = NaN;
     let sessionWindowOverrun = false;
     const begin = () => {
+      signal?.throwIfAborted();
+      const sessionWindow = hostEvidence?.sessionWindow;
       if (sessionWindow) assertSessionWindow(sessionWindow);
       before = preflight.before(unit.surface, {});
+      if (sessionWindow) assertSessionWindow(sessionWindow);
       startMs = Date.now();
     };
     const end = () => {
       endMs = Date.now();
       after = preflight.after({});
+      const sessionWindow = hostEvidence?.sessionWindow;
       sessionWindowOverrun = sessionWindow !== undefined && performance.now() >= sessionWindow.closeAt;
     };
     let samples: (PageRead | { ms: number; outcome?: never; positions?: never })[];
@@ -66,7 +65,8 @@ export async function timedBlock(input: ReplayArm, unit: ReplayUnit, cohort: num
       requests = judgeRequests(pages.map(page => page.outcome));
     }
     const post = host.capture();
-    save('host', { before: quiet, after: post, sessionWindow, sessionWindowOverrun, timeOriginMs: performance.timeOrigin });
+    if (hostEvidence) saveHost({ ...hostEvidence, after: post, sessionWindowOverrun });
+    else save('host', { before: [], after: post, sessionWindowOverrun, timeOriginMs: performance.timeOrigin });
     const rawLog = await containerLogs(stack.db);
     const maintenance = judgeBracketMaintenance(unit.surface, maintenanceIntervals(rawLog), before, after);
     const checked = before && after ? preflight.judge(unit.surface, samples.length, before, after)

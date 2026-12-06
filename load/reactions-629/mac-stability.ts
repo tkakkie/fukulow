@@ -1,5 +1,4 @@
 import { availableParallelism, loadavg } from 'node:os';
-import { setTimeout as delay } from 'node:timers/promises';
 import { command, docker, type Stack } from '../slice5/stack.ts';
 import { config } from './config.ts';
 
@@ -81,17 +80,7 @@ export function macStability(stacks: readonly Pick<Stack, 'app' | 'db'>[]) {
       busiestForeignProcesses: foreign.slice(0, 5) };
     return { ...sample, quiet: judgeQuietMac(sample) && missingContainers.length === 0 };
   };
-  return {
-    capture,
-    async quietWindow() {
-      const samples = [];
-      for (let i = 0; i < limits.quietSamples; i++) {
-        if (i) await delay(limits.quietSampleSpacingMs);
-        samples.push(capture());
-      }
-      return samples;
-    },
-  };
+  return { capture };
 }
 
 export type MacStability = ReturnType<typeof macStability>;

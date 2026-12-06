@@ -10,6 +10,15 @@ test('the shipped preregistration validates and is deeply frozen', () => {
   assert.throws(() => Object.assign(config.replay.observer.statements.websocket.target[0], { callsPerPage: 2 }), TypeError);
 });
 
+test('requires the preregistered positive quiet wait bound', () => {
+  const { replay } = config;
+  const stabilization = { ...replay.stabilization };
+  Reflect.deleteProperty(stabilization, 'maxQuietWaitMs');
+  for (const changed of [stabilization, { ...stabilization, maxQuietWaitMs: 0 }, { ...stabilization, maxQuietWaitMs: -1 }]) {
+    assert.match(validateConfig({ ...config, replay: { ...replay, stabilization: changed } }).join('\n'), /stabilization/);
+  }
+});
+
 test('rejects a drift in blocks, cell a, reactor points, budgets or D6 settings', () => {
   const { replay, reclaim } = config;
   for (const [candidate, error] of [
