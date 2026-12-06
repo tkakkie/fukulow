@@ -11,6 +11,10 @@ export function validateConfig(candidate: Widen<typeof config> = config): string
   const errors: string[] = [];
   const { replay, reclaim } = candidate;
   const { cells, fixture: data, cursorSchedule: schedule, surfaces, observer } = replay;
+  if (replay.arms.B !== '6e76829ceb9af0508657bd2c54110c82ca8cf103' ||
+      replay.base !== 'ae1cb3b3f2738da94af3b231c89f81175bb95e45') {
+    errors.push('P-R6 requires the pinned instrumented baseline and its original base');
+  }
   if (!isDeepStrictEqual(replay.blockOrder, [['B', 'A'], ['A', 'B'], ['B', 'A'], ['A', 'B']]) ||
       replay.timedRequestsPerBlock !== 1_000) errors.push('P-R6 requires four alternating blocks of 1,000 requests per arm');
 

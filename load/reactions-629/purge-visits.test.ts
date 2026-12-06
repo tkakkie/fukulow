@@ -55,3 +55,14 @@ test('rejects a missing visit even if a later batch for that Organization succee
   visit(1, 'active-1', 'reclaim', 'timed-out');
   assert.throws(() => tracker.accept(visit(2, 'active-1', 'reclaim')), /Gap or restart/);
 });
+
+test('samples an instrumented B sweep after one successful reclaim for each discovery', () => {
+  const tracker = trackPurgeVisits(organizations);
+  const ids = Object.keys(organizations);
+  for (const [index, id] of ids.entries()) {
+    assert.equal(tracker.accept(visit(1, id, 'discovery', 'pending')), null);
+    assert.deepEqual(tracker.accept(visit(1, id, 'reclaim')),
+      index === ids.length - 1 ? { sweep: 1, atUs: 1796515200123456 } : null);
+  }
+  assert.equal(tracker.evidence(new Map([[1, sample]])).sweeps[0].visits.length, ids.length);
+});

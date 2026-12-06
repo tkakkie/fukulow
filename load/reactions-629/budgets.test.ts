@@ -1,14 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { config } from './config.ts';
 import { judgeBudgets } from './budgets.ts';
 
 const evidence = { timelineP95Ms: 100, timelineReaders: 4, http5xx: 0, maxReactionEventBytes: 2048 };
-const creation = { p50: 100, p95: 100, statementsPerPage: 4, roundTripsPerPage: 3 };
+const creation = { p50: 100, p95: 100, statementsPerPage: 4 };
 
 test('cell a checks both percentiles, statement counts and round trips', () => {
-  const compare = { cell: 'a', A: { ...creation, p50: 105, p95: 105 }, B: creation } as const;
+  const steps = Array.from({ length: config.replay.timedRequestsPerBlock }, () => ({ parse: 0, bind: 4, execute: 4, simple: 0 }));
+  const compare = { cell: 'a', A: { ...creation, p50: 105, p95: 105 }, B: creation,
+    protocolRequests: { A: steps, B: steps } } as const;
   assert.equal(judgeBudgets(compare, evidence).status, 'PASS');
-  for (const patch of [{ p50: 105.01 }, { p95: 105.01 }, { statementsPerPage: 3 }, { roundTripsPerPage: 2 }]) {
+  for (const patch of [{ p50: 105.01 }, { p95: 105.01 }, { statementsPerPage: 3 }]) {
     assert.equal(judgeBudgets({ ...compare, A: { ...compare.A, ...patch } }, evidence).status, 'FAIL');
   }
 });

@@ -71,10 +71,17 @@ test('refuses missing, ambiguous and invisible observer keys', () => {
 });
 
 test('rejects every pair of shared harness roles', () => {
-  const model = observation('A');
-  const { api, refill } = model.roles;
-  for (const collision of [{ refill: api }, { purger: api }, { purger: refill }]) {
-    assert.throws(() => bindStatements('A', { ...model, roles: { ...model.roles, ...collision } }), /Invalid statement observer identity or harness roles/);
+  for (const arm of ['A', 'B'] as const) {
+    const model = observation(arm);
+    const { api, refill, purger } = model.roles;
+    const shared = [
+      ...[api, refill, purger].map(observer => ({ ...model, observer })),
+      ...[{ refill: api }, { purger: api }, { purger: refill }].map(collision =>
+        ({ ...model, roles: { ...model.roles, ...collision } })),
+    ];
+    for (const input of shared) {
+      assert.throws(() => bindStatements(arm, input), /Invalid statement observer identity or harness roles/);
+    }
   }
 });
 
@@ -129,4 +136,16 @@ test('reads live PostgreSQL keys and normalized query text under separate roles'
   } finally {
     sql(`DROP DATABASE ${name}; DROP ROLE ${api}, ${refill}, ${purger};`, 'postgres');
   }
+});
+
+test('binds a SQL PREPARE representative under the refill role only', () => {
+  const original = observation('A');
+  const entries = original.entries.map(entry => entry.userid === original.roles.refill
+    ? { ...entry, query: `PREPARE refill (uuid,uuid,bigint,bigint,bigint) AS ${entry.query}` }
+    : entry);
+  assert.doesNotThrow(() => bindStatements('A', { ...original, entries }));
+  const wrappedApi = entries.map(entry => entry.userid === original.roles.api
+    ? { ...entry, query: `PREPARE refill (uuid,uuid,bigint,bigint,bigint) AS ${entry.query}` }
+    : entry);
+  assert.throws(() => bindStatements('A', { ...original, entries: wrappedApi }), /missing observer key/);
 });

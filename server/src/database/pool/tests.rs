@@ -242,6 +242,27 @@ fn pool_configuration_defaults_bounds_and_overrides() {
 }
 
 #[fukulow_test::test]
+async fn receipt_purger_uses_one_connection_with_app_session_settings(pool: PgPool) {
+    use sqlx::ConnectOptions;
+
+    let app = crate::test_app_pool(pool).await;
+    let url = app.connect_options().to_url_lossy();
+    let purger = PoolConfig::configured(Some("100"), Some("1000"))
+        .unwrap()
+        .connect_receipt_purger(url.as_str())
+        .await
+        .unwrap();
+    assert_eq!(purger.options().get_max_connections(), 1);
+    assert_eq!(
+        purger.options().get_acquire_timeout(),
+        Duration::from_secs(1)
+    );
+    PoolConfig::validate_app_role(&purger).await.unwrap();
+    PoolConfig::validate_session(&purger).await.unwrap();
+    purger.close().await;
+}
+
+#[fukulow_test::test]
 async fn maximum_pool_constructs_and_next_size_is_rejected(pool: PgPool) {
     assert!(PoolConfig::configured(Some("101"), None).is_err());
     // Construct SQLx's real pool (including its eagerly allocated idle queue),

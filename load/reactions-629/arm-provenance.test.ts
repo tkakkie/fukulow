@@ -12,7 +12,8 @@ test('verifies pinned B and the recorded A against the built image and live exec
   const b = buildReplayArm('B', candidate);
   const a = buildReplayArm('A', candidate);
   assert.deepEqual(verifyReplayArm('B', candidate, b, running.id, runtime), {
-    arm: 'B', commit: config.replay.arms.B, image: running.image, container: running.id, startedAt: running.startedAt, binarySha256,
+    arm: 'B', commit: config.replay.arms.B, base: config.replay.base,
+    image: running.image, container: running.id, startedAt: running.startedAt, binarySha256,
   });
   assert.equal(verifyReplayArm('A', candidate, a, running.id, runtime).commit, candidate);
   assert.throws(() => verifyReplayArm('B', candidate, a, running.id, runtime), /expected/);

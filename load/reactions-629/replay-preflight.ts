@@ -2,6 +2,7 @@ import { verifyReplayArm } from './arm-provenance.ts';
 import type { Stack } from '../slice5/stack.ts';
 import { config, type Arm, type Cell, type Surface } from './config.ts';
 import { verifyMixedPages, type MixedChannel, type MixedPage, type MixedPosition } from './mixed-overlay.ts';
+import { assertStatementLoggingOff } from './protocol-logging.ts';
 import { replayDatabase } from './replay-database.ts';
 import { bindStatements } from './statement-bindings.ts';
 import { judgeStatementBracket } from './statement-bracket.ts';
@@ -17,6 +18,7 @@ type Input = {
   observerRole: string;
   refillRole: string;
   purgerRole: string;
+  calibration?: boolean;
 } & ({ cell: 'b'; channels: readonly MixedChannel[]; readPage: (page: MixedPage) => Promise<readonly MixedPosition[]> }
   | { cell: Exclude<Cell, 'b'> });
 
@@ -66,14 +68,21 @@ export async function prepareReplayBlock(input: Input, record: (evidence: Eviden
     Object.values(statements.surfaces[surface].bindings).some(key => !read.snapshot.entries.some(entry =>
       entry.dbid === key.dbid && entry.userid === key.userid && entry.toplevel === key.toplevel && entry.queryid === key.queryid));
   return {
+    assertLoggingOff: () => assertStatementLoggingOff(database.sql),
     before(surface: Surface, maintenanceResets: Readonly<Record<string, string | null>>) {
+      if (input.calibration) throw new Error('Calibration cannot open a timed bracket');
+      checkArm();
+      assertStatementLoggingOff(database.sql);
       const read = snapshot(maintenanceResets);
       if (!sameDatabase(read)) throw new Error('Observer instance or database changed before timing');
       if (missingAtStart(surface, read)) throw new Error('Preregistered statement missing before timing');
-      checkArm();
       return read;
     },
-    after: snapshot,
+    after(maintenanceResets: Readonly<Record<string, string | null>>) {
+      const read = snapshot(maintenanceResets);
+      assertStatementLoggingOff(database.sql);
+      return read;
+    },
     judge(surface: Surface, pages: number, before: SnapshotRead, after: SnapshotRead) {
       try {
         checkArm();

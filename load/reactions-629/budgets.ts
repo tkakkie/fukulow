@@ -1,10 +1,12 @@
-import { config } from './config.ts';
+import { isDeepStrictEqual } from 'node:util';
+import type { ProtocolSteps } from './protocol-log.ts';
+import { config, type Arm } from './config.ts';
 
 type P95 = { readonly p95: number };
 type PageCost = P95 & { readonly buffersPerPage: number };
-type CreationCost = P95 & { readonly p50: number; readonly statementsPerPage: number; readonly roundTripsPerPage: number };
+type CreationCost = P95 & { readonly p50: number; readonly statementsPerPage: number };
 type CellComparison =
-  | { readonly cell: 'a'; readonly A: CreationCost; readonly B: CreationCost }
+  | { readonly cell: 'a'; readonly A: CreationCost; readonly B: CreationCost; readonly protocolRequests?: Record<Arm, readonly ProtocolSteps[] | null> }
   | { readonly cell: 'b' | 'c' | 'f'; readonly A: P95; readonly B: P95 }
   | { readonly cell: 'd'; readonly reactors200: PageCost; readonly reactors2000: PageCost; readonly reactors20000: PageCost }
   | { readonly cell: 'e'; readonly hot: PageCost; readonly distinct: PageCost };
@@ -20,6 +22,7 @@ export function judgeBudgets(comparison: CellComparison, evidence: EveryCell) {
   const budgets = config.replay.budgets;
   const missing: string[] = [];
   const failed: string[] = [];
+  let invalid = false;
   const check = (metric: string, actual: number, limit: number) => {
     if (![actual, limit].every(value => Number.isFinite(value) && value >= 0)) missing.push(metric);
     else if (actual > limit) failed.push(metric);
@@ -39,9 +42,15 @@ export function judgeBudgets(comparison: CellComparison, evidence: EveryCell) {
       const { A, B } = comparison;
       relative('p50', A.p50, B.p50, budgets.a.p50PercentOfB);
       relative('p95', A.p95, B.p95, budgets.a.p95PercentOfB);
-      for (const metric of ['statementsPerPage', 'roundTripsPerPage'] as const) {
-        if (![A[metric], B[metric]].every(value => Number.isSafeInteger(value) && value > 0)) missing.push(metric);
-        else if (A[metric] !== B[metric]) failed.push(metric);
+      if (![A.statementsPerPage, B.statementsPerPage].every(value => Number.isSafeInteger(value) && value > 0))
+        missing.push('statementsPerPage');
+      else if (A.statementsPerPage !== B.statementsPerPage) failed.push('statementsPerPage');
+      const counts = comparison.protocolRequests;
+      if (counts?.A?.length !== config.replay.timedRequestsPerBlock ||
+          counts.B?.length !== config.replay.timedRequestsPerBlock) missing.push('protocolStepsPerRequest');
+      else if (!isDeepStrictEqual(counts.A, counts.B)) {
+        failed.push('protocolStepsPerRequest');
+        invalid = true;
       }
       break;
     }
@@ -63,5 +72,5 @@ export function judgeBudgets(comparison: CellComparison, evidence: EveryCell) {
       relative('buffers per page', comparison.hot.buffersPerPage, comparison.distinct.buffersPerPage, budgets.e.buffersPercentOfC);
       break;
   }
-  return { status: missing.length ? 'INVALID' as const : failed.length ? 'FAIL' as const : 'PASS' as const, missing, failed };
+  return { status: invalid || missing.length ? 'INVALID' as const : failed.length ? 'FAIL' as const : 'PASS' as const, missing, failed };
 }

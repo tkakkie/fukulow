@@ -139,8 +139,10 @@ volumes:
     name: ${project}-data
 `)
     const revision = execFileSync('git', ['rev-parse', oldRevision], { cwd, env: archiveEnv, encoding: 'utf8' }).trim()
-    const archive = execFileSync('git', ['archive', revision], { cwd, env: archiveEnv, maxBuffer: 32 * 1024 * 1024 })
-    execFileSync('tar', ['-x', '-C', source], { env: archiveEnv, input: archive })
+    // Write the archive to a file: the tree outgrew an in-memory buffer.
+    const archive = `${source}.tar`
+    execFileSync('git', ['archive', '--output', archive, revision], { cwd, env: archiveEnv })
+    execFileSync('tar', ['-x', '-f', archive, '-C', source], { env: archiveEnv })
     const oldConfig = JSON.parse(docker([...compose, '-f', join(source, 'compose.yml'), 'config', '--format', 'json']))
     const hasMigrate = Object.hasOwn(oldConfig.services, 'migrate')
     writeFileSync(mainOverride, `services:

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { config, type Surface } from './config.ts';
-import { judgeStatementBracket, poolStatementBuffers, type ObserverSnapshot, type StatementKey } from './statement-bracket.ts';
+import { judgeStatementBracket, observedStatementsPerPage, poolStatementBuffers,
+  type ObserverSnapshot, type StatementKey } from './statement-bracket.ts';
 
 type Entry = ObserverSnapshot['entries'][number];
 const entry = (identity: StatementKey): Entry => ({
@@ -37,9 +38,23 @@ test('uses page SQL only and logs the live purger separately on each surface', (
     assert.equal(result.status, 'PASS');
     if (result.status !== 'PASS') continue;
     assert.equal(result.buffersPerPage, surface === 'shared-refill' ? 6 : 3);
+    const statementsPerPage = { 'rest-50': 5, 'rest-200': 5, websocket: 11, 'shared-refill': 2 }[surface];
+    assert.equal(result.statementCalls, 10 * statementsPerPage);
+    assert.equal(result.statementsPerPage, statementsPerPage);
     const [purge] = config.replay.observer.purgerStatements.A;
     assert.equal(result.background[purge]?.sharedHit, 1000);
   }
+});
+
+test('per-page statement evidence requires four valid blocks with consistent counts', () => {
+  const rest = evidence('rest-50', 10);
+  const restBlock = judgeStatementBracket('rest-50', 'A', 10, rest.bindings, rest.before, rest.after);
+  const ws = evidence('websocket', 10);
+  const wsBlock = judgeStatementBracket('websocket', 'A', 10, ws.bindings, ws.before, ws.after);
+  assert.equal(observedStatementsPerPage([restBlock, restBlock, restBlock, restBlock]), 5);
+  assert.equal(observedStatementsPerPage([restBlock, restBlock, restBlock]), null);
+  assert.equal(observedStatementsPerPage([restBlock, restBlock, restBlock, wsBlock]), null);
+  assert.equal(observedStatementsPerPage([restBlock, restBlock, restBlock, { status: 'INVALID', reason: 'reset' }]), null);
 });
 
 test('pooled buffers divide total target buffers by total pages', () => {
