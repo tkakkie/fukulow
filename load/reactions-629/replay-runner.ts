@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import { quantiles } from '../sql-probes/515-replay/measure.ts';
 import { config, type Arm } from './config.ts';
 import { readTimeline } from './http-replay.ts';
@@ -6,6 +7,7 @@ import { replayPoints, replayUnitCount, replayUnits } from './replay-schedule.ts
 import { readPage } from './replay-traffic.ts';
 import { timedBlock, type BlockResult } from './timed-block.ts';
 import { replayProtocol } from './replay-protocol.ts';
+import { macStability } from './mac-stability.ts';
 import { replayResults, type Result } from './replay-results.ts';
 
 export async function runReplayPoint(arms: Record<Arm, ReplayArm>, save: RecordEvidence, signal?: AbortSignal): Promise<Result[]> {
@@ -19,6 +21,7 @@ export async function runReplayPoint(arms: Record<Arm, ReplayArm>, save: RecordE
     return runPreflight(input, (name, value) => save(`${arm}-${name}`, value), false);
   };
   const preflight = { B: await prepare('B'), A: await prepare('A') };
+  const host = macStability([arms.A.stack, arms.B.stack]);
   const results: Result[] = [];
   const timeline = new Map<string, number>();
   for (const [index, unit] of units.A.entries()) {
@@ -28,27 +31,38 @@ export async function runReplayPoint(arms: Record<Arm, ReplayArm>, save: RecordE
         signal?.throwIfAborted();
         const prefix = [unit.label, unit.surface, block + 1, arm].join('-');
         const result = await timedBlock(arms[arm], units[arm][index], index * config.replay.blockOrder.length + block,
-          preflight[arm], (name, value) => save(prefix + '-' + name, value));
+          preflight[arm], host, (name, value) => save(prefix + '-' + name, value));
         blocks[arm].push(result);
+        await delay(config.replay.stabilization.cooldownMs, undefined, { signal });
       }
     }
     const { stack, fixture, cell, reactors } = arms.A;
     const channel = unit.page(0, 0).channel.id;
     if (!timeline.has(channel)) {
       signal?.throwIfAborted();
+      const { readers, discardedWarmupsPerReaderPerBlock: warmups, timedRequestsPerBlock } = config.replay;
+      await Promise.all(Array.from({ length: readers }, async (_, reader) => {
+        for (let i = 0; i < warmups; i++) await readTimeline(stack.base, fixture, channel, reader, false);
+      }));
+      await delay(config.replay.stabilization.settleMs, undefined, { signal });
+      const quiet = await host.quietWindow();
+      save(unit.label + '-timeline-host', { before: quiet });
+      if (quiet.some(sample => !sample.quiet)) throw new Error('Mac was outside the timeline quiet window');
       const lane = async (reader: number) => {
-        for (let i = 0; i < config.replay.discardedWarmupsPerReaderPerBlock; i++)
-          await readTimeline(stack.base, fixture, channel, reader, false);
         const samples = [];
-        for (let i = 0; i < config.replay.timedRequestsPerBlock / config.replay.readers; i++)
+        for (let i = 0; i < timedRequestsPerBlock / readers; i++)
           samples.push((await readTimeline(stack.base, fixture, channel, reader, true))!);
         return samples;
       };
       preflight.A.assertLoggingOff();
-      const raw = (await Promise.all(Array.from({ length: config.replay.readers }, (_, i) => lane(i)))).flat();
+      const raw = (await Promise.all(Array.from({ length: readers }, (_, i) => lane(i)))).flat();
       preflight.A.assertLoggingOff();
       save(unit.label + '-timeline', raw);
+      const post = host.capture();
+      save(unit.label + '-timeline-host', { before: quiet, after: post });
+      if (!post.quiet) throw new Error('Mac was outside preregistered limits at timeline end');
       timeline.set(channel, quantiles(raw).p95);
+      await delay(config.replay.stabilization.cooldownMs, undefined, { signal });
     }
     results.push({ cell, reactors, label: unit.label, surface: unit.surface, blocks, timelineP95Ms: timeline.get(channel)! });
   }

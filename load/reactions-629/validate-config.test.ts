@@ -15,6 +15,9 @@ test('rejects a drift in blocks, cell a, reactor points, budgets or D6 settings'
   for (const [candidate, error] of [
     [{ ...config, replay: { ...replay, timedRequestsPerBlock: 999 } }, /four alternating blocks/],
     [{ ...config, replay: { ...replay, blockOrder: replay.blockOrder.slice(1) } }, /four alternating blocks/],
+    [{ ...config, replay: { ...replay, stabilization: { ...replay.stabilization, quietSamples: 1 } } }, /stabilization/],
+    [{ ...config, replay: { ...replay, websocketSchedule: { ...replay.websocketSchedule, pagesPerAccount: 300 } } }, /WebSocket schedule/],
+    [{ ...config, replay: { ...replay, protocolBatchSize: 1_600 } }, /preregistration/],
     [{ ...config, replay: { ...replay, cells: { ...replay.cells, a: { ...replay.cells.a, expandMembers: true } } } }, /unchanged #515/],
     [{ ...config, replay: { ...replay, cells: { ...replay.cells, d: { ...replay.cells.d, reactors: [201, 2000, 20000] } } } }, /reactor counts/],
     [{ ...config, replay: { ...replay, budgets: { ...replay.budgets, a: { ...replay.budgets.a, p50PercentOfB: 106 } } } }, /P-R6 budgets/],

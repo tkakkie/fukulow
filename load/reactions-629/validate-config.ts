@@ -16,7 +16,15 @@ export function validateConfig(candidate: Widen<typeof config> = config): string
     errors.push('P-R6 requires the pinned instrumented baseline and its original base');
   }
   if (!isDeepStrictEqual(replay.blockOrder, [['B', 'A'], ['A', 'B'], ['B', 'A'], ['A', 'B']]) ||
-      replay.timedRequestsPerBlock !== 1_000) errors.push('P-R6 requires four alternating blocks of 1,000 requests per arm');
+      replay.timedRequestsPerBlock !== 1_600) errors.push('P-R6 requires four alternating blocks of 1,600 requests per arm');
+  if (!isDeepStrictEqual(replay.stabilization, {
+    settleMs: 2_000, cooldownMs: 2_000, quietSamples: 3, quietSampleSpacingMs: 1_000,
+    maxLoadPerCpu: 0.5, maxForeignProcessCpu: 20, maxTotalForeignCpu: 80,
+    dockerCpus: 10, dockerMemoryMiB: 20_480, dockerMemoryOverheadMiB: 1_024,
+  }) || !isDeepStrictEqual(replay.websocketSchedule, {
+    socketsPerAccount: 2, pagesPerAccount: 250, recheckIntervalMs: 30_000,
+    recheckTimeoutMs: 5_000, recheckPollMs: 250, protocolBatchReserveMs: 6_000,
+  }) || replay.protocolBatchSize !== 50) errors.push('P-R6 stabilization or WebSocket schedule differs from preregistration');
 
   if (data.members !== fixture.members || data.publicChannels !== fixture.channels ||
       !isDeepStrictEqual(data.replayChannels, fixture.replayChannels) || cells.a.expandMembers ||
@@ -54,7 +62,7 @@ export function validateConfig(candidate: Widen<typeof config> = config): string
       surfaces['rest-50'].limit !== 50 || surfaces['rest-200'].limit !== 200 ||
       surfaces.websocket.limit !== 50 || surfaces['shared-refill'].limit !== 50 ||
       schedule.a.sharedRefillDepth !== surfaces['shared-refill'].limit) errors.push('Cursor schedule or page limits are inconsistent');
-  if (replay.readers !== 4 || replay.discardedWarmupsPerReaderPerBlock !== 10 ||
+  if (replay.readers !== 4 || replay.discardedWarmupsPerReaderPerBlock !== 20 ||
       replay.sharedRefillSubscribers !== 4) errors.push('Invalid reader, warm-up or subscriber counts');
 
   const observedSurfaces = Object.keys(surfaces) as (keyof typeof surfaces)[];

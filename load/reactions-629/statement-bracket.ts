@@ -22,7 +22,7 @@ export type Counters = {
   readonly tempWritten: number;
 };
 
-type Entry = StatementKey & Counters & { readonly statsSince: string };
+type Entry = StatementKey & Counters & { readonly statsSince: string; readonly query?: string | null };
 export type ObserverSnapshot = {
   readonly statementsReset: string | null;
   readonly dealloc: number;
@@ -41,6 +41,7 @@ const index = (entries: readonly Entry[]) => new Map(entries.map(entry => [key(e
 
 export function judgeStatementBracket(
   surface: Surface, arm: Arm, pages: number, bindings: Bindings, before: ObserverSnapshot, after: ObserverSnapshot,
+  maintenance: Bindings = {},
 ) {
   const invalid = (reason: string) => ({ status: 'INVALID' as const, reason });
   if (!validCount(pages) || pages === 0) return invalid('missing or invalid page count');
@@ -83,6 +84,11 @@ export function judgeStatementBracket(
     statementCalls += calls;
   }
   const known = new Set(labels.map(label => key(bindings[label])));
+  for (const value of Object.values(maintenance)) {
+    const id = key(value);
+    if (known.has(id)) return invalid('ambiguous background statement key');
+    known.add(id);
+  }
   for (const [id, delta] of deltas) {
     if (!known.has(id) && shared.some(counter => delta[counter] > 0)) return invalid(`unexpected shared-buffer activity: ${id}`);
   }
@@ -90,7 +96,8 @@ export function judgeStatementBracket(
     const delta = deltas.get(key(bindings[statement.sql]))!;
     return sum + delta.sharedHit + delta.sharedRead;
   }, 0);
-  const background = Object.fromEntries(purger.map(sql => [sql, deltas.get(key(bindings[sql])) ?? null]));
+  const background = Object.fromEntries([...purger.map(sql => [sql, bindings[sql]] as const),
+    ...Object.entries(maintenance)].map(([sql, identity]) => [sql, deltas.get(key(identity)) ?? null]));
   return { status: 'PASS' as const, pages, statementCalls, statementsPerPage: statementCalls / pages,
     targetBuffers, buffersPerPage: targetBuffers / pages, background };
 }

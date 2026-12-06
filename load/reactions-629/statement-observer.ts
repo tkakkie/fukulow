@@ -6,7 +6,7 @@ export type StatementObservation = Readonly<{
   instance: string;
   dbid: number;
   observer: number;
-  roles: Readonly<{ api: number; refill: number; purger: number }>;
+  roles: Readonly<{ api: number; refill: number; purger: number; owner: number }>;
   entries: readonly ObservedStatement[];
 }>;
 
@@ -25,7 +25,8 @@ export function readStatementObservation(sql: ObserverSql, roles: { api: string;
       'dbid', d.oid::bigint,
       'observer', current_user::regrole::oid::bigint,
       'privileged', pg_has_role(current_user, 'pg_read_all_stats', 'USAGE'),
-      'roles', json_build_object('api', ${role(roles.api)}, 'refill', ${role(roles.refill)}, 'purger', ${role(roles.purger)}),
+      'roles', json_build_object('api', ${role(roles.api)}, 'refill', ${role(roles.refill)},
+        'purger', ${role(roles.purger)}, 'owner', d.datdba::bigint),
       'entries', COALESCE((SELECT json_agg(json_build_object(
         'dbid', s.dbid::bigint, 'userid', s.userid::bigint, 'toplevel', s.toplevel, 'queryid', s.queryid::text,
         'calls', s.calls, 'query', s.query))
@@ -62,7 +63,7 @@ export function readStatementSnapshot(
       'statementsReset', i.stats_reset, 'dealloc', i.dealloc, 'databaseReset', d.stats_reset,
       'entries', COALESCE((SELECT json_agg(json_build_object(
         'dbid', s.dbid::bigint, 'userid', s.userid::bigint, 'toplevel', s.toplevel, 'queryid', s.queryid::text,
-        'statsSince', s.stats_since, 'calls', s.calls,
+        'statsSince', s.stats_since, 'calls', s.calls, 'query', s.query,
         'sharedHit', s.shared_blks_hit, 'sharedRead', s.shared_blks_read,
         'sharedDirtied', s.shared_blks_dirtied, 'sharedWritten', s.shared_blks_written,
         'localHit', s.local_blks_hit, 'localRead', s.local_blks_read,

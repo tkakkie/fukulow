@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { config } from './config.ts';
 import { judgeLatency } from './latency.ts';
 
-const block = (ms: number) => Array<number>(1000).fill(ms);
+const block = (ms: number) => Array<number>(config.replay.timedRequestsPerBlock).fill(ms);
 const repeated = (ms: number) => Array.from({ length: 4 }, () => block(ms));
 
-test('nearest rank uses all 4,000 raw samples, including duplicates', () => {
+test('nearest rank uses all raw samples, including duplicates', () => {
   const baseline = [
-    [...block(100).slice(0, 500), ...block(110).slice(0, 500)],
+    [...block(100).slice(0, 800), ...block(110).slice(800)],
     block(100), block(100), block(102),
   ];
   const result = judgeLatency(baseline, repeated(100));
