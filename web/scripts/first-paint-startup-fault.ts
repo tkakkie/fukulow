@@ -2,6 +2,7 @@ import { once } from 'node:events'
 import type { IncomingMessage } from 'node:http'
 import { constants, createSecureServer, type Http2ServerRequest, type Http2ServerResponse, type OutgoingHttpHeaders } from 'node:http2'
 import type { TLSSocket } from 'node:tls'
+import type { diagnosticProxy } from './first-paint-startup-diag-proxy.ts'
 import { startupProxyTls } from './first-paint-startup-tls.ts'
 import { responseHeaders, startupUpstream, writeUpgradeHead } from './first-paint-startup-upstream.ts'
 import type { Socket } from 'node:net'
@@ -64,7 +65,8 @@ export type ProxyEvidence = {
   heldRequests: number
 }
 
-export async function startStartupProxy(upstream: URL, fault: StartupFault, faultTarget: StartupFaultTarget = 'startup') {
+export async function startStartupProxy(upstream: URL, fault: StartupFault, faultTarget: StartupFaultTarget = 'startup',
+  diagnostic?: ReturnType<typeof diagnosticProxy>) {
   let active: ReturnType<typeof beginNavigation> | undefined
   const { key, cert, spkiHash } = startupProxyTls()
   const upstreamPool = startupUpstream(upstream)
@@ -99,7 +101,8 @@ export async function startStartupProxy(upstream: URL, fault: StartupFault, faul
 
   server.on('upgrade', (req, socket: Socket, head: Buffer) => {
     const { record, entry, finish } = track(req, true)
-    const target = upstreamPool.request(req)
+    const trace = diagnostic?.track(req, origin)
+    const target = trace ? trace.dispatched(upstreamPool) : upstreamPool.request(req)
     let peer: Socket | undefined
     socket.on('error', (error) => reportTransport(record, error.message))
     function release() {
@@ -134,6 +137,7 @@ export async function startStartupProxy(upstream: URL, fault: StartupFault, faul
         failUpstream(record, entry, finish, error)
         socket.destroy()
       })
+      trace?.reply(response)
       response.pipe(socket)
     })
     target.on('upgrade', (response, upstreamSocket, upstreamHead) => {
@@ -150,6 +154,7 @@ export async function startStartupProxy(upstream: URL, fault: StartupFault, faul
         socket.destroy()
       })
       peer.once('close', () => socket.destroy())
+      trace?.upgraded(response)
       writeUpgradeHead(socket, response, true)
       if (upstreamHead.length) socket.write(upstreamHead)
       if (head.length) peer.write(head)
@@ -229,7 +234,14 @@ export async function startStartupProxy(upstream: URL, fault: StartupFault, faul
   }
 
   async function forward(req: Http2ServerRequest, res: Http2ServerResponse) {
+    const trace = diagnostic?.track(req, origin, res)
     const { record, entry, index, finish } = track(req)
+    const html = diagnostic?.takeDocument(req)
+    if (html !== undefined) {
+      trace?.synthetic(Buffer.byteLength(html))
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }).end(html)
+      return
+    }
     const controller = new AbortController()
     const { signal } = controller
     const injection: StartupInjection | undefined = record && fault.kind !== 'none' &&
@@ -314,7 +326,7 @@ export async function startStartupProxy(upstream: URL, fault: StartupFault, faul
         }
       }
       const requestAt = startupNow()
-      target = upstreamPool.request(req)
+      target = trace ? trace.dispatched(upstreamPool) : upstreamPool.request(req)
       const response = new Promise<IncomingMessage>((resolve, reject) => {
         target!.once('response', resolve)
         target!.on('error', reject)
@@ -344,9 +356,11 @@ export async function startStartupProxy(upstream: URL, fault: StartupFault, faul
         res.end()
       } else {
         writeHeaders(reply.statusCode!, responseHeaders(reply))
+        trace?.reply(reply)
         reply.pipe(res)
         await complete
         if (!record?.tearingDown) entry.upstreamMs = startupNow() - requestAt
+        trace?.registered(entry.upstreamMs)
       }
     } catch (error) {
       if (signal.aborted || record?.tearingDown) return
@@ -364,6 +378,7 @@ export async function startStartupProxy(upstream: URL, fault: StartupFault, faul
 
   return {
     origin, spkiHash, beginNavigation,
+    ...(diagnostic ? { diagnosticIdleSockets: upstreamPool.idleSockets } : {}),
     async close() {
       for (const socket of sockets) socket.destroy()
       upstreamPool.close()

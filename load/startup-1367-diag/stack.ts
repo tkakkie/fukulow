@@ -108,10 +108,10 @@ export function stack(project: string, arm: Arm, edgePrefix: string, signal: Abo
       assert.ok(cookies.length > 0 && cookies.every((cookie) => cookie.includes('=')), 'Missing Session cookie');
       return { direct, caddy, cookie: cookies.join('; ') };
     },
-    stop() {
+    stop(timeout = 120_000, verifyTimeout = 30_000) {
       if (!started) return;
-      dc(['down', '--volumes', '--remove-orphans', '--timeout', '15'], undefined, 120_000);
-      if (docker(['ps', '-aq', '--filter', `label=com.docker.compose.project=${project}`])) {
+      dc(['down', '--volumes', '--remove-orphans', '--timeout', '15'], undefined, timeout);
+      if (docker(['ps', '-aq', '--filter', `label=com.docker.compose.project=${project}`], undefined, undefined, verifyTimeout)) {
         throw new Error(`Compose containers still exist for ${project}`);
       }
     },
