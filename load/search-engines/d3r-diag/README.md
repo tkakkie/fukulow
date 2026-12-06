@@ -20,8 +20,9 @@ Org 1 (`00000000-0000-4000-8000-000000000001`). Use the #1320 grants and install
 `pg_visibility`. Cold blocks use a local Docker restart followed by
 `sudo -n /usr/local/sbin/fukulow-drop-caches`, which runs `sync` and the Linux cache
 drop. The maintainer installs it once from `drop-caches.sh` and allows exactly that
-path, with no arguments, via `visudo -f /etc/sudoers.d/fukulow-dropcaches`
-(sudo-rs matches arguments word by word, so a shell-command entry never matches):
+path via `visudo -f /etc/sudoers.d/fukulow-dropcaches` (sudo-rs matches arguments word
+by word, so a shell-command entry never matches). A bare path in sudoers permits any
+arguments; the script itself refuses them, and the harness passes none:
 
 ```sh
 sudo install -o root -g root -m 0755 load/search-engines/d3r-diag/drop-caches.sh /usr/local/sbin/fukulow-drop-caches

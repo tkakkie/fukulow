@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { dropCachesArgv, dropCachesPath } from './host.ts';
 
@@ -16,4 +18,12 @@ test('the installed script syncs, drops all caches and refuses arguments', () =>
   assert.match(script, /^#!\/usr\/bin\/env bash\nset -euo pipefail\n/);
   assert.match(script, /\[\[ \$# -eq 0 \]\] \|\|/);
   assert.match(script, /^sync\necho 3 > \/proc\/sys\/vm\/drop_caches\n$/m);
+});
+
+test('the installed script parses and exits 2 with a usage line when given an argument', () => {
+  const script = fileURLToPath(new URL('./drop-caches.sh', import.meta.url));
+  assert.equal(spawnSync('bash', ['-n', script]).status, 0);
+  const refused = spawnSync('bash', [script, 'unexpected'], {encoding: 'utf8'});
+  assert.equal(refused.status, 2);
+  assert.match(refused.stderr, /no arguments/);
 });
