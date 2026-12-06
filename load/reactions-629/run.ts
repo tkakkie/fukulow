@@ -5,7 +5,7 @@ import { command, sleep, type Stack } from '../slice5/stack.ts';
 import { buildReplayArm, verifyReplayArm } from './arm-provenance.ts';
 import { config, type Arm } from './config.ts';
 import { requireSeparateGo } from './formal-approval.ts';
-import { runFormalReplay } from './formal-run.ts';
+import { runFormalReplay, runFormalWrites } from './formal-run.ts';
 import { claimHost } from './host-lock.ts';
 import { containerLogs } from './maintenance-log.ts';
 import { scheduleExpirations, seedReclaim } from './reclaim-fixture.ts';
@@ -15,11 +15,13 @@ import { materializeReplay } from './replay-fixture.ts';
 import { replayPoints } from './replay-schedule.ts';
 import { archiveRuntime, armStack, requireLocalMac } from './runner-stack.ts';
 import { validateConfig } from './validate-config.ts';
+import { seedWriteTraffic } from './write-fixture.ts';
+import { judgeWriteLatency } from './write-latency.ts';
+import { prepareWriteWorkload, type WriteSamples } from './write-workload.ts';
 
 const usage = 'Usage: node load/reactions-629/run.ts --calibrate --candidate <full git SHA>\n' +
-  '       node load/reactions-629/run.ts --formal-pr6 --candidate <full git SHA> --go <issue-comment-url>';
-// The P-R3 write workload lands in a separate PR; until then --formal-pr3 cannot run (#629).
-const pr3Disabled = '--formal-pr3 is disabled until the P-R3 write workload lands in its own PR (#629)';
+  '       node load/reactions-629/run.ts --formal-pr6 --candidate <full git SHA> --go <issue-comment-url>\n' +
+  '       node load/reactions-629/run.ts --formal-pr3 --candidate <full git SHA> --go <issue-comment-url>';
 const goLink = /^https:\/\/github\.com\/tkakkie\/fukulow\/issues\/[1-9]\d*#issuecomment-[1-9]\d*$/;
 
 const errorMessage = (error: unknown) => {
@@ -30,8 +32,7 @@ const errorMessage = (error: unknown) => {
 
 async function main() {
   const [mode, option, candidate, goOption, go = '', ...extra] = process.argv.slice(2);
-  if (mode === '--formal-pr3') throw new Error(pr3Disabled);
-  const suite = mode === '--formal-pr6' ? 'P-R6' : undefined;
+  const suite = mode === '--formal-pr6' ? 'P-R6' : mode === '--formal-pr3' ? 'P-R3' : undefined;
   if (option !== '--candidate' || !/^[a-f0-9]{40}$/.test(candidate ?? '') ||
       !(suite ? goOption === '--go' && goLink.test(go) && extra.length === 0
         : mode === '--calibrate' && goOption === undefined))
@@ -120,32 +121,53 @@ async function main() {
       });
     };
 
+    const writes: Partial<Record<Arm, WriteSamples>> = {};
     const reclaim = async (arm: Arm) => {
       try {
         return await withStack(arm, 'reclaim', async (stack, build) => {
           const name = arm + '-reclaim';
           save(name + '-provenance', verifyReplayArm(arm, candidate, build, stack.app));
-          const verification = scheduleExpirations(stack.sql);
-          save(name + '-verification', verification);
-          if (verification.status === 'INVALID') {
-            issues.push(name + ': ' + verification.reason);
-            return verification.status;
+          let traffic: Awaited<ReturnType<typeof prepareWriteWorkload>> | undefined;
+          if (suite === 'P-R3') {
+            try {
+              traffic = await prepareWriteWorkload(stack.base, seedWriteTraffic(stack, arm), arm, signal);
+            } catch (error) {
+              issues.push(name + ': ' + errorMessage(error));
+            }
           }
-          const { start } = verification;
-          const calibration = suite === undefined;
-          const startMs = Date.parse(start);
-          const observation = async () => {
-            await sleep(Math.max(0, startMs - Date.now()));
-            const duration = calibration ? 45000 : Math.max(0, startMs + config.reclaim.durationSeconds * 1000 - Date.now());
-            return observeReclaim({ app: stack.app, sql: query => asyncReclaimSql(stack, query) },
-              AbortSignal.any([signal, AbortSignal.timeout(duration)]), calibration, start);
-          };
-          const report = await observation();
-          save(name + '-visits', { start, ...report });
-          signal.throwIfAborted();
-          if (calibration && (report.sampleTimes.length !== 1 || report.faults.length))
-            issues.push(name + ': no evidenced successful sweep');
-          return report.verdict?.status ?? ('INVALID' as const);
+          try {
+            const verification = scheduleExpirations(stack.sql);
+            save(name + '-verification', verification);
+            if (verification.status === 'INVALID') {
+              issues.push(name + ': ' + verification.reason);
+              return verification.status;
+            }
+            if (suite === 'P-R3' && !traffic) return 'INVALID' as const;
+            const { start } = verification;
+            const calibration = suite === undefined;
+            const startMs = Date.parse(start);
+            const observation = async () => {
+              await sleep(Math.max(0, startMs - Date.now()));
+              const duration = calibration ? 45000 : Math.max(0, startMs + config.reclaim.durationSeconds * 1000 - Date.now());
+              return observeReclaim({ app: stack.app, sql: query => asyncReclaimSql(stack, query) },
+                AbortSignal.any([signal, AbortSignal.timeout(duration)]), calibration, start);
+            };
+            const [report, workload] = await Promise.allSettled([observation(), traffic?.run(start)]);
+            if (workload.status === 'fulfilled' && workload.value) {
+              writes[arm] = workload.value;
+              save(name + '-writes', workload.value);
+            } else if (workload.status === 'rejected') {
+              issues.push(name + ': ' + errorMessage(workload.reason));
+            }
+            if (report.status === 'rejected') throw report.reason;
+            save(name + '-visits', { start, ...report.value });
+            signal.throwIfAborted();
+            if (calibration && (report.value.sampleTimes.length !== 1 || report.value.faults.length))
+              issues.push(name + ': no evidenced successful sweep');
+            return report.value.verdict?.status ?? ('INVALID' as const);
+          } finally {
+            traffic?.close();
+          }
         });
       } catch (error) {
         issues.push(arm + '-reclaim: ' + errorMessage(error));
@@ -154,7 +176,13 @@ async function main() {
     };
 
     if (suite) {
-      const status = await runFormalReplay(go, withReplayArm, save, signal, issues);
+      const status = suite === 'P-R6'
+        ? await runFormalReplay(go, withReplayArm, save, signal, issues)
+        : await runFormalWrites(go, reclaim, () => {
+          const latency = judgeWriteLatency(writes);
+          save('write-latency', latency);
+          return latency.status;
+        }, save, issues);
       if (status !== 'PASS') process.exitCode = 1;
       return;
     }
