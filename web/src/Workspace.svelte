@@ -110,6 +110,7 @@
   const sectionsState = $derived(session.sections?.state)
   const dmState = $derived(session.dms?.state)
   const channelListStatus = $derived(s.status)
+  const startupPending = $derived(s.startupPending)
   const currentOrganizationId = $derived(selectedOrganizationId || organization?.organization.organization_id || '')
   const workspace = createWorkspaceController()
   const lifetimes = workspaceLifetimesAdapter()
@@ -515,10 +516,11 @@
       channelListStatus,
       () => route,
       () => currentOrganizationId,
-      // Follow URL changes without reselecting the old Channel during creation.
+      // Follow URL changes only. A read of `s` here would rerun on every Channel state change and undo a
+      // selection (a created Channel, an opened DM) before it reaches the URL.
       () => untrack(() => s.selectedId),
       channelId => channels.selectHint(channelId),
-      s.startupPending,
+      startupPending,
     )
   })
 
