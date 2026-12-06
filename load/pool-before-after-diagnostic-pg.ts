@@ -4,9 +4,11 @@ type Counters = Record<string, number | null>;
 type Group = { reset: string | null; counters: Counters };
 
 // Classify inside PostgreSQL so neither activity text nor normalized SQL leaves the database.
+// Arm A's output aliases fall beyond the default pg_stat_activity query limit.
 const statementClass = String.raw`CASE
   WHEN query ~* '^\s*INSERT INTO messages \(' THEN 'messageInsert'
-  WHEN query ~* '^\s*(WITH unread_topics AS MATERIALIZED \(|SELECT c\.channel_id, COALESCE\(s\.seq, 0\))'
+  WHEN query ~* '^\s*WITH unread_topics AS MATERIALIZED \(' THEN 'channelListCounts'
+  WHEN query ~* '^\s*SELECT c\.channel_id, COALESCE\(s\.seq, 0\)'
     AND query LIKE '%AS main_unread_count%' AND query LIKE '%missing_position%' THEN 'channelListCounts'
   WHEN query ~* '^\s*SELECT id, password_hash FROM accounts WHERE email = .* FOR UPDATE' THEN 'signInLookup'
   WHEN query ~* '^\s*INSERT INTO account_sessions \(token_hash, account_id\)' THEN 'sessionInsert'

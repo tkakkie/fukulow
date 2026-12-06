@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { allowedCpus, cpuList } from './harness-core/cpusets.ts';
 import { parseCpuStat } from './pool-before-after-diagnostic-linux.ts';
-import { parseCpuset } from './pool-before-after-diagnostic-placement.ts';
+import { parseCpuset, PlacementError } from './pool-before-after-diagnostic-placement.ts';
 import { diagnosticWorkloadLabel } from './pool-before-after-diagnostic-plan.ts';
 
 export const samplerName = 'fukulow-519-sampler';
@@ -37,8 +37,11 @@ export function openPsql(container: SamplerContainer, env: NodeJS.ProcessEnv, la
     pending.reject(new Error('Persistent PostgreSQL sampler disconnected or timed out'));
     pending = undefined;
   }
-  const exited = new Promise<void>(resolve => child.once('close',() => { fail(); resolve(); }));
-  child.on('error',fail);
+  const exited = new Promise<void>(resolve => {
+    const finish = () => { fail(); resolve(); };
+    child.once('close',finish);
+    child.on('error',finish);
+  });
   child.stdin.on('error',fail);
   let closing: Promise<void> | undefined;
   function close() {
@@ -108,17 +111,22 @@ export async function samplerCpu(clientCgroup: string, backendPid: number, read 
 }
 
 export async function verifySamplerAffinity(cgroup: string, pid: number, expected: number[], read = readHost) {
-  const [membership,status,effective] = await Promise.all([
-    read(`/proc/${pid}/cgroup`),read(`/proc/${pid}/status`),read(join(cgroup,'cpuset.cpus.effective')),
-  ]);
-  if (!membership.split('\n').some(line => line.startsWith(`0::/${samplerParent}/`))) {
-    throw new Error(`psql client is not under ${samplerParent}`);
+  try {
+    const [membership,status,effective] = await Promise.all([
+      read(`/proc/${pid}/cgroup`),read(`/proc/${pid}/status`),read(join(cgroup,'cpuset.cpus.effective')),
+    ]);
+    if (!membership.split('\n').some(line => line.startsWith(`0::/${samplerParent}/`))) {
+      throw new PlacementError(`psql client is not under ${samplerParent}`);
+    }
+    const actual = allowedCpus(status);
+    if (cpuList(actual) !== cpuList(expected) || cpuList(parseCpuset(effective)) !== cpuList(expected)) {
+      throw new PlacementError('psql client does not have the housekeeping affinity');
+    }
+    return actual;
+  } catch (cause) {
+    if (cause instanceof PlacementError) throw cause;
+    throw new PlacementError('Unable to read psql client placement',{cause});
   }
-  const actual = allowedCpus(status);
-  if (cpuList(actual) !== cpuList(expected) || cpuList(parseCpuset(effective)) !== cpuList(expected)) {
-    throw new Error('psql client does not have the housekeeping affinity');
-  }
-  return actual;
 }
 
 type Cpu = Awaited<ReturnType<typeof samplerCpu>>;

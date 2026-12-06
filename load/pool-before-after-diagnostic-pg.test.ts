@@ -29,6 +29,37 @@ test('samples app-role backend states, waits and PostgreSQL 18 counter views', (
   assert.throws(() => parsePgSample(sample(1).replace('"signInLookup"','"raw SQL"'),false),/Invalid PostgreSQL activity sample/);
 });
 
+test('classifies arm A Channel-list counts from the first 1024 bytes of activity', () => {
+  // Leading SQL from arm A (cac02bd), before the aliases used to identify arm B.
+  const query = `
+WITH unread_topics AS MATERIALIZED (
+    SELECT t.channel_id, t.id, s.seq AS as_of_seq,
+        COALESCE(tr.read_seq, p.initial_seq) AS read_seq,
+        COALESCE(tr.read_ordinal, 0) AS read_ordinal,
+        COALESCE(tr.read_own_ordinal, 0) AS read_own_ordinal
+    FROM topics t
+    JOIN channel_read_positions p ON p.organization_id = $1 AND p.member_id = $2
+        AND p.membership_revision = $3 AND p.channel_id = t.channel_id
+    LEFT JOIN topic_read_positions tr ON tr.organization_id = $1 AND tr.channel_id = t.channel_id
+        AND tr.member_id = $2 AND tr.topic_id = t.id
+    JOIN channel_message_sequences s ON s.organization_id = $1 AND s.channel_id = t.channel_id
+    WHERE t.organization_id = $1 AND t.channel_id = ANY($4)
+        AND t.last_seq > COALESCE(tr.read_seq, p.initial_seq)
+        AND s.seq > COALESCE(tr.read_seq, p.initial_seq)
+),
+topic_unread AS (
+    SELECT t.channel_id, t.id, t.as_of_seq, t.read_seq, t.read_ordinal, t.read_own_ordinal,
+        (COALESCE(sum(k.appended) FILTER (WHERE k.member_id = '00000000-0000-0000-0000-000000000000'), 0)`;
+  const activity = Buffer.from(query).subarray(0,1024).toString();
+  assert.equal(Buffer.byteLength(activity),1024);
+  assert.doesNotMatch(activity,/main_unread_count|missing_position/);
+  const armA = pgSampleQuery(false).match(/WHEN query ~\* '([^']+)' THEN 'channelListCounts'/);
+  assert.ok(armA,'arm A must have a prefix-only classification rule');
+  const prefix = new RegExp(armA[1],'i');
+  assert.match(activity,prefix);
+  assert.doesNotMatch('SELECT c.channel_id, COALESCE(s.seq, 0)',prefix);
+});
+
 test('per-sample PostgreSQL changes handle unavailable fields, resets and missing baselines', () => {
   const first = parsePgSample(sample(5),true);
   const second = parsePgSample(sample(7),true);

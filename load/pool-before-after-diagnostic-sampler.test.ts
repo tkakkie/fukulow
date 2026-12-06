@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { ChildProcess, spawn } from 'node:child_process';
+import { PassThrough } from 'node:stream';
 import test from 'node:test';
+import { PlacementError } from './pool-before-after-diagnostic-placement.ts';
 import { openPsql, samplerBackend, samplerCpu, samplerTicks, verifySamplerAffinity } from './pool-before-after-diagnostic-sampler.ts';
 
 const tick = (index: number) => ({at:1005+index*1000,tick:index,scheduledAt:1000+index*1000});
@@ -51,6 +53,18 @@ test('a client that exits during setup rejects pending queries and can still be 
     spawn(process.execPath,['-e','process.exit(125)'],{stdio:['pipe','pipe','ignore']}));
   await assert.rejects(client.query('SELECT setup'),/disconnected or timed out/);
   await assert.rejects(client.query('SELECT next'),/closed or busy/);
+  await client.close();
+});
+
+test('a spawn error rejects pending queries and allows close without a close event', {timeout: 2000}, async () => {
+  const stdin = new PassThrough();
+  const stdout = new PassThrough();
+  const stdio: [PassThrough,PassThrough,null,undefined,undefined] = [stdin,stdout,null,undefined,undefined];
+  const child = Object.assign(new ChildProcess(),{stdin,stdout,stderr:null,stdio});
+  const client = openPsql(container,{},() => child);
+  const rejected = assert.rejects(client.query('SELECT setup'),/disconnected or timed out/);
+  child.emit('error',new Error('spawn failed'));
+  await rejected;
   await client.close();
 });
 
@@ -116,11 +130,29 @@ test('maps the backend PID within the database cgroup and confirms the psql pin'
   assert.deepEqual(await samplerBackend('/cg',52,read),{containerPid:52,hostPid:13});
   await assert.rejects(samplerBackend('/cg',100,read),/could not be mapped/);
   assert.deepEqual(await verifySamplerAffinity('/client',100,[0,7,8,15],read),[0,7,8,15]);
-  files['/client/cpuset.cpus.effective'] = '0,7-8\n';
-  await assert.rejects(verifySamplerAffinity('/client',100,[0,7,8,15],read),/housekeeping/);
-  files['/proc/100/cgroup'] = '0::/fukulow796.slice/docker-client.scope\n';
-  await assert.rejects(verifySamplerAffinity('/client',100,[0,7,8,15],read),/system.slice/);
   assert.deepEqual(await samplerCpu('/client',13,read),{psqlNs:30000,postgresBackendNs:120000});
   files['/client/cpu.stat'] = 'user_usec 20\nsystem_usec 10\n';
   await assert.rejects(samplerCpu('/client',13,read),/Missing CPU usage counter/);
+});
+
+test('sampler slice, affinity and readback failures reject with PlacementError', async () => {
+  const args = ['/client',100,container.housekeeping] as const;
+  const files: Record<string,string> = {
+    '/proc/100/cgroup':'0::/system.slice/docker-client.scope\n',
+    '/proc/100/status':'Cpus_allowed_list:\t0,7-8,15',
+    '/client/cpuset.cpus.effective':'0,7-8,15\n',
+  };
+  for (const [path,value] of Object.entries({
+    '/proc/100/cgroup':'0::/fukulow796.slice/docker-client.scope\n',
+    '/proc/100/status':'Cpus_allowed_list:\t0,7-8',
+    '/client/cpuset.cpus.effective':'0,7-8\n',
+  })) {
+    await assert.rejects(verifySamplerAffinity(...args,async file => file === path ? value : files[file]),PlacementError,path);
+    await assert.rejects(verifySamplerAffinity(...args,async file => {
+      if (file === path) throw new Error('Unreadable file');
+      return files[file];
+    }),PlacementError,`unreadable ${path}`);
+  }
+  await assert.rejects(verifySamplerAffinity(...args,async path =>
+    path === '/proc/100/status' ? 'Name:\tpsql' : files[path]),PlacementError);
 });
