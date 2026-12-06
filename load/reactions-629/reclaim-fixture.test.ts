@@ -6,6 +6,7 @@ import { config } from './config.ts';
 import { reclaimOrganizations, scheduleExpirations, seedReclaim } from './reclaim-fixture.ts';
 import { reclaimAnchor } from './reclaim-verification.ts';
 import { matchesStatement, statementSources } from './statement-sources.ts';
+import { seedWriteTraffic } from './write-fixture.ts';
 
 test('D6 fixtures survive each pinned purger and reject corrupt schedules on live PostgreSQL', {
   skip: process.env.REPLAY_629_TEST_POSTGRES !== '1' && 'set REPLAY_629_TEST_POSTGRES=1 to use disposable Docker PostgreSQL',
@@ -74,6 +75,9 @@ test('D6 fixtures survive each pinned purger and reject corrupt schedules on liv
         }
       }
 
+      const traffic = seedWriteTraffic({ sql }, arm);
+      assert.equal(traffic.reduce((sum, org) => sum + org.actors.length, 0), config.reclaim.sendsPerSecond);
+      assert.ok(traffic.every(org => org.targets.length === config.reclaim.durationSeconds + 1));
       if (arm === 'B') {
         await t.test('late commit observation invalidates the schedule', () => {
           const result = scheduleExpirations(query => sql(query.replace(
