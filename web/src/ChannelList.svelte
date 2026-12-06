@@ -6,7 +6,8 @@
     orderVisibleSectionGroups,
     sectionGroupKey,
   } from './column-navigation'
-  import { createPendingFocus, type FocusableTarget } from './focus-management'
+  import type { FocusableTarget } from './focus-management'
+  import { createPendingFocus } from './pending-focus'
   import SectionDialogs, { type SectionDialogMode } from './SectionDialogs.svelte'
   import {
     OTHER_CHANNELS_LABEL,
