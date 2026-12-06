@@ -1,6 +1,6 @@
 import type { Sample } from './blocks.ts';
 import type { ExactnessRecord } from './exactness.ts';
-import { cellId, type QueryId } from './plan.ts';
+import { cellId, fixtureLimitations, type QueryId } from './plan.ts';
 import { summarize, type CellRun } from './records.ts';
 import { median } from './validity.ts';
 import type { V4Status } from './v4.ts';
@@ -36,9 +36,9 @@ function selection(samples: Sample[]) {
 
 export function report1394(runs: CellRun[], controls: ExactnessRecord[], standalone: Record<string, Sample[]>, valid: boolean,
   omittedClasses: readonly QueryId[], v4: V4Status) {
-  if (!valid) return {verdict: 'INVALID' as const};
+  if (!valid) return {verdict: 'INVALID' as const, fixtureLimitations: fixtureLimitations[1394]};
   const get = (id: string, phase: 'W1' | 'V' = 'W1') => summarize(runs.filter(r => r.phase === phase && cellId(r.cell) === id));
-  const d1 = (['T1', 'T2a', 'T2b', 'T3', 'T5'] as const).map(query => {
+  const d1 = (['T1', 'T2a', 'T2b', 'T3'] as const).map(query => {
     if (omittedClasses.includes(query)) return {query, status: 'excluded by census' as const};
     const v1 = get(`${query}-224-V1`).pair;
     const vf = get(`${query}-224-Vf`).pair;
@@ -91,5 +91,6 @@ export function report1394(runs: CellRun[], controls: ExactnessRecord[], standal
   const judged = d1.filter(pair => pair.status !== 'excluded by census');
   const anyMaterial = judged.some(pair => pair.material);
   const evaluated = anyMaterial || judged.length > 0 && judged.every(pair => pair.status === 'measured');
-  return {d1, d2, d3d4, ...(evaluated ? recommend(anyMaterial, d3d4) : {verdict: 'NOT EVALUATED' as const})};
+  return {d1, d2, d3d4, fixtureLimitations: fixtureLimitations[1394],
+    ...(evaluated ? recommend(anyMaterial, d3d4) : {verdict: 'NOT EVALUATED' as const})};
 }

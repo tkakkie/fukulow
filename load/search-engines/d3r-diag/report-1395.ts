@@ -1,4 +1,4 @@
-import { cellId, scopes } from './plan.ts';
+import { cellId, fixtureLimitations, margin, scopes } from './plan.ts';
 import { summarize, spread, type CellRun } from './records.ts';
 import { median } from './validity.ts';
 import { attribution, earliest, linearFit, marginal, risk } from './verdict-1395.ts';
@@ -6,7 +6,8 @@ import { attribution, earliest, linearFit, marginal, risk } from './verdict-1395
 const labels: Record<string, string> = {T1: 'M-L2', L1: 'M-L29'};
 
 export function report1395(runs: CellRun[], valid: boolean) {
-  const list = [...new Map(runs.filter(run => run.phase === 'W1' && run.cell.t1395)
+  const list = [...new Map(runs.filter(run => run.phase === 'W1' && run.cell.t1395 &&
+    margin.some(query => query === run.cell.query))
     .map(run => [cellId(run.cell), run.cell])).values()];
   const tables = list.map(cell => {
     const runsForCell = runs.filter(run => run.phase === 'W1' && cellId(run.cell) === cellId(cell));
@@ -49,12 +50,12 @@ export function report1395(runs: CellRun[], valid: boolean) {
     const y = row.timing.coldProduction.median;
     return input === null || y === null ? [] : [{x: input, y}];
   });
-  return {verdict: valid ? 'DIAGNOSTIC' : 'INVALID', tables, margins,
+  return {verdict: valid ? 'DIAGNOSTIC' : 'INVALID', tables, margins, fixtureLimitations: fixtureLimitations[1395],
     matching: valid ? scopes.map(scope => ({scope, ...earliest(primary.flatMap(row => {
       if (row.scope !== scope || !row.label.startsWith('M-') || row.risk === 'NOT EVALUATED') return [];
       return [{level: row.gramTotal, risk: row.risk}];
     }))})) : 'NOT EVALUATED',
-    nearMissAndRare: primary.filter(row => /^[NR]-/.test(row.label)).map(({label, scope, risk}) => ({label, scope, risk})),
+    nearMissAndRare: primary.filter(row => row.label.startsWith('N-')).map(({label, scope, risk}) => ({label, scope, risk})),
     fits: {blocksRead: linearFit(points(row => row.blocksRead)),
       probesAndSelection: linearFit(points(row => row.counters ? row.counters.probes + row.counters.selection : null))},
     limits: 'Query frequencies are fixture-specific. The production VPS uses different storage. This run has no concurrent load.'};

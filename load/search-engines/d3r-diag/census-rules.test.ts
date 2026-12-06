@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { classify, common, describe, grams, nearMiss, pairs, rare, typicalPair, windows, winner } from './census-rules.ts';
+import { classify, common, describe, grams, nearMiss, pairs, typicalPair, windows, winner } from './census-rules.ts';
 
 test('gram extraction counts distinct scalars before the ranked cap', () => {
   assert.deepEqual(grams(['開発', 'aaaa', 'a', '𠮷野家']), ['aaa', '開発', '𠮷野家']);
@@ -26,10 +26,6 @@ test('typical pair bands use inclusive edges and a saturated default', () => {
     assert.equal(typicalPair('T4b', candidate, counts), at4096);
     assert.equal(typicalPair('T4c', candidate, counts), at1024);
   }
-  counts[candidate.ranked[0]] = 1999;
-  assert.ok(typicalPair('T5', candidate, counts));
-  counts[candidate.ranked[1]] = 1999;
-  assert.ok(!typicalPair('T5', candidate, counts));
 });
 
 test('M uses shortest windows in sample body order; N reverses and joins the next two tokens', () => {
@@ -50,12 +46,31 @@ test('L254 uses the first 256-scalar substring, then the longest available token
   assert.deepEqual(Array.from(windows(['short longer', 'tiny'], 254))[0].tokens, ['longer']);
 });
 
-test('R uses the first qualifying tail at rank 2 to 4 and keeps the remaining candidates common', () => {
-  const m = {tokens: ['abcde'], next: []};
-  const counts = {abc: 16384, bcd: 16384, cde: 17000, abc0: 1, qrs: 99, xyz: 2000, pqr: 100};
-  assert.deepEqual(rare(m, ['qrs', 'xyz', 'pqr'], counts)?.tokens, ['abcde', 'xyz']);
-  assert.equal(rare(m, ['xyz'], {...counts, bcd: 16383}), undefined);
-  assert.equal(rare(m, ['xyz'], {...counts, xyz: 2001}), undefined);
+test('T4a qualifies on the observed counts only when t42 wins at cap 16384', async () => {
+  const counts = {tic: 450759, t42: 5034, 開発: 172549, et4: 50008, cke: 450759, ick: 450759, ket: 450759};
+  const qualifies = (t42: number) => classify({bodies: [], counts: {...counts, t42},
+    normalize: async raw => raw.toLowerCase().split(' '), countNew: async () => ({}), matches: async () => 0});
+  const observed = (await qualifies(counts.t42)).found.get('T4a');
+  assert.deepEqual(observed?.tokens, ['開発', 'ticket42']);
+  assert.ok(observed);
+  assert.deepEqual([16384, 4096, 1024].map(cap => winner(observed.ranked, counts, cap)), ['t42', 'tic', 'tic']);
+  assert.ok((await qualifies(16384)).empty.includes('T4a'));
+});
+
+test('N-L29 uses generic windows even when L1 fails its own match minimum', async () => {
+  const word = 'abcdefghijklmnopqrstuvwxyz01234';
+  const anchor = ['projectalpha42', 'buildstatus', 'deployment'];
+  assert.equal(grams([word]).length, 29);
+  const counts = Object.fromEntries(grams([word, ...anchor]).map(gram => [gram, 16384]));
+  for (const l1Matches of [20, 21]) {
+    const result = await classify({bodies: [word + ' one two'], counts: {...counts},
+      normalize: async raw => raw.toLowerCase().split(' '),
+      countNew: async terms => Object.fromEntries(terms.map(gram => [gram, 16384])),
+      matches: async ([first]) => first === anchor[0] ? l1Matches : first === word ? 21 : first === 'twoone' ? 20 : 0});
+    assert.deepEqual(result.found.get('N-L29')?.tokens, ['twoone']);
+    assert.equal(result.found.has('L1'), l1Matches === 21);
+    assert.equal(result.empty.includes('L1'), l1Matches === 20);
+  }
 });
 
 test('unqualified classes remain empty and keep their IDs', async () => {

@@ -32,12 +32,11 @@ export function pairs(bodies: string[]) {
   return [...unique].sort(compareText).map(pair => describe(tokens(pair))).filter(pair => pair.ranked.length >= 2);
 }
 
-export function typicalPair(id: 'T3' | 'T5' | 'T4b' | 'T4c', candidate: Candidate, counts: Counts) {
+export function typicalPair(id: 'T3' | 'T4b' | 'T4c', candidate: Candidate, counts: Counts) {
   const ranked = candidate.ranked.map(gram => countFor(counts, gram));
-  const [first, ...rest] = ranked;
+  const [first] = ranked;
   const minimum = Math.min(...ranked);
   if (id === 'T3') return ranked.length >= 4 && minimum >= caps[0];
-  if (id === 'T5') return first < 2000 && rest.every(count => count > first);
   return first >= caps[0] && (id === 'T4b' ? minimum >= 4097 && minimum <= 16383 : minimum >= 1025 && minimum <= 4096);
 }
 
@@ -84,29 +83,6 @@ export const common = (candidate: Candidate, counts: Counts) =>
   candidate.ranked.length === Math.min(8, candidate.grams.length) &&
   candidate.ranked.length > 0 && candidate.ranked.every(term => countFor(counts, term) >= caps[0]);
 
-export function rare(window: Window, censusTokens: string[], counts: Counts) {
-  for (const word of censusTokens) {
-    const tail = [...word].slice(-3).join('');
-    if (scalarLength(tail) !== 3 || countFor(counts, tail) < 100 || countFor(counts, tail) > 2000) continue;
-    const candidate = describe([...window.tokens, word]);
-    const rank = candidate.ranked.indexOf(tail) + 1;
-    if (rank >= 2 && rank <= 4 && candidate.ranked.every(term => term === tail || countFor(counts, term) >= caps[0])) {
-      return candidate;
-    }
-  }
-}
-
-function* anchorWindows(bodies: string[], anchor: string[]): Generator<Window> {
-  for (const body of bodies) {
-    const words = tokens(body);
-    for (let start = 0; start + anchor.length <= words.length; start++) {
-      if (anchor.every((word, i) => word === words[start + i])) {
-        yield {tokens: anchor, next: words.slice(start + anchor.length, start + anchor.length + 2)};
-      }
-    }
-  }
-}
-
 export type CensusInput = {
   bodies: string[];
   counts: Counts;
@@ -132,16 +108,15 @@ export async function classify(input: CensusInput) {
       T1: candidate.ranked.length === 2 && common(candidate, counts),
       T2a: candidate.ranked.length === 1 && scalarLength(candidate.tokens[0]) === 3,
       T2b: candidate.ranked.length === 1 && scalarLength(candidate.tokens[0]) === 2,
-      T4a: candidate.ranked.length > 1 && Math.min(...countsOf) === 2513 && countsOf[0] > 2513 &&
+      T4a: candidate.ranked.length > 1 && countsOf[0] > Math.min(...countsOf) &&
         winner(candidate.ranked, counts, caps[0]) === 't42',
       L1: candidate.grams.length === 29 && candidate.ranked.length === 8 && common(candidate, counts),
     }[id];
     note(id, valid ? candidate : undefined);
   }
   const samplePairs = pairs(bodies);
-  for (const id of ['T3', 'T5', 'T4b', 'T4c'] as const) note(id, samplePairs.find(candidate => typicalPair(id, candidate, counts)));
+  for (const id of ['T3', 'T4b', 'T4c'] as const) note(id, samplePairs.find(candidate => typicalPair(id, candidate, counts)));
 
-  const censusTokens = [...new Set(bodies.flatMap(tokens))];
   for (const level of levels) {
     if (level === 2 || level === 29) {
       const id = level === 2 ? 'T1' : 'L1';
@@ -156,12 +131,7 @@ export async function classify(input: CensusInput) {
     let m: Window | undefined;
     let n: Candidate | undefined;
     let attempts = 0;
-    const source = level === 29 ? anchorWindows(bodies, found.get('L1')?.tokens ?? []) : windows(bodies, level);
-    if (level === 29 && !found.has('L1')) {
-      note('N-L29', undefined);
-      continue;
-    }
-    for (const window of source) {
+    for (const window of windows(bodies, level)) {
       const candidate = describe(window.tokens);
       if (!common(candidate, counts) || await matches(candidate.tokens) < 21) continue;
       m ??= window;
@@ -179,7 +149,6 @@ export async function classify(input: CensusInput) {
     }
     if (level !== 29) note(`M-L${level}`, m && describe(m.tokens));
     if (nLevel) note(`N-L${nLevel}`, n);
-    if (level === 16 || level === 120) note(`R-L${level}`, m && rare(m, censusTokens, counts));
   }
   return {found, empty};
 }

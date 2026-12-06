@@ -17,6 +17,14 @@ test('the schedule maps unsafe rows to distinct V1 cells alongside the fixed anc
   assert.throws(() => stageSOrder([{cell: 'M-L120-224-Vf', risk: 'NOT EVALUATED'}]), /Missing #1395 risk/);
 });
 
+test('Stage S rejects retired fixture classes even if a stale row labels them SAFE', () => {
+  for (const cell of ['T5-224-V1', 'R-L16-224-V1', 'R-L120-224-V1']) {
+    for (const risk of ['SAFE', 'AT RISK', 'OUT']) {
+      assert.throws(() => stageSOrder([{cell, risk}]), /Unexpected or duplicate #1395 cell/);
+    }
+  }
+});
+
 function productionRuns(cell: Cell, phase: CellRun['phase'], sampleTimes: number[][]): CellRun[] {
   const blocks = {read: 0, hit: 0};
   const stats = {termHeap: blocks, termIndex: blocks, messageHeap: blocks, messageIndexes: blocks, sharedRead: 0};

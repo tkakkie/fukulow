@@ -47,6 +47,10 @@ listed in its `empty` field stay off the schedule and appear as
 each remaining class. The matching risk boundaries use observed distinct gram
 counts, including the count of any L254 substitute.
 
+T5 (#1394) and R-L16 / R-L120 (#1395) are **not representable on the W1
+fixture; not verified safe**. Each issue report lists its retired classes
+under `fixtureLimitations`.
+
 A V4 statement error attributable to its SQL shape excludes only V4. The
 shared transaction setup, rollback, connection, fixture, settings, harness
 and host checks can still invalidate the stage. `v4Disposition` records
@@ -74,8 +78,10 @@ A valid issue may still report `NOT EVALUATED` when its evidence cannot
 support a verdict.
 
 Sample pairs are adjacent tokens in UTF-8 lexicographic order. M windows use
-the shortest exact-level windows per body in sample order. N-L29 uses occurrences
-of the fixed L29 anchor to obtain its two following tokens. V2's A1 and A2 use
+the shortest exact-level windows per body in sample order. N-L29 uses the same
+generic window search as N-L8 and N-L120. M-L29 remains the L1 anchor. T4a
+requires multiple ranked grams, a first-ranked count above the minimum and
+`t42` winning at cap 16,384. V2's A1 and A2 use
 the unchanged count path, and its D5 reduction on T1 is zero by construction.
 The named cases give six A and two cold standalone restarts per cycle. D2 reports
 Index Only Scan time, loop and tuple counters, and the heap/index block split.
@@ -92,6 +98,9 @@ database size plus 50 GB free. The clone inherits disabled term autovacuum.
 A manual VACUUM establishes T = 0, then the fixture churn SQL appends up to
 3,000, 18,000 and 116,000 cumulative Sends on that clone. The harness drops
 the clone on exit from the measurement.
+
+N-L29 can enter Stage S through the usual AT RISK or OUT rows. The retired
+classes have no risk rows or Stage S classifications.
 
 ```sh
 node load/search-engines/d3r-diag/run.ts --stage-s --dry-run
