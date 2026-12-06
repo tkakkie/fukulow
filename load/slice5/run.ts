@@ -54,7 +54,7 @@ export const harness = ['config.ts', 'judge.ts', 'fixture.ts', 'stack.ts', 'send
   'ubuntu-launch-record.ts', 'server-cpu.ts'].map(f => `load/slice5/${f}`).concat([
   'load/harness-core/stages.ts', 'load/harness-core/cpusets.ts', 'load/harness-core/frequency-layout.ts', 'load/harness-core/frequency-container-args.ts',
   'load/harness-core/host-record.ts', 'load/harness-core/host.ts', 'load/harness-core/thermal.ts', 'load/launcher/host-busy.ts',
-  'load/harness-core/boot-796.ts', 'load/harness-core/boot-796-files.ts',
+  'load/harness-core/boot-796.ts', 'load/harness-core/boot-796-files.ts', 'load/harness-core/postgres.ts',
   ...['frequency.sh', 'affinity.sh', 'grub.cfg', 'fukulow796.slice', 'fukulow796-host.service', '49-fukulow668-scopes.rules',
     'housekeeping-scope.conf', 'housekeeping-slice.conf', 'housekeeping-service.conf'].map(f => `load/harness-core/boot-796/${f}`),
   'load/channel-log.ts', 'load/channel-log.sql', 'load/compat.ts', 'load/compose.yml', 'load/delivery.ts', 'load/events.ts',

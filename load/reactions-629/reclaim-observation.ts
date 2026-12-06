@@ -7,7 +7,7 @@ import { reclaimOrganizations, sampleReclaim } from './reclaim-fixture.ts';
 
 // Start on a live arm. The cutoff comes from the completing server event; also
 // retain the time at which the backlog was actually read.
-export async function observeReclaim(stack: Stack, signal: AbortSignal, calibration: boolean) {
+export async function observeReclaim(stack: Pick<Stack, 'app' | 'sql'>, signal: AbortSignal, calibration: boolean) {
   const tracker = trackPurgeVisits(reclaimOrganizations);
   const samples = new Map<number, Sweep['sample']>();
   const sampleTimes: { sweep: number; atUs: number; observedAt: string; readFinishedAt: string }[] = [];
@@ -45,7 +45,9 @@ export async function observeReclaim(stack: Stack, signal: AbortSignal, calibrat
   const streams = [child.stdout, child.stderr].map(input => createInterface({ input }).on('line', visit));
   await finished;
   const evidence = tracker.evidence(samples);
-  if (!signal.aborted && !samples.size && !faults.length) faults.push('Purge log ended before a complete sweep');
+  if (!signal.aborted && (!calibration || !samples.size) && !faults.length) {
+    faults.push(calibration ? 'Purge log ended before a complete sweep' : 'Purge log ended before the observation window closed');
+  }
   signal.removeEventListener('abort', stop);
   for (const stream of streams) stream.close();
   return { ...evidence, sampleTimes, faults,

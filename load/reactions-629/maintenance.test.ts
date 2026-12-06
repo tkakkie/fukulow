@@ -1,8 +1,19 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { judgeMaintenance } from './maintenance.ts';
+import { judgeBracketMaintenance, judgeMaintenance } from './maintenance.ts';
 
 const block = { startMs: 100, endMs: 200 };
+
+test('requires both maintenance snapshots and rejects a worker seen only at the start', () => {
+  const before = { atMs: 100, activeMaintenance: [] };
+  const after = { atMs: 200, activeMaintenance: [] };
+  const worker = { kind: 'autovacuum', startMs: 95, endMs: null, relation: 'public.messages' } as const;
+  assert.deepEqual(judgeBracketMaintenance('rest-50', [], { ...before, activeMaintenance: [worker] }, after),
+    { status: 'INVALID', reason: 'autovacuum overlaps timed block' });
+  assert.equal(judgeBracketMaintenance('rest-50', [], { atMs: 100 }, after).status, 'INVALID');
+  assert.equal(judgeBracketMaintenance('rest-50', [], before, { atMs: 200 }).status, 'INVALID');
+  assert.equal(judgeBracketMaintenance('rest-50', [], before, after).status, 'PASS');
+});
 
 test('ignores skipped checkpoints, maintenance outside the block and unrelated relations', () => {
   assert.equal(judgeMaintenance('rest-50', block, [

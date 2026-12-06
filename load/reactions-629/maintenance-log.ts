@@ -5,6 +5,7 @@ import { judgeMaintenance } from './maintenance.ts';
 const exec = promisify(execFile);
 type Intervals = NonNullable<Parameters<typeof judgeMaintenance>[2]>;
 const timestamp = /^(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d\.\d+) UTC \[(\d+)\] LOG:\s+(.*)$/;
+const automaticMaintenance = /^automatic (?:(?:aggressive )?(vacuum)(?: to prevent wraparound)?|(analyze)) of table/;
 
 export async function containerLogs(container: string) {
   const { stdout, stderr } = await exec('docker', ['logs', container], { maxBuffer: 32 * 1024 * 1024, timeout: 20000 });
@@ -34,14 +35,17 @@ export function maintenanceIntervals(log: string): Intervals | null {
       result.push({ kind: 'checkpoint', startMs, endMs });
     } else if (message.startsWith('checkpoint skipped')) {
       checkpoints.delete(pid);
-    } else if (/^automatic (vacuum|analyze) of table/.test(message)) {
-      const entry = /^automatic (vacuum|analyze) of table "([^."]+)\.([^."]+\.[^."]+)"[\s\S]*?elapsed: ([\d.]+) s/.exec([message, ...detail].join());
+    } else {
+      const operation = automaticMaintenance.exec(message);
+      if (!operation) continue;
+      const entry = /^ "([^."]+)\.([^."]+\.[^."]+)"[\s\S]*?elapsed: ([\d.]+) s/.exec(
+        [message.slice(operation[0].length), ...detail].join('\n'));
       if (!entry) return null;
-      const [, operation, database, relation, seconds] = entry;
+      const [, database, relation, seconds] = entry;
       if (database !== 'fukulow') continue;
       // PostgreSQL rounds the elapsed duration printed in these log records.
       const roundingMs = 1000 * 10 ** -(seconds.split('.')[1]?.length ?? 0);
-      result.push({ kind: operation === 'vacuum' ? 'autovacuum' : 'autoanalyze',
+      result.push({ kind: operation[1] ? 'autovacuum' : 'autoanalyze',
         startMs: endMs - Number(seconds) * 1000 - roundingMs, endMs, relation });
     }
   }

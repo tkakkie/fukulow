@@ -3,7 +3,7 @@ import type { ReplayArm, RecordEvidence, runPreflight } from './replay-calibrati
 import type { ReplayUnit } from './replay-schedule.ts';
 import { withReplayTraffic } from './replay-traffic.ts';
 import { config } from './config.ts';
-import { judgeMaintenance } from './maintenance.ts';
+import { judgeBracketMaintenance } from './maintenance.ts';
 import { containerLogs, maintenanceIntervals } from './maintenance-log.ts';
 import { refillProbe } from './refill-probe.ts';
 import { authorizedExplain } from './authorized-explain.ts';
@@ -42,10 +42,7 @@ export async function timedBlock(input: ReplayArm, unit: ReplayUnit, cohort: num
       end();
     }
     const rawLog = await containerLogs(stack.db);
-    const intervals = maintenanceIntervals(rawLog);
-    const bounds = { startMs: before?.atMs ?? NaN, endMs: after?.atMs ?? NaN };
-    const maintenance = judgeMaintenance(unit.surface, bounds,
-      intervals && after?.activeMaintenance ? [...intervals, ...after.activeMaintenance] : null);
+    const maintenance = judgeBracketMaintenance(unit.surface, maintenanceIntervals(rawLog), before, after);
     const statements = preflight.judge(unit.surface, samples.length, before!, after!);
     const requests = judgeRequests(samples.map(page => page.outcome));
     save('samples', samples);

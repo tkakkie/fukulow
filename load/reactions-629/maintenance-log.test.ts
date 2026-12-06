@@ -23,3 +23,18 @@ test('traces overlapping checkpoints and multiline autovacuum logs', () => {
   ].join('\n'))).status, 'PASS');
   assert.equal(maintenanceIntervals(line('00:00:05.011', 'checkpoint complete: wrote 32 buffers')), null);
 });
+
+test('traces aggressive, wraparound and analyze log records', () => {
+  for (const [label, kind] of [
+    ['aggressive vacuum', 'autovacuum'],
+    ['aggressive vacuum to prevent wraparound', 'autovacuum'],
+    ['analyze', 'autoanalyze'],
+  ]) {
+    const intervals = maintenanceIntervals([
+      line('00:00:05.011', `automatic ${label} of table "fukulow.public.messages":`),
+      '\tsystem usage: CPU: user: 0.00 s, system: 0.00 s, elapsed: 0.01 s',
+    ].join('\n'));
+    assert.deepEqual(intervals, [{ kind, startMs: center - 9, endMs: center + 11, relation: 'public.messages' }]);
+    assert.equal(judgeMaintenance('rest-50', block, intervals).status, 'INVALID');
+  }
+});

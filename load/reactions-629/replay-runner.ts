@@ -2,7 +2,7 @@ import { quantiles } from '../sql-probes/515-replay/measure.ts';
 import { config, type Arm } from './config.ts';
 import { readTimeline } from './http-replay.ts';
 import { runPreflight, type RecordEvidence, type ReplayArm } from './replay-calibration.ts';
-import { replayPoints, replayUnits } from './replay-schedule.ts';
+import { replayPoints, replayUnitCount, replayUnits } from './replay-schedule.ts';
 import { readPage } from './replay-traffic.ts';
 import { timedBlock, type BlockResult } from './timed-block.ts';
 import { replayResults, type Result } from './replay-results.ts';
@@ -57,11 +57,16 @@ export async function runReplaySuite(
   for (const point of replayPoints) {
     const prefix = `${point.cell}-${point.reactors}`;
     try {
-      results.push(...await withPoint(point, arms => {
+      const pointResults = await withPoint(point, arms => {
         if (arms.B.stack.db === arms.A.stack.db || arms.B.fixture.hashes.base !== arms.A.fixture.hashes.base ||
             arms.B.fixture.hashes.expansion !== arms.A.fixture.hashes.expansion) throw new Error('Unmatched replay fixture or database');
         return runReplayPoint(arms, (file, data) => save(prefix + '-' + file, data));
-      }));
+      });
+      const expected = replayUnitCount(point.cell);
+      if (!expected || pointResults.length !== expected) {
+        throw new Error(`Expected ${expected} replay results for ${prefix}, received ${pointResults.length}`);
+      }
+      results.push(...pointResults);
     } catch (error) {
       save('results', { status: 'INVALID', stoppedAt: point, completed: replayResults(results),
         reason: error instanceof Error && !('stderr' in error) ? error.message : 'Replay command failed' });

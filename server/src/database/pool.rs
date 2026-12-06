@@ -88,6 +88,13 @@ impl PoolConfig {
         self.connect_split_with(url.parse()?).await
     }
 
+    pub async fn connect_receipt_purger(&self, url: &str) -> Result<PgPool, sqlx::Error> {
+        self.options()
+            .max_connections(1)
+            .connect_with(session(url.parse()?))
+            .await
+    }
+
     /// Single-pool setup for connection diagnostics.
     pub async fn connect(self, url: &str) -> Result<PgPool, sqlx::Error> {
         self.connect_with(url.parse()?).await

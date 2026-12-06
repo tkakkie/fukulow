@@ -93,18 +93,20 @@ async fn server_main(command: Vec<String>) -> Result<(), Box<dyn std::error::Err
         .await
         .map_err(database_connection_error)?;
     let pool = &pools.general;
-    let receipt_purge_pool = match optional_env("FUKULOW_RECEIPT_PURGE_DATABASE_URL")? {
-        Some(url) => {
-            let purge_pool = PoolConfig::from_env()?
-                .connect(&url)
-                .await
-                .map_err(database_connection_error)?;
-            PoolConfig::validate_app_role(&purge_pool).await?;
-            PoolConfig::validate_session(&purge_pool).await?;
-            purge_pool
-        }
-        None => pool.clone(),
-    };
+    let receipt_purge_pool =
+        match optional_env("FUKULOW_RECEIPT_PURGE_DATABASE_URL")?.filter(|url| !url.is_empty()) {
+            Some(url) => {
+                let purge_pool = config
+                    .pool_config
+                    .connect_receipt_purger(&url)
+                    .await
+                    .map_err(database_connection_error)?;
+                PoolConfig::validate_app_role(&purge_pool).await?;
+                PoolConfig::validate_session(&purge_pool).await?;
+                purge_pool
+            }
+            None => pool.clone(),
+        };
     fukulow_server::messages::search::validate_writer_metadata(pool).await?;
     pools.validate_app_roles().await?;
     let pool_metrics = tokio::spawn(fukulow_server::database::report_app_pools_periodically(

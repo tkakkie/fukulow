@@ -6,6 +6,17 @@ type Maintenance = Interval & (
   | { readonly kind: 'autovacuum' | 'autoanalyze'; readonly relation: string }
 );
 
+type MaintenanceSnapshot = { atMs?: number; activeMaintenance?: readonly Maintenance[] };
+
+export function judgeBracketMaintenance(surface: Surface, logs: readonly Maintenance[] | null,
+  before?: MaintenanceSnapshot, after?: MaintenanceSnapshot,
+) {
+  const bounds = { startMs: before?.atMs ?? NaN, endMs: after?.atMs ?? NaN };
+  return judgeMaintenance(surface, bounds,
+    logs && Array.isArray(before?.activeMaintenance) && Array.isArray(after?.activeMaintenance)
+      ? [...logs, ...before.activeMaintenance, ...after.activeMaintenance] : null);
+}
+
 export function judgeMaintenance(
   surface: Surface, block: { readonly startMs: number; readonly endMs: number }, logs: readonly Maintenance[] | null,
 ) {
