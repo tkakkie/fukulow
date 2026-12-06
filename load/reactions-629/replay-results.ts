@@ -31,9 +31,9 @@ export function replayResults(results: readonly Result[]) {
       evidence: {
         timelineP95Ms: row.timelineP95Ms, timelineReaders: config.replay.readers,
         http5xx: blocks.flatMap(block => block.samples).filter(({ outcome }) =>
-          'status' in outcome && outcome.status >= 500).length,
+          outcome && 'status' in outcome && outcome.status >= 500).length,
         maxReactionEventBytes: blocks.reduce((max, block) =>
-          block.samples.reduce((value, sample) => sample.positions.reduce((n, event) => Math.max(n, event.bytes), value), max), 0),
+          block.samples.reduce((value, sample) => sample.positions?.reduce((n, event) => Math.max(n, event.bytes), value) ?? value, max), 0),
       } };
   });
 

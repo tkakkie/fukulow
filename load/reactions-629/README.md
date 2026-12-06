@@ -57,6 +57,10 @@ to record purge visit outcomes on both arms.
 Cell a reports observed target and support statement calls per page from the
 timed block snapshots. Round-trip evidence is still missing because statement
 statistics do not record PostgreSQL protocol exchanges.
-Shared refill still needs returned-row evidence from each timed iteration.
-The timed replay code produces an INVALID result for missing evidence.
+Before each shared-refill block, an untimed pass runs the same statements for
+the block's cursor and subscriber set. The harness checks the rows and hydration
+and records their SHA-256 checksum with the cursor outside the observer bracket.
+It saves the timed pgbench transaction log and failure output. Incomplete
+untimed evidence, failed timed iterations or missing timed samples make the
+cell INVALID.
 A formal P-R3 workload also requires Reaction writes.
