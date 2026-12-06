@@ -1,7 +1,7 @@
 import { judgeBudgets } from './budgets.ts';
 import { config, type Arm, type Cell, type Surface } from './config.ts';
 import { judgeLatency } from './latency.ts';
-import { poolStatementBuffers } from './statement-bracket.ts';
+import { observedStatementsPerPage, poolStatementBuffers } from './statement-bracket.ts';
 import type { BlockResult } from './timed-block.ts';
 
 export type Result = {
@@ -15,13 +15,15 @@ export function replayResults(results: readonly Result[]) {
     const blocks = [...row.blocks.B, ...row.blocks.A];
     const samples = (arm: Arm) => row.blocks[arm].map(block => block.samples.map(sample => sample.ms ?? NaN));
     const latency = judgeLatency(samples('B'), samples('A'));
-    const costs = (arm: Arm) => ({
-      p50: latency.arms?.[arm].p50 ?? NaN, p95: latency.arms?.[arm].p95 ?? NaN,
-      buffersPerPage: poolStatementBuffers(row.blocks[arm].map(block => block.statements)) ?? NaN,
-      statementsPerPage: [...config.replay.observer.statements[row.surface].target,
-        ...config.replay.observer.statements[row.surface].support].reduce((sum, statement) => sum + statement.callsPerPage, 0),
-      roundTripsPerPage: row.roundTripsPerPage?.[arm] ?? NaN,
-    });
+    const costs = (arm: Arm) => {
+      const statements = row.blocks[arm].map(block => block.statements);
+      return {
+        p50: latency.arms?.[arm].p50 ?? NaN, p95: latency.arms?.[arm].p95 ?? NaN,
+        buffersPerPage: poolStatementBuffers(statements) ?? NaN,
+        statementsPerPage: observedStatementsPerPage(statements) ?? NaN,
+        roundTripsPerPage: row.roundTripsPerPage?.[arm] ?? NaN,
+      };
+    };
     const status = latency.status === 'INVALID' || blocks.some(block =>
       block.maintenance.status !== 'PASS' || block.requests.status !== 'PASS' || block.statements.status !== 'PASS') ? 'INVALID' : 'VALID';
     return { cell: row.cell, reactors: row.reactors, label: row.label, surface: row.surface,

@@ -54,6 +54,9 @@ role. Calibration and timed replay require distinct observer, API, refill
 and purger roles. D6 stacks enable `FUKULOW_RECEIPT_PURGE_MEASUREMENT=1`
 to record purge visit outcomes on both arms.
 
+Cell a reports observed target and support statement calls per page from the
+timed block snapshots. Round-trip evidence is still missing because statement
+statistics do not record PostgreSQL protocol exchanges.
+Shared refill still needs returned-row evidence from each timed iteration.
 The timed replay code produces an INVALID result for missing evidence.
-Per-iteration refill row evidence and cell a round-trip evidence are still missing.
 A formal P-R3 workload also requires Reaction writes.

@@ -73,11 +73,14 @@ export function judgeStatementBracket(
     deltas.set(id, Object.fromEntries(values) as Counters);
   }
 
+  let statementCalls = 0;
   for (const statement of [...target, ...support]) {
     const id = key(bindings[statement.sql]);
-    if (deltas.get(id)?.calls !== pages * statement.callsPerPage) {
+    const calls = deltas.get(id)?.calls;
+    if (calls === undefined || calls !== pages * statement.callsPerPage) {
       return invalid(`unexpected call count: ${statement.sql}`);
     }
+    statementCalls += calls;
   }
   const known = new Set(labels.map(label => key(bindings[label])));
   for (const [id, delta] of deltas) {
@@ -88,7 +91,17 @@ export function judgeStatementBracket(
     return sum + delta.sharedHit + delta.sharedRead;
   }, 0);
   const background = Object.fromEntries(purger.map(sql => [sql, deltas.get(key(bindings[sql])) ?? null]));
-  return { status: 'PASS' as const, pages, targetBuffers, buffersPerPage: targetBuffers / pages, background };
+  return { status: 'PASS' as const, pages, statementCalls, statementsPerPage: statementCalls / pages,
+    targetBuffers, buffersPerPage: targetBuffers / pages, background };
+}
+
+export function observedStatementsPerPage(blocks: readonly ReturnType<typeof judgeStatementBracket>[]): number | null {
+  const first = blocks[0];
+  if (first?.status !== 'PASS' || blocks.length !== config.replay.blockOrder.length ||
+      !Array.from(blocks).every(block => block?.status === 'PASS' && block.statementsPerPage === first.statementsPerPage)) {
+    return null;
+  }
+  return first.statementsPerPage;
 }
 
 export function poolStatementBuffers(blocks: readonly ReturnType<typeof judgeStatementBracket>[]): number | null {
