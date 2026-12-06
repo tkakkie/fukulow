@@ -101,7 +101,7 @@ export function diagnosticTelemetry(dir: string, arm: Arm, env: NodeJS.ProcessEn
           const pools = Object.fromEntries([...new Set(poolSamples.map(row => row.pool))].map(pool => {
             const rows = poolSamples.filter(row => row.pool===pool && row.at>=windowStart && row.at<=windowEnd);
             const peaksByField = peaks(rows.map(row => Object.fromEntries(Object.entries(row).filter(([key,value]) =>
-              ['in_use','waiting','checkout_in_use_peak','acquire_in_flight_peak'].includes(key) && typeof value==='number'))));
+              ['in_use','waiting','checkout_in_use_peak','acquire_in_flight_peak'].includes(key) && typeof value==='number')) as Record<string,number>));
             const knownTimeouts = rows.flatMap(row => row.acquire_timeouts===null ? [] : [row.acquire_timeouts]);
             return [pool,{samples:rows.length,peaks:peaksByField,acquireTimeouts:knownTimeouts.length
               ? knownTimeouts.reduce((sum,count) => sum+count,0) : null}];

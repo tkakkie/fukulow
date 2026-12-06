@@ -47,7 +47,7 @@ test('pool counters are differenced independently per pool with a missing first 
   assert.deepEqual(poolSamples.map(s => [s.pool,s.acquire_timeouts,s.waitHistogramCumulativeBucketDeltas.wait_count]),
     [['general',null,null],['send_admitted',null,null],['general',2,5],['send_admitted',0,1]]);
   assert.equal(poolSamples[2].at,at+2000);
-  assert.equal(poolSamples[2].checkout_in_use_peak,4);
+  assert.equal((poolSamples[2] as Record<string,unknown>).checkout_in_use_peak,4);
 });
 
 test('parses raw generator probes without mixing them into lane outcomes', () => {

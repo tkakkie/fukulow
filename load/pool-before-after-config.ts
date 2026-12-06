@@ -69,7 +69,7 @@ export function generatorConfig(smoke = false, mixed = false, diagnostic?: Diagn
   }));
   // Full mixed load already reserves all 4,376 VUs. Sample its 2/s reader
   // every other iteration to preserve the workload reservation and memory cap.
-  const probe = diagnostic === 'signin' ? 'reader' : diagnostic ? 'dedicated' : undefined;
+  const probe: 'reader' | 'dedicated' | undefined = diagnostic === 'signin' ? 'reader' : diagnostic ? 'dedicated' : undefined;
   if (probe === 'dedicated') {
     scenarios.diagnostic_probe = {executor:'constant-arrival-rate',rate:1,timeUnit:'1s',duration:`${duration}s`,
       startTime:'0s',exec:'diagnosticProbe',preAllocatedVUs:1,maxVUs:1,gracefulStop:'0s'};
