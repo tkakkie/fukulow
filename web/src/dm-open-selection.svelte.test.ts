@@ -4,6 +4,7 @@ import { channel, fakeNetwork, ok, record, settle } from './adapter-test-helpers
 import type { Dm, Identity } from './api'
 import { channelsAdapter } from './channels.svelte'
 import { dm } from './dm-test-helpers'
+import type { DmsApi } from './dms'
 import { dmsAdapter } from './dms.svelte'
 import { createMembers } from './members'
 import { membersAdapter } from './members.svelte'
@@ -35,8 +36,10 @@ it.each([false, true])('opening a DM from the Member list navigates away from th
   const row = dm(DM, { peer: { id: 'peer', name: '相手', active: true } })
   const opened = deferred<ReturnType<typeof ok<Dm>>>()
   const open = vi.fn(() => opened.promise)
+  const list = vi.fn<DmsApi['list']>(async query =>
+    ok({ history_generation: historyGeneration, dms: query.channel_id ? [row] : [], next_cursor: null }))
   const raw = createSession({ organizationId: ORG, selfId: 'me', onEnded: () => {}, ...net.options('me'), dmsApi: {
-    list: async query => ok({ history_generation: historyGeneration, dms: query.channel_id ? [row] : [], next_cursor: null }),
+    list,
     changes: async ({ lane }) => ok({ dms: [], next_cursor: lane, caught_up: true }),
     open,
   } })
@@ -73,9 +76,12 @@ it.each([false, true])('opening a DM from the Member list navigates away from th
       net.socket.onEvent({ type: 'dm_list_changed' })
       await vi.advanceTimersByTimeAsync(1000)
     }
+    list.mockClear()
     opened.resolve(ok(row))
     await vi.advanceTimersByTimeAsync(0)
     await settle()
+    // Only a fenced open re-reads its DM by id before navigating.
+    expect(list.mock.calls.filter(([query]) => query.channel_id)).toHaveLength(fenced ? 1 : 0)
     expect(raw.channels.get().selectedId).toBe(DM)
     expect(location.href).toBe(`/o/${ORG}/c/${DM}`)
   } finally {
