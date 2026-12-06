@@ -166,11 +166,23 @@ it('keeps A″ C6 independent of zero-added-read evidence and isolates both T fa
   expect(cells['A″-D1-root-unthrottled']).toMatchObject({ criteria: { C6: 'MET' }, zeroAddedReads: 'NOT MET' })
   for (const mode of ['first-only', 'all-matching-T']) {
     expect(cells[`A″-D2-T-root-unthrottled-${mode}`]).toMatchObject({
-      faultMode: mode, faultLabel: 'DIAGNOSTIC', criteria: {},
+      faultMode: mode, faultLabel: 'DIAGNOSTIC', status: 'DIAGNOSTIC', criteria: {},
       timelineStarts: expect.arrayContaining([{ initialTimelineStarts: 2, ordinaryTimelineStarts: 0,
         untaggedOrdinaryTimelineStarts: 0, graceTimelineStarts: 1, generationTimelineStarts: 0 }]),
     })
   }
+})
+
+it.each([
+  [false, 'NOT EVALUATED'],
+  [true, 'REHEARSAL / NOT EVIDENCE'],
+] as const)('keeps diagnostic labeling separate from cell status with rehearsal=%s', (rehearsal, status) => {
+  const result = matrix()
+  const planned = startupCells.filter(({ condition }) => condition === 'D2-T' || condition === 'T1-T')
+  for (const cell of planned) result[startupCellId(cell)].runs = reference.slice(0, 1)
+  const summaries = summarizeStartupMatrix(result, rehearsal, planned)
+  expect(summaries.length).toBeGreaterThan(0)
+  for (const cell of summaries) expect(cell).toMatchObject({ faultLabel: 'DIAGNOSTIC', status })
 })
 
 it('reports full grace margins beside transport margins and labels incomplete observations by basis', () => {

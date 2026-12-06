@@ -355,12 +355,12 @@ export async function startStartupProxy(upstream: URL, fault: StartupFault, faul
       if (injection) target.end()
       else req.pipe(target)
       const reply = await response
-      if (!record?.tearingDown) entry.status = reply.statusCode ?? null
+      if (!signal.aborted && !record?.tearingDown) entry.status = reply.statusCode ?? null
       // Attach before streaming so upstream cancellations are recorded too.
       const complete = new Promise<void>((resolve, reject) => {
         reply.once('end', () => {
-          const completedAt = startupNow()
-          if (!record?.tearingDown) {
+          if (!signal.aborted && !record?.tearingDown) {
+            const completedAt = startupNow()
             transfer.upstreamCompleteAt = completedAt
             entry.upstreamMs = completedAt - requestAt
           }
@@ -372,7 +372,9 @@ export async function startStartupProxy(upstream: URL, fault: StartupFault, faul
         transfer.downstreamBodyBytes += chunk.length
         return res.write(chunk)
       }
-      reply.on('data', (chunk: Buffer) => { transfer.upstreamBodyBytes += chunk.length })
+      reply.on('data', (chunk: Buffer) => {
+        if (!signal.aborted && !record?.tearingDown) transfer.upstreamBodyBytes += chunk.length
+      })
       if (injection && fault.kind === 'delay') {
         const chunks: Buffer[] = []
         reply.on('data', (chunk: Buffer) => chunks.push(chunk))

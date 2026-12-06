@@ -1,27 +1,28 @@
 import { once } from 'node:events'
-import { createServer, type IncomingMessage } from 'node:http'
+import { createServer, IncomingMessage, type ClientRequest } from 'node:http'
 import { connect, constants, type IncomingHttpHeaders, type OutgoingHttpHeaders } from 'node:http2'
 import { request } from 'node:https'
 import { brotliCompressSync } from 'node:zlib'
-import type { Socket } from 'node:net'
+import { Socket } from 'node:net'
 import { expect, it, vi } from 'vitest'
 import { startupCaptureConfig } from './first-paint-startup-cells.ts'
 import { parseStartupFault, startStartupProxy, type StartupFaultMode, type StartupFaultTarget } from './first-paint-startup-fault.ts'
 import { treatmentFailures } from './first-paint-startup-treatment.ts'
+import * as upstreamModule from './first-paint-startup-upstream.ts'
 
 const compressed = brotliCompressSync(Buffer.from('original Brotli bytes'))
 const path = '/api/v1/orgs/a/startup?channel_id=b'
 
-async function fixture(raw: string, target?: StartupFaultTarget, mode?: StartupFaultMode) {
+async function fixture(raw: string, target?: StartupFaultTarget, mode?: StartupFaultMode, heldPath = '/hold') {
   const calls: string[] = []
   const requests: IncomingMessage[] = []
   let releaseHold = () => {}
   const server = createServer(async (req, res) => {
     calls.push(req.url ?? '')
     requests.push(req)
-    if (req.url === '/hold') {
-      res.writeHead(200).flushHeaders()
+    if (req.url === heldPath) {
       releaseHold = () => res.end('still open')
+      if (heldPath === '/hold') res.writeHead(200).flushHeaders()
       return
     }
     if (req.url === '/compressed') {
@@ -257,6 +258,52 @@ it('records a client-canceled delay before navigation teardown', async () => {
     const evidence = nav.end()
     expect(treatmentFailures(evidence, test.fault)).toEqual([])
   } finally {
+    await test.close()
+  }
+})
+
+it.each(['client abort', 'teardown'])('ignores buffered upstream events after %s', async (boundary) => {
+  const startupUpstream = upstreamModule.startupUpstream
+  let target: ClientRequest | undefined
+  const upstream = vi.spyOn(upstreamModule, 'startupUpstream').mockImplementation((url) => {
+    const pool = startupUpstream(url)
+    return { ...pool, request: (req) => target = pool.request(req) }
+  })
+  const test = await fixture('delay:9000', undefined, undefined, path).finally(() => upstream.mockRestore())
+  let restoreDestroy: (() => void) | undefined
+  try {
+    const nav = test.proxy.beginNavigation()
+    const stream = test.open(path).end()
+    await vi.waitFor(() => expect(test.calls).toEqual([path]))
+    if (!target) throw new Error('Missing upstream request')
+    const request = target
+    // Keep the upstream request open so the test can deliver the buffered callbacks.
+    const destroy = vi.spyOn(request, 'destroy').mockReturnValue(request)
+    restoreDestroy = () => destroy.mockRestore()
+    const [entry] = nav.proxyRequests
+    if (boundary === 'client abort') {
+      stream.close(constants.NGHTTP2_CANCEL)
+      await vi.waitFor(() => expect(entry.outcome).toBe('client-abort'))
+    } else {
+      nav.beginTeardown()
+    }
+
+    // Deliver callbacks in the late order independently of socket scheduling.
+    const reply = new IncomingMessage(new Socket())
+    reply.statusCode = 200
+    expect(request.emit('response', reply)).toBe(true)
+    await Promise.resolve()
+    expect(reply.emit('data', Buffer.from('late bytes'))).toBe(true)
+    expect(reply.emit('end')).toBe(true)
+
+    expect(nav.end().proxyRequests[0]).toMatchObject({
+      outcome: boundary === 'client abort' ? 'client-abort' : 'released',
+      status: null, upstreamMs: null,
+      transfer: { upstreamDispatchAt: expect.any(Number), upstreamCompleteAt: null, upstreamBodyBytes: 0, downstreamBodyBytes: 0 },
+    })
+  } finally {
+    restoreDestroy?.()
+    target?.destroy()
     await test.close()
   }
 })

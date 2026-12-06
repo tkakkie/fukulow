@@ -195,7 +195,7 @@ it.each([false, true])('checks the exact rehearsal cell set with all-matching-T 
   const { dir } = matrix(diagnostic)
   const summaries = checkStartupRehearsal(dir)
   expect(summaries).toHaveLength(diagnostic ? 120 : 104)
-  expect(summaries.every(({ status, criteria, faultLabel }) => status === (faultLabel ?? STARTUP_REHEARSAL_LABEL) && !Object.keys(criteria).length)).toBe(true)
+  expect(summaries.every(({ status, criteria }) => status === STARTUP_REHEARSAL_LABEL && !Object.keys(criteria).length)).toBe(true)
   const legacy = {
     C1: { MET: 40 }, C2: { 'NOT MET': 16 }, C3: { 'NOT MET': 20 }, C4: { 'NOT MET': 36 },
     C5: { MET: 4 }, C6: { MET: 8 }, C7: { MET: 4 },
@@ -203,7 +203,9 @@ it.each([false, true])('checks the exact rehearsal cell set with all-matching-T 
   expect(summarizeStartupCriteria(summaries, true)).toMatchObject({ 'A′': legacy, 'A″': legacy })
   expect(summaries.filter(({ faultMode }) => faultMode === 'all-matching-T').every((cell) =>
     cell.faultLabel === 'DIAGNOSTIC' && Object.keys(cell.rehearsalChecks ?? {}).length === 0)).toBe(true)
-  expect(summaries.find(({ condition }) => condition === 'T1-T')?.rehearsalChecks).toEqual({})
+  const timelineHang = summaries.find(({ condition }) => condition === 'T1-T')
+  expect(timelineHang?.faultLabel).toBe('DIAGNOSTIC')
+  expect(timelineHang?.rehearsalChecks).toEqual({})
 })
 
 it('rejects wrong fault routing, missing observation evidence and changed validity outcomes in formal and rehearsal reports', () => {

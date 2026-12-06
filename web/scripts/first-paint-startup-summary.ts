@@ -140,7 +140,8 @@ export function summarizeStartupMatrix(result: ScheduleResult, rehearsal: boolea
           }
     return {
       ...cell, id, faultLabel: faultLabel(cell.faultMode, timelineFault(cell.condition)), validNavigations: runs.length, reachedNavigations: reached.length,
-      status: faultLabel(cell.faultMode, timelineFault(cell.condition)) ?? (rehearsal ? STARTUP_REHEARSAL_LABEL : complete ? 'EVALUATED' : 'NOT EVALUATED'),
+      status: rehearsal ? STARTUP_REHEARSAL_LABEL : !complete ? 'NOT EVALUATED'
+        : (faultLabel(cell.faultMode, timelineFault(cell.condition)) ?? 'EVALUATED'),
       shortfall: complete ? null : failures, comparisonReason: scored ? comparisonReason : null,
       wasmInitMs: summarizeWasmInit(runs.map((run) => run.wasmInitMs)),
       criteria: rehearsal ? {} : criteria,
