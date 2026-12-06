@@ -83,8 +83,8 @@ function verifyBrowser(root: string, expected: string) {
     browsers: { name: string; revision: string; browserVersion: string }[]
   }
   const shell = browsers.find(entry => entry.name === 'chromium-headless-shell')
-  if (pkg.version !== '1.65.1' || shell?.revision !== '1255' || shell.browserVersion !== browserVersion) {
-    throw new Error('Use the pinned Playwright 1.65.1 Chromium headless shell revision 1255')
+  if (pkg.version !== '1.65.2' || shell?.revision !== '1255' || shell.browserVersion !== browserVersion) {
+    throw new Error('Use the pinned Playwright 1.65.2 Chromium headless shell revision 1255')
   }
 
   const override = process.env.PLAYWRIGHT_BROWSERS_PATH
