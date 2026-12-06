@@ -128,7 +128,9 @@ test('maps the backend PID within the database cgroup and confirms the psql pin'
     return files[path];
   };
   assert.deepEqual(await samplerBackend('/cg',52,read),{containerPid:52,hostPid:13});
-  await assert.rejects(samplerBackend('/cg',100,read),/could not be mapped/);
+  await assert.rejects(samplerBackend('/cg',100,read),{constructor:PlacementError,message:/could not be mapped/});
+  await assert.rejects(samplerBackend('/cg',0,read),{constructor:PlacementError,message:'Invalid sampler backend PID'});
+  await assert.rejects(samplerBackend('/missing',52,read),{constructor:PlacementError,message:'Unable to read PostgreSQL cgroup members'});
   assert.deepEqual(await verifySamplerAffinity('/client',100,[0,7,8,15],read),[0,7,8,15]);
   assert.deepEqual(await samplerCpu('/client',13,read),{psqlNs:30000,postgresBackendNs:120000});
   files['/client/cpu.stat'] = 'user_usec 20\nsystem_usec 10\n';

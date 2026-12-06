@@ -20,6 +20,12 @@ export function diagnosticPlacement(cpuSets?: string, legacy = false) {
 
 export type PlacementPlan = ReturnType<typeof diagnosticPlacement>;
 
+export function diagnosticContainerOptions(plan: PlacementPlan | undefined, role: 'app'|'db'|'generator'):
+  {cpuset?:string;cgroup_parent?:string} {
+  if (!plan) return {};
+  return {cpuset:cpuList(plan[role]),...(plan.parent ? {cgroup_parent:plan.parent} : {})};
+}
+
 export class PlacementError extends Error {}
 
 export function placementProblems(plan: PlacementPlan, host: Awaited<ReturnType<typeof hostPlacement>> | Missing,

@@ -12,6 +12,9 @@ export const gatedGeneratorCommand = [
   'pool-519','run','--log-format=raw','load/pool-before-after-load.ts',
 ] as const;
 
+// k6 sends console.log through the same raw stderr logger as its warnings.
+export const generatorPlacementEnd = /^POOL_PLACEMENT_END\r?$/m;
+
 export function generatorShortfall(ceilings: readonly number[]) {
   let partial = '';
   let stopped = false;

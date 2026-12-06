@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { changedDuringCell, comparePlacement, containerPlacement, diagnosticPlacement, hostPlacement, missingPlacement,
+import { changedDuringCell, comparePlacement, containerPlacement, diagnosticContainerOptions, diagnosticPlacement, hostPlacement, missingPlacement,
   parseAllowedList, parseCpuMax, parseCpuset, placementProblems, verifyHostTopology } from './pool-before-after-diagnostic-placement.ts';
 
 test('parses effective and empty configured cpusets, and CPU and memory affinity lists', () => {
@@ -21,6 +21,18 @@ test('uses disjoint whole SMT cores with the #796 housekeeping set', () => {
   assert.throws(() => diagnosticPlacement('server=1-6;client=9-14;housekeeping=0,7,8,15'),/whole SMT cores/);
   assert.throws(() => diagnosticPlacement('server=1-4,9-12;client=5,13;housekeeping=0,7,8,15'),/partition/);
   assert.throws(() => diagnosticPlacement('server=1-4,9-12;client=4-6,13-14;housekeeping=0,7,8,15'),/overlap/);
+});
+
+test('diagnostic container options pin both layouts and set the cgroup parent only for isolation', () => {
+  const isolated = diagnosticPlacement();
+  const legacy = diagnosticPlacement(undefined,true);
+  for (const role of ['app','db','generator'] as const) {
+    assert.deepEqual(diagnosticContainerOptions(undefined,role),{});
+    assert.deepEqual(diagnosticContainerOptions(legacy,role),{cpuset:'0,7,8,15'});
+    assert.deepEqual(diagnosticContainerOptions(isolated,role),{
+      cpuset:role === 'generator' ? '5,6,13,14' : '1,2,3,4,9,10,11,12',cgroup_parent:'fukulow796.slice',
+    });
+  }
 });
 
 test('checks effective and process affinity independently at a cell boundary', async () => {

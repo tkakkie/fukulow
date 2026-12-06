@@ -13,9 +13,8 @@ import { comparisonSequence, diagnosticACommit, diagnosticLabel, diagnosticNotes
 import { stageCoverageMetadata, summarizeStages } from './pool-before-after-diagnostic-coverage.ts';
 import { diagnosticTelemetry } from './pool-before-after-diagnostic-telemetry.ts';
 import { openPsql } from './pool-before-after-diagnostic-sampler.ts';
-import { gatedGeneratorCommand, generatorShortfall, placementGate, removeWorkloadContainer, saveGeneratorExit } from './pool-before-after-generator.ts';
-import { diagnosticPlacement, hostPlacement, placementProblems, PlacementError, verifyHostTopology } from './pool-before-after-diagnostic-placement.ts';
-import { cpuList } from './harness-core/cpusets.ts';
+import { gatedGeneratorCommand, generatorPlacementEnd, generatorShortfall, placementGate, removeWorkloadContainer, saveGeneratorExit } from './pool-before-after-generator.ts';
+import { diagnosticContainerOptions, diagnosticPlacement, hostPlacement, placementProblems, PlacementError, verifyHostTopology } from './pool-before-after-diagnostic-placement.ts';
 import { condition, minimumRows, planQuery, planReasons, statsQuery, statsReasons } from './pool-before-after-analyze.ts';
 import { plan, sequence as runSequence, settings, scope as formalScope, timeoutNote, judgeAll, overall, rehearsalChecks, rehearsalForecast, runProblems, validity, type Run, type Arm, type Counts } from './pool-before-after-summary.ts';
 import { assertDockerHeadroom } from './harness-core/host.ts';
@@ -211,13 +210,14 @@ try {
       LOAD_PROJECT:`${project}-${id.toLowerCase()}`,LOAD_PORT:'18196',LOAD_DB_PASSWORD:randomUUID(),LOAD_APP_PASSWORD:randomUUID(),
       LOAD_SETUP_TOKEN:randomUUID(),LOAD_APP_IMAGE:images[cell.arm],LOAD_SERVER_SOURCE:`${scratch}/${cell.arm}`,LOAD_SEND_BURST:'10',LOAD_SEND_REFILL_PER_SECOND:'1'};
     const override=`${privateDir}/compose.json`;
-    const serverPlacement=expectedPlacement?.parent?{cpuset:cpuList(expectedPlacement.app),cgroup_parent:expectedPlacement.parent}:{};
+    const appPlacement=diagnosticContainerOptions(expectedPlacement,'app');
+    const dbPlacement=diagnosticContainerOptions(expectedPlacement,'db');
     const labels=diagnosticCell?{labels:[diagnosticWorkloadLabel]}:{};
-    save(override,{services:{app:{...serverPlacement,...labels,environment:{FUKULOW_CLIENT_IP_HEADER:'x-load-client-ip',FUKULOW_TRUSTED_PROXIES:'0.0.0.0/0,::/0',
+    save(override,{services:{app:{...appPlacement,...labels,environment:{FUKULOW_CLIENT_IP_HEADER:'x-load-client-ip',FUKULOW_TRUSTED_PROXIES:'0.0.0.0/0,::/0',
       ...diagnosticCell?.appEnvironment},
       // Diagnostic cells read pool_stats from docker logs; keep A's per-request lines from rotating them out.
       ...(diagnosticCell?{logging:{driver:'json-file',options:{'max-size':'100m','max-file':'3'}}}:{})},
-      ...(diagnosticCell?{migrate:{...serverPlacement,...labels},db:{...serverPlacement,...labels,
+      ...(diagnosticCell?{migrate:{...dbPlacement,...labels},db:{...dbPlacement,...labels,
         ports:[{host_ip:'127.0.0.1',target:5432,protocol:'tcp'}]}}:{})}});
     const compose=['compose','--env-file','/dev/null','-p',env.LOAD_PROJECT!,'-f',resolve('load/compose.yml'),'-f',override];
     activeCompose=compose;activeEnv=env;
@@ -364,7 +364,8 @@ try {
       };
       generatorName=`${project}-generator`;
       if(!telemetry) { sample();timer=setInterval(sample,1000);launchAt=Date.now(); }
-      const generatorPlacement=expectedPlacement?.parent?['--cpuset-cpus',cpuList(expectedPlacement.generator),'--cgroup-parent',expectedPlacement.parent]:[];
+      const {cpuset,cgroup_parent}=diagnosticContainerOptions(expectedPlacement,'generator');
+      const generatorPlacement=[...(cpuset?['--cpuset-cpus',cpuset]:[]),...(cgroup_parent?['--cgroup-parent',cgroup_parent]:[])];
       // Run as the host user: the 0700 fixture dir is unreadable to k6's default uid on Linux (#519).
       generator=spawn('docker',['run','--name',generatorName,'--network',`${env.LOAD_PROJECT}_default`,...generatorPlan.socketOptions,
         '--memory',generatorMemoryLimit,'--memory-swap',generatorMemoryLimit,'--user',`${process.getuid!()}:${process.getgid!()}`,
@@ -381,7 +382,7 @@ try {
       generator.stderr!.on('data',(chunk:Buffer)=>{
         stderr+=chunk.toString();
         const shortfall=detectShortfall(chunk.toString());
-        if(telemetry && workloadEndAt===undefined && (shortfall || /^POOL_PLACEMENT_END\r?$/m.test(stderr))) {
+        if(telemetry && workloadEndAt===undefined && (shortfall || generatorPlacementEnd.test(stderr))) {
           workloadEndAt=Date.now();
           clearInterval(timer);timer=undefined;
           const endPlacement=telemetry.captureEndPlacement(appId,dbId,generatorName);

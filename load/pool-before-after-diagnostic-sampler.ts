@@ -84,8 +84,11 @@ type Read = (path: string) => Promise<string>;
 const readHost: Read = path => readFile(path,'utf8');
 
 export async function samplerBackend(cgroup: string, containerPid: number, read = readHost) {
-  if (!Number.isSafeInteger(containerPid) || containerPid <= 0) throw new Error('Invalid sampler backend PID');
-  const members = (await read(join(cgroup,'cgroup.procs'))).trim().split(/\s+/).map(Number);
+  if (!Number.isSafeInteger(containerPid) || containerPid <= 0) throw new PlacementError('Invalid sampler backend PID');
+  const processes = await read(join(cgroup,'cgroup.procs')).catch(cause => {
+    throw new PlacementError('Unable to read PostgreSQL cgroup members',{cause});
+  });
+  const members = processes.trim().split(/\s+/).map(Number);
   for (const pid of members) {
     if (!Number.isSafeInteger(pid) || pid <= 0) continue;
     const status = await read(`/proc/${pid}/status`).catch(() => '');
@@ -94,7 +97,7 @@ export async function samplerBackend(cgroup: string, containerPid: number, read 
       return {containerPid,hostPid:pid};
     }
   }
-  throw new Error('Sampler backend could not be mapped to the local PostgreSQL cgroup');
+  throw new PlacementError('Sampler backend could not be mapped to the local PostgreSQL cgroup');
 }
 
 export async function samplerCpu(clientCgroup: string, backendPid: number, read = readHost) {
