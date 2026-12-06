@@ -7,26 +7,31 @@ import type { SendMessageRequest, SignInRequest } from '../web/src/api-schema.d.
 import { uuid } from './seed.ts';
 import { continuousReaderComplete, plan, settings, scope, timeoutNote, type Counts } from './pool-before-after-summary.ts';
 import { generatorConfig } from './pool-before-after-config.ts';
+import { diagnosticLabel, diagnosticScope, type DiagnosticWorkload } from './pool-before-after-diagnostic-plan.ts';
 const fixture=JSON.parse(open('/fixture/data.json')) as {organization:string;otherOrganization:string;reader:string;password:string};
 const channels=new SharedArray<string>('channels',()=>JSON.parse(open('/fixture/channels.json')));
 const tokens=new SharedArray<string>('members',()=>JSON.parse(open('/fixture/tokens.json')));
-const steps=plan(__ENV.POOL_SMOKE==='1');
+const diagnostic=__ENV.POOL_DIAGNOSTIC as DiagnosticWorkload | undefined;
+const steps=plan(__ENV.POOL_SMOKE==='1',!!diagnostic);
 const mixed=__ENV.POOL_SCENARIO==='mixed';
+const signinEnabled=mixed && diagnostic!=='nosignin';
 const countNames=['attempted','accepted','rejected429','rejected503','otherErrors','clientTimeouts','transportErrors'] as const;
 const counts=Object.fromEntries(countNames.map(n=>[n,new Counter(`pool_${n}`)]));
 const latency=new Trend('pool_success_ms',true);
-const {lanes,duration,scenarios}=generatorConfig(__ENV.POOL_SMOKE==='1',mixed);
+const {lanes,duration,scenarios,probe}=generatorConfig(__ENV.POOL_SMOKE==='1',mixed,diagnostic);
 export const options:Options={
   scenarios,discardResponseBodies:true,
   summaryTrendStats:['p(95)','p(99)'],systemTags:['scenario','status','name'],
   thresholds:Object.fromEntries(lanes.flatMap(l=>[...countNames.map(n=>[`pool_${n}{scenario:${l.name}}`,['count>=0']]),
     [`dropped_iterations{scenario:${l.name}}`,['count>=0']], [`pool_success_ms{scenario:${l.name}}`,['max>=0']]])),
 };
-for(const kind of ['send','reads','signin']) for(const [metric,threshold] of [...countNames.map(n=>[`pool_${n}`,'count>=0']),['pool_success_ms','max>=0']])
+const runKinds=['send',...(mixed?['reads']:[]),...(signinEnabled?['signin']:[])];
+for(const kind of (diagnostic?runKinds:['send','reads','signin'])) for(const [metric,threshold] of [...countNames.map(n=>[`pool_${n}`,'count>=0']),['pool_success_ms','max>=0']])
   options.thresholds![`${metric}{scenario:run_${kind}}`]=[threshold];
 const base=__ENV.BASE_URL;
 function request(kind:'send'|'reads'|'signin'|'reader') {
   const index=execution.scenario.iterationInTest;
+  const tick=kind==='reader' && probe==='reader' && index%2===0 ? probeTick(index/2) : undefined;
   if(kind==='reader' && index===0) console.log('POOL_START '+execution.scenario.startTime);
   const token=kind==='reader'?fixture.reader:tokens[index%tokens.length];
   const org=kind==='reader'?fixture.otherOrganization:fixture.organization;
@@ -61,11 +66,20 @@ function request(kind:'send'|'reads'|'signin'|'reader') {
       if(outcome==='accepted') latency.add(r.timings.duration,tags);
     }
   }
+  if(tick) console.log('POOL_PROBE '+JSON.stringify(tick));
 }
 export function send(){request('send');}
 export function reads(){request('reads');}
 export function signin(){request('signin');}
 export function reader(){request('reader');}
+function probeTick(second:number) {
+  const at=Date.now();
+  const scheduledAt=execution.scenario.startTime+second*1000;
+  return {second,at,scheduledAt,dispatchLagMs:at-scheduledAt,activeVUs:execution.instance.vusActive};
+}
+export function diagnosticProbe() {
+  console.log('POOL_PROBE '+JSON.stringify(probeTick(execution.scenario.iterationInTest)));
+}
 // Force per-step reader submetrics too; missing metric values remain missing evidence.
 for(const step of steps) for(const [metric,threshold] of [...countNames.map(n=>[`pool_${n}`,'count>=0']),['pool_success_ms','max>=0']])
   options.thresholds![`${metric}{scenario:${step.name}_reader}`]=[threshold];
@@ -80,10 +94,12 @@ export function handleSummary(data:unknown) {
   }
   const readerTotals=row('reader');
   // Global counters include tagged reader duplicates; aggregate unique scenario rows instead.
-  return {stdout:'POOL_RESULT '+JSON.stringify({scope,timeoutNote,steps:steps.map(s=>({...s,send:{...row(`${s.name}_send`),rate:s.rate,seconds:s.seconds},
-    reader:{...row(`${s.name}_reader`),droppedIterations:readerTotals.droppedIterations,rate:2,seconds:s.seconds},...(mixed?{reads:{...row(`${s.name}_reads`),rate:500,seconds:s.seconds},signin:{...row(`${s.name}_signin`),rate:20,seconds:s.seconds}}:{})})),
+  return {stdout:'POOL_RESULT '+JSON.stringify({...(diagnostic?{scope:diagnosticScope,label:diagnosticLabel,evidence:false}:{scope,timeoutNote}),steps:steps.map(s=>({...s,send:{...row(`${s.name}_send`),rate:s.rate,seconds:s.seconds},
+    reader:{...row(`${s.name}_reader`),droppedIterations:readerTotals.droppedIterations,rate:2,seconds:s.seconds},
+    ...(mixed?{reads:{...row(`${s.name}_reads`),rate:500,seconds:s.seconds}}:{}),
+    ...(signinEnabled?{signin:{...row(`${s.name}_signin`),rate:20,seconds:s.seconds}}:{})})),
     continuousReaderComplete:continuousReaderComplete(readerTotals,duration),
-    runMetrics:Object.fromEntries(['send',...(mixed?['reads','signin']:[]),'reader'].map(kind=>[kind,kind==='reader'?readerTotals:{...row(`run_${kind}`),
+    runMetrics:Object.fromEntries([...runKinds,'reader'].map(kind=>[kind,kind==='reader'?readerTotals:{...row(`run_${kind}`),
       droppedIterations:steps.reduce((sum,s)=>sum+row(`${s.name}_${kind}`).droppedIterations,0)}])),
-    lanes:lanes.map(l=>({...l,...row(l.name)})),poolAcquireTimeouts:'NOT EVALUATED'})+'\n'};
+    lanes:lanes.map(l=>({...l,...row(l.name)})),...(diagnostic?{}:{poolAcquireTimeouts:'NOT EVALUATED'})})+'\n'};
 }
