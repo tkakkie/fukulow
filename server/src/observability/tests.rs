@@ -65,10 +65,15 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Capture {
 }
 impl Capture {
     pub(crate) fn subscriber(&self) -> impl tracing::Subscriber + Send + Sync + use<> {
-        subscriber(self.clone(), false)
+        subscriber(self.clone(), false, false)
     }
     pub(crate) fn measurement_subscriber(&self) -> impl tracing::Subscriber + Send + Sync + use<> {
-        subscriber(self.clone(), true)
+        subscriber(self.clone(), true, false)
+    }
+    pub(crate) fn receipt_purge_subscriber(
+        &self,
+    ) -> impl tracing::Subscriber + Send + Sync + use<> {
+        subscriber(self.clone(), false, true)
     }
     pub(crate) fn text(&self) -> String {
         String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
@@ -183,6 +188,39 @@ fn revocation_measurement_is_off_by_default_and_with_zero() {
         } else {
             assert!(stderr.is_empty(), "{FLAG}={value:?}: {stderr}");
         }
+    }
+}
+
+#[test]
+fn receipt_purge_measurement_requires_opt_in() {
+    const CHILD: &str = "FUKULOW_TEST_RECEIPT_PURGE_MEASUREMENT_CHILD";
+    const FLAG: &str = "FUKULOW_RECEIPT_PURGE_MEASUREMENT";
+    if std::env::var_os(CHILD).is_some() {
+        init().unwrap();
+        tracing::trace!(target: RECEIPT_PURGE_MEASUREMENT_TARGET, event = "measurement_test");
+        return;
+    }
+
+    for value in [None, Some("0"), Some("1")] {
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "observability::tests::receipt_purge_measurement_requires_opt_in",
+            ])
+            .env(CHILD, "1")
+            .env_remove(FLAG);
+        if let Some(value) = value {
+            command.env(FLAG, value);
+        }
+        let output = command.output().unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(output.status.success(), "{FLAG}={value:?}: {stderr}");
+        assert_eq!(
+            stderr.contains("measurement_test"),
+            value == Some("1"),
+            "{stderr}"
+        );
     }
 }
 

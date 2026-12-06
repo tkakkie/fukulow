@@ -1,5 +1,5 @@
-use fukulow_server::AppState;
-use sqlx::postgres::PgPoolOptions;
+use fukulow_server::{AppState, database::PoolConfig};
+use sqlx::{PgPool, postgres::PgPoolOptions};
 
 mod init;
 mod probe;
@@ -97,12 +97,12 @@ async fn server_main(command: Vec<String>) -> Result<(), Box<dyn std::error::Err
         optional_env("FUKULOW_SEND_REFILL_PER_SECOND")?.as_deref(),
     )?;
     let addr = listen_address()?;
-    let pool = fukulow_server::database::PoolConfig::from_env()?
+    let pool = PoolConfig::from_env()?
         .connect(&database_url)
         .await
         .map_err(database_connection_error)?;
     fukulow_server::database::validate_server_version(&pool).await?;
-    fukulow_server::database::PoolConfig::validate_app_role(&pool).await?;
+    PoolConfig::validate_app_role(&pool).await?;
     let pool_metrics = tokio::spawn(fukulow_server::database::report_pool_periodically(
         pool.clone(),
     ));
@@ -111,7 +111,12 @@ async fn server_main(command: Vec<String>) -> Result<(), Box<dyn std::error::Err
         .await
         .map_err(|_| "Listener bind failed; set FUKULOW_ADDR to a local host and available port")?;
     // Before serving; kept after the bind so the #151 baseline patch context is unchanged.
-    fukulow_server::database::PoolConfig::validate_session(&pool).await?;
+    PoolConfig::validate_session(&pool).await?;
+    let receipt_purge_pool = receipt_purge_pool(
+        &pool,
+        optional_env("FUKULOW_RECEIPT_PURGE_DATABASE_URL")?.as_deref(),
+    )
+    .await?;
     tracing::info!(target: "fukulow", event = "server_listening");
     let signal = fukulow_server::signal()?;
     let shutdown = fukulow_server::shutdown::Shutdown::default();
@@ -127,7 +132,7 @@ async fn server_main(command: Vec<String>) -> Result<(), Box<dyn std::error::Err
         },
     ));
     let receipt_expiry = tokio::spawn(fukulow_server::messages::receipts::purge_periodically(
-        pool.clone(),
+        receipt_purge_pool,
         shutdown.clone(),
     ));
     let metrics = tokio::spawn(fukulow_server::observability::report_periodically());
@@ -172,6 +177,22 @@ async fn server_main(command: Vec<String>) -> Result<(), Box<dyn std::error::Err
     Ok(())
 }
 
+async fn receipt_purge_pool(
+    pool: &PgPool,
+    url: Option<&str>,
+) -> Result<PgPool, Box<dyn std::error::Error>> {
+    let Some(url) = url.filter(|url| !url.is_empty()) else {
+        return Ok(pool.clone());
+    };
+    let purge_pool = PoolConfig::from_env()?
+        .connect_receipt_purge(url)
+        .await
+        .map_err(database_connection_error)?;
+    PoolConfig::validate_app_role(&purge_pool).await?;
+    PoolConfig::validate_session(&purge_pool).await?;
+    Ok(purge_pool)
+}
+
 async fn migration_pool() -> Result<sqlx::PgPool, Box<dyn std::error::Error>> {
     Ok(PgPoolOptions::new()
         .max_connections(1)
@@ -202,4 +223,37 @@ fn optional_env(name: &str) -> Result<Option<String>, String> {
 
 fn listen_address() -> Result<String, String> {
     Ok(optional_env("FUKULOW_ADDR")?.unwrap_or_else(|| "0.0.0.0:8080".into()))
+}
+
+#[cfg(test)]
+mod test_support;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::ConnectOptions;
+
+    #[fukulow_test::test]
+    async fn receipt_purge_pool_is_opt_in_bounded_and_validated(pool: PgPool) {
+        let test_support::TestPools { admin, app } = test_support::TestPools::new(pool).await;
+        for url in [None, Some("")] {
+            let fallback = receipt_purge_pool(&app, url).await.unwrap();
+            assert!(std::ptr::eq(app.options(), fallback.options()));
+        }
+
+        let app_url = app.connect_options().to_url_lossy();
+        let dedicated = receipt_purge_pool(&app, Some(app_url.as_str()))
+            .await
+            .unwrap();
+        assert!(!std::ptr::eq(app.options(), dedicated.options()));
+        assert_eq!(dedicated.options().get_max_connections(), 1);
+        PoolConfig::validate_session(&dedicated).await.unwrap();
+        dedicated.close().await;
+
+        let owner_url = admin.connect_options().to_url_lossy();
+        let error = receipt_purge_pool(&app, Some(owner_url.as_str()))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("non-superuser"));
+    }
 }

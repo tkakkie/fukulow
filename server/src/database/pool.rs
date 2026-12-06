@@ -64,6 +64,11 @@ impl PoolConfig {
         self.connect_with(url.parse()?).await
     }
 
+    pub async fn connect_receipt_purge(mut self, url: &str) -> Result<PgPool, sqlx::Error> {
+        self.max_connections = 1;
+        self.connect(url).await
+    }
+
     /// Builds an application pool. Every app pool must be built here so its
     /// connections carry the session startup parameters.
     pub async fn connect_with(self, options: PgConnectOptions) -> Result<PgPool, sqlx::Error> {

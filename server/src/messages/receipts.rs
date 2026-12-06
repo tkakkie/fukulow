@@ -5,6 +5,8 @@
 use sqlx::{PgConnection, Row};
 use uuid::Uuid;
 
+mod visit;
+
 pub type Digest = sha2::digest::Output<sha2::Sha256>;
 
 /// Lifetime approved on #515. A receipt older than this is ignored and may be
@@ -161,6 +163,8 @@ pub async fn purge_periodically(pool: sqlx::PgPool, shutdown: crate::shutdown::S
     let mut ticks = tokio::time::interval(Duration::from_secs(1));
     ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut after = None;
+    let mut sweep = 1;
+    let mut sequence = 0;
     loop {
         tokio::select! {
             biased;
@@ -171,8 +175,15 @@ pub async fn purge_periodically(pool: sqlx::PgPool, shutdown: crate::shutdown::S
             if let Some(organization) =
                 crate::auth::members::next_maintenance_organization(&pool, after).await?
             {
+                if after.is_some_and(|after| organization <= after) {
+                    sweep += 1;
+                }
                 after = Some(organization);
-                purge(&pool, organization).await?;
+                visit::Visit::new(organization, sweep, &mut sequence, "discovery").pending();
+                let mut visit = visit::Visit::new(organization, sweep, &mut sequence, "reclaim");
+                let result = purge(&pool, organization).await;
+                visit.result(&result);
+                result?;
             }
             Ok::<_, sqlx::Error>(())
         };

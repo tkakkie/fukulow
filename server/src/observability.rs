@@ -22,6 +22,7 @@ pub const INTERVAL: Duration = Duration::from_secs(60);
 const REVOCATION_SAMPLE_INTERVAL: Duration = Duration::from_millis(250);
 const TARGET: &str = "fukulow";
 pub(crate) const REVOCATION_MEASUREMENT_TARGET: &str = "fukulow_revocation_measurement";
+pub(crate) const RECEIPT_PURGE_MEASUREMENT_TARGET: &str = "fukulow_receipt_purge_measurement";
 static MEASURE_REVOCATIONS: LazyLock<bool> =
     LazyLock::new(|| std::env::var("FUKULOW_REVOCATION_MEASUREMENT").as_deref() == Ok("1"));
 static MEASUREMENT_EPOCH: LazyLock<Instant> = LazyLock::new(Instant::now);
@@ -38,22 +39,40 @@ pub fn init() -> Result<(), Box<dyn std::error::Error>> {
             b"{\"level\":\"ERROR\",\"target\":\"fukulow\",\"fields\":{\"event\":\"panic\"}}\n",
         );
     }));
-    subscriber(std::io::stderr, revocation_measurement_enabled()).try_init()?;
+    subscriber(
+        std::io::stderr,
+        revocation_measurement_enabled(),
+        std::env::var("FUKULOW_RECEIPT_PURGE_MEASUREMENT").as_deref() == Ok("1"),
+    )
+    .try_init()?;
     Ok(())
 }
 
-fn subscriber<W>(writer: W, measure_revocations: bool) -> impl tracing::Subscriber + Send + Sync
+fn subscriber<W>(
+    writer: W,
+    measure_revocations: bool,
+    measure_receipt_purge: bool,
+) -> impl tracing::Subscriber + Send + Sync
 where
     W: for<'a> tracing_subscriber::fmt::MakeWriter<'a> + Send + Sync + 'static,
 {
-    let measurement_level = if measure_revocations {
-        LevelFilter::TRACE
-    } else {
-        LevelFilter::OFF
+    let measurement_level = |enabled| {
+        if enabled {
+            LevelFilter::TRACE
+        } else {
+            LevelFilter::OFF
+        }
     };
     let targets = Targets::new()
         .with_target(TARGET, tracing::Level::INFO)
-        .with_target(REVOCATION_MEASUREMENT_TARGET, measurement_level);
+        .with_target(
+            REVOCATION_MEASUREMENT_TARGET,
+            measurement_level(measure_revocations),
+        )
+        .with_target(
+            RECEIPT_PURGE_MEASUREMENT_TARGET,
+            measurement_level(measure_receipt_purge),
+        );
     tracing_subscriber::registry().with(targets).with(
         tracing_subscriber::fmt::layer()
             .json()

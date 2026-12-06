@@ -574,3 +574,51 @@ async fn operation_receipt_purge_is_scoped_and_retains_unexpired_outcomes(pool: 
     );
     assert_eq!(receipts::purge(&app_pool, other).await.unwrap(), 1);
 }
+
+#[fukulow_test::test]
+async fn receipt_purge_visits_report_idle_organizations_and_wrap(pool: PgPool) {
+    use std::time::Duration;
+    use tracing::instrument::WithSubscriber;
+
+    let mut orgs = [organization(&pool).await, organization(&pool).await];
+    orgs.sort();
+    let app = crate::test_app_pool(pool).await;
+    let output = crate::observability::tests::Capture::default();
+    let shutdown = crate::shutdown::Shutdown::default();
+    let task = tokio::spawn(
+        receipts::purge_periodically(app, shutdown.clone())
+            .with_subscriber(output.receipt_purge_subscriber()),
+    );
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while output.events().len() < 6 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    shutdown.begin();
+    task.await.unwrap();
+
+    let events = output.events();
+    for (index, (org, sweep)) in [(orgs[0], 1), (orgs[1], 1), (orgs[0], 2)]
+        .into_iter()
+        .enumerate()
+    {
+        for (offset, (phase, outcome)) in [("discovery", "pending"), ("reclaim", "success")]
+            .into_iter()
+            .enumerate()
+        {
+            let sequence = index * 2 + offset + 1;
+            let entry = &events[sequence - 1];
+            assert_eq!(entry["target"], "fukulow_receipt_purge_measurement");
+            assert_eq!(entry["level"], "TRACE");
+            assert_eq!(
+                entry["fields"],
+                json!({
+                    "event": "receipt_purge_visit", "organization": org, "sweep": sweep,
+                    "sequence": sequence, "phase": phase, "outcome": outcome
+                })
+            );
+        }
+    }
+}
