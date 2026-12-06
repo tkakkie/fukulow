@@ -1,10 +1,11 @@
 import { supersededRead } from './activity-target'
-import { isOrganizationUnavailable, isSessionEnded, type ChannelList, type getInitialTimeline, type getStartupChannels, type InitialTimelineResponse, type listTimeline, type Result, type TimelinePage } from './api'
+import { isOrganizationUnavailable, isSessionEnded, type ChannelList, type getInitialTimeline, type getStartupChannels, type listTimeline, type Result, type TimelinePage } from './api'
 import { markChannelsRead, markPerformance, STARTUP_MARKS } from './channels'
 import { startInitialTimeline, type InitialTimeline } from './initial-timeline'
 import type { Navigation } from './navigation'
 import type { NavigationTarget } from './navigation-url'
 import { createRequestDeadlines } from './request-deadlines'
+import { isStartupChannelDenial, isStartupHistoryConflict, startStartupTimeline, startupOrdinaryRead } from './startup-timeline'
 import { completeCountFields } from './unread-counts'
 
 const networkFailure = { ok: false, kind: 'network' } as const
@@ -15,7 +16,7 @@ export type StartupChannels = Promise<Result<ChannelList> | typeof supersededRea
 export function startInitialSelection(options: {
   organizationId: string
   route(): NavigationTarget | null
-  navigation?: Pick<Navigation, 'subscribe'>
+  navigation?: Pick<Navigation, 'subscribe' | 'get' | 'replaceStartupDefault'>
   accountSignal: AbortSignal
   membershipConfirmed: Promise<boolean>
   loadStartup?: typeof getStartupChannels
@@ -39,28 +40,34 @@ export function startInitialSelection(options: {
   let unavailable = false
   let onUnavailable = options.onUnavailableBeforeSession
   let initialTimeline: InitialTimeline | undefined
+  let claimedDefault: string | undefined
+  let routeHint = hint
   const unsubscribe = options.navigation?.subscribe(() => {
     const next = initialChannelHint()
-    if (next !== hint) timelineSelection.abort()
+    if (next === routeHint) return
+    routeHint = next
+    if (next === claimedDefault && options.navigation?.get().focus === 'composer-if-unfocused') return
+    timelineSelection.abort()
     initialTimeline?.select(next)
   })
 
-  function report<T>(result: Result<T>, timeline = false) {
+  function report<T>(result: Result<T>, timeline = false, transportCurrent = true) {
     // As in C6, selection and deadline fences do not retire the Account Session.
     if (accountSignal.aborted) return result
     if (isSessionEnded(result)) options.onEnded()
-    else if (!alive.aborted && (isOrganizationUnavailable(result) ||
+    else if (transportCurrent && !alive.aborted && (isOrganizationUnavailable(result) ||
       (timeline && !timelineAlive.aborted && !result.ok && result.kind === 'http' && result.status === 403))) {
       unavailable = true
+      timelineSelection.abort()
       onUnavailable()
     }
     return result
   }
 
-  function bounded<T>(load: (signal: AbortSignal) => Promise<Result<T>>, lifetime: AbortSignal, timeline = false) {
+  function bounded<T>(load: (signal: AbortSignal) => Promise<Result<T>>, lifetime: AbortSignal) {
     const transport = new AbortController()
     const signal = AbortSignal.any([accountSignal, transport.signal])
-    const request = Promise.resolve().then(() => load(signal)).then(result => report(result, timeline)).catch(() => networkFailure)
+    const request = Promise.resolve().then(() => load(signal)).then(result => report(result)).catch(() => networkFailure)
     const result = deadlines.wait(request, networkFailure as Result<T>, {
       signal, timeoutMs: 10_000,
       onTimeout() { transport.abort(); return networkFailure },
@@ -71,19 +78,20 @@ export function startInitialSelection(options: {
 
   const listReplacement = new AbortController()
   let listReadId: string | undefined
-  const list = loadStartup && bounded(signal => {
+  let listSettled = !loadStartup
+  const list = loadStartup && bounded(async signal => {
     listReadId = markChannelsRead(['initial', 'startup-list'])
-    return loadStartup(organizationId, undefined, signal, listReadId)
+    try { return await loadStartup(organizationId, undefined, signal, listReadId) }
+    finally { listSettled = true }
   }, AbortSignal.any([alive, listReplacement.signal]))
-  let listSettled = !list
-  let listGeneration: string | undefined
   const listResult = list?.result.then(result => {
     listSettled = true
     if (listReplacement.signal.aborted) return supersededRead
     if (!result.ok) return result
     const data = result.data?.channel_list
-    if (!Array.isArray(data?.channels) || !completeCountFields(data)) return networkFailure
-    listGeneration = data.history_generation
+    if (!Array.isArray(data?.channels) || typeof data.history_generation !== 'string' ||
+        !data.history_generation || !completeCountFields(data)) return networkFailure
+    timelineRead?.acceptList(data)
     return { ok: true, data } as const
   })
   const initialChannels: StartupChannels | undefined = (listResult || loadChannels) ? options.membershipConfirmed.then(async confirmed => {
@@ -96,16 +104,10 @@ export function startInitialSelection(options: {
     return fallback.then(result => report(result)).catch(() => networkFailure)
   }) : undefined
 
-  const readTimeline = (history_generation?: string) => loadInitialTimeline && bounded(async signal => {
-    const result = await loadInitialTimeline(organizationId, { channel_id: hint ?? undefined, history_generation }, undefined, signal)
-    if (!result.ok) return result
-    const timeline = result.data?.timeline
-    if (timeline === null || (timeline?.channel && (!hint || timeline.channel_id === hint) &&
-      Array.isArray(timeline.page?.items) && Array.isArray(timeline.authors?.identities) &&
-      Number.isSafeInteger(timeline.read_seq) && timeline.read_seq >= 0)) return result
-    return networkFailure
-  }, timelineAlive, true).result
-  const firstTimeline = readTimeline()
+  const timelineRead = loadInitialTimeline && startStartupTimeline({
+    organizationId, hint, accountSignal, selectionSignal: timelineAlive, load: loadInitialTimeline,
+    report: (result, transportCurrent) => report(result, true, transportCurrent),
+  })
 
   function startSocketGate() {
     if (!listResult || listSettled) return
@@ -120,31 +122,27 @@ export function startInitialSelection(options: {
     })
   }
 
-  function rereadTimeline(result: Result<InitialTimelineResponse> | undefined) {
-    if (timelineAlive.aborted) return
-    if (result?.ok && result.data.timeline && listGeneration !== undefined &&
-      result.data.timeline.page.history_generation !== listGeneration) {
-      markPerformance(STARTUP_MARKS.timelineReread, { reasons: ['generation-mismatch'] })
-      return readTimeline(listGeneration)
-    }
-  }
-
-  function stage(result: Result<InitialTimelineResponse> | undefined) {
-    if (timelineAlive.aborted) result = undefined
+  function stage() {
+    const claim = timelineRead?.claim()
+    const result = claim?.result
     const timeline = result?.ok ? result.data.timeline ?? undefined : undefined
     const selectedId = initialChannelHint() ?? timeline?.channel_id ?? null
-    const historyConflict = result?.ok === false && result.kind === 'http' &&
-      result.status === 409 && result.error === 'history_generation_changed'
+    const historyConflict = isStartupHistoryConflict(result)
+    claimedDefault = hint === null ? timeline?.channel_id : undefined
     let prefetched: Result<TimelinePage> | undefined
     if (timeline && timeline.channel_id === selectedId) {
       prefetched = { ok: true, data: { ...timeline.page, authors: timeline.authors } }
-    } else if (result && !result.ok && result.kind === 'http' && result.status === 404 && result.error === 'channel not found') {
+    } else if (result?.ok === false && isStartupChannelDenial(result)) {
       // Preserve the scoped denial for the selected Channel's C9 transition.
       prefetched = result
     }
-    if (loadTimeline && loadInitialTimeline && selectedId && !historyConflict) {
+    const useLegacy = Boolean(loadTimeline && selectedId && !prefetched && !historyConflict && !claim?.usedSecond)
+    const ordinaryAttempt = claim?.usedSecond || useLegacy ? 3 : 2
+    let fallbackList = claimedDefault !== undefined ? claim?.fallbackList : undefined
+    if (loadTimeline && timelineRead && selectedId && (prefetched || useLegacy)) {
       initialTimeline = startInitialTimeline({
         organizationId, accountSignal, channelHint: selectedId, prefetched, load: loadTimeline,
+        request: useLegacy && !timelineAlive.aborted ? startupOrdinaryRead(2) : undefined,
         readSeq: timeline?.channel_id === selectedId ? timeline.read_seq : undefined,
         onEnded: options.onEnded, onUnavailable: () => { if (!alive.aborted) onUnavailable() },
       })
@@ -157,7 +155,20 @@ export function startInitialSelection(options: {
         timeline: timeline && { channel_id: timeline.channel_id, channel: timeline.channel },
         historyGeneration: timeline?.page.history_generation,
         historyConflict,
-        defaultChannel: hint === null && Boolean(timeline),
+        defaultChannel: claimedDefault !== undefined,
+        root: hint === null,
+        consumeFallbackList(data: object) {
+          const reused = data === fallbackList
+          fallbackList = undefined
+          return reused
+        },
+        discardedBeforePick: timelineRead?.discardedBeforePick,
+        onDefaultChanged: (previous: string | null, next: string | null) => {
+          options.navigation?.replaceStartupDefault(organizationId, previous, next)
+        },
+        observeDenials: timelineRead?.attachSession,
+        retireGrant: timelineRead?.retireGrant,
+        ordinaryBootstrap: () => startupOrdinaryRead(ordinaryAttempt),
       } : undefined,
       connectGate: startSocketGate(),
     }
@@ -173,8 +184,7 @@ export function startInitialSelection(options: {
 
   return {
     initialChannels,
-    firstTimeline,
-    rereadTimeline,
+    waitForTimeline: timelineRead?.wait,
     stage,
     get unavailable() { return unavailable },
     attachSession(callback: () => void) { onUnavailable = callback },

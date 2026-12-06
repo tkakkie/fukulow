@@ -12,7 +12,7 @@ import { createChannels, markChannelsRead, markPerformance, STARTUP_MARKS, type 
 import { accessOutcome } from './core-wasm'
 import { createDms, dmsApi, type Dms, type DmsApi } from './dms'
 import type { InitialTimeline } from './initial-timeline'
-import type { StartupChannels } from './startup-read'
+import type { startInitialSelection, StartupChannels } from './startup-read'
 import { createMoveChain, type MoveChainApi } from './move-chain'
 import { createReactions, type ReactionWriteApi } from './reactions'
 import { createReactorList, type ReactorListApi } from './reactor-list'
@@ -61,13 +61,7 @@ export type SessionOptions = {
   initialChannels?: StartupChannels
   initialTimeline?: InitialTimeline
   initialChannelHint?(): string | null
-  staged?: {
-    selectedId: string | null
-    timeline?: Pick<api.InitialTimelineSnapshot, 'channel_id' | 'channel'>
-    historyGeneration?: string
-    historyConflict?: boolean
-    defaultChannel: boolean
-  }
+  staged?: ReturnType<ReturnType<typeof startInitialSelection>['stage']>['staged']
   connectGate?: Promise<void>
   onTimelineAuthors?(identities: api.DisplayIdentity[]): void
   topicsApi?: TopicsApi
@@ -143,6 +137,7 @@ export function createSession(options: SessionOptions) {
       unread.activityRead(notice.channel_id, notice.topic_id, notice.read_seq, true)
     },
     revoke: id => {
+      options.staged?.retireGrant?.(id)
       channelAccess.revoke(id)
       options.initialTimeline?.discard(id)
       sections.hideChannel(id); dms?.access(id, true); channels.revoke(id); unread.activityRevoke(id)
@@ -152,7 +147,12 @@ export function createSession(options: SessionOptions) {
         void sync.channelUnavailable(id)
       }
     },
-    access: id => { channelAccess.grant(id); options.initialTimeline?.discard(id); dms?.access(id); unread.activityAccess(id); topics.activityAccess(id); channels.refreshOpen() },
+    access: id => {
+      options.staged?.retireGrant?.(id)
+      channelAccess.grant(id)
+      options.initialTimeline?.discard(id)
+      dms?.access(id); unread.activityAccess(id); topics.activityAccess(id); channels.refreshOpen()
+    },
     reconcile: () => unread.activityReconcile(),
     random: options.sync?.random,
   })
@@ -174,6 +174,7 @@ export function createSession(options: SessionOptions) {
     connectGate: options.connectGate ?? options.sync?.connectGate,
     isDm, isKnownOrdinary: id => isKnownOrdinary(id), initialTimeline: options.initialTimeline,
     onTimelineAuthors: options.onTimelineAuthors,
+    startupBootstrap: options.staged?.ordinaryBootstrap,
     onInitialReadPosition: (channel, readSeq, asOfSeq) => unread.seedMainEntry(channel, readSeq, asOfSeq),
     api: { listChannelEvents: (channel, query) => observe(() => timeline.listChannelEvents(channel, query)),
       listMessages: (channel, query) => observe(() => timeline.listMessages(channel, query)),
@@ -182,7 +183,8 @@ export function createSession(options: SessionOptions) {
       if (!closed && !unavailable) dms?.peerRefusal(channel, result)
     },
     topicsApi: {
-      listTimeline: (channel, query) => observeHistory(() => topicSource.listTimeline(channel, query)),
+      listTimeline: (channel, query, signal, request) => observeHistory(() => request
+        ? topicSource.listTimeline(channel, query, signal, request) : topicSource.listTimeline(channel, query)),
       listTopics: (channel, query, signal) => observeHistory(() => signal ? topicSource.listTopics(channel, query, signal) : topicSource.listTopics(channel, query)),
       getTopicSummary: (channel, topic, signal) => observeHistory(() => signal ? topicSource.getTopicSummary(channel, topic, signal) : topicSource.getTopicSummary(channel, topic)),
       listTopicMessages: (channel, topic, query) => observeHistory(() => topicSource.listTopicMessages(channel, topic, query)),
@@ -574,6 +576,21 @@ export function createSession(options: SessionOptions) {
     onEnded: notifyEnded,
     onUnavailable: terminate,
   })
+  if (options.staged?.observeDenials) {
+    const startupAccess = channelAccess.capture()
+    options.staged.observeDenials(id => {
+      if (accessLifetime() !== 'current' || !startupAccess.isCurrent(id) || !channels.acceptsStartupDenial()) return false
+      if (options.staged?.root) channels.retireStartupDefault(id)
+      else {
+        options.initialTimeline?.discard(id)
+        channelAccess.revoke(id)
+        channels.revoke(id)
+        unread.activityRevoke(id)
+        void sync.channelUnavailable(id)
+      }
+      return true
+    })
+  }
   void sync.start()
   // T has already been authorized. Establish its generation before the list can
   // classify itself, even if the Timeline bootstrap is still publishing rows.

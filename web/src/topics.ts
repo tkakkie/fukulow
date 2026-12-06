@@ -6,7 +6,7 @@ import type { InitialRead, InitialTimeline } from './initial-timeline'
 import { observeGeneration } from './observe-generation'
 import { isBelowMutationFloor, observeReadAccess } from './projection-read-fences'
 import type { DisplayIdentity, ListTimelineQuery, ListTopicsQuery, Message, MessagePage, Result, TimelinePage,
-  TopicHistoryQuery, TopicPage, TopicSummaryResponse } from './api'
+  StartupTimelineRequest, TopicHistoryQuery, TopicPage, TopicSummaryResponse } from './api'
 import { coversTopicCounts, stampTopicEvidence, topicBaselineStarts } from './topic-summary-requests'
 import { createTopicSummaries, type ProjectionActivityEntry, type SummaryRetry } from './topic-summaries'
 import { completeCountFields } from './unread-counts'
@@ -19,13 +19,13 @@ import { refreshMessageReactions } from './message-reactions'
 
 type Sync = ReturnType<typeof createSync>
 export type TopicsApi = {
-  listTimeline(channel: string, query?: ListTimelineQuery, signal?: AbortSignal): Promise<Result<TimelinePage>>
+  listTimeline(channel: string, query?: ListTimelineQuery, signal?: AbortSignal, request?: StartupTimelineRequest): Promise<Result<TimelinePage>>
   listTopics(channel: string, query?: ListTopicsQuery, signal?: AbortSignal): Promise<Result<TopicPage>>
   getTopicSummary(channel: string, topic: string, signal?: AbortSignal): Promise<Result<TopicSummaryResponse>>
   listTopicMessages(channel: string, topic: string, query?: TopicHistoryQuery, signal?: AbortSignal): Promise<Result<MessagePage>>
 }
 export const topicsApi = (organizationId: string, generation: () => string | undefined = () => undefined): TopicsApi => ({
-  listTimeline: (c, q, signal) => api.listTimeline(organizationId, c, { history_generation: generation(), ...q }, undefined, signal),
+  listTimeline: (c, q, signal, request) => api.listTimeline(organizationId, c, { history_generation: generation(), ...q }, undefined, signal, request),
   listTopics: (c, q, signal) => api.listTopics(organizationId, c, { history_generation: generation(), ...q }, undefined, signal),
   getTopicSummary: (c, t, signal) => api.getTopicSummary(organizationId, c, t, undefined, signal, { history_generation: generation() }),
   listTopicMessages: (c, t, q, signal) => api.listTopicMessages(organizationId, c, t, q, undefined, signal),
@@ -56,6 +56,7 @@ export function createTopics(sync: Sync, options: {
   requestTimeoutMs?: number
   activity?: Activity
   initialTimeline?: InitialTimeline
+  startupBootstrap?(): StartupTimelineRequest
   isDm?(channel: string): boolean
   isKnownOrdinary?(channel: string): boolean
   channelAccess?: ChannelAccess
@@ -63,6 +64,7 @@ export function createTopics(sync: Sync, options: {
   onInitialReadPosition?(channel: string, readSeq: number, asOfSeq: number): void
 }) {
   const channelAccess = options.channelAccess ?? sync.channelAccess ?? createChannelAccess()
+  let startupBootstrap = options.startupBootstrap
   const canonical = (channel: string, held: Message | undefined, incoming: Message) =>
     knownMessageState(sync.get().channels[channel], held, incoming)
   const windows = new Map<string, Window>()
@@ -752,10 +754,13 @@ export function createTopics(sync: Sync, options: {
     p.loading = true; p.error = false; notify(channel)
     const query: ListTimelineQuery = p.asOfSeq === undefined ? { history_generation: sync.get().historyGeneration } : { history_generation: sync.get().historyGeneration, as_of_seq: p.asOfSeq, before_position: p.before }
     const early = bootstrap ? options.initialTimeline?.take(channel) : undefined
-    const { result, isCurrent, startedAt, initialReadSeq } = await read(channel, w, 'main', () => bootstrap && options.isDm?.(channel)
-      ? Promise.resolve({ ok: false, kind: 'network' })
-      : options.api.listTimeline(channel, early ? { history_generation: sync.get().historyGeneration } : query),
-    bootstrap, true, undefined, early)
+    const { result, isCurrent, startedAt, initialReadSeq } = await read(channel, w, 'main', () => {
+      if (bootstrap && options.isDm?.(channel)) return Promise.resolve({ ok: false, kind: 'network' })
+      const request = bootstrap && startupBootstrap?.()
+      if (request) startupBootstrap = undefined
+      const pageQuery = early ? { history_generation: sync.get().historyGeneration } : query
+      return request ? options.api.listTimeline(channel, pageQuery, undefined, request) : options.api.listTimeline(channel, pageQuery)
+    }, bootstrap, true, undefined, early)
     if (isCurrent() && !result.ok && result.kind === 'http' && result.error === 'snapshot_expired' && !restarted) {
       for (const id of w.mainTopics) if (!w.listTopics.has(id) && !w.topics.has(id)) w.baselines.delete(id)
       w.main = paging(); w.messages.clear(); w.mainTopics.clear(); w.mainPositions.clear()

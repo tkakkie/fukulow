@@ -13,6 +13,11 @@ export const STARTUP_MARKS = {
   listVisible: 'fukulow:startup:list-visible',
   listSuperseded: 'fukulow:startup:list-superseded',
   timelineReread: 'fukulow:startup:timeline-reread',
+  timelineHeaders: 'fukulow:startup:timeline-headers',
+  timelineGraceArmed: 'fukulow:startup:timeline-grace-armed',
+  timelineFallbackStart: 'fukulow:startup:timeline-fallback-start',
+  timelineFallbackOutcome: 'fukulow:startup:timeline-fallback-outcome',
+  timelineLoserRetired: 'fukulow:startup:timeline-loser-retired',
 } as const
 let nextChannelReadSeq = 0
 
@@ -78,7 +83,14 @@ function updateError(r: Extract<Result<unknown>, { ok: false }>): string {
 
 type ChannelDetails = {
   initialHint?(): string | null
-  staged?: { selectedId: string | null; timeline?: Pick<InitialTimelineSnapshot, 'channel_id' | 'channel'>; defaultChannel: boolean }
+  staged?: {
+    selectedId: string | null
+    timeline?: Pick<InitialTimelineSnapshot, 'channel_id' | 'channel'>
+    defaultChannel: boolean
+    consumeFallbackList?(data: object): boolean
+    discardedBeforePick?: ReadonlySet<string>
+    onDefaultChanged?(previous: string | null, next: string | null): void
+  }
   loadInitial?(signal: AbortSignal): Promise<Result<{ channels: Channel[] }> | typeof supersededRead> | undefined
   waitForReady?(): boolean
   onDefaultDrift?(id: string): void
@@ -106,6 +118,8 @@ export function createChannels(api: ChannelsApi, onReselect?: (id: string) => vo
   let closed = false // the session ended: nothing from an earlier call may reach this state
   let hasList = false
   let defaultChannel = details?.staged?.defaultChannel ? state.selectedId : null
+  const listProvenance = new WeakMap<object, { initial: boolean; deniedAtIssue: ReadonlySet<string> }>()
+  let startupSelection = true
   let selectedKind: 'channel' | 'dm' | undefined
   let open: { id: string; release(): void; invalidate(): void } | undefined
   let archived: { release(): void; invalidate(): void; refresh(): void; retry(): void } | undefined
@@ -212,31 +226,51 @@ export function createChannels(api: ChannelsApi, onReselect?: (id: string) => vo
     void target.refresh()
   }
 
+  function currentRows(data: { channels: Channel[] }) {
+    const denied = details?.staged?.discardedBeforePick
+    if (!denied?.size) return data.channels
+    const read = listProvenance.get(data)
+    // A scoped startup denial can retire one row while the rest of this list remains usable.
+    return data.channels.filter(c => !denied.has(c.id) || (!read?.initial && read?.deniedAtIssue.has(c.id)))
+  }
+
   const target = activity ? createActivityTarget<{ channels: Channel[] }>({
     canLoad: () => !awaitingReady && !details?.waitForReady?.(),
     load: async (signal, reasons) => {
-      const result = await (details?.loadInitial?.(signal) ?? api.listChannels(signal, markChannelsRead(reasons)))
+      const deniedAtIssue = new Set(details?.staged?.discardedBeforePick)
+      const initial = details?.loadInitial?.(signal)
+      const result = await (initial ?? api.listChannels(signal, markChannelsRead(reasons)))
+      if (!signal.aborted && result !== supersededRead && result.ok) {
+        listProvenance.set(result.data, { initial: initial !== undefined, deniedAtIssue })
+      }
       return result === supersededRead ? result : validList(result)
     },
     connectionEpoch: details?.connectionEpoch,
-    covers: data => details?.coversUnread?.(data.channels) ?? true,
+    covers: data => details?.coversUnread?.(currentRows(data)) ?? true,
     acceptBelowFloor: true,
     onReadyCovered() { if (hasList) onSnapshot?.(state.channels) },
     accept(data) {
+      const staged = details?.staged
+      const rows = currentRows(data)
       const previous = state.channels.find(c => c.id === state.selectedId)
-      const departed = previous && api.getChannel && details?.canOpen(previous.id) && !data.channels.some(c => c.id === previous.id)
-      const drift = defaultChannel && !data.channels.some(c => c.id === defaultChannel) ? defaultChannel : null
-      defaultChannel = null
+      const departed = previous && api.getChannel && details?.canOpen(previous.id) && !rows.some(c => c.id === previous.id)
+      const drift = defaultChannel && !rows.some(c => c.id === defaultChannel && !c.archived) ? defaultChannel : null
+      const reusedFallbackList = staged?.consumeFallbackList?.(data)
+      if (drift || !reusedFallbackList) defaultChannel = null
       if (drift) details?.onDefaultDrift?.(drift)
       hasList = true
-      onSnapshot?.(data.channels)
+      onSnapshot?.(rows)
+      const priorSelection = state.selectedId
+      const selectedId = (drift ? null : priorSelection ?? details?.initialHint?.()) ?? firstActive(rows)
       set({
-        status: 'ready', channels: data.channels, startupPending: details?.staged ? false : undefined,
-        selectedId: (drift ? null : state.selectedId ?? details?.initialHint?.()) ?? data.channels[0]?.id ?? null,
-        ...(data.channels.some(c => c.id === state.startupChannel?.channel_id) ? { startupChannel: undefined } : {}),
-        ...(departed ? { openChannel: previous, openChannelPending: true } : {}),
+        status: 'ready', channels: rows, startupPending: staged ? false : undefined, selectedId,
+        ...(rows.some(c => c.id === state.startupChannel?.channel_id) ? { startupChannel: undefined } : {}),
+        ...(departed && !drift ? { openChannel: previous, openChannelPending: true } : {}),
       })
-      setAuthorized(data.channels, true, true)
+      if (drift || (startupSelection && priorSelection === null && selectedId !== null)) {
+        staged?.onDefaultChanged?.(priorSelection, selectedId)
+      }
+      setAuthorized(rows, true, true)
     },
     hide: () => setAuthorized(authorized.channels, false),
     error: () => {
@@ -245,6 +279,8 @@ export function createChannels(api: ChannelsApi, onReselect?: (id: string) => vo
     },
     terminal,
   }) : undefined
+  const firstActive = (rows: Channel[]) => rows.find(c => c.kind === 'channel' && !c.archived &&
+    (!startupSelection || !details?.staged?.discardedBeforePick?.has(c.id)))?.id ?? null
   const release = target && activity?.hold('channels', target)
   const isOrdinary = (id: string) => (id === state.selectedId && selectedKind === 'channel') || state.channels.some(c => c.id === id) || !!state.archivedList?.channels.some(c => c.id === id)
   async function update(id: string, body: UpdateChannelRequest): Promise<string | null> {
@@ -271,6 +307,16 @@ export function createChannels(api: ChannelsApi, onReselect?: (id: string) => vo
         setAuthorized(authorized.channels, false)
       },
       ready() { awaitingReady = false },
+    },
+    acceptsStartupDenial: () => startupSelection,
+    retireStartupDefault(id: string) {
+      const rows = state.channels.filter(c => c.id !== id)
+      const selected = state.selectedId === id
+      const next = selected ? firstActive(rows) : state.selectedId
+      if (selected) details?.onDefaultDrift?.(id)
+      set({ channels: rows, selectedId: next })
+      if (selected) details?.staged?.onDefaultChanged?.(id, next)
+      setAuthorized(authorized.channels.filter(c => c.id !== id), authorized.current)
     },
     revoke(id: string) {
       generation++; loadSeq++
@@ -346,17 +392,24 @@ export function createChannels(api: ChannelsApi, onReselect?: (id: string) => vo
     select(id: string) {
       if (closed || !isOrdinary(id)) return
       const same = state.selectedId === id
+      startupSelection = false
+      defaultChannel = null
       set({ selectedId: id })
       if (same) onReselect?.(id)
     },
     /** A URL hint may be absent from the list; only sync's API response decides availability. */
-    selectHint(id: string) { set({ selectedId: id }) },
+    selectHint(id: string) {
+      startupSelection = false
+      defaultChannel = null
+      set({ selectedId: id })
+    },
     /** Creates the channel and selects it; returns an error message on failure. The name is sent unchanged (#72: the server rejects surrounding whitespace; never trim here). */
     async create(req: CreateChannelRequest): Promise<{ error: string } | { channel: Channel }> {
       const r = await api.createChannel(req)
       if (closed) return { error: sessionEndedMessage }
       if (!r.ok) return { error: channelError(r) }
       generation++
+      startupSelection = false
       target?.invalidate('access')
       activity?.invalidate('sections', 'access')
       set({ channels: [...state.channels.filter(c => c.id !== r.data.id), r.data], selectedId: r.data.id })

@@ -206,18 +206,15 @@ export function createAuth(deps: AuthDeps = defaults, navigation?: Navigation) {
     }
     if (initial.unavailable) { stopStartup(); return }
     confirmMembership(true)
-    let timeline
-    if (coreReady || initial.firstTimeline) {
-      const ready = await Promise.race([Promise.all([coreReady, initial.firstTimeline]), readStopped])
-      if (!ready || ready[0] === false) { stopStartup(); return }
-      timeline = ready[1]
-      const reread = initial.rereadTimeline(timeline)
-      if (reread) timeline = await reread
+    if (coreReady) {
+      const ready = await Promise.race([coreReady, readStopped])
+      if (!ready) { stopStartup(); return }
     }
+    if (initial.waitForTimeline) await Promise.race([initial.waitForTimeline(), readStopped])
     if (account !== accountGeneration || selection !== selectionGeneration || initial.unavailable) { stopStartup(); return }
     const { initialChannels } = initial
-    if (initial.firstTimeline) markPerformance(STARTUP_MARKS.stage1)
-    const stagedSelection = initial.stage(timeline)
+    if (initial.waitForTimeline) markPerformance(STARTUP_MARKS.stage1)
+    const stagedSelection = initial.stage()
     organization = result.data
     const opened = deps.openSession(result.data.member.id, reportEnded, id, drafts.scope(), identity => {
       if (account !== accountGeneration || selection !== selectionGeneration) return

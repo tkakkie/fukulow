@@ -1,4 +1,4 @@
-import { isOrganizationUnavailable, isSessionEnded, type ChannelList, type listTimeline, type Result, type TimelinePage } from './api'
+import { isOrganizationUnavailable, isSessionEnded, type ChannelList, type listTimeline, type Result, type StartupTimelineRequest, type TimelinePage } from './api'
 import { createRequestDeadlines } from './request-deadlines'
 import { completeCountFields } from './unread-counts'
 
@@ -11,6 +11,7 @@ export function startInitialTimeline({ prefetched, readSeq, channels, membership
   channels?: Promise<Result<ChannelList>>
   prefetched?: Result<TimelinePage>
   readSeq?: number
+  request?: StartupTimelineRequest
   membershipConfirmed?: Promise<boolean>
   accountSignal: AbortSignal
   load: typeof listTimeline
@@ -65,8 +66,9 @@ export function startInitialTimeline({ prefetched, readSeq, channels, membership
       onTimeout() { transport.abort(); discard() },
     })
     try {
+      const transportSignal = AbortSignal.any([options.accountSignal, transport.signal])
       const result = await options.load(options.organizationId, channel, { history_generation }, undefined,
-        AbortSignal.any([options.accountSignal, transport.signal]))
+        transportSignal, ...(options.request ? [options.request] : []))
       if (options.accountSignal.aborted) return
       if (isSessionEnded(result)) options.onEnded()
       else if (isOrganizationUnavailable(result)) options.onUnavailable()
