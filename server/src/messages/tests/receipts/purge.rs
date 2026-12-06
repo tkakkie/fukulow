@@ -81,6 +81,44 @@ async fn discovery_statement_count(pool: PgPool) {
 }
 
 #[fukulow_test::test]
+async fn purge_discovery_increments_sweep_once_per_wrap(pool: PgPool) {
+    let orgs = organizations(&pool, 20).await;
+    let app = crate::test_app_pool(pool).await;
+    let mut purge = Purge::default();
+    for sweep in 1..=3 {
+        let output = crate::observability::tests::Capture::default();
+        assert_eq!(
+            tick(&mut purge, &app)
+                .with_subscriber(output.receipt_purge_subscriber())
+                .await,
+            ReclaimOutcome::Complete
+        );
+        let events = output.events();
+        let discoveries: Vec<_> = events
+            .iter()
+            .filter(|event| event["fields"]["phase"] == "discovery")
+            .map(|event| {
+                let fields = &event["fields"];
+                (fields["organization"].clone(), fields["sweep"].clone())
+            })
+            .collect();
+        assert_eq!(
+            discoveries,
+            orgs.iter()
+                .map(|org| (serde_json::json!(org), serde_json::json!(sweep)))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|entry| entry["fields"]["event"] == "receipt_discovery_sweep")
+                .count(),
+            usize::from(sweep > 1)
+        );
+    }
+}
+
+#[fukulow_test::test]
 async fn purge_visit_measurement_reports_every_organization_result(pool: PgPool) {
     let orgs = organizations(&pool, 20).await;
     for &org in &orgs[..4] {

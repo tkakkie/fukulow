@@ -5,10 +5,11 @@ import { command } from '../slice5/stack.ts';
 import { observation } from './fixtures/statement-observation.ts';
 import { bindStatements } from './statement-bindings.ts';
 import { readStatementObservation, readStatementSnapshot } from './statement-observer.ts';
-import { statementShape, statementSources } from './statement-sources.ts';
+import { matchesStatement } from './statement-sources.ts';
 
 const watermark = observation('A').entries[4].query!;
 const expireProbe = observation('A').entries[10].query!;
+const roleProbe = "SELECT $1::text IN ('owner','admin','member'), $1::text, true, NULL::uuid";
 
 test('binds each preregistered statement for both arms with the unrounded PostgreSQL key', () => {
   for (const arm of ['A', 'B'] as const) {
@@ -19,18 +20,42 @@ test('binds each preregistered statement for both arms with the unrounded Postgr
   }
 });
 
-test('accepts PostgreSQL representative text with independently numbered parameter occurrences', () => {
+test('accepts PostgreSQL representative text with renumbered binds and normalized literals', () => {
   for (const arm of ['A', 'B'] as const) {
     const model = observation(arm);
     const entries = model.entries.map(entry => {
-      let ordinal = 0;
+      let ordinal = 100;
       const query = entry.query
-        ?.replace("set_config('fukulow.organization_id', $1::uuid::text, true) AS id", 'set_config($30, $1::uuid::text, $31) AS id')
-        .replaceAll('OFFSET 0', 'OFFSET $35')
-        .replace(/\$\d+/g, () => '$' + ++ordinal) ?? null;
+        ?.replace(/\$\d+/g, bind => '$' + (Number(bind.slice(1)) + 10))
+        .replace(/'(?:[^']|'')*'|\b(?:true|false|1000)\b|(?<=OFFSET )0/g, () => '$' + ++ordinal) ?? null;
       return { ...entry, query };
     });
     assert.doesNotThrow(() => bindStatements(arm, { ...model, entries }));
+  }
+});
+
+test('matches PostgreSQL 18 collapsed IN lists without overlooking other SQL changes', () => {
+  const observed = 'SELECT $1::text IN ($2 /*, ... */), $3::text, $4, $5::uuid';
+  assert.ok(matchesStatement(roleProbe, observed));
+  assert.equal(matchesStatement(roleProbe, observed + ' WHERE $6'), false);
+});
+
+test('rejects page SQL drift on either arm, even when the old fragments still match', () => {
+  for (const arm of ['A', 'B'] as const) {
+    const model = observation(arm);
+    const [page, ...others] = model.entries;
+    for (const query of [
+      page.query!.replace('AND access.visible', 'AND access.visible AND false'),
+      page.query!.replace('LEFT JOIN LATERAL', 'INNER JOIN LATERAL'),
+      page.query!.replace('channel_id=$4 AND event_seq', 'channel_id=$2 AND event_seq'),
+      page.query!.replace("l.kind='create'", "l.kind='delete'"),
+      observation(arm === 'A' ? 'B' : 'A').entries[0].query,
+    ]) {
+      assert.notEqual(query, page.query);
+      assert.throws(() => bindStatements(arm, {
+        ...model, entries: [{ ...page, query }, ...others],
+      }), /missing observer key for messages::log::authorized_page_sql/);
+    }
   }
 });
 
@@ -76,13 +101,19 @@ test('reads live PostgreSQL keys and normalized query text under separate roles'
       SET ROLE ${purger};
       ${expireProbe}
       \\bind '00000000-0000-0000-0000-000000000001' '7 days' '1000'
+      \\g
+      ${roleProbe}
+      \\bind 'owner'
       \\g`);
     const observed = readStatementObservation(sql, { api, refill, purger });
     const probe = observed.entries.find(row => row.query?.includes('SELECT data.expired'));
     assert.ok(probe?.query);
     assert.match(probe.query, /LIMIT \$\d+/);
-    assert.equal(statementSources['messages::receipts::HAS_EXPIRED_SQL']!(statementShape(probe.query), 'A'), true);
     assert.equal(probe.userid, observed.roles.purger);
+    const list = observed.entries.find(row => row.query?.startsWith('SELECT $1::text IN'));
+    assert.ok(list?.query);
+    assert.match(list.query, /\/\*, \.\.\. \*\//);
+    assert.ok(matchesStatement(roleProbe, list.query));
     const mark = observed.entries.find(row => row.query === watermark)!;
     const model = observation('A');
     const userids = new Map(Object.entries(model.roles).map(([role, oid]) => [oid, observed.roles[role as keyof typeof model.roles]]));

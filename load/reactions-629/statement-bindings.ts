@@ -1,7 +1,7 @@
 import { config, type Arm, type Surface } from './config.ts';
 import type { Bindings } from './statement-bracket.ts';
 import type { StatementObservation } from './statement-observer.ts';
-import { statementShape, statementSources } from './statement-sources.ts';
+import { matchesStatement, statementSources } from './statement-sources.ts';
 
 const oid = (value: number) => Number.isInteger(value) && value > 0 && value <= 0xffffffff;
 
@@ -12,15 +12,16 @@ export function bindStatements(arm: Arm, observation: StatementObservation) {
   if (!instance || !oid(dbid) || !userids.every(oid) || new Set(userids).size !== userids.length) {
     throw new Error('Invalid statement observer identity or harness roles');
   }
+  const canonical = statementSources(arm);
   const bySurface = Object.entries(config.replay.observer.statements).map(([surface, { target, support }]) => {
     const userid = surface === 'shared-refill' ? roles.refill : roles.api;
     const sources = new Map<string, number>([...target, ...support].map(({ sql }) => [sql, userid]));
     for (const source of config.replay.observer.purgerStatements[arm]) sources.set(source, roles.purger);
     const matches = [...sources].map(([source, user]) => {
-      const matcher = statementSources[source];
-      if (!matcher) throw new Error(`No statement matcher for ${source}`);
+      const querySource = canonical.get(source);
+      if (!querySource) throw new Error(`No canonical SQL for ${source} on arm ${arm}`);
       const candidates = entries.filter(entry => entry.dbid === dbid && entry.userid === user &&
-        entry.toplevel === true && entry.query !== null && matcher(statementShape(entry.query), arm));
+        entry.toplevel === true && entry.query !== null && matchesStatement(querySource, entry.query));
       if (candidates.length !== 1) {
         throw new Error(`${surface}: ${candidates.length === 0 ? 'missing' : 'ambiguous'} observer key for ${source}`);
       }
