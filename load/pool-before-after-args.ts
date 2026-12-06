@@ -5,9 +5,10 @@ export const usage = `Usage:
   node load/pool-before-after.ts --out /absolute/new/external/directory --a-commit <40-hex SHA> [--rehearsal | --diagnostic]
   node load/pool-before-after.ts --out /absolute/new/external/directory --smoke
   node load/pool-before-after.ts --check
-Diagnostic and --check options: [--matrix comparison] [--cpu-sets 'server=LIST;client=LIST;housekeeping=LIST' | --legacy-placement]`;
+Diagnostic and --check options: [--matrix comparison | --matrix server-stages] [--cpu-sets 'server=LIST;client=LIST;housekeeping=LIST' | --legacy-placement]
+Diagnostic only: --stage-hooks (required to run --matrix server-stages)`;
 
-type DiagnosticOptions = {comparison?: true; cpuSets?: string; legacyPlacement?: true};
+type DiagnosticOptions = {comparison?: true; serverStages?: true; stageHooks?: true; cpuSets?: string; legacyPlacement?: true};
 type RunArgs = DiagnosticOptions & ({out: string; mode: Mode; aCommit?: string} | {mode:'check'});
 
 export function parseArgs(args: readonly string[]): RunArgs {
@@ -40,9 +41,18 @@ export function parseArgs(args: readonly string[]): RunArgs {
         mode = requestedMode;
         break;
       }
-      case '--matrix':
-        if (diagnostic.comparison || args[++i] !== 'comparison') throw new Error('--matrix accepts comparison once.');
-        diagnostic.comparison = true;
+      case '--matrix': {
+        const matrix = args[++i];
+        if (diagnostic.comparison || diagnostic.serverStages || (matrix !== 'comparison' && matrix !== 'server-stages')) {
+          throw new Error('--matrix accepts comparison or server-stages once.');
+        }
+        if (matrix === 'comparison') diagnostic.comparison = true;
+        else diagnostic.serverStages = true;
+        break;
+      }
+      case '--stage-hooks':
+        if (diagnostic.stageHooks) throw new Error('Duplicate --stage-hooks.');
+        diagnostic.stageHooks = true;
         break;
       case '--cpu-sets': {
         const value = args[++i];
@@ -60,6 +70,12 @@ export function parseArgs(args: readonly string[]): RunArgs {
   }
 
   if (diagnostic.cpuSets && diagnostic.legacyPlacement) throw new Error('--cpu-sets and --legacy-placement cannot be combined.');
+  if (diagnostic.stageHooks && mode !== 'diagnostic') {
+    throw new Error('--stage-hooks requires --diagnostic.');
+  }
+  if (diagnostic.serverStages && mode !== 'check' && !diagnostic.stageHooks) {
+    throw new Error('--matrix server-stages requires explicit --stage-hooks.');
+  }
   if (mode === 'check') {
     if (out || aCommit) throw new Error('--check does not accept --out or --a-commit.');
     return { mode, ...diagnostic };

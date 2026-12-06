@@ -9,8 +9,10 @@ import { outsideCheckout } from './proxy-target.ts';
 import { bCommit, parseArgs, usage } from './pool-before-after-args.ts';
 import { assertGeneratorVuCap, generatorConfig, generatorMetadata } from './pool-before-after-config.ts';
 import { comparisonSequence, diagnosticACommit, diagnosticLabel, diagnosticNotes, diagnosticScope, diagnosticSequence, diagnosticTimeoutNotes,
-  diagnosticWorkloadLabel, validateDiagnosticMatrix } from './pool-before-after-diagnostic-plan.ts';
+  diagnosticWorkloadLabel, serverStageSequence, validateDiagnosticMatrix } from './pool-before-after-diagnostic-plan.ts';
 import { stageCoverageMetadata, summarizeStages } from './pool-before-after-diagnostic-coverage.ts';
+import { checkStageArchives, extractStageArchive, stagePatches } from './pool-before-after-stage-patches.ts';
+import { stageTelemetryNotes, unmeasuredStages } from './pool-before-after-stage-telemetry.ts';
 import { diagnosticTelemetry } from './pool-before-after-diagnostic-telemetry.ts';
 import { openPsql } from './pool-before-after-diagnostic-sampler.ts';
 import { gatedGeneratorCommand, generatorPlacementEnd, generatorShortfall, placementGate, removeWorkloadContainer, saveGeneratorExit } from './pool-before-after-generator.ts';
@@ -26,8 +28,11 @@ if(args.includes('--help')) {
   process.exit(0);
 }
 const cli=parseArgs(args);
-const diagnosticCells=cli.comparison?comparisonSequence:diagnosticSequence;
-const batchNotes=cli.comparison?{attemptsPerCell:diagnosticNotes.attemptsPerCell,automaticRerun:diagnosticNotes.automaticRerun}:diagnosticNotes;
+const matrix=cli.serverStages?'server-stages':cli.comparison?'comparison':'original';
+const diagnosticCells=cli.serverStages?serverStageSequence:cli.comparison?comparisonSequence:diagnosticSequence;
+const checkStageHooks=cli.mode==='check'&&!!cli.serverStages;
+const hooked=(cell: {stageHooks?:boolean} | undefined)=>(!!cli.stageHooks || checkStageHooks) && cell?.stageHooks!==false;
+const batchNotes=matrix!=='original'?{attemptsPerCell:diagnosticNotes.attemptsPerCell,automaticRerun:diagnosticNotes.automaticRerun}:diagnosticNotes;
 const expectedPlacement=cli.mode==='diagnostic'||cli.mode==='check'?diagnosticPlacement(cli.cpuSets,cli.legacyPlacement):undefined;
 const diagnosticPlans=new Map((expectedPlacement?diagnosticCells:[]).map(cell=>[cell.id,generatorConfig(false,cell.scenario==='mixed',cell.workload)]));
 for(const [id,config] of diagnosticPlans) {
@@ -36,10 +41,12 @@ for(const [id,config] of diagnosticPlans) {
     throw new Error(`Mixed send and Channel-list VU ceilings changed in ${id}`);
   }
 }
-const timeBudget=expectedPlacement?validateDiagnosticMatrix(diagnosticCells,[...diagnosticPlans.values()].map(config=>config.duration),!!cli.comparison):undefined;
+const timeBudget=expectedPlacement?validateDiagnosticMatrix(diagnosticCells,[...diagnosticPlans.values()].map(config=>config.duration),!!cli.comparison,!!cli.serverStages):undefined;
 if(cli.mode==='check') {
+  if(checkStageHooks) checkStageArchives();
   console.log(JSON.stringify({scope:diagnosticScope,label:diagnosticLabel,placement:expectedPlacement,timeBudget,
-    cells:diagnosticCells.map(cell=>({...cell,generator:diagnosticPlans.get(cell.id)}))},null,2));
+    ...(checkStageHooks?{matrix,stagePatches,stageTelemetryNotes}:{}),
+    cells:diagnosticCells.map(cell=>({...cell,...(checkStageHooks?{stageHooks:hooked(cell)}:{}),generator:diagnosticPlans.get(cell.id)}))},null,2));
   process.exit(0);
 }
 const {out,mode,aCommit}=cli;
@@ -83,8 +90,14 @@ const k6Dockerfile='load/move/k6-diagnostic.Dockerfile';
 const docker=(...args:string[])=>command('docker',args);
 const save=(path:string,data:unknown)=>writeFileSync(path,JSON.stringify(data,null,2));
 const images:Partial<Record<Arm,string>>={};
+const hookedImages:Partial<Record<Arm,string>>={};
+const buildTags:string[]=[];
+const sourceName=(arm:Arm,stageHooks:boolean)=>stageHooks?`${arm}-stage` : arm;
+const buildTag=(arm:Arm,stageHooks:boolean)=>stageHooks
+  ? `${project}-${arm.toLowerCase()}-stage-${stagePatches[arm].sha256.slice(0,12)}` : `${project}-${arm.toLowerCase()}`;
 const runs:Run[]=[];
-const cells=diagnosticCells.map(({id,arm,description})=>({id,arm,description,
+const cells=diagnosticCells.map(cell=>({id:cell.id,arm:cell.arm,description:cell.description,
+  ...(cli.stageHooks?{stageHooks:hooked(cell)}:{}),
   status:'not started' as 'not started'|'complete'|'invalid'|'failed'|'setup-failure'|'setup-invalid',
   telemetryFailures:0,reason:undefined as string|undefined}));
 const cleanupErrors:string[]=[];
@@ -112,7 +125,7 @@ const summary=(complete=false)=>{const judgement=judgeAll(runs,complete&&mode===
 const saveSummary=(complete=false, final=false)=> {
   if(diagnostic) {
     save(`${output}/summary.json`,{...diagnosticTags,commits,...batchNotes,placement:expectedPlacement,
-      matrix:cli.comparison?'comparison':'original',cells,cleanupErrors,complete,setupFailure});
+      matrix,...(cli.stageHooks?{stagePatches}:{}),cells,cleanupErrors,complete,setupFailure});
     return;
   }
   const report=summary(complete);
@@ -143,8 +156,11 @@ try {
   harnessFiles.push('load/pool-before-after-generator.ts',k6Dockerfile,'load/move/k6-exact-arrivals.patch');
   if(diagnostic) harnessFiles.push('load/harness-core/cpusets.ts','load/harness-core/frequency-layout.ts',
     ...['plan','telemetry','linux','logs','pg','sampler','counters','coverage','placement'].map(part=>`load/pool-before-after-diagnostic-${part}.ts`));
-  const design=diagnostic?{...diagnosticTags,...batchNotes,...stageCoverageMetadata,harnessCondition:condition,commits,aCommit:{given:aCommit,source:'--a-commit'},
-    settings:diagnosticSettings,scenarios:diagnosticCells,poolTimeouts:diagnosticTimeoutNotes,placement:expectedPlacement,timeBudget,psqlClientImageId,
+  if(cli.stageHooks) harnessFiles.push('load/pool-before-after-stage-patches.ts','load/pool-before-after-stage-telemetry.ts',
+    ...Object.values(stagePatches).map(patch=>patch.path));
+  const design=diagnostic?{...diagnosticTags,...batchNotes,...(cli.stageHooks?{stageTelemetryNotes}:stageCoverageMetadata),harnessCondition:condition,commits,aCommit:{given:aCommit,source:'--a-commit'},
+    settings:diagnosticSettings,scenarios:cli.stageHooks?diagnosticCells.map(cell=>({...cell,stageHooks:hooked(cell)})):diagnosticCells,
+    ...(cli.stageHooks?{stagePatches,stageTelemetryNotes}:{}),poolTimeouts:diagnosticTimeoutNotes,placement:expectedPlacement,timeBudget,psqlClientImageId,
     generator:{budgetMiB:generatorPlan.budgetMiB,vuCap:generatorPlan.vuCap,socketOptions:generatorPlan.socketOptions,
       cells:Object.fromEntries(diagnosticPlans)},
     sampling:'One-second Unix ms samples. The persistent psql sampler reads PostgreSQL activity each tick and shared counters every tenth tick.',
@@ -163,25 +179,44 @@ try {
     harnessHashes:Object.fromEntries(harnessFiles.map(p=>[p,createHash('sha256').update(readFileSync(p)).digest('hex')]))});
   writeFileSync(`${output}/harness.patch`,command('git',['diff','HEAD']));
   for(const arm of (smoke?['B']:['B','A']) as Arm[]) {
-    check();
-    const commit=commits[arm];
-    if(!commit) throw new Error(`Missing commit for arm ${arm}`);
-    const source=`${scratch}/${arm}`;
-    mkdirSync(source);
-    command('git',['archive','--format=tar',`--output=${scratch}/${arm}.tar`,commit]);
-    command('tar',['-xf',`${scratch}/${arm}.tar`,'-C',source]);
-    const tag=`${project}-${arm.toLowerCase()}`;
-    console.log(`${scope}: building ${arm} ${commit}`);
-    // Child output stays in an external file; no server source is changed.
-    try {
-      const log=await exec('docker',['build','--label',`org.opencontainers.image.revision=${commit}`,'-t',tag,source],{maxBuffer:64*1024*1024});
-      writeFileSync(`${output}/build-${arm}.log`,log.stdout+log.stderr);
-    } catch(error) {
-      const log=error as {stdout?:string;stderr?:string};
-      writeFileSync(`${output}/build-${arm}.log`,(log.stdout??'')+(log.stderr??''));
-      throw new Error('Image build failed');
+    const variants=cli.stageHooks ? [...new Set(diagnosticCells.filter(cell=>cell.arm===arm).map(hooked))] : [false];
+    for(const stageHooks of variants) {
+      check();
+      const commit=commits[arm];
+      if(!commit) throw new Error(`Missing commit for arm ${arm}`);
+      const name=sourceName(arm,stageHooks);
+      const source=`${scratch}/${name}`;
+      const archive=`${scratch}/${name}.tar`;
+      mkdirSync(source);
+      if(stageHooks) {
+        try { extractStageArchive(arm,commit,archive,source); }
+        catch { throw new PlacementError(`Pinned stage patch verification or archive apply failed for arm ${arm}`); }
+      } else {
+        command('git',['archive','--format=tar',`--output=${archive}`,commit]);
+        command('tar',['-xf',archive,'-C',source]);
+      }
+      const tag=buildTag(arm,stageHooks);
+      buildTags.push(tag);
+      const labels=['--label',`org.opencontainers.image.revision=${commit}`,
+        ...(stageHooks?['--label',`io.fukulow.load.stage-hooks=${stagePatches[arm].sha256}`]:[])];
+      console.log(`${scope}: building ${name} ${commit}`);
+      try {
+        const log=await exec('docker',['build',...labels,'-t',tag,source],{maxBuffer:64*1024*1024});
+        writeFileSync(`${output}/build-${name}.log`,log.stdout+log.stderr);
+      } catch(error) {
+        const log=error as {stdout?:string;stderr?:string};
+        writeFileSync(`${output}/build-${name}.log`,(log.stdout??'')+(log.stderr??''));
+        throw new Error('Image build failed');
+      }
+      const id=docker('image','inspect','--format','{{.Id}}',tag);
+      if(cli.stageHooks) {
+        const labels=JSON.parse(docker('image','inspect','--format','{{json .Config.Labels}}',id));
+        if(labels?.['io.fukulow.load.stage-hooks']!==(stageHooks?stagePatches[arm].sha256:undefined)) {
+          throw new PlacementError(`Stage hook image label mismatch for arm ${arm}`);
+        }
+      }
+      (stageHooks?hookedImages:images)[arm]=id;
     }
-    images[arm]=docker('image','inspect','--format','{{.Id}}',tag);
   }
   check();
   const k6Base=command('make',['-s','load-image']);
@@ -197,10 +232,16 @@ try {
     throw new Error('Generator image build failed');
   }
   const k6Id=docker('image','inspect','--format','{{.Id}}',k6Tag);
-  save(`${output}/images.json`,{...(diagnostic?diagnosticTags:{scope}),commits,images,k6:k6Tag,k6Base,k6Id});
+  save(`${output}/images.json`,{...(diagnostic?diagnosticTags:{scope}),commits,images,
+    ...(cli.stageHooks?{hookedImages,stagePatches,hookedTags:Object.fromEntries(
+      (Object.keys(hookedImages) as Arm[]).map(arm=>[arm,buildTag(arm,true)]))}:{}),k6:k6Tag,k6Base,k6Id});
   for(const cell of sequence) {
     check();
     const diagnosticCell='id' in cell?cell:undefined;
+    const stageHooks=hooked(diagnosticCell);
+    const stageBuild=stageHooks?commits[cell.arm]:undefined;
+    const image=(stageHooks?hookedImages:images)[cell.arm];
+    if(!image) throw new Error(`Missing image for ${cell.arm}`);
     const id=diagnosticCell?.id??`${cell.scenario}-${cell.pair}-${cell.arm}`;
     const cellStatus=cells.find(row=>row.id===id);
     const diagnosticConfig=diagnosticPlans.get(id);
@@ -208,7 +249,7 @@ try {
     const privateDir=`${scratch}/${id}`;mkdirSync(privateDir,{mode:0o700});
     const env:NodeJS.ProcessEnv={PATH:process.env.PATH,HOME:process.env.HOME,DOCKER_HOST:process.env.DOCKER_HOST,DOCKER_CONTEXT:process.env.DOCKER_CONTEXT,
       LOAD_PROJECT:`${project}-${id.toLowerCase()}`,LOAD_PORT:'18196',LOAD_DB_PASSWORD:randomUUID(),LOAD_APP_PASSWORD:randomUUID(),
-      LOAD_SETUP_TOKEN:randomUUID(),LOAD_APP_IMAGE:images[cell.arm],LOAD_SERVER_SOURCE:`${scratch}/${cell.arm}`,LOAD_SEND_BURST:'10',LOAD_SEND_REFILL_PER_SECOND:'1'};
+      LOAD_SETUP_TOKEN:randomUUID(),LOAD_APP_IMAGE:image,LOAD_SERVER_SOURCE:`${scratch}/${sourceName(cell.arm,stageHooks)}`,LOAD_SEND_BURST:'10',LOAD_SEND_REFILL_PER_SECOND:'1'};
     const override=`${privateDir}/compose.json`;
     const appPlacement=diagnosticContainerOptions(expectedPlacement,'app');
     const dbPlacement=diagnosticContainerOptions(expectedPlacement,'db');
@@ -230,7 +271,7 @@ try {
     const sampleErrorTimes:number[]=[];
     let startMs:number|undefined;
     let result:(Omit<Run,'pair'|'arm'|'scenario'|'smoke'|'reader'> & {lanes:unknown[];continuousReaderComplete:boolean;runMetrics:Record<string,Counts>})|undefined;
-    const telemetry=diagnosticCell&&expectedPlacement?diagnosticTelemetry(dir,cell.arm,env,expectedPlacement):undefined;
+    const telemetry=diagnosticCell&&expectedPlacement?diagnosticTelemetry(dir,cell.arm,env,expectedPlacement,stageBuild):undefined;
     let app:string|undefined,db:string|undefined,launchAt:number|undefined,endAt:number|undefined,workloadEndAt:number|undefined;
     let stdout='',stderr='';
     let stage='stack startup';
@@ -244,6 +285,9 @@ try {
       console.log(`${scope}: starting ${id}`);
       dc('up','-d','--no-build','--wait');check();
       const appId=app=dc('ps','-q','app'),dbId=db=dc('ps','-q','db');
+      if(cli.stageHooks && docker('inspect','--format','{{.Image}}',appId)!==image) {
+        throw new PlacementError('App container image differs from the selected stage-hook variant');
+      }
       if(telemetry) await telemetry.prepare(appId,dbId);
       check();
       stage='fixture seed or preflight';
@@ -307,6 +351,7 @@ try {
         readRate:cell.scenario==='mixed'?settings.readRate:0,signinRate:diagnosticCell.workload==='signin'?settings.signinRate:0},
         timeoutNote:diagnosticTimeoutNotes[cell.arm],
         generator:diagnosticConfig}:{scope,settings,smoke,rehearsal}),harnessCondition:condition,...cell,commit:commits[cell.arm],
+        ...(cli.stageHooks?{stageHooks,stagePatch:stageHooks?stagePatches[cell.arm]:undefined}:{}),
         appImage:docker('inspect','--format','{{.Image}}',appId),dbImage:docker('inspect','--format','{{.Image}}',dbId),
         dbSettings:sql("SELECT name||'='||setting FROM pg_settings WHERE name IN ('max_connections','shared_buffers','statement_timeout','lock_timeout') ORDER BY name"),
         roleSettings:sql("SELECT rolname,rolconfig FROM pg_roles WHERE rolname IN ('fukulow','fukulow_app')"),started:new Date().toISOString()});
@@ -468,7 +513,8 @@ try {
       if(telemetry && diagnosticConfig && cellStatus) {
         const telemetrySummary=await telemetry.finish({app,db,generator:generatorName,stdout,stderr,launchAt,endAt,workloadEndAt,startAt:startMs,
           stepSeconds:diagnosticSettings.seconds,duration:diagnosticConfig.duration,probe:diagnosticConfig.probe!,earlyStop:!!earlyStop}).catch(() => ({
-          appLogs:'not available' as const,stages:summarizeStages(cell.arm),failures:[{source:'Telemetry collection',reason:'Unexpected finalization error'}],
+          appLogs:'not available' as const,stages:stageHooks?unmeasuredStages(cell.arm):summarizeStages(cell.arm),
+          ...(stageHooks?{stageHooks:{status:'invalid',reason:'Unexpected finalization error'}}:{}),failures:[{source:'Telemetry collection',reason:'Unexpected finalization error'}],
           placement:{endProblems:launchAt===undefined?[]:['End placement could not be verified']},
         }));
         if(telemetrySummary.placement.endProblems.length) {
@@ -479,7 +525,7 @@ try {
         }
         cellStatus.telemetryFailures=telemetrySummary.failures.length;
         if(cellStatus.telemetryFailures) console.error(`${scope}: ${id} recorded ${cellStatus.telemetryFailures} telemetry issues`);
-        diagnosticReport={...diagnosticTags,...stageCoverageMetadata,cell:diagnosticCell,commit:commits[cell.arm],status:cellStatus.status,
+        diagnosticReport={...diagnosticTags,...(stageHooks?{stageTelemetryNotes}:stageCoverageMetadata),cell:diagnosticCell,commit:commits[cell.arm],status:cellStatus.status,
           timeoutNote:diagnosticTimeoutNotes[cell.arm],outcomes:placementFailed?undefined:diagnosticOutcome,error:diagnosticError,
           poolAcquireTimeouts:telemetrySummary.appLogs==='not available'?'not available':telemetrySummary.appLogs.poolAcquireTimeouts,
           telemetry:telemetrySummary};
@@ -510,7 +556,7 @@ try {
   try{await removeSampler();}catch{cleanupErrors.push('Final PostgreSQL sampler cleanup failed');}
   if(generatorName){try{removeWorkloadContainer(docker,generatorName);}catch{cleanupErrors.push('Final generator cleanup failed');}}
   if(activeCompose){try{command('docker',[...activeCompose,'down','--volumes','--remove-orphans'],undefined,activeEnv);}catch{cleanupErrors.push('Final Compose cleanup failed');}}
-  for(const arm of ['B','A']) {try{const tag=`${project}-${arm.toLowerCase()}`;if(docker('image','ls','-q',tag))docker('image','rm',tag);}catch{cleanupErrors.push(`${arm}: image cleanup failed`);}}
+  for(const tag of buildTags) {try{if(docker('image','ls','-q',tag))docker('image','rm',tag);}catch{cleanupErrors.push(`${tag}: image cleanup failed`);}}
   try{if(docker('image','ls','-q',k6Tag))docker('image','rm',k6Tag);}catch{cleanupErrors.push('Generator image cleanup failed');}
   rmSync(scratch,{recursive:true,force:true});
   const complete=!failed&&!interrupted&&!cleanupErrors.length&&(diagnostic?cells.every(cell=>cell.status!=='not started'):runs.length===sequence.length);

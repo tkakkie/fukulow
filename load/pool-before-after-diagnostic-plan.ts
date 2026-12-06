@@ -23,6 +23,7 @@ export type DiagnosticCell = {
   pair: number;
   workload: DiagnosticWorkload;
   description: string;
+  stageHooks?: boolean;
   poolSplit?: readonly [number, number, number];
   globalSendPermits?: number;
   appEnvironment?: Readonly<Record<string, string>>;
@@ -55,12 +56,21 @@ export const comparisonSequence: readonly DiagnosticCell[] = [
   })),
 ];
 
+// A mixed is outside the diagnostic workload rule below. A send-only gives
+// the overhead control a full window; the B contrasts retain the early stop.
+export const serverStageSequence: readonly DiagnosticCell[] = [
+  ...[false,true,true,false].map((stageHooks,index) => ({...diagnosticSequence[2],stageHooks,
+    id:`stage-send-A-${stageHooks?'on':'off'}-${index+1}`,pair:index+1})),
+  ...[bSignin,bNoSignin,bNoSignin,bSignin].map((cell,index) => ({...cell,stageHooks:true,
+    id:`stage-${cell.id}-${index+1}`,pair:index+1})),
+];
+
 export const generatorReadbackSeconds = 2;
 export const ubuntuBudget = {prepSeconds:45*60,cooldownSeconds:20*60,
   setupPerCellSeconds:150,cleanupPerCellSeconds:60,limitSeconds:130*60};
 
-export function validateDiagnosticMatrix(cells: readonly DiagnosticCell[], durations: readonly number[], comparison: boolean) {
-  if (cells.length !== (comparison ? 12 : 4) || new Set(cells.map(cell => cell.id)).size !== cells.length ||
+export function validateDiagnosticMatrix(cells: readonly DiagnosticCell[], durations: readonly number[], comparison: boolean, serverStages = false) {
+  if (cells.length !== (serverStages ? 8 : comparison ? 12 : 4) || new Set(cells.map(cell => cell.id)).size !== cells.length ||
       durations.length !== cells.length || durations.some(seconds => seconds !== 71)) {
     throw new Error('Invalid diagnostic cell count, identity or workload duration');
   }
@@ -84,6 +94,12 @@ export function validateDiagnosticMatrix(cells: readonly DiagnosticCell[], durat
         [...aAllocations,...[...aAllocations].reverse()].map(split => split.join('/')).join(','))) {
     throw new Error('Comparison order differs from the counterbalanced matrix');
   }
+  if (serverStages && cells.some((cell,index) => {
+    const expected = serverStageSequence[index];
+    return cell.id !== expected.id || cell.arm !== expected.arm || cell.workload !== expected.workload ||
+      cell.stageHooks !== expected.stageHooks || cell.poolSplit?.join('/') !== expected.poolSplit?.join('/') ||
+      cell.appEnvironment !== undefined;
+  })) throw new Error('Server-stage matrix differs from the mirrored default-pool design');
   const totalSeconds = ubuntuBudget.prepSeconds+ubuntuBudget.cooldownSeconds+durations.reduce((total,seconds) =>
     total+seconds+generatorReadbackSeconds+ubuntuBudget.setupPerCellSeconds+ubuntuBudget.cleanupPerCellSeconds,0);
   if (totalSeconds > ubuntuBudget.limitSeconds) throw new Error('Diagnostic estimate exceeds the Ubuntu time budget');
