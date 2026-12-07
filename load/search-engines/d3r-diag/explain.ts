@@ -8,7 +8,30 @@ export type ExplainNode = {
   'Heap Fetches'?: number; 'Shared Hit Blocks'?: number; 'Shared Read Blocks'?: number;
   'I/O Read Time'?: number; 'Shared I/O Read Time'?: number; Plans?: ExplainNode[];
 };
-export type Explain = {Plan: ExplainNode; 'Execution Time': number; 'Planning Time': number};
+type SharedBuffers = Pick<ExplainNode, 'Shared Hit Blocks' | 'Shared Read Blocks'>;
+export type Explain = {Plan: ExplainNode; Planning?: SharedBuffers; 'Execution Time': number; 'Planning Time': number};
+
+export function relationScanBuffers(node: ExplainNode, relation: string): {read: number; hit: number} | null {
+  const matches = node['Relation Name'] === relation && node['Node Type'].endsWith('Scan');
+  const blocks = matches
+    ? {read: node['Shared Read Blocks'] ?? 0, hit: node['Shared Hit Blocks'] ?? 0} : {read: 0, hit: 0};
+  let found = matches;
+  for (const child of node.Plans ?? []) {
+    if (matches) {
+      // Bitmap index buffers belong to the heap scan. Attached plans are attributed separately.
+      const relationship = child['Parent Relationship'];
+      if (relationship !== 'InitPlan' && relationship !== 'SubPlan') continue;
+      blocks.read -= child['Shared Read Blocks'] ?? 0;
+      blocks.hit -= child['Shared Hit Blocks'] ?? 0;
+    }
+    const scan = relationScanBuffers(child, relation);
+    if (!scan) continue;
+    blocks.read += scan.read;
+    blocks.hit += scan.hit;
+    found = true;
+  }
+  return found ? blocks : null;
+}
 export type Component = 'selection' | 'probeList' | 'driving' | 'probes' | 'messages' | 'rest';
 const lookup = 'message_search_terms_lookup';
 const ms = (node: ExplainNode) => node['Actual Total Time'] === undefined ? null :
