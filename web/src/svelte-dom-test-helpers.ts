@@ -150,6 +150,15 @@ export class MiniEventTarget {
   }
 }
 
+function resetFocusIfRemoved(node: MiniNode): void {
+  const doc = node.ownerDocument
+  if (!doc) return
+  const active = doc.activeElement
+  if (active && active !== doc.body && node.contains(active)) {
+    doc.activeElement = doc.body
+  }
+}
+
 export class MiniNode extends MiniEventTarget {
   readonly nodeType: number
   readonly nodeName: string
@@ -216,7 +225,10 @@ export class MiniNode extends MiniEventTarget {
   }
 
   set textContent(value: string) {
-    for (const c of this.childNodes) c.parentNode = null
+    for (const c of this.childNodes) {
+      c.parentNode = null
+      resetFocusIfRemoved(c)
+    }
     this.childNodes = []
     if (value !== '' && this.ownerDocument) {
       this.appendChild(this.ownerDocument.createTextNode(value))
@@ -268,6 +280,7 @@ export class MiniNode extends MiniEventTarget {
     if (idx !== -1) {
       this.childNodes.splice(idx, 1)
       child.parentNode = null
+      resetFocusIfRemoved(child)
     }
     return child
   }
@@ -579,7 +592,10 @@ export class MiniElement extends MiniNode {
 
   set innerHTML(html: string) {
     const target = this.tagName === 'TEMPLATE' ? this.content : this
-    for (const c of target.childNodes) c.parentNode = null
+    for (const c of target.childNodes) {
+      c.parentNode = null
+      resetFocusIfRemoved(c)
+    }
     target.childNodes = []
     if (!html || !this.ownerDocument) return
     const ast = parse(html, { modern: true })
