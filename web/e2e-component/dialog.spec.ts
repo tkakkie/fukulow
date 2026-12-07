@@ -2,9 +2,15 @@ import { expect, test } from '@playwright/test'
 
 type DialogTestWindow = {
   __closeAndReopenPrimary: () => void
+  __closeReopenRemoveACloseFocusB: () => void
+  __closeFocusBReopenClose: () => void
   __replacePrimaryState: (title: string) => void
   __removeRemovableOpener: () => void
   __unmountUpperDialog: () => void
+  __hideUpperOpener: () => void
+  __openStackABC: () => void
+  __unmountStackC: () => void
+  __closeAndUnmountPrimary: () => void
 }
 
 function getActiveTestIdOrTag() {
@@ -187,4 +193,117 @@ test('case 4: ordinary close restores opener, removed opener uses fallback, Esca
   await page.keyboard.press('Escape')
   await expect(modalDialog).toHaveCount(0)
   await expect.poll(() => page.evaluate(getActiveTestIdOrTag)).toBe('fallback-btn')
+})
+
+test('case 5: unmounting top modal returns focus to next modal in showModal() order, not DOM order (#1472)', async ({
+  page,
+}) => {
+  await page.goto('/e2e-component/dialog.html')
+
+  // DOM order is B, A, C; open order is A, B, C so B is the active modal under C.
+  await page.evaluate(() => {
+    ;(window as unknown as DialogTestWindow).__openStackABC()
+  })
+
+  const dialogB = page.getByRole('dialog', { name: 'スタックB', exact: true })
+  const dialogC = page.getByRole('dialog', { name: 'スタックC', exact: true })
+  await expect(page.locator('dialog:modal')).toHaveCount(3)
+  await expect(dialogC.getByRole('button', { name: '閉じる', exact: true })).toBeFocused()
+
+  await page.evaluate(() => {
+    ;(window as unknown as DialogTestWindow).__unmountStackC()
+  })
+
+  await expect(dialogC).toHaveCount(0)
+  await expect(page.locator('dialog:modal')).toHaveCount(2)
+  await expect(dialogB).toBeVisible()
+  await expect.poll(() => page.evaluate(getActiveTestIdOrTag)).toBe('stack-b-btn')
+})
+
+test('case 6: unmounting top modal skips hidden opener and focuses a visible control in lower modal (#1472)', async ({
+  page,
+}) => {
+  await page.goto('/e2e-component/dialog.html')
+
+  await page.getByTestId('lower-opener-btn').click()
+  const upperOpener = page.getByTestId('upper-opener-btn')
+  await expect(upperOpener).toBeFocused()
+  await upperOpener.click()
+
+  const upperDialog = page.getByRole('dialog', { name: '上のダイアログ', exact: true })
+  await expect(upperDialog).toBeVisible()
+  await expect(page.locator('dialog:modal')).toHaveCount(2)
+
+  // Hide the opener inside the lower dialog before unmounting the top dialog.
+  await page.evaluate(() => {
+    const w = window as unknown as DialogTestWindow
+    w.__hideUpperOpener()
+    w.__unmountUpperDialog()
+  })
+
+  await expect(upperDialog).toHaveCount(0)
+  await expect(page.locator('dialog:modal')).toHaveCount(1)
+  await expect.poll(() => page.evaluate(getActiveTestIdOrTag)).toBe('lower-visible-btn')
+})
+
+test('case 7: deferred restore does not steal focus moved to B after close, reopen, remove A, close (#1472)', async ({
+  page,
+}) => {
+  await page.goto('/e2e-component/dialog.html')
+
+  const removableOpener = page.getByTestId('removable-opener-btn')
+  await removableOpener.focus()
+  await removableOpener.click()
+  await expect(page.locator('dialog:modal')).toHaveCount(1)
+  await expect(page.getByTestId('primary-input')).toBeFocused()
+
+  await page.evaluate(() => {
+    ;(window as unknown as DialogTestWindow).__closeReopenRemoveACloseFocusB()
+  })
+
+  await expect(page.locator('dialog:modal')).toHaveCount(0)
+  await expect(removableOpener).toHaveCount(0)
+  // Wait a frame to ensure all deferred microtasks/ticks have settled.
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(r)))
+  await expect.poll(() => page.evaluate(getActiveTestIdOrTag)).toBe('other-btn')
+})
+
+test('case 8: latest close owns deferred restore across close, focus B, reopen, close (#1472)', async ({
+  page,
+}) => {
+  await page.goto('/e2e-component/dialog.html')
+
+  const opener = page.getByTestId('opener-btn')
+  await opener.focus()
+  await opener.click()
+  await expect(page.locator('dialog:modal')).toHaveCount(1)
+  await expect(page.getByTestId('primary-input')).toBeFocused()
+
+  await page.evaluate(() => {
+    ;(window as unknown as DialogTestWindow).__closeFocusBReopenClose()
+  })
+
+  await expect(page.locator('dialog:modal')).toHaveCount(0)
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(r)))
+  await expect.poll(() => page.evaluate(getActiveTestIdOrTag)).toBe('other-btn')
+})
+
+test('case 9: closing and unmounting Dialog in the same task still restores focus to opener (#1472)', async ({
+  page,
+}) => {
+  await page.goto('/e2e-component/dialog.html')
+
+  const opener = page.getByTestId('opener-btn')
+  await opener.focus()
+  await opener.click()
+  await expect(page.locator('dialog:modal')).toHaveCount(1)
+  await expect(page.getByTestId('primary-input')).toBeFocused()
+
+  await page.evaluate(() => {
+    ;(window as unknown as DialogTestWindow).__closeAndUnmountPrimary()
+  })
+
+  await expect(page.locator('dialog:modal')).toHaveCount(0)
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(r)))
+  await expect.poll(() => page.evaluate(getActiveTestIdOrTag)).toBe('opener-btn')
 })

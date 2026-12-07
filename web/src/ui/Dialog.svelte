@@ -1,3 +1,26 @@
+<script module lang="ts">
+  const openModalStack: HTMLDialogElement[] = []
+
+  function pushOpenModal(el: HTMLDialogElement) {
+    removeOpenModal(el)
+    openModalStack.push(el)
+  }
+
+  function removeOpenModal(el: HTMLDialogElement | null) {
+    if (!el) return
+    const idx = openModalStack.indexOf(el)
+    if (idx !== -1) openModalStack.splice(idx, 1)
+  }
+
+  function getTopOpenModal(): HTMLDialogElement | null {
+    for (let i = openModalStack.length - 1; i >= 0; i--) {
+      const el = openModalStack[i]
+      if (el.isConnected && el.open) return el
+    }
+    return null
+  }
+</script>
+
 <script lang="ts">
   import { tick, untrack, type Snippet } from 'svelte'
   import { isImeComposing, shouldCloseOnEscape } from '../composer-keys'
@@ -61,13 +84,38 @@
 
   let dialogEl = $state<HTMLDialogElement | null>(null)
   let openEl: HTMLDialogElement | null = null
-  let wasOpen = false
   let openerEl: FocusableTarget | null = null
-  let pendingRestoreOpener: FocusableTarget | null = null
+  let pendingRestore: { opener: FocusableTarget | null } | null = null
 
   function getFocusableControls(root: ParentNode | null = dialogEl): HTMLElement[] {
     if (!root) return []
     return Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR))
+  }
+
+  function isFocusLost(): boolean {
+    if (typeof document === 'undefined') return false
+    const active = document.activeElement
+    return !active || active.isConnected === false || active === document.body || active === document.documentElement
+  }
+
+  function focusFirstAvailable(candidates: readonly (HTMLElement | null)[]): boolean {
+    for (const el of candidates) {
+      if (!el || !el.isConnected) continue
+      if ('disabled' in el && (el as HTMLButtonElement).disabled) continue
+      el.focus()
+      if (document.activeElement === el) return true
+    }
+    return false
+  }
+
+  function closeOpenEl(): HTMLDialogElement | null {
+    const el = openEl
+    openEl = null
+    if (el) {
+      if (el.open) el.close()
+      removeOpenModal(el)
+    }
+    return el
   }
 
   $effect(() => {
@@ -75,42 +123,36 @@
     const el = dialogEl
     untrack(() => {
       if (currentlyOpen && el) {
-        if (!wasOpen) {
-          wasOpen = true
+        if (!openEl) {
           openEl = el
           const active = typeof document !== 'undefined' ? document.activeElement : null
           const capturedOpener =
             active instanceof HTMLElement && active !== document.body && active !== document.documentElement
               ? active
               : null
-          openerEl = capturedOpener ?? pendingRestoreOpener
-          pendingRestoreOpener = null
+          openerEl = capturedOpener ?? pendingRestore?.opener ?? null
+          pendingRestore = null
           if (!el.open) {
             el.showModal()
           }
+          pushOpenModal(el)
           void tick().then(() => {
             if (!open || !dialogEl) return
             focusDialogOnOpen(getFocusableControls(), dialogEl)
           })
         }
-      } else if (!currentlyOpen && wasOpen) {
-        wasOpen = false
-        if (openEl?.open) {
-          openEl.close()
-        }
-        openEl = null
+      } else if (!currentlyOpen && openEl) {
+        closeOpenEl()
         const opener = openerEl
         openerEl = null
-        pendingRestoreOpener = opener
+        const fallback = returnFocusFallback
+        const restore = { opener }
+        pendingRestore = restore
         void tick().then(() => {
-          if (open) return
-          if (pendingRestoreOpener === opener) {
-            pendingRestoreOpener = null
-          }
-          const active = typeof document !== 'undefined' ? document.activeElement : null
-          const focusResetToBody = !active || active === document.body || active === document.documentElement
-          if (focusResetToBody || (opener && 'isConnected' in opener && opener.isConnected === false)) {
-            restoreFocusAfterDialogClose(opener, returnFocusFallback)
+          if (openEl || pendingRestore !== restore) return
+          pendingRestore = null
+          if (isFocusLost()) {
+            restoreFocusAfterDialogClose(opener, fallback)
           }
         })
       }
@@ -119,29 +161,16 @@
 
   // Close the native dialog only if the component unmounts while open; never on effect re-runs.
   $effect(() => () => {
-    const closingWhileOpen = wasOpen
-    wasOpen = false
-    if (openEl?.open) {
-      openEl.close()
-    }
-    openEl = null
+    const closedEl = closeOpenEl()
     const opener = openerEl
     openerEl = null
-    pendingRestoreOpener = null
-    if (!closingWhileOpen) return
+    if (!closedEl) return
     void tick().then(() => {
-      if (typeof document === 'undefined') return
-      const active = document.activeElement
-      const focusResetToBody = !active || active === document.body || active === document.documentElement
-      if (!focusResetToBody) return
-      const openModals = document.querySelectorAll<HTMLDialogElement>('dialog:modal')
-      const lowerModal = openModals.length > 0 ? openModals[openModals.length - 1] : null
+      if (!isFocusLost()) return
+      const lowerModal = getTopOpenModal()
       if (!lowerModal) return
       const openerInLower = opener instanceof HTMLElement && lowerModal.contains(opener) ? opener : null
-      const candidates = openerInLower
-        ? [openerInLower, ...getFocusableControls(lowerModal)]
-        : getFocusableControls(lowerModal)
-      focusDialogOnOpen(candidates, lowerModal)
+      focusFirstAvailable([openerInLower, ...getFocusableControls(lowerModal), lowerModal])
     })
   })
 
