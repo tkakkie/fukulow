@@ -30,12 +30,22 @@ test('the completed preflight receipt binds the same artifact without importing 
   const {preflightInput} = await import('./session.ts');
   const dir = mkdtempSync(join(tmpdir(), 'stage-w-preflight-'));
   try {
-    const binding = {revision: 'commit', image: 'image', fixture: 'fixture', stageS: 'stageS'};
+    const binding = {revision: 'commit', image: 'image', fixture: 'fixture', stageS: 'stageS', walBudget: 2_000_000_000};
     const path = join(dir, 'preflight.json');
     const receipt = {binding, preflight: preflightPlan};
-    writeFileSync(path, JSON.stringify(receipt));
+    const raw = JSON.stringify(receipt);
+    writeFileSync(path, raw);
+    const status = join(dir, 'status.json');
+    assert.throws(() => preflightInput(path, binding), /completed preflight/);
+    writeFileSync(status, JSON.stringify({label: 'NOT EVIDENCE', status: 'INVALID'}));
+    assert.throws(() => preflightInput(path, binding), /completed preflight/);
+    const completed = {label: 'NOT EVIDENCE', status: 'timed preflight completed'};
+    writeFileSync(status, JSON.stringify({...completed, receiptSha256: '0'.repeat(64)}));
+    assert.throws(() => preflightInput(path, binding), /completed preflight/);
+    writeFileSync(status, JSON.stringify({...completed, receiptSha256: createHash('sha256').update(raw).digest('hex')}));
     assert.equal(preflightInput(path, binding), undefined);
     assert.throws(() => preflightInput(path, {...binding, fixture: 'other'}), /completed preflight/);
+    assert.throws(() => preflightInput(path, {...binding, walBudget: binding.walBudget + 1}), /completed preflight/);
     writeFileSync(path, JSON.stringify({...receipt, preflight: {...preflightPlan, windows: preflightPlan.windows.slice(1)}}));
     assert.throws(() => preflightInput(path, binding), /completed preflight/);
     writeFileSync(path, JSON.stringify({...receipt, windows: [{p99: 100}]}));

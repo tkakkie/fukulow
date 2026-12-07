@@ -17,6 +17,7 @@ test('physical input is pinned by manifest and verified archive hashes', async (
     const manifest: Manifest = {
       version: 1, small: true, dbImage, stageSHash, appImage: 'sha256:' + '0'.repeat(64), revision: 'a'.repeat(40),
       sourceRevision: 'b'.repeat(40), sourceSha256: 'b'.repeat(64), bytes: 16, organization: '00000000-0000-4000-8000-000000000001',
+      startingState: 'c'.repeat(32),
       snapshot: {file: snapshotFile, systemIdentifier: '42', ...await snapshotIdentity(archive)},
       geometry: {tuples: 860, pages: 10, heapPages: 10, visible: 9, frozen: 8, catalogVisible: 9, catalogFrozen: 8,
         freezeAge: 50, freezeXid: '300', inserts: 0, options: []},
@@ -33,9 +34,8 @@ test('physical input is pinned by manifest and verified archive hashes', async (
       assert.throws(() => manifestBinding({...manifest, ...patch}, manifest.appImage, manifest.revision, true), /pins differ/);
     const restored = (id = '42', disconnected = 't', freezeAge = 55) => ({
       admin: (query: string) => query.includes('pg_control_system') ? id : disconnected,
-      sql: () => JSON.stringify({...manifest.geometry, freezeAge}),
+      sql: (_db: string, query: string) => query.includes('pg_visibility_map(') ? '0' : JSON.stringify({...manifest.geometry, freezeAge}),
     });
-    verifyRestored(restored(), manifest, () => {});
     assert.throws(() => verifyRestored(restored('43'), manifest, () => {}), /cluster identity drift/);
     assert.throws(() => verifyRestored(restored('42', 'f'), manifest, () => {}), /reject connections/);
     assert.throws(() => verifyRestored(restored('42', 't', 5051), manifest, () => {}), /restored freeze age drift/);

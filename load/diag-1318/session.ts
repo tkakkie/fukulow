@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { checkWindow, compare, needsD1b, type Result } from './judge.ts';
 import { preflightPlan, schedule, type Rate, type Window } from './plan.ts';
 
@@ -41,7 +42,13 @@ export function sessionInput(path: string, sha: string, binding: Binding): Resul
   return result.windows;
 }
 
-export function preflightInput(path: string, binding: Binding) {
-  const receipt = JSON.parse(readFileSync(path, 'utf8'));
-  assert.deepEqual(receipt, {binding, preflight: preflightPlan}, 'completed preflight receipt for these Stage W inputs required');
+export function preflightInput(path: string, binding: Binding & {walBudget: number}) {
+  const raw = readFileSync(path);
+  const required = 'completed preflight receipt for these Stage W inputs required';
+  assert.deepEqual(JSON.parse(raw.toString('utf8')), {binding, preflight: preflightPlan}, required);
+  const statusPath = join(dirname(path), 'status.json');
+  assert.ok(existsSync(statusPath), required);
+  assert.deepEqual(JSON.parse(readFileSync(statusPath, 'utf8')), {
+    label: 'NOT EVIDENCE', status: 'timed preflight completed', receiptSha256: createHash('sha256').update(raw).digest('hex'),
+  }, required);
 }

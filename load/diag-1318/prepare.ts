@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fixtureSize } from '../diag-621/w1-fixture/build.ts';
 import type { fixtureInput } from './fixture.ts';
+import { searchChannels } from './fixture-state.ts';
 
 type Sql = (text: string) => string;
 const file = (name: string) => readFileSync(new URL(name, import.meta.url), 'utf8');
@@ -34,9 +35,7 @@ export function zones(size: ReturnType<typeof fixtureSize>) {
 
 export function prepareData(sql: Sql, fixture: Awaited<ReturnType<typeof fixtureInput>>, record: (data: unknown) => void) {
   assert.equal(sql(`SELECT count(*) FROM messages;`), String(fixture.messages), 'W1 Message count mismatch');
-  assert.deepEqual(JSON.parse(sql(`SELECT json_agg(c.id ORDER BY md5(c.id::text))
-    FROM repro_channels r JOIN channels c ON c.id=r.id AND c.organization_id='${fixture.organization}'
-    WHERE r.in_scope;`)), fixture.channels, 'W1 Search scope mismatch');
+  assert.deepEqual(searchChannels(sql, fixture.organization), fixture.channels, 'W1 Search scope mismatch');
   const {middleFirst, tailFirst, churnLast} = zones(fixture.size);
   const variables = Object.entries({middle_first: middleFirst, tail_first: tailFirst, churn_last: churnLast})
     .map(([key, value]) => '\\set ' + key + ' ' + churnId(value)).join('\n');

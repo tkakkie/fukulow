@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { command, docker } from '../slice5/stack.ts';
 import { writeBodies } from './bodies.ts';
 import { expectedDatabaseBytes, fixtureInput } from './fixture.ts';
+import { startingState } from './fixture-state.ts';
 import { diskHeadroom, startHost } from './host.ts';
 import { compare, decide, type Result } from './judge.ts';
 import { ownership, refuseLeftovers } from './ownership.ts';
@@ -100,12 +102,13 @@ async function main(args: string[]) {
       prepareData(query => source.sql(template, query), fixture, facts => save('term-reload.json', facts));
       const geometry = readGeometry(source, template, fixture.small, row => save('prepared-geometry.json', row));
       checkZonePlacement(query => source.sql(template, query), geometry, row => save('term-zones.json', row));
+      const state = startingState(query => source.sql(template, query), fixture.organization);
       const probe = join(out, 'comparability');
       mkdirSync(probe, {mode: 0o700});
       // Prevent new template clients while the app probe uses a disposable clone.
       source.admin(`ALTER DATABASE ${template} ALLOW_CONNECTIONS false;`);
       const search = await qualify(source, probe, controller.signal, fixture, geometry, facts => save('search-comparability.json', facts));
-      const manifest = await capture(out, source, resources, fixture, app, revision, geometry, search, controller.signal);
+      const manifest = await capture(out, source, resources, fixture, app, revision, geometry, search, state, controller.signal);
       await resources.close();
       resources = ownership(checkClaim);
       const restored = await createStack(resources, out, app, verify, 0, controller.signal, false);
@@ -121,9 +124,10 @@ async function main(args: string[]) {
     const fixture = await physicalInput(path, sha, app, revision);
     const {manifest} = fixture;
     const binding = {revision, image: app, fixture: fixture.sha256, stageS: stageSHash};
+    const preflightBinding = {...binding, walBudget};
     const windows: Result[] = opt.resume ? sessionInput(opt.resume, opt['resume-sha256']!, binding) : [];
     if (mode === 'run') {
-      preflightInput(opt['preflight-receipt']!, binding);
+      preflightInput(opt['preflight-receipt']!, preflightBinding);
       selectRate(pending(windows).left, rate);
     }
     const required = Math.ceil(2.5 * manifest.bytes + 50_000_000_000 + walBudget);
@@ -149,7 +153,6 @@ async function main(args: string[]) {
     };
     if (mode === 'preflight') {
       await runPreflight(execute);
-      summary = {label, status: 'timed preflight completed'};
     } else {
       assert.ok(stageS);
       for (const window of selectRate(pending(windows).left, rate)) windows.push(await execute(window, seconds[window.rate]));
@@ -169,7 +172,12 @@ async function main(args: string[]) {
     }
     await resources.close();
     resources = undefined;
-    if (mode === 'preflight') save('preflight.json', {binding, preflight: preflightPlan});
+    if (mode === 'preflight') {
+      controller.signal.throwIfAborted();
+      const receipt = JSON.stringify({binding: preflightBinding, preflight: preflightPlan}, null, 2) + '\n';
+      writeFileSync(join(out, 'preflight.json'), receipt, {flag: 'wx'});
+      summary = {label, status: 'timed preflight completed', receiptSha256: createHash('sha256').update(receipt).digest('hex')};
+    }
     if (report) save('report.json', report);
     if (checkpoint) save('windows.json', checkpoint);
     save('status.json', summary);

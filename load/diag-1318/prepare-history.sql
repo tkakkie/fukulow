@@ -31,6 +31,17 @@ SELECT organization_id, channel_id, '00000000-0000-0000-0000-000000000000'::uuid
 FROM messages m CROSS JOIN LATERAL (VALUES ('00000000-0000-0000-0000-000000000000'::uuid), (m.sender)) v(member_id)
 WHERE NOT m.deleted GROUP BY 1, 2, 3, 4;
 
+-- W1 loaded Members and Channels with grant triggers disabled. Use the access
+-- cutover baseline. The ordinal trigger reads the rebuilt append totals.
+INSERT INTO channel_read_positions (organization_id, channel_id, member_id, membership_revision, initial_seq, read_seq)
+SELECT c.organization_id, c.id, u.id, u.membership_revision, COALESCE(s.seq, 0), COALESCE(s.seq, 0)
+FROM channels c JOIN users u ON u.organization_id = c.organization_id AND u.deactivated_at IS NULL
+LEFT JOIN channel_message_sequences s ON (s.organization_id, s.channel_id) = (c.organization_id, c.id)
+WHERE (c.visibility = 'public' AND u.role <> 'guest') OR EXISTS (
+  SELECT FROM channel_members cm WHERE (cm.organization_id, cm.channel_id, cm.member_id, cm.membership_revision)
+    = (c.organization_id, c.id, u.id, u.membership_revision)
+);
+
 DO $$ BEGIN
   IF EXISTS (SELECT FROM organizations o CROSS JOIN LATERAL message_counts_check(o.organization_id)) THEN
     RAISE EXCEPTION 'W1 Unread totals mismatch';

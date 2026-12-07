@@ -12,7 +12,8 @@ import { formatHostBusy } from '../launcher/host-busy.ts';
 import { launcherClaim } from '../slice5/ubuntu-options.ts';
 import { snapshotIdentity } from '../search-engines/d3r/snapshot.ts';
 import { sendChannels } from './fixture.ts';
-import { checkZonePlacement } from './geometry.ts';
+import { startingState } from './fixture-state.ts';
+import { checkZonePlacement, geometrySql } from './geometry.ts';
 import { capture, readGeometry, restoreData, verifyRestored } from './physical-fixture.ts';
 import { churnId, prepareData, zones } from './prepare.ts';
 import { qualify } from './qualify.ts';
@@ -20,7 +21,7 @@ import { ownership } from './ownership.ts';
 import { assertRestoredCluster, createStack, template } from './stack.ts';
 
 const image = process.env.STAGE_W_LOCAL_APP;
-test('small PG18 W1 restores through real migrations, sends, and preserves three zones through a backup and clone', {skip: !image}, async () => {
+test('small PG18 W1 restores through real migrations, sends, and preserves three zones through a backup and clone', {skip: !image}, async t => {
   const out = mkdtempSync(join(tmpdir(), 'stage-w-sql-'));
   const job = 'small-' + randomUUID();
   const marker = join(out, 'HOST-BUSY');
@@ -53,6 +54,15 @@ test('small PG18 W1 restores through real migrations, sends, and preserves three
     const searchIdentity = (run: (q: string) => string) => run(`SELECT md5(string_agg(
       (organization_id, channel_id, id, created_at, body, deleted)::text, '' ORDER BY created_at DESC, id DESC)) FROM messages;`);
     const identity = searchIdentity(sql);
+    const deletedTerms = (run: (q: string) => string) => run(`SELECT jsonb_build_array(
+      (SELECT count(*) FROM messages WHERE deleted AND id < '${churnId(1)}' AND body NOT LIKE 'tie%'),
+      (SELECT count(*) FROM message_search_terms t JOIN messages m ON (m.organization_id, m.id) = (t.organization_id, t.message_id)
+        WHERE m.deleted AND m.body NOT LIKE 'tie%'),
+      (SELECT count(*) FROM message_search_terms t JOIN messages m ON (m.organization_id, m.id) = (t.organization_id, t.message_id)
+        WHERE m.deleted AND m.body LIKE 'tie%'));`);
+    const deleted = JSON.parse(deletedTerms(sql));
+    assert.deepEqual(deleted.slice(0, 2), [20, 0]);
+    assert.ok(deleted[2] > 0);
     const ties = sql("SELECT string_agg(quote_literal(id), ',') FROM messages WHERE seq > 100000;");
     await owner.close();
 
@@ -64,6 +74,7 @@ test('small PG18 W1 restores through real migrations, sends, and preserves three
     assert.throws(() => sendChannels(prep, organization), /Channel history/);
     prepareData(prep, fixture, () => {});
     assert.equal(searchIdentity(prep), identity);
+    assert.deepEqual(JSON.parse(deletedTerms(prep)), deleted);
     assert.equal(prep(`SELECT count(*) FROM message_counts_check('${organization}')`), '0');
     const channels = sendChannels(prep, organization);
     const anchors = anchorFingerprints(prep, fixture, commit);
@@ -82,16 +93,35 @@ test('small PG18 W1 restores through real migrations, sends, and preserves three
       FROM message_search_terms t JOIN messages m
         ON (m.organization_id, m.id) = (t.organization_id, t.message_id)
     ) ordered WHERE ctid <= previous;`), '0');
+    const state = startingState(prep, organization);
     prepared.admin(`ALTER DATABASE ${template} ALLOW_CONNECTIONS false;`);
     const probe = join(out, 'probe');
     mkdirSync(probe);
     const search = await qualify(prepared, probe, signal, fixture, geometry, () => {});
-    const manifest = await capture(out, prepared, owner, fixture, image!, fixture.commit, geometry, search, signal);
+    const manifest = await capture(out, prepared, owner, fixture, image!, fixture.commit, geometry, search, state, signal);
     await owner.close();
 
     owner = ownership(claim);
     const restored = await createStack(owner, out, image!, () => {}, 0, signal, false, []);
     verifyRestored(restored, manifest, () => {});
+    const first = channels[0];
+    await t.test('trial restore rejects Message, Channel, Unread and Search index drift', () => {
+      const corruptions = [
+        [`SET session_replication_role=replica; UPDATE messages SET body=body || 'x' WHERE channel_id='${first}';`, /starting state/],
+        [`UPDATE channels SET name=name || 'x' WHERE id='${first}';`, /starting state/],
+        [`DELETE FROM channel_read_positions WHERE channel_id='${first}';`, /starting state/],
+        [`UPDATE message_append_counts SET appended=appended+1 WHERE channel_id='${first}';`, /Unread totals/],
+        [`ALTER INDEX message_search_terms_lookup RENAME TO moved_lookup;`, /Search lookup/],
+        [`DELETE FROM message_search_terms WHERE ctid='(${geometry.visible},1)';`, /Search tail/],
+      ] as const;
+      for (const [corrupt, error] of corruptions) {
+        assert.throws(() => verifyRestored({...restored, sql: (db, query) => {
+          // Each connection sees only the injected change, leaving the next case pristine.
+          return restored.sql(db, `BEGIN; ${corrupt} ${query};\nROLLBACK;`);
+        }}, manifest, () => {}), error);
+        assert.equal(restored.admin(`SELECT datallowconn FROM pg_database WHERE datname='${template}';`), 'f');
+      }
+    });
     restored.retainWal();
     assert.throws(() => assertRestoredCluster(restored.admin), /slots or stale settings/);
     restored.releaseWal();
@@ -104,6 +134,30 @@ test('small PG18 W1 restores through real migrations, sends, and preserves three
     readGeometry(restored, clone, true, () => {}, geometry);
     const run = (query: string) => restored.sql(clone, query);
     const channel = channels[0];
+    await t.test('a W1 Member with no reads sees the next Send as Unread', () => {
+      const reader = '00000000-0000-4000-8000-00000000044d';
+      const sender = '00000000-0000-4000-8000-00000000044e';
+      const counts = readFileSync(new URL('../../server/src/messages/unread/counts.rs', import.meta.url), 'utf8')
+        .split('const LIST_COUNTS_SQL: &str = r#"')[1].split('"#;')[0];
+      const unread = `PREPARE list_counts(uuid, uuid, bigint, uuid[]) AS ${counts};
+        EXECUTE list_counts('${organization}', '${reader}', 0, ARRAY['${channel}']::uuid[]);`;
+      const read = (result: string) => result.split('|')[5];
+      assert.equal(read(run(unread)), '0');
+      assert.equal(read(run(`BEGIN;
+        WITH next AS (UPDATE channel_message_sequences SET seq=seq+1 WHERE organization_id='${organization}' AND channel_id='${channel}' RETURNING seq)
+        INSERT INTO messages(organization_id,id,channel_id,seq,sender,client_message_id,body,version,send_digest)
+          SELECT '${organization}',gen_random_uuid(),'${channel}',seq,'${sender}',gen_random_uuid(),'test',seq,sha256('test'::bytea) FROM next;
+        ${unread}
+        ROLLBACK;`)), '1');
+    });
+    await t.test('the clone gate rejects a noncontiguous VM with matching aggregate geometry', () => {
+      run(`UPDATE message_search_terms SET term=term WHERE ctid='(0,1)';
+        ANALYZE message_search_terms;`);
+      const drifted = JSON.parse(run(geometrySql));
+      assert.ok(Number(run(`SELECT count(*) FROM pg_visibility_map('message_search_terms')
+        WHERE all_visible <> (blkno < ${drifted.visible}) OR all_frozen <> (blkno < ${drifted.frozen});`)) > 0);
+      assert.throws(() => readGeometry(restored, clone, true, () => {}, drifted), /outside the registered/);
+    });
     run(`UPDATE channel_message_sequences SET seq=seq+1 WHERE organization_id='${organization}' AND channel_id='${channel}';`);
     assert.throws(() => sendChannels(run, organization), /Channel history/);
     run(`INSERT INTO channel_log (organization_id, channel_id, event_seq, kind, message_id, sender, operation_id, destination_topic_id)

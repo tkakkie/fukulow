@@ -6,6 +6,7 @@ import { docker } from '../slice5/stack.ts';
 import { writeBodies } from './bodies.ts';
 import { anchorFingerprints, checkSearchEvidence, lookupDefinition, termProfile } from './comparability.ts';
 import { type fixtureInput } from './fixture.ts';
+import { tailProfile } from './fixture-state.ts';
 import type { Geometry } from './geometry.ts';
 import { zones } from './prepare.ts';
 import { onClone } from './window.ts';
@@ -24,9 +25,7 @@ export async function qualify(stack: Parameters<typeof onClone>[0]['stack'], dir
     const stageSTail = termProfile(sql, `SELECT i AS message_id, term
       FROM generate_series(${churnLast + 1}, ${churnLast + size.churnBatchSize}) i
       CROSS JOIN LATERAL fukulow_search_terms(repro_body(5000000 + i)) term`);
-    // Preparation verified that the clone's nonvisible pages start at geometry.visible.
-    const tail = termProfile(sql, `SELECT t.message_id, t.term FROM message_search_terms t
-      WHERE t.ctid >= '(${geometry.visible},0)'::tid`);
+    const tail = tailProfile(sql, geometry.visible);
     save({index, lookupBytes, anchors, tail, stageSTail});
     const {file} = await writeBodies(dir, small ? 1 : 1_000);
     const bodies: string[] = JSON.parse(readFileSync(file, 'utf8'));

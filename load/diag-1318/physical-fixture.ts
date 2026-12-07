@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import { snapshotFile, stageSnapshot } from '../search-engines/d3r/snapshot.ts';
 import { command } from '../slice5/stack.ts';
 import { uuid, type fixtureInput } from './fixture.ts';
-import { type Geometry, checkGeometry, geometrySql } from './geometry.ts';
+import { type Geometry, checkGeometry, checkZonePlacement, geometrySql } from './geometry.ts';
+import { startingState, verifyRestoredSearch } from './fixture-state.ts';
 import { type SearchEvidence, checkSearchEvidence } from './comparability.ts';
 import { stageSHash } from './plan.ts';
 import { restoreList } from './prepare.ts';
@@ -20,7 +21,7 @@ const digest = /^[a-f0-9]{64}$/;
 const manifestFile = 'fixture-manifest.json';
 export type Manifest = {
   version: 1; dbImage: string; appImage: string; revision: string; sourceRevision: string; sourceSha256: string; stageSHash: string;
-  small: boolean; organization: string; bytes: number; geometry: Geometry; search: SearchEvidence;
+  small: boolean; organization: string; bytes: number; geometry: Geometry; search: SearchEvidence; startingState: string;
   snapshot: Awaited<ReturnType<typeof preserveSnapshot>>;
 };
 
@@ -55,11 +56,13 @@ export function readGeometry(stack: Pick<Stack, 'sql'>, database: string, small:
   const row: Geometry = JSON.parse(stack.sql(database, geometrySql));
   record(row);
   checkGeometry(row, small, baseline);
+  // pg_visibility_map reads VM bits without scanning the term heap.
+  if (baseline) checkZonePlacement(query => stack.sql(database, query), row, () => {});
   return row;
 }
 
 export async function capture(out: string, stack: Stack, resources: Owner, fixture: Awaited<ReturnType<typeof fixtureInput>>,
-  appImage: string, revision: string, geometry: Geometry, search: SearchEvidence, signal: AbortSignal): Promise<Manifest> {
+  appImage: string, revision: string, geometry: Geometry, search: SearchEvidence, state: string, signal: AbortSignal): Promise<Manifest> {
   signal.throwIfAborted();
   resources.assertOwned('container', stack.db);
   stack.admin(`ALTER DATABASE ${template} ALLOW_CONNECTIONS false;
@@ -68,7 +71,7 @@ export async function capture(out: string, stack: Stack, resources: Owner, fixtu
     CHECKPOINT;`);
   const snapshot = await preserveSnapshot(stack.db, out, systemIdentifier(stack), signal);
   return {version: 1, dbImage, appImage, revision, sourceRevision: fixture.commit, sourceSha256: fixture.sha256,
-    stageSHash, small: fixture.small, organization: fixture.organization, bytes: stack.bytes, geometry, search, snapshot};
+    stageSHash, small: fixture.small, organization: fixture.organization, bytes: stack.bytes, geometry, search, startingState: state, snapshot};
 }
 
 export function manifestBinding(record: Manifest, appImage: string, revision: string, small: boolean) {
@@ -78,6 +81,7 @@ export function manifestBinding(record: Manifest, appImage: string, revision: st
   assert.match(record.sourceRevision, /^[a-f0-9]{40}$/);
   assert.match(record.sourceSha256, digest);
   assert.match(record.organization, uuid);
+  assert.match(record.startingState, /^[a-f0-9]{32}$/);
   assert.ok(record.snapshot.file === snapshotFile && /^\d+$/.test(record.snapshot.systemIdentifier) &&
     Number.isSafeInteger(record.bytes) && record.bytes > 0, 'unreadable physical fixture identity');
   checkGeometry(record.geometry, record.small);
@@ -102,6 +106,9 @@ export function verifyRestored(stack: Pick<Stack, 'admin' | 'sql'>, manifest: Ma
   try {
     const restored = readGeometry(stack, template, manifest.small, record, manifest.geometry);
     assert.ok(restored.freezeAge - manifest.geometry.freezeAge <= 5_000, 'restored freeze age drift exceeds setup transactions');
+    const sql = (query: string) => stack.sql(template, query);
+    assert.equal(startingState(sql, manifest.organization), manifest.startingState, 'restored W1 starting state differs');
+    verifyRestoredSearch(sql, manifest.organization, manifest.sourceRevision, restored.visible, manifest.search);
   } finally { stack.admin(`ALTER DATABASE ${template} ALLOW_CONNECTIONS false;`); }
 }
 
