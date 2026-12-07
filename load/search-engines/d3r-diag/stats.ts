@@ -62,11 +62,11 @@ export function knownColdDelta(stats: Stats, explain?: Explain) {
 }
 
 export type Visibility = {pages: number; allVisible: number; vacuum: number; autovacuum: number; statsReset: string | null};
-export function visibility(fixture: Fixture): Visibility {
+export function visibility(fixture: Fixture, relation: 'messages' | 'message_search_terms' = 'message_search_terms'): Visibility {
   return JSON.parse(ownerSql(fixture, `SELECT json_build_object(
     'pages', pg_relation_size(relid) / current_setting('block_size')::bigint,
     'allVisible', (SELECT all_visible FROM public.pg_visibility_map_summary(relid)),
     'vacuum', vacuum_count, 'autovacuum', autovacuum_count,
     'statsReset', (SELECT stats_reset FROM pg_stat_database WHERE datname = current_database()))
-    FROM pg_stat_user_tables WHERE relid = 'public.message_search_terms'::regclass;`));
+    FROM pg_stat_user_tables WHERE relid = 'public.${relation}'::regclass;`));
 }
