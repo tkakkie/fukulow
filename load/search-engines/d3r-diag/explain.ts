@@ -12,13 +12,18 @@ type SharedBuffers = Pick<ExplainNode, 'Shared Hit Blocks' | 'Shared Read Blocks
 export type Explain = {Plan: ExplainNode; Planning?: SharedBuffers; 'Execution Time': number; 'Planning Time': number};
 
 export function relationScanBuffers(node: ExplainNode, relation: string): {read: number; hit: number} | null {
-  if (!node.Plans?.length) {
-    return node['Relation Name'] === relation && node['Node Type'].endsWith('Scan')
-      ? {read: node['Shared Read Blocks'] ?? 0, hit: node['Shared Hit Blocks'] ?? 0} : null;
-  }
-  const blocks = {read: 0, hit: 0};
-  let found = false;
-  for (const child of node.Plans) {
+  const matches = node['Relation Name'] === relation && node['Node Type'].endsWith('Scan');
+  const blocks = matches
+    ? {read: node['Shared Read Blocks'] ?? 0, hit: node['Shared Hit Blocks'] ?? 0} : {read: 0, hit: 0};
+  let found = matches;
+  for (const child of node.Plans ?? []) {
+    if (matches) {
+      // Bitmap index buffers belong to the heap scan. Attached plans are attributed separately.
+      const relationship = child['Parent Relationship'];
+      if (relationship !== 'InitPlan' && relationship !== 'SubPlan') continue;
+      blocks.read -= child['Shared Read Blocks'] ?? 0;
+      blocks.hit -= child['Shared Hit Blocks'] ?? 0;
+    }
     const scan = relationScanBuffers(child, relation);
     if (!scan) continue;
     blocks.read += scan.read;

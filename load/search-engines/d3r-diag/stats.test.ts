@@ -33,9 +33,42 @@ test('r5 cold delta uses leaf relation buffers and separately records the planni
   assert.deepEqual(knownColdDelta(r5, coldPlan), {ok: true, details: {stats: r5, terms: {read: 2077, hit: 18548},
     scan: {read: 2076, hit: 18548}, planning: {read: 10, hit: 194}}});
   const part = {...scan, 'Shared Read Blocks': 1038, 'Shared Hit Blocks': 9274};
+  const gather = {...coldPlan.Plan, 'Node Type': 'Gather', Plans: [part]};
+  const initPlan = {...coldPlan.Plan, 'Node Type': 'Aggregate', 'Parent Relationship': 'InitPlan', Plans: [part]};
   const other = {...scan, 'Relation Name': 'pg_class'};
-  const nested = {...coldPlan.Plan, Plans: [{...scan, Plans: [part]}, part, other]};
+  const nested = {...coldPlan.Plan, Plans: [gather, initPlan, other]};
   assert.ok(knownColdDelta(r5, {...coldPlan, Plan: nested}).ok);
+});
+
+test('cold delta includes bitmap index buffers in the bitmap heap scan once', () => {
+  const bitmapIndex = {...scan, 'Node Type': 'Bitmap Index Scan', 'Relation Name': undefined,
+    'Index Name': 'message_search_terms_lookup', 'Parent Relationship': 'Outer',
+    'Shared Read Blocks': 544, 'Shared Hit Blocks': 111};
+  const Plan = {...scan, 'Node Type': 'Bitmap Heap Scan', Plans: [bitmapIndex]};
+  const result = knownColdDelta(r5, {...coldPlan, Plan});
+  assert.deepEqual(result.details.scan, {read: 2076, hit: 18548});
+  assert.ok(result.ok);
+});
+
+test('cold delta excludes catalog buffers from scan-attached InitPlans and SubPlans', () => {
+  const initPlan = {...scan, 'Relation Name': 'pg_class', 'Parent Relationship': 'InitPlan',
+    'Shared Read Blocks': 20, 'Shared Hit Blocks': 200};
+  const subPlan = {...initPlan, 'Parent Relationship': 'SubPlan', 'Shared Read Blocks': 30, 'Shared Hit Blocks': 300};
+  const Plan = {...scan, 'Shared Read Blocks': 2126, 'Shared Hit Blocks': 19048, Plans: [initPlan, subPlan]};
+  const result = knownColdDelta(r5, {...coldPlan, Plan});
+  assert.deepEqual(result.details.scan, {read: 2076, hit: 18548});
+  assert.ok(result.ok);
+});
+
+test('cold delta counts a term scan inside an attached SubPlan once', () => {
+  const term = {...scan, 'Shared Read Blocks': 20, 'Shared Hit Blocks': 200};
+  const catalog = {...term, 'Relation Name': 'pg_class', 'Shared Read Blocks': 4, 'Shared Hit Blocks': 40};
+  const subPlan = {...coldPlan.Plan, 'Node Type': 'Nested Loop', 'Parent Relationship': 'SubPlan',
+    'Shared Read Blocks': 24, 'Shared Hit Blocks': 240, Plans: [term, catalog]};
+  const Plan = {...scan, 'Shared Read Blocks': 2080, 'Shared Hit Blocks': 18588, Plans: [subPlan]};
+  const result = knownColdDelta(r5, {...coldPlan, Plan});
+  assert.deepEqual(result.details.scan, {read: 2076, hit: 18548});
+  assert.ok(result.ok);
 });
 
 test('cold delta enforces independent inclusive read and hit bounds and no message accesses', () => {
