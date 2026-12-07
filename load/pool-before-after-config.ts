@@ -20,6 +20,10 @@ const generatorMemory = {
   vuCap:deriveVuCap(budgetMiB - headroomMiB,measuredFixedMiB,measuredMiBPerVu),
 };
 
+// A memory target for k6's Go runtime. Without it, garbage grows past the container limit (#519).
+export const generatorMemoryOptions = ['--memory', `${budgetMiB}m`, '--memory-swap', `${budgetMiB}m`,
+  '-e', `GOMEMLIMIT=${budgetMiB - headroomMiB}MiB`];
+
 const vuDemand = (rate: number) => Math.ceil(rate * (settings.timeoutSeconds + vuMarginSeconds));
 
 function allocateStepVUs(demands: number[], available: number) {
@@ -97,7 +101,7 @@ export function assertGeneratorVuCap(scenarios: GeneratorScenarios, planName: st
 
 export function generatorMetadata(smoke: boolean) {
   return {
-    ...generatorMemory,vuMarginSeconds,socketOptions:generatorSocketOptions,
+    ...generatorMemory,vuMarginSeconds,socketOptions:generatorSocketOptions,memoryOptions:generatorMemoryOptions,
     note:'The other-Organization reader reserves its full timeout demand. Step lanes share the remaining VUs in proportion to their timeout demand. Each lane preallocates its full share. k6 initializes the peak concurrent planned VUs, including graceful stop, within the VU cap. The exact-arrivals build bounds scheduled ticks to each lane duration. Any drops invalidate; offered fraction >=95% (existing delivery tolerance).',
     send:generatorConfig(smoke,false).scenarios,mixed:generatorConfig(smoke,true).scenarios,
   };

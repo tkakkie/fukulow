@@ -60,6 +60,10 @@ test('smoke and formal plans pass the concurrent maxVUs guard and fit the socket
     '--sysctl','net.ipv4.ip_local_port_range=1024 65535']);
 });
 
+test('the Go memory target leaves the headroom below the container limit, and evidence records it', () => {
+  assert.deepEqual(generatorMetadata(false).memoryOptions,['--memory','4096m','--memory-swap','4096m','-e','GOMEMLIMIT=3584MiB']);
+});
+
 test('the startup guard rejects maxVUs oversubscription during a graceful-stop overlap', () => {
   const {scenarios} = generatorConfig(false,false);
   // Moving step 4 one second earlier creates a real overlap with step 3's drain.
