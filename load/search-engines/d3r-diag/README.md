@@ -165,7 +165,8 @@ completed joint run with those formal results, use a reviewed JSON mapping
 whose `short` and `long` keys map candidate names to `{sqlHash, report}`. Use
 the arm's hash from the frozen plan and a path to that arm's formal verdict
 JSON, relative to the mapping file or absolute. The report records each
-verdict artifact's checksum. Replay only reads artifacts.
+verdict artifact's checksum. Replay only reads artifacts, and only from the
+commit that made the run: another harness is refused.
 
 ```sh
 node "$joint" --report --baseline-run "$run" --leak "$mapping" --out "$replay"

@@ -43,6 +43,7 @@ async function main() {
   const plan = jointPlan(pages);
   const sqlHashes = plan.sqlHashes as Record<Arm, string>;
   const planHash = hash(JSON.stringify(plan));
+  const harnessHash = hash(JSON.stringify(Object.fromEntries(files.map(file => [file, hash(readFileSync(new URL(file, directory)))]))));
   if (values['check-plan']) {
     assertSourceDriftFree();
     console.log(JSON.stringify({...plan, planHash}, null, 2));
@@ -56,12 +57,13 @@ async function main() {
   try {
     if (values.report) {
       assert.ok(values['baseline-run'], 'Use --baseline-run with the completed joint run directory');
-      const source = read<{status: string; stage: string; planHash: string; evidenceHash: string}>(join(values['baseline-run'], 'status.json'));
+      const source = read<{status: string; stage: string; planHash: string; harnessHash: string; evidenceHash: string}>(join(values['baseline-run'], 'status.json'));
       assert.deepEqual([source.status, source.stage], ['completed', 'run'], 'Joint run is invalid or incomplete');
       const evidenceBytes = readFileSync(join(values['baseline-run'], 'evidence.json'));
       assert.equal(hash(evidenceBytes), source.evidenceHash, 'Run evidence bytes differ from its recorded hash');
       const result = JSON.parse(evidenceBytes.toString()) as Assessment;
       assert.equal(source.planHash, planHash, 'Run was recorded with another plan');
+      assert.equal(source.harnessHash, harnessHash, 'Run was recorded with another harness; replay from its commit');
       assert.equal(result.planHash, planHash, 'Evidence is from another plan');
       assert.deepEqual(result.sqlHashes, sqlHashes, 'Evidence is from another SQL revision');
       const leak = jointLeak(values.leak, result.sqlHashes);
@@ -72,7 +74,7 @@ async function main() {
     assertSourceDriftFree();
     const source = {
       head: git('rev-parse', 'HEAD'), planHash,
-      harnessHash: hash(JSON.stringify(Object.fromEntries(files.map(file => [file, hash(readFileSync(new URL(file, directory)))])))),
+      harnessHash,
     };
     if (values['verify-sql']) {
       assert.ok(process.env.SEARCH_ORACLE_POSTGRES, 'Set SEARCH_ORACLE_POSTGRES to an isolated PostgreSQL 18 test container');
