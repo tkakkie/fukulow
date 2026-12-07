@@ -45,6 +45,20 @@ export function assertRestoredCluster(admin: (query: string) => string) {
   'restored cluster has recovery, slots or stale settings');
 }
 
+export function waitForDatabase(db: string, restoring: boolean, signal: AbortSignal, run = docker) {
+  return waitReady(() => {
+    signal.throwIfAborted();
+    try {
+      run('exec', db, 'pg_isready', '-q', '-h', '127.0.0.1', '-U', 'fukulow');
+      return true;
+    } catch {
+      const state = run('inspect', '--format', '{{.State.Running}} (exit {{.State.ExitCode}})', db);
+      assert.ok(state.startsWith('true '), `PostgreSQL container ${db} exited during startup: ${state}`);
+      return false;
+    }
+  }, restoring ? {tries: 3601} : undefined); // Allow 30 minutes for archive extraction and startup.
+}
+
 export async function createStack(resources: ReturnType<typeof ownership>, snapshot: string | undefined,
   appImage: string, verify: (id: string, role: 'server' | 'client') => void, requiredBytes: number, signal: AbortSignal, publishApp: boolean, serverArgs = containerCpuArgs('server')) {
   const network = await resources.create('network', ['fukulow-1318-stage-w-' + resources.owner]);
@@ -59,10 +73,7 @@ export async function createStack(resources: ReturnType<typeof ownership>, snaps
   const sql = (database: string, query: string) => command('docker',
     ['exec', '-i', db, 'psql', '-XqAt', '-v', 'ON_ERROR_STOP=1', '-U', 'fukulow', '-d', database, '-f', '-'], query);
   const admin = (query: string) => sql('postgres', query);
-  await waitReady(() => {
-    signal.throwIfAborted();
-    try { docker('exec', db, 'pg_isready', '-q', '-h', '127.0.0.1', '-U', 'fukulow'); return true; } catch { return false; }
-  });
+  await waitForDatabase(db, Boolean(snapshot), signal);
   verify(db, 'server');
   const free = () => freeBytes(docker('exec', db, 'df', '-Pk', '/var/lib/postgresql'));
   assert.ok(free() >= requiredBytes, 'database filesystem lacks restore, clone and WAL headroom');
@@ -120,7 +131,7 @@ export async function createStack(resources: ReturnType<typeof ownership>, snaps
     },
     releaseWal() {
       resources.assertOwned('container', db);
-      admin(`SELECT pg_drop_replication_slot('${termSlot}');`);
+      admin(`SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name='${termSlot}';`);
     },
     removeApp: resources.removeContainer,
     async startApp(database: string) {

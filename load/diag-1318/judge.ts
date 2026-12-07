@@ -5,36 +5,36 @@ import { limits, rates, schedule, seconds, targetTerms, termsTolerance, type Can
 import { searchGain, type loadStageS } from './search.ts';
 
 export type Result = Window & {
-  accepted: number; dropped: number; p50: number; p95: number; p99: number; rowsPerSend: number;
+  accepted: number; acceptedInWindow: number; dropped: number; p50: number; p95: number; p99: number; rowsPerSend: number;
   wal: number; amortizedWal: number; closingWal: number; io: number; cpu: number;
   duty: number; indexScans: number[]; tail: number;
 };
-type Metrics = Pick<Result, 'accepted' | 'dropped' | 'p95' | 'p99' | 'wal' | 'amortizedWal' | 'closingWal' | 'io' | 'cpu' | 'duty' | 'tail'>;
+type Metrics = Pick<Result, 'acceptedInWindow' | 'dropped' | 'p95' | 'p99' | 'wal' | 'amortizedWal' | 'closingWal' | 'io' | 'cpu' | 'duty' | 'tail'>;
 const criteriaKeys = ['C1', 'C2', 'C3', 'C4', 'C5', 'C6'] as const;
 
 export function checkWindow(row: Result, duration = seconds[row.rate] as number) {
-  for (const key of ['accepted', 'dropped', 'p50', 'p95', 'p99', 'rowsPerSend', 'wal', 'amortizedWal',
+  for (const key of ['accepted', 'acceptedInWindow', 'dropped', 'p50', 'p95', 'p99', 'rowsPerSend', 'wal', 'amortizedWal',
     'closingWal', 'io', 'cpu', 'duty', 'tail'] as const)
     assert.ok(Number.isFinite(row[key]) && row[key] >= 0, `unreadable ${key}`);
   const offered = row.rate * duration;
-  assert.ok(Number.isSafeInteger(row.accepted) && Number.isSafeInteger(row.dropped) &&
-    row.accepted > 0 && row.accepted + row.dropped <= offered &&
+  assert.ok(Number.isSafeInteger(row.accepted) && Number.isSafeInteger(row.acceptedInWindow) && Number.isSafeInteger(row.dropped) &&
+    row.accepted > 0 && row.acceptedInWindow <= row.accepted && row.accepted + row.dropped <= offered &&
     row.p50 <= row.p95 && row.p95 <= row.p99 && row.wal > 0 && row.amortizedWal > 0 &&
     row.io > 0 && row.cpu > 0 && row.duty <= 1 && Array.isArray(row.indexScans) &&
     row.indexScans.every(value => Number.isSafeInteger(value) && value >= 0), 'invalid window metrics');
   assert.ok(row.rowsPerSend >= targetTerms * (1 - termsTolerance) && row.rowsPerSend <= targetTerms * (1 + termsTolerance), 'rows per Send outside 297 ± 10%');
-  if (row.arm === 'D0') assert.ok(row.accepted >= limits.accepted * offered, 'D0 did not sustain offered rate');
+  if (row.arm === 'D0') assert.ok(row.acceptedInWindow >= limits.accepted * offered, 'D0 did not sustain offered rate');
 }
 
 export function baselineSpread(a: Result, b: Result) {
   const spread = (x: number, y: number) => Math.abs(x - y) / ((x + y) / 2);
-  assert.ok(spread(a.accepted, b.accepted) <= limits.tpsSpread, 'D0 TPS repeat spread');
+  assert.ok(spread(a.acceptedInWindow, b.acceptedInWindow) <= limits.tpsSpread, 'D0 TPS repeat spread');
   assert.ok(spread(a.wal, b.wal) <= limits.walSpread, 'D0 WAL per Send repeat spread');
 }
 
 function metrics(rows: Result[]): Metrics {
   const med = (key: keyof Metrics) => median(rows.map(row => row[key]))!;
-  return {accepted: med('accepted'), dropped: med('dropped'), p95: med('p95'), p99: med('p99'), wal: med('wal'),
+  return {acceptedInWindow: med('acceptedInWindow'), dropped: med('dropped'), p95: med('p95'), p99: med('p99'), wal: med('wal'),
     amortizedWal: med('amortizedWal'), closingWal: med('closingWal'), io: med('io'), cpu: med('cpu'), duty: med('duty'), tail: med('tail')};
 }
 
@@ -43,7 +43,8 @@ const atMost = (value: number, baseline: number, ratio: number) => value <= base
 
 export function costs(b: Metrics, c: Metrics, offered: number, indexScans: number[]) {
   return {
-    C1: c.accepted * 100 >= percent(limits.accepted) * b.accepted && (c.dropped - b.dropped) * 1000 <= Math.round(limits.dropped * 1000) * offered,
+    C1: c.acceptedInWindow * 100 >= percent(limits.accepted) * b.acceptedInWindow &&
+      (c.dropped - b.dropped) * 1000 <= Math.round(limits.dropped * 1000) * offered,
     C2: atMost(c.p95 - limits.p95Ms, b.p95, limits.p95) && atMost(c.p99 - limits.p99Ms, b.p99, limits.p99),
     C3: atMost(c.wal, b.wal, limits.wal) && atMost(c.amortizedWal, b.amortizedWal, limits.amortizedWal),
     C4: atMost(c.io, b.io, limits.io),

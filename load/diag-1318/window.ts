@@ -18,7 +18,7 @@ import { readSample } from './sample.ts';
 import type { createStack } from './stack.ts';
 import { parseTraffic, prepareTraffic } from './traffic.ts';
 import { markSql, vacuumLog } from './vacuum-log.ts';
-import { walInventory } from './wal.ts';
+import { walInventory, withRetainedWal } from './wal.ts';
 
 type Stack = Awaited<ReturnType<typeof createStack>>;
 type Workload = Parameters<typeof prepareTraffic>[0];
@@ -116,9 +116,7 @@ export async function measure(opt: {
       return row;
     };
     const marker = randomUUID().replaceAll('-', '');
-    try {
-      opt.requireIdle([stack.db, app, client.id]);
-      stack.retainWal();
+    const run = async () => {
       const wal = walInventory(stack.db, sql);
       sql(markSql('BEGIN', marker));
       const wall = Date.now(), mono = performance.now();
@@ -157,7 +155,8 @@ export async function measure(opt: {
       const ms = performance.now() - clock;
       const closingEnd = sample(Date.now());
       const result: Result = {...window,
-        accepted: traffic.accepted, dropped: traffic.dropped, p50: traffic.p50, p95: traffic.p95, p99: traffic.p99,
+        accepted: traffic.accepted, acceptedInWindow: traffic.acceptedInWindow, dropped: traffic.dropped,
+        p50: traffic.p50, p95: traffic.p95, p99: traffic.p99,
         rowsPerSend, ...windowWal(before, closingStart, closingEnd, inside, total.messages),
         io: Object.entries(inside).filter(([key]) => /^io\..*\.[rw]bytes$/.test(key)).reduce((sum, [, value]) => sum + value, 0) / inside.messages,
         cpu: inside.cpu / 1_000_000 / inside.messages, duty: maintenance.duty, indexScans: maintenance.indexScans,
@@ -165,15 +164,18 @@ export async function measure(opt: {
       };
       count(total.terms, 'committed terms');
       dump(dir, 'window.json', {start, end, traffic, result, window: delta(before, endSample), drain: delta(endSample, drained),
-        closing: {...delta(closingStart, closingEnd), ms}, acceptedPerSecond: traffic.accepted / duration,
+        closing: {...delta(closingStart, closingEnd), ms}, acceptedPerSecond: traffic.acceptedInWindow / duration,
         visibilitySeries: samples.map(sample => tailSample(sample, rowsPerSend)), maintenance});
       checkWindow(result, duration);
       dump(dir, 'relation-wal.json', {
         window: wal.window(before.lsn, endSample.lsn, checkpoint, inside.messages, inside.terms),
         closing: wal.closing(closingStart.lsn, closingEnd.lsn, checkpoint.timeline),
       });
-      stack.releaseWal();
       return result;
+    };
+    try {
+      opt.requireIdle([stack.db, app, client.id]);
+      return await withRetainedWal(stack, run);
     } finally {
       opt.resources.removeContainer(client.id);
     }
