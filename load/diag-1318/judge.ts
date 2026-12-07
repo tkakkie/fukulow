@@ -78,15 +78,21 @@ export function compare(windows: Result[], extra: boolean) {
 type Comparison = ReturnType<typeof compare>;
 const simpler: Candidate[] = ['D1b', 'D1a', 'D2'];
 
-export function choose(comparison: Comparison, eligible: Candidate[]) {
-  const winners = comparison.map(({candidates}) => {
+export function walWinners(comparison: Comparison, eligible: Candidate[]) {
+  return comparison.map(({rate, candidates}) => {
     const contenders = candidates.filter(row => eligible.includes(row.arm));
     const a = contenders.find(row => row.arm === 'D1a');
     const allowed = contenders.filter(row => row.arm !== 'D2' || !a || atMost(row.value.closingWal, a.value.closingWal, limits.closingWal));
     const minimum = Math.min(...allowed.map(row => row.value.amortizedWal));
-    return simpler.find(arm => allowed.some(row => row.arm === arm && atMost(row.value.amortizedWal, minimum, 1 + limits.walTie)));
+    const arm = simpler.find(arm => allowed.some(row => row.arm === arm && atMost(row.value.amortizedWal, minimum, 1 + limits.walTie)));
+    return {rate, arm};
   });
-  return winners.every(value => value === winners[0]) ? winners[0] : 'NOT DECIDABLE';
+}
+
+export function choose(comparison: Comparison, eligible: Candidate[]) {
+  const winners = walWinners(comparison, eligible);
+  return winners.length === rates.length && rates.every(rate => winners.some(row => row.rate === rate)) &&
+    winners[0].arm && winners.every(value => value.arm === winners[0].arm) ? winners[0].arm : 'NOT DECIDABLE';
 }
 
 export function decide(comparison: Comparison, stageS: ReturnType<typeof loadStageS>) {
@@ -115,8 +121,10 @@ export function decide(comparison: Comparison, stageS: ReturnType<typeof loadSta
   }
   const eligible = passing.filter(row => row.rates.every(rate =>
     rate.halved && rate.anchors.some(anchor => anchor.gain === 'MATERIAL'))).map(row => row.arm);
-  const unresolved = passing.some(row => row.rates.every(rate =>
-    rate.halved && rate.anchors.some(anchor => anchor.gain !== 'NOT MATERIAL')));
-  const winner = eligible.length ? choose(comparison, eligible) : unresolved ? 'NOT DECIDABLE' : 'DO NOT ADOPT';
-  return {recommendation: winner, eligible, defaultGain, gains};
+  const uncertain = passing.filter(row => !eligible.includes(row.arm) && row.rates.every(rate =>
+    rate.halved && rate.anchors.some(anchor => anchor.gain !== 'NOT MATERIAL'))).map(row => row.arm);
+  const possible = uncertain.reduce<Candidate[][]>((sets, arm) => [...sets, ...sets.map(set => [...set, arm])], [eligible]);
+  const choices = possible.map(set => set.length ? choose(comparison, set) : 'DO NOT ADOPT');
+  const winner = choices.every(choice => choice === choices[0]) ? choices[0] : 'NOT DECIDABLE';
+  return {recommendation: winner, eligible, defaultGain, gains, walWinners: walWinners(comparison, eligible)};
 }

@@ -15,9 +15,10 @@ test('Docker-backed setup modes require the launcher claim before any Docker com
   const offline = run('--check');
   assert.equal(offline.status, 0, offline.stderr);
   assert.equal(JSON.parse(offline.stdout).stage, 'Stage W');
+  for (const flag of ['--preflight-rate', '--preflight-seconds']) assert.match(run('--preflight', flag, '50').stderr, /Unknown option/);
   for (const [i, args] of [
-    ['--preflight'],
-    ['--preflight', '--preflight-rate', '50', '--preflight-seconds', '10', '--wal-budget-gb', '1'],
+    ['--preflight', '--wal-budget-gb', '1'],
+    ['--prepare'],
     ['--rehearsal'],
   ].entries()) {
     const out = join(dir, String(i));
@@ -27,4 +28,17 @@ test('Docker-backed setup modes require the launcher claim before any Docker com
     assert.match(result.stderr, /held launcher claim/);
     assert.equal(JSON.parse(readFileSync(join(out, 'status.json'), 'utf8')).status, 'INVALID');
   }
+});
+
+test('preflight uses fresh normal windows, runs once per arm, and returns no verdict input', async () => {
+  const {runPreflight} = await import('./plan.ts');
+  const calls: unknown[][] = [];
+  assert.equal(await runPreflight(async (...args) => { calls.push(args); return {p99: 100}; }), undefined);
+  assert.deepEqual(calls, ['D0', 'D1a', 'D2'].map(arm => [{rate: 250, arm, repeat: 1}, 300]));
+  const attempted: string[] = [];
+  await assert.rejects(runPreflight(async ({arm}) => {
+    attempted.push(arm);
+    if (arm === 'D1a') throw new Error('closing VACUUM failed');
+  }), /closing VACUUM failed/);
+  assert.deepEqual(attempted, ['D0', 'D1a']);
 });

@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { launcherClaim } from '../slice5/ubuntu-options.ts';
 import { docker } from '../slice5/stack.ts';
 
 export const label = 'io.fukulow.stage-w';
@@ -31,6 +32,8 @@ export function cleanup(owner: string, run = docker) {
 
 async function watch(owner: string) {
   assert.match(owner, /^[a-f0-9]{32}$/);
+  const claim = launcherClaim(process.env);
+  const checkClaim = () => assert.deepEqual(launcherClaim(process.env), claim, 'launcher claim changed');
   const requests = createInterface({input: process.stdin, crlfDelay: Infinity});
   process.stdout.on('error', () => requests.close());
   try {
@@ -38,6 +41,7 @@ async function watch(owner: string) {
       try {
         const {kind, args} = JSON.parse(line) as {kind: 'container' | 'network'; args: string[]};
         assert.ok(kind === 'container' || kind === 'network');
+        checkClaim();
         const id = docker(kind, 'create', '--label', `${label}=${owner}`, ...args);
         process.stdout.write(JSON.stringify({id}) + '\n');
       } catch {
@@ -45,11 +49,13 @@ async function watch(owner: string) {
       }
     }
   } finally {
+    checkClaim();
     cleanup(owner);
   }
 }
 
-export function ownership() {
+export function ownership(checkClaim: () => void) {
+  checkClaim();
   refuseLeftovers();
   const owner = randomUUID().replaceAll('-', '');
   // The watcher owns resource creation. EOF on the parent's pipe follows any in-flight create,
@@ -62,7 +68,17 @@ export function ownership() {
   });
   void done.catch(() => {});
   const replies = createInterface({input: child.stdout})[Symbol.asyncIterator]();
-  return {owner, async create(kind: 'container' | 'network', args: string[]) {
+  const assertOwned = (kind: 'container' | 'network', id: string) => {
+    checkClaim();
+    assert.match(id, /^[a-f0-9]{64}$/);
+    const path = kind === 'container' ? '.Config.Labels' : '.Labels';
+    assert.equal(docker(kind, 'inspect', '--format', `{{index ${path} "${label}"}}`, id), owner, 'Stage W owner label changed');
+  };
+  return {owner, assertOwned, removeContainer(id: string) {
+    assertOwned('container', id);
+    docker('container', 'rm', '-f', '-v', id);
+  }, async create(kind: 'container' | 'network', args: string[]) {
+    checkClaim();
     child.stdin.write(JSON.stringify({kind, args}) + '\n');
     const line = await replies.next();
     assert.ok(!line.done, 'Docker cleanup watcher exited');

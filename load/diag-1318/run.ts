@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { command, docker } from '../slice5/stack.ts';
@@ -9,37 +8,40 @@ import { expectedDatabaseBytes, fixtureInput } from './fixture.ts';
 import { diskHeadroom, startHost } from './host.ts';
 import { compare, decide, type Result } from './judge.ts';
 import { ownership, refuseLeftovers } from './ownership.ts';
-import { arms, channelCount, drainSeconds, limits, rates, sampleSeconds, schedule, seconds, seed,
+import { arms, channelCount, drainSeconds, limits, preflightPlan, rates, runPreflight, sampleSeconds, schedule, seconds, seed,
   settings, stageSHash, targetTerms, termsTolerance, type Window } from './plan.ts';
 import { loadStageS } from './search.ts';
-import { pending, selectRate, sessionInput } from './session.ts';
-import { createStack, dbImage, k6Image } from './stack.ts';
-import { measure, onClone } from './window.ts';
+import { pending, preflightInput, selectRate, sessionInput } from './session.ts';
+import { checkZonePlacement } from './geometry.ts';
+import { capture, physicalInput, publish, readGeometry, restoreData, verifyRestored } from './physical-fixture.ts';
+import { prepareData } from './prepare.ts';
+import { qualify } from './qualify.ts';
+import { createStack, dbImage, k6Image, template } from './stack.ts';
+import { measure } from './window.ts';
 
-const modes = ['check', 'preflight', 'rehearsal', 'run'] as const;
+const modes = ['check', 'prepare', 'preflight', 'rehearsal', 'run'] as const;
 const appPin = /^sha256:[a-f0-9]{64}$/;
 
 export function options(args: string[]) {
   const {values} = parseArgs({args, options: {
-    check: {type: 'boolean'}, preflight: {type: 'boolean'}, rehearsal: {type: 'boolean'}, run: {type: 'boolean'},
+    check: {type: 'boolean'}, prepare: {type: 'boolean'}, preflight: {type: 'boolean'}, rehearsal: {type: 'boolean'}, run: {type: 'boolean'},
     out: {type: 'string'}, fixture: {type: 'string'}, 'fixture-sha256': {type: 'string'}, 'app-image': {type: 'string'},
-    'stage-s': {type: 'string'}, 'wal-budget-gb': {type: 'string'},
-    'preflight-rate': {type: 'string'}, 'preflight-seconds': {type: 'string'},
+    'stage-s': {type: 'string'}, 'wal-budget-gb': {type: 'string'}, 'preflight-receipt': {type: 'string'},
     rate: {type: 'string'}, resume: {type: 'string'}, 'resume-sha256': {type: 'string'},
   }});
   const selected = modes.filter(mode => values[mode]);
-  assert.equal(selected.length, 1, 'specify exactly one of --check, --preflight, --rehearsal, --run');
+  assert.equal(selected.length, 1, 'specify exactly one of --check, --prepare, --preflight, --rehearsal, --run');
   return {mode: selected[0], ...values};
 }
 
 export function checkPlan() {
   return {stage: 'Stage W', label: 'DIAGNOSTIC', evidence: false, seed, rates, seconds, repeats: 2, schedule: schedule(),
     conditional: {when: 'D1a clears C1/C2 at both rates and fails at least one of C3–C6', schedule: schedule(true)},
-    sampleSeconds, drainSeconds, channelCount, targetTerms, termsTolerance, arms, limits, dbImage, settings,
+    sampleSeconds, drainSeconds, channelCount, targetTerms, termsTolerance, arms, limits, dbImage, k6Image, settings,
     stageS: {sha256: stageSHash, tails: [0, 3000, 18000, 116000]},
     gates: ['Send-capable W1 artifact', 'Ubuntu #796', 'launcher HOST-BUSY', 'separate run approval'],
     sourceDatabaseBytes: expectedDatabaseBytes,
-    ambiguity: ['selection if rates disagree', 'full-size preflight rate and duration']};
+    preflight: preflightPlan, walSelection: 'same per-rate winner required'};
 }
 
 async function main(args: string[]) {
@@ -50,16 +52,8 @@ async function main(args: string[]) {
     console.log(JSON.stringify({...checkPlan(), stageSVerified: !!stageS}, null, 2));
     return;
   }
-  let preflight: {rate: 50 | 250; duration: number} | undefined;
-  if (opt['preflight-rate'] !== undefined || opt['preflight-seconds'] !== undefined) {
-    assert.equal(mode, 'preflight', 'preflight settings are for --preflight');
-    const rate = Number(opt['preflight-rate']), duration = Number(opt['preflight-seconds']);
-    assert.ok((rate === 50 || rate === 250) && Number.isSafeInteger(duration) && duration >= sampleSeconds &&
-      duration < seconds[rate] && duration % sampleSeconds === 0,
-    'full-size timed preflight needs the approved rate and duration (10 s grid)');
-    preflight = {rate, duration};
-  }
-  assert.ok(mode !== 'run' || stageS, '--run requires the pinned --stage-s report');
+  assert.ok(mode !== 'run' || (stageS && opt['preflight-receipt']), '--run requires --stage-s and --preflight-receipt');
+  assert.ok(mode === 'run' || !opt['preflight-receipt'], '--preflight-receipt is only for --run');
   const rate = opt.rate === undefined ? undefined : Number(opt.rate);
   assert.ok(rate === undefined || (mode === 'run' && (rate === 50 || rate === 250)), '--rate is only for --run at 50 or 250');
   assert.ok(!opt.resume && !opt['resume-sha256'] || (mode === 'run' && opt.resume && opt['resume-sha256']),
@@ -67,7 +61,7 @@ async function main(args: string[]) {
   assert.ok(opt.out && opt.fixture && opt['fixture-sha256'] && opt['app-image'], 'missing --out, --fixture, --fixture-sha256 or --app-image');
   assert.match(opt['app-image'], appPin, 'use an immutable app image ID');
   let walBudget = 0;
-  if (mode === 'run' || preflight) {
+  if (mode === 'run' || mode === 'preflight') {
     walBudget = 1_000_000_000 * Number(opt['wal-budget-gb']);
     assert.ok(Number.isSafeInteger(walBudget) && walBudget > 0, 'timed modes need a positive --wal-budget-gb');
   }
@@ -86,83 +80,96 @@ async function main(args: string[]) {
     const host = startHost(out);
     refuseLeftovers();
     host.check([]);
-    const rehearsal = mode === 'rehearsal';
-    const fixture = await fixtureInput(opt.fixture, opt['fixture-sha256'], rehearsal);
-    assert.equal(docker('image', 'inspect', '--format', '{{index .Config.Labels "org.opencontainers.image.revision"}}',
-      opt['app-image']), fixture.commit, 'app image revision does not match the fixture');
-    const binding = {revision: command('git', ['rev-parse', 'HEAD']), image: opt['app-image'], fixture: fixture.sha256, stageS: stageSHash};
+    const app = opt['app-image'];
+    const revision = command('git', ['rev-parse', 'HEAD']);
+    const path = resolve(opt.fixture), sha = opt['fixture-sha256'];
+    const {verify, checkClaim} = host;
+    if (mode === 'prepare' || mode === 'rehearsal') {
+      const fixture = await fixtureInput(path, sha, mode === 'rehearsal');
+      assert.equal(docker('image', 'inspect', '--format', '{{index .Config.Labels "org.opencontainers.image.revision"}}',
+        app), fixture.commit, 'app image revision does not match the W1 export');
+      const required = fixture.small ? 0 : Math.ceil(3.5 * fixture.bytes + 66_000_000_000);
+      diskHeadroom(host.dockerRoot, required);
+      diskHeadroom(out, fixture.small ? 0 : Math.ceil(1.5 * fixture.bytes));
+      save('inputs.json', {app, fixture, revision, required});
+      resources = ownership(checkClaim);
+      const source = await createStack(resources, undefined, app, verify, required, controller.signal, true);
+      await source.migrate();
+      await restoreData(source.db, fixture.dump, resources, controller.signal);
+      resources.assertOwned('container', source.db);
+      prepareData(query => source.sql(template, query), fixture, facts => save('term-reload.json', facts));
+      const geometry = readGeometry(source, template, fixture.small, row => save('prepared-geometry.json', row));
+      checkZonePlacement(query => source.sql(template, query), geometry, row => save('term-zones.json', row));
+      const probe = join(out, 'comparability');
+      mkdirSync(probe, {mode: 0o700});
+      // Prevent new template clients while the app probe uses a disposable clone.
+      source.admin(`ALTER DATABASE ${template} ALLOW_CONNECTIONS false;`);
+      const search = await qualify(source, probe, controller.signal, fixture, geometry, facts => save('search-comparability.json', facts));
+      const manifest = await capture(out, source, resources, fixture, app, revision, geometry, search);
+      await resources.close();
+      resources = ownership(checkClaim);
+      const restored = await createStack(resources, out, app, verify, 0, controller.signal, false);
+      resources.assertOwned('container', restored.db);
+      verifyRestored(restored, manifest, row => save('restored-geometry.json', row));
+      await resources.close();
+      resources = undefined;
+      publish(out, manifest);
+      save('status.json', {label, status: 'prepared'});
+      return;
+    }
+
+    const fixture = await physicalInput(path, sha, app, revision);
+    const {manifest} = fixture;
+    const binding = {revision, image: app, fixture: fixture.sha256, stageS: stageSHash};
     const windows: Result[] = opt.resume ? sessionInput(opt.resume, opt['resume-sha256']!, binding) : [];
-    if (mode === 'run') selectRate(pending(windows).left, rate);
-    const required = rehearsal ? 0 : Math.ceil(2.5 * fixture.bytes + 50_000_000_000 + walBudget);
+    if (mode === 'run') {
+      preflightInput(opt['preflight-receipt']!, binding);
+      selectRate(pending(windows).left, rate);
+    }
+    const required = Math.ceil(2.5 * manifest.bytes + 50_000_000_000 + walBudget);
     diskHeadroom(host.dockerRoot, required);
-    save('inputs.json', {app: opt['app-image'], fixture, stageS: opt['stage-s'], stageSHash, walBudget, required});
-    resources = ownership();
-    const {verify} = host;
-    const stack = await createStack(resources, fixture, opt['app-image'], verify, required, controller.signal, rehearsal);
-    const nextDir = (name: string) => {
-      const dir = join(out, name);
-      mkdirSync(dir, {mode: 0o700});
-      return dir;
-    };
-    const common = {stack, organization: fixture.organization, signal: controller.signal, walBudget, verify,
-      resources, requireIdle: (ids: string[]) => host.check(ids)};
+    save('inputs.json', {app, fixture, walBudget, required});
+    resources = ownership(checkClaim);
+    const stack = await createStack(resources, fixture.directory, app, verify, required, controller.signal, false);
+    resources.assertOwned('container', stack.db);
+    verifyRestored(stack, manifest, row => save('restored-geometry.json', row));
+    const common = {stack, organization: manifest.organization, geometry: manifest.geometry, small: false,
+      signal: controller.signal, walBudget, verify, resources, requireIdle: (ids: string[]) => host.check(ids)};
     let summary: unknown;
     let report: unknown;
     let checkpoint: {binding: typeof binding; windows: Result[]} | undefined;
-    if (mode !== 'run' && !preflight) {
-      for (const arm of rehearsal ? ['D0'] as const : ['D0', 'D1a', 'D2'] as const) {
-        host.check([stack.db]);
-        const dir = nextDir(arm);
-        await onClone({...common, dir, arm, reserve: rehearsal ? 0 : undefined}, async (app, sql, _database, token, channels) => {
-          if (!rehearsal) return;
-          const body = await writeBodies(dir, 1);
-          const address = docker('port', app, '8080/tcp');
-          assert.match(address, /^127\.0\.0\.1:\d+$/);
-          const [text] = JSON.parse(readFileSync(body.file, 'utf8')) as string[];
-          const response = await fetch(`http://${address}/api/v1/orgs/${fixture.organization}/channels/${channels[0]}/messages`, {
-            method: 'POST', headers: {'Content-Type': 'application/json', Authorization: `Bearer ${token}`},
-            body: JSON.stringify({client_message_id: randomUUID(), body: text}), signal: AbortSignal.timeout(10_000),
-          });
-          assert.equal(response.status, 201, 'app-path Send failed');
-          assert.equal(sql(`SELECT count(*) FROM message_search_terms WHERE organization_id='${fixture.organization}'
-            AND message_id=(SELECT id FROM messages WHERE organization_id='${fixture.organization}' AND channel_id='${channels[0]}' ORDER BY seq DESC LIMIT 1);`),
-          sql(`SELECT count(*) FROM fukulow_search_terms((SELECT body FROM messages WHERE organization_id='${fixture.organization}'
-            AND channel_id='${channels[0]}' ORDER BY seq DESC LIMIT 1));`), 'term writer and SQL oracle differ');
-        });
-      }
-      summary = {label, status: 'setup completed'};
+    docker('image', 'inspect', k6Image);
+    const bodies = await writeBodies(out);
+    save('bodies-meta.json', bodies);
+    const execute = async (window: Window, duration: number) => {
+      host.check([stack.db]);
+      const dir = join(out, `W-${window.rate}-${window.arm}-${window.repeat}`);
+      mkdirSync(dir, {mode: 0o700});
+      return measure({...common, dir, bodies: bodies.file, window, duration});
+    };
+    if (mode === 'preflight') {
+      await runPreflight(execute);
+      summary = {label, status: 'timed preflight completed'};
     } else {
-      docker('image', 'inspect', k6Image);
-      const bodies = await writeBodies(out);
-      save('bodies-meta.json', bodies);
-      const execute = async (window: Window, duration: number) => {
-        host.check([stack.db]);
-        const dir = nextDir(`W-${window.rate}-${window.arm}-${window.repeat}`);
-        windows.push(await measure({...common, dir, bodies: bodies.file, window, duration}));
-      };
-      if (preflight) {
-        for (const arm of ['D0', 'D1a', 'D2'] as const) await execute({rate: preflight.rate, arm, repeat: 1}, preflight.duration);
-        summary = {label, status: 'timed preflight completed'};
-      } else {
-        assert.ok(stageS);
-        for (const window of selectRate(pending(windows).left, rate)) await execute(window, seconds[window.rate]);
-        let state = pending(windows);
-        if (rate === undefined && state.left.length) {
-          for (const window of state.left) await execute(window, seconds[window.rate]);
-          state = pending(windows);
-        }
-        host.check([stack.db], false);
-        checkpoint = {binding, windows};
-        if (state.left.length) summary = {label, status: 'partial', next: state.left[0]};
-        else {
-          const comparison = compare(windows, state.extra);
-          report = {label, evidence: false, d1bTriggered: state.extra, comparison, decision: decide(comparison, stageS)};
-          summary = {label, status: 'completed'};
-        }
+      assert.ok(stageS);
+      for (const window of selectRate(pending(windows).left, rate)) windows.push(await execute(window, seconds[window.rate]));
+      let state = pending(windows);
+      if (rate === undefined && state.left.length) {
+        for (const window of state.left) windows.push(await execute(window, seconds[window.rate]));
+        state = pending(windows);
+      }
+      host.check([stack.db], false);
+      checkpoint = {binding, windows};
+      if (state.left.length) summary = {label, status: 'partial', next: state.left[0]};
+      else {
+        const comparison = compare(windows, state.extra);
+        report = {label, evidence: false, d1bTriggered: state.extra, comparison, decision: decide(comparison, stageS)};
+        summary = {label, status: 'completed'};
       }
     }
     await resources.close();
     resources = undefined;
+    if (mode === 'preflight') save('preflight.json', {binding, preflight: preflightPlan});
     if (report) save('report.json', report);
     if (checkpoint) save('windows.json', checkpoint);
     save('status.json', summary);

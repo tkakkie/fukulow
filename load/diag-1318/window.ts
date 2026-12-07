@@ -8,7 +8,9 @@ import { settleCatalogs } from '../diag-621/c3-catalog-settle.ts';
 import { clockStepToleranceMs } from '../launcher/launcher.ts';
 import { docker } from '../slice5/stack.ts';
 import { count, delta, residualTail, sampleCoverage, tailSample, type Counters, type Sample } from './counters.ts';
-import { assertW1Visibility, seedMember, sendChannels } from './fixture.ts';
+import { seedMember, sendChannels } from './fixture.ts';
+import type { Geometry } from './geometry.ts';
+import { readGeometry } from './physical-fixture.ts';
 import { checkWindow, type Result } from './judge.ts';
 import { drainSeconds, sampleSeconds, type Window } from './plan.ts';
 import { applyReloptions, checkReloptions, optionsSql, terms } from './reloptions.ts';
@@ -24,7 +26,7 @@ type Placement = Parameters<typeof createStack>[3];
 const dump = (dir: string, name: string, data: unknown) => writeFileSync(join(dir, name), JSON.stringify(data, null, 2) + '\n');
 
 export async function onClone<T>(opt: {stack: Stack; arm: Window['arm']; organization: string; dir: string;
-  walBudget: number; signal: AbortSignal; reserve?: number}, run: (app: string, sql: (q: string) => string, database: string, token: string, channels: string[]) => Promise<T>) {
+  walBudget: number; signal: AbortSignal; reserve?: number; geometry: Geometry; small: boolean; settle?: boolean}, run: (app: string, sql: (q: string) => string, database: string, token: string, channels: string[]) => Promise<T>) {
   const {stack, dir, arm, signal} = opt;
   const database = 'stage_w_' + randomUUID().replaceAll('-', '');
   const cloneStart = performance.now();
@@ -34,10 +36,9 @@ export async function onClone<T>(opt: {stack: Stack; arm: Window['arm']; organiz
   let app: string | undefined;
   try {
     const channels = sendChannels(sql, opt.organization);
-    sql('CREATE EXTENSION IF NOT EXISTS pg_visibility;');
-    dump(dir, 'initial-visibility.json', assertW1Visibility(sql));
+    readGeometry(stack, database, opt.small, row => dump(dir, 'initial-visibility.json', row), opt.geometry);
     const token = seedMember(sql, opt.organization);
-    await settleCatalogs(database, stack.sql, {signal, report: evidence => dump(dir, 'catalog-settle.json', evidence)});
+    if (opt.settle !== false) await settleCatalogs(database, stack.sql, {signal, report: evidence => dump(dir, 'catalog-settle.json', evidence)});
     stack.checkSettings(database);
     const inherited = JSON.parse(sql(optionsSql));
     applyReloptions(sql, database, arm);
@@ -50,7 +51,7 @@ export async function onClone<T>(opt: {stack: Stack; arm: Window['arm']; organiz
     stack.checkSettings(database);
     return result;
   } finally {
-    try { if (app) docker('rm', '-f', '-v', app); }
+    try { if (app) stack.removeApp(app); }
     finally { stack.drop(database); }
   }
 }
@@ -94,7 +95,7 @@ export function windowWal(before: Sample, closingStart: Sample, closingEnd: Samp
 
 export async function measure(opt: {
   stack: Stack; resources: Workload; verify: Placement; window: Window; duration: number; dir: string; organization: string;
-  walBudget: number; bodies: string; signal: AbortSignal; requireIdle: (ids: string[]) => void;
+  walBudget: number; geometry: Geometry; small: boolean; bodies: string; signal: AbortSignal; requireIdle: (ids: string[]) => void;
 }) {
   const {stack, window, duration, dir, organization, walBudget, signal} = opt;
   return onClone({...opt, arm: window.arm}, async (app, sql, database, token, channels) => {
@@ -174,7 +175,7 @@ export async function measure(opt: {
       stack.releaseWal();
       return result;
     } finally {
-      docker('rm', '-f', '-v', client.id);
+      opt.resources.removeContainer(client.id);
     }
   });
 }

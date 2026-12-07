@@ -35,9 +35,11 @@ export function startHost(output: string) {
   assert.deepEqual(ubuntuHostProblems(record), []);
   assert.equal(hostPlacement().problem, undefined, 'wrong #796 CPU placement');
   writeFileSync(join(output, 'host.json'), JSON.stringify({launch, info, before, boot, record}, null, 2));
+  const checkClaim = () => assert.deepEqual(claim(), launch, 'launcher claim changed');
   return {
+    checkClaim,
     check(allowed: string[], idle = true) {
-      assert.deepEqual(claim(), launch, 'launcher claim changed');
+      checkClaim();
       assert.deepEqual(ubuntuHostProblems(localHost(output)), []);
       assert.equal(hostPlacement().problem, undefined);
       checkIdle(allowed, idle, loadavg()[2], command('ps', ['-Ao', 'pid=,command=']), docker('ps', '--no-trunc', '-q'), process.pid);

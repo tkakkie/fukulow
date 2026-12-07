@@ -23,3 +23,21 @@ test('a resumed session is hash-bound to the same inputs and its scheduled prefi
     assert.throws(() => sessionInput(path, 'wrong hash', binding), /hash mismatch/);
   } finally { rmSync(dir, {recursive: true, force: true}); }
 });
+
+test('the completed preflight receipt binds the same artifact without importing timing or window rows', async () => {
+  const {preflightPlan} = await import('./plan.ts');
+  const {preflightInput} = await import('./session.ts');
+  const dir = mkdtempSync(join(tmpdir(), 'stage-w-preflight-'));
+  try {
+    const binding = {revision: 'commit', image: 'image', fixture: 'fixture', stageS: 'stageS'};
+    const path = join(dir, 'preflight.json');
+    const receipt = {binding, preflight: preflightPlan};
+    writeFileSync(path, JSON.stringify(receipt));
+    assert.equal(preflightInput(path, binding), undefined);
+    assert.throws(() => preflightInput(path, {...binding, fixture: 'other'}), /completed preflight/);
+    writeFileSync(path, JSON.stringify({...receipt, preflight: {...preflightPlan, windows: preflightPlan.windows.slice(1)}}));
+    assert.throws(() => preflightInput(path, binding), /completed preflight/);
+    writeFileSync(path, JSON.stringify({...receipt, windows: [{p99: 100}]}));
+    assert.throws(() => preflightInput(path, binding), /completed preflight/);
+  } finally { rmSync(dir, {recursive: true, force: true}); }
+});

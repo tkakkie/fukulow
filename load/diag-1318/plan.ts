@@ -34,3 +34,13 @@ export const limits = {
   wal: 1.10, amortizedWal: 1.05, io: 1.15, cpu: 1.10, duty: 0.50,
   tpsSpread: 0.05, walSpread: 0.02, missingSamples: 0.05, tail: 0.50, walTie: 0.02, closingWal: 0.80,
 };
+
+const preflightArms: Arm[] = ['D0', 'D1a', 'D2'];
+export const preflightPlan = {
+  duration: 300,
+  windows: preflightArms.map((arm): Window => ({rate: 250, arm, repeat: 1})),
+};
+
+export async function runPreflight(execute: (window: Window, duration: number) => Promise<unknown>) {
+  for (const window of preflightPlan.windows) await execute(window, preflightPlan.duration);
+}
