@@ -15,6 +15,7 @@
   let fallbackBtn = $state<HTMLButtonElement | null>(null)
   let replacementFallbackBtn = $state<HTMLButtonElement | null>(null)
   let useReplacementFallback = $state(false)
+  let clearFallback = $state(false)
   let otherBtn = $state<HTMLButtonElement | null>(null)
 
   function openPrimary() {
@@ -107,6 +108,25 @@
       })
       primaryMounted = false
     }
+    w.__removeOpenerCloseAndClearFallback = () => {
+      flushSync(() => {
+        showRemovableOpener = false
+        primaryState = { ...primaryState, open: false }
+      })
+      flushSync(() => {
+        clearFallback = true
+      })
+    }
+    w.__removeOpenerCloseClearFallbackAndUnmountPrimary = () => {
+      flushSync(() => {
+        showRemovableOpener = false
+        primaryState = { ...primaryState, open: false }
+      })
+      flushSync(() => {
+        clearFallback = true
+      })
+      primaryMounted = false
+    }
   }
 </script>
 
@@ -130,7 +150,7 @@
       description={`状態 ${primaryState.version}`}
       confirmLabel="確定"
       cancelLabel="キャンセル"
-      returnFocusFallback={useReplacementFallback ? replacementFallbackBtn : fallbackBtn}
+      returnFocusFallback={clearFallback ? null : useReplacementFallback ? replacementFallbackBtn : fallbackBtn}
       onconfirm={closePrimary}
       oncancel={closePrimary}
     >

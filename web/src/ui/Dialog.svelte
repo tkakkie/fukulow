@@ -86,6 +86,8 @@
   let openEl: HTMLDialogElement | null = null
   let openerEl: FocusableTarget | null = null
   let pendingRestore: { opener: FocusableTarget | null } | null = null
+  let unmounted = false
+  let savedFallback: FocusableTarget | null = null
 
   function getFocusableControls(root: ParentNode | null = dialogEl): HTMLElement[] {
     if (!root) return []
@@ -145,23 +147,27 @@
         closeOpenEl()
         const opener = openerEl
         openerEl = null
-        // An unmount before the restore runs can make the prop unreadable.
-        const closingFallback = returnFocusFallback
         const restore = { opener }
         pendingRestore = restore
         void tick().then(() => {
           if (openEl || pendingRestore !== restore) return
           pendingRestore = null
           if (isFocusLost()) {
-            restoreFocusAfterDialogClose(opener, returnFocusFallback ?? closingFallback)
+            const fallback = unmounted ? savedFallback : returnFocusFallback
+            restoreFocusAfterDialogClose(opener, fallback)
           }
         })
       }
     })
   })
 
+  $effect(() => {
+    savedFallback = returnFocusFallback
+  })
+
   // Close the native dialog only if the component unmounts while open; never on effect re-runs.
   $effect(() => () => {
+    unmounted = true
     const closedEl = closeOpenEl()
     const opener = openerEl
     openerEl = null

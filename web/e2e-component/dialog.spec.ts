@@ -13,6 +13,8 @@ type DialogTestWindow = {
   __closeAndUnmountPrimary: () => void
   __removeOpenerCloseAndReplaceFallback: () => void
   __removeOpenerCloseAndUnmountPrimary: () => void
+  __removeOpenerCloseAndClearFallback: () => void
+  __removeOpenerCloseClearFallbackAndUnmountPrimary: () => void
 }
 
 function getActiveTestIdOrTag() {
@@ -350,4 +352,48 @@ test('case 11: removing opener, closing, and unmounting Dialog in the same task 
   await expect(removableOpener).toHaveCount(0)
   await page.evaluate(() => new Promise((r) => requestAnimationFrame(r)))
   await expect.poll(() => page.evaluate(getActiveTestIdOrTag)).toBe('fallback-btn')
+})
+
+test('case 12: clearing returnFocusFallback to null before deferred restore does not focus stale fallback (#1472)', async ({
+  page,
+}) => {
+  await page.goto('/e2e-component/dialog.html')
+
+  const removableOpener = page.getByTestId('removable-opener-btn')
+  await removableOpener.focus()
+  await removableOpener.click()
+  await expect(page.locator('dialog:modal')).toHaveCount(1)
+  await expect(page.getByTestId('primary-input')).toBeFocused()
+
+  await page.evaluate(() => {
+    ;(window as unknown as DialogTestWindow).__removeOpenerCloseAndClearFallback()
+  })
+
+  await expect(page.locator('dialog:modal')).toHaveCount(0)
+  await expect(removableOpener).toHaveCount(0)
+  await expect(page.getByTestId('fallback-btn')).toBeVisible()
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(r)))
+  await expect.poll(() => page.evaluate(getActiveTestIdOrTag)).toBe('BODY')
+})
+
+test('case 13: clearing returnFocusFallback to null then unmounting before deferred restore does not focus stale fallback (#1472)', async ({
+  page,
+}) => {
+  await page.goto('/e2e-component/dialog.html')
+
+  const removableOpener = page.getByTestId('removable-opener-btn')
+  await removableOpener.focus()
+  await removableOpener.click()
+  await expect(page.locator('dialog:modal')).toHaveCount(1)
+  await expect(page.getByTestId('primary-input')).toBeFocused()
+
+  await page.evaluate(() => {
+    ;(window as unknown as DialogTestWindow).__removeOpenerCloseClearFallbackAndUnmountPrimary()
+  })
+
+  await expect(page.locator('dialog:modal')).toHaveCount(0)
+  await expect(removableOpener).toHaveCount(0)
+  await expect(page.getByTestId('fallback-btn')).toBeVisible()
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(r)))
+  await expect.poll(() => page.evaluate(getActiveTestIdOrTag)).toBe('BODY')
 })
