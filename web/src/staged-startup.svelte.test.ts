@@ -2,6 +2,7 @@ import { beforeEach, expect, it, vi } from 'vitest'
 import { ok, record, settle } from './adapter-test-helpers.svelte'
 import { getInitialTimeline, getStartupChannels, CHANNEL_READ_ID_HEADER, type ChannelList, type Identity, type InitialTimelineResponse, type Result } from './api'
 import { sessionEndedMessage } from './auth'
+import { LOADING_TIMEOUT_MS } from './announcements'
 import { CHANNEL_READ_MARK, STARTUP_MARKS } from './channels'
 import { dm } from './dm-test-helpers'
 import { queryFirst } from './svelte-dom-test-helpers'
@@ -139,7 +140,10 @@ it('positions at the first Unread from T before L and keeps the visit in place w
   const h = harness('A')
   try {
     const readSeq = watermark - 1
-    h.me.resolve(identity); h.core.resolve(); h.t.resolve(snapshot('A', generation, readSeq))
+    const t = snapshot('A', generation, readSeq)
+    if (!t.ok || !t.data.timeline) throw new Error('Missing Timeline fixture')
+    t.data.timeline.page.has_more = true
+    h.me.resolve(identity); h.core.resolve(); h.t.resolve(t)
     await h.loading; await settle()
     const host = h.renderWorkspace()
     await settle()
@@ -154,6 +158,7 @@ it('positions at the first Unread from T before L and keeps the visit in place w
     expect(marker()?.textContent.trim()).toBe('未読')
     expect(scroll.scrollTop).toBeLessThan(scroll.scrollHeight)
     expect(host.querySelector('.timeline-positioning')).toBeNull()
+    expect(h.loadTimeline).not.toHaveBeenCalled()
 
     scroll.scrollTop = 120
     h.l.resolve(listOnly(['A'], generation, readSeq))
@@ -208,7 +213,10 @@ it('reports newer Timeline rows after the positioned T marker leaves the window 
 it('opens pinned at the bottom without a marker when T falls back to the watermark', async () => {
   const h = harness('A')
   try {
-    h.me.resolve(identity); h.core.resolve(); h.t.resolve(snapshot())
+    const t = snapshot()
+    if (!t.ok || !t.data.timeline) throw new Error('Missing Timeline fixture')
+    t.data.timeline.page.has_more = true
+    h.me.resolve(identity); h.core.resolve(); h.t.resolve(t)
     await h.loading; await settle()
     const host = h.renderWorkspace()
     await settle()
@@ -219,6 +227,26 @@ it('opens pinned at the bottom without a marker when T falls back to the waterma
     expect(host.querySelector('[data-read-marker="true"]')).toBeNull()
     expect(scroll.scrollTop).toBe(scroll.scrollHeight)
     expect(host.querySelector('.timeline-positioning')).toBeNull()
+    expect(h.loadTimeline).not.toHaveBeenCalled()
+  } finally { await h.close() }
+})
+
+it.each([false, true])('opens an empty or archived T while L is pending (archived = %s)', async archived => {
+  const h = harness('A')
+  try {
+    const t = archived ? ownTimelineWithOlderHistory() : snapshot('A', generation, 0)
+    if (!t.ok || !t.data.timeline) throw new Error('Missing Timeline fixture')
+    t.data.timeline.channel.archived = archived
+    if (!archived) t.data.timeline.page.items = []
+    h.me.resolve(identity); h.core.resolve(); h.t.resolve(t)
+    await h.loading; await settle()
+    const host = h.renderWorkspace()
+    await settle()
+
+    expect(h.session.channels.get().status).toBe('loading')
+    expect(h.session.unread.get('A').entry).toMatchObject({ boundary: 0, firstUnread: null, needsOlder: archived })
+    expect(host.querySelector('.timeline-positioning')).toBeNull()
+    expect(h.loadTimeline).not.toHaveBeenCalled()
   } finally { await h.close() }
 })
 
@@ -251,20 +279,27 @@ it('keeps older history for manual paging when L proves there is no Unread in T�
   } finally { await h.close() }
 })
 
-it('shows T without a Skeleton or older read before L confirms zero main Unread at W+1', async () => {
+it('keeps T hidden until L confirms zero main Unread at W+1, then opens at the bottom', async () => {
   const h = harness('A')
   try {
     h.me.resolve(identity); h.core.resolve(); h.t.resolve(ownTimelineWithOlderHistory())
     await h.loading; await settle()
+    const presented = vi.spyOn(h.session.unread, 'presented')
     const host = h.renderWorkspace()
     await settle()
 
     const entry = h.session.unread.get('A').entry
     const timeline = host.querySelector('.timeline-section')!
+    const scroll = timeline.querySelector('.timeline-scroll')!
     expect(h.session.channels.get().status).toBe('loading')
     expect(entry).toMatchObject({ boundary: 0, unreadAtEntry: null, firstUnread: null, needsOlder: true })
     expect(timeline.querySelector('article')?.textContent).toContain(body)
-    expect(timeline.querySelector('.ui-skeleton')).toBeNull()
+    expect(timeline.querySelector('.timeline-positioning .ui-skeleton')).not.toBeNull()
+    expect(scroll.getAttribute('aria-busy')).toBe('true')
+    expect(Boolean(scroll.inert) || scroll.hasAttribute('inert')).toBe(true)
+    expect(timeline.querySelector('textarea')?.disabled).toBe(false)
+    expect(presented).not.toHaveBeenCalled()
+    expect(h.net.markReads).toEqual([])
     expect(h.loadTimeline).not.toHaveBeenCalled()
     expect(h.net.history).toEqual([])
 
@@ -279,8 +314,190 @@ it('shows T without a Skeleton or older read before L confirms zero main Unread 
     })
     expect(h.session.topics.get('A').main.hasMore).toBe(true)
     expect(host.querySelector('[data-read-marker="true"]')).toBeNull()
+    expect(timeline.querySelector('.timeline-positioning')).toBeNull()
+    expect(scroll.scrollTop).toBe(scroll.scrollHeight)
     expect(h.loadTimeline).not.toHaveBeenCalled()
     expect(h.net.history).toEqual([])
+  } finally { await h.close() }
+})
+
+it.each(['startup', 'fallback', 'replacement'] as const)(
+  'waits for the %s list before paging to the first Unread outside T',
+  async source => {
+    const h = harness('A')
+    const late = deferred<Result<ChannelList>>()
+    const older = deferred<Awaited<ReturnType<typeof h.loadTimeline>>>()
+    const first = record(2, 'A')
+    h.readInitialChannels.mockReturnValueOnce(late.promise)
+    h.listChannels.mockReturnValue(late.promise)
+    h.loadTimeline.mockReturnValueOnce(older.promise)
+    try {
+      const t = ownTimelineWithOlderHistory()
+      h.me.resolve(identity); h.core.resolve(); h.t.resolve(t)
+      await h.loading; await settle()
+      const presented = vi.spyOn(h.session.unread, 'presented')
+      const host = h.renderWorkspace()
+      await settle()
+
+      const marker = () => host.querySelector(`[data-message-id="${first.id}"] [data-read-marker="true"]`)
+      const pending = () => host.querySelector('.timeline-scroll')?.getAttribute('aria-busy')
+      expect(pending()).toBe('true')
+      expect(h.loadTimeline).not.toHaveBeenCalled()
+      expect(presented).not.toHaveBeenCalled()
+      expect(performance.getEntriesByName(STARTUP_MARKS.sessionOpen)).toHaveLength(1)
+      expect(performance.getEntriesByName(STARTUP_MARKS.listVisible)).toHaveLength(0)
+
+      if (source === 'fallback') {
+        h.l.resolve(network)
+        await settle()
+        expect(h.readInitialChannels).toHaveBeenCalledOnce()
+      } else if (source === 'replacement') {
+        await vi.advanceTimersByTimeAsync(1_000)
+        expect(h.readStartup.mock.calls[0][2]?.aborted).toBe(true)
+        expect(performance.getEntriesByName(STARTUP_MARKS.listSuperseded)).toHaveLength(1)
+        h.l.resolve(listOnly(['A']))
+        h.ready()
+        h.net.subscribed('A', watermark)
+        const live = record(watermark + 1, 'A')
+        h.net.event({ type: 'message', kind: 'create', seq: live.created_seq, message: live })
+        await vi.advanceTimersByTimeAsync(1_000)
+        expect(h.listChannels).toHaveBeenCalledOnce()
+        expect(host.querySelector(`[data-message-id="${live.id}"]`)).not.toBeNull()
+      }
+      expect(pending()).toBe('true')
+      expect(h.loadTimeline).not.toHaveBeenCalled()
+      expect(presented).not.toHaveBeenCalled()
+      expect(h.net.markReads).toEqual([])
+
+      // The list's newer read position cannot replace T's visit boundary.
+      const channels = list(['A'], generation, 1)
+      if (source === 'startup') h.l.resolve(ok({ channel_list: channels, timeline: null }))
+      else late.resolve(ok(channels))
+      await settle()
+
+      expect(performance.getEntriesByName(STARTUP_MARKS.listVisible)).toHaveLength(1)
+      expect(h.session.unread.get('A').entry?.boundary).toBe(0)
+      expect(h.loadTimeline).toHaveBeenCalledExactlyOnceWith('A', {
+        history_generation: generation, as_of_seq: watermark, before_position: watermark,
+      })
+      expect(pending()).toBe('true')
+      expect(presented).not.toHaveBeenCalled()
+      expect(h.net.markReads).toEqual([])
+
+      older.resolve(ok({ authors: { identities: [] }, history_generation: generation, as_of_seq: watermark,
+        observed_seq: watermark, has_more: false, items: [{ kind: 'message', message: first }] }))
+      await settle()
+
+      expect(pending()).toBeNull()
+      expect(marker()?.textContent.trim()).toBe('未読')
+      expect(presented).toHaveBeenCalledWith(h.session.unread.get('A').entry?.id, expect.arrayContaining([first.created_seq]))
+      expect(h.net.markReads.length).toBeGreaterThan(0)
+    } finally { await h.close() }
+  },
+)
+
+it('opens at the bottom at the entry timeout while the replacement list is still pending', async () => {
+  const h = harness('A')
+  const replacement = deferred<Result<ChannelList>>()
+  h.listChannels.mockReturnValue(replacement.promise)
+  try {
+    h.me.resolve(identity); h.core.resolve(); h.t.resolve(ownTimelineWithOlderHistory())
+    await h.loading; await settle()
+    const host = h.renderWorkspace()
+    await settle()
+    const scroll = host.querySelector('.timeline-scroll')!
+    await vi.advanceTimersByTimeAsync(1_000)
+    h.ready()
+    await vi.advanceTimersByTimeAsync(LOADING_TIMEOUT_MS - 1_001)
+    expect(scroll.getAttribute('aria-busy')).toBe('true')
+    expect(h.loadTimeline).not.toHaveBeenCalled()
+    expect(h.net.markReads).toEqual([])
+
+    await vi.advanceTimersByTimeAsync(1)
+    expect(scroll.getAttribute('aria-busy')).toBeNull()
+    expect(scroll.scrollTop).toBe(scroll.scrollHeight)
+    expect(host.querySelector('[data-read-marker="true"]')).toBeNull()
+
+    replacement.resolve(ok(list(['A'], generation, 0)))
+    await settle()
+    expect(h.session.unread.get('A').main.unreadCount).toBe(1)
+    expect(h.loadTimeline).not.toHaveBeenCalled()
+    expect(scroll.scrollTop).toBe(scroll.scrollHeight)
+    expect(host.querySelector('[data-read-marker="true"]')).toBeNull()
+  } finally { await h.close() }
+})
+
+it('keeps T hidden when an edit makes the count stale during older paging', async () => {
+  const h = harness('A')
+  const fresh = deferred<Result<ChannelList>>()
+  const older = deferred<Awaited<ReturnType<typeof h.loadTimeline>>>()
+  const first = record(2, 'A')
+  h.listChannels.mockReturnValue(fresh.promise)
+  const edited = { ...record(watermark, 'A'), sender: member.id, version: watermark + 1 }
+  const updatedPage = { authors: { identities: [] }, history_generation: generation, as_of_seq: watermark + 1,
+    observed_seq: watermark + 1 }
+  h.loadTimeline.mockReturnValueOnce(older.promise)
+    .mockResolvedValueOnce(ok({ ...updatedPage, has_more: true, items: [{ kind: 'message', message: edited }] }))
+    .mockResolvedValueOnce(ok({ ...updatedPage, has_more: false, items: [{ kind: 'message', message: first }] }))
+  try {
+    h.me.resolve(identity); h.core.resolve(); h.t.resolve(ownTimelineWithOlderHistory())
+    await h.loading; await settle()
+    const host = h.renderWorkspace()
+    await settle()
+    h.l.resolve(listOnly(['A'], generation, 0))
+    await settle()
+    expect(h.loadTimeline).toHaveBeenCalledOnce()
+
+    h.ready()
+    h.net.subscribed('A', watermark)
+    h.net.event({ type: 'message', kind: 'edit', seq: watermark + 1, message: edited })
+    await settle()
+    expect(h.session.unread.get('A').main.unreadCount).toBeNull()
+    older.resolve(denied(409, 'snapshot_expired'))
+    await settle()
+    expect(host.querySelector('.timeline-positioning')).not.toBeNull()
+    expect(h.loadTimeline.mock.calls[1]?.[1]).toEqual({ history_generation: generation })
+    expect(h.loadTimeline).toHaveBeenCalledTimes(2)
+    expect(h.net.markReads).toEqual([])
+
+    const channels = list(['A'], generation, 0)
+    channels.channels[0].as_of_seq = watermark + 1
+    fresh.resolve(ok(channels))
+    await vi.advanceTimersByTimeAsync(500)
+    expect(h.loadTimeline).toHaveBeenCalledTimes(3)
+    expect(host.querySelector('.timeline-positioning')).toBeNull()
+    expect(host.querySelector(`[data-message-id="${first.id}"] [data-read-marker="true"]`)).not.toBeNull()
+  } finally { await h.close() }
+})
+
+it.each(['switch', 'revoke', 'history reset'] as const)('retires an entry waiting for L on %s', async action => {
+  const h = harness('A')
+  try {
+    h.me.resolve(identity); h.core.resolve(); h.t.resolve(ownTimelineWithOlderHistory())
+    await h.loading; await settle()
+    const host = h.renderWorkspace()
+    await settle()
+    const oldVisit = h.session.unread.get('A').entry?.id
+    expect(host.querySelector('.timeline-positioning')).not.toBeNull()
+
+    if (action === 'switch') {
+      h.navigation.navigate({ type: 'channel', organizationId: 'o', channelId: 'B' })
+    } else if (action === 'revoke') {
+      await vi.advanceTimersByTimeAsync(1_000)
+      h.ready()
+      h.net.subscribed('A', watermark)
+      h.net.event({ type: 'channel_access_revoked', channel_id: 'A' })
+    } else {
+      h.listChannels.mockResolvedValue(ok(list(['A'], rotated)))
+      h.session.sync.observeHistoryGeneration(rotated)
+    }
+    await settle()
+    h.l.resolve(listOnly(['A', 'B'], generation, 0))
+    await settle()
+    expect(h.session.unread.get('A').entry?.id).not.toBe(oldVisit)
+    expect(host.textContent).not.toContain(body)
+    expect(h.loadTimeline.mock.calls.some(([id, query]) => id === 'A' && query?.before_position !== undefined)).toBe(false)
+    expect(h.net.markReads).toEqual([])
   } finally { await h.close() }
 })
 
@@ -289,10 +506,12 @@ it.each([
   { readSeq: 0, mainCount: 1 },
 ])('keeps T’s boundary and unresolved older history when L has read_seq=$readSeq and main Unread=$mainCount', async ({ readSeq, mainCount }) => {
   const h = harness('A')
+  const older = deferred<Awaited<ReturnType<typeof h.loadTimeline>>>()
+  h.loadTimeline.mockReturnValueOnce(older.promise)
   try {
     h.me.resolve(identity); h.core.resolve(); h.t.resolve(ownTimelineWithOlderHistory())
     await h.loading; await settle()
-    h.renderWorkspace()
+    const host = h.renderWorkspace()
     await settle()
     const entry = h.session.unread.get('A').entry
     expect(entry).toMatchObject({ boundary: 0, needsOlder: true })
@@ -307,6 +526,14 @@ it.each([
       asOfSeq: watermark + 1, unreadCount: mainCount + 1, main: { position: readSeq, unreadCount: mainCount },
       entry: { id: entry?.id, boundary: 0, needsOlder: true },
     })
+    expect(h.loadTimeline).toHaveBeenCalledOnce()
+    expect(host.querySelector('.timeline-positioning')).not.toBeNull()
+    // Zero at a newer read position leaves the earlier visit boundary unresolved.
+    const first = record(1, 'A')
+    older.resolve(ok({ authors: { identities: [] }, history_generation: generation, as_of_seq: watermark,
+      observed_seq: watermark, has_more: false, items: [{ kind: 'message', message: first }] }))
+    await settle()
+    expect(host.querySelector(`[data-message-id="${first.id}"] [data-read-marker="true"]`)).not.toBeNull()
   } finally { await h.close() }
 })
 
