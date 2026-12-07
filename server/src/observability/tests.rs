@@ -524,7 +524,12 @@ fn socket_close_counters_and_lifecycle_logs_use_only_fixed_codes() {
     assert_eq!(events[0]["fields"]["event"], "websocket_opened");
     assert_eq!(events[1]["fields"]["active_websockets"], 1);
     assert_eq!(events.last().unwrap()["fields"]["active_websockets"], 0);
-    assert!(!output.text().contains("4999"));
+    for event in &events {
+        assert!(
+            !event_contains_unbucketed_close_code(event),
+            "unbucketed Close code in log event {event}"
+        );
+    }
     let codes: Vec<_> = events
         .iter()
         .filter_map(|e| e["fields"]["code"].as_str())
@@ -542,4 +547,47 @@ fn socket_close_counters_and_lifecycle_logs_use_only_fixed_codes() {
             "peer_or_transport"
         ]
     );
+}
+
+fn event_contains_unbucketed_close_code(event: &Value) -> bool {
+    fn contains_code(value: &Value) -> bool {
+        match value {
+            Value::Number(number) => number.as_f64() == Some(4999.0),
+            Value::String(text) => text.contains("4999"),
+            Value::Array(items) => items.iter().any(contains_code),
+            Value::Object(fields) => fields
+                .iter()
+                .any(|(name, value)| name.contains("4999") || contains_code(value)),
+            _ => false,
+        }
+    }
+
+    event
+        .as_object()
+        .expect("expected a JSON log event object")
+        .iter()
+        .any(|(name, value)| name != "timestamp" && (name.contains("4999") || contains_code(value)))
+}
+
+#[test]
+fn socket_close_log_check_ignores_top_level_timestamp() {
+    let event = serde_json::from_str(
+        r#"{"timestamp":"2026-12-07T00:00:00.4999Z","fields":{"code":"other"}}"#,
+    )
+    .unwrap();
+    assert!(!event_contains_unbucketed_close_code(&event));
+}
+
+#[test]
+fn socket_close_log_check_detects_unbucketed_code_in_event_data() {
+    for line in [
+        r#"{"fields":{"code":4999}}"#,
+        r#"{"fields":{"message":"closed with code 4999"}}"#,
+        r#"{"span":{"timestamp":"4999"}}"#,
+        r#"{"spans":[{"code":4999}]}"#,
+        r#"{"fields":{"close_4999":1}}"#,
+    ] {
+        let event = serde_json::from_str(line).unwrap();
+        assert!(event_contains_unbucketed_close_code(&event), "{line}");
+    }
 }
