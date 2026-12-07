@@ -2,7 +2,8 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isDeepStrictEqual as equal } from 'node:util';
 import { aboveP95Limit, fixedLimitFailures, fixedPass } from './pool-before-after-fixed-limits.ts';
-import { readBatch, stepEvidence, type Batch, type EvidenceRun, type MeasuredOperation } from './pool-before-after-evidence.ts';
+import { loadShortfall, readBatch, stepEvidence, type Batch, type EvidenceRun, type MeasuredOperation } from './pool-before-after-evidence.ts';
+import { batchSpecs } from './pool-before-after-mode.ts';
 import { judgePair, pairs, scenarios, settings, type Cell, type Scenario } from './pool-before-after-summary.ts';
 
 type Status = 'PASS' | 'FAIL' | 'NOT EVALUATED';
@@ -13,11 +14,6 @@ type PairDecision = (Decision & {method:'comparison';comparison?:Cell}) |
 function statusOf(rows: Decision[]):Status {
   if (rows.some(row=>row.status==='FAIL')) return 'FAIL';
   return rows.length>0 && rows.every(row=>row.status==='PASS') ? 'PASS' : 'NOT EVALUATED';
-}
-
-const minimumOfferedPercent=100*settings.minimumOfferedFraction;
-function short({lane,metrics:{planned,dropped}}:MeasuredOperation) {
-  return dropped>0 || 100*lane.attempted<minimumOfferedPercent*planned;
 }
 
 function serverSign({name,lane,metrics:{wholeRequestMs:{p95}}}:MeasuredOperation) {
@@ -33,7 +29,7 @@ function compare(b:EvidenceRun,a:EvidenceRun,scenario:Scenario,index:number):Pai
   }
   const comparison=judgePair(b.run,a.run,scenario,settings.rates[index]);
   if (comparison.status==='FAIL') return {method:'comparison',status:'FAIL',reason:comparison.reason,comparison};
-  const affected=baseline.operations.filter(short);
+  const affected=baseline.operations.filter(loadShortfall);
   if (affected.length) {
     if (affected.every(serverSign)) return {method:'fixed limits',reason:`B shortfall with server signs (${affected.map(op=>op.name).join(', ')})`,comparison};
     return {method:'comparison',status:'NOT EVALUATED',reason:`B shortfall without a server sign for ${affected.filter(op=>!serverSign(op)).map(op=>op.name).join(', ')}`,comparison};
@@ -45,7 +41,7 @@ function compare(b:EvidenceRun,a:EvidenceRun,scenario:Scenario,index:number):Pai
 function fixedRun(run:EvidenceRun, scenario:Scenario,index:number):Decision {
   const step=stepEvidence(run,scenario,index);
   if ('problem' in step) return {status:'NOT EVALUATED',reason:step.problem};
-  const affected=step.operations.filter(short);
+  const affected=step.operations.filter(loadShortfall);
   if (affected.length) return {
     status:affected.every(serverSign)?'FAIL':'NOT EVALUATED',
     reason:`A could not be given the load (${affected.map(op=>`${op.name}: ${serverSign(op)?'server sign':'no server sign'}`).join(', ')})`,
@@ -91,7 +87,7 @@ function rejected(errors:string[]) {
 export function verdictFromDirectories(part1:string,part2:string) {
   const errors:string[]=[];
   const read=(dir:string, part:1|2)=>{
-    try { return readBatch(dir,part===1?'formal':'fixed-limits'); }
+    try { return readBatch(dir,part===1?batchSpecs.formal:batchSpecs['fixed-limits']); }
     catch (error) { errors.push(`Part ${part}: ${error instanceof Error?error.message:'Invalid evidence'}`); }
   };
   const comparison=read(part1,1), fixed=read(part2,2);

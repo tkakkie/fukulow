@@ -3,7 +3,9 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { readBatch } from './pool-before-after-evidence.ts';
 import { batch, write, writeBatch } from './pool-before-after-fixed-fixture.ts';
+import { batchSpecs } from './pool-before-after-mode.ts';
 import { verdictFromDirectories } from './pool-before-after-verdict.ts';
 
 function directories(t:TestContext) {
@@ -123,3 +125,66 @@ test('rejects a missing, malformed or extra run artifact',t=>{
   mkdirSync(join(d.ubuntu,'send-4-A'));
   assert.match(d.judge().errors.join(),/Missing or extra run directories/);
 });
+
+test('both rehearsal directories are refused in either verdict position',t=>{
+  const d=directories(t);
+  for (const mode of ['rehearsal','fixed-limits-rehearsal'] as const) {
+    const dir=join(d.mac,'..',mode);
+    writeBatch(dir,mode,batch(mode));
+    assert.throws(()=>readBatch(dir,batchSpecs.formal),/Expected a complete, unpatched formal batch/);
+    assert.throws(()=>readBatch(dir,batchSpecs['fixed-limits']),/Expected a complete, unpatched fixed-limits batch/);
+    for (const [left,right,part] of [[dir,d.ubuntu,1],[d.mac,dir,2]] as const) {
+      const verdict=verdictFromDirectories(left,right);
+      assert.equal(verdict.status,'NOT EVALUATED');
+      assert.equal(verdict.steps.length,0);
+      assert.match(verdict.errors.join(),new RegExp(`^Part ${part}:`));
+    }
+  }
+});
+
+for (const [position,mode,rehearsal] of [
+  ['mac','formal','rehearsal'],['ubuntu','fixed-limits','fixed-limits-rehearsal'],
+] as const) {
+  test(`${mode} rejects each rehearsal marker on its own in the root batch`,t=>{
+    const d=directories(t);
+    const data=position==='mac'?d.part1:d.part2;
+    for (const [file,marker] of [
+      ['metadata.json','tag'],['metadata.json','rehearsal'],['metadata.json','evidence'],
+      ['summary.json','tag'],['summary.json','rehearsal'],['summary.json','evidence'],
+    ] as const) {
+      writeBatch(d[position],mode,data);
+      edit(d[position],file,m=>{
+        if (marker==='tag') m.fixedLimits={version:1,mode:rehearsal,batchId:data.batchId};
+        else m[marker]=marker==='rehearsal';
+      });
+      assert.equal(d.judge().status,'NOT EVALUATED',`${file} ${marker}`);
+    }
+  });
+
+  test(`${mode} rejects rehearsal cells with any marker removed and with only one marker left`,t=>{
+    const d=directories(t);
+    const data=position==='mac'?d.part1:d.part2;
+    const dir=join(d.mac,'..',rehearsal);
+    writeBatch(dir,rehearsal,batch(rehearsal));
+    const cell='send-1-A';
+    for (const file of ['metadata.json','results.json','fixed-metrics.json',...(position==='ubuntu'?['placement-start.json','placement.json']:[])]) {
+      const path=`${cell}/${file}`;
+      const rehearsalCell=JSON.parse(readFileSync(join(dir,path),'utf8'));
+      const markers=['rehearsal','evidence','tag'];
+      for (const marker of markers) for (const keep of [[marker],markers.filter(m=>m!==marker)]) {
+        writeBatch(d[position],mode,data);
+        const mixed={...rehearsalCell};
+        if (!keep.includes('rehearsal')) delete mixed.rehearsal;
+        if (!keep.includes('evidence')) delete mixed.evidence;
+        if (file==='fixed-metrics.json') {
+          mixed.batchId=data.batchId;
+          if (!keep.includes('tag')) mixed.mode=mode;
+        } else if (keep.includes('tag')) mixed.fixedLimits={...mixed.fixedLimits,batchId:data.batchId};
+        else delete mixed.fixedLimits;
+        write(d[position],path,mixed);
+        assert.throws(()=>readBatch(d[position],batchSpecs[mode]),new RegExp(cell),`${file} ${keep}`);
+        assert.equal(d.judge().status,'NOT EVALUATED',`${file} ${keep}`);
+      }
+    }
+  });
+}

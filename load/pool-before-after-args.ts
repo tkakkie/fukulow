@@ -3,7 +3,7 @@ import type { Mode } from './pool-before-after-summary.ts';
 export const bCommit = '956f91e17138dbdd710cca1e21aa05913773f2c2';
 export const diagnosticACommit = 'cac02bdadce60c319e6bd461b7b5a420baa3706f';
 export const usage = `Usage:
-  node load/pool-before-after.ts --out /absolute/new/external/directory --a-commit <40-hex SHA> [--fixed-limits | --rehearsal | --diagnostic]
+  node load/pool-before-after.ts --out /absolute/new/external/directory --a-commit <40-hex SHA> [--fixed-limits [--rehearsal] | --rehearsal | --diagnostic]
   node load/pool-before-after.ts --out /absolute/new/external/directory --smoke
   node load/pool-before-after.ts --check
 Diagnostic and --check options: [--matrix comparison | --matrix server-stages] [--cpu-sets 'server=LIST;client=LIST;housekeeping=LIST' | --legacy-placement]
@@ -16,7 +16,7 @@ type RunArgs = DiagnosticOptions & ({out: string; mode: Mode; aCommit?: string} 
 export function parseArgs(args: readonly string[]): RunArgs {
   let out: string | undefined;
   let aCommit: string | undefined;
-  let mode: Mode | 'check' = 'formal';
+  const modes = new Set<Exclude<Mode,'formal'|'fixed-limits-rehearsal'> | 'check'>();
   const diagnostic: DiagnosticOptions = {};
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
@@ -39,9 +39,7 @@ export function parseArgs(args: readonly string[]): RunArgs {
       case '--rehearsal':
       case '--fixed-limits':
       case '--check': {
-        const requestedMode = arg.slice(2) as Exclude<Mode,'formal'> | 'check';
-        if (mode !== 'formal' && mode !== requestedMode) throw new Error(`--${mode} and ${arg} cannot be combined.\n${usage}`);
-        mode = requestedMode;
+        modes.add(arg.slice(2) as Exclude<Mode,'formal'|'fixed-limits-rehearsal'> | 'check');
         break;
       }
       case '--matrix': {
@@ -74,6 +72,11 @@ export function parseArgs(args: readonly string[]): RunArgs {
     }
   }
 
+  const fixedRehearsal = modes.size===2 && modes.has('fixed-limits') && modes.has('rehearsal');
+  if (modes.size>1 && !fixedRehearsal) {
+    throw new Error(`${[...modes].map(mode=>`--${mode}`).join(' and ')} cannot be combined.\n${usage}`);
+  }
+  const mode = fixedRehearsal ? 'fixed-limits-rehearsal' : ([...modes][0] ?? 'formal');
   if (diagnostic.cpuSets && diagnostic.legacyPlacement) throw new Error('--cpu-sets and --legacy-placement cannot be combined.');
   if (diagnostic.serverStagesAMixed && mode !== 'diagnostic') {
     throw new Error('--matrix server-stages-a-mixed requires --diagnostic.');

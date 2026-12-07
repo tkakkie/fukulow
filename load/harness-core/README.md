@@ -74,6 +74,13 @@ Run the second command through the launcher on the prepared #796 Ubuntu host, wi
 
 The offline judge writes `fixed-limits-verdict.json` and `fixed-limits-verdict.md` in the Mac result directory. The JSON includes the mixed 250/s verdict. Keep both complete result directories, including `fixed-metrics.json` in each run directory. They record successful-request percentiles and counts for the sum of k6 blocked, connecting, TLS handshaking and request duration. The registered Mac comparison continues to use request duration.
 
+Rehearse the full measurement path on each host using fresh output directories. Both commands write `rehearsal-checks.json` and are never evidence.
+
+```sh
+node load/pool-before-after.ts --rehearsal --a-commit A_SHA --out MAC_REHEARSAL
+node load/pool-before-after.ts --fixed-limits --rehearsal --a-commit A_SHA --out UBUNTU_REHEARSAL
+```
+
 ### #519 pool diagnostic
 
 `node load/pool-before-after.ts --check` prints the original four-cell design. Add `--matrix comparison` for the twelve-cell counterbalanced design. The check validates the matrix, SMT sets, VU reservations and estimated Ubuntu budget without Docker or an output directory.

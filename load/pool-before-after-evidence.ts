@@ -4,14 +4,13 @@ import { isDeepStrictEqual as equal } from 'node:util';
 import { bCommit } from './pool-before-after-args.ts';
 import { condition } from './pool-before-after-analyze.ts';
 import { generatorConfig, generatorMetadata } from './pool-before-after-config.ts';
-import { diagnosticPlacement } from './pool-before-after-diagnostic-placement.ts';
-import { cellName, fixedScope, fixedSequence, fixedVersion, operationRates } from './pool-before-after-fixed-limits.ts';
-import { continuousReaderComplete, plan, scope, sequence, settings, type Lane, type Run, type Scenario } from './pool-before-after-summary.ts';
+import { cellName, fixedVersion, operationRates } from './pool-before-after-fixed-limits.ts';
+import type { BatchSpec } from './pool-before-after-mode.ts';
+import { continuousReaderComplete, plan, settings, type Lane, type Run, type Scenario } from './pool-before-after-summary.ts';
 import { countNames, type FixedMetrics, type Operation, type OperationMetrics, type WholeRequest } from './pool-before-after-whole-request.ts';
 
 export type EvidenceRun = { run:Run; metrics:FixedMetrics };
 export type Batch = { aCommit:string; harnessCommit:string; harnessHashes:Record<string,unknown>; batchId:string; runs:EvidenceRun[] };
-type Mode = 'formal' | 'fixed-limits';
 type RecordValue = Record<string,unknown>;
 
 const sha = (v:unknown): v is string => typeof v==='string' && /^[0-9a-f]{40}$/.test(v);
@@ -28,58 +27,63 @@ function json(dir:string,file:string): RecordValue {
   return value;
 }
 
-function eligible(value:RecordValue, expectedScope:string) {
-  return value.scope===expectedScope && value.smoke===false &&
-    (value.rehearsal===undefined || value.rehearsal===false) && value.evidence!==false &&
+function marked(value:RecordValue, spec:BatchSpec) {
+  return spec.marks ? value.rehearsal===true && value.evidence===false :
+    (value.rehearsal===undefined || value.rehearsal===false) && value.evidence!==false;
+}
+
+function eligible(value:RecordValue, spec:BatchSpec) {
+  return value.scope===spec.scope && value.smoke===false && marked(value,spec) &&
     !['label','matrix','stageHooks','stagePatch','stagePatches'].some(key=>Object.hasOwn(value,key));
 }
 
-export function readBatch(dir:string, mode:Mode):Batch {
-  const fixed=mode==='fixed-limits';
-  const expectedScope=fixed?fixedScope:scope;
+export function readBatch(dir:string, spec:BatchSpec, onCellProblem?:(id:string,error:unknown)=>void):Batch {
+  const {mode,placement,cells:expected}=spec;
   const metadata=json(dir,'metadata.json');
   const summary=json(dir,'summary.json');
   const tag=metadata.fixedLimits;
-  requireEvidence(eligible(metadata,expectedScope) && eligible(summary,expectedScope) &&
+  requireEvidence(eligible(metadata,spec) && eligible(summary,spec) &&
     record(tag) && tag.version===fixedVersion && tag.mode===mode && uuid(tag.batchId) &&
-    summary.complete===true && equal(summary.cleanupErrors,[]) && summary.mode===(fixed?mode:undefined),
+    summary.complete===true && equal(summary.cleanupErrors,[]) && summary.mode===(placement?mode:undefined),
   'Expected a complete, unpatched '+mode+' batch');
-  requireEvidence(record(metadata.machine) && metadata.machine.platform===(fixed?'linux':'darwin') &&
-    (!fixed || (metadata.distribution==='ubuntu' && equal(metadata.placement,diagnosticPlacement()))),
+  const matchingTag=(value:RecordValue)=>!spec.marks && !Object.hasOwn(value,'fixedLimits') ||
+    equal(value.fixedLimits,tag);
+  requireEvidence(matchingTag(summary),'Missing or conflicting summary tag');
+  requireEvidence(record(metadata.machine) && metadata.machine.platform===spec.platform &&
+    (!placement || (metadata.distribution==='ubuntu' && equal(metadata.placement,placement))),
   'Wrong measurement host');
   const {commits,harnessCommit,harnessHashes}=metadata;
-  requireEvidence(record(commits) && sha(commits.A) && commits.A!==bCommit && commits.B===(fixed?undefined:bCommit) &&
+  requireEvidence(record(commits) && sha(commits.A) && commits.A!==bCommit && commits.B===(placement?undefined:bCommit) &&
     sha(harnessCommit) && metadata.dirty==='' && record(harnessHashes) && Object.keys(harnessHashes).length>0 &&
     Object.values(harnessHashes).every(hash=>typeof hash==='string' && /^[0-9a-f]{64}$/.test(hash)),
   'Missing or invalid commit provenance');
   requireEvidence(metadata.harnessCondition===condition && equal(metadata.settings,settings) &&
     equal(metadata.generator,generatorMetadata(false)), 'Workload or generator plan mismatch');
-  const expected=fixed?fixedSequence():sequence('formal');
   const dirs=readdirSync(dir,{withFileTypes:true}).filter(entry=>entry.isDirectory()).map(entry=>entry.name);
   requireEvidence(equal(dirs.sort(),expected.map(cellName).sort()),'Missing or extra run directories');
   const summaryRuns=summary.runs;
   requireEvidence(Array.isArray(summaryRuns) && summaryRuns.length===expected.length,'Missing or extra runs in summary');
   const runIds=new Set<string>();
-  const runs=expected.map((cell,i)=>{
+  const readCell=(cell:typeof expected[number],i:number):EvidenceRun=>{
     const id=cellName(cell);
     const run=summaryRuns[i];
     const result=json(dir,`${id}/results.json`);
     const cellMetadata=json(dir,`${id}/metadata.json`);
-    requireEvidence(record(run) && [run,result,cellMetadata].every(value=>eligible(value,expectedScope) &&
+    requireEvidence(record(run) && [run,result,cellMetadata].every(value=>eligible(value,spec) && matchingTag(value) &&
       value.scenario===cell.scenario && value.pair===cell.pair && value.arm===cell.arm) &&
       cellMetadata.commit===commits[cell.arm] && Object.entries(run).every(([key,value])=>equal(result[key],value)),
     `${id}: missing or conflicting run identity or results`);
     const file=json(dir,`${id}/fixed-metrics.json`);
     const metrics=file.metrics;
-    requireEvidence(file.version===fixedVersion && file.mode===mode && file.cell===id &&
+    requireEvidence(marked(file,spec) && file.version===fixedVersion && file.mode===mode && file.cell===id &&
       file.batchId===tag.batchId && file.commit===commits[cell.arm] &&
       record(metrics) && uuid(metrics.runId) && !runIds.has(metrics.runId),
     `${id}: missing, mismatched or duplicate metrics identity`);
     runIds.add(metrics.runId);
-    if (fixed) {
+    if (placement) {
       const start=json(dir,`${id}/placement-start.json`);
       const end=json(dir,`${id}/placement.json`);
-      requireEvidence(equal(start.expected,metadata.placement) && equal(end.expected,metadata.placement) &&
+      requireEvidence([start,end].every(value=>marked(value,spec) && matchingTag(value) && equal(value.expected,placement)) &&
         equal(start.problems,[]) && equal(end.endProblems,[]), `${id}: missing or failed placement readback`);
     }
     requireEvidence(Array.isArray(run.steps) && Array.isArray(metrics.steps) &&
@@ -87,7 +91,15 @@ export function readBatch(dir:string, mode:Mode):Batch {
         steps.every((step,j)=>record(step) && step.rate===settings.rates[j])),
     `${id}: missing, duplicate or out-of-order steps`);
     return {run:run as Run,metrics:metrics as FixedMetrics};
-  });
+  };
+  const runs:EvidenceRun[]=[];
+  for (const [i,cell] of expected.entries()) {
+    try { runs.push(readCell(cell,i)); }
+    catch (error) {
+      if (!onCellProblem) throw error;
+      onCellProblem(cellName(cell),error);
+    }
+  }
   return {aCommit:commits.A,harnessCommit,harnessHashes,batchId:tag.batchId,runs};
 }
 
@@ -113,6 +125,11 @@ function whole(latency:WholeRequest, accepted:number) {
 
 export type MeasuredOperation = {name:Operation;lane:Lane;metrics:OperationMetrics};
 type StepEvidence = {operations:MeasuredOperation[]} | {problem:string};
+
+const minimumOfferedPercent=100*settings.minimumOfferedFraction;
+export function loadShortfall({lane,metrics:{planned,dropped}}:MeasuredOperation) {
+  return dropped>0 || 100*lane.attempted<minimumOfferedPercent*planned;
+}
 
 export function stepEvidence({run,metrics}:EvidenceRun, scenario:Scenario, index:number):StepEvidence {
   const {rate,seconds}=fullPlan[index];

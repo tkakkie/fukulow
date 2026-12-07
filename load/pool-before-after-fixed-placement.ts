@@ -1,7 +1,7 @@
-import { writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { writeJson } from './pool-before-after-artifacts.ts';
 import { linuxSampler } from './pool-before-after-diagnostic-linux.ts';
 import { missingPlacement, PlacementError, placementProblems, type PlacementPlan } from './pool-before-after-diagnostic-placement.ts';
 
@@ -12,9 +12,8 @@ export async function requireFixedHost(platform: string, readRelease = () => rea
   return 'ubuntu';
 }
 
-export function fixedPlacement(dir: string, expected: PlacementPlan, docker: (...args:string[])=>Promise<string>) {
+export function fixedPlacement(dir: string, expected: PlacementPlan, docker: (...args:string[])=>Promise<string>, save=writeJson) {
   const linux = linuxSampler(docker,()=>{ /* Missing required readbacks are checked below. */ });
-  const save = (file:string, evidence:unknown) => writeFileSync(join(dir,file),JSON.stringify(evidence,null,2));
   const verify = (problems:string[]) => {
     if (problems.length) throw new PlacementError(problems.join('; '));
   };
@@ -29,7 +28,7 @@ export function fixedPlacement(dir: string, expected: PlacementPlan, docker: (..
           const start = linux.startPlacement();
           const containers = Object.fromEntries(Object.keys(names).map(role=>[role,start.containers[role] ?? missingPlacement('No start snapshot')]));
           const problems = placementProblems(expected,start.host,containers);
-          save('placement-start.json',{expected,...start,problems});
+          save(join(dir,'placement-start.json'),{expected,...start,problems});
           verify(problems);
           return;
         }
@@ -47,7 +46,7 @@ export function fixedPlacement(dir: string, expected: PlacementPlan, docker: (..
           problems.push(`${role}: container identity could not be verified at both boundaries`);
         }
       }
-      save('placement.json',{expected,...end,endProblems:problems});
+      save(join(dir,'placement.json'),{expected,...end,endProblems:problems});
       verify(problems);
     },
   };
