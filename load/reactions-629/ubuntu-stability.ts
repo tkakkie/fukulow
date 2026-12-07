@@ -1,6 +1,4 @@
-import { statSync } from 'node:fs';
 import { loadavg } from 'node:os';
-import { isAbsolute } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { HostRecord } from '../harness-core/host-record.ts';
 import { thermalSample } from '../harness-core/thermal.ts';
@@ -9,44 +7,12 @@ import { boundedExec, checkBudget, type CommandBudget } from './bounded-exec.ts'
 import { config } from './config.ts';
 import type { HostSample, HostStack } from './host-profile.ts';
 import { processCpu, readProcesses, type ProcessSnapshot } from './linux-process-cpu.ts';
-import { readArmPlacement, readHostPlacement } from './ubuntu-placement.ts';
+import { containerDifferences, dockerPinnedUbuntu, readDockerBoundary, runningContainers, verifyDockerSocket } from './ubuntu-docker.ts';
+import { readArmPlacement, readHostPlacement, readPinnedArmPlacement } from './ubuntu-placement.ts';
 import { linuxPowerSettings, linuxPowerViolations } from './ubuntu-power.ts';
 
 const limits = config.replay.ubuntu;
 const recordUrl = new URL('../harness-core/host-record.ts', import.meta.url).href;
-const dockerInfoFormat = '{"NCPU":{{.NCPU}},"MemTotal":{{.MemTotal}},"OperatingSystem":{{json .OperatingSystem}},' +
-  '"Architecture":{{json .Architecture}},"driver":{{json .CgroupDriver}},"version":{{json .CgroupVersion}},"security":{{json .SecurityOptions}}}';
-
-type DockerInfo = { NCPU: number; MemTotal: number; OperatingSystem: string; Architecture: string; driver: string; version: string; security: string[] };
-const readDockerInfo = async (budget: CommandBudget): Promise<DockerInfo> =>
-  JSON.parse(await boundedExec('docker', ['info', '--format', dockerInfoFormat], budget));
-
-export function dockerPinnedUbuntu(initial: DockerInfo, current: DockerInfo) {
-  return [initial, current].every(info => Number.isSafeInteger(info.NCPU) && info.NCPU > 0 &&
-    Number.isSafeInteger(info.MemTotal) && info.MemTotal > 0 &&
-    /^Ubuntu\b/.test(info.OperatingSystem) && info.Architecture === 'x86_64' &&
-    info.driver === 'systemd' && info.version === '2' &&
-    Array.isArray(info.security) && !info.security.some(option => option.includes('rootless') || option.includes('userns'))) &&
-    initial.NCPU === current.NCPU && initial.MemTotal === current.MemTotal;
-}
-
-export function localSocketPath(endpoint: string) {
-  const path = endpoint.startsWith('unix://') ? endpoint.slice('unix://'.length) : '';
-  if (!isAbsolute(path)) throw new Error('Ubuntu requires a local Unix Docker socket');
-  return path;
-}
-
-async function localDocker(budget: CommandBudget) {
-  const endpoint = process.env.DOCKER_HOST && !process.env.DOCKER_CONTEXT ? process.env.DOCKER_HOST :
-    await boundedExec('docker', ['context', 'inspect', '--format', '{{.Endpoints.docker.Host}}'], budget);
-  if (!statSync(localSocketPath(endpoint)).isSocket()) throw new Error('Ubuntu requires a local Unix Docker socket');
-  return endpoint;
-}
-
-export function containerDifferences(known: readonly string[], running: readonly string[]) {
-  return { foreignContainers: running.filter(id => !known.some(prefix => id.startsWith(prefix))),
-    missingContainers: known.filter(prefix => !running.some(id => id.startsWith(prefix))) };
-}
 
 export function judgeQuietUbuntu(sample: Pick<HostSample, 'loadPerCpu' | 'maxForeignProcessCpu' |
   'totalForeignCpu' | 'dockerPinned' | 'foreignContainers' | 'missingContainers'> & { hostProblems: string[] }) {
@@ -133,55 +99,89 @@ export function ubuntuSampler<T extends HostChecks>(hz: number, ownPids: readonl
 }
 
 export async function ubuntuStability(stacks: readonly HostStack[], initialBudget: CommandBudget, verifyClaim: () => unknown) {
-  const launcher = process.ppid;
-  const endpoint = await localDocker(initialBudget);
-  const [initial, rate, os] = await Promise.all([
-    readDockerInfo(initialBudget), boundedExec('getconf', ['CLK_TCK'], initialBudget),
-    boundedExec('cat', ['/etc/os-release'], initialBudget),
+  const [rate, os] = await Promise.all([
+    boundedExec('getconf', ['CLK_TCK'], initialBudget), boundedExec('cat', ['/etc/os-release'], initialBudget),
   ]);
   if (process.arch !== 'x64' || !/^ID=(?:"ubuntu"|ubuntu)$/m.test(os))
     throw new Error('The Linux replay profile requires the #796 x86-64 Ubuntu host');
   const hz = Number(rate);
   if (!Number.isSafeInteger(hz) || hz <= 0) throw new Error('Could not read Linux clock ticks per second');
+  const launcher = process.ppid;
+  const { observe, capturePoint } = ubuntuHostChecks(stacks, launcher, verifyClaim);
+  return { ...ubuntuSampler(hz, [launcher, process.pid], observe), capturePoint };
+}
+
+async function readHostRecord(budget: CommandBudget): Promise<HostRecord> {
+  // Bound the entire host-record process group, including its systemctl and snap children.
+  const record = await boundedExec(process.execPath, ['--input-type=module', '-e',
+    `import { hostRecord } from ${JSON.stringify(recordUrl)}; console.log(JSON.stringify(hostRecord(process.cwd())));`], budget);
+  return JSON.parse(record);
+}
+
+type DockerBoundary = Awaited<ReturnType<typeof readDockerBoundary>>;
+type ArmPlacement = Awaited<ReturnType<typeof readArmPlacement>>;
+type PointStart = { docker: DockerBoundary; placement: ArmPlacement };
+const hostIO = { readDockerBoundary, verifyDockerSocket, runningContainers, readArmPlacement, readPinnedArmPlacement,
+  readHostRecord, readHostPlacement, loadavg, linuxPowerSettings, thermalSample };
+
+export function ubuntuHostChecks(stacks: readonly HostStack[], launcher: number, verifyClaim: () => unknown, io = hostIO) {
   const known = stacks.flatMap(stack => [stack.app, stack.db, ...(stack.refillClient ? [stack.refillClient] : [])]);
   if (!known.every(id => /^[a-f0-9]{12,64}$/.test(id)) || new Set(known).size !== known.length)
     throw new Error('INVALID placement: missing or duplicate arm container IDs');
+  let start: PointStart | undefined;
 
-  const observe = async (at: number, budget: CommandBudget) => {
+  const capture = async (at: number, budget: CommandBudget, initial: PointStart,
+    docker = initial.docker, boundaryPlacement?: ArmPlacement) => {
     verifyClaim();
-    const load = loadavg();
-    const power = linuxPowerSettings();
-    const thermal = thermalSample(new Date(at));
-    const hostPlacement = readHostPlacement(launcher);
+    const load = io.loadavg();
+    const power = io.linuxPowerSettings();
+    const thermal = io.thermalSample(new Date(at));
+    const hostPlacement = io.readHostPlacement(launcher);
     if (hostPlacement.problem) throw new Error(`INVALID placement: ${JSON.stringify(hostPlacement)}`);
-    const currentEndpoint = await localDocker(budget);
-    if (currentEndpoint !== endpoint) throw new Error('Ubuntu Docker socket changed during the replay point');
-    const placement = readArmPlacement(stacks, budget);
-    const daemon = readDockerInfo(budget);
-    const running = boundedExec('docker', ['ps', '--no-trunc', '--format', '{{.ID}}'], budget);
-    const [entries, dockerInfo, runningIds] = await Promise.all([placement, daemon, running]);
+    io.verifyDockerSocket(initial.docker.socket);
+    const runningIds = await io.runningContainers(docker.socket.path, budget);
+    io.verifyDockerSocket(initial.docker.socket);
+    const entries = boundaryPlacement ?? io.readPinnedArmPlacement(initial.placement, budget);
     verifyClaim();
-    if (entries.some(entry => entry.problem)) throw new Error(`INVALID placement: ${JSON.stringify(entries)}`);
+    const identities = entries.flatMap(entry => entry.identity ? [entry.identity] : []);
+    if (identities.length !== entries.length) throw new Error(`INVALID placement: ${JSON.stringify(entries)}`);
     const hostCpus = power.logicalCpus;
     const hostProblems = linuxPowerViolations(power);
     if (hostCpus !== limits.logicalCpus) hostProblems.push('Host differs from the registered Ubuntu CPU count');
     const state = { load, hostCpus, loadPerCpu: load[0] / hostCpus, power, thermal,
-      dockerInfo, initialDockerInfo: initial, dockerEndpoint: endpoint, dockerPinned: dockerPinnedUbuntu(initial, dockerInfo),
-      ...containerDifferences(known, runningIds.split('\n').filter(Boolean)),
+      dockerInfo: docker.info, initialDockerInfo: initial.docker.info, dockerEndpoint: docker.endpoint,
+      dockerPinned: dockerPinnedUbuntu(initial.docker.info, docker.info),
+      ...containerDifferences(identities.map(identity => identity.id), runningIds),
       hostProblems, placement: { host: hostPlacement, containers: entries },
     };
-    return { state, cgroups: entries.map(entry => entry.cgroup!) };
+    checkBudget(budget, 'Ubuntu host checks');
+    return { state, cgroups: identities.map(identity => identity.cgroup) };
   };
+
   return {
-    ...ubuntuSampler(hz, [launcher, process.pid], observe),
-    async capturePoint(budget: CommandBudget) {
-      // Bound the entire host-record process group, including its systemctl and snap children.
-      const record = boundedExec(process.execPath, ['--input-type=module', '-e',
-        `import { hostRecord } from ${JSON.stringify(recordUrl)}; console.log(JSON.stringify(hostRecord(process.cwd())));`], budget);
-      const [{ state }, hostJson] = await Promise.all([observe(Date.now(), budget), record]);
-      const hostRecord: HostRecord = JSON.parse(hostJson);
+    async observe(at: number, budget: CommandBudget) {
+      if (!start) throw new Error('Missing Ubuntu replay point start capture');
+      return capture(at, budget, start);
+    },
+    async capturePoint(budget: CommandBudget, where: 'start' | 'end') {
+      if (where === 'end' && !start) throw new Error('Missing Ubuntu replay point start capture');
+      verifyClaim();
+      const docker = await io.readDockerBoundary(budget);
+      if (start && docker.endpoint !== start.docker.endpoint)
+        throw new Error('Ubuntu Docker socket changed during the replay point');
+      const [placement, hostRecord] = await Promise.all([io.readArmPlacement(stacks, budget), io.readHostRecord(budget)]);
+      const initial = start ?? { docker, placement };
+      const { state } = await capture(Date.now(), budget, initial, docker, placement);
+      const ids = placement.map(entry => entry.identity?.id);
+      if (new Set(ids).size !== ids.length) throw new Error('INVALID placement: duplicate resolved arm IDs');
+      if (start && placement.some(({ identity }, index) => {
+        const pinned = start?.placement[index]?.identity;
+        return !pinned || !identity || pinned.id !== identity.id || pinned.pid !== identity.pid ||
+          pinned.start !== identity.start || pinned.cgroup !== identity.cgroup;
+      })) throw new Error('INVALID placement: arm process identity changed during the replay point');
       const hostProblems = [...new Set([...ubuntuHostProblems(hostRecord), ...state.hostProblems])];
       const valid = state.dockerPinned && !state.foreignContainers.length && !state.missingContainers.length && !hostProblems.length;
+      if (where === 'start') start = initial;
       return { ...state, hostRecord, hostProblems, valid };
     },
   };

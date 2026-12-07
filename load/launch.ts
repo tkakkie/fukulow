@@ -1,6 +1,6 @@
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, existsSync, openSync, closeSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs';
+import { appendFileSync, existsSync, openSync, closeSync, readFileSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs, promisify } from 'node:util';
@@ -12,9 +12,9 @@ import { launchReactionsHostCheck } from './launcher/reactions-host-check.ts';
 
 // Runs an approved queue of measurement jobs (#867). See load/launcher/launcher.ts.
 const usage = 'node load/launch.ts --queue FILE\n' +
-  'node load/launch.ts --check-reactions-629 CANDIDATE --chain-dir DIRECTORY';
+  'node load/launch.ts --check-reactions-629 CANDIDATE --chain-dir DIRECTORY --host-busy PATH';
 const { values } = parseArgs({ options: { queue: { type: 'string' }, help: { type: 'boolean' },
-  'check-reactions-629': { type: 'string' }, 'chain-dir': { type: 'string' } } });
+  'check-reactions-629': { type: 'string' }, 'chain-dir': { type: 'string' }, 'host-busy': { type: 'string' } } });
 if (values.help) { console.log(usage); process.exit(0); }
 
 const exec = (argv: string[], cwd?: string) => {
@@ -93,11 +93,13 @@ const deps: Deps = {
   every: (ms, fn) => fixedRate(ms, fn, { mono: () => performance.now(), setTimeout: (f, ms) => setTimeout(f, ms), clearTimeout: h => clearTimeout(h as NodeJS.Timeout) }),
   onSignal: handler => { for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.on(s, () => { signalled.abort(); handler(s); }); },
 };
-if (values['check-reactions-629'] && values['chain-dir'] && !values.queue) {
-  console.log(await launchReactionsHostCheck(values['check-reactions-629'], values['chain-dir'], deps));
+if (values['check-reactions-629'] && values['chain-dir'] && values['host-busy'] && values.queue === undefined) {
+  console.log(await launchReactionsHostCheck(values['check-reactions-629'], values['chain-dir'], values['host-busy'],
+    { ...deps, isDirectory: path => statSync(path, { throwIfNoEntry: false })?.isDirectory() === true }));
   process.exit(0);
 }
-if (!values.queue || values['check-reactions-629'] !== undefined || values['chain-dir'] !== undefined) throw new Error(usage);
+if (!values.queue || values['check-reactions-629'] !== undefined || values['chain-dir'] !== undefined ||
+    values['host-busy'] !== undefined) throw new Error(usage);
 const queue = parseQueue(readFileSync(values.queue, 'utf8'));
 if (!existsSync(queue.chainDir)) throw new Error(`chainDir does not exist: ${queue.chainDir}`);
 const result = await launch(queue, deps);

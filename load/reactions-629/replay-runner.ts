@@ -38,7 +38,7 @@ export async function withReplayHostChecks<T>(host: HostStability, save: RecordE
   if (host.name === 'Mac') return run();
   const boundary = async (where: 'start' | 'end') => {
     const file = where === 'start' ? 'host-initial' : 'host-final';
-    const record = await host.capturePoint(commandBudget(signal)).catch(error => {
+    const record = await host.capturePoint(commandBudget(signal), where).catch(error => {
       save(file, { failure: observationFailure(error, signal) });
       throw error;
     });

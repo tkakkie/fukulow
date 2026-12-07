@@ -1,4 +1,5 @@
 import { dirname, join, resolve } from 'node:path';
+import { isUbuntuHostBusy } from '../reactions-629/ubuntu-claim.ts';
 import { formatHostBusy } from './host-busy.ts';
 import { busyReasons, killGraceMs, settlePollMs, termGraceMs, type Child, type Deps } from './launcher.ts';
 
@@ -19,15 +20,15 @@ async function stopProcessGroup(child: Child, pause: Deps['pause']) {
   await gone(killGraceMs);
 }
 
-export async function launchReactionsHostCheck(candidate: string, chainDir: string, d: Deps) {
+export async function launchReactionsHostCheck(candidate: string, chainDir: string, marker: string,
+  d: Deps & { isDirectory: (path: string) => boolean }) {
   if (d.platform.name !== 'linux' || !/^[a-f0-9]{40}$/.test(candidate))
     throw new Error('The #629 host check requires Linux and a full candidate commit SHA');
+  if (!isUbuntuHostBusy(marker) || !d.isDirectory(dirname(marker)))
+    throw new Error('--host-busy must be an absolute runs/HOST-BUSY in an existing runs directory');
   let signalled = false;
   let stop = () => {};
   d.onSignal(() => { signalled = true; stop(); });
-  const git = d.exec(['git', 'rev-parse', '--path-format=absolute', '--git-common-dir']);
-  if (git.status !== 0 || !git.stdout.trim()) throw new Error('Cannot locate the main checkout');
-  const marker = join(dirname(git.stdout.trim()), 'runs', 'HOST-BUSY');
   const job = 'reactions-629-check-host';
   const log = join(resolve(chainDir), job + '.log');
   if (!d.exists(chainDir) || d.exists(log)) throw new Error('Use an existing check directory with a fresh check log');

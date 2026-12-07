@@ -2,12 +2,12 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
 import { posix } from 'node:path';
 import { allowedCpus, cpuList, parseCpuList } from '../harness-core/cpusets.ts';
-import { measuredCpus, sets796 } from '../harness-core/frequency-layout.ts';
+import { measuredCpus, measurementSlice, sets796 } from '../harness-core/frequency-layout.ts';
 import { hostPlacement } from '../slice5/ubuntu-host.ts';
-import { verifyContainer, type Placement } from '../slice5/ubuntu-placement.ts';
+import { placementProblem, verifyContainer, type Placement } from '../slice5/ubuntu-placement.ts';
 import { boundedExec, checkBudget, commandBudget, type CommandBudget } from './bounded-exec.ts';
 import type { HostStack } from './host-profile.ts';
-import { unifiedCgroup } from './linux-process-cpu.ts';
+import { parseProcessStat, unifiedCgroup } from './linux-process-cpu.ts';
 
 const inspectFormat = '[{{.State.Pid}},{{json .HostConfig.CpusetCpus}},{{json .HostConfig.CgroupParent}},{{json .Id}}]';
 const read = (path: string) => readFileSync(path, 'utf8');
@@ -60,6 +60,53 @@ export function verifyStackContainer(name: string, role: Placement['role'], save
   });
 }
 
+type ContainerIdentity = { id: string; pid: number; start: number; cgroup: string };
+type ArmPlacement = Placement & ({ identity: ContainerIdentity; problem?: undefined } | { identity?: undefined; problem: string });
+
+function readLivePlacement(entry: Placement, id: string, pid: number, pinned: ContainerIdentity | undefined, readFile: typeof read): ArmPlacement {
+  try {
+    const stat = () => parseProcessStat(readFile(`/proc/${pid}/stat`));
+    const before = stat();
+    const cgroup = entry.cgroup = unifiedCgroup(readFile(`/proc/${pid}/cgroup`));
+    if (cgroup !== `/${measurementSlice}/docker-${id}.scope` || (pinned && cgroup !== pinned.cgroup))
+      throw new Error('container cgroup changed or is outside the measurement slice');
+    const sysfs = `/sys/fs/cgroup${cgroup}`;
+    const configured = parseCpuList(readFile(`${sysfs}/cpuset.cpus`).trim());
+    entry.effective = parseCpuList(readFile(`${sysfs}/cpuset.cpus.effective`).trim());
+    entry.process = allowedCpus(readFile(`/proc/${pid}/status`));
+    const after = stat();
+    if (before.pid !== pid || after.pid !== pid || before.start !== after.start || (pinned && after.start !== pinned.start))
+      throw new Error('container process identity changed');
+    const problem = placementProblem(entry);
+    if (problem) throw new Error(problem);
+    if (cpuList(configured) !== cpuList(entry.expected)) throw new Error('live container cpuset differs from #796');
+    return { ...entry, problem: undefined, identity: { id, pid, start: after.start, cgroup } };
+  } catch (error) {
+    const problem = error instanceof Error ? error.message : 'container cpuset readback unavailable';
+    return { ...entry, problem };
+  }
+}
+
+export function inspectArmPlacement(name: string, role: Placement['role'], raw: string, readFile = read): ArmPlacement {
+  const entry: Placement = { name, role, expected: sets796[role] };
+  const [pid, configured, parent, id] = JSON.parse(raw);
+  if (!Number.isSafeInteger(pid) || pid <= 0 || typeof id !== 'string' ||
+      !/^[a-f0-9]{64}$/.test(id) || !id.startsWith(name))
+    return { ...entry, problem: 'container is not running or its Docker ID does not match' };
+  entry.configured = parseCpuList(configured);
+  entry.parent = parent;
+  return readLivePlacement(entry, id, pid, undefined, readFile);
+}
+
+export function readPinnedArmPlacement(entries: readonly ArmPlacement[], budget: CommandBudget, readFile = read) {
+  return entries.map(entry => {
+    checkBudget(budget, 'container CPU placement');
+    if (!entry.identity) return entry;
+    const { identity, ...placement } = entry;
+    return readLivePlacement(placement, identity.id, identity.pid, identity, readFile);
+  });
+}
+
 export async function readArmPlacement(stacks: readonly HostStack[], budget: CommandBudget) {
   const containers = stacks.flatMap(({ app, db, refillClient }) => [
     { name: app, role: 'server' }, { name: db, role: 'server' }, ...(refillClient ? [{ name: refillClient, role: 'client' }] : []),
@@ -68,15 +115,10 @@ export async function readArmPlacement(stacks: readonly HostStack[], budget: Com
   const raw = await boundedExec('docker', ['inspect', '--format', inspectFormat, ...containers.map(c => c.name)], budget);
   const rows = raw.split('\n');
   if (rows.length !== containers.length) throw new Error('INVALID placement: incomplete Docker inspect');
-  const entries: Placement[] = [];
-  for (const [index, { name, role }] of containers.entries()) {
+  const entries = containers.map(({ name, role }, index) => {
     checkBudget(budget, 'container CPU placement');
-    try { verifyContainer(name, role, entry => entries.push(entry), () => rows[index]); }
-    catch (error) {
-      // verifyContainer records failed readbacks before throwing.
-      if (!entries[index]?.problem) throw error;
-    }
-  }
+    return inspectArmPlacement(name, role, rows[index]);
+  });
   checkBudget(budget, 'container CPU placement');
   return entries;
 }

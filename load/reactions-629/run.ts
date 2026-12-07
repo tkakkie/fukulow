@@ -53,11 +53,9 @@ async function main() {
   const ubuntu = profile.name === 'Ubuntu';
   if (checkHost && !ubuntu) throw new Error('--check-host requires the #796 Ubuntu profile');
   const gitArgs = ['rev-parse', '--path-format=absolute', '--git-common-dir'];
-  const gitDir = ubuntu ? await boundedExec('git', gitArgs, commandBudget()) : command('git', gitArgs);
-  const runs = join(dirname(gitDir), 'runs');
-  const lock = join(runs, 'HOST-BUSY');
-  const verifyClaim = () => ubuntuClaim(lock);
+  const verifyClaim = () => ubuntuClaim();
   const launch = ubuntu ? verifyClaim() : undefined;
+  const runs = launch ? dirname(launch.marker) : join(dirname(command('git', gitArgs)), 'runs');
   const openUbuntuHost = (stacks: Parameters<OpenHost>[0], budget: Parameters<OpenHost>[1]) => ubuntuStability(stacks, budget, verifyClaim);
   const openHost: OpenHost = ubuntu ? openUbuntuHost : macStability;
   const configuredOutput = process.env.FUKULOW_629_OUT ?? '';
@@ -65,7 +63,7 @@ async function main() {
     : 'reactions-629-' + (suite ? mode.slice('--formal-'.length) + '-' : '') + randomUUID().slice(0, 12);
   const out = join(runs, id);
   if (!ubuntu) mkdirSync(runs, { recursive: true });
-  const release = ubuntu ? () => {} : claimHost(lock, id);
+  const release = ubuntu ? () => {} : claimHost(join(runs, 'HOST-BUSY'), id);
   let scratch: string | undefined;
   const cancelled = new AbortController();
   const signal = cancelled.signal;
@@ -82,14 +80,14 @@ async function main() {
         if (found !== commit) throw new Error(`Arm ${arm} is not present as a local commit`);
       }
       const host = await openUbuntuHost([], budget);
+      const boundary = await host.capturePoint(commandBudget(signal), 'start');
       const sample = await host.capture(commandBudget(signal));
-      const boundary = await host.capturePoint(commandBudget(signal));
       console.log(JSON.stringify({ profile, launch, arms, sample, boundary }, null, 2));
       if (!sample.quiet || !boundary.valid) throw new Error('Ubuntu was outside the preregistered host conditions');
       return;
     }
     if (ubuntu && (!/^reactions-629-[a-z0-9-]+$/.test(id) || configuredOutput !== resolve(out)))
-      throw new Error('Set FUKULOW_629_OUT to the new launcher job output directly under the main checkout’s runs directory');
+      throw new Error('Set FUKULOW_629_OUT to the new launcher job output directly under the directory holding HOST-BUSY');
     if (!ubuntu) requireLocalMacDocker();
     mkdirSync(out, { mode: 0o700 });
     const working = mkdtempSync(join(out, '.scratch-'));
@@ -103,8 +101,8 @@ async function main() {
     if (ubuntu) {
       try {
         const host = await openUbuntuHost([], commandBudget(signal));
+        const boundary = await host.capturePoint(commandBudget(signal), 'start');
         const sample = await host.capture(commandBudget(signal));
-        const boundary = await host.capturePoint(commandBudget(signal));
         save('host-start', { ...sample, boundary });
         if (!sample.quiet || !boundary.valid) throw new Error('Ubuntu was outside the preregistered host conditions');
       } catch (error) {

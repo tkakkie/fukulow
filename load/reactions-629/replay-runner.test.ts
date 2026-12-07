@@ -7,7 +7,10 @@ test('runs full Ubuntu checks outside the replay measurements and invalidates an
   const events: string[] = [];
   const host: HostStability = {
     name: 'Ubuntu', captureStart: () => assert.fail(), captureEnd: async () => assert.fail(), capture: async () => assert.fail(),
-    async capturePoint() { return { valid: events.length === 0 }; },
+    async capturePoint(_, where) {
+      assert.equal(where, events.length === 0 ? 'start' : 'end');
+      return { valid: where === 'start' };
+    },
   };
   await assert.rejects(withReplayHostChecks(host, (name, record) => {
     events.push(name);

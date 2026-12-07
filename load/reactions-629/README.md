@@ -144,9 +144,10 @@ for each calibration or formal launch and the issue-comment permalink for P-R6.
 - Record and check the full #796 host conditions, including systemd services and
   snap, before quiet qualification starts at each formal replay point and after
   the point finishes. A violation at either boundary makes the run INVALID.
+  Resolve the local Docker endpoint and read daemon information at both
+  boundaries. Docker NCPU and MemTotal must stay constant across the point.
   Each sample checks load average, sysfs power settings (including governor and
-  AC), placement, constant Docker NCPU and MemTotal within the point, and only
-  the arm containers running. Require a
+  AC), placement, and that exactly the arm containers are running. Require a
   one-minute load average at most 8 across the host's 16 logical CPUs
   (0.5 per CPU), no foreign process above 20% of one CPU, and total foreign CPU
   at most 80% of one CPU. Both arms share six server CPUs. Six busy server
@@ -155,20 +156,22 @@ for each calibration or formal launch and the issue-comment permalink for P-R6.
   uninterruptible I/O can take the load above eight even with only our workload.
   Linux load average includes that activity and decays after the block.
 - Ubuntu quiet qualification scans `/proc`, waits 500 ms, then scans again.
-  The load average, sysfs power and thermal reads, and Docker checks follow
-  the closing scan. `docker ps`, `inspect`, and `info` run in parallel after
-  socket verification. Successive opening scans are at least one second apart,
+  After the closing scan, make one running-container list request through the
+  local Docker Unix socket. Use the full container IDs, PIDs and cgroups
+  recorded at the point start to check live process identities and CPU masks
+  in procfs and sysfs. Read load, power and thermal settings at every sample.
+  Successive opening scans are at least one second apart,
   with at least 250 ms after the previous checks finish for daemon activity to
   subside. For WebSocket, the first attempt settles for 2 s after observing the
-  Session recheck. If both scans and the checks add 200 ms per sample, the
-  three samples finish at 4.7 s, leaving 300 ms before the window opens at 5 s.
-  The quiet wait can retry within its original bound.
+  Session recheck. The target for host checks is under 100 ms per sample.
+  The three samples must finish before the window opens at 5 s. The quiet
+  wait can retry within its original bound.
 - For replay and timeline, the end verdict averages user plus system CPU tick
   deltas over a fresh monotonic interval. The replay scans bracket the opening
   SQL observation, timed requests and closing SQL observation. The timeline
   scans bracket the requests themselves. Session alignment, refill script
   staging, host checks, log reads and cool-down are outside the interval. The
-  evidence records both scans, the lead-in duration and host-check duration.
+  evidence records both scans, the lead-in duration and `hostChecksMs`.
 - The preregistered own-CPU classification includes the launcher tree, app, DB
   and refill client cgroups, and Docker infrastructure. This includes descendants
   of `dockerd`, `containerd` and `containerd-shim` (the 15-byte `/proc` `comm`
@@ -195,8 +198,10 @@ rehearsal is **REHEARSAL / NOT EVIDENCE** and takes a separate go.
 
 ### Read-only preflight
 
-From the prepared worktree, use a fresh check-log directory. The launcher
-briefly holds the main checkout's `runs/HOST-BUSY`, writes the check output to
+From the prepared worktree, use a fresh check-log directory. Pass the shared,
+absolute `runs/HOST-BUSY` path used by the measurement queues. Its parent
+directory must exist. On the Ubuntu host, `runs` is a sibling of `repo`.
+The launcher briefly holds that marker, writes the check output to
 `reactions-629-check-host.log` and releases the claim. The check confirms both
 arm commits are in the local Git object store, checks host placement and takes
 one quiet capture with zero running containers. It needs no go and starts no stack.
@@ -205,32 +210,34 @@ Container placement and the socket mount are verified when the real stacks start
 ```sh
 mkdir -p "$check_dir"
 env -u DOCKER_CONTEXT DOCKER_HOST=unix:///var/run/docker.sock \
-  taskset -c 0,7,8,15 node load/launch.ts --check-reactions-629 "$candidate" --chain-dir "$check_dir"
+  taskset -c 0,7,8,15 node load/launch.ts --check-reactions-629 "$candidate" \
+    --chain-dir "$check_dir" --host-busy "$runs/HOST-BUSY"
 ```
 
 ### Launch calibration or formal P-R6
 
 Create a fresh chain directory and a queue JSON file. The example calibrates.
 Use absolute paths, the full commit of the clean harness worktree and the full
-candidate commit. The output must be a new `reactions-629-*` directory directly
-under the main checkout's `runs`; set `FUKULOW_629_OUT` to the same path as
-`out`. Have the pinned PostgreSQL image from each arm's `load/compose.yml`
+candidate commit. The launcher passes its claim in `FUKULOW_HOST_BUSY`.
+Put the new `reactions-629-*` output directory directly in the marker's
+parent `runs` directory, where the harness also checks prior go records.
+Set `FUKULOW_629_OUT` to the same path as `out`. Have the pinned PostgreSQL image from each arm's `load/compose.yml`
 available locally before launch. Retain the chain and output directories together.
 
 ```json
 {
   "name": "reactions-629-calibration",
-  "chainDir": "/repo/runs/reactions-629-calibration-chain",
-  "hostBusy": "/repo/runs/HOST-BUSY",
+  "chainDir": "/measurement/runs/reactions-629-calibration-chain",
+  "hostBusy": "/measurement/runs/HOST-BUSY",
   "jobs": [
     {
       "name": "calibration",
       "issue": 629,
-      "worktree": "/repo/wt/629-ubuntu",
+      "worktree": "/measurement/repo/wt/629-ubuntu",
       "commit": "<full harness SHA>",
       "command": ["node", "load/reactions-629/run.ts", "--calibrate", "--candidate", "<full candidate SHA>"],
-      "out": "/repo/runs/reactions-629-calibration",
-      "env": { "FUKULOW_629_OUT": "/repo/runs/reactions-629-calibration" },
+      "out": "/measurement/runs/reactions-629-calibration",
+      "env": { "FUKULOW_629_OUT": "/measurement/runs/reactions-629-calibration" },
       "go": { "quote": "<maintainer's calibration go from chat>", "date": "<date>" },
       "workloadLabel": "io.fukulow.load=reactions-629-ubuntu",
       "thermalSampleSeconds": 5,
