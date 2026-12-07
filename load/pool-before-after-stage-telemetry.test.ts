@@ -83,6 +83,9 @@ test('stage streams reject malformed, missing, regressing and mismatched snapsho
 
 test('per-second refusal stage evidence counts failed admission operations', () => {
   const baseline = frame(0,'A'), first = frame(1,'A'), last = frame(2,'A');
+  baseline.stages.send_preparation = [0,0,0,0,[],500,[0,1],0,[]];
+  first.stages.send_preparation = baseline.stages.send_preparation;
+  last.stages.send_preparation = [0,0,0,500,[0,1],2000,[0,4],500,[0,1]];
   first.stages.list_admission = [0,0,0,500,[0,1],1000,[0,2],500,[0,1]];
   last.stages.list_admission = first.stages.list_admission;
   last.stages.signin_admission = [0,0,0,0,[],500,[0,1],0,[]];
@@ -91,7 +94,7 @@ test('per-second refusal stage evidence counts failed admission operations', () 
   assert.equal(result.status,'valid');
   assert.deepEqual(stageRefusalIntervals(result.perSecond),[
     {from:1000,at:2000,byStage:{list_admission:2}},
-    {from:2000,at:3000,byStage:{signin_admission:1}},
+    {from:2000,at:3000,byStage:{signin_admission:1,send_preparation:3}},
   ]);
 });
 

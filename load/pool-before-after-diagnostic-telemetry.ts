@@ -11,6 +11,7 @@ import { openPsql, pgCounterPeriod, samplerBackend, samplerCpu, samplerName, sam
 import { summarizeStages } from './pool-before-after-diagnostic-coverage.ts';
 import { rawStageLines, stageRefusalIntervals, stageTelemetry, unmeasuredStages, type AdmissionStageFailures } from './pool-before-after-stage-telemetry.ts';
 import type { Arm } from './pool-before-after-summary.ts';
+import type { RefusalsPerSecond } from './pool-before-after-refusal-metrics.ts';
 
 const exec = promisify(execFile);
 function peaks(samples: Record<string,number>[]) {
@@ -141,7 +142,8 @@ export function diagnosticTelemetry(dir: string, arm: Arm, env: NodeJS.ProcessEn
       return liveEndPlacement ??= capturePlacement(app,db,generator);
     },
     async finish(input: {app?:string;db?:string;generator?:string;stderr:string;stdout:string;launchAt?:number;
-      endAt?:number;workloadEndAt?:number;startAt?:number;stepSeconds:number;duration:number;probe:'reader'|'dedicated';earlyStop:boolean}) {
+      endAt?:number;workloadEndAt?:number;startAt?:number;stepSeconds:number;duration:number;probe:'reader'|'dedicated';earlyStop:boolean;
+      refusalsPerSecond?:RefusalsPerSecond}) {
       await Promise.all([pendingHost,pg?.drain()]);
       const {app,db,generator,stderr,stdout,launchAt,endAt,workloadEndAt,startAt,stepSeconds,duration,probe} = input;
       let stages = summarizeStages(arm);
@@ -292,7 +294,7 @@ export function diagnosticTelemetry(dir: string, arm: Arm, env: NodeJS.ProcessEn
       if (launchAt && !hostSamples.length) fail('Linux sampler','No sample collected');
       if (launchAt && !postgres.length) fail('PostgreSQL sampler','No sample collected');
       const lags = probeSamples.map(row => row.dispatchLagMs);
-      const refusals = aMixed ? refusalSummary(stderr+'\n'+stdout,refusalEvents,startAt ?? launchAt,
+      const refusals = aMixed ? refusalSummary(input.refusalsPerSecond,refusalEvents,startAt ?? launchAt,
         workloadEndAt ?? endAt,admissionStageFailures) : undefined;
       const summary = {
         appLogs:logs,stages:stageHooks ? ('stages' in stageHooks ? stageHooks.stages : unmeasuredStages(arm)) : stages,

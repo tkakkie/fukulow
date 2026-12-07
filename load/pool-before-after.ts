@@ -15,6 +15,7 @@ import { checkStageArchives, extractStageArchive, poolRepositoryRoot, stagePatch
 import { aMixedStageGaps, stageCellInvalidation, stageTelemetryNotes, unmeasuredStages, type DiagnosticCellStatus } from './pool-before-after-stage-telemetry.ts';
 import { diagnosticTelemetry } from './pool-before-after-diagnostic-telemetry.ts';
 import type { refusalSummary } from './pool-before-after-diagnostic-logs.ts';
+import type { RefusalsPerSecond } from './pool-before-after-refusal-metrics.ts';
 import { openPsql } from './pool-before-after-diagnostic-sampler.ts';
 import { gatedGeneratorCommand, generatorPlacementEnd, generatorShortfall, placementGate, removeWorkloadContainer, saveGeneratorExit } from './pool-before-after-generator.ts';
 import { diagnosticContainerOptions, diagnosticPlacement, hostPlacement, placementProblems, PlacementError, verifyHostTopology } from './pool-before-after-diagnostic-placement.ts';
@@ -161,6 +162,7 @@ try {
   harnessFiles.push('load/pool-before-after-generator.ts',k6Dockerfile,'load/move/k6-exact-arrivals.patch');
   if(diagnostic) harnessFiles.push('load/harness-core/cpusets.ts','load/harness-core/frequency-layout.ts',
     ...['plan','telemetry','linux','logs','pg','sampler','counters','coverage','placement'].map(part=>`load/pool-before-after-diagnostic-${part}.ts`));
+  if(aMixed) harnessFiles.push('load/pool-before-after-refusal-metrics.ts');
   if(cli.stageHooks) harnessFiles.push('load/pool-before-after-stage-patches.ts','load/pool-before-after-stage-telemetry.ts',
     ...Object.values(selectedStagePatches).map(patch=>patch.path));
   const design=diagnostic?{...diagnosticTags,...batchNotes,...(cli.stageHooks?{stageTelemetryNotes}:stageCoverageMetadata),harnessCondition:condition,commits,aCommit:{given:aCommit,source:'--a-commit'},
@@ -278,7 +280,8 @@ try {
     // Failed samples are counted per step by time; a sample skipped while the previous one runs only widens the gap, which validity bounds.
     const sampleErrorTimes:number[]=[];
     let startMs:number|undefined;
-    let result:(Omit<Run,'pair'|'arm'|'scenario'|'smoke'|'reader'> & {lanes:unknown[];continuousReaderComplete:boolean;runMetrics:Record<string,Counts>})|undefined;
+    let result:(Omit<Run,'pair'|'arm'|'scenario'|'smoke'|'reader'> & {lanes:unknown[];continuousReaderComplete:boolean;
+      runMetrics:Record<string,Counts>;refusalsPerSecond?:RefusalsPerSecond})|undefined;
     const telemetry=diagnosticCell&&expectedPlacement?diagnosticTelemetry(
       dir,cell.arm,env,expectedPlacement,stageBuild,aMixed):undefined;
     let app:string|undefined,db:string|undefined,launchAt:number|undefined,endAt:number|undefined,workloadEndAt:number|undefined;
@@ -432,12 +435,15 @@ try {
         generator!.on('error',()=>done(null));generator!.on('close',done);
       });
       const detectShortfall=generatorShortfall(diagnosticConfig?.lanes.map(lane=>diagnosticConfig.scenarios[lane.name].maxVUs)??[]);
+      const detectPlacementEnd=generatorPlacementEnd();
       // POOL_RESULT is parsed from stdout alone so stderr chunks can never split it.
       generator.stdout!.on('data',(chunk:Buffer)=>{stdout+=chunk.toString();});
       generator.stderr!.on('data',(chunk:Buffer)=>{
-        stderr+=chunk.toString();
-        const shortfall=detectShortfall(chunk.toString());
-        if(telemetry && workloadEndAt===undefined && (shortfall || generatorPlacementEnd.test(stderr))) {
+        const output=chunk.toString();
+        stderr+=output;
+        if(!telemetry || workloadEndAt!==undefined) return;
+        const shortfall=detectShortfall(output);
+        if(shortfall || detectPlacementEnd(output)) {
           workloadEndAt=Date.now();
           clearInterval(timer);timer=undefined;
           const endPlacement=telemetry.captureEndPlacement(appId,dbId,generatorName);
@@ -522,6 +528,7 @@ try {
       let diagnosticReport:unknown;
       if(telemetry && diagnosticConfig && cellStatus) {
         const telemetrySummary=await telemetry.finish({app,db,generator:generatorName,stdout,stderr,launchAt,endAt,workloadEndAt,startAt:startMs,
+          refusalsPerSecond:result?.refusalsPerSecond,
           stepSeconds:diagnosticSettings.seconds,duration:diagnosticConfig.duration,probe:diagnosticConfig.probe!,earlyStop:!!earlyStop}).catch(() => ({
           appLogs:'not available' as const,stages:stageHooks?unmeasuredStages(cell.arm):summarizeStages(cell.arm),
           ...(stageBuild!==undefined?{stageHooks:{status:'invalid',reason:'Unexpected finalization error'}}:{}),

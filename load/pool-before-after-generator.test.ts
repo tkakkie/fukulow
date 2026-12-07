@@ -22,13 +22,28 @@ test('stops once at the first complete k6 VU warning for a configured lane', () 
   assert.equal(generatorShortfall([1414,2827])(readWarning+'\n')?.ceiling,2827);
 });
 
-test('detects the raw placement-end line in accumulated k6 stderr', () => {
+test('detects a complete raw placement-end line across every chunk boundary', () => {
   assert.ok(gatedGeneratorCommand.includes('--log-format=raw'));
-  // The December 6 #519 batch emitted these lines to stderr in send-A-14-2-4.
-  const firstChunk = 'POOL_START 1796540836680\nPOOL_PLACE';
-  assert.equal(generatorPlacementEnd.test(firstChunk),false);
-  assert.equal(generatorPlacementEnd.test(firstChunk+'MENT_END\n'),true);
-  assert.equal(generatorPlacementEnd.test('POOL_RESULT {"marker":"POOL_PLACEMENT_END"}\n'),false);
+  for (const marker of ['POOL_PLACEMENT_END\n','POOL_PLACEMENT_END\r\n']) {
+    assert.equal(generatorPlacementEnd()(marker),true);
+    for (let split=0; split<marker.length; split++) {
+      const inspect = generatorPlacementEnd();
+      assert.equal(inspect('POOL_START 1796540836680\n'+marker.slice(0,split)),false);
+      assert.equal(inspect(marker.slice(split)+'next log line\n'),true);
+    }
+  }
+});
+
+test('scans storm-sized stderr without mistaking a partial line for the end marker', () => {
+  const inspect = generatorPlacementEnd();
+  for (let i=0; i<46_320; i++) {
+    assert.equal(inspect(`synthetic storm line ${i}: `+'x'.repeat(64)+'\n'),false);
+  }
+  assert.equal(inspect('POOL_RESULT {"marker":"POOL_PLACEMENT_END"}\n'),false);
+  assert.equal(inspect('x'.repeat(1_000_000)+'POOL_PLACEMENT_END'),false);
+  assert.equal(inspect('\nPOOL_PLACEMENT_END_suffix\nPOOL_PLACE'),false);
+  assert.equal(inspect('MENT_END\r'),false);
+  assert.equal(inspect('\n'),true);
 });
 
 test('generator exit evidence distinguishes an OOM kill from other exits', (t) => {

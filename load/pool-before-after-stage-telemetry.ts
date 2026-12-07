@@ -234,7 +234,7 @@ export function stageTelemetry(raw: readonly string[], arm: Arm, build: string, 
   }
 }
 
-const admissionStages = ['list_admission','signin_admission','send_channel','send_global'] as const;
+const admissionStages = ['list_admission','signin_admission','send_channel','send_preparation','send_global'] as const;
 type StageInterval = Extract<ReturnType<typeof stageTelemetry>,{status:'valid'}>['perSecond'][number];
 
 export function stageRefusalIntervals(intervals: readonly StageInterval[]) {

@@ -68,10 +68,7 @@ test('retains correlation and numeric timing fields from known diagnostic lanes 
 });
 
 test('refusal summary includes exact lane counts and measured admission reason intervals', () => {
-  const generator = [
-    'POOL_REFUSAL send 1999','POOL_REFUSAL send 2000','POOL_REFUSAL send 2050','POOL_REFUSAL reads 2030',
-    'POOL_REFUSAL signin 3000','POOL_REFUSAL reader 3450','POOL_REFUSAL reads 4001','POOL_REFUSAL unknown 3100',
-  ].join('\n');
+  const generator = [{second:0,byLane:{send:2,reads:1}},{second:1,byLane:{signin:1,reader:1}}];
   const stages = [{from:2000,at:3000,byStage:{list_admission:1,send_global:2}}];
   const summary = refusalSummary(generator,[
     {at:1000,event:'admission_rejected',fields:{kind:'send_preflight_pool',count:5}},
@@ -95,8 +92,10 @@ test('refusal summary includes exact lane counts and measured admission reason i
 });
 
 test('refusal summary keeps generator telemetry when application logs are unavailable', () => {
-  assert.deepEqual(refusalSummary('',undefined,1000),{status:'not available'});
-  const summary = refusalSummary('POOL_REFUSAL reads 1001',undefined,1000,1300);
+  assert.deepEqual(refusalSummary(undefined,undefined,1000),{status:'not available'});
+  assert.equal(refusalSummary(undefined,[],1000,1300).perSecond,'not available');
+  assert.deepEqual(refusalSummary([],[],1000,1300).perSecond,[]);
+  const summary = refusalSummary([{second:0,byLane:{reads:1}}],undefined,1000,1300);
   assert.equal(summary.status,'available');
   assert.deepEqual(summary.perSecond,[{second:0,byLane:{reads:1}}]);
   assert.equal(summary.admissionReasons,'not available');

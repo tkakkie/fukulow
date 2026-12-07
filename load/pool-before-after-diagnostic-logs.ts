@@ -1,4 +1,5 @@
 import { counterDeltas } from './pool-before-after-diagnostic-counters.ts';
+import type { RefusalsPerSecond } from './pool-before-after-refusal-metrics.ts';
 import type { AdmissionStageFailures } from './pool-before-after-stage-telemetry.ts';
 import type { Arm } from './pool-before-after-summary.ts';
 
@@ -125,24 +126,9 @@ export function parseRequestTimings(log: string) {
   });
 }
 
-type Lane = 'send' | 'reads' | 'signin' | 'reader';
-const refusal = /^POOL_REFUSAL (send|reads|signin|reader) (\d+)\r?$/;
-
-export function refusalSummary(generatorLog: string, events: readonly AppLog[] | undefined, start?: number, end?: number,
+export function refusalSummary(perSecond: RefusalsPerSecond | undefined, events: readonly AppLog[] | undefined, start?: number, end?: number,
   stages?: AdmissionStageFailures) {
   if (start === undefined || end === undefined || end<start) return {status:'not available' as const};
-  const seconds = new Map<number,Partial<Record<Lane,number>>>();
-  for (const line of generatorLog.split('\n')) {
-    const match = refusal.exec(line);
-    if (!match) continue;
-    const at = Number(match[2]);
-    if (!Number.isSafeInteger(at) || at<start || at>end) continue;
-    const second = Math.floor((at-start)/1000);
-    const lane = match[1] as Lane;
-    const counts = seconds.get(second) ?? {};
-    counts[lane] = (counts[lane] ?? 0)+1;
-    seconds.set(second,counts);
-  }
   const previous = new Map<string,{at:number;count:number}>();
   const reasons = events?.flatMap(({at,event,fields}) => {
     const listExpiry = event==='channel_list_admission' && fields.version===1;
@@ -158,8 +144,8 @@ export function refusalSummary(generatorLog: string, events: readonly AppLog[] |
       delta:before && count>=before.count ? count-before.count : null}];
   });
   return {status:'available' as const,windowStart:start,windowEnd:end,
-    perSecond:[...seconds.entries()].sort(([a],[b]) => a-b).map(([second,byLane]) => ({second,byLane})),
+    perSecond:perSecond ?? 'not available',
     admissionReasons:reasons ?? 'not available',
     admissionStageFailures:stages ?? 'not available',
-    note:'k6 503 completions by lane and second. Server counter intervals can cross the window boundaries. Stage failures count failed admission operations, including detached work. Per-request reason attribution is not measured.'};
+    note:'k6 503 completions by lane and elapsed second on the k6 run clock, including drain. Server counter intervals use wall time and can cross the window boundaries. Stage failures count failed admission operations, including detached work. Per-request reason attribution is not measured.'};
 }
