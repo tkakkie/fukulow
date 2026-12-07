@@ -72,18 +72,6 @@ function acSupplies() {
   return supplies.filter(s => read(join(dir, s, 'type')) === 'Mains').map(s => ({ supply: s, online: read(join(dir, s, 'online')) === '1' }));
 }
 
-export function linuxPowerSettings() {
-  return {
-    logicalCpus: cpus().length,
-    governors: groupBy(perCpu('scaling_governor')),
-    boost: read('/sys/devices/system/cpu/cpufreq/boost'),
-    // amd-pstate per-policy boost can be off while the global flag is on.
-    policyBoost: groupBy(perCpu('boost')),
-    ac: acSupplies(),
-    platformProfile: read('/sys/firmware/acpi/platform_profile'),
-  };
-}
-
 // hwmon readings named `${monitor}/${label}`, for example `k10temp/Tctl`, `acpi_fan/fan1` or `hp/pwm1_enable`.
 // Readings without a numeric value are left out; an unreadable hwmon directory is null.
 export function hwmon(file: RegExp, scale: number, dir = '/sys/class/hwmon'): Record<string, number> | null {
@@ -129,23 +117,23 @@ function docker() {
 
 export function hostRecord(diskPath: string, readDocker = docker): HostRecord {
   const linux = platform() === 'linux';
-  const power = linux ? linuxPowerSettings() : null;
   return {
     at: new Date().toISOString(), platform: platform(), kernel: release(),
     cpuModel: linux ? (/^model name\s*:\s*(.+)$/m.exec(read('/proc/cpuinfo') ?? '')?.[1] ?? null) : cmd('sysctl', ['-n', 'machdep.cpu.brand_string']),
-    logicalCpus: power?.logicalCpus ?? cpus().length,
-    governors: power?.governors ?? null,
+    logicalCpus: cpus().length,
+    governors: linux ? groupBy(perCpu('scaling_governor')) : null,
     energyPreference: linux ? groupBy(perCpu('energy_performance_preference')) : null,
     maxFrequencyKHz: linux ? groupBy(perCpu('cpuinfo_max_freq')) : null,
-    boost: power?.boost ?? null,
-    policyBoost: power?.policyBoost ?? null,
+    boost: linux ? read('/sys/devices/system/cpu/cpufreq/boost') : null,
+    // amd-pstate per-policy boost can be off while the global flag is on.
+    policyBoost: linux ? groupBy(perCpu('boost')) : null,
     powerProfile: linux ? cmd('powerprofilesctl', ['get']) : null,
     memoryBytes: totalmem(), meminfoKiB: linux ? parseMeminfo(read('/proc/meminfo') ?? '') : null,
     swappiness: linux ? read('/proc/sys/vm/swappiness') : null, loadAverage: loadavg(),
-    ac: power?.ac ?? null, temperaturesC: linux ? hwmon(/^temp\d+_input$/, 1000) : null,
+    ac: linux ? acSupplies() : null, temperaturesC: linux ? hwmon(/^temp\d+_input$/, 1000) : null,
     // #796 cooling levers: fan mode (hp-wmi: 0 full speed, 2 automatic), fan speed and the ACPI platform profile.
     fanControl: linux ? hwmon(/^pwm\d+_enable$/, 1) : null, fansRpm: linux ? hwmon(/^fan\d+_input$/, 1) : null,
-    platformProfile: power?.platformProfile ?? null,
+    platformProfile: linux ? read('/sys/firmware/acpi/platform_profile') : null,
     disk: diskFree(diskPath), docker: readDocker(),
     updateUnits: linux ? units([...updateUnits, ...timerServices]) : null, sleepUnits: linux ? units(sleepUnits) : null,
     snapHold: linux ? snapHold() : null,
@@ -162,21 +150,16 @@ const unitViolations = (states: UnitState[] | null, names: string[], ok: (u: Uni
 };
 const inactive = (u: UnitState) => ['inactive', 'failed'].includes(u.active);
 
-export function linuxPowerViolations(r: Pick<HostRecord, 'governors' | 'logicalCpus' | 'ac'>): string[] {
+// Measurement conditions on a Linux host (#796 item 3). Each entry is a reason to STOP. Other
+// platforms keep their own checks; this returns nothing for them.
+export function linuxViolations(r: HostRecord): string[] {
+  if (r.platform !== 'linux') return [];
   const v: string[] = [];
   const performance = r.governors?.performance ?? [];
   if (r.logicalCpus < 1 || performance.length !== r.logicalCpus || performance.some((c, i) => c !== i)) {
     v.push(`CPU governor is not performance on every CPU: ${JSON.stringify(r.governors ?? 'unreadable')}`);
   }
   if (!r.ac?.some(s => s.online)) v.push('not on AC power');
-  return v;
-}
-
-// Measurement conditions on a Linux host (#796 item 3). Each entry is a reason to STOP. Other
-// platforms keep their own checks; this returns nothing for them.
-export function linuxViolations(r: HostRecord): string[] {
-  if (r.platform !== 'linux') return [];
-  const v = linuxPowerViolations(r);
   v.push(...unitViolations(r.updateUnits, updateUnits, u => ['disabled', 'masked', 'not-found'].includes(u.enabled) && inactive(u), 'update job'));
   v.push(...unitViolations(r.updateUnits, timerServices, inactive, 'update service'));
   v.push(...unitViolations(r.sleepUnits, sleepUnits, u => u.enabled === 'masked', 'sleep target'));
@@ -188,8 +171,7 @@ export function linuxViolations(r: HostRecord): string[] {
 // Host settings a job requires (#796 cooling levers), compared with the record before the job. An
 // unreadable setting is a violation. policyBoost must hold the value on every CPU.
 export type HostRequirements = { boost?: string; policyBoost?: string; platformProfile?: string; fanControl?: Record<string, number> };
-export function requirementViolations(r: Pick<HostRecord, 'logicalCpus' | 'boost' | 'policyBoost' | 'platformProfile'> &
-  Partial<Pick<HostRecord, 'fanControl'>>, req: HostRequirements | undefined): string[] {
+export function requirementViolations(r: HostRecord, req: HostRequirements | undefined): string[] {
   if (!req) return [];
   const v: string[] = [];
   if (req.boost !== undefined && r.boost !== req.boost) v.push(`boost is ${r.boost ?? 'unreadable'}, required ${req.boost}`);

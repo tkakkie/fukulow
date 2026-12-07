@@ -1,6 +1,23 @@
 import { dirname, join, resolve } from 'node:path';
 import { formatHostBusy } from './host-busy.ts';
-import { busyReasons, processGroupAlive, processGroupStopper, type Child, type Deps } from './launcher.ts';
+import { busyReasons, killGraceMs, settlePollMs, termGraceMs, type Child, type Deps } from './launcher.ts';
+
+const processGroupAlive = (child: Child) => { try { return child.alive(); } catch { return true; } };
+
+async function stopProcessGroup(child: Child, pause: Deps['pause']) {
+  const gone = async (graceMs: number) => {
+    for (let waited = 0; processGroupAlive(child); waited += settlePollMs) {
+      if (waited >= graceMs) return false;
+      await pause(settlePollMs);
+    }
+    return true;
+  };
+  const kill = (signal: 'SIGTERM' | 'SIGKILL') => { try { child.kill(signal); } catch {} };
+  kill('SIGTERM');
+  if (await gone(termGraceMs)) return;
+  kill('SIGKILL');
+  await gone(killGraceMs);
+}
 
 export async function launchReactionsHostCheck(candidate: string, chainDir: string, d: Deps) {
   if (d.platform.name !== 'linux' || !/^[a-f0-9]{40}$/.test(candidate))
@@ -21,7 +38,9 @@ export async function launchReactionsHostCheck(candidate: string, chainDir: stri
   const text = formatHostBusy(job, [job], d.now(), session);
   if (!d.claim(marker, text)) throw new Error('HOST-BUSY is already held');
   let child: Child | undefined;
-  const { escalate } = processGroupStopper(d.pause);
+  let stopping: Promise<void> | undefined;
+  // A surviving group keeps the claim even if a signal or a poll fails.
+  const escalate = (running: Child) => stopping ??= stopProcessGroup(running, d.pause).catch(() => {});
   try {
     // Let Node deliver signals queued while the synchronous preflight held the event loop.
     await d.pause(0);

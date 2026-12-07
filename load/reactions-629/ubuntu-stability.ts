@@ -2,14 +2,15 @@ import { statSync } from 'node:fs';
 import { loadavg } from 'node:os';
 import { isAbsolute } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { linuxPowerSettings, linuxPowerViolations, requirementViolations, type HostRecord } from '../harness-core/host-record.ts';
+import type { HostRecord } from '../harness-core/host-record.ts';
 import { thermalSample } from '../harness-core/thermal.ts';
-import { hostRequirements, ubuntuHostProblems } from '../slice5/ubuntu-host.ts';
+import { ubuntuHostProblems } from '../slice5/ubuntu-host.ts';
 import { boundedExec, checkBudget, type CommandBudget } from './bounded-exec.ts';
 import { config } from './config.ts';
 import type { HostSample, HostStack } from './host-profile.ts';
 import { processCpu, readProcesses, type ProcessSnapshot } from './linux-process-cpu.ts';
 import { readArmPlacement, readHostPlacement } from './ubuntu-placement.ts';
+import { linuxPowerSettings, linuxPowerViolations } from './ubuntu-power.ts';
 
 const limits = config.replay.ubuntu;
 const recordUrl = new URL('../harness-core/host-record.ts', import.meta.url).href;
@@ -162,7 +163,7 @@ export async function ubuntuStability(stacks: readonly HostStack[], initialBudge
     verifyClaim();
     if (entries.some(entry => entry.problem)) throw new Error(`INVALID placement: ${JSON.stringify(entries)}`);
     const hostCpus = power.logicalCpus;
-    const hostProblems = [...linuxPowerViolations(power), ...requirementViolations(power, hostRequirements)];
+    const hostProblems = linuxPowerViolations(power);
     if (hostCpus !== limits.logicalCpus) hostProblems.push('Host differs from the registered Ubuntu CPU count');
     const state = { load, hostCpus, loadPerCpu: load[0] / hostCpus, power, thermal,
       dockerInfo, initialDockerInfo: initial, dockerEndpoint: endpoint, dockerPinned: dockerPinnedUbuntu(initial, dockerInfo),

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { HostRecord } from '../harness-core/host-record.ts';
 import { formatHostBusy, parseHostBusy } from './host-busy.ts';
-import { clockEvents, dockerPollMs, dockerSettleMs, fixedRate, launch, launchExitCode, pollMs, workers, type Deps } from './launcher.ts';
+import { clockEvents, dockerPollMs, dockerSettleMs, fixedRate, killGraceMs, launch, launchExitCode, pollMs, termGraceMs, workers, type Deps } from './launcher.ts';
 import type { Platform } from './platform.ts';
 import { parseQueue, type Queue } from './queue.ts';
 import { launchReactionsHostCheck } from './reactions-host-check.ts';
@@ -142,6 +142,16 @@ test('the #629 check escalates an interrupt without waiting for the child exit p
   await assert.rejects(launchReactionsHostCheck('a'.repeat(40), '/checks', d), /host check interrupted/);
   assert.deepEqual(w.signals, ['SIGTERM', 'SIGKILL']);
   assert.equal(w.files.has('/runs/HOST-BUSY'), false);
+});
+
+test('the #629 check retains HOST-BUSY if its process group survives both grace periods', async () => {
+  const w = world({ signal: { at: 'gate' }, exitsOn: 'none', alive: () => true });
+  const d = reactionsCheckDeps(w);
+  const start = w.clock;
+  await assert.rejects(launchReactionsHostCheck('a'.repeat(40), '/checks', d), /HOST-BUSY remains held/);
+  assert.deepEqual(w.signals, ['SIGTERM', 'SIGKILL']);
+  assert.equal(w.clock - start, termGraceMs + killGraceMs);
+  assert.equal(w.files.has('/runs/HOST-BUSY'), true);
 });
 
 test('the #629 check starts nothing if interrupted before spawn', async () => {
