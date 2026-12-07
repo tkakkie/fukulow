@@ -25,18 +25,11 @@ function serverSign({name,lane,metrics:{wholeRequestMs:{p95}}}:MeasuredOperation
     lane.clientTimeouts>0 || (p95!==null && aboveP95Limit(name,p95));
 }
 
-function unexplainedZero(operation:MeasuredOperation) {
-  return operation.lane.accepted===0 && !serverSign(operation);
-}
-
 function compare(b:EvidenceRun,a:EvidenceRun,scenario:Scenario,index:number):PairDecision {
   const baseline=stepEvidence(b,scenario,index), candidate=stepEvidence(a,scenario,index);
   if ('problem' in baseline || 'problem' in candidate) {
     const reasons=[...('problem' in baseline?[`B: ${baseline.problem}`]:[]),...('problem' in candidate?[`A: ${candidate.problem}`]:[])];
     return {method:'comparison',status:'NOT EVALUATED',reason:reasons.join('; ')};
-  }
-  if ([...baseline.operations,...candidate.operations].some(unexplainedZero)) {
-    return {method:'comparison',status:'NOT EVALUATED',reason:'Zero successful requests without a server sign'};
   }
   const comparison=judgePair(b.run,a.run,scenario,settings.rates[index]);
   if (comparison.status==='FAIL') return {method:'comparison',status:'FAIL',reason:comparison.reason,comparison};
@@ -52,7 +45,6 @@ function compare(b:EvidenceRun,a:EvidenceRun,scenario:Scenario,index:number):Pai
 function fixedRun(run:EvidenceRun, scenario:Scenario,index:number):Decision {
   const step=stepEvidence(run,scenario,index);
   if ('problem' in step) return {status:'NOT EVALUATED',reason:step.problem};
-  if (step.operations.some(unexplainedZero)) return {status:'NOT EVALUATED',reason:'Zero successful requests without a server sign'};
   const affected=step.operations.filter(short);
   if (affected.length) return {
     status:affected.every(serverSign)?'FAIL':'NOT EVALUATED',

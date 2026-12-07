@@ -257,23 +257,66 @@ test('A with zero successes from 503s can use Part 2 when B is REPORT ONLY',()=>
   assert.equal(f.step().comparison[0].comparison?.status,'REPORT ONLY');
 });
 
-for (const arm of ['A','B'] as const) {
-  test(`Part 1 ${arm} with only transport errors stays NOT EVALUATED`,()=>{
-    for (const shortfall of [false,true]) {
-      const f=fixture();
-      const operation=update(f.mixed(arm),'reads');
-      if (shortfall) {
-        if (arm==='A') f.saturate();
-        else operation.drop();
-      }
-      operation.lose(operation.lane.attempted,'transportErrors');
-      assert.equal(f.step().status,'NOT EVALUATED');
-      assert.equal(f.step().fixed.length,0);
-    }
-  });
-}
-
 for (const name of ['send','reads','signin','reader'] as const) {
+  test(`Part 1 A ${name} fails with full load and only transport errors`,()=>{
+    const f=fixture();
+    const a=update(f.mixed('A'),name);
+    a.lose(a.lane.attempted,'transportErrors');
+    const step=f.step();
+    assert.equal(step.status,'FAIL');
+    assert.equal(step.comparison[0].reason,name==='reader'?'other Organization':`success rate (${name})`);
+    assert.equal(step.fixed.length,0);
+  });
+
+  test(`Part 1 B ${name} with full load and only transport errors ${name==='reader'?'stays a legacy FAIL':'routes to Part 2'}`,()=>{
+    const f=fixture();
+    const b=update(f.mixed('B'),name);
+    b.lose(b.lane.attempted,'transportErrors');
+    const step=f.step();
+    if (name==='reader') {
+      assert.equal(step.status,'FAIL');
+      assert.equal(step.comparison[0].reason,'other Organization');
+      return;
+    }
+    assert.equal(step.reported,fixedPass);
+    assert.equal(step.comparison[0].comparison?.status,'REPORT ONLY');
+    assert.equal(step.comparison[0].reason,`above B saturation (${name})`);
+    assert.equal(step.fixed.length,3);
+  });
+
+  test(`Part 2 ${name} fails with full load and only transport errors`,()=>{
+    const f=fixture();
+    f.saturate();
+    const a=update(f.ubuntu(),name);
+    a.lose(a.lane.attempted,'transportErrors');
+    const step=f.step();
+    assert.deepEqual(step.fixed[0],{run:1,status:'FAIL',reason:`${name} success`});
+    assert.equal(step.status,'FAIL');
+  });
+
+  for (const [phase,arm] of [['Part 1','A'],['Part 1','B'],['Part 2','A']] as const) {
+    for (const problem of ['shortfall','no starts','missing counts','invalid latency'] as const) {
+      test(`${phase} ${arm} ${name} with zero successes and ${problem} stays NOT EVALUATED`,()=>{
+        const f=fixture();
+        if (phase==='Part 2') f.saturate();
+        const op=update(phase==='Part 2'?f.ubuntu():f.mixed(arm),name);
+        if (problem==='shortfall') op.drop();
+        if (problem==='no starts') op.drop(op.lane.attempted);
+        op.lose(op.lane.attempted,'transportErrors');
+        if (problem==='missing counts') op.metrics.started=null;
+        if (problem==='invalid latency') op.latency.p95=0;
+
+        const step=f.step();
+        assert.equal(step.status,'NOT EVALUATED');
+        if (phase==='Part 2') assert.equal(step.fixed[0].status,'NOT EVALUATED');
+        else {
+          assert.equal(step.comparison[0].status,'NOT EVALUATED');
+          assert.equal(step.fixed.length,0);
+        }
+      });
+    }
+  }
+
   test(`Part 2 ${name} fails with full load and only 503s`,()=>{
     const f=fixture();
     f.saturate();
@@ -295,19 +338,6 @@ for (const name of ['send','reads','signin','reader'] as const) {
     assert.equal(step.fixed[0].reason,`A could not be given the load (${name}: server sign)`);
   });
 }
-
-test('Part 2 with no successes stays NOT EVALUATED for generator faults or missing evidence',()=>{
-  for (const problem of ['transport errors','no starts','missing counts'] as const) {
-    const f=fixture();
-    f.saturate();
-    const a=update(f.ubuntu(),'send');
-    if (problem==='no starts') a.drop(a.lane.attempted);
-    a.lose(a.lane.attempted,problem==='missing counts'?'rejected503':'transportErrors');
-    if (problem==='missing counts') a.metrics.started=null;
-    assert.equal(f.step().status,'NOT EVALUATED',problem);
-    assert.equal(f.step().fixed[0].status,'NOT EVALUATED',problem);
-  }
-});
 
 function failAllReaderRequests(run:EvidenceRun) {
   for (const index of run.run.steps.keys()) {
