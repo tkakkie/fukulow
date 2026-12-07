@@ -5,6 +5,21 @@ import { parseProcessStat } from '../../load/reactions-629/linux-process-cpu.ts'
 const directWorkers = ['cargo', 'rustc', 'agy', 'claude', 'npm', 'npm-cli.js', 'npx', 'vitest', 'playwright']
 const vanished = (code?: string) => code === 'ENOENT' || code === 'ESRCH'
 const isNode = (name: string) => /^(node|nodejs|MainThread)$/.test(name)
+const PF_IO_WORKER = 0x00000010
+const PF_KTHREAD = 0x00200000
+const composeOptionsWithValue = new Set([
+  '--ansi', '--env-file', '-f', '--file', '--parallel', '--profile',
+  '--progress', '--project-directory', '-p', '--project-name',
+])
+
+function composeBuild(args: string[]) {
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]
+    if (!arg.startsWith('-')) return arg === 'build'
+    if (composeOptionsWithValue.has(arg)) i++
+  }
+  return false
+}
 
 export function startupLinuxWorker(exe: string, argv: string[], comm: string) {
   const name = basename(exe)
@@ -24,9 +39,11 @@ export function startupLinuxWorker(exe: string, argv: string[], comm: string) {
   // npm can replace argv with its process title and rename comm independently of the node binary.
   if (/^(npm|npx)(?: |$)/.test(argv[0])) return 'npm'
   if ([exe, ...argv].some(value => value.includes('/argon-agy/'))) return 'agy'
-  if ((names.includes('docker') && /^(?:buildx )?build(?:\s|$)|^compose\b.*\bbuild\b/.test(args)) ||
+  if ((names.includes('docker') && (argv[1] === 'build' ||
+      (argv[1] === 'buildx' && argv[2] === 'build') ||
+      (argv[1] === 'compose' && composeBuild(argv.slice(2))))) ||
       (names.includes('docker-buildx') && argv[1] === 'build') ||
-      (names.includes('docker-compose') && argv[1] === 'build')) return 'docker build'
+      (names.includes('docker-compose') && composeBuild(argv.slice(1)))) return 'docker build'
 }
 
 const io = {
@@ -43,7 +60,7 @@ export function linuxForeignWorkers(self: number, requireLauncher = false, proc 
       const raw = proc.read(`${base}/stat`)
       const row = parseProcessStat(raw)
       const [state, , , , , , flags] = raw.slice(raw.lastIndexOf(') ') + 2).split(' ')
-      if (state === 'Z' || state === 'X' || (Number(flags) & 0x00200000)) continue // Zombie, dead or kernel thread.
+      if (state === 'Z' || state === 'X' || (Number(flags) & (PF_KTHREAD | PF_IO_WORKER))) continue
       let exe = ''
       try {
         exe = String(proc.exe(`${base}/exe`)).replace(/ \(deleted\)$/, '')
@@ -60,8 +77,8 @@ export function linuxForeignWorkers(self: number, requireLauncher = false, proc 
       }
       const after = proc.read(`${base}/stat`)
       if (parseProcessStat(after).start !== row.start || /\) [ZX] /.test(after.slice(after.lastIndexOf(') ')))) continue
-      const argv = cmdline?.replace(/\0$/, '').split('\0')
-      if (!argv?.[0]) throw new Error(`Process ${id} arguments unavailable`)
+      if (cmdline === undefined) throw new Error(`Process ${id} arguments unavailable`)
+      const argv = cmdline ? cmdline.replace(/\0$/, '').split('\0') : []
       rows.set(row.pid, { ...row, exe, argv })
     } catch (error) {
       if (!vanished((error as NodeJS.ErrnoException).code)) throw error
@@ -80,7 +97,9 @@ export function linuxForeignWorkers(self: number, requireLauncher = false, proc 
   }
   const launcher = [...ancestry(self)].find(pid => {
     const row = rows.get(pid)!
-    return isNode(basename(row.exe || row.argv[0])) && /(^|\/)load\/launch\.ts$/.test(row.argv[1] ?? '') && row.argv[2] === '--queue'
+    const queue = row.argv[2] ?? ''
+    return isNode(basename(row.exe || row.argv[0] || '')) && /(^|\/)load\/launch\.ts$/.test(row.argv[1] ?? '') &&
+      (queue === '--queue' || queue.startsWith('--queue='))
   })
   if (requireLauncher && launcher === undefined) throw new Error('Linux matrix must be a child of load/launch.ts')
   const roots = [self, ...(launcher === undefined ? [] : [launcher])]

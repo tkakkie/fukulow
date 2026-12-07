@@ -51,7 +51,9 @@ it('verifies all started services, including live migration before releasing its
   const { dc, docker } = fixture()
   const stack = ubuntuStartupStack('/attempt', dc, docker)
   expect(stack.override('app')).toContain(`cgroup_parent: ${slice}\n    cpuset: "${serverCpus}"`)
-  expect(stack.override('migrate')).toContain('fukulow-server","migrate')
+  const migration = stack.override('migrate')
+  expect(migration).toContain('fukulow-server","migrate')
+  expect(migration.match(/\$+@/g)).toEqual(['$$@'])
   stack.start()
   const commands = dc.mock.calls.map(([args]) => args)
   expect(commands.filter(([cmd]) => cmd === 'up')).toEqual([

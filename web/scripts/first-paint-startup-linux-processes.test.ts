@@ -19,6 +19,9 @@ it.each([
   ['/opt/docker-buildx', ['docker-buildx', 'build', '.'], 'docker-buildx', 'docker build'],
   ['/opt/docker-compose', ['docker-compose', 'build', 'app'], 'docker-compose', 'docker build'],
   ['/opt/docker', ['docker', 'compose', '--profile', 'caddy', 'build'], 'docker', 'docker build'],
+  ['/opt/docker', ['docker', 'compose', 'up', '--no-build'], 'docker', undefined],
+  ['/opt/docker', ['docker', 'compose', '--project-name', 'build', 'up', '--no-build'], 'docker', undefined],
+  ['/opt/docker-compose', ['docker-compose', '--file=compose.yml', 'build'], 'docker-compose', 'docker build'],
   ['/opt/claude', ['/opt/claude', '--chrome-native-host'], 'claude', undefined],
   ['/opt/codex', ['codex', 'app-server'], 'codex', undefined],
   ['/usr/sbin/sshd', ['sshd: tomoya@pts/0'], 'sshd', undefined],
@@ -46,7 +49,7 @@ function processes() {
     [19, [stat(19, 11, 'docker'), 'docker\0logs\0', '/docker']],
   ])
   const row = (path: string) => rows.get(Number(path.split('/')[2]))
-  return { rows, io: {
+  return { rows, stat, io: {
     list: () => [...rows.keys()].map(String),
     read: (path: string) => row(path)![path.endsWith('/stat') ? 0 : 1],
     exe: (path: string) => {
@@ -63,8 +66,14 @@ it('exempts the launcher and matrix descendants but finds renamed Node workers u
   expect(() => linuxForeignWorkers(10, true, io)).toThrow(/child of load\/launch.ts/)
 })
 
-it('only ignores racing exits, kernel threads, zombies or readable argv when exe is protected', () => {
+it('recognizes a launcher with --queue=file', () => {
   const { rows, io } = processes()
+  rows.get(11)![1] = 'node\0load/launch.ts\0--queue=queue.json\0'
+  expect(linuxForeignWorkers(12, true, io)).toEqual(['vitest (pid 15)', 'npm (pid 18)'])
+})
+
+it('only ignores racing exits, kernel threads, zombies or readable argv when exe is protected', () => {
+  const { io } = processes()
   const read = io.read
   let exited = false
   io.read = (path) => {
@@ -83,9 +92,31 @@ it('only ignores racing exits, kernel threads, zombies or readable argv when exe
     return read(path)
   }
   expect(() => linuxForeignWorkers(12, true, io)).toThrow('arguments unavailable')
-  io.read = read
+})
+
+it('classifies live processes by exe and comm when cmdline is empty', () => {
+  const { rows, stat, io } = processes()
   rows.get(15)![1] = ''
-  expect(() => linuxForeignWorkers(12, true, io)).toThrow('arguments unavailable')
+  rows.set(20, [stat(20, 10, 'renamed'), '', '/usr/bin/cargo'])
+  rows.set(21, [stat(21, 10, 'rustc'), '', ''])
+  rows.set(22, [stat(22, 10, 'MainThread'), '\0/path/vitest.mjs\0', '/node'])
+  expect(linuxForeignWorkers(12, true, io)).toEqual(['npm (pid 18)', 'cargo (pid 20)', 'rustc (pid 21)', 'vitest (pid 22)'])
+})
+
+it('skips IO workers before reading their argv', () => {
+  const { rows, stat, io } = processes()
+  rows.set(20, [stat(20, 10, 'cargo', 'S', 0x00000010), '', '/cargo'])
+  const read = io.read
+  io.read = path => {
+    if (path === '/proc/20/cmdline') throw new Error('IO worker argv should not be read')
+    return read(path)
+  }
+  expect(linuxForeignWorkers(12, true, io)).toEqual(['vitest (pid 15)', 'npm (pid 18)'])
+})
+
+it('fails closed when /proc, its own PID, or PID 1 is unreadable', () => {
+  const { io } = processes()
+  expect(() => linuxForeignWorkers(12, false, { ...io, list: () => { throw new Error('/proc denied') } })).toThrow('/proc denied')
   expect(() => linuxForeignWorkers(99, false, { ...io, list: () => [] })).toThrow(/its own PID/)
   expect(() => linuxForeignWorkers(12, false, { ...io, list: () => ['12'] })).toThrow(/read PID 1/)
 })

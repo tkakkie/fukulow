@@ -82,9 +82,11 @@ it('checks each Ubuntu host condition and rejects foreign or unreadable processe
   expect(guard.failures()).toEqual(['Host guard check failed: Error: cmdline denied'])
   vi.mocked(startupClientPlacement).mockImplementationOnce(() => { throw new Error('wrong CPU placement') })
   expect(guard.failures()).toEqual(['Host guard check failed: Error: wrong CPU placement'])
-  vi.mocked(linuxPowerSettings).mockReturnValueOnce({ logicalCpus: 0, governors: null, ac: null, boost: null, policyBoost: null })
+  vi.mocked(linuxPowerSettings).mockReturnValueOnce({ logicalCpus: 0, governors: null, ac: null, boost: null, policyBoost: { 0: [] } })
+  expect(guard.failures()).toContain('CPU count differs from #796')
+  vi.mocked(linuxPowerSettings).mockReturnValueOnce({ logicalCpus: power.logicalCpus, governors: null, ac: null, boost: null, policyBoost: null })
   expect(guard.failures()).toEqual([
-    'CPU count differs from #796', 'CPU governor is not performance on every CPU: "unreadable"',
+    'CPU governor is not performance on every CPU: "unreadable"',
     'not on AC power', 'boost is unreadable, required 0', 'per-CPU boost is not 0 on every CPU: "unreadable"',
   ])
   const rows = ['aaaaaaaaaaaa fukulow-fp1367 db 1367', 'bbbbbbbbbbbb fukulow-fp1367-a migrate 1367',

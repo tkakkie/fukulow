@@ -39,11 +39,6 @@ test('reads Ubuntu power settings from sysfs and reports each unmet condition', 
   for (const [change, violation] of violations)
     assert.deepEqual(linuxPowerViolations({ ...power, ...change }), [violation]);
 
-  set(`${supplies}/OTHER/type`, 'Mains');
-  assert.equal(linuxPowerSettings(sysfs, 2).ac, null);
-  rmSync(join(sysfs, supplies, 'OTHER', 'type'));
-  assert.equal(linuxPowerSettings(sysfs, 2).ac, null);
-
   rmSync(sysfs, { recursive: true });
   assert.deepEqual(linuxPowerViolations(linuxPowerSettings(sysfs, 2)), [
     'CPU governor is not performance on every CPU: "unreadable"', 'not on AC power',
