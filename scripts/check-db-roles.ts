@@ -177,19 +177,20 @@ networks:
     assert.equal(ownerSql("SELECT rolcanlogin AND NOT (rolsuper OR rolinherit OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls) " +
       "FROM pg_roles WHERE rolname = 'fukulow_app'"), 't')
     succeeds(dc('stop', 'app'))
-    try {
-      sql('ALTER ROLE fukulow_app REPLICATION')
-      for (const [pool, options] of [
-        ['app pools', []],
-        ['receipt purge pool', ['-e', `FUKULOW_RECEIPT_PURGE_DATABASE_URL=${composeEnv.FUKULOW_APP_DATABASE_URL}`]],
-      ] as const) {
-        const replication = dc('run', '--rm', '--no-deps', ...options, 'app')
-        assert.equal(replication.status, 1, `${pool} must refuse REPLICATION`)
-        assert.ok(replication.stderr.includes(appRoleError), `missing app role diagnostic for ${pool}`)
-      }
-    } finally {
-      sql('ALTER ROLE fukulow_app NOREPLICATION')
-    }
+    sql('ALTER ROLE fukulow_app REPLICATION')
+    const appReplication = dc('run', '--rm', '--no-deps', 'app')
+    assert.equal(appReplication.status, 1, 'app pools must refuse REPLICATION')
+    assert.ok(appReplication.stderr.includes(appRoleError), 'missing app role diagnostic for app pools')
+    sql('ALTER ROLE fukulow_app NOREPLICATION')
+
+    sql('CREATE ROLE receipt_purger LOGIN NOINHERIT REPLICATION')
+    runPsql(['exec', '-i', name], ['-U', 'fukulow', '-d', database, '-c', '\\password receipt_purger'],
+      { ...dockerOptions, input: `${env.LOAD_APP_PASSWORD}\n${env.LOAD_APP_PASSWORD}\n` })
+    const purgeUrl = `postgres://receipt_purger:${env.LOAD_APP_PASSWORD}@${name}:5432/${database}?sslmode=disable`
+    const purgeReplication = dc('run', '--rm', '--no-deps', '-e', `FUKULOW_RECEIPT_PURGE_DATABASE_URL=${purgeUrl}`, 'app')
+    assert.equal(purgeReplication.status, 1, 'receipt purge pool must refuse REPLICATION')
+    assert.ok(purgeReplication.stderr.includes(appRoleError), 'missing app role diagnostic for receipt purge pool')
+
     succeeds(dc('up', '--no-build', '--wait', '--wait-timeout', '35', 'app'))
     succeeds(dc('exec', '-T', 'app', 'fukulow-server', 'probe'))
     const history = appSql('SELECT count(*) > 0 FROM _sqlx_migrations')
