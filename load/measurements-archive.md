@@ -2355,7 +2355,7 @@ One recorded run (R1), evidence only: no capacity or latency threshold, no pass 
 - Ubuntu 26.04.1, AMD Ryzen AI 7 350 (16 logical CPUs, 4 for Docker), Docker 29.10.0, Node 26.13.1, k6 2.4.0, PostgreSQL 18.6. The generator joined the project network directly (no proxy or TLS).
 - HOST-BUSY held after three idle minutes; no other containers. A 64-socket check passed first. Started 2026-12-07 16:09:56Z.
 
-**Validity:** the five P1 criteria and the R1 readiness check all hold. Every socket has an outcome, and complete aggregates bracket the burst. Nine CPU samples per container fall inside the burst, with gaps up to 101.5 ms (limit 150), clock uncertainty 2.7 ms (limit 10) and no telemetry issue.
+**Validity:** the five P1 criteria and the R1 readiness check all hold. Every socket has an outcome, and complete aggregates bracket the burst. Eight CPU samples per container fall inside the burst, with gaps up to 101.5 ms (limit 150), clock uncertainty 2.7 ms (limit 10) and no telemetry issue.
 
 | Result | Value |
 |---|---|
@@ -2369,7 +2369,7 @@ One recorded run (R1), evidence only: no capacity or latency threshold, no pass 
 | General pool, peak connections in use | 14 |
 | General pool, peak acquisitions in flight | 512 |
 | Pool acquisitions, over 1 s, timeouts | 4,098, 0, 0 |
-| CPU cores in the burst, about 100 ms intervals: database | 1.3–3.4 |
+| CPU cores in the burst, about 100 ms intervals: database | 2.1–3.4 |
 | Same: app, generator | 0.3–0.9, up to 0.4 |
 
 Watermark stages completed in the covering second, 512 each, as histogram upper bounds:
