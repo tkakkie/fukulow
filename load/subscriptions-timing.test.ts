@@ -60,7 +60,8 @@ test('uses cut maxima and rejects broken coverage', () => {
     [[baseline, row(2, { acquire_success: 19 })], capture, 'pool_counter_decrease'],
     [[baseline], capture, 'missing_closing_cut'],
     [[baseline, closing, row(3, { version: 1 })], capture, 'mixed_pool_versions'],
-    [[row(1, { version: 3 })], capture, 'unknown_pool_version'],
+    [[row(1, { version: 3 })], capture, 'invalid_pool_schema'],
+    [[row(1, { version: 4 })], capture, 'unknown_pool_version'],
   ] as const) {
     const value = subscriptionTiming(encode([...rows]), burst, source);
     assert.equal(value.poolPeaks.reason, reason, reason);
@@ -76,6 +77,17 @@ test('uses cut maxima and rejects broken coverage', () => {
     assert.equal(value.poolPeaks.reason, 'invalid_peak_counts');
     assert.equal(value.watermarkTiming.status, 'complete');
   }
+});
+
+test('v3 subscription evidence brackets only the general pool stream', () => {
+  const baseline = row(1, { version: 3, pool: 'general', watermark_bins_json: '[0,5]' });
+  const closing = row(2, { version: 3, pool: 'general', checkout_in_use_peak: 7, watermark_bins_json: '[0,9]' });
+  const other = row(1, { version: 3, pool: 'send_admitted', checkout_in_use_peak: 100, watermark_bins_json: '[]' });
+  const result = subscriptionTiming(encode([baseline, other, closing]), burst, capture);
+  assert.equal(result.poolPeaks.measurements?.checkoutInUsePeak, 7);
+  assert.equal(result.watermarkTiming.measurements?.series[0].count, 4);
+  assert.equal(subscriptionTiming(encode([row(1), closing]), burst, capture).poolPeaks.reason, 'mixed_pool_versions');
+  assert.equal(subscriptionTiming(encode([other]), burst, capture).poolPeaks.reason, 'missing_general_pool_rows');
 });
 
 test('deltas positional bins and preserves legacy attribution', () => {

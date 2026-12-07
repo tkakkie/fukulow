@@ -632,7 +632,7 @@
             }
           },
           "503": {
-            "description": "This instance is stopping: graceful shutdown rejects new requests with error shutting_down; retry after Retry-After, keeping the same client_message_id for sends",
+            "description": "channel list admission unavailable when the queue is full or the wait expires; alternatively, This instance is stopping: graceful shutdown rejects new requests with error shutting_down; retry after Retry-After, keeping the same client_message_id for sends",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -2131,7 +2131,7 @@
             }
           },
           "503": {
-            "description": "Send admission queue is full or the 30 second admission wait expired (Retry-After 1 through 5, jittered), or a send-limiter tracking cap is full (Retry-After 1, nothing charged); persistence has not started; retry with the same client_message_id; alternatively, This instance is stopping: graceful shutdown rejects new requests with error shutting_down; retry after Retry-After, keeping the same client_message_id for sends",
+            "description": "A send preflight connection timeout returns send admission unavailable before the charge. A full send admission queue or expired 30 second admission wait returns the same error (Retry-After 1 through 5, jittered for all three). A full send-limiter tracking cap returns send limiter unavailable (Retry-After 1, nothing charged). Persistence has not started; retry with the same client_message_id; alternatively, This instance is stopping: graceful shutdown rejects new requests with error shutting_down; retry after Retry-After, keeping the same client_message_id for sends",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -2487,6 +2487,373 @@
           },
           "503": {
             "description": "Channel writer admission unavailable; alternatively, This instance is stopping: graceful shutdown rejects new requests with error shutting_down; retry after Retry-After, keeping the same client_message_id for sends",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              },
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 1
+                },
+                "description": "Jittered retry delay in seconds (1 through 5)"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          },
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/orgs/{org}/channels/{id}/messages/{message_id}/reactions": {
+      "post": {
+        "tags": [
+          "messages"
+        ],
+        "summary": "Set the current Member's Reaction on a Message.",
+        "operationId": "set_reaction",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "message_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReactionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Committed Reaction, canonical retry, or no-op",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReactionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Account Session unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "reaction_not_own",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "organization_unavailable or channel not found for an inaccessible Channel or Message",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "operation_conflict, channel_archived, message_deleted, history_generation_changed, dm_peer_deactivated, or dm_peer_access_lapsed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Reaction request body exceeds the size limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Reaction requires an application/json content type",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "emoji_unknown or reaction_limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "reaction_rate_limited",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 1
+                },
+                "description": "Delay until a token is available in whole seconds (at least 1)"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Database or worker failure, including unknown COMMIT outcome; retry with the same operation_id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "reaction_writes_disabled before authentication or input processing without Retry-After. Temporary writer admission or limiter saturation includes Retry-After; alternatively, This instance is stopping: graceful shutdown rejects new requests with error shutting_down; retry after Retry-After, keeping the same client_message_id for sends",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              },
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 1
+                },
+                "description": "Jittered retry delay in seconds (1 through 5)"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          },
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/orgs/{org}/channels/{id}/messages/{message_id}/reactions/{emoji}/members": {
+      "get": {
+        "tags": [
+          "messages"
+        ],
+        "summary": "List the Members who reacted to a readable Message with the given emoji.",
+        "operationId": "list_reactors",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "message_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "emoji",
+            "in": "path",
+            "description": "Catalog emoji",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ReactionEmoji"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "Exclusive continuation from the previous page.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current reactors in ascending Member ID order",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReactorPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Account Session unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "organization_unavailable or channel not found for an inaccessible Channel or Message",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "message_deleted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "emoji_unknown",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Database failure",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "This instance is stopping: graceful shutdown rejects new requests with error shutting_down; retry after Retry-After, keeping the same client_message_id for sends",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -4072,6 +4439,141 @@
           },
           "503": {
             "description": "This instance is stopping: graceful shutdown rejects new requests with error shutting_down; retry after Retry-After, keeping the same client_message_id for sends",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              },
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 1
+                },
+                "description": "Jittered retry delay in seconds (1 through 5)"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          },
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/orgs/{org}/initial-timeline": {
+      "get": {
+        "tags": [
+          "messages"
+        ],
+        "operationId": "get_initial_timeline",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "channel_id",
+            "in": "query",
+            "description": "Defaults to the first visible active ordinary Channel in Channel-list order.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "history_generation",
+            "in": "query",
+            "description": "Expected Organization history generation, if known.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Initial Timeline, Channel header, Channel read position and readable authors in one snapshot; null for an empty default selection",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InitialTimelineResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid Organization id or query parameters",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Account Session unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "organization_unavailable or channel not found; inaccessible and unknown Channels are identical",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "history_generation_changed for a stale Organization epoch",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Database failure or commit barrier timeout",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Projection watermark admission unavailable; alternatively, This instance is stopping: graceful shutdown rejects new requests with error shutting_down; retry after Retry-After, keeping the same client_message_id for sends",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -7123,11 +7625,21 @@
               "type": "string",
               "format": "uuid"
             }
+          },
+          {
+            "name": "timeline",
+            "in": "query",
+            "description": "Set to false for the Channel list alone. The Timeline is then null and `channel_id` is ignored.",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": true
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "Visible active Channels and the selected Channel's initial Timeline with its author identities",
+            "description": "Visible active Channels with counts and history generation. Includes the selected Channel's initial Timeline and authors by default",
             "content": {
               "application/json": {
                 "schema": {
@@ -7137,7 +7649,7 @@
             }
           },
           "400": {
-            "description": "Invalid Organization or Channel id",
+            "description": "Invalid Organization id or query parameters",
             "content": {
               "application/json": {
                 "schema": {
@@ -8636,6 +9148,81 @@
           }
         }
       },
+      "InitialTimeline": {
+        "type": "object",
+        "required": [
+          "channel_id",
+          "channel",
+          "read_seq",
+          "page",
+          "authors"
+        ],
+        "properties": {
+          "authors": {
+            "$ref": "#/components/schemas/AuthorIdentities"
+          },
+          "channel": {
+            "$ref": "#/components/schemas/InitialTimelineChannel"
+          },
+          "channel_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "page": {
+            "$ref": "#/components/schemas/TimelineProjection",
+            "description": "Subscribe after this page's event watermark in its history generation."
+          },
+          "read_seq": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The requesting Member's read position for this Channel, equal to the Channel list's `read_seq` in the same snapshot."
+          }
+        }
+      },
+      "InitialTimelineChannel": {
+        "type": "object",
+        "required": [
+          "name",
+          "kind",
+          "archived"
+        ],
+        "properties": {
+          "archived": {
+            "type": "boolean"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ChannelKind"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The Channel name. Null for a DM.",
+            "maxLength": 128,
+            "minLength": 1
+          }
+        }
+      },
+      "InitialTimelineResponse": {
+        "type": "object",
+        "required": [
+          "timeline"
+        ],
+        "properties": {
+          "timeline": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/InitialTimeline",
+                "description": "Null when no active ordinary Channel is visible and no Channel was specified."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
       "InvitePage": {
         "type": "object",
         "required": [
@@ -8923,6 +9510,28 @@
             },
             "description": "Persisted accepted ids, sorted by UUID, with current retained display names."
           },
+          "my_reactions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReactionEmoji"
+            },
+            "description": "The authenticated viewer's emoji at the same Reaction version, on per-viewer reads.",
+            "maxItems": 20
+          },
+          "reactions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReactionCount"
+            },
+            "description": "Current Reaction counts for a live Message when hydrated.",
+            "maxItems": 20
+          },
+          "reactions_version": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Last Reaction event position, or zero if the Message has never had a Reaction change.",
+            "minimum": 0
+          },
           "reply_root_id": {
             "type": [
               "string",
@@ -8954,7 +9563,7 @@
           "version": {
             "type": "integer",
             "format": "int64",
-            "description": "Last Channel event position affecting this state.",
+            "description": "Last Channel event position affecting the body, Topic or deleted state.",
             "minimum": 1
           }
         }
@@ -8968,6 +9577,9 @@
               },
               {
                 "$ref": "#/components/schemas/MessageMoveEvent"
+              },
+              {
+                "$ref": "#/components/schemas/MessageReactionEvent"
               }
             ]
           }
@@ -9046,6 +9658,7 @@
         "required": [
           "history_generation",
           "as_of_seq",
+          "observed_seq",
           "messages",
           "has_more"
         ],
@@ -9070,8 +9683,88 @@
               "$ref": "#/components/schemas/Message"
             },
             "description": "Always ascending created_seq (newest last), including latest and before_seq pages."
+          },
+          "observed_seq": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Committed Channel position seen by the page snapshot, even for a fixed as_of_seq.",
+            "minimum": 0
           }
         }
+      },
+      "MessageReactionEvent": {
+        "type": "object",
+        "description": "A Reaction position carrying its original delta and the current aggregate.",
+        "required": [
+          "type",
+          "kind",
+          "history_generation",
+          "channel_id",
+          "seq",
+          "message_id",
+          "actor_member_id",
+          "emoji",
+          "present",
+          "operation_id",
+          "reactions_version",
+          "deleted"
+        ],
+        "properties": {
+          "actor_member_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "channel_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "deleted": {
+            "type": "boolean"
+          },
+          "emoji": {
+            "$ref": "#/components/schemas/ReactionEmoji"
+          },
+          "history_generation": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ReactionEventKind"
+          },
+          "message_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "operation_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "present": {
+            "type": "boolean"
+          },
+          "reactions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReactionCount"
+            },
+            "maxItems": 20
+          },
+          "reactions_version": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The current Reaction version, which may be ahead of this replayed position.",
+            "minimum": 1
+          },
+          "seq": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "type": {
+            "$ref": "#/components/schemas/MessageEventType"
+          }
+        },
+        "additionalProperties": false
       },
       "MessageStateEvent": {
         "type": "object",
@@ -9377,6 +10070,191 @@
           }
         }
       },
+      "ReactionCount": {
+        "type": "object",
+        "required": [
+          "emoji",
+          "count"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "emoji": {
+            "$ref": "#/components/schemas/ReactionEmoji"
+          }
+        }
+      },
+      "ReactionEmoji": {
+        "type": "string",
+        "enum": [
+          "👍",
+          "👎",
+          "❤️",
+          "😂",
+          "😮",
+          "😢",
+          "🎉",
+          "🙏",
+          "👀",
+          "✅",
+          "❌",
+          "🤔",
+          "👏",
+          "🙌",
+          "🔥",
+          "💯",
+          "🚀",
+          "⭐",
+          "⚠️",
+          "🆗"
+        ]
+      },
+      "ReactionEventKind": {
+        "type": "string",
+        "enum": [
+          "reaction"
+        ]
+      },
+      "ReactionRequest": {
+        "type": "object",
+        "required": [
+          "operation_id",
+          "member_id",
+          "emoji",
+          "present"
+        ],
+        "properties": {
+          "emoji": {
+            "$ref": "#/components/schemas/ReactionEmoji"
+          },
+          "history_generation": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "member_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "operation_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "present": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ReactionResponse": {
+        "type": "object",
+        "required": [
+          "history_generation",
+          "operation_id",
+          "message_id",
+          "member_id",
+          "emoji",
+          "present",
+          "operation_event_seq",
+          "reactions_version",
+          "observed_seq",
+          "reactions",
+          "my_reactions",
+          "deleted"
+        ],
+        "properties": {
+          "deleted": {
+            "type": "boolean"
+          },
+          "emoji": {
+            "$ref": "#/components/schemas/ReactionEmoji"
+          },
+          "history_generation": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "member_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "message_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "my_reactions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReactionEmoji"
+            },
+            "maxItems": 20
+          },
+          "observed_seq": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Channel position observed alongside the current Reaction state.",
+            "minimum": 0
+          },
+          "operation_event_seq": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Position allocated by the original operation, null for a no-op.",
+            "minimum": 1
+          },
+          "operation_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "present": {
+            "type": "boolean",
+            "description": "Outcome of this operation, including on a retry."
+          },
+          "reactions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReactionCount"
+            },
+            "maxItems": 20
+          },
+          "reactions_version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "ReactorPage": {
+        "type": "object",
+        "required": [
+          "members",
+          "next_cursor"
+        ],
+        "properties": {
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DisplayIdentity"
+            },
+            "description": "Member display identities, including deactivated Members.",
+            "maxItems": 50
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Null when this page exhausts the list."
+          }
+        }
+      },
       "ReadPosition": {
         "type": "object",
         "required": [
@@ -9446,6 +10324,7 @@
         "required": [
           "history_generation",
           "as_of_seq",
+          "observed_seq",
           "root_id",
           "chain_version",
           "messages",
@@ -9476,6 +10355,12 @@
               "$ref": "#/components/schemas/Message"
             },
             "description": "Root and all descendants, ascending by seq. Projection only: never moves the sync cursor."
+          },
+          "observed_seq": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Committed Channel position observed in the same snapshot as this page.",
+            "minimum": 0
           },
           "root_id": {
             "type": "string",
@@ -9982,7 +10867,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/StartupTimeline",
-                "description": "Absent when there is no selected Channel."
+                "description": "Null when timeline=false or there is no selected Channel."
               },
               {
                 "type": "null"
@@ -10136,6 +11021,7 @@
         "required": [
           "history_generation",
           "as_of_seq",
+          "observed_seq",
           "items",
           "has_more"
         ],
@@ -10158,6 +11044,12 @@
               "$ref": "#/components/schemas/TimelineItem"
             },
             "description": "Ascending W-relative positions. Continue older from the first or newer from the last."
+          },
+          "observed_seq": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Committed Channel position observed in the same snapshot as this page.",
+            "minimum": 0
           }
         }
       },
@@ -10184,6 +11076,7 @@
         "required": [
           "history_generation",
           "as_of_seq",
+          "observed_seq",
           "topics",
           "has_more"
         ],
@@ -10199,6 +11092,12 @@
           "history_generation": {
             "type": "string",
             "format": "uuid"
+          },
+          "observed_seq": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Committed Channel position observed in the same snapshot as this page.",
+            "minimum": 0
           },
           "topics": {
             "type": "array",
@@ -10270,6 +11169,7 @@
         "required": [
           "history_generation",
           "as_of_seq",
+          "observed_seq",
           "topic"
         ],
         "properties": {
@@ -10280,6 +11180,12 @@
           "history_generation": {
             "type": "string",
             "format": "uuid"
+          },
+          "observed_seq": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Committed Channel position observed in the same snapshot as this summary.",
+            "minimum": 0
           },
           "topic": {
             "$ref": "#/components/schemas/TopicSummary"

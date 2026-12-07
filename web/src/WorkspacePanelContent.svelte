@@ -1,6 +1,7 @@
 <script lang="ts">
+  import type { Channel, DmDiscovery, Member, Message, ReactionEmoji } from './api'
+  import type { ReactionsAdapter } from './reactions.svelte'
   import type { TimelineSearchVisit } from './timeline-send'
-  import type { Channel, DmDiscovery, Member, Message } from './api'
   import type { channelMembersAdapter } from './channel-members.svelte'
   import ChannelMembers from './ChannelMembers.svelte'
   import ChannelOverview from './ChannelOverview.svelte'
@@ -25,6 +26,7 @@
     currentTopics = null,
     currentReplies = null,
     currentUnread = null,
+    reactions = null,
     channelMemberModel,
     moveChain,
     activeTopicId = null,
@@ -38,6 +40,8 @@
     organizationUnavailable = false,
     currentTimelineUnavailable = false,
     sendDisabled = false,
+    reactionAddDisabled,
+    reactionRemoveDisabled,
     selectedArchived = false,
     archiveStatePending = false,
     members = [],
@@ -47,6 +51,8 @@
     onannounce,
     onmentionrequest,
     onopenreplies,
+    onopenreactors,
+    onopenreactionpicker,
     onretrytarget,
     onretryreplyload,
     ongoToChannelList,
@@ -65,6 +71,7 @@
     currentTopics?: TopicsAdapter | null
     currentReplies?: RepliesAdapter | null
     currentUnread?: UnreadAdapter | null
+    reactions?: ReactionsAdapter | null
     channelMemberModel?: ReturnType<typeof channelMembersAdapter>
     moveChain?: (channel: string, anchor: string, destination: MoveDestination) => Promise<MoveResult>
     activeTopicId?: string | null
@@ -78,6 +85,8 @@
     organizationUnavailable?: boolean
     currentTimelineUnavailable?: boolean
     sendDisabled?: boolean
+    reactionAddDisabled?: boolean
+    reactionRemoveDisabled?: boolean
     selectedArchived?: boolean
     archiveStatePending?: boolean
     members?: Member[]
@@ -87,6 +96,8 @@
     onannounce?: (message: string) => void
     onmentionrequest?: () => void
     onopenreplies?: (message: Message, opener?: HTMLElement | null) => void
+    onopenreactors?: (channelId: string, message: Message, emoji: ReactionEmoji, opener?: HTMLElement | null) => void
+    onopenreactionpicker?: (channelId: string, message: Message, opener?: HTMLElement | null) => void
     onretrytarget?: () => void
     onretryreplyload?: () => void
     ongoToChannelList?: () => void
@@ -108,6 +119,7 @@
       channel={currentChannel}
       replies={currentReplies}
       topics={currentTopics}
+      {reactions}
       {moveChain}
       {onannounce}
       channelId={selected.id}
@@ -120,6 +132,8 @@
       selfId={selfId ?? ''}
       {organizationUnavailable}
       {sendDisabled}
+      reactionAddDisabled={reactionAddDisabled ?? sendDisabled}
+      reactionRemoveDisabled={reactionRemoveDisabled ?? (selectedArchived || archiveStatePending)}
       archived={selectedArchived}
       bind:composerRef={replyComposerRef}
       {resolveSenderName}
@@ -127,6 +141,8 @@
       {members}
       {onmentionrequest}
       {onopenreplies}
+      {onopenreactors}
+      {onopenreactionpicker}
       {onretrytarget}
       {ongoToChannelList}
       {onrecheckmembership}

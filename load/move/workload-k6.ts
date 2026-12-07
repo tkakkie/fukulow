@@ -6,15 +6,22 @@ import type { Options } from 'k6/options';
 import { WebSocket } from 'k6/websockets';
 import type { MoveChainRequest, MoveChainResponse, ServerEvent, Subscribe } from '../../web/src/api-schema.d.ts';
 import { consecutivePositions } from '../events.ts';
+import { positiveInteger } from '../delivery.ts';
 import { httpOutcome, params, publish, uuid } from '../seed.ts';
 import { parseSendRate } from './diagnostic-mode.ts';
+import type { MoveRequestOutcome } from './diagnostic-requests.ts';
 import type { Fixture } from './fixture.ts';
 import type { LaneName } from './judge.ts';
 import { outcomes, type Outcome } from './metrics.ts';
 import { plan, rehearsalPlan, stepId, type Step } from './plan.ts';
 import { moveAcknowledged } from './wire.ts';
+
+// Mirror load/seed.ts without editing it: d3r manifests hash that file.
+const publishTimeoutSeconds = 10;
+const requestTimeoutSeconds = positiveInteger(__ENV.REQUEST_TIMEOUT_SECONDS, 45);
 import { partDReads } from './read-lanes-k6.ts';
 import { counts, workloadOptions } from './workload-options.ts';
+import type { DiagnosticLane } from './diagnostic-integrity.ts';
 
 const data = JSON.parse(open('/fixture/data.json')) as Fixture;
 const tokens = new SharedArray<string>('members', () => JSON.parse(open('/fixture/tokens.json')));
@@ -69,11 +76,13 @@ function diagnosticHeaders(id: string | undefined) {
   return id === undefined ? undefined : { 'X-Move-Diagnostic-Id': id };
 }
 
-function recordRequest(id: string | undefined, response: Response) {
+function recordRequest(id: string | undefined, response: Response, move?: MoveRequestOutcome) {
   if (id === undefined) return;
   const terminal = response.status ? 'response' : response.error_code === 1050 ? 'timeout'
     : response.error?.endsWith('context canceled') ? 'cancelled' : 'transport_error';
-  requestOutcome?.add(response.timings.duration, { diagnostic_id: id, status: String(response.status), terminal });
+  requestOutcome?.add(response.timings.duration, { diagnostic_id: id, status: String(response.status), terminal,
+    ...(move && { move_operation_id: move.operationId, move_accepted: String(move.accepted),
+      move_destination_topic_id: move.destinationTopicId }) });
 }
 
 export function reader() {
@@ -105,14 +114,16 @@ export function move() {
   const id = dispatchRequest();
   const r = http.post(`${channel}/messages/${data.chain.root}/move`, JSON.stringify(input),
     { ...params('move', data.owner, diagnosticHeaders(id)), responseType: 'text' });
-  recordRequest(id, r);
   const ack = r.status === 200 ? json<MoveChainResponse>(r) : undefined;
   const valid = moveAcknowledged(ack, input.operation_id, data.chain.root, topic, version, data.generation);
+  const outcome = r.status === 200 && !valid ? 'otherErrors' : httpOutcome(r, 200);
+  if (id !== undefined) recordRequest(id, r, { operationId: input.operation_id, accepted: outcome === 'accepted',
+    destinationTopicId: topic });
   if (valid && ack) {
     version = ack.chain_version;
     destination = 1 - destination;
   }
-  observe('move', r.status === 200 && !valid ? 'otherErrors' : httpOutcome(r, 200), r.timings.duration);
+  observe('move', outcome, r.timings.duration);
 }
 
 export function channels() {
@@ -160,7 +171,7 @@ export function replay() {
     try { e = JSON.parse(String((event as { data?: unknown }).data)) as ServerEvent; }
     catch { finish('otherErrors'); return; }
     if (e.type === 'error') { finish('otherErrors'); return; }
-    if (e.type === 'message' && (e.kind === 'move' ? e.channel_id : e.message.channel_id) === data.chain.channel) {
+    if (e.type === 'message' && (e.kind === 'move' || e.kind === 'reaction' ? e.channel_id : e.message.channel_id) === data.chain.channel) {
       seen.push(e.seq);
       kinds.push(e.kind);
     }
@@ -184,6 +195,8 @@ export function handleSummary(summary: { metrics: Record<string, { values: Recor
   }]));
   return { stdout: 'MOVE_RESULT ' + JSON.stringify({ lanes: rows, started: value('move_start_ms'),
     topicReaders: topicScenarios.map(name => value(`move_topic_reads{scenario:${name}}`) ?? (diagnostic ? -1 : 0)),
-    ...(diagnostic && { scenarioDrops: Object.fromEntries(scenarioNames.map(name =>
+    ...(diagnostic && { requestTimeoutMs: { send: publishTimeoutSeconds * 1000, move: requestTimeoutSeconds * 1000,
+      reader: requestTimeoutSeconds * 1000, channels: requestTimeoutSeconds * 1000,
+      topics: requestTimeoutSeconds * 1000 } satisfies Record<DiagnosticLane, number>, scenarioDrops: Object.fromEntries(scenarioNames.map(name =>
       [name, value(`dropped_iterations{scenario:${name}}`) ?? null])) }) }) + '\n' };
 }

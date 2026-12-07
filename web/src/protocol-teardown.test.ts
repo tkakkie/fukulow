@@ -21,7 +21,7 @@ function boot() {
   const request = effectId(feed({ type: 'watch', channel: 'A' }), 'fetch_history')
   const message = record(100)
   const history_generation = message.history_generation
-  feed({ type: 'history_result', request, page: { history_generation, as_of_seq: 100, messages: [message], has_more: false } })
+  feed({ type: 'history_result', request, page: { history_generation, as_of_seq: 100, observed_seq: 100, messages: [message], has_more: false } })
   feed({ type: 'event', connection, event: { type: 'subscribed', channel_id: 'A', history_generation, caught_up_seq: 100 } })
   return { feed, get: () => state, connection }
 }

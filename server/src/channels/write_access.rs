@@ -1,6 +1,7 @@
 use uuid::Uuid;
 
-use crate::auth::{self, Action, Actor, Resource, Role, authorize};
+use super::dms;
+use crate::auth::{self, Action, Actor, ApiError, Resource, Role, authorize};
 
 async fn current_role(
     connection: &mut sqlx::PgConnection,
@@ -100,25 +101,67 @@ pub(crate) async fn lock_channel_access(
     channel: Uuid,
     lock: ChannelLock,
 ) -> Result<LockedAccess, sqlx::Error> {
+    let row = lock_channel_row(tx, organization, member.0, channel, lock).await?;
+    lock_member_access(tx, organization, member, channel, row).await
+}
+
+pub(crate) async fn lock_reaction_access(
+    tx: &mut sqlx::PgConnection,
+    organization: Uuid,
+    member: (Uuid, i64),
+    channel: Uuid,
+    add: bool,
+) -> Result<(bool, Result<(), ApiError>), dms::SendError> {
+    let row = lock_channel_row(tx, organization, member.0, channel, ChannelLock::Share).await?;
+    if add && let Some((None, archived, Some(a), Some(b))) = row {
+        let peer = dms::lock_reaction_peers(tx, organization, member, channel, [a, b]).await?;
+        return Ok((archived, peer));
+    }
+    match lock_member_access(tx, organization, member, channel, row).await? {
+        LockedAccess::OrganizationUnavailable => Err(ApiError::organization_unavailable().into()),
+        LockedAccess::ChannelUnavailable => Err(ApiError::channel_not_found().into()),
+        LockedAccess::Visible { archived, .. } => Ok((archived, Ok(()))),
+    }
+}
+
+type ChannelRow = (Option<bool>, bool, Option<Uuid>, Option<Uuid>);
+
+async fn lock_channel_row(
+    tx: &mut sqlx::PgConnection,
+    organization: Uuid,
+    member: Uuid,
+    channel: Uuid,
+    lock: ChannelLock,
+) -> Result<Option<ChannelRow>, sqlx::Error> {
     let locking = match lock {
         ChannelLock::Share => "FOR SHARE",
         ChannelLock::NoKeyUpdate => "FOR NO KEY UPDATE",
     };
     let sql = format!(
-        "SELECT visibility='public', archived_at IS NOT NULL FROM channels WHERE organization_id=$1 AND id=$2 \
+        "SELECT visibility='public', archived_at IS NOT NULL, lower_member_id, higher_member_id \
+         FROM channels WHERE organization_id=$1 AND id=$2 \
          AND (kind='channel' OR $3 IN(lower_member_id,higher_member_id)) {locking}"
     );
-    let channel_state = sqlx::query_as::<_, (Option<bool>, bool)>(&sql)
+    sqlx::query_as(&sql)
         .bind(organization)
         .bind(channel)
-        .bind(member.0)
-        .fetch_optional(&mut *tx)
-        .await?;
+        .bind(member)
+        .fetch_optional(tx)
+        .await
+}
+
+async fn lock_member_access(
+    tx: &mut sqlx::PgConnection,
+    organization: Uuid,
+    member: (Uuid, i64),
+    channel: Uuid,
+    channel_state: Option<ChannelRow>,
+) -> Result<LockedAccess, sqlx::Error> {
     let role = current_role(tx, organization, member).await?;
     let Some(role) = role else {
         return Ok(LockedAccess::OrganizationUnavailable);
     };
-    let Some((public, archived)) = channel_state else {
+    let Some((public, archived, ..)) = channel_state else {
         return Ok(LockedAccess::ChannelUnavailable);
     };
     let resource = match public {
@@ -196,7 +239,7 @@ pub(crate) async fn authorize_send_targets(
             accepted_targets: Vec::new(),
         });
     }
-    let Some((public, archived)) = channel_state else {
+    let Some((public, archived, ..)) = channel_state else {
         return Ok(SendTargetAccess {
             sender_visible: Some(false),
             archived: false,

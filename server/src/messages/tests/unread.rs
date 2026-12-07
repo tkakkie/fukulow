@@ -1,5 +1,6 @@
 use super::*;
 
+mod admission;
 pub(crate) mod baseline;
 
 async fn channels(app: &Router, token: &str) -> Value {

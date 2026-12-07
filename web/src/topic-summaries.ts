@@ -110,9 +110,16 @@ export function createTopicSummaries<W extends SummaryWindow>(options: SummaryOp
         through = w.evidence.sequences.get(topic)?.at(-1)?.end ?? 0
         startedCreate = w.topicLatestCreate.get(topic) ?? 0
         const epoch = getChannel(channel)?.versionEpoch
-        const pending = options.api.getTopicSummary(channel, topic, signal)
+        let pending: Promise<Result<TopicSummaryResponse>> | undefined = options.api.getTopicSummary(channel, topic, signal)
         try {
-          const { result } = await readSummary(channel, w, topic, () => pending, false, signal)
+          const { result } = await readSummary(channel, w, topic, () => {
+            if (pending) {
+              const first = pending
+              pending = undefined
+              return first
+            }
+            return options.api.getTopicSummary(channel, topic, signal)
+          }, false, signal)
           if (getChannel(channel)?.versionEpoch !== epoch) return { ok: false, kind: 'network' }
           // A concurrent mutation can make a server-selected summary transiently stale; never turn it into a terminal 4xx.
           return !result.ok && result.kind === 'http' && result.status === 409 && result.error === 'snapshot_expired'
@@ -313,7 +320,9 @@ export function createTopicSummaries<W extends SummaryWindow>(options: SummaryOp
   function hasActivitySummary(channel: string, topic: string) {
     return activityTargets.has(`topic:${channel}:${topic}`)
   }
-  async function readTopicSummary(channel: string, topic: string, requirement: TopicCountRequirement, allowCached = false): Promise<ActivityRead<TopicSummaryResponse> | undefined> {
+  function readTopicSummary(channel: string, topic: string, requirement: TopicCountRequirement): Promise<ActivityRead<TopicSummaryResponse> | undefined>
+  function readTopicSummary(channel: string, topic: string, requirement: TopicCountRequirement, allowCached: boolean): Promise<ActivityRead<Omit<TopicSummaryResponse, 'observed_seq'>> | undefined>
+  async function readTopicSummary(channel: string, topic: string, requirement: TopicCountRequirement, allowCached = false): Promise<ActivityRead<Omit<TopicSummaryResponse, 'observed_seq'>> | undefined> {
     const w = getWindow(channel)
     if (!current(channel, w)) return
     const target = holdSummary(w, topic)

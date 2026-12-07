@@ -1,0 +1,264 @@
+use super::*;
+
+const SEED: &str =
+    include_str!("../../../../../../load/sql-probes/519-unread-counts/sql/setwise-seed.sql");
+const MODES: [&str; 2] = ["force_custom_plan", "force_generic_plan"];
+
+fn children(node: &Value) -> impl Iterator<Item = &Value> {
+    node["Plans"].as_array().into_iter().flatten()
+}
+
+fn collect<'a>(node: &'a Value, nodes: &mut Vec<&'a Value>) {
+    nodes.push(node);
+    for child in children(node) {
+        collect(child, nodes);
+    }
+}
+
+fn is_candidate(node: &Value) -> bool {
+    node["Node Type"] == "CTE Scan" && node["CTE Name"] == "unread_topics"
+}
+
+fn uses_candidates(node: &Value) -> bool {
+    is_candidate(node)
+        || children(node)
+            .filter(|child| is_join_input(child))
+            .any(uses_candidates)
+}
+
+fn is_join_input(node: &Value) -> bool {
+    !matches!(
+        node["Parent Relationship"].as_str(),
+        Some("InitPlan" | "SubPlan")
+    )
+}
+
+fn collect_join_inputs<'a>(node: &'a Value, nodes: &mut Vec<&'a Value>) {
+    nodes.push(node);
+    for child in children(node).filter(|child| is_join_input(child)) {
+        collect_join_inputs(child, nodes);
+    }
+}
+
+fn topic_append_join(node: &Value) -> Option<(&Value, &Value)> {
+    // Find the append relation on the opposite input from unread_topics.
+    // The Channel lateral's scalar SubPlan is outside these join inputs.
+    let inputs: Vec<_> = children(node)
+        .filter(|child| is_join_input(child))
+        .collect();
+    if node.get("Join Type").is_some() && inputs.len() == 2 {
+        for (candidate, other) in [(inputs[0], inputs[1]), (inputs[1], inputs[0])] {
+            if uses_candidates(candidate) {
+                let mut nodes = Vec::new();
+                collect_join_inputs(other, &mut nodes);
+                if nodes
+                    .iter()
+                    .any(|n| n["Relation Name"] == "message_append_counts")
+                {
+                    return Some((node, other));
+                }
+            }
+        }
+    }
+    inputs.into_iter().find_map(topic_append_join)
+}
+
+fn assert_setwise_plan(root: &Value, mode: &str, large: bool) {
+    let mut nodes = Vec::new();
+    collect(root, &mut nodes);
+    let scans: Vec<_> = nodes.iter().copied().filter(|n| is_candidate(n)).collect();
+    // This guard relies on unread_topics AS MATERIALIZED. Prove that the
+    // producer also contains the only scan of topics, rather than just naming a CTE.
+    assert_eq!(scans.len(), 1, "{mode}: {root:#}");
+    assert_eq!(scans[0]["Actual Loops"], 1, "{mode}: {root:#}");
+    let unread = 108;
+    assert_eq!(
+        scans[0]["Actual Rows"].as_f64().unwrap(),
+        unread as f64,
+        "{mode}: {root:#}"
+    );
+    let producer = nodes
+        .iter()
+        .find(|n| n["Subplan Name"] == "CTE unread_topics")
+        .unwrap();
+    let mut producer_nodes = Vec::new();
+    collect(producer, &mut producer_nodes);
+    let reads_topics = |n: &&Value| n["Relation Name"] == "topics";
+    assert_eq!(nodes.iter().copied().filter(reads_topics).count(), 1);
+    assert_eq!(
+        producer_nodes.iter().copied().filter(reads_topics).count(),
+        1
+    );
+
+    let (join, append_input) =
+        topic_append_join(root).unwrap_or_else(|| panic!("{mode}: {root:#}"));
+    let mut append_nodes = Vec::new();
+    collect_join_inputs(append_input, &mut append_nodes);
+    assert!(
+        [join]
+            .into_iter()
+            .chain(append_nodes.iter().copied())
+            .any(|n| {
+                ["Index Cond", "Hash Cond", "Merge Cond", "Join Filter"]
+                    .iter()
+                    .any(|key| {
+                        n[key]
+                            .as_str()
+                            .is_some_and(|cond| cond.contains("scope_id") && cond.contains("t.id"))
+                    })
+            }),
+        "{mode}: Topic id must key the append join: {join:#}"
+    );
+    let append_scans: Vec<_> = append_nodes
+        .into_iter()
+        .filter(|n| {
+            n["Relation Name"] == "message_append_counts"
+                || n["Index Name"] == "message_append_counts_pkey"
+        })
+        .collect();
+    assert!(
+        append_scans.iter().all(|n| {
+            n["Node Type"] != "Seq Scan" || (!large && n["Actual Loops"].as_i64().unwrap() <= 1)
+        }),
+        "{mode}: {append_scans:#?}"
+    );
+    if large {
+        assert!(
+            append_scans.iter().any(|n| {
+                n["Index Name"] == "message_append_counts_pkey"
+                    && matches!(
+                        n["Node Type"].as_str(),
+                        Some("Index Scan" | "Index Only Scan" | "Bitmap Index Scan")
+                    )
+                    && n["Actual Loops"].as_i64().unwrap() > 0
+            }),
+            "{mode}: {append_scans:#?}"
+        );
+        let blocks: i64 = append_scans
+            .iter()
+            .map(|n| {
+                n["Shared Hit Blocks"].as_i64().unwrap_or(0)
+                    + n["Shared Read Blocks"].as_i64().unwrap_or(0)
+            })
+            .sum();
+        assert!(
+            blocks <= 4 * unread + 64,
+            "{mode}: {unread} unread Topics, {blocks} append buffers: {append_scans:#?}"
+        );
+        eprintln!("SETWISE {mode} unread_topics={unread} append_buffers={blocks}");
+    }
+    let mut work = MentionWork::default();
+    mention_work(root, &mut work);
+    assert!(
+        work.loops <= (unread + 200) as f64 && work.buffers <= 4 * (unread + 200) + 64,
+        "{mode}: {work:?}"
+    );
+}
+
+async fn assert_fixture(pool: &PgPool, large: bool) {
+    let mut seed = pool.begin().await.unwrap();
+    sqlx::query("SELECT set_config('setwise.large', $1, true)")
+        .bind(if large { "on" } else { "off" })
+        .execute(&mut *seed)
+        .await
+        .unwrap();
+    sqlx::raw_sql(SEED).execute(&mut *seed).await.unwrap();
+    seed.commit().await.unwrap();
+    sqlx::query("VACUUM (FREEZE, ANALYZE)")
+        .execute(pool)
+        .await
+        .unwrap();
+
+    let (rows, orgs): (i64, i64) = sqlx::query_as(
+        "SELECT count(*), count(DISTINCT organization_id) FROM message_append_counts",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let org: Uuid = sqlx::query_scalar("SELECT md5('setwise-org-1')::uuid")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    let viewer: Uuid = sqlx::query_scalar("SELECT md5('setwise-member-1-2')::uuid")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    let ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM channels WHERE organization_id=$1 ORDER BY lower(name COLLATE \"C\"), id",
+    )
+    .bind(org)
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    let (members, topics): (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM users WHERE organization_id=$1), (SELECT count(*) FROM topics WHERE organization_id=$1)"
+    ).bind(org).fetch_one(pool).await.unwrap();
+    assert_eq!(ids.len(), 200);
+    assert_eq!(members, 4000);
+    if large {
+        assert!(
+            rows >= 20_000 && orgs == 3 && topics == 4028,
+            "{rows} {orgs} {topics}"
+        );
+    } else {
+        assert_eq!((rows, orgs, topics), (216, 1, 108));
+    }
+    sqlx::raw_sql(
+        "ALTER TABLE topics FORCE ROW LEVEL SECURITY;
+         ALTER TABLE message_append_counts FORCE ROW LEVEL SECURITY;
+         ALTER TABLE channel_message_sequences FORCE ROW LEVEL SECURITY;",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let app = crate::test_app_pool(pool.clone()).await;
+    let binds = ids
+        .iter()
+        .map(|id| format!("'{id}'"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let execute = format!("EXECUTE setwise_counts('{org}','{viewer}',0,ARRAY[{binds}]::uuid[])");
+    let (ctes, _) = LIST_COUNTS_SQL
+        .split_once("\nSELECT c.channel_id,")
+        .unwrap();
+    let others_type = format!("{ctes} SELECT pg_typeof(others)::text FROM topic_unread LIMIT 1");
+    for mode in MODES {
+        crate::database::organization_read_only(&app, org, async |tx| {
+            sqlx::query(&format!("SET LOCAL plan_cache_mode={mode}")).execute(&mut *tx).await?;
+            sqlx::query("SET LOCAL jit=off").execute(&mut *tx).await?;
+            let rls: (bool, bool, bool, bool) = sqlx::query_as(
+                "SELECT NOT (rolsuper OR rolbypassrls), row_security_active('message_append_counts'),
+                    row_security_active('topics'), row_security_active('channel_message_sequences')
+                 FROM pg_roles WHERE rolname=current_user"
+            ).fetch_one(&mut *tx).await?;
+            assert_eq!(rls, (true, true, true, true));
+            sqlx::raw_sql(&format!(
+                "PREPARE setwise_counts(uuid,uuid,bigint,uuid[]) AS {LIST_COUNTS_SQL}"
+            )).execute(&mut *tx).await?;
+            let plan: Value = sqlx::query_scalar(&format!(
+                "EXPLAIN (ANALYZE, BUFFERS, VERBOSE, FORMAT JSON) {execute}"
+            )).fetch_one(&mut *tx).await?;
+            let cached: (i64, i64) = sqlx::query_as(
+                "SELECT custom_plans,generic_plans FROM pg_prepared_statements WHERE name='setwise_counts'"
+            ).fetch_one(&mut *tx).await?;
+            assert_eq!(cached, if mode == MODES[0] { (1, 0) } else { (0, 1) });
+            sqlx::query("DEALLOCATE setwise_counts").execute(&mut *tx).await?;
+            assert_setwise_plan(&plan[0]["Plan"], mode, large);
+            let ty: String = sqlx::query_scalar(&others_type).bind(org).bind(viewer)
+                .bind(0_i64).bind(&ids).fetch_one(tx).await?;
+            assert_eq!(ty, "bigint", "{mode}");
+            Ok::<_, sqlx::Error>(())
+        }).await.unwrap();
+    }
+    app.close().await;
+}
+
+#[fukulow_test::test]
+async fn unread_topic_appends_join_once_on_d100(pool: PgPool) {
+    assert_fixture(&pool, false).await;
+}
+
+#[fukulow_test::test]
+async fn unread_topic_appends_use_bounded_primary_key_on_d1000(pool: PgPool) {
+    assert_fixture(&pool, true).await;
+}

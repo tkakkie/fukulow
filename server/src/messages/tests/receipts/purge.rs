@@ -80,6 +80,105 @@ async fn discovery_statement_count(pool: PgPool) {
     );
 }
 
+#[fukulow_test::test]
+async fn purge_discovery_increments_sweep_once_per_wrap(pool: PgPool) {
+    let orgs = organizations(&pool, 20).await;
+    let app = crate::test_app_pool(pool).await;
+    let mut purge = Purge::default();
+    for sweep in 1..=3 {
+        let output = crate::observability::tests::Capture::default();
+        assert_eq!(
+            tick(&mut purge, &app)
+                .with_subscriber(output.receipt_purge_subscriber())
+                .await,
+            ReclaimOutcome::Complete
+        );
+        let events = output.events();
+        let discoveries: Vec<_> = events
+            .iter()
+            .filter(|event| event["fields"]["phase"] == "discovery")
+            .map(|event| {
+                let fields = &event["fields"];
+                (fields["organization"].clone(), fields["sweep"].clone())
+            })
+            .collect();
+        assert_eq!(
+            discoveries,
+            orgs.iter()
+                .map(|org| (serde_json::json!(org), serde_json::json!(sweep)))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|entry| entry["fields"]["event"] == "receipt_discovery_sweep")
+                .count(),
+            usize::from(sweep > 1)
+        );
+    }
+}
+
+#[fukulow_test::test]
+async fn purge_visit_measurement_reports_every_organization_result(pool: PgPool) {
+    let orgs = organizations(&pool, 20).await;
+    for &org in &orgs[..4] {
+        seed(&pool, org, 1, 0).await;
+    }
+    let app = crate::test_app_pool(pool.clone()).await;
+    let output = crate::observability::tests::Capture::default();
+    let mut purge = Purge::default();
+    assert_eq!(
+        tick(&mut purge, &app)
+            .with_subscriber(output.receipt_purge_subscriber())
+            .await,
+        ReclaimOutcome::Complete
+    );
+    let visits: Vec<_> = output
+        .events()
+        .into_iter()
+        .filter(|entry| entry["fields"]["event"] == "receipt_purge_visit")
+        .map(|entry| entry["fields"].clone())
+        .collect();
+    assert_eq!(visits.len(), 24);
+    for (index, org) in orgs.iter().enumerate() {
+        assert_eq!(
+            visits[index],
+            serde_json::json!({
+                "event": "receipt_purge_visit", "organization": org, "sweep": 1,
+                "sequence": index + 1, "phase": "discovery",
+                "outcome": if index < 4 { "pending" } else { "success" }
+            })
+        );
+        if index < 4 {
+            assert_eq!(
+                visits[20 + index],
+                serde_json::json!({
+                    "event": "receipt_purge_visit", "organization": org, "sweep": 1,
+                    "sequence": 21 + index, "phase": "reclaim", "outcome": "success"
+                })
+            );
+            assert_eq!(remaining(&pool, *org).await, 0);
+        }
+    }
+
+    sqlx::query("REVOKE SELECT ON operation_receipts FROM fukulow_sqlx_test_app")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let output = crate::observability::tests::Capture::default();
+    tick(&mut purge, &app)
+        .with_subscriber(output.receipt_purge_subscriber())
+        .await;
+    let events = output.events();
+    assert_eq!(
+        events[0]["fields"],
+        serde_json::json!({
+            "event": "receipt_purge_visit", "organization": orgs[0], "sweep": 2,
+            "sequence": 25, "phase": "discovery", "outcome": "failed"
+        })
+    );
+}
+
 fn assert_discovery_warning(output: &crate::observability::tests::Capture, reason: &str) {
     let events = output.events();
     assert_eq!(events.len(), 1, "{}", output.text());
@@ -457,7 +556,7 @@ async fn purge_reports_batch_timeout(pool: PgPool) {
     let mut purge = Purge::without_transaction_timeout();
     assert_eq!(
         tick(&mut purge, &app)
-            .with_subscriber(output.subscriber())
+            .with_subscriber(output.receipt_purge_subscriber())
             .await,
         ReclaimOutcome::BatchTimedOut {
             organization: blocked,
@@ -465,9 +564,19 @@ async fn purge_reports_batch_timeout(pool: PgPool) {
         }
     );
     let events = output.events();
-    assert_eq!(events.len(), 1, "{}", output.text());
-    assert_eq!(events[0]["fields"]["event"], "receipt_purge_batch_timeout");
-    assert_eq!(events[0]["fields"]["committed_batches"], 1);
+    let timed_out = events
+        .iter()
+        .find(|event| event["fields"]["outcome"] == "timed-out");
+    assert_eq!(
+        timed_out.unwrap()["fields"],
+        serde_json::json!({
+            "event": "receipt_purge_visit", "organization": blocked, "sweep": 1,
+            "sequence": 34, "phase": "reclaim", "outcome": "timed-out"
+        })
+    );
+    let warning = events.last().unwrap();
+    assert_eq!(warning["fields"]["event"], "receipt_purge_batch_timeout");
+    assert_eq!(warning["fields"]["committed_batches"], 1);
     assert!(purge.is_queued(blocked));
     assert_eq!(remaining(&pool, first).await, 0);
     assert_eq!(remaining(&pool, blocked).await, 1);
@@ -519,7 +628,14 @@ async fn purge_skips_locked_receipt_until_next_sweep(pool: PgPool) {
             .await,
         ReclaimOutcome::Complete
     );
-    assert!(output.events().is_empty(), "{}", output.text());
+    assert!(
+        output
+            .events()
+            .iter()
+            .all(|event| event["fields"]["event"] == "receipt_purge_visit"),
+        "{}",
+        output.text()
+    );
     let survivors: Vec<Uuid> =
         sqlx::query_scalar("SELECT operation_id FROM operation_receipts WHERE organization_id=$1")
             .bind(org)
@@ -535,7 +651,11 @@ async fn purge_skips_locked_receipt_until_next_sweep(pool: PgPool) {
             .await,
         ReclaimOutcome::Complete
     );
-    let events = output.events();
+    let events: Vec<_> = output
+        .events()
+        .into_iter()
+        .filter(|event| event["fields"]["event"] != "receipt_purge_visit")
+        .collect();
     assert_eq!(events.len(), 1, "{}", output.text());
     assert_eq!(
         events[0]["target"],

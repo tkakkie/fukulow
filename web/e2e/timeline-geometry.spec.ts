@@ -615,7 +615,7 @@ test('phone 375px: defers first-Unread positioning and markRead while ?panel=top
     await page.setViewportSize({ width: 375, height: 667 })
     const initialTimelineLoaded = page.waitForResponse((res) => {
       const url = new URL(res.url())
-      return url.pathname === `/api/v1/orgs/${orgId}/startup` &&
+      return url.pathname === `/api/v1/orgs/${orgId}/initial-timeline` &&
         url.searchParams.get('channel_id') === targetChannel.id &&
         res.request().method() === 'GET' && res.status() === 200
     })

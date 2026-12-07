@@ -113,6 +113,18 @@ impl WasmCore {
         );
         Ok(())
     }
+    #[wasm_bindgen(js_name = reactionBaselineStale)]
+    pub fn reaction_baseline_stale(
+        &self,
+        channel: &str,
+        observed_seq: Option<f64>,
+    ) -> Result<bool, JsValue> {
+        let channel = Uuid::parse_str(channel).map_err(error)?;
+        Ok(self
+            .0
+            .core
+            .reaction_baseline_stale(channel, observed_seq.map(|seq| seq as i64)))
+    }
     pub fn step(&mut self, input: &str) -> Result<String, JsValue> {
         // The web bridge passes opaque references in confirmed Message bodies. The
         // core carries the canonical version's reference and JS resolves its text.

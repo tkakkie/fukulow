@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
-import { channelError, createChannels } from './channels'
+import { channelError, createChannels, type ChannelsApi } from './channels'
 import { createActivity } from './activity'
 import type { Result } from './api'
+import { deferred } from './topic-test-helpers'
 
 const ch = (id: string, name = id) => ({ id, kind: 'channel' as const, archived: false, name, visibility: 'public' as const, capabilities: { can_add_members: { allowed: false }, can_remove_members: { allowed: false }, can_manage_managers: { allowed: false }, can_leave: { allowed: true }, can_rename: { allowed: false }, can_archive: { allowed: false } } })
 const ok = <T>(data: T) => ({ ok: true as const, data })
@@ -65,6 +66,40 @@ describe('channels', () => {
     const c = createChannels({ listChannels: async () => ({ ok: false, kind: 'network' }), createChannel: vi.fn() })
     await c.load()
     expect(c.get().status).toBe('error')
+  })
+  it('waits for Retry-After before refetching a held Channel list with queued demand', async () => {
+    vi.useFakeTimers()
+    const activity = createActivity({ watched: () => false })
+    const list = deferred<Awaited<ReturnType<ChannelsApi['listChannels']>>>()
+    const listChannels = vi.fn<ChannelsApi['listChannels']>()
+      .mockReturnValueOnce(list.promise)
+      .mockResolvedValue(ok({ channels: [ch('a')] }))
+    const c = createChannels({ listChannels, createChannel: vi.fn() }, undefined, activity)
+    try {
+      const initial = c.ensure()
+      void c.load()
+      expect(listChannels).toHaveBeenCalledOnce()
+      list.resolve({ ok: false, kind: 'network', retryAfterMs: 5000 })
+      await initial
+
+      await vi.advanceTimersByTimeAsync(4999)
+      expect(listChannels).toHaveBeenCalledOnce()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(listChannels).toHaveBeenCalledTimes(2)
+      expect(c.get()).toMatchObject({ status: 'ready', selectedId: 'a' })
+    } finally { c.close(); activity.close(); vi.useRealTimers() }
+  })
+  it('leaves a standalone Channel-list 503 to the caller without an automatic refetch', async () => {
+    vi.useFakeTimers()
+    const listChannels = vi.fn<ChannelsApi['listChannels']>()
+      .mockResolvedValue({ ok: false, kind: 'network', retryAfterMs: 5000 })
+    const c = createChannels({ listChannels, createChannel: vi.fn() })
+    try {
+      await c.load()
+      expect(c.get().status).toBe('error')
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(listChannels).toHaveBeenCalledOnce()
+    } finally { c.close(); vi.useRealTimers() }
   })
   it('create adds and selects the channel', async () => {
     const createChannel = vi.fn(async (b) => ok(ch('n', b.name)))

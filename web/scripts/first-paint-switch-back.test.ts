@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import type { MiniDocument } from '../src/svelte-dom-test-helpers.ts'
-import { installFirstPaintProbe, parseNetworkProfiles } from './first-paint.ts'
+import { installFirstPaintProbe } from './first-paint-probe.ts'
+import { parseNetworkProfiles } from './first-paint.ts'
 import { measureSwitchBackRun, verifySwitchBackExpectedRowCount } from './first-paint-scenarios.ts'
 import {
   HOT_CHANNEL_ID,

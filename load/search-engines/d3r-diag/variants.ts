@@ -1,0 +1,81 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { readSource, sources } from '../d3r/path.ts';
+
+export const sourcePin = 'bdde39264ee2e9b2d29d632d0f4d91ff03de4a9b';
+export const variants = ['V0', 'V1', 'Vf', 'V2', 'V3a', 'V3b', 'V4'] as const;
+export type Variant = typeof variants[number];
+export type Pages = Record<Variant, string>;
+export const checkout = fileURLToPath(new URL('../../../', import.meta.url));
+export const pinned = (path: string, revision = sourcePin) =>
+  execFileSync('git', ['-C', checkout, 'show', `${revision}:${path}`], {encoding: 'utf8'});
+
+const driverEnd = '),\nother_terms AS MATERIALIZED (';
+const driverReference = '(SELECT term FROM driving)';
+const types = 'uuid, uuid[], text[], text[], text, uuid, bigint';
+export const parameterTypes = (variant: Variant) => variant === 'V0' ? types.replace('text[]', 'text') : types;
+
+export function buildPages(): Pages {
+  for (const path of [sources.page, sources.engine, sources.search]) {
+    assert.equal(readSource(path), pinned(path), `Source drift at ${path}; the plans require a new pin`);
+  }
+  const V1 = readSource(sources.page);
+  const [selection, page] = V1.split(driverEnd);
+  assert.ok(selection.startsWith('--') && page && V1.split(driverEnd).length === 2, 'Unexpected driving boundary');
+  const comment = selection.slice(0, selection.indexOf('WITH driving'));
+  const count = selection.slice(selection.indexOf('        SELECT count(*)'), selection.indexOf('\n    ) counted'));
+  assert.equal(count.match(/LIMIT 16384/g)?.length, 2);
+  assert.equal(page.split(driverReference).length, 3);
+
+  const V0 = comment + `WITH other_terms AS MATERIALIZED (
+    SELECT coalesce(array_agg(DISTINCT substr(token, position, 3) COLLATE pg_catalog."C") FILTER (
+        WHERE substr(token, position, 3) COLLATE pg_catalog."C" <> $3 COLLATE pg_catalog."C"), '{}') AS terms
+    FROM unnest($4::text[]) AS query(token)
+    CROSS JOIN LATERAL generate_series(1, greatest(char_length(token) - 2, 1)) AS positions(position)
+    WHERE char_length(token) >= 2` + page.slice(page.indexOf('\n),\ncandidates')).replaceAll(driverReference, '$3');
+  assert.equal(V0, pinned(sources.page, sourcePin + '^'), 'V0 differs from the pinned parent');
+
+  const single = `    SELECT ($3::text[])[1] AS term WHERE cardinality($3) = 1`;
+  const V2 = selection.replace('    SELECT candidate.term', `${single}
+    UNION ALL
+    SELECT term FROM (
+${selection.slice(selection.indexOf('    SELECT candidate.term')).split('\n').map(line => '    ' + line).join('\n').replace(
+    'WHERE candidate.rank <= 8', 'WHERE candidate.rank <= 8 AND (SELECT cardinality($3) <> 1)')}
+    ) ranked`);
+  const runningCount = count.replaceAll('LIMIT 16384', 'LIMIT least(16384, prior.frequency)');
+  const V4 = comment + `WITH RECURSIVE ranked AS MATERIALIZED (
+    SELECT term COLLATE pg_catalog."C" AS term, rank
+    FROM unnest($3::text[]) WITH ORDINALITY AS candidate(term, rank)
+    WHERE rank <= 8
+),
+running(rank, term, frequency) AS (
+    SELECT 0::bigint, NULL::text COLLATE pg_catalog."C", 16384::bigint
+    UNION ALL
+    SELECT candidate.rank,
+        CASE WHEN prior.rank = 0 OR counted.frequency < prior.frequency THEN candidate.term ELSE prior.term END,
+        least(prior.frequency, counted.frequency)
+    FROM running prior
+    JOIN ranked candidate ON candidate.rank = prior.rank + 1
+    CROSS JOIN LATERAL (
+${runningCount}
+    ) counted
+),
+driving AS MATERIALIZED (
+    SELECT term FROM running WHERE rank > 0 ORDER BY rank DESC LIMIT 1`;
+  const finish = (driver: string) => driver + driverEnd + page;
+  return {V0, V1, Vf: finish(comment + 'WITH driving AS MATERIALIZED (\n    SELECT ($3::text[])[1] AS term'),
+    V2: finish(V2), V3a: finish(selection.replaceAll('LIMIT 16384', 'LIMIT 4096')),
+    V3b: finish(selection.replaceAll('LIMIT 16384', 'LIMIT 1024')), V4: finish(V4)};
+}
+
+export function selectionSql(pages: Pages, variant: Variant) {
+  if (variant === 'V0') return 'SELECT $3::text AS term;';
+  return pages[variant].split(driverEnd)[0] + '\n)\nSELECT * FROM driving;';
+}
+
+export function probeListSql(page: string) {
+  const boundary = '),\ncandidates AS MATERIALIZED (';
+  assert.ok(page.includes(boundary));
+  return page.split(boundary)[0] + ')';
+}

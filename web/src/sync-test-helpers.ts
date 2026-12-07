@@ -7,8 +7,8 @@ import { createTopicSync } from './topic-sync'
 import { createReplySync } from './reply-sync'
 import { createUnread } from './unread'
 import type { UnreadChannel } from './api'
-import { expandMessage, fixtureEvents, fixtureMove } from '../scripts/realtime-fixtures'
-import type { Effect as FixtureEffect, ResolvedInput } from '../scripts/realtime-fixtures'
+import { expandMessage, fixtureEvents, fixtureMove } from '../scripts/realtime-scenarios'
+import type { Effect as FixtureEffect, ResolvedInput } from '../scripts/realtime-scenarios'
 import { createSync, type SyncOptions } from './sync'
 import type { Connection, RealtimeHandlers } from './realtime'
 import { message, observe, record } from './protocol-test-helpers'
@@ -158,9 +158,13 @@ export function controllerClient(overrides: Partial<SyncOptions> = {}, withTopic
         case 'channel_access_lost': socket.onEvent({ type: 'channel_access_lost', channel_id: channel }); break
         case 'error_event': socket.onEvent({ type: 'error', channel_id: channel, code: i.code as string }); break
         case 'events_result': resolve({ ok: true, data: { history_generation: generation, events: fixtureEvents(i, channel, generation, message), has_more: i.has_more } }); break
-        case 'history_result': resolve({ ok: true, data: e?.page === 'after'
-          ? { history_generation: (i.history_generation as string | undefined) ?? '00000000-0000-4000-8000-000000000515', events: i.messages!.map(m => ({ type: 'message', seq: m.created_seq, kind: 'create', message: message(m, channel) })), has_more: i.has_more }
-          : { history_generation: (i.history_generation as string | undefined) ?? '00000000-0000-4000-8000-000000000515', as_of_seq: (i.as_of_seq as number | undefined) ?? i.messages!.at(-1)?.created_seq ?? 0,  messages: i.messages!.map(m => message(m, channel)), has_more: i.has_more } }); break
+        case 'history_result': {
+          const asOfSeq = (i.as_of_seq as number | undefined) ?? i.messages!.at(-1)?.created_seq ?? 0
+          resolve({ ok: true, data: e?.page === 'after'
+            ? { history_generation: generation, events: i.messages!.map(m => ({ type: 'message', seq: m.created_seq, kind: 'create', message: message(m, channel) })), has_more: i.has_more }
+            : { history_generation: generation, as_of_seq: asOfSeq, observed_seq: asOfSeq, messages: i.messages!.map(m => message(m, channel)), has_more: i.has_more } })
+          break
+        }
         case 'ack': resolve({ ok: true, data: message(i.message, channel) }); break
         case 'membership_check_result': resolve(i.status === 200 ? { ok: true, data: {} } : typeof i.status === 'number'
           ? { ok: false, kind: 'http', status: i.status, ...(i.error === undefined ? {} : { error: i.error as string }) }
@@ -170,8 +174,12 @@ export function controllerClient(overrides: Partial<SyncOptions> = {}, withTopic
             ...(i.retry_after_ms === undefined ? {} : { retryAfterMs: i.retry_after_ms as number }) } : { ok: false, kind: 'network' }); break
         case 'open_reply_chain': void replies!.open(channel, message(i.message, channel)); break
         case 'load_reply_chain': void replies!.loadMore(channel); break
-        case 'reply_chain_result': resolve({ ok: true, data: { history_generation: (i.history_generation as string | undefined) ?? '00000000-0000-4000-8000-000000000515', as_of_seq: (i.as_of_seq as number | undefined) ?? i.messages!.at(-1)?.created_seq ?? 0,  root_id: i.root_id,
-          messages: i.messages!.map(m => message(m, channel)), has_more: i.has_more } }); break
+        case 'reply_chain_result': {
+          const asOfSeq = (i.as_of_seq as number | undefined) ?? i.messages!.at(-1)?.created_seq ?? 0
+          resolve({ ok: true, data: { history_generation: generation, as_of_seq: asOfSeq, observed_seq: asOfSeq,
+            root_id: i.root_id, messages: i.messages!.map(m => message(m, channel)), has_more: i.has_more } })
+          break
+        }
         case 'reply_chain_failed': resolve(typeof i.status === 'number'
           ? { ok: false, kind: 'http', status: i.status, ...(i.error === undefined ? {} : { error: i.error as string }) }
           : { ok: false, kind: 'network' }); break
@@ -185,7 +193,7 @@ export function controllerClient(overrides: Partial<SyncOptions> = {}, withTopic
         case 'open_topic': void topics.loadTopic(channel, i.topic as string); break
         case 'main_timeline_result': {
           const items = i.items as ({ kind: 'message'; message: Record<string, unknown> } | { kind: 'topic'; topic: { name: string; last_seq: number; message_count: number } })[]
-          const page: TimelinePage = { authors: { identities: [] }, history_generation: (i.history_generation as string | undefined) ?? '00000000-0000-4000-8000-000000000515', as_of_seq: i.as_of_seq as number, has_more: i.has_more as boolean,
+          const page: TimelinePage = { authors: { identities: [] }, history_generation: (i.history_generation as string | undefined) ?? '00000000-0000-4000-8000-000000000515', as_of_seq: i.as_of_seq as number, observed_seq: i.as_of_seq as number, has_more: i.has_more as boolean,
             items: items.map(item => {
               if (item.kind === 'message') return { kind: 'message', message: message(expandMessage(item.message, channel)[0], channel) }
               const t = item.topic
@@ -213,4 +221,12 @@ export function controllerClient(overrides: Partial<SyncOptions> = {}, withTopic
     },
   }
   return client
+}
+
+export async function ready(client: ReturnType<typeof controllerClient>) {
+  await client.feed({ type: 'session_start' })
+  await client.feed({ type: 'connection_ready' })
+  const history = (await client.feed({ type: 'watch', channel: 'A' })).find(e => e.type === 'fetch_history')!
+  await client.feed({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([record(100)]).at(-1)?.created_seq ?? 0, type: 'history_result', respond_to: history, messages: [record(100)], has_more: true })
+  await client.feed({ history_generation: '00000000-0000-4000-8000-000000000515', type: 'subscribed', channel: 'A', caught_up_seq: 100 })
 }

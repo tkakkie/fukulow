@@ -1,0 +1,1737 @@
+diff --git a/server/src/auth.rs b/server/src/auth.rs
+index 5c82b976..50dc33c0 100644
+--- a/server/src/auth.rs
++++ b/server/src/auth.rs
+@@ -1,3 +1,4 @@
++use crate::database::stage::{self, Stage};
+ use axum::{
+     Json,
+     extract::{ConnectInfo, FromRequest, FromRequestParts, Path, Request, State},
+@@ -616,35 +617,45 @@ async fn sign_in_with_entropy(
+         .account(email.clone())
+         .map_err(ApiError::throttled)?;
+     // Admission covers lookup too, so overload does not turn into a DB flood.
+-    let permit = workers.acquire().await?;
+-    let (user_id, token) = {
+-        let mut checkout = crate::database::acquire(&state.pool).await?;
+-        let mut tx = sqlx::Connection::begin(&mut *checkout).await?;
+-        let stored = sqlx::query_as::<_, (Uuid, String)>(
+-            "SELECT id, password_hash FROM accounts WHERE email = $1 FOR UPDATE",
+-        )
+-        .bind(email)
+-        .fetch_optional(&mut *tx)
+-        .await?;
+-        let (user_id, password_hash) = stored.unzip();
+-        if !check_password(input.password, password_hash, attempt, permit).await? {
+-            return Err(ApiError::unauthorized());
+-        }
+-        let user_id = user_id.ok_or_else(ApiError::unauthorized)?;
+-        let mut random = [0u8; 32];
+-        entropy(&mut random)?;
+-        let secret: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
+-        let token = secret;
+-        let token_hash = Sha256::digest(token.as_bytes()).to_vec();
+-        sqlx::query("INSERT INTO account_sessions (token_hash, account_id) VALUES ($1, $2)")
+-            .bind(&token_hash)
+-            .bind(user_id)
+-            .execute(&mut *tx)
++    let permit = stage::part(Stage::SigninAdmission, workers.acquire()).await?;
++    let (user_id, token) = stage::part(Stage::SigninDb, async {
++        let mut checkout =
++            stage::time(Stage::SigninCheckout, crate::database::acquire(&state.pool)).await?;
++        stage::time(Stage::SigninTx, async {
++            let mut tx =
++                stage::time(Stage::SigninBegin, sqlx::Connection::begin(&mut *checkout)).await?;
++            let stored = sqlx::query_as::<_, (Uuid, String)>(
++                "SELECT id, password_hash FROM accounts WHERE email = $1 FOR UPDATE",
++            )
++            .bind(email)
++            .fetch_optional(&mut *tx)
+             .await?;
+-        tx.commit().await?;
+-        (user_id, token)
+-    };
+-    let identity = account_identity(&state.pool, user_id).await?;
++            let (user_id, password_hash) = stored.unzip();
++            if !check_password(input.password, password_hash, attempt, permit).await? {
++                return Err(ApiError::unauthorized());
++            }
++            let user_id = user_id.ok_or_else(ApiError::unauthorized)?;
++            let mut random = [0u8; 32];
++            entropy(&mut random)?;
++            let secret: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
++            let token = secret;
++            let token_hash = Sha256::digest(token.as_bytes()).to_vec();
++            sqlx::query("INSERT INTO account_sessions (token_hash, account_id) VALUES ($1, $2)")
++                .bind(&token_hash)
++                .bind(user_id)
++                .execute(&mut *tx)
++                .await?;
++            tx.commit().await?;
++            Ok::<_, ApiError>((user_id, token))
++        })
++        .await
++    })
++    .await?;
++    let identity = stage::part(
++        Stage::SigninIdentity,
++        account_identity(&state.pool, user_id),
++    )
++    .await?;
+     state.session_cleanup.trigger(&state.pool);
+     Ok(NativeSessionResponse {
+         identity,
+@@ -794,47 +805,56 @@ impl Auth {
+             .parse()
+             .map_err(|_| ApiError::bad_request())?;
+         let lookup = async |tx: &mut sqlx::PgConnection| {
+-            sqlx::query_as::<
+-                _,
+-                (
+-                    Uuid,
+-                    Option<Uuid>,
+-                    Option<String>,
+-                    Option<Role>,
+-                    Option<String>,
+-                    Option<i64>,
+-                ),
+-            >(
+-                "SELECT s.account_id, u.id, u.name, u.role, o.name, u.membership_revision \
++            stage::time(
++                stage::auth_stage(Stage::ListAuthSql, Stage::SendAuthSql),
++                sqlx::query_as::<
++                    _,
++                    (
++                        Uuid,
++                        Option<Uuid>,
++                        Option<String>,
++                        Option<Role>,
++                        Option<String>,
++                        Option<i64>,
++                    ),
++                >(
++                    "SELECT s.account_id, u.id, u.name, u.role, o.name, u.membership_revision \
+              FROM account_sessions s LEFT JOIN users u ON u.account_id = s.account_id \
+              AND u.organization_id = $2 AND u.deactivated_at IS NULL \
+              LEFT JOIN organizations o ON o.organization_id = u.organization_id \
+              WHERE s.token_hash = $1 AND s.expires_at > now()",
++                )
++                .bind(&token_hash)
++                .bind(organization)
++                .fetch_optional(tx),
+             )
+-            .bind(&token_hash)
+-            .bind(organization)
+-            .fetch_optional(tx)
+             .await
+         };
+-        let row = match pool {
+-            AuthPool::General => {
+-                crate::database::organization_read_only(&state.pool, organization, lookup).await
+-            }
+-            AuthPool::SendPreflight => {
+-                crate::database::ScopedCheckout::acquire_send_preflight(&state.send_preflight_pool)
+-                    .await
+-                    .map_err(|error| match error {
+-                        sqlx::Error::PoolTimedOut => ApiError(
+-                            StatusCode::INTERNAL_SERVER_ERROR,
+-                            "internal error",
+-                            Some(ApiErrorDetail::SendPreflightPoolTimedOut),
+-                        ),
+-                        error => error.into(),
+-                    })?
+-                    .read_only(organization, lookup)
+-                    .await
++        let row = stage::auth(async {
++            match pool {
++                AuthPool::General => {
++                    crate::database::organization_read_only(&state.pool, organization, lookup)
++                        .await
++                        .map_err(ApiError::from)
++                }
++                AuthPool::SendPreflight => crate::database::ScopedCheckout::acquire_send_preflight(
++                    &state.send_preflight_pool,
++                )
++                .await
++                .map_err(|error| match error {
++                    sqlx::Error::PoolTimedOut => ApiError(
++                        StatusCode::INTERNAL_SERVER_ERROR,
++                        "internal error",
++                        Some(ApiErrorDetail::SendPreflightPoolTimedOut),
++                    ),
++                    error => error.into(),
++                })?
++                .read_only(organization, lookup)
++                .await
++                .map_err(ApiError::from),
+             }
+-        }?
++        })
++        .await?
+         .ok_or_else(ApiError::unauthorized)?;
+         let unavailable = ApiError::organization_unavailable;
+         let auth = Self {
+diff --git a/server/src/auth/history.rs b/server/src/auth/history.rs
+index 962f57c7..f48b8848 100644
+--- a/server/src/auth/history.rs
++++ b/server/src/auth/history.rs
+@@ -1,3 +1,4 @@
++use crate::database::stage::{self, Stage};
+ use sqlx::{PgConnection, PgPool};
+ use uuid::Uuid;
+ 
+@@ -8,10 +9,13 @@ pub(crate) async fn generation(
+     tx: &mut PgConnection,
+     organization: Uuid,
+ ) -> Result<Uuid, sqlx::Error> {
+-    sqlx::query_scalar(GENERATION_SQL)
+-        .bind(organization)
+-        .fetch_one(tx)
+-        .await
++    stage::time(
++        stage::Db::list(Stage::ListHistory),
++        sqlx::query_scalar(GENERATION_SQL)
++            .bind(organization)
++            .fetch_one(tx),
++    )
++    .await
+ }
+ 
+ pub(crate) async fn validate(
+diff --git a/server/src/auth/password.rs b/server/src/auth/password.rs
+index cb63cfd0..bdc18d0e 100644
+--- a/server/src/auth/password.rs
++++ b/server/src/auth/password.rs
+@@ -1,4 +1,5 @@
+ use super::{ApiError, ApiErrorDetail, fill_random, throttle};
++use crate::database::stage::{self, Stage};
+ use argon2::{Algorithm, Argon2, Params, PasswordHash, PasswordHasher, PasswordVerifier, Version};
+ use axum::http::StatusCode;
+ use std::time::Duration;
+@@ -147,24 +148,35 @@ async fn verify_and_hash(
+     new_password: Option<String>,
+     dummy_hash: impl FnOnce(&[u8]) -> Result<String, ApiError> + Send + 'static,
+ ) -> Result<(bool, Option<String>), ApiError> {
++    let signin = stage::LANE
++        .try_with(|lane| *lane == stage::Lane::Signin)
++        .unwrap_or(false);
++    let dispatch = signin.then(|| stage::Span::start(Stage::SigninDispatch));
+     tokio::task::spawn_blocking(move || {
++        if let Some(dispatch) = dispatch {
++            dispatch.finish(true);
++        }
+         let _permit = permit;
+         #[cfg(test)]
+         if let Some(on_start) = _permit.workers.on_start.lock().unwrap().take() {
+             on_start();
+         }
+-        let valid = match stored {
++        let hash = signin.then(|| stage::Span::start(Stage::SigninHash));
++        let verified = match stored {
+             Some(stored) => {
+                 let argon2 = password_hasher();
+-                PasswordHash::new(&stored)
+-                    .is_ok_and(|hash| argon2.verify_password(password.as_bytes(), &hash).is_ok())
++                Ok(PasswordHash::new(&stored)
++                    .is_ok_and(|hash| argon2.verify_password(password.as_bytes(), &hash).is_ok()))
+             }
+             None => {
+                 // Unknown organization/email spends the same password work.
+-                dummy_hash(password.as_bytes())?;
+-                false
++                dummy_hash(password.as_bytes()).map(|_| false)
+             }
+         };
++        if let Some(hash) = hash {
++            hash.finish(verified.is_ok());
++        }
++        let valid = verified?;
+         // Keep the reservation and record failures even if the HTTP task was cancelled.
+         if !valid {
+             record_failure();
+diff --git a/server/src/channels/read.rs b/server/src/channels/read.rs
+index 700cfd8d..87b76e80 100644
+--- a/server/src/channels/read.rs
++++ b/server/src/channels/read.rs
+@@ -1,3 +1,4 @@
++use crate::database::stage::{self, Stage};
+ use serde::Serialize;
+ use utoipa::ToSchema;
+ use uuid::Uuid;
+@@ -95,7 +96,11 @@ pub(super) async fn visible_channel_rows<'e, E: sqlx::PgExecutor<'e>>(
+         ChannelSelection::List(archived) => query.bind(archived),
+         ChannelSelection::ById(id) => query.bind(id),
+     };
+-    let rows = query.fetch_all(executor).await?;
++    let rows = stage::time(
++        stage::Db::list(Stage::ListVisibility),
++        query.fetch_all(executor),
++    )
++    .await?;
+     if rows.is_empty() {
+         return Err(ApiError::organization_unavailable());
+     }
+diff --git a/server/src/database.rs b/server/src/database.rs
+index 55dd2bcd..1f174959 100644
+--- a/server/src/database.rs
++++ b/server/src/database.rs
+@@ -5,6 +5,7 @@ mod owner;
+ mod pool;
+ mod ready;
+ mod scoped_checkout;
++pub(crate) mod stage;
+ mod stats;
+ mod transaction;
+ 
+diff --git a/server/src/database/context.rs b/server/src/database/context.rs
+index 096dbae9..2ac54705 100644
+--- a/server/src/database/context.rs
++++ b/server/src/database/context.rs
+@@ -1,4 +1,5 @@
+ use super::Access;
++use super::stage::{self, Db, Stage};
+ use sqlx::{PgConnection, PgPool};
+ use uuid::Uuid;
+ 
+@@ -209,9 +210,12 @@ pub(crate) async fn set_organization(
+     connection: &mut PgConnection,
+     organization: Uuid,
+ ) -> Result<(), sqlx::Error> {
+-    sqlx::query("SELECT set_config('fukulow.organization_id', $1, true)")
+-        .bind(organization.to_string())
+-        .execute(connection)
+-        .await?;
++    stage::time(
++        Db::list(Stage::ListContext),
++        sqlx::query("SELECT set_config('fukulow.organization_id', $1, true)")
++            .bind(organization.to_string())
++            .execute(connection),
++    )
++    .await?;
+     Ok(())
+ }
+diff --git a/server/src/database/stats.rs b/server/src/database/stats.rs
+index 2781f86f..57b2737a 100644
+--- a/server/src/database/stats.rs
++++ b/server/src/database/stats.rs
+@@ -1,5 +1,7 @@
+ //! All application pool entry points route here, including formerly implicit
+ //! executors. Owner commands and SQLx's initial connect are deliberately separate.
++use super::stage::{self, Db};
++
+ use sqlx::PgPool;
+ 
+ mod checkout;
+@@ -66,7 +68,7 @@ pub(crate) async fn acquire_from(pool: &PgPool, kind: PoolKind) -> Result<Checko
+ async fn acquire_with(stats: StatsHandle, pool: &PgPool) -> Result<Checkout, sqlx::Error> {
+     let mut in_flight = stats.enter();
+     let mut wait = stats.wait();
+-    let result = pool.acquire().await;
++    let result = stage::time(Db::checkout(), pool.acquire()).await;
+     wait.complete(result.as_ref().err());
+     let connection = result?;
+     drop(wait);
+diff --git a/server/src/database/stats/checkout.rs b/server/src/database/stats/checkout.rs
+index f84e83e4..16187fc8 100644
+--- a/server/src/database/stats/checkout.rs
++++ b/server/src/database/stats/checkout.rs
+@@ -1,4 +1,5 @@
+ use super::{PoolKind, STATS, Stats};
++use crate::database::stage;
+ use sqlx::{PgConnection, Postgres, pool::PoolConnection};
+ use std::{
+     future::Future,
+@@ -36,7 +37,15 @@ impl Checkout {
+         connection: PoolConnection<Postgres>,
+     ) -> Self {
+         Self {
+-            lease: Lease { stats, armed },
++            lease: Lease {
++                _stage: match &stats {
++                    StatsHandle::Process(kind) => stage::lease(kind.label()),
++                    #[cfg(test)]
++                    StatsHandle::Test(_) => None,
++                },
++                stats,
++                armed,
++            },
+             connection,
+         }
+     }
+@@ -72,6 +81,7 @@ impl DerefMut for Checkout {
+ }
+ 
+ struct Lease {
++    _stage: Option<stage::Span>,
+     stats: StatsHandle,
+     armed: bool,
+ }
+diff --git a/server/src/database/transaction.rs b/server/src/database/transaction.rs
+index 6ff5b260..7fd96e72 100644
+--- a/server/src/database/transaction.rs
++++ b/server/src/database/transaction.rs
+@@ -1,3 +1,4 @@
++use super::stage::{self, Db, Stage};
+ use sqlx::{PgConnection, PgPool};
+ 
+ /// The caller must consume the complete result, including implicit commit, on success.
+@@ -60,9 +61,11 @@ where
+     E: From<sqlx::Error>,
+ {
+     let mut checkout = Some(super::acquire(pool).await?);
+-    TransactionConnection::new(&mut checkout, discard)
+-        .run(access, confirm_rollback, body)
+-        .await
++    stage::time(
++        Db::list(Stage::ListTx),
++        TransactionConnection::new(&mut checkout, discard).run(access, confirm_rollback, body),
++    )
++    .await
+ }
+ 
+ pub(super) struct TransactionConnection<'a> {
+@@ -102,7 +105,11 @@ impl<'a> TransactionConnection<'a> {
+         let connection = self.connection()?;
+         // SQLx 0.8.6 records transaction depth only after BEGIN's response, so its
+         // rollback-on-drop cannot recover a BEGIN cancelled before that response.
+-        sqlx::Executor::execute(&mut *connection, access.begin_statement()).await?;
++        stage::time(
++            Db::list(Stage::ListBegin),
++            sqlx::Executor::execute(&mut *connection, access.begin_statement()),
++        )
++        .await?;
+         let result = body(connection).await;
+         // Read-only modes always roll back; writes commit only a successful body.
+         let end = if matches!(access, Access::ReadWrite) && result.is_ok() {
+@@ -110,7 +117,11 @@ impl<'a> TransactionConnection<'a> {
+         } else {
+             "ROLLBACK"
+         };
+-        let finished = sqlx::Executor::execute(connection, end).await;
++        let finished = stage::time(
++            Db::list(Stage::ListRollback),
++            sqlx::Executor::execute(connection, end),
++        )
++        .await;
+         self.finished = finished.is_ok();
+         // Preserve body errors unless the caller requires a confirmed rollback for
+         // that error. The armed guard discards the connection on cleanup failure.
+diff --git a/server/src/lib.rs b/server/src/lib.rs
+index d7d28a93..ddb85cb3 100644
+--- a/server/src/lib.rs
++++ b/server/src/lib.rs
+@@ -1,3 +1,4 @@
++use database::stage::{self, Lane};
+ mod allowed_host;
+ pub mod auth;
+ pub mod channels;
+@@ -380,7 +381,39 @@ pub(crate) async fn reject_new_requests(
+         )
+             .into_response();
+     }
+-    next.run(request).await
++    use axum::{extract::MatchedPath, http::Method};
++
++    let path = request
++        .extensions()
++        .get::<MatchedPath>()
++        .map(MatchedPath::as_str);
++    let lane = match (request.method(), path) {
++        (&Method::GET, Some("/api/v1/orgs/{org}/channels")) => Lane::List,
++        (&Method::POST, Some("/api/v1/orgs/{org}/channels/{id}/messages")) => Lane::Send,
++        (&Method::POST, Some("/api/v1/session" | "/api/v1/native/session")) => Lane::Signin,
++        _ => return next.run(request).await,
++    };
++    stage::handler(lane, async move {
++        let response = next.run(request).await;
++        let ok = response.status().is_success();
++        (response, ok)
++    })
++    .await
++}
++
++pub fn spawn_stage_report(pools: database::AppPools) -> tokio::task::JoinHandle<()> {
++    stage::report(
++        "cac02bdadce60c319e6bd461b7b5a420baa3706f",
++        true,
++        move || {
++            [
++                ("general", &pools.general),
++                ("send_preflight", &pools.send_preflight),
++                ("send_admitted", &pools.send_admitted),
++            ]
++            .map(|(name, pool)| (name, pool.size(), pool.num_idle()))
++        },
++    )
+ }
+ 
+ /// The caller must terminate the process on expiry, without waiting for pool/runtime teardown.
+@@ -451,6 +484,57 @@ pub fn signal() -> std::io::Result<impl Future<Output = ()>> {
+ 
+ #[cfg(test)]
+ mod tests {
++    #[tokio::test]
++    async fn stage_hook_http_scope_covers_the_diagnostic_routes() {
++        use axum::{
++            body::Body,
++            http::{Method, Request, StatusCode},
++            routing::{get, post},
++        };
++        use tower::ServiceExt;
++
++        async fn check_list() -> StatusCode {
++            assert!(stage::LANE.with(|lane| *lane == Lane::List));
++            StatusCode::OK
++        }
++        async fn check_send() -> StatusCode {
++            assert!(stage::LANE.with(|lane| *lane == Lane::Send));
++            StatusCode::OK
++        }
++        async fn check_signin() -> StatusCode {
++            assert!(stage::LANE.with(|lane| *lane == Lane::Signin));
++            StatusCode::OK
++        }
++        let router = axum::Router::new()
++            .route("/api/v1/orgs/{org}/channels", get(check_list))
++            .route(
++                "/api/v1/orgs/{org}/channels/{id}/messages",
++                post(check_send),
++            )
++            .route("/api/v1/native/session", post(check_signin))
++            .route("/api/v1/session", post(check_signin))
++            .layer(axum::middleware::from_fn_with_state(
++                Shutdown::default(),
++                reject_new_requests,
++            ));
++        for (method, path) in [
++            (Method::GET, "/api/v1/orgs/test/channels"),
++            (Method::POST, "/api/v1/orgs/test/channels/test/messages"),
++            (Method::POST, "/api/v1/native/session"),
++            (Method::POST, "/api/v1/session"),
++        ] {
++            let request = Request::builder()
++                .method(method)
++                .uri(path)
++                .body(Body::empty())
++                .unwrap();
++            assert_eq!(
++                router.clone().oneshot(request).await.unwrap().status(),
++                StatusCode::OK
++            );
++        }
++    }
++
+     mod test_pool;
+     use super::*;
+     use axum::{body::Body, http::Request, response::Response};
+diff --git a/server/src/main.rs b/server/src/main.rs
+index 9cc39a86..08e43605 100644
+--- a/server/src/main.rs
++++ b/server/src/main.rs
+@@ -108,6 +108,7 @@ async fn server_main(command: Vec<String>) -> Result<(), Box<dyn std::error::Err
+     pools.validate_sessions().await?;
+     tracing::info!(target: "fukulow", event = "server_listening");
+     let signal = fukulow_server::signal()?;
++    let _stage_report = fukulow_server::spawn_stage_report(pools.clone());
+     let shutdown = fukulow_server::shutdown::Shutdown::default();
+     let cancelled = || {
+         let shutdown = shutdown.clone();
+diff --git a/server/src/messages/admission.rs b/server/src/messages/admission.rs
+index 09fcdfb8..0bbe8e07 100644
+--- a/server/src/messages/admission.rs
++++ b/server/src/messages/admission.rs
+@@ -1,4 +1,5 @@
+ use super::MessageError;
++use crate::database::stage::{self, Stage};
+ use crate::observability::{
+     Admission as Rejection, admission,
+     watermark_timing::{Caller, Outcome, Scope, Timer},
+@@ -62,8 +63,7 @@ impl SendWaiter {
+         // Wait outside the pool for as long as the former pool acquire budget.
+         let deadline = Instant::now() + SEND_ADMISSION_WAIT;
+         let mut permit = self.admission.channel_permit(self.key);
+-        permit
+-            .acquire_channel(None, deadline)
++        stage::time(Stage::SendChannel, permit.acquire_channel(None, deadline))
+             .await
+             .map_err(|_| MessageError::AdmissionRejected)?;
+         Ok(SendLane {
+@@ -86,10 +86,12 @@ impl SendLane {
+     }
+ 
+     pub(super) async fn admit(mut self) -> Result<SendPermit, MessageError> {
+-        self.permit
+-            .acquire_global(None, self.deadline)
+-            .await
+-            .map_err(|_| MessageError::AdmissionRejected)?;
++        stage::time(
++            Stage::SendGlobal,
++            self.permit.acquire_global(None, self.deadline),
++        )
++        .await
++        .map_err(|_| MessageError::AdmissionRejected)?;
+         if Instant::now() >= self.deadline {
+             admission(Rejection::SendGlobal);
+             return Err(MessageError::AdmissionRejected);
+diff --git a/server/src/messages/commit.rs b/server/src/messages/commit.rs
+index 90484c93..25975015 100644
+--- a/server/src/messages/commit.rs
++++ b/server/src/messages/commit.rs
+@@ -1,4 +1,5 @@
+ use super::admission::{CheckedOutSendPermit, SendPermit, WatermarkPermit};
++use crate::database::stage;
+ use crate::database::{Checkout, InternalError};
+ use sqlx::{Executor, PgConnection};
+ use uuid::Uuid;
+@@ -34,7 +35,8 @@ impl Transaction {
+         sql: &str,
+         organization: Option<Uuid>,
+     ) -> Result<Self, InternalError> {
+-        let (connection, permit) = permit.checkout().await?;
++        let (connection, permit) = stage::time(stage::send_checkout(), permit.checkout()).await?;
++        stage::send_begin();
+         Self::start(
+             connection,
+             TransactionPermit::Send { _permit: permit },
+@@ -79,12 +81,14 @@ impl Transaction {
+     pub(crate) async fn commit(mut self) -> Result<(), InternalError> {
+         self.connection_mut()?.execute("COMMIT").await?;
+         drop(self.connection.take());
++        stage::send_end(true);
+         Ok(())
+     }
+ 
+     pub(crate) async fn rollback(mut self) -> Result<(), InternalError> {
+         self.connection_mut()?.execute("ROLLBACK").await?;
+         drop(self.connection.take());
++        stage::send_end(true);
+         Ok(())
+     }
+ }
+diff --git a/server/src/messages/send.rs b/server/src/messages/send.rs
+index 392e53bc..03b805f1 100644
+--- a/server/src/messages/send.rs
++++ b/server/src/messages/send.rs
+@@ -1,8 +1,10 @@
++use crate::database::stage::{self, Stage};
+ use axum::{
+     extract::{Path, State, rejection::PathRejection},
+     http::StatusCode,
+     response::{IntoResponse, Response},
+ };
++use std::ops::ControlFlow;
+ use uuid::Uuid;
+
+ use super::{
+@@ -61,75 +63,83 @@ pub async fn send_message(
+     let pool = &state.send_preflight_pool;
+     #[cfg(test)]
+     crate::messages::tests::send_preflight::before_checkout(input.client_message_id).await;
+-    let mut checkout = preflight::acquire(pool).await?;
+-    check_visibility(
+-        channels::is_visible_on(&mut checkout, organization_id, sender, channel_id).await?,
+-    )?;
+-    let mut checkout = Some(checkout);
+-    let limiter = &state.message_delivery.send_limiter;
+-    let key = (organization_id, sender.0, input.client_message_id);
+-    let intent = send_intent(channel_id, &input);
+-    let canonical = async || committed(pool, organization_id, sender, channel_id, &input).await;
+-    // One execution per key at a time; waiters take no charge or slot. Identical
+-    // requests settle with that execution; another intent never inherits its failure (S6).
+-    let mut lead = loop {
+-        let (mut settled, identical) = match limiter.begin(key, intent) {
+-            Ok(limiter::Begin::Leader(lead)) => break lead,
+-            Ok(limiter::Begin::Wait(settled, identical)) => (settled, identical),
+-            Err(limiter::Refusal::Saturated) => {
+-                // A committed retry still answers canonically at the tracking cap (S5).
+-                let message = match checkout.take() {
+-                    Some(mut checkout) => {
+-                        receipt::committed_on(
+-                            &mut checkout,
+-                            organization_id,
+-                            sender,
+-                            channel_id,
+-                            &input,
+-                        )
+-                        .await?
+-                    }
+-                    None => canonical().await?,
+-                };
+-                return match message {
+-                    Some(message) => Ok(created(message)),
+-                    None => Err(MessageError::LimiterSaturated),
+-                };
++    let preflight = stage::part(Stage::SendPreflight, async {
++        let mut checkout = preflight::acquire(pool).await?;
++        check_visibility(
++            channels::is_visible_on(&mut checkout, organization_id, sender, channel_id).await?,
++        )?;
++        let mut checkout = Some(checkout);
++        let limiter = &state.message_delivery.send_limiter;
++        let key = (organization_id, sender.0, input.client_message_id);
++        let intent = send_intent(channel_id, &input);
++        let canonical = async || committed(pool, organization_id, sender, channel_id, &input).await;
++        // One execution per key at a time; waiters take no charge or slot. Identical
++        // requests settle with that execution; another intent never inherits its failure (S6).
++        let lead = loop {
++            let (mut settled, identical) = match limiter.begin(key, intent) {
++                Ok(limiter::Begin::Leader(lead)) => break lead,
++                Ok(limiter::Begin::Wait(settled, identical)) => (settled, identical),
++                Err(limiter::Refusal::Saturated) => {
++                    // A committed retry still answers canonically at the tracking cap (S5).
++                    let message = match checkout.take() {
++                        Some(mut checkout) => {
++                            receipt::committed_on(
++                                &mut checkout,
++                                organization_id,
++                                sender,
++                                channel_id,
++                                &input,
++                            )
++                            .await?
++                        }
++                        None => canonical().await?,
++                    };
++                    return match message {
++                        Some(message) => Ok(ControlFlow::Break(created(message))),
++                        None => Err(MessageError::LimiterSaturated),
++                    };
++                }
++                Err(refusal) => return Err(refusal.into()),
++            };
++            drop(checkout.take());
++            let _ = settled.changed().await;
++            let outcome = settled.borrow().clone();
++            #[cfg(test)]
++            crate::messages::tests::send_preflight::after_wait(input.client_message_id).await;
++            if let limiter::Settled::Refused(refusal) = &outcome
++                && identical
++            {
++                if let Some(message) = canonical().await? {
++                    return Ok(ControlFlow::Break(created(message)));
++                }
++                return Err(refusal.replay());
+             }
+-            Err(refusal) => return Err(refusal.into()),
++            if let limiter::Settled::Executed(failure) = outcome {
++                if let Some(message) = canonical().await? {
++                    return Ok(ControlFlow::Break(created(message)));
++                }
++                if let Some(failure) = failure.filter(|_| identical) {
++                    return Err(failure.replay());
++                }
++            }
++        };
++        let checkout = match checkout {
++            Some(checkout) => checkout,
++            None => preflight::acquire(pool).await?,
+         };
+-        drop(checkout.take());
+-        let _ = settled.changed().await;
+-        let outcome = settled.borrow().clone();
+-        #[cfg(test)]
+-        crate::messages::tests::send_preflight::after_wait(input.client_message_id).await;
+-        if let limiter::Settled::Refused(refusal) = &outcome
+-            && identical
++        // A committed retry answers before the charge and admission (S5).
++        if let Some(message) =
++            preflight::check(checkout, organization_id, sender, channel_id, &input).await?
+         {
+-            if let Some(message) = canonical().await? {
+-                return Ok(created(message));
+-            }
+-            return Err(refusal.replay());
+-        }
+-        if let limiter::Settled::Executed(failure) = outcome {
+-            if let Some(message) = canonical().await? {
+-                return Ok(created(message));
+-            }
+-            if let Some(failure) = failure.filter(|_| identical) {
+-                return Err(failure.replay());
+-            }
++            return Ok(ControlFlow::Break(created(message)));
+         }
++        Ok::<_, MessageError>(ControlFlow::Continue(lead))
++    })
++    .await?;
++    let mut lead = match preflight {
++        ControlFlow::Break(response) => return Ok(response),
++        ControlFlow::Continue(lead) => lead,
+     };
+-    let checkout = match checkout {
+-        Some(checkout) => checkout,
+-        None => preflight::acquire(pool).await?,
+-    };
+-    // A committed retry answers before the charge and admission (S5).
+-    if let Some(message) =
+-        preflight::check(checkout, organization_id, sender, channel_id, &input).await?
+-    {
+-        return Ok(created(message));
+-    }
+     lead.charge()?;
+     #[cfg(test)]
+     limiter::charged(input.client_message_id).await;
+@@ -155,7 +165,10 @@ pub async fn send_message(
+     };
+     #[cfg(test)]
+     let execution = crate::database::test_inherit_acquisitions(execution);
+-    let message = tokio::spawn(execution).await??;
++    let timing = stage::Span::partition(Stage::SendDetached);
++    let result = tokio::spawn(stage::LANE.scope(stage::Lane::Send, execution)).await;
++    timing.finish(matches!(result, Ok(Ok(_))));
++    let message = result??;
+     Ok(created(message))
+ }
+
+diff --git a/server/src/messages/send/admitted.rs b/server/src/messages/send/admitted.rs
+index 971706cc..bc4f66e4 100644
+--- a/server/src/messages/send/admitted.rs
++++ b/server/src/messages/send/admitted.rs
+@@ -1,3 +1,4 @@
++use crate::database::stage::{self, Stage};
+ use std::sync::LazyLock;
+ 
+ use uuid::Uuid;
+@@ -47,15 +48,25 @@ pub(in crate::messages) async fn persist(
+ ) -> Result<Message, MessageError> {
+     let delivery = &state.message_delivery;
+     let lane = waiter.enter_channel().await?;
+-    let (permit, prepared) = delivery
+-        .send_preparation
+-        .prepare(lane, input, &delivery.work)
+-        .await?
+-        .admit()
+-        .await?;
++    let (permit, prepared) = stage::time(
++        Stage::SendPreparation,
++        delivery
++            .send_preparation
++            .prepare(lane, input, &delivery.work),
++    )
++    .await?
++    .admit()
++    .await?;
+     tokio::time::timeout(
+         admission::WORK_TIMEOUT,
+-        persist_admitted(state, organization_id, sender, channel_id, prepared, permit),
++        stage::send_transaction(persist_admitted(
++            state,
++            organization_id,
++            sender,
++            channel_id,
++            prepared,
++            permit,
++        )),
+     )
+     .await
+     .map_err(|_| {
+@@ -100,6 +111,7 @@ async fn persist_admitted(
+     {
+         drop(terms);
+         tx.rollback().await?;
++
+         // Reauthorize and resolve names together in the canonical read snapshot.
+         #[cfg(test)]
+         crate::messages::tests::send_preflight::after_rollback(input.client_message_id).await;
+@@ -153,6 +165,7 @@ async fn persist_admitted(
+             .await?;
+             drop(terms);
+             tx.rollback().await?;
++
+             return match canonical {
+                 Some((message, true)) => Ok(message),
+                 Some((_, false)) => Err(MessageError::Conflict),
+@@ -243,6 +256,8 @@ async fn persist_admitted(
+                 message.created_seq,
+             )
+             .await?;
++
++        let post_commit = stage::Span::start(Stage::SendPostCommit);
+         delivery.channel_access.activity.message(
+             state.pool.clone(),
+             organization_id,
+@@ -251,10 +266,12 @@ async fn persist_admitted(
+             message.created_seq,
+         );
+         notification.spawn(state.pool.clone(), message.clone());
++        post_commit.finish(true);
+         return Ok(message);
+     }
+     drop(terms);
+     tx.rollback().await?;
++
+     // The unique-key conflict implies a committed winner; absence is an invariant failure.
+     #[cfg(test)]
+     crate::messages::tests::send_preflight::after_rollback(input.client_message_id).await;
+diff --git a/server/src/messages/send/preparation.rs b/server/src/messages/send/preparation.rs
+index b5383a0f..53d18e16 100644
+--- a/server/src/messages/send/preparation.rs
++++ b/server/src/messages/send/preparation.rs
+@@ -1,4 +1,5 @@
+ //! Own the CPU and memory reservations for pre-admission sends.
++use crate::database::stage::{self, Stage};
+ 
+ use std::sync::{
+     Arc,
+@@ -102,16 +103,10 @@ impl Preparation {
+         input: SendMessageRequest,
+         work: &Work,
+     ) -> Result<Prepared, MessageError> {
+-        let retained = self
+-            .retained
+-            .clone()
+-            .acquire_owned()
++        let retained = stage::time(Stage::SendRetained, self.retained.clone().acquire_owned())
+             .await
+             .map_err(|_| MessageError::PreparationFailed)?;
+-        let worker = self
+-            .workers
+-            .clone()
+-            .acquire_owned()
++        let worker = stage::time(Stage::SendWorker, self.workers.clone().acquire_owned())
+             .await
+             .map_err(|_| MessageError::PreparationFailed)?;
+         if Instant::now() >= lane.deadline() {
+@@ -135,9 +130,17 @@ impl Preparation {
+             let stopped = || check.load(Relaxed);
+             #[cfg(test)]
+             tests::before_extract(input.client_message_id);
+-            let normalized = normalize(&input.body, stopped)?;
+-            let terms = Terms::new(normalized, stopped)?;
+-            let targets = mentions::extract(&input.body);
++            let execution = stage::Span::start(Stage::SendPrepExecution);
++            let prepared = (|| {
++                let normalized = normalize(&input.body, stopped)?;
++                let terms = Terms::new(normalized, stopped)?;
++                let targets = mentions::extract(&input.body);
++                Some((terms, targets))
++            })();
++            if prepared.is_some() || !stopped() {
++                execution.finish(prepared.is_some());
++            }
++            let (terms, targets) = prepared?;
+             #[cfg(test)]
+             {
+                 super::super::tests::search::terms_extracted(input.client_message_id);
+diff --git a/server/src/messages/unread/counts.rs b/server/src/messages/unread/counts.rs
+index f186fd6f..898e5395 100644
+--- a/server/src/messages/unread/counts.rs
++++ b/server/src/messages/unread/counts.rs
+@@ -1,4 +1,5 @@
+ use crate::auth::Auth;
++use crate::database::stage::{self, Stage};
+ use sqlx::{PgConnection, Row};
+ use std::collections::HashMap;
+ use uuid::Uuid;
+@@ -114,13 +115,16 @@ pub(in crate::messages) async fn list_counts(
+     ids: &[Uuid],
+     missing_position_log: MissingPositionLog,
+ ) -> Result<HashMap<Uuid, ListCounts>, sqlx::Error> {
+-    let rows = sqlx::query(LIST_COUNTS_SQL)
+-        .bind(auth.identity.organization.organization_id)
+-        .bind(auth.identity.member.id)
+-        .bind(auth.membership_revision)
+-        .bind(ids)
+-        .fetch_all(tx)
+-        .await?;
++    let rows = stage::time(
++        stage::Db::list(Stage::ListCounts),
++        sqlx::query(LIST_COUNTS_SQL)
++            .bind(auth.identity.organization.organization_id)
++            .bind(auth.identity.member.id)
++            .bind(auth.membership_revision)
++            .bind(ids)
++            .fetch_all(tx),
++    )
++    .await?;
+     let mut counts = HashMap::new();
+     for row in rows {
+         if matches!(missing_position_log, MissingPositionLog::Emit)
+diff --git a/server/src/messages/unread/handlers.rs b/server/src/messages/unread/handlers.rs
+index e8417648..a16b0494 100644
+--- a/server/src/messages/unread/handlers.rs
++++ b/server/src/messages/unread/handlers.rs
+@@ -1,3 +1,4 @@
++use crate::database::stage::{self, Stage};
+ use std::time::Duration;
+ 
+ use axum::{
+@@ -62,23 +63,24 @@ pub async fn list_channels(
+     let Query(query) =
+         query.map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid input", None))?;
+     let list = {
+-        let _ticket = state
+-            .channel_list_admission
+-            .enter(
++        let _ticket = stage::part(
++            Stage::ListAdmission,
++            state.channel_list_admission.enter(
+                 auth.identity.organization.organization_id,
+                 auth.identity.member.id,
++            ),
++        )
++        .await
++        .map_err(|refusal| {
++            refusal.record();
++            ApiError(
++                StatusCode::SERVICE_UNAVAILABLE,
++                "channel list admission unavailable",
++                Some(ApiErrorDetail::RetryAfter(Duration::from_secs(
++                    rand::random_range(1..=5),
++                ))),
+             )
+-            .await
+-            .map_err(|refusal| {
+-                refusal.record();
+-                ApiError(
+-                    StatusCode::SERVICE_UNAVAILABLE,
+-                    "channel list admission unavailable",
+-                    Some(ApiErrorDetail::RetryAfter(Duration::from_secs(
+-                        rand::random_range(1..=5),
+-                    ))),
+-                )
+-            })?;
++        })?;
+         list::visible_channels(
+             &state,
+             &auth,
+diff --git a/server/src/messages/unread/list.rs b/server/src/messages/unread/list.rs
+index 50c9c3da..515887e6 100644
+--- a/server/src/messages/unread/list.rs
++++ b/server/src/messages/unread/list.rs
+@@ -1,3 +1,4 @@
++use crate::database::stage::{self, Stage};
+ use crate::{
+     AppState,
+     auth::{ApiError, Auth},
+@@ -43,51 +44,57 @@ pub(in crate::messages) async fn visible_channels(
+     archived: bool,
+     requested_generation: Option<Uuid>,
+ ) -> Result<ChannelList, ApiError> {
+-    crate::database::organization_read_only(
+-        &state.pool,
+-        auth.identity.organization.organization_id,
+-        async |tx: &mut PgConnection| {
+-            let channels = channels::visible_list(&mut *tx, auth, Some(archived)).await?;
+-            #[cfg(test)]
+-            tests::unread::baseline::pause_list(auth.identity.member.id).await;
+-            let history_generation = crate::auth::history::validate(
+-                tx,
++    stage::part(
++        Stage::ListDb,
++        stage::DB.scope(
++            stage::Db::List,
++            crate::database::organization_read_only(
++                &state.pool,
+                 auth.identity.organization.organization_id,
+-                requested_generation,
+-            )
+-            .await?;
+-            let ids = channels.iter().map(|c| c.id).collect::<Vec<_>>();
+-            // Two batched queries in one authorization/data snapshot, independent of the
+-            // number of Channels or Topics. No Message or position outside ids is read.
+-            let mut counts = list_counts(tx, auth, &ids, MissingPositionLog::Emit).await?;
+-            let mut result = Vec::with_capacity(channels.len());
+-            for channel in channels {
+-                let ListCounts {
+-                    as_of_seq,
+-                    read_seq,
+-                    main_unread_count,
+-                    unread_count,
+-                    main_mention_unread_count,
+-                    mention_unread_count,
+-                } = counts
+-                    .remove(&channel.id)
+-                    .ok_or(crate::database::InternalError::Invariant)?;
+-                result.push(UnreadChannel {
+-                    channel,
+-                    history_generation,
+-                    as_of_seq,
+-                    read_seq,
+-                    main_unread_count,
+-                    unread_count,
+-                    main_mention_unread_count,
+-                    mention_unread_count,
+-                });
+-            }
+-            Ok(ChannelList {
+-                history_generation,
+-                channels: result,
+-            })
+-        },
++                async |tx: &mut PgConnection| {
++                    let channels = channels::visible_list(&mut *tx, auth, Some(archived)).await?;
++                    #[cfg(test)]
++                    tests::unread::baseline::pause_list(auth.identity.member.id).await;
++                    let history_generation = crate::auth::history::validate(
++                        tx,
++                        auth.identity.organization.organization_id,
++                        requested_generation,
++                    )
++                    .await?;
++                    let ids = channels.iter().map(|c| c.id).collect::<Vec<_>>();
++                    // Two batched queries in one authorization/data snapshot, independent of the
++                    // number of Channels or Topics. No Message or position outside ids is read.
++                    let mut counts = list_counts(tx, auth, &ids, MissingPositionLog::Emit).await?;
++                    let mut result = Vec::with_capacity(channels.len());
++                    for channel in channels {
++                        let ListCounts {
++                            as_of_seq,
++                            read_seq,
++                            main_unread_count,
++                            unread_count,
++                            main_mention_unread_count,
++                            mention_unread_count,
++                        } = counts
++                            .remove(&channel.id)
++                            .ok_or(crate::database::InternalError::Invariant)?;
++                        result.push(UnreadChannel {
++                            channel,
++                            history_generation,
++                            as_of_seq,
++                            read_seq,
++                            main_unread_count,
++                            unread_count,
++                            main_mention_unread_count,
++                            mention_unread_count,
++                        });
++                    }
++                    Ok(ChannelList {
++                        history_generation,
++                        channels: result,
++                    })
++                },
++            ),
++        ),
+     )
+     .await
+ }
+diff --git a/server/src/database/stage.rs b/server/src/database/stage.rs
+new file mode 100644
+index 00000000..ae2974de
+--- /dev/null
++++ b/server/src/database/stage.rs
+@@ -0,0 +1,623 @@
++// Diagnostic-only, applied to an archived build by the #519 harness.
++use std::{
++    cell::{Cell, RefCell},
++    fmt::Write,
++    future::Future,
++    sync::{
++        LazyLock,
++        atomic::{
++            AtomicU64,
++            Ordering::{AcqRel, Acquire, Relaxed},
++        },
++    },
++    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
++};
++
++const BUCKETS: usize = 38;
++const AGE_SLOTS: usize = 512;
++const AGE_TICK_MS: u64 = 100;
++const ACTIVE_BITS: u32 = 16;
++const ACTIVE_MASK: u64 = (1 << ACTIVE_BITS) - 1;
++static CLOCK: LazyLock<Instant> = LazyLock::new(Instant::now);
++
++#[derive(Clone, Copy, PartialEq)]
++pub(crate) enum Lane {
++    List,
++    Send,
++    Signin,
++}
++
++macro_rules! stages {
++    ($($stage:ident => $wire:literal, $a_only:literal;)*) => {
++        #[derive(Clone, Copy, PartialEq)]
++        pub(crate) enum Stage { $($stage,)* }
++        const STAGES: &[(Stage, &str, bool)] = &[$((Stage::$stage, $wire, $a_only),)*];
++    };
++}
++
++stages! {
++    ListHandler => "list_handler", false;
++    ListRemainder => "list_remainder", false;
++    ListAdmission => "list_admission", true;
++    ListDb => "list_db", false;
++    ListCheckout => "list_checkout", false;
++    ListBegin => "list_begin", false;
++    ListContext => "list_context", false;
++    ListVisibility => "list_visibility", false;
++    ListHistory => "list_history", true;
++    ListCounts => "list_counts", false;
++    ListRollback => "list_rollback", false;
++    ListTx => "list_tx", false;
++    ListGeneralHold => "list_general_hold", false;
++    SendHandler => "send_handler", false;
++    SendRemainder => "send_remainder", false;
++    SendPreflight => "send_preflight", false;
++    SendDetached => "send_detached", false;
++    SendChannel => "send_channel", false;
++    SendPreparation => "send_preparation", true;
++    SendRetained => "send_retained", true;
++    SendWorker => "send_worker", true;
++    SendPrepExecution => "send_prep_execution", true;
++    SendGlobal => "send_global", false;
++    SendCheckout => "send_checkout", false;
++    SendTx => "send_tx", false;
++    SendPostCommit => "send_post_commit", false;
++    SendGeneralHold => "send_general_hold", false;
++    SendPreflightHold => "send_preflight_hold", true;
++    SendAdmittedHold => "send_admitted_hold", true;
++    SigninHandler => "signin_handler", false;
++    SigninRemainder => "signin_remainder", false;
++    SigninAdmission => "signin_admission", false;
++    SigninDb => "signin_db", false;
++    SigninDispatch => "signin_dispatch", false;
++    SigninHash => "signin_hash", false;
++    SigninCheckout => "signin_checkout", false;
++    SigninBegin => "signin_begin", false;
++    SigninTx => "signin_tx", false;
++    SigninIdentity => "signin_identity", false;
++    SigninGeneralHold => "signin_general_hold", false;
++    ListAuth => "list_auth", false;
++    ListAuthCheckout => "list_auth_checkout", false;
++    ListAuthSql => "list_auth_sql", false;
++    SendAuth => "send_auth", false;
++    SendAuthCheckout => "send_auth_checkout", false;
++    SendAuthSql => "send_auth_sql", false;
++    Scheduler => "scheduler", false;
++}
++
++struct Histogram {
++    total_ns: AtomicU64,
++    buckets: [AtomicU64; BUCKETS],
++}
++
++impl Histogram {
++    const fn new() -> Self {
++        Self {
++            total_ns: AtomicU64::new(0),
++            buckets: [const { AtomicU64::new(0) }; BUCKETS],
++        }
++    }
++}
++
++struct Counter {
++    // Lower bits count writers, upper bits advance when any writer exits.
++    // Only the sampler retries, so recording never waits for a snapshot.
++    sequence: AtomicU64,
++    inflight: AtomicU64,
++    ages: [AtomicU64; AGE_SLOTS],
++    histograms: [Histogram; 3],
++}
++
++struct CounterSnapshot {
++    inflight: u64,
++    ages: [u64; AGE_SLOTS],
++    histograms: [(u64, [u64; BUCKETS]); 3],
++}
++
++impl Counter {
++    const fn new() -> Self {
++        Self {
++            sequence: AtomicU64::new(0),
++            inflight: AtomicU64::new(0),
++            ages: [const { AtomicU64::new(0) }; AGE_SLOTS],
++            histograms: [const { Histogram::new() }; 3],
++        }
++    }
++
++    fn enter(&self, epoch: u64) -> bool {
++        self.sequence.fetch_add(1, AcqRel);
++        self.inflight.fetch_add(1, Relaxed);
++        let tracked = self.ages[epoch as usize % AGE_SLOTS]
++            .try_update(Relaxed, Relaxed, |slot| {
++                let count = slot & ACTIVE_MASK;
++                if count == 0 {
++                    Some((epoch << ACTIVE_BITS) | 1)
++                } else if slot >> ACTIVE_BITS == epoch && count < ACTIVE_MASK {
++                    Some(slot + 1)
++                } else {
++                    None
++                }
++            })
++            .is_ok();
++        self.sequence.fetch_add(ACTIVE_MASK, AcqRel);
++        tracked
++    }
++
++    fn exit(&self, epoch: u64, tracked: bool, duration: u64, outcome: Outcome) {
++        self.sequence.fetch_add(1, AcqRel);
++        let histogram = &self.histograms[outcome as usize];
++        histogram.buckets[bucket(duration)].fetch_add(1, Relaxed);
++        histogram.total_ns.fetch_add(duration, Relaxed);
++        if tracked {
++            self.ages[epoch as usize % AGE_SLOTS].fetch_sub(1, Relaxed);
++        }
++        self.inflight.fetch_sub(1, Relaxed);
++        self.sequence.fetch_add(ACTIVE_MASK, AcqRel);
++    }
++
++    fn read_snapshot(&self) -> Option<CounterSnapshot> {
++        let mut ages = [0; AGE_SLOTS];
++        let mut histograms = [(0, [0; BUCKETS]); 3];
++        for _ in 0..64 {
++            let version = self.sequence.load(Acquire);
++            if version & ACTIVE_MASK != 0 {
++                continue;
++            }
++            let inflight = self.inflight.load(Relaxed);
++            if inflight != 0 {
++                for (copy, slot) in ages.iter_mut().zip(&self.ages) {
++                    *copy = slot.load(Relaxed);
++                }
++            }
++            for ((total, buckets), histogram) in histograms.iter_mut().zip(&self.histograms) {
++                *total = histogram.total_ns.load(Relaxed);
++                for (copy, bucket) in buckets.iter_mut().zip(&histogram.buckets) {
++                    *copy = bucket.load(Relaxed);
++                }
++            }
++            // Keep counter loads before the final sequence check.
++            std::sync::atomic::fence(Acquire);
++            if self.sequence.load(Relaxed) == version {
++                return Some(CounterSnapshot {
++                    inflight,
++                    ages,
++                    histograms,
++                });
++            }
++        }
++        None
++    }
++
++    fn snapshot(&self, now_ms: u64, line: &mut String) -> Option<()> {
++        let CounterSnapshot {
++            inflight,
++            ages,
++            histograms,
++        } = self.read_snapshot()?;
++        let mut oldest = u64::MAX;
++        let mut tracked = 0;
++        if inflight != 0 {
++            for slot in ages {
++                let count = slot & ACTIVE_MASK;
++                if count != 0 {
++                    oldest = oldest.min(slot >> ACTIVE_BITS);
++                    tracked += count;
++                }
++            }
++        }
++        let age = if tracked == 0 {
++            0
++        } else {
++            now_ms.saturating_sub((oldest + 1) * AGE_TICK_MS)
++        };
++        write!(
++            line,
++            "[{inflight},{age},{}",
++            inflight.saturating_sub(tracked)
++        )
++        .ok()?;
++        for (total, buckets) in histograms {
++            write!(line, ",{total},[").ok()?;
++            let mut separator = "";
++            for (index, count) in buckets.into_iter().enumerate() {
++                if count != 0 {
++                    write!(line, "{separator}{index},{count}").ok()?;
++                    separator = ",";
++                }
++            }
++            line.push(']');
++        }
++        line.push(']');
++        Some(())
++    }
++}
++
++static COUNTERS: [Counter; STAGES.len()] = [const { Counter::new() }; STAGES.len()];
++
++fn elapsed_ns() -> u64 {
++    CLOCK.elapsed().as_nanos() as u64
++}
++
++fn bucket(ns: u64) -> usize {
++    // Upper endpoints are 2^10 through 2^46 ns, then an unbounded overflow bucket.
++    ((64 - ns.saturating_sub(1).leading_zeros()).saturating_sub(10) as usize).min(BUCKETS - 1)
++}
++
++#[derive(Clone, Copy)]
++pub(crate) enum Outcome {
++    Ok,
++    Failed,
++    Cancelled,
++}
++
++#[must_use]
++pub(crate) struct Span {
++    stage: Stage,
++    started: u64,
++    tracked: bool,
++    outcome: Outcome,
++    partition: bool,
++}
++
++impl Span {
++    pub(crate) fn start(stage: Stage) -> Self {
++        let started = elapsed_ns();
++        let tracked = COUNTERS[stage as usize].enter(started / 1_000_000 / AGE_TICK_MS);
++        Self {
++            stage,
++            started,
++            tracked,
++            outcome: Outcome::Cancelled,
++            partition: false,
++        }
++    }
++
++    pub(crate) fn partition(stage: Stage) -> Self {
++        let mut span = Self::start(stage);
++        span.partition = true;
++        span
++    }
++
++    pub(crate) fn finish(mut self, ok: bool) {
++        self.outcome = if ok { Outcome::Ok } else { Outcome::Failed };
++    }
++}
++
++impl Drop for Span {
++    fn drop(&mut self) {
++        let duration = elapsed_ns() - self.started;
++        COUNTERS[self.stage as usize].exit(
++            self.started / 1_000_000 / AGE_TICK_MS,
++            self.tracked,
++            duration,
++            self.outcome,
++        );
++        if self.partition {
++            let _ = PARTITION.try_with(|sum| sum.set(sum.get() + duration));
++        }
++    }
++}
++
++pub(crate) async fn time<T, E>(
++    stage: impl Into<Option<Stage>>,
++    future: impl Future<Output = Result<T, E>>,
++) -> Result<T, E> {
++    let span = stage.into().map(Span::start);
++    let result = future.await;
++    if let Some(span) = span {
++        span.finish(result.is_ok());
++    }
++    result
++}
++
++pub(crate) async fn part<T, E>(
++    stage: Stage,
++    future: impl Future<Output = Result<T, E>>,
++) -> Result<T, E> {
++    let span = Span::partition(stage);
++    let result = future.await;
++    span.finish(result.is_ok());
++    result
++}
++
++tokio::task_local! {
++    pub(crate) static LANE: Lane;
++    static PARTITION: Cell<u64>;
++    pub(crate) static DB: Db;
++    static SEND_TX: RefCell<Option<Span>>;
++}
++
++#[derive(Clone, Copy)]
++pub(crate) enum Db {
++    List,
++    Auth,
++}
++
++impl Db {
++    pub(crate) fn checkout() -> Option<Stage> {
++        match DB.try_with(|db| *db).ok()? {
++            Self::List => Some(Stage::ListCheckout),
++            Self::Auth => auth_stage(Stage::ListAuthCheckout, Stage::SendAuthCheckout),
++        }
++    }
++
++    pub(crate) fn list(stage: Stage) -> Option<Stage> {
++        DB.try_with(|db| matches!(db, Self::List))
++            .unwrap_or(false)
++            .then_some(stage)
++    }
++}
++
++pub(crate) fn auth_stage(list: Stage, send: Stage) -> Option<Stage> {
++    match LANE.try_with(|lane| *lane).ok()? {
++        Lane::List => Some(list),
++        Lane::Send => Some(send),
++        Lane::Signin => None,
++    }
++}
++
++pub(crate) async fn auth<T, E>(future: impl Future<Output = Result<T, E>>) -> Result<T, E> {
++    match auth_stage(Stage::ListAuth, Stage::SendAuth) {
++        Some(stage) => part(stage, DB.scope(Db::Auth, future)).await,
++        None => future.await,
++    }
++}
++
++pub(crate) fn lease(pool: &str) -> Option<Span> {
++    let stage = match (LANE.try_with(|lane| *lane).ok()?, pool) {
++        (Lane::List, "general") => Stage::ListGeneralHold,
++        (Lane::Send, "general") => Stage::SendGeneralHold,
++        (Lane::Send, "send_preflight") => Stage::SendPreflightHold,
++        (Lane::Send, "send_admitted") => Stage::SendAdmittedHold,
++        (Lane::Signin, "general") => Stage::SigninGeneralHold,
++        _ => return None,
++    };
++    let mut span = Span::start(stage);
++    // This outcome describes releasing application ownership, not the SQL outcome.
++    span.outcome = Outcome::Ok;
++    Some(span)
++}
++
++struct Handler {
++    span: Span,
++    remainder: Stage,
++}
++
++impl Drop for Handler {
++    fn drop(&mut self) {
++        let duration = elapsed_ns() - self.span.started;
++        let attributed = PARTITION.try_with(Cell::get).unwrap_or(0);
++        let elapsed = duration.saturating_sub(attributed);
++        let counter = &COUNTERS[self.remainder as usize];
++        let epoch = elapsed_ns() / 1_000_000 / AGE_TICK_MS;
++        let tracked = counter.enter(epoch);
++        counter.exit(epoch, tracked, elapsed, self.span.outcome);
++    }
++}
++
++pub(crate) async fn handler<T>(lane: Lane, future: impl Future<Output = (T, bool)>) -> T {
++    let (stage, remainder) = match lane {
++        Lane::List => (Stage::ListHandler, Stage::ListRemainder),
++        Lane::Send => (Stage::SendHandler, Stage::SendRemainder),
++        Lane::Signin => (Stage::SigninHandler, Stage::SigninRemainder),
++    };
++    LANE.scope(
++        lane,
++        PARTITION.scope(Cell::new(0), async {
++            let mut handler = Handler {
++                span: Span::start(stage),
++                remainder,
++            };
++            let (result, ok) = future.await;
++            handler.span.outcome = if ok { Outcome::Ok } else { Outcome::Failed };
++            result
++        }),
++    )
++    .await
++}
++
++pub(crate) fn report<const N: usize>(
++    build: &'static str,
++    is_a: bool,
++    pools: impl Fn() -> [(&'static str, u32, usize); N] + Send + 'static,
++) -> tokio::task::JoinHandle<()> {
++    let _ = elapsed_ns();
++    tokio::spawn(async move {
++        let mut next = tokio::time::Instant::now() + Duration::from_secs(1);
++        let mut tick = 0u64;
++        let mut seq = 0u64;
++        loop {
++            tokio::time::sleep_until(next).await;
++            let lag = next.elapsed().as_nanos() as u64;
++            let counter = &COUNTERS[Stage::Scheduler as usize];
++            let mono = elapsed_ns();
++            let epoch = mono / 1_000_000 / AGE_TICK_MS;
++            let tracked = counter.enter(epoch);
++            counter.exit(epoch, tracked, lag, Outcome::Ok);
++            let wall = SystemTime::now()
++                .duration_since(UNIX_EPOCH)
++                .unwrap_or_default()
++                .as_millis();
++            let mut line = format!(
++                r#"POOL_STAGE_V1 {{"build":"{build}","tick":{tick},"seq":{seq},"monoNs":{mono},"wallMs":{wall},"pools":{{"#
++            );
++            let mut separator = "";
++            for (name, size, idle) in pools() {
++                let _ = write!(line, r#"{separator}"{name}":[{size},{idle}]"#);
++                separator = ",";
++            }
++            line.push_str("},\"stages\":{");
++            let mut separator = "";
++            let mut complete = true;
++            for &(stage, name, a_only) in STAGES {
++                if a_only && !is_a {
++                    continue;
++                }
++                let _ = write!(line, r#"{separator}"{name}":"#);
++                if COUNTERS[stage as usize]
++                    .snapshot(mono / 1_000_000, &mut line)
++                    .is_none()
++                {
++                    complete = false;
++                    break;
++                }
++                separator = ",";
++            }
++            if complete {
++                line.push_str("}}");
++                eprintln!("{line}");
++            } else {
++                eprintln!("POOL_STAGE_V1 snapshot contention at tick {tick}");
++            }
++            // Count contention records too, so dropping one leaves a sequence gap.
++            seq += 1;
++            tick += 1;
++            // A late tick is itself a scheduler sample. Never emit a catch-up burst.
++            next += Duration::from_secs(1);
++            let now = tokio::time::Instant::now();
++            if next <= now {
++                let missed = now.duration_since(next).as_secs() + 1;
++                next += Duration::from_secs(missed);
++                tick += missed;
++            }
++        }
++    })
++}
++
++pub(crate) fn send_checkout() -> Option<Stage> {
++    SEND_TX.try_with(|_| Stage::SendCheckout).ok()
++}
++
++pub(crate) fn send_begin() {
++    let _ = SEND_TX.try_with(|slot| *slot.borrow_mut() = Some(Span::start(Stage::SendTx)));
++}
++
++pub(crate) fn send_end(ok: bool) {
++    if let Ok(Some(span)) = SEND_TX.try_with(|slot| slot.borrow_mut().take()) {
++        span.finish(ok);
++    }
++}
++
++pub(crate) async fn send_transaction<T, E>(
++    future: impl Future<Output = Result<T, E>>,
++) -> Result<T, E> {
++    SEND_TX
++        .scope(RefCell::new(None), async {
++            let result = future.await;
++            send_end(result.is_ok());
++            result
++        })
++        .await
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn stage_hook_bucket_edges() {
++        assert_eq!(bucket(0), 0);
++        assert_eq!(bucket(1024), 0);
++        assert_eq!(bucket(1025), 1);
++        assert_eq!(bucket(2048), 1);
++        assert_eq!(bucket(1 << 46), 36);
++        assert_eq!(bucket((1 << 46) + 1), 37);
++    }
++
++    #[tokio::test]
++    async fn stage_hook_cancellation() {
++        let stage = Stage::ListAdmission;
++        let (entered, ready) = tokio::sync::oneshot::channel();
++        let work = tokio::spawn(time(stage, async {
++            entered.send(()).unwrap();
++            std::future::pending::<Result<(), ()>>().await
++        }));
++        ready.await.unwrap();
++        assert_eq!(COUNTERS[stage as usize].inflight.load(Relaxed), 1);
++        work.abort();
++        assert!(work.await.unwrap_err().is_cancelled());
++        let counter = &COUNTERS[stage as usize];
++        assert_eq!(counter.inflight.load(Relaxed), 0);
++        assert_eq!(
++            counter.histograms[Outcome::Cancelled as usize]
++                .buckets
++                .iter()
++                .map(|bucket| bucket.load(Relaxed))
++                .sum::<u64>(),
++            1
++        );
++    }
++
++    #[test]
++    fn stage_hook_concurrent_counts_and_age() {
++        let counter = Counter::new();
++        assert!(counter.enter(2));
++        assert!(!counter.enter(2 + AGE_SLOTS as u64));
++        let mut line = String::new();
++        assert!(counter.snapshot(500, &mut line).is_some());
++        assert!(line.starts_with("[2,200,1,"));
++        // An active writer exhausts the reader's retry budget without emitting a partial row.
++        counter.sequence.fetch_add(1, AcqRel);
++        let len = line.len();
++        assert!(counter.snapshot(500, &mut line).is_none());
++        assert_eq!(line.len(), len);
++        counter.sequence.fetch_add(ACTIVE_MASK, AcqRel);
++
++        let start = std::sync::Barrier::new(5);
++        std::thread::scope(|threads| {
++            for _ in 0..4 {
++                threads.spawn(|| {
++                    start.wait();
++                    for _ in 0..1000 {
++                        let tracked = counter.enter(3);
++                        counter.exit(3, tracked, 1024, Outcome::Failed);
++                    }
++                });
++            }
++            start.wait();
++            for _ in 0..1000 {
++                if let Some(sample) = counter.read_snapshot() {
++                    let (total, buckets) = sample.histograms[Outcome::Failed as usize];
++                    assert_eq!(total, 1024 * buckets[0]);
++                    let tracked: u64 = sample.ages.iter().map(|slot| slot & ACTIVE_MASK).sum();
++                    assert_eq!(sample.inflight, tracked + 1);
++                }
++            }
++        });
++        counter.exit(2, true, 2000, Outcome::Ok);
++        counter.exit(2 + AGE_SLOTS as u64, false, 2000, Outcome::Ok);
++        assert_eq!(counter.inflight.load(Relaxed), 0);
++        assert_eq!(
++            counter.histograms[Outcome::Failed as usize].buckets[0].load(Relaxed),
++            4000
++        );
++    }
++
++    #[test]
++    #[ignore = "Local release-mode recorder microbenchmark"]
++    fn stage_hook_record_cost() {
++        let n = 1_000_000;
++        for workers in [1, 4] {
++            let barrier = std::sync::Barrier::new(workers);
++            let times = std::thread::scope(|threads| {
++                let handles: Vec<_> = (0..workers)
++                    .map(|_| {
++                        threads.spawn(|| {
++                            barrier.wait();
++                            let start = Instant::now();
++                            for _ in 0..n {
++                                std::hint::black_box(Span::start(Stage::Scheduler)).finish(true);
++                            }
++                            start.elapsed().as_nanos() / n
++                        })
++                    })
++                    .collect();
++                handles
++                    .into_iter()
++                    .map(|handle| handle.join().unwrap())
++                    .collect::<Vec<_>>()
++            });
++            eprintln!("workers={workers} ns/record per thread={times:?}");
++        }
++    }
++}

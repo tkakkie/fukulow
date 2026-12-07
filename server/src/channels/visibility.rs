@@ -82,12 +82,7 @@ pub(crate) async fn visible_archive_state(
     member: (Uuid, i64),
     channel: Uuid,
 ) -> Result<ArchiveAccess, sqlx::Error> {
-    let sql = format!(
-        "SELECT (SELECT c.archived_at IS NOT NULL FROM channels c \
-         WHERE c.organization_id=$1 AND c.id=$4 AND ({})) FROM ({}) u",
-        visible_channel_sql(),
-        auth::current_member_sql(false),
-    );
+    let sql = visible_archive_sql();
     let state = sqlx::query_scalar(&sql)
         .bind(organization)
         .bind(member.0)
@@ -100,6 +95,15 @@ pub(crate) async fn visible_archive_state(
         Some(None) => ArchiveAccess::ChannelUnavailable,
         Some(Some(archived)) => ArchiveAccess::Visible { archived },
     })
+}
+
+pub(crate) fn visible_archive_sql() -> String {
+    format!(
+        "SELECT (SELECT c.archived_at IS NOT NULL FROM channels c \
+         WHERE c.organization_id=$1 AND c.id=$4 AND ({})) AS archived FROM ({}) u",
+        visible_channel_sql(),
+        auth::current_member_sql(false),
+    )
 }
 
 pub(crate) async fn is_visible_scoped(
@@ -122,6 +126,31 @@ pub(crate) async fn is_visible_scoped(
         },
     )
     .await
+}
+
+pub(crate) async fn is_visible_on(
+    checkout: &mut crate::database::ScopedCheckout,
+    organization: Uuid,
+    member: (Uuid, i64),
+    channel: Uuid,
+) -> Result<Option<bool>, sqlx::Error> {
+    checkout
+        .statement(
+            organization,
+            &member_visibility_sql(false),
+            async |connection, query| {
+                use sqlx::Row;
+                query
+                    .bind(member.0)
+                    .bind(member.1)
+                    .bind(channel)
+                    .fetch_optional(connection)
+                    .await?
+                    .map(|row| row.try_get("visible"))
+                    .transpose()
+            },
+        )
+        .await
 }
 
 async fn member_visibility<'e, E: sqlx::PgExecutor<'e>>(

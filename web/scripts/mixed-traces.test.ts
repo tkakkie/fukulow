@@ -4,7 +4,7 @@ import * as driver from '../src/protocol-driver-test-helpers.ts'
 import { fixtureUuid } from './client-core-ids.ts'
 import { loadClientScenarios } from './measure-fixture-client.ts'
 import { buildMixedTraces } from './mixed-traces.ts'
-import { partitionScenarios } from './realtime-fixtures.ts'
+import { partitionScenarios } from './realtime-scenarios.ts'
 
 it('keeps protocol scenarios in fixture order followed by the retention and seeded traces', () => {
   const traces = buildMixedTraces(fixtureUuid('me'), driver)
@@ -16,8 +16,14 @@ it('keeps protocol scenarios in fixture order followed by the retention and seed
   expect(retention).toHaveLength(923)
   expect(retention[0]).toEqual({ type: 'session_start', selfId: fixtureUuid('me') })
   const seeded = traces[ids.length + 2].inputs
-  // Golden prefix from 2aba8236 through bootstrap and the first seeded action.
-  expect(createHash('sha256').update(JSON.stringify(seeded.slice(0, 27))).digest('hex'))
+  // Compare the 2aba8236 prefix in its original wire shape.
+  const prefix = seeded.slice(0, 27).map(input => {
+    if (input.type !== 'history_result') return input
+    const { observed_seq, ...page } = input.page
+    expect(observed_seq).toBe(page.as_of_seq)
+    return { ...input, page }
+  })
+  expect(createHash('sha256').update(JSON.stringify(prefix)).digest('hex'))
     .toBe('aa814542c3cf1d31969127caf57d53c54d5d2787ead8e95d3638f6b1f1d5a602')
   expect(seeded.length).toBeGreaterThan(1600)
 }, 20_000)

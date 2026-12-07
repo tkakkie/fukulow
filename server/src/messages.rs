@@ -49,7 +49,7 @@ pub mod reactions;
 pub mod receipts;
 mod response;
 pub use fukulow_api::{ListMessagesQuery, Mention, Message, MessagePage, SendMessageRequest};
-pub use limiter::SendLimit;
+pub use limiter::{ReactionLimit, SendLimit};
 use response::no_store_json;
 pub(crate) mod replies;
 pub use replies::counts::{ReplyCount, ReplyCountPage, ReplyCountRequest, reply_counts};

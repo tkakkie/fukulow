@@ -6,7 +6,13 @@ import { fileURLToPath } from 'node:url'
 import { expect, it } from 'vitest'
 import { checkFirstPaintEligibility } from './first-paint-eligibility.ts'
 import { parseStartupFault } from './first-paint-startup-fault.ts'
-import { STARTUP_BASELINE_SHA, startupCellId, startupCellKey, startupCells, type StartupCell } from './first-paint-startup-schedule.ts'
+import { STARTUP_BASELINE_SHA, startupCellId, startupCellKey, startupCells as stagedCells, timelineFault,
+  type StartupCell as StagedCell } from './first-paint-startup-plan.ts'
+
+type StartupCell = Omit<StagedCell, 'arm'> & { arm: 'A' | 'B' }
+const startupCells: StartupCell[] = stagedCells.filter((cell) =>
+  (cell.arm === 'B' || cell.arm === 'A′') && !timelineFault(cell.condition))
+  .map((cell) => ({ ...cell, arm: cell.arm === 'B' ? 'B' : 'A' }))
 import { cappedStartupTimes } from './first-paint-startup-stats.ts'
 import { STARTUP_THROTTLE } from './first-paint-startup-treatment.ts'
 

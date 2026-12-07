@@ -1,4 +1,4 @@
-//! Edit/Move/Delete operation receipts (#515 slice 2). The mutation endpoints
+//! Edit/Move/Delete/Reaction operation receipts (#515 slice 2). The mutation endpoints
 //! (#287, #141) resolve a receipt after reauthorization and before checking
 //! `expected_version`, and record it in the mutation's transaction.
 //! Resolution ignores expired receipts even before the bounded purge reaches them.
@@ -13,8 +13,7 @@ pub(super) use purge::{Purge, ReclaimOutcome};
 type Digest = sha2::digest::Output<sha2::Sha256>;
 
 /// Lifetime approved on #515. A receipt older than this is ignored and may be
-/// replaced. The retry is then a new request, and its stale `expected_version`
-/// keeps it from re-executing.
+/// replaced. The retry is then evaluated as a new request.
 pub(super) const LIFETIME: &str = "7 days";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,6 +21,7 @@ pub(crate) enum Kind {
     #[cfg(test)]
     Edit,
     Move,
+    Reaction,
     #[cfg(test)]
     Delete,
 }
@@ -32,6 +32,7 @@ impl Kind {
             #[cfg(test)]
             Self::Edit => "edit",
             Self::Move => "move",
+            Self::Reaction => "reaction",
             #[cfg(test)]
             Self::Delete => "delete",
         }
@@ -58,6 +59,7 @@ pub(crate) struct Outcome {
     pub(crate) version: i64,
     pub(crate) deleted: bool,
     pub(crate) event_seq: Option<i64>,
+    pub(crate) present: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,7 +82,7 @@ pub(crate) async fn resolve(
 ) -> Result<Resolution, sqlx::Error> {
     let row = sqlx::query(&format!(
         "SELECT kind = $5 AND channel_id = $6 AND target_id = $7 AND intent_digest = $8 AS same, \
-         outcome_version, outcome_deleted, outcome_event_seq FROM operation_receipts \
+         outcome_version, outcome_deleted, outcome_event_seq, outcome_present FROM operation_receipts \
          WHERE organization_id = $1 AND actor = $2 AND operation_id = $3 AND {WITHIN_LIFETIME}"
     ))
     .bind(organization)
@@ -103,6 +105,7 @@ pub(crate) async fn resolve(
         version: row.try_get("outcome_version")?,
         deleted: row.try_get("outcome_deleted")?,
         event_seq: row.try_get("outcome_event_seq")?,
+        present: row.try_get("outcome_present")?,
     }))
 }
 
@@ -120,12 +123,13 @@ pub(crate) async fn record(
 ) -> Result<bool, sqlx::Error> {
     let recorded = sqlx::query(
         "INSERT INTO operation_receipts AS r (organization_id, actor, operation_id, \
-         kind, channel_id, target_id, intent_digest, outcome_version, outcome_deleted, outcome_event_seq) \
-         VALUES ($1, $2, $3, $5, $6, $7, $8, $9, $10, $11) \
+         kind, channel_id, target_id, intent_digest, outcome_version, outcome_deleted, outcome_event_seq, outcome_present) \
+         VALUES ($1, $2, $3, $5, $6, $7, $8, $9, $10, $11, $12) \
          ON CONFLICT (organization_id, actor, operation_id) DO UPDATE \
          SET kind = EXCLUDED.kind, channel_id = EXCLUDED.channel_id, target_id = EXCLUDED.target_id, \
          intent_digest = EXCLUDED.intent_digest, outcome_version = EXCLUDED.outcome_version, \
-         outcome_deleted = EXCLUDED.outcome_deleted, outcome_event_seq = EXCLUDED.outcome_event_seq, created_at = now() \
+         outcome_deleted = EXCLUDED.outcome_deleted, outcome_event_seq = EXCLUDED.outcome_event_seq, \
+         outcome_present = EXCLUDED.outcome_present, created_at = now() \
          WHERE r.created_at <= now() - $4::interval",
     )
     .bind(organization)
@@ -139,6 +143,7 @@ pub(crate) async fn record(
     .bind(outcome.version)
     .bind(outcome.deleted)
     .bind(outcome.event_seq)
+    .bind(outcome.present)
     .execute(tx)
     .await?
     .rows_affected();

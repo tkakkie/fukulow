@@ -30,7 +30,7 @@ export function messageTimeline(items: Message[], as_of_seq: number, query: List
   const matches = lines.sort((a, b) => itemPosition(a) - itemPosition(b)).filter(item =>
     itemPosition(item) > (query.after_position ?? 0) && itemPosition(item) < (query.before_position ?? Infinity))
   const limit = query.limit ?? 50
-  return { authors: { identities: [] }, history_generation: generation, as_of_seq,
+  return { authors: { identities: [] }, history_generation: generation, as_of_seq, observed_seq: as_of_seq,
     items: query.after_position === undefined ? matches.slice(-limit) : matches.slice(0, limit), has_more: matches.length > limit }
 }
 
@@ -44,7 +44,7 @@ export function searchTimelineFixture(initial: Message[], base = 100) {
     ? expired : ok(messageTimeline([...store.values()], query.as_of_seq ?? watermark, query))
   const read = vi.fn(async (query: ListTimelineQuery, _signal?: AbortSignal) => serve(query))
   const normal = options.topicsApi!.listTimeline
-  net.pages.A = ok({ history_generation: generation, as_of_seq: base, messages: [record(base)], has_more: false })
+  net.pages.A = ok({ history_generation: generation, as_of_seq: base, observed_seq: base, messages: [record(base)], has_more: false })
   const rawRead = vi.fn(options.sync!.api!.listMessages)
   options.sync!.api!.listMessages = rawRead
   options.topicsApi!.listTimeline = (id, query, signal) => signal && query ? read(query, signal) : normal(id, query, signal)

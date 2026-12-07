@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 use uuid::Uuid;
 
-use crate::support::app_state;
+use crate::app_state;
 
 use super::document::{generated_openapi, has_required_property};
 
@@ -101,6 +101,9 @@ fn websocket_variants_serialize_with_the_schema_discriminators() {
         reply_to: None,
         reply_root_id: None,
         mentions: Some(Vec::new()),
+        reactions: None,
+        my_reactions: None,
+        reactions_version: None,
     };
     assert_eq!(
         serde_json::to_value(&message).unwrap()["topic_id"],
@@ -307,6 +310,9 @@ fn message_state_envelope_rejects_move_with_a_full_message() {
         reply_to: None,
         reply_root_id: None,
         mentions: Some(Vec::new()),
+        reactions: None,
+        my_reactions: None,
+        reactions_version: None,
     };
     let mut state = json!({"type":"message","kind":"create","seq":1,"message":message});
     assert!(matches!(
@@ -326,4 +332,45 @@ fn message_state_envelope_rejects_move_with_a_full_message() {
     ));
     event["message"] = json!(message);
     assert!(serde_json::from_value::<ServerEvent>(event).is_err());
+}
+
+#[test]
+fn reaction_wire_uses_the_shared_emoji_catalog_and_keeps_search_fields_optional() {
+    let api = generated_openapi();
+    let schemas = &api["components"]["schemas"];
+    let emoji = fukulow_server::messages::reactions::ReactionEmojiSet::load_embedded().unwrap();
+    assert_eq!(
+        schemas["ReactionEmoji"]["enum"],
+        json!(emoji.iter().collect::<Vec<_>>())
+    );
+    let reference = "#/components/schemas/ReactionEmoji";
+    assert_eq!(
+        schemas["MessageReactionEvent"]["properties"]["emoji"]["$ref"],
+        reference
+    );
+    assert_eq!(
+        schemas["ReactionCount"]["properties"]["emoji"]["$ref"],
+        reference
+    );
+    assert_eq!(
+        schemas["Message"]["properties"]["my_reactions"]["items"]["$ref"],
+        reference
+    );
+    assert_eq!(
+        schemas["MessageReactionEvent"]["additionalProperties"],
+        false
+    );
+    assert!(
+        schemas["MessageReactionEvent"]["properties"]
+            .get("my_reactions")
+            .is_none()
+    );
+    for field in ["reactions", "my_reactions", "reactions_version"] {
+        assert!(
+            !schemas["Message"]["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(field))
+        );
+    }
 }

@@ -67,16 +67,46 @@ pub fn spawn_revocation_holds_sampler() -> Option<tokio::task::JoinHandle<()>> {
 #[derive(Clone)]
 pub struct AppState {
     pub pool: sqlx::PgPool,
+    pub send_preflight_pool: sqlx::PgPool,
     pub shutdown: shutdown::Shutdown,
     pub cookie_secure: bool,
     pub setup_token: String,
     pub sign_in_throttle: auth::SignInThrottle,
     pub account_security_throttle: auth::AccountSecurityThrottle,
     pub message_delivery: messages::Delivery,
+    pub channel_list_admission: messages::unread::admission::ChannelListAdmission,
     pub session_changes: auth::SessionChanges,
     pub session_cleanup: auth::SessionCleanup,
     pub ws_allowed_origins: realtime::AllowedOrigins,
     pub socket_gate: realtime::SocketGate,
+}
+
+impl AppState {
+    pub fn new(
+        pools: database::AppPools,
+        setup_token: String,
+        send_limit: messages::SendLimit,
+    ) -> Self {
+        let watermark = pools.watermark_permits();
+        let channel_list_admission = messages::unread::admission::ChannelListAdmission::new(
+            pools.channel_list_concurrency(),
+        );
+        Self {
+            pool: pools.general,
+            send_preflight_pool: pools.send_preflight,
+            cookie_secure: true,
+            setup_token,
+            sign_in_throttle: Default::default(),
+            account_security_throttle: Default::default(),
+            message_delivery: messages::Delivery::new(pools.send_admitted, watermark, send_limit),
+            channel_list_admission,
+            session_changes: Default::default(),
+            session_cleanup: Default::default(),
+            shutdown: Default::default(),
+            ws_allowed_origins: Default::default(),
+            socket_gate: Default::default(),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -89,19 +119,11 @@ impl AppState {
 
     /// Test state over `pool` as given (e.g. a pool that never connects).
     pub(crate) fn with_test_pool(pool: sqlx::PgPool) -> Self {
-        Self {
-            pool,
-            cookie_secure: true,
-            setup_token: "setup-token-test-only".into(),
-            sign_in_throttle: Default::default(),
-            account_security_throttle: Default::default(),
-            message_delivery: Default::default(),
-            session_changes: Default::default(),
-            session_cleanup: Default::default(),
-            shutdown: Default::default(),
-            ws_allowed_origins: Default::default(),
-            socket_gate: Default::default(),
-        }
+        Self::new(
+            test_support::app_pools(pool),
+            "setup-token-test-only".into(),
+            Default::default(),
+        )
     }
 }
 
@@ -134,6 +156,9 @@ pub(crate) async fn test_app_pool(pool: sqlx::PgPool) -> sqlx::PgPool {
 
 #[derive(Default)]
 pub struct ServeOptions {
+    // Production writes stay off until clients can converge on Reaction positions.
+    #[cfg(test)]
+    pub(crate) reaction_writes: bool,
     pub search_engine: messages::search::SearchEngine,
     pub allowed_host: AllowedHost,
 }
@@ -141,6 +166,8 @@ pub struct ServeOptions {
 pub fn app(
     state: AppState,
     ServeOptions {
+        #[cfg(test)]
+        reaction_writes,
         search_engine,
         allowed_host,
     }: ServeOptions,
@@ -158,6 +185,13 @@ pub fn app(
         pool: state.pool.clone(),
         sessions: state.session_changes.clone(),
         flight: Default::default(),
+    };
+    #[cfg(not(test))]
+    let reaction_writes = false;
+    let reactions = if reaction_writes {
+        axum::routing::post(messages::reactions::handlers::set_reaction)
+    } else {
+        axum::routing::post(messages::reactions::handlers::writes_disabled)
     };
     Router::new()
         .route("/api/v1/health", get(health::health))
@@ -184,6 +218,10 @@ pub fn app(
         .route(
             "/api/v1/orgs/{org}/startup",
             get(messages::startup::get_startup),
+        )
+        .route(
+            "/api/v1/orgs/{org}/initial-timeline",
+            get(messages::startup::get_initial_timeline),
         )
         .merge(channels::sections::router(
             state.message_delivery.channel_access.activity.clone(),
@@ -273,6 +311,14 @@ pub fn app(
             get(messages::reply_chain),
         )
         .route(
+            "/api/v1/orgs/{org}/channels/{id}/messages/{message_id}/reactions",
+            reactions,
+        )
+        .route(
+            messages::reactions::member_handlers::PATH,
+            get(messages::reactions::member_handlers::list_reactors),
+        )
+        .route(
             "/api/v1/orgs/{org}/channels/{id}/messages/{message_id}/move",
             axum::routing::post(messages::move_chain),
         )
@@ -352,6 +398,7 @@ where
 {
     let shutdown = state.shutdown.clone();
     let pool = state.pool.clone();
+    let send_preflight = state.send_preflight_pool.clone();
     let delivery = state.message_delivery.clone();
     let stop_accepting = shutdown.clone();
     let server = axum::serve(
@@ -373,7 +420,11 @@ where
         // and the notification spawned immediately before persistence completes.
         delivery.drained().await;
         shutdown.sockets.drained().await;
-        pool.close().await;
+        tokio::join!(
+            pool.close(),
+            send_preflight.close(),
+            delivery.close_admitted_pool()
+        );
         Ok::<_, std::io::Error>(())
     };
     match tokio::time::timeout_at(bound, drain).await {
@@ -417,24 +468,9 @@ mod tests {
         if let Some(encoding) = encoding {
             request = request.header(header::ACCEPT_ENCODING, encoding);
         }
-        app(
-            AppState {
-                pool,
-                cookie_secure: true,
-                setup_token: "setup-token-test-only".into(),
-                sign_in_throttle: Default::default(),
-                account_security_throttle: Default::default(),
-                message_delivery: Default::default(),
-                session_changes: Default::default(),
-                session_cleanup: Default::default(),
-                shutdown: Default::default(),
-                ws_allowed_origins: Default::default(),
-                socket_gate: Default::default(),
-            },
-            Default::default(),
-        )
-        .oneshot(request.body(Body::empty()).unwrap())
-        .await
-        .unwrap()
+        app(AppState::with_test_pool(pool), Default::default())
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap()
     }
 }

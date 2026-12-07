@@ -55,6 +55,7 @@ async function checkArmPatches(selected: readonly ProbeArm[]) {
 
 export const checkPatches = () => checkArmPatches(arms);
 export const checkRustPatches = () => checkArmPatches(rustArms);
+export const checkWalPatch = () => checkArmPatches(['R']);
 
 export function imageSpec(arm: ProbeArm) {
   const revision = probeRevisions[arm];

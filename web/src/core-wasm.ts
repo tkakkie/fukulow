@@ -2,6 +2,7 @@ import init, { WasmActivityRouting, WasmCore } from '../wasm/fukulow_client_core
 import { referenceMessageBodies, restoreMessageBody, type EncodedMessage } from './core-message-bodies'
 import { createValues } from './core-values'
 import { identityOrder, rememberIdentityResponse } from './identity-order'
+import { sameReactions } from './message-reactions'
 import type { Channel, Message } from './api'
 import type { ActivityNotice, Invalidation } from './activity-target'
 import type { AccessEndpoint, AccessLifetime, AccessOutcome, ChannelState, CoreResult, Failure, Input, Pending, Purpose, State, SyncCore, SyncView } from './protocol-types'
@@ -112,10 +113,12 @@ const sameFields = (a: object, b: object) => {
   const left = a as Record<string, unknown>, right = b as Record<string, unknown>
   return [...Object.keys(a), ...Object.keys(b)].every(key => left[key] === right[key])
 }
-const sameMessage = (a: Message, b: Message) => a.history_generation === b.history_generation && a.id === b.id && a.channel_id === b.channel_id && a.created_seq === b.created_seq && a.version === b.version && a.deleted === b.deleted &&
+const sameMessageState = (a: Message, b: Message) => a.history_generation === b.history_generation && a.id === b.id && a.channel_id === b.channel_id && a.created_seq === b.created_seq && a.version === b.version && a.deleted === b.deleted &&
   a.client_message_id === b.client_message_id && a.sender === b.sender && a.body === b.body && a.created_at === b.created_at &&
   (!a.deleted || (!('body' in a) && !('mentions' in a))) && a.topic_id === b.topic_id && a.reply_to === b.reply_to && a.reply_root_id === b.reply_root_id &&
   (a.mentions ?? []).length === (b.mentions ?? []).length && (a.mentions ?? []).every((m, i) => m.member_id === b.mentions![i].member_id && m.name === b.mentions![i].name)
+
+const sameMessage = (a: Message, b: Message) => sameMessageState(a, b) && sameReactions(a, b)
 
 export function inputMessages(input: Input): Message[] {
   return (input.type === 'event' || input.type === 'socket_frame') && input.event.type === 'message' && 'message' in input.event ? [input.event.message]
@@ -139,6 +142,7 @@ export function createCore(selfId: string): SyncCore {
     timer: id => read<ReturnType<SyncCore['timer']>>(core.timer(id)) ?? undefined,
     hasPending: () => core.hasPending(),
     historyIssue: () => core.historyIssue(),
+    reactionBaselineStale: (channel, observedSeq) => core.reactionBaselineStale(coreId(channel), observedSeq),
     subscribeIssued: (connection, channel, id) => core.subscribeIssued(connection, coreId(channel), id),
     step(input: Input): CoreResult {
       const incomingBodies: string[] = []
@@ -157,7 +161,10 @@ export function createCore(selfId: string): SyncCore {
           if (input.type === 'ack' && !identityOrder(original)) rememberIdentityResponse(original)
           return original
         }
-        rememberIdentityResponse(m, original ? identityOrder(original) : undefined)
+        const prior = original ? undefined : view.channels[id]?.messages.find(held => held.id === m.id)
+        const previousOrder = original ? identityOrder(original)
+          : prior && sameMessageState(prior, m) ? identityOrder(prior.mentions ?? prior) : undefined
+        rememberIdentityResponse(m, previousOrder)
         return m
       })]))
       for (const id of out.changedChannels) {
@@ -210,6 +217,7 @@ export function createCore(selfId: string): SyncCore {
       }
       const effects = out.effects.map(e => e.type === 'send' ? expandBody<Send>(e, bodies) : e)
       return { effects, changedChannels: new Set(out.changedChannels), records,
+        ...(out.reactionUpdates ? { reactionUpdates: out.reactionUpdates } : {}),
         ...(out.moves ? { moves: out.moves } : {}),
         ...(out.sendTransitions ? { sendTransitions: out.sendTransitions } : {}),
         ...(out.socketDelivery ? { socketDelivery: out.socketDelivery } : {}),

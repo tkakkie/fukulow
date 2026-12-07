@@ -82,7 +82,8 @@ test('bounded timelines keep keyboard navigation and anchors across refetch and 
   await expect.poll(() => scroll.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeGreaterThan(64)
   const anchor = await stableAnchor(scroll)
   await batch(450, i => ({ body: `未ピン到着 ${i}` }))
-  await expect(main.getByRole('button', { name: '新着 450件 ↓', exact: true })).toBeVisible()
+  // POSTs confirm persistence. Under CPU throttling, browser catch-up can take about 46 s.
+  await expect(main.getByRole('button', { name: '新着 450件 ↓', exact: true })).toBeVisible({ timeout: 60_000 })
   const anchorAfter = scroll.locator(`[data-message-id="${anchor.id}"]`)
   await expect(anchorAfter).toBeAttached()
   const offsetAfter = await anchorAfter.evaluate(el =>

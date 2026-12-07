@@ -5,11 +5,11 @@ use uuid::Uuid;
 use super::preparation::PreparedSend;
 use super::receipt::{committed, receipt};
 use crate::{
-    channels,
+    AppState, channels,
     messages::{
-        Delivery, Message, MessageError, SendMessageRequest, admission, commit,
-        guards::check_visibility, history, log, mentions, message_from_row, replies,
-        require_visible, row::MESSAGE_COLUMNS, search, topics,
+        Message, MessageError, SendMessageRequest, admission, commit, guards::check_visibility,
+        history, log, mentions, message_from_row, replies, require_visible, row::MESSAGE_COLUMNS,
+        search, topics,
     },
 };
 
@@ -38,14 +38,14 @@ pub(in crate::messages) async fn existing<'e, E: sqlx::PgExecutor<'e>>(
 }
 
 pub(in crate::messages) async fn persist(
-    pool: &sqlx::PgPool,
-    delivery: &Delivery,
+    state: &AppState,
     organization_id: Uuid,
     sender: (Uuid, i64),
     channel_id: Uuid,
     input: SendMessageRequest,
     waiter: admission::SendWaiter,
 ) -> Result<Message, MessageError> {
+    let delivery = &state.message_delivery;
     let lane = waiter.enter_channel().await?;
     let (permit, prepared) = delivery
         .send_preparation
@@ -55,15 +55,7 @@ pub(in crate::messages) async fn persist(
         .await?;
     tokio::time::timeout(
         admission::WORK_TIMEOUT,
-        persist_admitted(
-            pool,
-            delivery,
-            organization_id,
-            sender,
-            channel_id,
-            prepared,
-            permit,
-        ),
+        persist_admitted(state, organization_id, sender, channel_id, prepared, permit),
     )
     .await
     .map_err(|_| {
@@ -73,15 +65,14 @@ pub(in crate::messages) async fn persist(
 }
 
 async fn persist_admitted(
-    pool: &sqlx::PgPool,
-    delivery: &Delivery,
+    state: &AppState,
     organization_id: Uuid,
     sender: (Uuid, i64),
     channel_id: Uuid,
     prepared: PreparedSend,
-    permit: admission::Permit,
+    permit: admission::SendPermit,
 ) -> Result<Message, MessageError> {
-    let mut tx = commit::Transaction::begin(pool, permit, "BEGIN", Some(organization_id)).await?;
+    let mut tx = commit::Transaction::begin(permit, "BEGIN", Some(organization_id)).await?;
     let PreparedSend {
         input,
         terms,
@@ -110,9 +101,17 @@ async fn persist_admitted(
         drop(terms);
         tx.rollback().await?;
         // Reauthorize and resolve names together in the canonical read snapshot.
-        return committed(pool, organization_id, member, channel_id, &input)
-            .await?
-            .ok_or_else(|| crate::database::InternalError::Invariant.into());
+        #[cfg(test)]
+        crate::messages::tests::send_preflight::after_rollback(input.client_message_id).await;
+        return committed(
+            &state.send_preflight_pool,
+            organization_id,
+            member,
+            channel_id,
+            &input,
+        )
+        .await?
+        .ok_or_else(|| crate::database::InternalError::Invariant.into());
     }
     let accepted = if let Some((grants, accepted)) = channels::dms::send_locks(
         tx.connection_mut()?,
@@ -234,6 +233,7 @@ async fn persist_admitted(
         )
         .await?;
         topics::record(tx.connection_mut()?, organization_id, topic_id, seq).await?;
+        let delivery = &state.message_delivery;
         let notification = delivery
             .commit_for_publication(
                 tx,
@@ -244,19 +244,27 @@ async fn persist_admitted(
             )
             .await?;
         delivery.channel_access.activity.message(
-            pool.clone(),
+            state.pool.clone(),
             organization_id,
             channel_id,
             sender,
             message.created_seq,
         );
-        notification.spawn(pool.clone(), message.clone());
+        notification.spawn(state.pool.clone(), message.clone());
         return Ok(message);
     }
     drop(terms);
     tx.rollback().await?;
     // The unique-key conflict implies a committed winner; absence is an invariant failure.
-    committed(pool, organization_id, member, channel_id, &input)
-        .await?
-        .ok_or_else(|| crate::database::InternalError::Invariant.into())
+    #[cfg(test)]
+    crate::messages::tests::send_preflight::after_rollback(input.client_message_id).await;
+    committed(
+        &state.send_preflight_pool,
+        organization_id,
+        member,
+        channel_id,
+        &input,
+    )
+    .await?
+    .ok_or_else(|| crate::database::InternalError::Invariant.into())
 }

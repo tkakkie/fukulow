@@ -3,7 +3,8 @@
   import type { MentionName } from './mentions'
   import { tick, untrack } from 'svelte'
   import { createSubscriber } from 'svelte/reactivity'
-  import type { Message } from './api'
+  import type { Message, ReactionEmoji } from './api'
+  import type { ReactionsAdapter } from './reactions.svelte'
   import { resolveRovingMessageId } from './composer-keys'
   import Composer from './Composer.svelte'
   import VirtualRows from './ui/VirtualRows.svelte'
@@ -43,13 +44,17 @@
     projection = null,
     replies = null,
     unread = null,
+    reactions = null,
     channelId = '',
     selfId = '',
     viewSelected = true,
     awaitingInitialSenders = false,
     organizationUnavailable = false,
     reconnecting = false,
+    archived = false,
     sendDisabled = false,
+    reactionAddDisabled,
+    reactionRemoveDisabled = false,
     resolveSenderName,
     resolveMentionName,
     members = [],
@@ -58,6 +63,8 @@
     topicInputRef = $bindable(null),
     onopentopic,
     onopenreplies,
+    onopenreactors,
+    onopenreactionpicker,
     search,
     ongoToChannelList,
     onrecheckmembership,
@@ -69,13 +76,17 @@
     projection?: TopicsAdapter | null
     replies?: RepliesAdapter | null
     unread?: UnreadAdapter | null
+    reactions?: ReactionsAdapter | null
     channelId?: string
     selfId?: string
     viewSelected?: boolean
     awaitingInitialSenders?: boolean
     organizationUnavailable?: boolean
     reconnecting?: boolean
+    archived?: boolean
     sendDisabled?: boolean
+    reactionAddDisabled?: boolean
+    reactionRemoveDisabled?: boolean
     resolveSenderName?: (senderId: string) => string
     resolveMentionName?: MentionName
     members?: readonly Member[]
@@ -84,6 +95,8 @@
     topicInputRef?: HTMLInputElement | HTMLTextAreaElement | null
     onopentopic?: (topicId: string) => void
     onopenreplies?: (message: Message, opener?: HTMLElement | null) => void
+    onopenreactors?: (channelId: string, message: Message, emoji: ReactionEmoji, opener?: HTMLElement | null) => void
+    onopenreactionpicker?: (channelId: string, message: Message, opener?: HTMLElement | null) => void
     search?: SearchPresentation
     ongoToChannelList?: () => void
     onrecheckmembership?: () => void
@@ -120,11 +133,21 @@
         lines.some((l) => l.kind === 'message' && l.message.id === entry.firstUnread!.id),
     ),
   )
+  // Once positioned, keep the marker if a newer window evicts its row during list recovery.
+  const hasUnreadAtEntry = $derived(Boolean(entry && (entry.unreadAtEntry === null
+    ? scrolledFirstUnreadId !== null || hasFirstUnreadInView ||
+      (uState?.main.unreadCount != null && (entry.firstUnread || entry.needsOlder))
+    : entry.unreadAtEntry > 0)))
+  // A seeded entry can have a boundary without a count. Wait before paging only when
+  // the first page cannot resolve that boundary on its own.
+  const awaitingInitialUnreadCount = $derived(
+    Boolean(topics && !archived && entry?.unreadAtEntry === null && entry.needsOlder && uState?.main.unreadCount == null),
+  )
   const needsOlderUnreadPage = $derived(
     Boolean(
       entry &&
         scrolledFirstUnreadId === null &&
-        (entry.unreadAtEntry ?? 0) > 0 &&
+        hasUnreadAtEntry &&
         (entry.needsOlder || (entry.firstUnread !== null && !hasFirstUnreadInView && scrolledFirstUnreadId !== entry.firstUnread.id)),
     ),
   )
@@ -142,7 +165,7 @@
   const firstUnreadMessageId = $derived(
     !search && !skipUnreadVisit && !entryPositionAbandoned && entry &&
       entry.boundary !== null &&
-      (entry.unreadAtEntry ?? 0) > 0 &&
+      hasUnreadAtEntry &&
       !needsOlderUnreadPage &&
       (entry.firstUnread || scrolledFirstUnreadId)
       ? (scrolledFirstUnreadId ?? entry.firstUnread?.id ?? null)
@@ -188,7 +211,8 @@
   const mainHistoryPending = $derived(Boolean(tState && tState.main.asOfSeq === undefined && !tState.main.error))
   const awaitingEntryPosition = $derived(
     !search && !skipUnreadVisit && !entryPositionAbandoned &&
-      (awaitingEntryBoundary || Boolean(needsOlderUnreadPage && (hasOlder || mainHistoryPending) && !olderError)),
+      (awaitingEntryBoundary ||
+        Boolean((awaitingInitialUnreadCount || needsOlderUnreadPage) && (hasOlder || mainHistoryPending) && !olderError)),
   )
   let initialScrollApplied = $state(false)
   const loadFailed = $derived(effectiveStatus === 'error' || (effectiveStatus === 'loading' && scrollView.loadingTimedOut))
@@ -611,6 +635,9 @@
           {#if firstUnreadMessageId === line.message.id}
             <ReadMarker />
           {/if}
+          {@const rowReactions = reactions ? reactions.displayReactions(currentChannelId, line.message) : []}
+          {@const rowAddDisabled = targetUnavailable || (reactionAddDisabled ?? sendDisabled)}
+          {@const rowRemoveDisabled = targetUnavailable || reactionRemoveDisabled}
           <MessageRow
             senderName={resolveSenderName ? resolveSenderName(line.message.sender) : undefined}
             createdAt={line.message.created_at}
@@ -620,10 +647,28 @@
             {resolveMentionName}
             {selfId}
             replyCount={replyCounts[line.message.reply_root_id ?? line.message.id] ?? null}
+            reactions={rowReactions}
+            reactionWritesEnabled={Boolean(reactions?.writesEnabled)}
+            reactionAddDisabled={rowAddDisabled}
+            reactionRemoveDisabled={rowRemoveDisabled}
+            reactionError={reactions ? reactions.errorFor(currentChannelId, line.message.id) : null}
             focusable
             rovingTabindex={rovingRowId === line.message.id ? 0 : -1}
             onopenreplies={onopenreplies && !targetUnavailable
               ? (opener) => onopenreplies(line.message, opener)
+              : undefined}
+            onopenreactors={onopenreactors && !targetUnavailable
+              ? (emoji, opener) => onopenreactors(currentChannelId, line.message, emoji, opener)
+              : undefined}
+            ontogglereaction={reactions?.writesEnabled && (!rowAddDisabled || !rowRemoveDisabled)
+              ? (emoji) => {
+                  const isRemove = rowReactions.some(r => r.emoji === emoji && r.reactedByMe)
+                  if (isRemove ? rowRemoveDisabled : rowAddDisabled) return
+                  reactions.toggle(currentChannelId, line.message, emoji)
+                }
+              : undefined}
+            onopenreactionpicker={reactions?.writesEnabled && onopenreactionpicker && !rowAddDisabled
+              ? (opener) => onopenreactionpicker(currentChannelId, line.message, opener)
               : undefined}
             onrowfocus={() => {
               activeRowId = line.message.id

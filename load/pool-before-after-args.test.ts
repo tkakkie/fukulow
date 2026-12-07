@@ -1,0 +1,64 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { parseArgs } from './pool-before-after-args.ts';
+
+const out = '/tmp/pool-before-after';
+const aCommit = 'fa1790bbb2338333be7a4ebb615abf497425e82e';
+const outputArgs = ['--out', out];
+const commitArgs = ['--a-commit', aCommit];
+
+test('accepts a full A commit in rehearsal mode', () => {
+  assert.deepEqual(parseArgs(['--rehearsal', ...commitArgs, ...outputArgs]), { out, mode: 'rehearsal', aCommit });
+});
+
+test('accepts a full A commit in formal mode', () => {
+  assert.deepEqual(parseArgs([...outputArgs, ...commitArgs]), { out, mode: 'formal', aCommit });
+});
+
+test('requires an A commit in rehearsal mode', () => {
+  assert.throws(() => parseArgs([...outputArgs, '--rehearsal']), /--a-commit is required in rehearsal mode/);
+});
+
+test('requires an A commit in formal mode', () => {
+  assert.throws(() => parseArgs(outputArgs), /--a-commit is required in formal mode/);
+});
+
+test('accepts smoke without an A commit', () => {
+  assert.deepEqual(parseArgs([...outputArgs, '--smoke']), { out, mode: 'smoke' });
+});
+
+test('rejects an A commit in smoke mode', () => {
+  assert.throws(() => parseArgs([...outputArgs, '--smoke', ...commitArgs]), /--smoke does not accept --a-commit/);
+});
+
+for (const [label, sha] of [
+  ['a short SHA', aCommit.slice(0, 7)],
+  ['an uppercase SHA', aCommit.toUpperCase()],
+  ['a non-hex SHA', `g${aCommit.slice(1)}`],
+  ['a SHA with trailing whitespace', `${aCommit}\n`],
+]) {
+  test(`rejects ${label}`, () => {
+    assert.throws(() => parseArgs([...outputArgs, '--a-commit', sha]), /exactly 40 lowercase hexadecimal characters/);
+  });
+}
+
+test('rejects B as the A commit', () => {
+  const bCommit = '956f91e17138dbdd710cca1e21aa05913773f2c2';
+  assert.throws(() => parseArgs([...outputArgs, '--a-commit', bCommit]), /--a-commit must differ from B/);
+});
+
+test('rejects unknown arguments', () => {
+  assert.throws(() => parseArgs([...outputArgs, ...commitArgs, '--b-commit', aCommit]), /Unknown argument: --b-commit/);
+});
+
+test('rejects smoke combined with rehearsal', () => {
+  assert.throws(() => parseArgs([...outputArgs, '--smoke', '--rehearsal']), /--smoke and --rehearsal cannot be combined/);
+});
+
+test('rejects an A commit flag with no value', () => {
+  assert.throws(() => parseArgs([...outputArgs, '--a-commit', '--rehearsal']), /--a-commit requires a value/);
+});
+
+test('rejects two A commit flags', () => {
+  assert.throws(() => parseArgs([...outputArgs, ...commitArgs, ...commitArgs]), /Duplicate --a-commit/);
+});

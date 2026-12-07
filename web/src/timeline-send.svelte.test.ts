@@ -15,7 +15,7 @@ async function fixture(loadMainLatest?: TopicsAdapter['loadMainLatest']) {
   const net = fakeNetwork()
   const message = { ...record(1, 'A'), topic_id: null }
   const { history_generation } = message
-  net.pages.A = ok({ history_generation, as_of_seq: 1, messages: [message], has_more: false })
+  net.pages.A = ok({ history_generation, as_of_seq: 1, observed_seq: 1, messages: [message], has_more: false })
   const session = createSession({ selfId: 'me', onEnded: vi.fn(), ...net.options() })
   net.lists[0].resolve(ok({ history_generation, channels: [channel('A')] }))
   net.socket.onReady()

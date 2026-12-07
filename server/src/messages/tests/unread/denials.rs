@@ -271,3 +271,5 @@ async fn unread_rejects_foreign_topics_invalid_inputs_and_stale_member_revision(
         }
     }
 }
+
+mod counts;

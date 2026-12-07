@@ -82,7 +82,7 @@ const body155 = (seq: number, ch: string) => [...(`[${ch.slice(0, 8)}#${seq}] ` 
 const SELF_UUID = fixtureUuid('me'), OTHER_UUID = fixtureUuid('other'), MENTION_UUID = fixtureUuid('mention-member')
 const TOPIC_T_UUID = fixtureUuid('T'), TOPIC_U_UUID = fixtureUuid('U'), ROOT_MSG_UUID = fixtureUuid('id1')
 
-function makeMessage(seq: number, channelUuid: string, opts?: {
+export function makeMessage(seq: number, channelUuid: string, opts?: {
   sender?: string; clientMessageId?: string; bodyText?: string; mention?: boolean
   topicId?: string | null; replyTo?: string | null; replyRootId?: string | null
 }): Message {
@@ -130,18 +130,18 @@ function bootstrapGridCore(createCoreFn: (selfId: string) => SyncCore, channelsC
   for (let i = channelsCount - 1; i >= 1; i--) {
     const ch = channelUuids[i]
     const histId = (core.step({ type: 'watch', channel: ch }).effects.find((e) => e.type === 'fetch_history') as { id: number }).id
-    core.step({ type: 'history_result', request: histId, page: { history_generation: FIXTURE_GENERATION, as_of_seq: 50,  messages: Array.from({ length: 50 }, (_, m) => makeMessage(m + 1, ch)), has_more: false } })
+    core.step({ type: 'history_result', request: histId, page: { history_generation: FIXTURE_GENERATION, as_of_seq: 50, observed_seq: 50,  messages: Array.from({ length: 50 }, (_, m) => makeMessage(m + 1, ch)), has_more: false } })
     core.step({ type: 'event', connection: connId, event: { history_generation: FIXTURE_GENERATION, type: 'subscribed', channel_id: ch, caught_up_seq: 50 } })
     if (messagesPerChannel === 400 || i >= 8) core.step({ type: 'unwatch', channel: ch })
   }
   const c0 = channelUuids[0]
   const h0Id = (core.step({ type: 'watch', channel: c0 }).effects.find((e) => e.type === 'fetch_history') as { id: number }).id
   if (messagesPerChannel <= 200) {
-    core.step({ type: 'history_result', request: h0Id, page: { history_generation: FIXTURE_GENERATION, as_of_seq: messagesPerChannel,  messages: Array.from({ length: messagesPerChannel }, (_, m) => makeMessage(m + 1, c0)), has_more: true } })
+    core.step({ type: 'history_result', request: h0Id, page: { history_generation: FIXTURE_GENERATION, as_of_seq: messagesPerChannel, observed_seq: messagesPerChannel,  messages: Array.from({ length: messagesPerChannel }, (_, m) => makeMessage(m + 1, c0)), has_more: true } })
   } else {
-    core.step({ type: 'history_result', request: h0Id, page: { history_generation: FIXTURE_GENERATION, as_of_seq: 400,  messages: Array.from({ length: 200 }, (_, m) => makeMessage(201 + m, c0)), has_more: true } })
+    core.step({ type: 'history_result', request: h0Id, page: { history_generation: FIXTURE_GENERATION, as_of_seq: 400, observed_seq: 400,  messages: Array.from({ length: 200 }, (_, m) => makeMessage(201 + m, c0)), has_more: true } })
     const olderId = (core.step({ type: 'load_older', channel: c0 }).effects.find((e) => e.type === 'fetch_history') as { id: number }).id
-    core.step({ type: 'history_result', request: olderId, page: { history_generation: FIXTURE_GENERATION, as_of_seq: 400,  messages: Array.from({ length: 200 }, (_, m) => makeMessage(1 + m, c0)), has_more: true } })
+    core.step({ type: 'history_result', request: olderId, page: { history_generation: FIXTURE_GENERATION, as_of_seq: 400, observed_seq: 400,  messages: Array.from({ length: 200 }, (_, m) => makeMessage(1 + m, c0)), has_more: true } })
   }
   core.step({ type: 'event', connection: connId, event: { history_generation: FIXTURE_GENERATION, type: 'subscribed', channel_id: c0, caught_up_seq: messagesPerChannel } })
   assertG3Step(core.get(), new Map([[c0, messagesPerChannel]]))
@@ -228,7 +228,7 @@ async function main() {
     const summaryResp = (ch: string, topic: string): OkResult<TopicSummaryResponse> => ({
       ok: true,
       data: { history_generation: FIXTURE_GENERATION,
-        as_of_seq: highSeq,
+        as_of_seq: highSeq, observed_seq: highSeq,
         topic: { id: topic, name: 'T', first_seq: 1, last_seq: highSeq, message_count: highSeq, unread_count: 0, mention_unread_count: 0, read_seq: highSeq, latest_message: makeSynth(highSeq, ch, topic) },
       },
     })
@@ -238,18 +238,18 @@ async function main() {
         async listTimeline(channel, query = {}) {
           const w = query.as_of_seq ?? highSeq, endSeq = Math.min(w, (query.before_position ?? w + 1) - 1), startSeq = Math.max(1, endSeq - 49)
           const items = Array.from({ length: Math.max(0, endSeq - startSeq + 1) }, (_, i) => ({ kind: 'message' as const, message: makeSynth(startSeq + i, channel) }))
-          return { ok: true, data: { history_generation: FIXTURE_GENERATION, as_of_seq: w, has_more: startSeq > 1, items, authors: { identities: [] } } }
+          return { ok: true, data: { history_generation: FIXTURE_GENERATION, as_of_seq: w, observed_seq: w, has_more: startSeq > 1, items, authors: { identities: [] } } }
         },
-        async listTopics() { return { ok: true, data: { history_generation: FIXTURE_GENERATION, as_of_seq: highSeq, topics: [], has_more: false } } },
+        async listTopics() { return { ok: true, data: { history_generation: FIXTURE_GENERATION, as_of_seq: highSeq, observed_seq: highSeq, topics: [], has_more: false } } },
         async getTopicSummary(channel, topic) { return summaryResp(channel, topic) },
         async listTopicMessages(channel, topic, query = {}) {
           const endSeq = Math.min(highSeq, (query.before_seq ?? highSeq + 1) - 1), startSeq = Math.max(1, endSeq - 49)
           const messages = Array.from({ length: Math.max(0, endSeq - startSeq + 1) }, (_, i) => makeSynth(startSeq + i, channel, topic))
-          return { ok: true, data: { history_generation: FIXTURE_GENERATION, as_of_seq: (messages).at(-1)?.created_seq ?? 0,  messages, has_more: startSeq > 1 } }
+          return { ok: true, data: { history_generation: FIXTURE_GENERATION, as_of_seq: (messages).at(-1)?.created_seq ?? 0, observed_seq: (messages).at(-1)?.created_seq ?? 0,  messages, has_more: startSeq > 1 } }
         },
       },
       api: {
-        async listMessages() { return { ok: true, data: { history_generation: FIXTURE_GENERATION, as_of_seq: 0,  messages: [], has_more: false } } },
+        async listMessages() { return { ok: true, data: { history_generation: FIXTURE_GENERATION, as_of_seq: 0, observed_seq: 0,  messages: [], has_more: false } } },
         async sendMessage() { return { ok: false, kind: 'network' } },
       },
       connect(h) { memSocket = h; return { send() {}, close() {} } },
@@ -262,7 +262,7 @@ async function main() {
             const m = makeSynth(startSeq + i, channel)
             return m.created_seq === 1 ? m : { ...m, reply_to: ROOT_MSG_UUID, reply_root_id: ROOT_MSG_UUID }
           })
-          return { ok: true, data: { history_generation: FIXTURE_GENERATION, as_of_seq: (messages).at(-1)?.created_seq ?? 0, chain_version: highSeq, root_id: ROOT_MSG_UUID, has_more: startSeq + count <= highSeq, messages } }
+          return { ok: true, data: { history_generation: FIXTURE_GENERATION, as_of_seq: (messages).at(-1)?.created_seq ?? 0, observed_seq: (messages).at(-1)?.created_seq ?? 0, chain_version: highSeq, root_id: ROOT_MSG_UUID, has_more: startSeq + count <= highSeq, messages } }
         },
       },
     })
@@ -412,12 +412,12 @@ async function main() {
         })
         for (let i = 0; i < warmupSteps; i++) {
           const reqId = (core.step({ type: 'refresh', channel: c0 }).effects.find((e) => e.type === 'fetch_history') as { id: number }).id
-          core.step({ type: 'history_result', request: reqId, page: { history_generation: FIXTURE_GENERATION, as_of_seq: cursor,  messages: page(i), has_more: true } })
+          core.step({ type: 'history_result', request: reqId, page: { history_generation: FIXTURE_GENERATION, as_of_seq: cursor, observed_seq: cursor,  messages: page(i), has_more: true } })
         }
         const samples: number[] = []
         for (let i = 0; i < gridSteps; i++) {
           const reqId = (core.step({ type: 'refresh', channel: c0 }).effects.find((e) => e.type === 'fetch_history') as { id: number }).id
-          const histInput: Input = { type: 'history_result', request: reqId, page: { history_generation: FIXTURE_GENERATION, as_of_seq: cursor,  messages: page(warmupSteps + i), has_more: true } }
+          const histInput: Input = { type: 'history_result', request: reqId, page: { history_generation: FIXTURE_GENERATION, as_of_seq: cursor, observed_seq: cursor,  messages: page(warmupSteps + i), has_more: true } }
           const t0 = performance.now(), r = core.step(histInput); samples.push((performance.now() - t0) * 1000)
           if (!r.changedChannels.has(c0)) throw new Error('history_50 page did not change the Channel')
           assertG3Step(core.get(), new Map([[c0, cursor]]))
@@ -462,7 +462,7 @@ async function main() {
     const topicSummary = (topicId: string): OkResult<TopicSummaryResponse> => ({
       ok: true,
       data: { history_generation: FIXTURE_GENERATION,
-        as_of_seq: 200,
+        as_of_seq: 200, observed_seq: 200,
         topic: { id: topicId, name: 'Topic', first_seq: 1, last_seq: 200, message_count: 1, unread_count: 0, mention_unread_count: 0, read_seq: 200, latest_message: makeMessage(200, channelIds[0], { topicId }) },
       },
     })
@@ -471,7 +471,7 @@ async function main() {
       api: {
         async listMessages(ch) {
           const count = ch === channelIds[0] ? 200 : 50; cursors.set(ch, count)
-          return { ok: true, data: { history_generation: FIXTURE_GENERATION, as_of_seq: count,  messages: Array.from({ length: count }, (_, m) => makeMessage(m + 1, ch)), has_more: false } }
+          return { ok: true, data: { history_generation: FIXTURE_GENERATION, as_of_seq: count, observed_seq: count,  messages: Array.from({ length: count }, (_, m) => makeMessage(m + 1, ch)), has_more: false } }
         },
         async sendMessage(ch, body) {
           const nextSeq = (cursors.get(ch) ?? 0) + 1; cursors.set(ch, nextSeq)
@@ -483,13 +483,13 @@ async function main() {
     })
     const topics = createTopics(sync, {
       api: {
-        async listTimeline() { return { ok: true, data: { history_generation: FIXTURE_GENERATION, as_of_seq: 200, items: [], has_more: false, authors: { identities: [] } } } },
-        async listTopics() { return { ok: true, data: { history_generation: FIXTURE_GENERATION, as_of_seq: 200, topics: [], has_more: false } } },
+        async listTimeline() { return { ok: true, data: { history_generation: FIXTURE_GENERATION, as_of_seq: 200, observed_seq: 200, items: [], has_more: false, authors: { identities: [] } } } },
+        async listTopics() { return { ok: true, data: { history_generation: FIXTURE_GENERATION, as_of_seq: 200, observed_seq: 200, topics: [], has_more: false } } },
         async getTopicSummary(_ch, topicId) { return topicSummary(topicId) },
-        async listTopicMessages() { return { ok: true, data: { history_generation: FIXTURE_GENERATION, as_of_seq: 0,  messages: [], has_more: false } } },
+        async listTopicMessages() { return { ok: true, data: { history_generation: FIXTURE_GENERATION, as_of_seq: 0, observed_seq: 0,  messages: [], has_more: false } } },
       },
     })
-    const replies = createReplies(sync, { api: { async listReplyChain() { return { ok: true, data: { history_generation: FIXTURE_GENERATION, as_of_seq: 0, chain_version: 1, root_id: ROOT_MSG_UUID, messages: [], has_more: false } } } } })
+    const replies = createReplies(sync, { api: { async listReplyChain() { return { ok: true, data: { history_generation: FIXTURE_GENERATION, as_of_seq: 0, observed_seq: 0, chain_version: 1, root_id: ROOT_MSG_UUID, messages: [], has_more: false } } } } })
     const unread = createUnread(sync, {
       topics,
       api: {
@@ -590,14 +590,14 @@ async function main() {
     const connId = (core.step({ type: 'session_start', selfId: SELF_UUID }).effects.find((e) => e.type === 'connect') as { id: number }).id
     core.step({ type: 'connection_ready', connection: connId })
     const latestId = (core.step({ type: 'watch', channel: bulkC0 }).effects.find((e) => e.type === 'fetch_history') as { id: number }).id
-    core.step({ type: 'history_result', request: latestId, page: { history_generation: FIXTURE_GENERATION, as_of_seq: 401,  messages: [makeMessage(401, bulkC0)], has_more: true } })
+    core.step({ type: 'history_result', request: latestId, page: { history_generation: FIXTURE_GENERATION, as_of_seq: 401, observed_seq: 401,  messages: [makeMessage(401, bulkC0)], has_more: true } })
     core.step({ type: 'event', connection: connId, event: { history_generation: FIXTURE_GENERATION, type: 'subscribed', channel_id: bulkC0, caught_up_seq: 401 } })
     const pages = Array.from({ length: 8 }, (_, p) => Array.from({ length: 50 }, (__, m) => makeMessage(400 - (p + 1) * 50 + 1 + m, bulkC0)))
     const acc = { ms: 0 }
     for (let p = 0; p < 8; p++) {
       const olderEff = timed(acc, () => core.step({ type: 'load_older', channel: bulkC0 })).effects; assertG3Step(core.get(), new Map([[bulkC0, 401]]))
       const reqId = (olderEff.find((e) => e.type === 'fetch_history') as { id: number }).id
-      timed(acc, () => core.step({ type: 'history_result', request: reqId, page: { history_generation: FIXTURE_GENERATION, as_of_seq: (pages[p]).at(-1)?.created_seq ?? 0,  messages: pages[p], has_more: p < 7 } })); assertG3Step(core.get(), new Map([[bulkC0, 401]]))
+      timed(acc, () => core.step({ type: 'history_result', request: reqId, page: { history_generation: FIXTURE_GENERATION, as_of_seq: (pages[p]).at(-1)?.created_seq ?? 0, observed_seq: (pages[p]).at(-1)?.created_seq ?? 0,  messages: pages[p], has_more: p < 7 } })); assertG3Step(core.get(), new Map([[bulkC0, 401]]))
     }
     const elapsed = acc.ms
     if (core.get().channels[bulkC0].messages.length !== MAIN_MESSAGE_LIMIT) throw new Error('Expected 400 messages after 8x50')
@@ -610,9 +610,9 @@ async function main() {
     const latestId = (core.step({ type: 'watch', channel: bulkC0 }).effects.find((e) => e.type === 'fetch_history') as { id: number }).id
     const page1 = Array.from({ length: 200 }, (_, m) => makeMessage(201 + m, bulkC0)), page2 = Array.from({ length: 200 }, (_, m) => makeMessage(1 + m, bulkC0))
     const acc = { ms: 0 }
-    timed(acc, () => core.step({ type: 'history_result', request: latestId, page: { history_generation: FIXTURE_GENERATION, as_of_seq: (page1).at(-1)?.created_seq ?? 0,  messages: page1, has_more: true } })); assertG3Step(core.get(), new Map([[bulkC0, 400]]))
+    timed(acc, () => core.step({ type: 'history_result', request: latestId, page: { history_generation: FIXTURE_GENERATION, as_of_seq: (page1).at(-1)?.created_seq ?? 0, observed_seq: (page1).at(-1)?.created_seq ?? 0,  messages: page1, has_more: true } })); assertG3Step(core.get(), new Map([[bulkC0, 400]]))
     const olderId = (timed(acc, () => core.step({ type: 'load_older', channel: bulkC0 })).effects.find((e) => e.type === 'fetch_history') as { id: number }).id; assertG3Step(core.get(), new Map([[bulkC0, 400]]))
-    timed(acc, () => core.step({ type: 'history_result', request: olderId, page: { history_generation: FIXTURE_GENERATION, as_of_seq: (page2).at(-1)?.created_seq ?? 0,  messages: page2, has_more: false } }))
+    timed(acc, () => core.step({ type: 'history_result', request: olderId, page: { history_generation: FIXTURE_GENERATION, as_of_seq: (page2).at(-1)?.created_seq ?? 0, observed_seq: (page2).at(-1)?.created_seq ?? 0,  messages: page2, has_more: false } }))
     const elapsed = acc.ms; assertG3CatchUpComplete(core.get(), bulkC0, 400, MAIN_MESSAGE_LIMIT)
     return Number(elapsed.toFixed(4))
   }
@@ -621,7 +621,7 @@ async function main() {
     const conn1 = (core.step({ type: 'session_start', selfId: SELF_UUID }).effects.find((e) => e.type === 'connect') as { id: number }).id
     core.step({ type: 'connection_ready', connection: conn1 })
     const latestId = (core.step({ type: 'watch', channel: bulkC0 }).effects.find((e) => e.type === 'fetch_history') as { id: number }).id, baseCursor = 100
-    core.step({ type: 'history_result', request: latestId, page: { history_generation: FIXTURE_GENERATION, as_of_seq: 100,  messages: Array.from({ length: 100 }, (_, m) => makeMessage(1 + m, bulkC0)), has_more: false } })
+    core.step({ type: 'history_result', request: latestId, page: { history_generation: FIXTURE_GENERATION, as_of_seq: 100, observed_seq: 100,  messages: Array.from({ length: 100 }, (_, m) => makeMessage(1 + m, bulkC0)), has_more: false } })
     core.step({ type: 'event', connection: conn1, event: { history_generation: FIXTURE_GENERATION, type: 'subscribed', channel_id: bulkC0, caught_up_seq: baseCursor } })
     if (totalMessages === 1000) {
       for (let i = 0; i < 405; i++) core.step({ type: 'event', connection: conn1, event: { type: 'message', kind: 'create', seq: (makeMessage(baseCursor + 2 + i * 2, bulkC0)).created_seq, message: makeMessage(baseCursor + 2 + i * 2, bulkC0) } })
@@ -703,4 +703,4 @@ async function main() {
   }
 }
 
-await main()
+if (import.meta.main) await main()

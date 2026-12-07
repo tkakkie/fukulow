@@ -1,5 +1,13 @@
 // Pure classification and summarization for first-paint perceived-speed scenarios (#1184, #1183, #1181).
 import {
+  isFirstVisitMessageAuthorsCall,
+  isFirstVisitTimelineCall,
+  summarizeFirstVisitBodyBytes,
+  totalFirstVisitBodyBytes,
+  type ApiBodyBytes,
+  type FirstVisitBodyByteSummary,
+} from './first-paint-channel-first-visit-sizes.ts'
+import {
   summarizeNumbers,
   summarizeOptionalNumbers,
   type NetworkProfileLabel,
@@ -139,7 +147,7 @@ export type ScenarioApiCall = {
   start: number
   duration: number
   status: number
-}
+} & ApiBodyBytes
 
 export type ScenarioApiSummary = {
   count: number
@@ -291,6 +299,7 @@ export type ChannelFirstVisitRunMetrics = {
   authorsEndMs: number | null
   authorLag: number | null
   apiCalls: ScenarioApiCall[]
+  timelineAndAuthorsBodyBytes?: ApiBodyBytes
 }
 
 export type ChannelFirstVisitCellSummary = {
@@ -314,6 +323,7 @@ export type ChannelFirstVisitCellSummary = {
   authorLagP90: number | null
   targetChannelMatchedCount: number
   apiByPath: Record<string, ScenarioApiSummary>
+  apiBodyBytes: FirstVisitBodyByteSummary
 }
 
 const ORG_B_CHANNEL_PATH_RE = new RegExp(
@@ -404,20 +414,14 @@ export function classifyChannelFirstVisitRun(
   options: ChannelFirstVisitOptions = {},
 ): ChannelFirstVisitRunMetrics {
   const requireAuthorLookup = options.requireAuthorLookup ?? true
-  const timelineCall = raw.apiCalls.find(
-    (c) =>
-      c.method === 'GET' &&
-      c.path === '/api/v1/orgs/{org}/channels/{channel}/timeline' &&
-      c.start >= 0,
-  )
+  const timelineCall = raw.apiCalls.find((c) => isFirstVisitTimelineCall(c) && c.start >= 0)
   const timelineEndMs = timelineCall ? Number((timelineCall.start + timelineCall.duration).toFixed(2)) : null
 
   const authorCalls =
     raw.firstNamedRowMs !== null
       ? raw.apiCalls.filter(
           (c) =>
-            c.method === 'POST' &&
-            c.path === '/api/v1/orgs/{org}/message-authors' &&
+            isFirstVisitMessageAuthorsCall(c) &&
             c.start >= 0 &&
             c.start < raw.firstNamedRowMs!,
         )
@@ -455,6 +459,7 @@ export function classifyChannelFirstVisitRun(
     authorsEndMs,
     authorLag,
     apiCalls: raw.apiCalls,
+    timelineAndAuthorsBodyBytes: totalFirstVisitBodyBytes(raw.apiCalls),
   }
 }
 
@@ -679,5 +684,6 @@ export function summarizeChannelFirstVisitCell(
     authorLagP90: authorLag?.p90 ?? null,
     targetChannelMatchedCount: valid.filter((r) => r.targetChannelMatched).length,
     apiByPath: summarizeApiCallsByPath(valid),
+    apiBodyBytes: summarizeFirstVisitBodyBytes(valid),
   }
 }

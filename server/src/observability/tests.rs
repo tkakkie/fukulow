@@ -449,8 +449,8 @@ async fn aggregates_have_fixed_cardinality_and_admission_flood_is_silent() {
         tokio::select! { _ = &mut reporter => unreachable!(), _ = tokio::time::sleep(Duration::from_millis(2)) => {} }
         let events = output.events();
         assert!(!output.text().contains("secret-correlation"));
-        assert_eq!(events.len(), 14);
-        assert_eq!(events[0]["fields"]["admission_rejections"], 130_000);
+        assert_eq!(events.len(), 19);
+        assert_eq!(events[0]["fields"]["admission_rejections"], 180_000);
         assert_eq!(events[0]["fields"]["close_1011"], 1);
         assert_eq!(events[0]["fields"]["close_4008"], 1);
         assert_eq!(events[0]["fields"]["close_other"], 65_530);

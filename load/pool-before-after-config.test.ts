@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { allowanceSeconds, generatorConfig } from './pool-before-after-config.ts';
+import { assertGeneratorVuCap, deriveVuCap, generatorConfig, generatorMetadata, generatorSocketOptions } from './pool-before-after-config.ts';
 
 test('no scenario preallocates fewer VUs than origin/main', () => {
   // Verified from origin/main:load/pool-before-after-load.ts for PR #570.
@@ -14,65 +14,71 @@ test('no scenario preallocates fewer VUs than origin/main', () => {
   }
 });
 
-test('every rate preallocates the startup allowance subject to unchanged caps', () => {
-  assert.equal(allowanceSeconds,3);
+test('the memory cap subtracts fixed RSS and floors the remaining budget', () => {
+  assert.equal(deriveVuCap(4096,128,1.5),2645);
+});
+
+test('every lane preallocates its full VU limit within timeout demand', () => {
   for (const smoke of [false,true]) for (const mixed of [false,true]) {
     const {lanes,scenarios} = generatorConfig(smoke,mixed);
     for (const lane of lanes) {
       const config = scenarios[lane.name];
-      const cap = lane.exec === 'send' ? 2000 : lane.exec === 'reads' ? 1000 : 100;
-      const previous = lane.exec === 'send' ? 100 : lane.exec === 'reads' ? 50 : 10;
-      assert.equal(config.preAllocatedVUs,Math.min(cap,Math.max(previous,Math.ceil(lane.rate*allowanceSeconds))));
-      assert.equal(config.maxVUs,cap);
-      assert.ok(config.preAllocatedVUs <= cap);
-      // A three-second allowance cannot fit at every rate under the old caps.
-      // Where capped, assert the effective allowance instead of claiming 3 s.
-      assert.ok(config.preAllocatedVUs >= lane.rate*Math.min(allowanceSeconds,cap/lane.rate));
+      assert.ok(config.maxVUs <= lane.rate*11);
+      assert.equal(config.preAllocatedVUs,config.maxVUs);
+      // The executor patch uses whole-nanosecond ticks. All fixed rates divide one second.
+      assert.equal(1_000_000_000%lane.rate,0);
     }
   }
-  // The diagnostic first-step send p99 was 2.48–2.73 s. Even three
-  // seconds of concurrent arrivals must fit without allocating another VU.
-  assert.ok(generatorConfig(false,true).scenarios.step_1_send.preAllocatedVUs >= 250*3);
-  assert.deepEqual([250,500,1000,2000].map((_,i)=>generatorConfig(false,true).scenarios[`step_${i+1}_send`].preAllocatedVUs),
-    [750,1500,2000,2000]);
+  const smokeSend = generatorConfig(true,false).scenarios;
+  assert.equal(smokeSend.step_1_send.maxVUs,550);
 });
 
-type Scenarios = ReturnType<typeof generatorConfig>['scenarios'];
+test('the mixed step splits its cap proportionally after reserving the continuous reader', () => {
+  const {vuCap,send,mixed} = generatorMetadata(false);
+  assert.deepEqual(mixed.reader,send.reader);
+  assert.equal(mixed.reader.preAllocatedVUs,22);
+  assert.equal(mixed.reader.maxVUs,22);
+  const available = vuCap - 22;
+  const shares = [mixed.step_4_send.maxVUs,mixed.step_4_reads.maxVUs,mixed.step_4_signin.maxVUs];
+  assert.equal(shares.reduce((sum,share) => sum + share,0),available);
+  const ideal = [2000,500,20].map(rate => rate * available / 2520);
+  assert.ok(shares.every((share,index) => Math.abs(share - ideal[index]) < 1));
+  assert.deepEqual(shares,[3456,864,34]);
+  assert.equal(send.step_1_send.maxVUs,2750);
+  assert.equal(send.step_4_send.maxVUs,available);
+});
 
-// Compute the planned peak over duration + gracefulStop, processing equal-time
-// events in scenario order (startTime, then name). This does not assert when
-// k6 actually initializes or releases VUs at a step boundary.
-function peakPlannedVUs(scenarios:Scenarios) {
-  const ordered = Object.entries(scenarios).sort(([an,a],[bn,b])=>
-    parseFloat(a.startTime)-parseFloat(b.startTime) || an.localeCompare(bn));
-  const events = ordered.flatMap(([,s],order)=>[
-    {time:parseFloat(s.startTime),delta:s.preAllocatedVUs,order},
-    {time:parseFloat(s.startTime)+parseFloat(s.duration)+parseFloat(s.gracefulStop),delta:-s.preAllocatedVUs,order},
-  ]).sort((a,b)=>a.time-b.time || a.order-b.order);
-  let current=0,peak=0;
-  for (const event of events) { current+=event.delta;peak=Math.max(peak,current); }
-  assert.equal(current,0);
-  return peak;
-}
-
-test('peak initialized VUs are bounded for smoke/formal send/mixed execution plans', () => {
-  for (const smoke of [true,false]) for (const mixed of [false,true]) {
-    const {scenarios} = generatorConfig(smoke,mixed);
-    const fullCaps = Object.fromEntries(Object.entries(scenarios).map(([name,s])=>[name,{...s,preAllocatedVUs:s.maxVUs}]));
-    const original = Object.fromEntries(Object.entries(scenarios).map(([name,s])=>[name,{...s,
-      preAllocatedVUs:s.exec==='send'?100:s.exec==='reads'?50:10}]));
-    assert.equal(peakPlannedVUs(original),mixed ? 100+50+10+10 : 100+10);
-    assert.equal(peakPlannedVUs(fullCaps),mixed ? 2000+1000+100+100 : 2000+100);
-    assert.equal(peakPlannedVUs(scenarios),smoke ? (mixed ? 150+1000+60+10 : 150+10) :
-      (mixed ? 2000+1000+60+10 : 2000+10));
+test('smoke and formal plans pass the concurrent maxVUs guard and fit the socket limits', () => {
+  for (const smoke of [true,false]) {
+    const {vuCap,send,mixed} = generatorMetadata(smoke);
+    assert.doesNotThrow(() => assertGeneratorVuCap(send,'send'));
+    assert.doesNotThrow(() => assertGeneratorVuCap(mixed,'mixed'));
+    assert.ok(vuCap<65536);
+    assert.ok(vuCap<65535-1024+1);
   }
+  assert.deepEqual(generatorSocketOptions,['--ulimit','nofile=65536:65536',
+    '--sysctl','net.ipv4.ip_local_port_range=1024 65535']);
 });
 
-test('peak calculation includes graceful-stop overlaps rather than only active arrivals', () => {
+test('the startup guard rejects maxVUs oversubscription during a graceful-stop overlap', () => {
   const {scenarios} = generatorConfig(false,false);
-  // Moving step 2 one second earlier creates a real overlap with step 1's drain.
-  scenarios.step_2_send.startTime='70s';
-  assert.equal(peakPlannedVUs(scenarios),750+1500+10);
+  // Moving step 4 one second earlier creates a real overlap with step 3's drain.
+  scenarios.step_4_send.startTime='212s';
+  assert.throws(() => assertGeneratorVuCap(scenarios,'send'),
+    /Generator send plan exceeds VU cap at 212s: concurrent maxVUs \d+ > \d+/);
+});
+
+test('generator metadata serializes the memory model, budget and actual per-scenario shares', () => {
+  const metadata = JSON.parse(JSON.stringify(generatorMetadata(false)));
+  assert.equal(metadata.budgetMiB,4096);
+  assert.equal(metadata.measuredFixedMiB,77.846);
+  assert.equal(metadata.measuredMiBPerVu,0.801198);
+  assert.equal(metadata.headroomMiB,512);
+  assert.equal(metadata.vuCap,4376);
+  assert.equal(metadata.vuCap,deriveVuCap(metadata.budgetMiB - metadata.headroomMiB,
+    metadata.measuredFixedMiB,metadata.measuredMiBPerVu));
+  assert.deepEqual(metadata.send,generatorConfig(false,false).scenarios);
+  assert.deepEqual(metadata.mixed,generatorConfig(false,true).scenarios);
 });
 
 test('measured schedules, drains, rates and executors remain unchanged with no warm-up', () => {

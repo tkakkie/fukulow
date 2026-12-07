@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execute, prepare } from '../d3r/engine.ts';
-import { begin, firstPosition, genericPlan, normalization, scopeContext, scopeSql, searchTimeout } from '../d3r/path.ts';
+import { begin, drivingCandidates, firstPosition, genericPlan, normalization, scopeContext, scopeSql,
+  searchTimeout } from '../d3r/path.ts';
 import { org } from '../seed.ts';
 import { hit, visible } from './arms.ts';
 import type { SyncSql } from './fixture.ts';
@@ -18,7 +19,8 @@ COMMIT;`);
   assert.equal(active, true);
   assert.equal(normalized, raw);
   assert.deepEqual([...scopes].sort(), visible);
-  const tx = {scopes, words: [raw], probe: raw.slice(0, 3), organization: org(1), rejection: null};
+  const words = [normalized];
+  const tx = {scopes, words, candidates: drivingCandidates(words), organization: org(1), rejection: null};
   const visiblePage = app(`${begin}
 ${scopeContext(1)}
 ${searchTimeout}

@@ -1,5 +1,5 @@
 import type { Activity } from './activity'
-import type { DisplayIdentity } from './api'
+import type { DisplayIdentity, StartupTimelineRequest } from './api'
 import type { InitialTimeline } from './initial-timeline'
 import { createSync, timelineApi, type SyncOptions } from './sync'
 import { createTopics, topicsApi, type TopicsApi } from './topics'
@@ -11,7 +11,9 @@ export function createTopicSync(options: SyncOptions & {
   isDm?(channel: string): boolean
   isKnownOrdinary?(channel: string): boolean
   initialTimeline?: InitialTimeline
+  startupBootstrap?(): StartupTimelineRequest
   onTimelineAuthors?(identities: DisplayIdentity[]): void
+  onInitialReadPosition?(channel: string, readSeq: number, asOfSeq: number): void
 }) {
   const transport = options.api ?? timelineApi(options.organizationId ?? '')
   const projected = new Set<string>()
@@ -34,7 +36,7 @@ export function createTopicSync(options: SyncOptions & {
   const topics = createTopics(sync, { api: options.topicsApi ?? topicsApi(options.organizationId ?? ''),
     requestTimeoutMs: options.requestTimeoutMs, activity: options.activity,
     initialTimeline: options.initialTimeline, isDm: options.isDm, isKnownOrdinary: options.isKnownOrdinary, channelAccess: options.channelAccess,
-    onTimelineAuthors: options.onTimelineAuthors })
+    startupBootstrap: options.startupBootstrap, onTimelineAuthors: options.onTimelineAuthors, onInitialReadPosition: options.onInitialReadPosition })
   function resolveDm(channel: string) {
     if (options.isDm?.(channel)) options.initialTimeline?.discard(channel)
     const c = sync.get().channels[channel]

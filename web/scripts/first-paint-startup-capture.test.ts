@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events'
+import { runInNewContext } from 'node:vm'
 import type { CDPSession, Page } from '@playwright/test'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { captureStartupNavigation } from './first-paint-startup-capture.ts'
@@ -6,26 +7,31 @@ import { scoreStartupNavigation } from './first-paint-startup-outcome.ts'
 import type { StartupFetch } from './first-paint-startup-path.ts'
 import type { ProxyEvidence, ProxyRequest, StartupFault } from './first-paint-startup-fault.ts'
 import type { StartupReadAbort } from './first-paint-startup-requests.ts'
+import { CHANNEL_READ_MARK, STARTUP_LIST_VISIBLE, STARTUP_SOCKET_READY, startupObservationScript, type StartupMark } from './first-paint-startup-observation.ts'
+import { TIMELINE_FALLBACK_OUTCOME, TIMELINE_FALLBACK_START, TIMELINE_GRACE_ARMED, TIMELINE_HEADERS, TIMELINE_LOSER_RETIRED,
+  type TimelineTag } from './first-paint-startup-timeline-evidence.ts'
+import { countTimelineStarts } from './first-paint-startup-criteria.ts'
 import type { ScreenSample } from './first-paint-startup-screen.ts'
 import { withScenarioProbeGlobals } from './first-paint-scenarios-test-helpers.ts'
-import { installFirstPaintProbe } from './first-paint.ts'
+import { installFirstPaintProbe } from './first-paint-probe.ts'
 
 vi.mock('node:fs/promises', () => ({ writeFile: vi.fn(async () => {}) }))
 vi.mock('node:timers/promises', () => ({
   setTimeout: (ms: number, value: unknown) => new Promise((resolve) => setTimeout(() => resolve(value), ms)),
 }))
 
-function request(read: string, method = 'GET', org = 'a') {
+function request(read: string, method = 'GET', org = 'a', headers = {}) {
   return {
     url: () => `https://example.test/api/v1/orgs/${org}/${read}`,
     method: () => method,
+    headers: () => headers,
     timing: () => ({ responseEnd: -1 }),
     failure: () => ({ errorText: 'net::ERR_FAILED' }),
     isNavigationRequest: () => false,
   }
 }
 
-async function fixture(makeEvidence?: (timeOrigin: number) => ProxyEvidence) {
+async function fixture(makeEvidence?: (timeOrigin: number) => ProxyEvidence, observationArm?: 'A′' | 'A″') {
   vi.useFakeTimers()
   const frame = {}
   const bindings = new Map()
@@ -46,7 +52,7 @@ async function fixture(makeEvidence?: (timeOrigin: number) => ProxyEvidence) {
   }) }
   const result = captureStartupNavigation({
     page: page as unknown as Page, cdp: cdp as unknown as CDPSession, url: 'https://example.test/',
-    output: '', screenshotPrefix: 'nav', run: 1, proxy, appliedProfile: null,
+    output: '', screenshotPrefix: 'nav', run: 1, proxy, appliedProfile: null, observationArm,
   })
   await vi.advanceTimersByTimeAsync(0)
   bindings.get('__fpStartupAssets')({ frame }, assets)
@@ -55,6 +61,7 @@ async function fixture(makeEvidence?: (timeOrigin: number) => ProxyEvidence) {
     observeFetch: (fetch: StartupFetch) => bindings.get('__fpStartupRead')({ frame }, 0, fetch),
     observeReadAbort: (abort: StartupReadAbort) => bindings.get('__fpStartupReadAbort')({ frame }, abort),
     markWasmInit: (ms: number) => bindings.get('__fpStartupWasmInit')({ frame }, ms),
+    marks: (entries: StartupMark[]) => bindings.get('__fpStartupMarks')({ frame }, entries),
     paint: (ms: number) => bindings.get('__fpStartupFcp')({ frame }, ms),
     sample: (atMs: number, state: ScreenSample['state'], timelineVisibleMs: number | null = null) =>
       bindings.get('__fpStartupSample')({ frame }, { timeOrigin, atMs, state, timelineVisibleMs }),
@@ -314,4 +321,129 @@ it.each([
       ? { validityFailures: ['browser_proxy_transport'], productOutcomes: [] }
       : { validityFailures: [], productOutcomes: ['never-reached', 'error'] },
   )
+})
+
+it('keeps first Timeline timing and request counts while capturing the completed A11 read after it', async () => {
+  const { page, result, sample, marks, beginTeardown } = await fixture(undefined, 'A′')
+  sample(0, 'loading')
+  await vi.advanceTimersByTimeAsync(100)
+  sample(100, 'timeline', 100)
+  await vi.advanceTimersByTimeAsync(200)
+  expect(beginTeardown).not.toHaveBeenCalled()
+  marks([
+    { name: STARTUP_LIST_VISIBLE, atMs: 250, id: null, reasons: [] },
+    { name: STARTUP_SOCKET_READY, atMs: 270, id: null, reasons: [] },
+    { name: CHANNEL_READ_MARK, atMs: 298, id: 'ch-1', reasons: ['reconcile'] },
+  ])
+  const channels = request('channels', 'GET', 'a', { 'x-fukulow-read-id': 'ch-1' })
+  page.emit('request', channels)
+  await vi.advanceTimersByTimeAsync(100)
+  expect(beginTeardown).not.toHaveBeenCalled()
+  page.emit('response', { request: () => channels, status: () => 200 })
+  page.emit('requestfinished', channels)
+  await vi.advanceTimersByTimeAsync(11_699)
+  expect(beginTeardown).not.toHaveBeenCalled()
+  marks([{ name: CHANNEL_READ_MARK, atMs: 12_099, id: 'ch-2', reasons: ['reconcile'] }])
+  page.emit('request', request('channels', 'GET', 'a', { 'x-fukulow-read-id': 'ch-2' }))
+  await vi.advanceTimersByTimeAsync(1)
+  expect(beginTeardown).toHaveBeenCalled()
+  expect(await result).toMatchObject({
+    timelineVisibleMs: 100, observationEndMs: 100, requestCountBeforeTimelineOrCap: 0,
+    observation: { cutoffMs: 12_100, listVisibleMs: 250, socketReadyMs: 270, reconcileEndMs: 400,
+      requests: [
+        { readId: 'ch-1', postReadyReconcile: true, endMs: 400 },
+        { readId: 'ch-2', postReadyReconcile: true, startMs: 12_099, endMs: null },
+      ] },
+  })
+})
+
+it('ends staged observation exactly twelve seconds after first Timeline when Ready remains absent', async () => {
+  const { result, sample, beginTeardown } = await fixture(undefined, 'A′')
+  sample(0, 'loading')
+  await vi.advanceTimersByTimeAsync(100)
+  sample(100, 'timeline', 100)
+  await vi.advanceTimersByTimeAsync(11_999)
+  expect(beginTeardown).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(1)
+  expect(await result).toMatchObject({ timelineVisibleMs: 100, observation: { cutoffMs: 12_100, socketReadyMs: null } })
+})
+
+it('joins coincident Timeline reads by ID across typed marks, browser aborts and out-of-order proxy entries', async () => {
+  const path = '/api/v1/orgs/a/initial-timeline'
+  const initial = { requestId: 'tl-1', endpoint: 'initial-timeline', reason: 'initial', attempt: 1 } as const
+  const grace = { requestId: 'tl-2', endpoint: 'initial-timeline', reason: 'headers-grace', attempt: 2 } as const
+  const { page, result, sample, marks, observeReadAbort, markWasmInit } = await fixture((timeOrigin) => ({
+    proxyRequests: [grace, initial].map((timeline, i) => ({
+      path, method: 'GET', upgrade: false, timeline, startAt: timeOrigin + 50, headersAt: i ? null : timeOrigin + 60,
+      bodyEndAt: i ? null : timeOrigin + 60, upstreamMs: i ? null : 3, endAt: timeOrigin + 60,
+      proxyMs: 10, status: i ? null : 200, outcome: i ? 'client-abort' : 'response', error: null,
+    })),
+    injections: [], heldRequests: 0, transportErrors: [],
+  }), 'A″')
+  const browserRequest = ({ requestId, reason, attempt }: TimelineTag) => ({
+    ...request('initial-timeline', 'GET', 'a', {
+      'x-fukulow-timeline-read-id': requestId, 'x-fukulow-timeline-read-attempt': String(attempt),
+      'x-fukulow-timeline-read-reason': reason,
+    }),
+    failure: () => ({ errorText: 'net::ERR_ABORTED' }),
+  })
+  const original = browserRequest(initial)
+  const second = browserRequest(grace)
+  sample(0, 'loading')
+  await vi.advanceTimersByTimeAsync(50)
+  page.emit('request', original)
+  page.emit('request', second)
+  await vi.advanceTimersByTimeAsync(10)
+  observeReadAbort({ path, method: 'GET', requestId: 'tl-1', atMs: 60 })
+  page.emit('requestfailed', original)
+  page.emit('response', { request: () => second, status: () => 200 })
+  page.emit('requestfinished', second)
+  marks([
+    { name: TIMELINE_GRACE_ARMED, atMs: 45, id: null, reasons: [], timeline: initial },
+    { name: TIMELINE_FALLBACK_START, atMs: 50, id: null, reasons: [], timeline: grace },
+    { name: TIMELINE_HEADERS, atMs: 60, id: null, reasons: [], timeline: grace },
+    { name: TIMELINE_FALLBACK_OUTCOME, atMs: 60, id: null, reasons: [], timeline: { ...grace, outcome: 'authorized' } },
+    { name: TIMELINE_LOSER_RETIRED, atMs: 60, id: null, reasons: [], timeline: { ...initial, settled: false } },
+  ])
+  page.emit('request', request('channels/b/timeline'))
+  await vi.advanceTimersByTimeAsync(40)
+  sample(100, 'timeline', 100)
+  markWasmInit(140)
+  await vi.advanceTimersByTimeAsync(12_000)
+  const run = await result
+  expect(run.transportErrors).toEqual([])
+  expect(run.observation).toMatchObject({ wasmInitResolvedMs: 140, requests: [
+    { timeline: initial, proxyRequestIndex: 1, abortedMs: 60, failedMs: 60, endMs: null },
+    { timeline: grace, proxyRequestIndex: 0, abortedMs: null, headersMs: 60, endMs: 60 },
+    { timeline: null },
+  ], marks: [
+    { timeline: initial }, { timeline: grace }, { timeline: grace },
+    { timeline: { outcome: 'authorized' } }, { timeline: { settled: false } },
+  ] })
+  expect(countTimelineStarts(run.observation!)).toEqual({ initialTimelineStarts: 2, graceTimelineStarts: 1,
+    generationTimelineStarts: 0, ordinaryTimelineStarts: 1, untaggedOrdinaryTimelineStarts: 1 })
+})
+
+it('keeps allowlisted Timeline mark details through the injected observer', () => {
+  const emit = vi.fn(async () => {})
+  const scope = { __fpStartupMarks: emit, top: {} }
+  scope.top = scope
+  const detail = { requestId: 'tl-2', endpoint: 'initial-timeline', reason: 'headers-grace', attempt: 2 }
+  runInNewContext(startupObservationScript('A″'), {
+    window: scope,
+    PerformanceObserver: class {
+      constructor(callback: (entries: { getEntries(): unknown[] }) => void) {
+        callback({ getEntries: () => [
+          { name: TIMELINE_FALLBACK_OUTCOME, startTime: 10, detail: { ...detail, outcome: 503, ignored: 'secret' } },
+          { name: TIMELINE_LOSER_RETIRED, startTime: 15, detail: { ...detail, settled: false } },
+          { name: 'unrelated', startTime: 16 },
+        ] })
+      }
+      observe() {}
+    },
+  })
+  expect(emit).toHaveBeenCalledExactlyOnceWith([
+    { name: TIMELINE_FALLBACK_OUTCOME, atMs: 10, id: null, reasons: [], timeline: { ...detail, outcome: 503 } },
+    { name: TIMELINE_LOSER_RETIRED, atMs: 15, id: null, reasons: [], timeline: { ...detail, settled: false } },
+  ])
 })

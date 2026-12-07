@@ -61,6 +61,7 @@ impl Step<'_> {
             {
                 self.trim(id, limit);
             }
+            self.cap_reactions(id, limit);
         }
         let mut priority: Vec<_> = self
             .core
@@ -81,6 +82,9 @@ impl Step<'_> {
                 .is_some_and(|c| c.retained_count.unwrap_or(0) > remaining)
             {
                 self.trim(id, remaining);
+            }
+            if self.core.channel(id).is_some_and(|c| c.watched) {
+                self.cap_reactions(id, crate::TOTAL_MESSAGE_LIMIT);
             }
             remaining -= self
                 .core

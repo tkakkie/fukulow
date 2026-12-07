@@ -9,11 +9,11 @@ import { deferred, flush, http, msg, ok, row, summary, unreadClient } from './un
 const history_generation = '00000000-0000-4000-8000-000000000515'
 const scope = { channel: 'A', topicId: 'T' }
 const read = (as_of_seq: number, position = 0, count = 3) => ({
-  history_generation, as_of_seq, topic: { ...summary('T', 3, position, count), mention_unread_count: count },
+  history_generation, as_of_seq, observed_seq: as_of_seq, topic: { ...summary('T', 3, position, count), mention_unread_count: count },
 })
 const page = (asOfSeq: number, position = 0, count = 3) => {
   const { topic } = read(asOfSeq, position, count)
-  return ok({ history_generation, as_of_seq: asOfSeq, topics: [topic], has_more: false })
+  return ok({ history_generation, as_of_seq: asOfSeq, observed_seq: asOfSeq, topics: [topic], has_more: false })
 }
 const hidden = { unreadCount: null, mentionUnreadCount: null }
 
@@ -99,9 +99,9 @@ async function sharedVisit(cached = true) {
     channelsApi: { listChannels: async () => lists, createChannel: async () => http(400) },
     topicsApi: {
       getTopicSummary, listTopics,
-      listTimeline: async () => ok({ authors: { identities: [] }, history_generation, as_of_seq: 3, has_more: false,
+      listTimeline: async () => ok({ authors: { identities: [] }, history_generation, as_of_seq: 3, observed_seq: 3, has_more: false,
         items: cached ? [{ kind: 'topic', topic: read(3).topic }] : [] }),
-      listTopicMessages: async () => ok({ history_generation, as_of_seq: 3, messages: [1, 2, 3].map(seq => msg(seq, 'T')), has_more: false }),
+      listTopicMessages: async () => ok({ history_generation, as_of_seq: 3, observed_seq: 3, messages: [1, 2, 3].map(seq => msg(seq, 'T')), has_more: false }),
     },
     sync: { random: () => 0,
       connect(handlers) { socket = handlers; return { send() {}, close() {} } },

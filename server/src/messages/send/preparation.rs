@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use super::super::{
     MessageError, SendMessageRequest,
-    admission::{Permit, SendLane},
+    admission::{SendLane, SendPermit},
     mentions,
     search::extractor::{Terms, normalize},
 };
@@ -30,11 +30,10 @@ const WORKERS: usize = 2;
 // Charge 2 MiB per retained set. Mapping, decomposition, stable sort scratch,
 // composition and UTF-8 output each take <=288,000 bytes, then window emission
 // needs only the output plus offsets. Eight tickets bound this stage to 16 MiB.
-// A global permit then accounts for each of up to eight admitted sets. Allow
+// A global permit accounts for each of up to W admitted sets (four by default). Allow
 // 10 MiB each through INSERT for the compact set, transient array borrows (up
 // to 2,303,952 bytes on 64-bit) and SQLx's argument/write buffers (array data
-// <=2,303,972 bytes, before capacity rounding). The active budget is 96 MiB
-// (100,663,296 bytes),
+// <=2,303,972 bytes, before capacity rounding). The default active budget is 56 MiB,
 // excluding original request buffers, allocator overhead and idle driver caches.
 const RETAINED: usize = 8;
 
@@ -71,7 +70,7 @@ pub(super) struct PreparedSend {
 }
 
 impl Prepared {
-    pub(super) async fn admit(self) -> Result<(Permit, PreparedSend), MessageError> {
+    pub(super) async fn admit(self) -> Result<(SendPermit, PreparedSend), MessageError> {
         let permit = self.retained.lane.admit().await?;
         // The global send permit now bounds this set until the term INSERT.
         drop(self.retained.memory);

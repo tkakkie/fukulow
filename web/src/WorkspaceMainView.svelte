@@ -1,5 +1,6 @@
 <script lang="ts">
-  import type { Channel, DmDiscovery, Member, Message, SearchHit } from './api'
+  import type { Channel, DmDiscovery, Member, Message, ReactionEmoji, SearchHit } from './api'
+  import type { ReactionsAdapter } from './reactions.svelte'
   import DmSendStatus from './DmSendStatus.svelte'
   import { formatAriaLabelWithShortcut } from './keymap-format'
   import type { MentionName } from './mentions'
@@ -14,6 +15,7 @@
   import TopicView from './TopicView.svelte'
   import type { UnreadAdapter } from './unread.svelte'
   import Button from './ui/Button.svelte'
+  import ChannelUnavailableBanner from './ui/ChannelUnavailableBanner.svelte'
   import EmptyState from './ui/EmptyState.svelte'
   import OrganizationUnavailableBanner from './ui/OrganizationUnavailableBanner.svelte'
   import Skeleton from './ui/Skeleton.svelte'
@@ -24,6 +26,7 @@
     searchOpen = false,
     searchDisabled = false,
     selected,
+    awaitingDmIdentity = false,
     conversationName = '',
     currentChannel = null,
     currentLive = false,
@@ -32,6 +35,7 @@
     currentProjection = null,
     currentReplies = null,
     currentUnread = null,
+    reactions = null,
     activeTopicId = null,
     resolvedTopicName = '',
     topicStatus = 'idle',
@@ -44,6 +48,8 @@
     selectedArchived = false,
     archiveStatePending = false,
     sendDisabled = false,
+    reactionAddDisabled,
+    reactionRemoveDisabled,
     organizationUnavailable = false,
     reconnecting = false,
     channelListStatus,
@@ -74,6 +80,8 @@
     onmentionrequest,
     onopentopic,
     onopenreplies,
+    onopenreactors,
+    onopenreactionpicker,
     onretrytopicmeta,
     ongoToChannelList,
     onrecheckmembership,
@@ -84,6 +92,7 @@
     searchOpen?: boolean
     searchDisabled?: boolean
     selected?: Channel | DmDiscovery
+    awaitingDmIdentity?: boolean
     conversationName?: string
     currentChannel?: ChannelSync | null
     currentLive?: boolean
@@ -92,6 +101,7 @@
     currentProjection?: TopicsAdapter | null
     currentReplies?: RepliesAdapter | null
     currentUnread?: UnreadAdapter | null
+    reactions?: ReactionsAdapter | null
     activeTopicId?: string | null
     resolvedTopicName?: string
     topicStatus?: 'idle' | 'loading' | 'ready' | 'unavailable' | 'error'
@@ -104,6 +114,8 @@
     selectedArchived?: boolean
     archiveStatePending?: boolean
     sendDisabled?: boolean
+    reactionAddDisabled?: boolean
+    reactionRemoveDisabled?: boolean
     organizationUnavailable?: boolean
     reconnecting?: boolean
     channelListStatus: 'loading' | 'ready' | 'error'
@@ -134,6 +146,8 @@
     onmentionrequest?: () => void
     onopentopic?: (topicId: string) => void
     onopenreplies?: (message: Message, opener?: HTMLElement | null) => void
+    onopenreactors?: (channelId: string, message: Message, emoji: ReactionEmoji, opener?: HTMLElement | null) => void
+    onopenreactionpicker?: (channelId: string, message: Message, opener?: HTMLElement | null) => void
     onretrytopicmeta?: () => void
     ongoToChannelList?: () => void
     onrecheckmembership?: () => void
@@ -195,6 +209,8 @@
           </h1>
         {:else if organizationUnavailable}
           <h1 class="main-card__title">{organizationName ?? 'fukulow'}</h1>
+        {:else if awaitingDmIdentity}
+          <h1 class="main-card__title">ダイレクトメッセージ</h1>
         {:else if channelListStatus === 'ready'}
           <h1 class="main-card__title">チャンネル</h1>
         {:else}
@@ -261,6 +277,7 @@
             topics={currentTopics}
             replies={currentReplies}
             unread={currentUnread}
+            {reactions}
             channelId={selected.id}
             topicId={activeTopicId}
             topicName={resolvedTopicName}
@@ -271,6 +288,8 @@
             {awaitingInitialSenders}
             {organizationUnavailable}
             {sendDisabled}
+            reactionAddDisabled={reactionAddDisabled ?? sendDisabled}
+            reactionRemoveDisabled={reactionRemoveDisabled ?? (selectedArchived || archiveStatePending)}
             {reconnecting}
             {resolveSenderName}
             {resolveMentionName}
@@ -278,6 +297,8 @@
             {onmentionrequest}
             bind:composerRef={composerRef}
             {onopenreplies}
+            {onopenreactors}
+            {onopenreactionpicker}
             {onretrytopicmeta}
             {ongoToChannelList}
             {onrecheckmembership}
@@ -294,8 +315,12 @@
             projection={currentProjection}
             replies={currentReplies}
             unread={currentUnread}
+            {reactions}
             channelId={selected.id}
+            archived={selectedArchived}
             {sendDisabled}
+            reactionAddDisabled={reactionAddDisabled ?? sendDisabled}
+            reactionRemoveDisabled={reactionRemoveDisabled ?? (selectedArchived || archiveStatePending)}
             {search}
             {selfId}
             viewSelected={mainViewSelected}
@@ -310,6 +335,8 @@
             bind:topicInputRef={topicInputRef}
             {onopentopic}
             {onopenreplies}
+            {onopenreactors}
+            {onopenreactionpicker}
             {ongoToChannelList}
             {onrecheckmembership}
             {onswitchorganization}
@@ -323,7 +350,11 @@
   <div class="main-card__empty">
     <OrganizationUnavailableBanner {onrecheckmembership} {onswitchorganization} />
   </div>
-{:else if channelListStatus === 'ready'}
+{:else if awaitingDmIdentity && currentTimelineUnavailable}
+  <div class="main-card__empty">
+    <ChannelUnavailableBanner {ongoToChannelList} />
+  </div>
+{:else if channelListStatus === 'ready' && !awaitingDmIdentity}
   <div class="main-card__empty">
     <EmptyState
       title="チャンネルがありません。"

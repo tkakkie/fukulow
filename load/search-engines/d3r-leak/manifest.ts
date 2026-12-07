@@ -13,11 +13,11 @@ import { bootstrap } from './samples.ts';
 
 export const root = fileURLToPath(new URL('../../../', import.meta.url));
 export const schemaCommit = '66e6e266477b1a860358b1d735ad271e7d4f6489';
-// #287 records the Edit term diff.
-export const manifestFile = 'load/search-engines/manifest-d3r-leak-v36.json';
+// #629 PR 4 records the Reactor page migration while retaining the pinned schema.
+export const manifestFile = 'load/search-engines/manifest-d3r-leak-v44.json';
 const d3rManifest = 'load/search-engines/manifest-v18.json';
 const harness = 'load/search-engines/d3r-leak';
-const smokeCandidates = [32, 128, 512];
+const smokeCandidates = [32, 128, 512, 1_024, 2_048];
 export const initialSeed = 689_202_610;
 
 export const base = JSON.parse(readSource(d3rManifest)).frozen as {
@@ -32,6 +32,7 @@ export const freeze = {formal, smoke, rehearsal, bootstrap, smokeCandidates, ini
 export function snapshot(positiveK: number | null) {
   const inputs = [...base.sourceHashes.map(s => s.path), ...Object.values(sources),
     d3rManifest, 'load/search-engines/d3r/manifest.ts',
+    'server/migrations/202612050002_reactor_pages.sql',
     'load/launcher/launcher.ts', 'load/launcher/host-busy.ts', 'load/harness-core/frequency-container-args.ts',
     'load/harness-core/frequency-layout.ts', 'load/harness-core/cpusets.ts',
     'load/sql-probes/519-unread-counts/frequency-containers.ts',
@@ -39,7 +40,7 @@ export function snapshot(positiveK: number | null) {
     ...readdirSync(new URL('.', import.meta.url)).filter(file => file.endsWith('.ts') && !file.endsWith('.test.ts'))
       .map(file => `${harness}/${file}`),
   ];
-  return {version: 36, schemaCommit, postgres: {image: base.image, settings, removedSettings}, freeze,
+  return {version: 44, schemaCommit, postgres: {image: base.image, settings, removedSettings}, freeze,
     reviewedAssignments, positiveK,
     migrations: base.migrations, node: base.node,
     sourceHashes: [...new Set(inputs)].sort().map(path => ({path, sha256: hash(readSource(path))}))};

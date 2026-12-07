@@ -7,7 +7,7 @@
   import { BREAKPOINT_QUERIES, resolveViewportClass, type ViewportClass } from './breakpoints'
   import type { MentionName } from './mentions'
   import { senderName } from './authors'
-  import type { Channel, ChannelVisibility, DmDiscovery, Identity, Message, SearchHit } from './api'
+  import type { Channel, ChannelVisibility, DmDiscovery, Identity, Message, ReactionEmoji, SearchHit } from './api'
   import type { ChannelCreationBlocked } from './channel-creation'
   import Logo from './Logo.svelte'
   import type { Organization } from './api-schema.d.ts'
@@ -17,17 +17,19 @@
   import { detectPlatform } from './keymap'
   import { formatAriaLabelWithShortcut } from './keymap-format'
   import ShortcutListDialog from './ShortcutListDialog.svelte'
+  import { focusAfterPanelClose } from './dialog-focus'
   import {
-    createTopicSummaryFocusController,
-    focusAfterPanelClose,
     focusIfVisible,
     focusTarget,
     resolveChannelListNavigation,
-    resolveMainTimelineFocusStatus,
     resolveSkipLinkTargetId,
     type FocusableTarget,
     type SkipLinkTargetId,
   } from './focus-management'
+  import {
+    createTopicSummaryFocusController,
+    resolveMainTimelineFocusStatus,
+  } from './topic-summary-focus'
   import type { membersAdapter } from './members.svelte'
   import type { SearchTarget } from './search'
   import type { SearchSource } from './search-source'
@@ -54,6 +56,8 @@
   } from './workspace-routing'
   import Button from './ui/Button.svelte'
   import Panel from './ui/Panel.svelte'
+  import ReactionPickerDialog from './ui/ReactionPickerDialog.svelte'
+  import ReactorListDialog from './ui/ReactorListDialog.svelte'
 
   // The session's controllers outlive this component: unmounting it never closes the connection.
   let {
@@ -106,24 +110,37 @@
   const sectionsState = $derived(session.sections?.state)
   const dmState = $derived(session.dms?.state)
   const channelListStatus = $derived(s.status)
+  const startupPending = $derived(s.startupPending)
   const currentOrganizationId = $derived(selectedOrganizationId || organization?.organization.organization_id || '')
   const workspace = createWorkspaceController()
   const lifetimes = workspaceLifetimesAdapter()
   const replies = workspaceRepliesAdapter()
   const nav = navigationAdapter(() => navigation)
   const route = $derived(nav.state.target)
-  const routeChannelId = $derived(route?.organizationId === currentOrganizationId ? route.channelId : s.selectedId)
-  const selected = $derived<Channel | DmDiscovery | undefined>(dmState?.rows.find(row => row.identity.id === routeChannelId)?.identity ?? s.channels.find((c) => c.id === routeChannelId) ?? (s.openChannel?.id === routeChannelId ? s.openChannel : undefined) ?? s.archivedList?.channels.find((c) => c.id === routeChannelId) ?? (routeChannelId ? {
-    id: routeChannelId, kind: 'channel', archived: false, name: 'チャンネル', visibility: 'public',
-    capabilities: { can_add_members: { allowed: false }, can_remove_members: { allowed: false }, can_manage_managers: { allowed: false }, can_leave: { allowed: false }, can_rename: { allowed: false }, can_archive: { allowed: false } },
-  } : undefined))
+  const routeChannelId = $derived(workspace.channelForRoute(s, route, currentOrganizationId))
+  const startupHeader = $derived(s.startupChannel?.channel_id === routeChannelId ? s.startupChannel?.channel : undefined)
+  const selectedDm = $derived(dmState?.rows.find(row => row.identity.id === routeChannelId)?.identity)
+  const awaitingDmIdentity = $derived(startupHeader?.kind === 'dm' && !selectedDm)
+  const selected = $derived.by<Channel | DmDiscovery | undefined>(() => {
+    if (awaitingDmIdentity) return
+    return selectedDm ?? s.channels.find(c => c.id === routeChannelId)
+      ?? (s.openChannel?.id === routeChannelId ? s.openChannel : undefined)
+      ?? s.archivedList?.channels.find(c => c.id === routeChannelId)
+      ?? (routeChannelId ? {
+        id: routeChannelId, kind: 'channel', archived: startupHeader?.archived ?? false,
+        name: startupHeader?.name ?? 'チャンネル', visibility: 'public',
+        capabilities: { can_add_members: { allowed: false }, can_remove_members: { allowed: false }, can_manage_managers: { allowed: false }, can_leave: { allowed: false }, can_rename: { allowed: false }, can_archive: { allowed: false } },
+      } : undefined)
+  })
   const conversationName = $derived(selected?.kind === 'dm' ? selected.peer.name : selected?.name ?? '')
   const dmLapsed = $derived(selected?.kind === 'dm' && dmState?.sendBlocks[selected.id] === 'dm_peer_access_lapsed')
   const dmSendDisabled = $derived(selected?.kind === 'dm' && (!selected.peer.active || Boolean(dmState?.sendBlocks[selected.id])))
   const selectedArchived = $derived(selected?.kind === 'channel' && (selected.archived || channels.isArchived(selected.id)))
   const archiveStatePending = $derived(s.openChannelPending && s.openChannel?.id === selected?.id)
   const sendDisabled = $derived(dmSendDisabled || selectedArchived || archiveStatePending)
-  const currentChannel = $derived(selected ? session.sync.channel(selected.id) : null)
+  const reactionAddDisabled = $derived(sendDisabled)
+  const reactionRemoveDisabled = $derived(selectedArchived || archiveStatePending)
+  const currentChannel = $derived(routeChannelId ? session.sync.channel(routeChannelId) : null)
   const currentTimeline = $derived(currentChannel ? currentChannel.timeline : null)
   const currentLive = $derived(currentChannel ? currentChannel.live : false)
   const currentTopics = $derived(selected?.kind === 'channel' ? session.topics(selected.id) : null)
@@ -206,9 +223,72 @@
   let paletteOpen = $state(false)
   let paletteReturnFocusTarget = $state<FocusableTarget | null>(null)
   let shortcutListOpen = $state(false)
+  let reactionPickerTarget = $state<{ channelId: string; messageId: string } | null>(null)
+  const reactorListState = $derived(session.reactorList?.state ?? null)
+  // A primitive, so Dialog's open effect does not re-run (and close the native dialog) on every page load.
+  const reactorListOpen = $derived(reactorListState?.open ?? false)
+
+  function resolveWorkspaceMessage(channelId: string, messageId: string): Message | null {
+    if (selected?.id !== channelId) return null
+    const fromTimeline = currentTimeline?.messages.find(m => m.id === messageId)
+    if (fromTimeline) return fromTimeline
+    if (currentProjectionState) {
+      for (const line of currentProjectionState.lines) {
+        if (line.kind === 'message' && line.message.id === messageId) return line.message
+      }
+    }
+    if (route?.topicId && currentTopicsState) {
+      const fromTopic = currentTopicsState.topic(route.topicId).messages.find(m => m.id === messageId)
+      if (fromTopic) return fromTopic
+    }
+    if (currentRepliesState) {
+      const fromReply = currentRepliesState.messages.find(m => m.id === messageId)
+      if (fromReply) return fromReply
+      if (currentRepliesState.anchor?.id === messageId) return currentRepliesState.anchor
+    }
+    if (searchView?.messages) {
+      const fromSearch = searchView.messages.find(m => m.id === messageId)
+      if (fromSearch) return fromSearch
+    }
+    if (searchView?.lines) {
+      for (const line of searchView.lines) {
+        if (line.kind === 'message' && line.message.id === messageId) return line.message
+      }
+    }
+    return null
+  }
+
+  const resolvedPickerMessage = $derived(
+    reactionPickerTarget ? resolveWorkspaceMessage(reactionPickerTarget.channelId, reactionPickerTarget.messageId) : null,
+  )
+
+  function handleOpenReactors(channelId: string, message: Message, emoji: ReactionEmoji) {
+    void session.reactorList?.open(channelId, message.id, emoji)
+  }
+
+  function handleOpenReactionPicker(channelId: string, message: Message) {
+    if (!session.reactions?.writesEnabled || reactionAddDisabled || message.deleted) return
+    reactionPickerTarget = { channelId, messageId: message.id }
+  }
+
+  $effect(() => {
+    void selected?.id
+    void organizationUnavailable
+    session.reactorList?.close()
+    reactionPickerTarget = null
+  })
+
+  $effect(() => {
+    if (
+      reactionPickerTarget &&
+      (!resolvedPickerMessage || resolvedPickerMessage.deleted || reactionAddDisabled || currentTimeline?.status === 'unavailable')
+    ) {
+      reactionPickerTarget = null
+    }
+  })
   let collapsedSections = $state<Record<string, boolean>>({})
   const keymapPlatform = detectPlatform()
-  const panelOpen = $derived(!!route?.panel)
+  const panelOpen = $derived(!awaitingDmIdentity && !!route?.panel)
   const activePanelTab = $derived(parsePanelTab(route?.panel))
   $effect(() => {
     workspace.syncDmPanel(selected?.kind, () => route?.panel, nav.navigate)
@@ -249,7 +329,7 @@
   }))
   const searchState = $derived(searchModel?.state)
   const searchOpen = $derived(Boolean(searchState?.open && !organizationUnavailable))
-  const effectiveMobileLevel = $derived(resolveMobileLevel(route, () => searchOpen))
+  const effectiveMobileLevel = $derived(awaitingDmIdentity ? 'view' : resolveMobileLevel(route, () => searchOpen))
   const mainViewSelected = $derived(
     !isPhone || effectiveMobileLevel === 'view',
   )
@@ -435,6 +515,11 @@
   })
 
   $effect(() => {
+    workspace.observeListDisplay(s, Boolean(sectionsState && sectionsState.generation === undefined &&
+      !sectionsState.reconnecting && !sectionsState.error))
+  })
+
+  $effect(() => {
     workspace.initialize(s.status, () => currentOrganizationId, () => isPhone ? null : s.selectedId, nav.initialize)
   })
 
@@ -443,9 +528,11 @@
       channelListStatus,
       () => route,
       () => currentOrganizationId,
-      // Follow URL changes without reselecting the old Channel during creation.
+      // Follow URL changes only. A read of `s` here would rerun on every Channel state change and undo a
+      // selection (a created Channel, an opened DM) before it reaches the URL.
       () => untrack(() => s.selectedId),
       channelId => channels.selectHint(channelId),
+      startupPending,
     )
   })
 
@@ -605,7 +692,7 @@
   $effect(() => {
     announcements.syncView({
       selected,
-      isChannelListLoading: () => s.status === 'loading',
+      isChannelListLoading: () => s.status === 'loading' && !startupHeader,
       topicId: () => route?.topicId,
       topicName: () => resolvedTopicName,
       isTopicLoading: () => session.navigationTargets?.state.topic.status === 'loading',
@@ -716,7 +803,7 @@
   }
 
   function openPanel() {
-    if (selected?.kind === 'dm') return
+    if (awaitingDmIdentity || selected?.kind === 'dm') return
     const active = typeof document !== 'undefined' ? document.activeElement : null
     const opener = searchOpen
       ? (active instanceof HTMLElement && active !== document.body && active !== document.documentElement
@@ -1069,6 +1156,7 @@
       {searchOpen}
       searchDisabled={organizationUnavailable || !currentOrganizationId}
       {selected}
+      {awaitingDmIdentity}
       {conversationName}
       {currentChannel}
       {currentLive}
@@ -1077,6 +1165,7 @@
       {currentProjection}
       {currentReplies}
       {currentUnread}
+      reactions={session.reactions ?? null}
       activeTopicId={route?.topicId ?? null}
       {resolvedTopicName}
       topicStatus={session.navigationTargets?.state.topic.status ?? 'idle'}
@@ -1089,6 +1178,8 @@
       {selectedArchived}
       {archiveStatePending}
       {sendDisabled}
+      {reactionAddDisabled}
+      {reactionRemoveDisabled}
       {organizationUnavailable}
       reconnecting={announcementView.reconnecting}
       channelListStatus={s.status}
@@ -1121,6 +1212,8 @@
       onmentionrequest={() => { void members?.load() }}
       onopentopic={handleSelectTopic}
       onopenreplies={handleOpenReplies}
+      onopenreactors={session.reactorList ? handleOpenReactors : undefined}
+      onopenreactionpicker={session.reactions?.writesEnabled ? handleOpenReactionPicker : undefined}
       onretrytopicmeta={() => {
         if (route) void session.navigationTargets?.load(route, true)
       }}
@@ -1156,6 +1249,7 @@
           {currentTopics}
           {currentReplies}
           {currentUnread}
+          reactions={session.reactions ?? null}
           {channelMemberModel}
           moveChain={session.moveChain}
           activeTopicId={route?.topicId ?? null}
@@ -1169,6 +1263,8 @@
           {organizationUnavailable}
           currentTimelineUnavailable={currentTimeline?.status === 'unavailable'}
           {sendDisabled}
+          {reactionAddDisabled}
+          {reactionRemoveDisabled}
           {selectedArchived}
           {archiveStatePending}
           members={members?.state.members ?? []}
@@ -1178,6 +1274,8 @@
           {onannounce}
           onmentionrequest={() => { void members?.load() }}
           onopenreplies={handleOpenReplies}
+          onopenreactors={session.reactorList ? handleOpenReactors : undefined}
+          onopenreactionpicker={session.reactions?.writesEnabled ? handleOpenReactionPicker : undefined}
           onretrytarget={() => {
             if (searchReply) void session.searchAnchor?.retry()
             else if (route) void session.navigationTargets?.load(route, true)
@@ -1213,6 +1311,38 @@
     returnFocusFallback={mainComposerRef}
     onclose={() => { shortcutListOpen = false }}
   />
+  {#if session.reactorList && reactorListState}
+    <ReactorListDialog
+      open={reactorListOpen}
+      emoji={reactorListState.emoji}
+      members={reactorListState.members}
+      hasMore={reactorListState.nextCursor !== null}
+      loading={reactorListState.loading}
+      error={reactorListState.error}
+      retryable={reactorListState.retryable}
+      returnFocusFallback={mainComposerRef}
+      onloadmore={() => { void session.reactorList?.loadMore() }}
+      onretry={() => { void session.reactorList?.retry() }}
+      onclose={() => { session.reactorList?.close() }}
+    />
+  {/if}
+  {#if session.reactions?.writesEnabled}
+    <ReactionPickerDialog
+      open={reactionPickerTarget !== null && resolvedPickerMessage !== null && !resolvedPickerMessage.deleted && !reactionAddDisabled}
+      currentReactions={reactionPickerTarget && resolvedPickerMessage
+        ? session.reactions.displayReactions(reactionPickerTarget.channelId, resolvedPickerMessage)
+        : []}
+      returnFocusFallback={mainComposerRef}
+      onselect={(emoji) => {
+        const target = reactionPickerTarget
+        const current = target ? resolveWorkspaceMessage(target.channelId, target.messageId) : null
+        if (target && current && !current.deleted && !reactionAddDisabled) {
+          session.reactions?.toggle(target.channelId, current, emoji)
+        }
+      }}
+      onclose={() => { reactionPickerTarget = null }}
+    />
+  {/if}
 </div>
 
 <style>

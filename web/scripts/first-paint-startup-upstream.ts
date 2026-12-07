@@ -40,6 +40,7 @@ export function startupUpstream(upstream: URL) {
         path: req.url, method: req.method, headers,
       })
     },
+    idleSockets: () => Object.values(agent.freeSockets).reduce((sum, sockets) => sum + (sockets?.length ?? 0), 0),
     close: () => agent.destroy(),
   }
 }

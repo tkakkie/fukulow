@@ -7,7 +7,7 @@ import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import { createGunzip } from 'node:zlib';
 import { command, docker, type Stack } from '../slice5/stack.ts';
-import { appEvidence, cgroupSample, dbEvidence, dbSampleIntervalMs, k6Evidence, parseDbSample, parseStatements, steadyCpuUsage,
+import { appDiagnosticEvents, appEvidence, cgroupSample, dbEvidence, dbSampleIntervalMs, k6Evidence, parseDbSample, parseStatements, steadyCpuUsage,
   statementGroupSql, type DbSample, type Organizations, type Window } from './diagnostic-evidence.ts';
 import { timestamp } from './diagnostic-stream.ts';
 import { diagnosticLabel } from './diagnostic-mode.ts';
@@ -166,7 +166,7 @@ export function retainedAppLog(log: string, anchor: ReturnType<typeof appLogAnch
     const prefixed = Number.isFinite(timestamp(line.slice(0, split)));
     const message = prefixed ? line.slice(split + 1) : line;
     return (!prefixed || !message.startsWith('{')) &&
-      /move_diag_|http_completed|truncat|error (?:from daemon|while reading)|error grabbing logs|corrupt/i.test(message);
+      (appDiagnosticEvents.test(message) || /truncat|error (?:from daemon|while reading)|error grabbing logs|corrupt/i.test(message));
   }).length;
   return { ...appEvidence(body.join('\n'), organizations, window), anchorRetained, truncationSigns };
 }

@@ -11,6 +11,7 @@ import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { git, oldProbe, prepareOldProbe } from './reconnect-212/backport.ts';
+import { firstParentCommits } from './reconnect-212/bisect-history.ts';
 import { runBisect } from './reconnect-212/bisect-run.ts';
 import { criterion } from './reconnect-212/bisect-search.ts';
 
@@ -31,17 +32,11 @@ if (values.backport) {
   prepareOldProbe(root, worktree);
   console.log(JSON.stringify({ worktree, revision: git(root, 'rev-parse', oldProbe), watermark_cap: 4 }));
 } else {
-  const from = git(root, 'rev-parse', '--verify', `${values.from}^{commit}`);
-  const to = git(root, 'rev-parse', '--verify', `${values.to}^{commit}`);
-  if (from === to) throw new Error('bisect requires distinct --from and --to commits');
-  const history = git(root, 'rev-list', '--first-parent', to).split('\n');
-  const end = history.indexOf(from);
-  if (end === -1) throw new Error('--from must be on the first-parent history of --to');
-  const commits = history.slice(0, end + 1).reverse();
+  const commits = firstParentCommits(root, values.from, values.to);
   if (values.run) {
     process.exitCode = await runBisect(root, commits, resolve(values.out));
   } else {
-    console.log(JSON.stringify({ dry_run: true, mode: 'throughput-binary-search', from, to,
+    console.log(JSON.stringify({ dry_run: true, mode: 'throughput-binary-search', from: commits[0], to: commits.at(-1),
       commits: commits.length, ...criterion, bad_when: `median < good_median * ${criterion.bad_below_fraction_of_good}`,
       out: values.out }));
   }

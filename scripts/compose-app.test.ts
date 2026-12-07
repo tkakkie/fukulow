@@ -57,11 +57,17 @@ test('the send limit keeps the production default unless the environment overrid
 test('app pool settings forward defaults, overrides and invalid empty values only to app', () => {
   for (const profile of ['caddy', 'nginx']) {
     for (const overrides of [{}, { FUKULOW_DB_MAX_CONNECTIONS: '3', FUKULOW_DB_ACQUIRE_TIMEOUT_MS: '250' },
-      { FUKULOW_DB_MAX_CONNECTIONS: '', FUKULOW_DB_ACQUIRE_TIMEOUT_MS: '' }]) {
+      { FUKULOW_DB_MAX_CONNECTIONS: '', FUKULOW_DB_ACQUIRE_TIMEOUT_MS: '',
+        FUKULOW_DB_SEND_CONNECTIONS: '', FUKULOW_DB_SEND_PREFLIGHT_CONNECTIONS: '' },
+      { FUKULOW_DB_SEND_CONNECTIONS: '6', FUKULOW_DB_SEND_PREFLIGHT_CONNECTIONS: '3' }]) {
       const config = JSON.parse(execFileSync('docker', args(profile),
         { cwd, env: { ...env, ...overrides }, encoding: 'utf8' }))
       for (const [name, fallback] of [['FUKULOW_DB_MAX_CONNECTIONS', '20'], ['FUKULOW_DB_ACQUIRE_TIMEOUT_MS', '5000']]) {
         assert.equal(config.services.app.environment[name], overrides[name as keyof typeof overrides] ?? fallback)
+        assert.equal(config.services.migrate.environment[name], undefined)
+      }
+      for (const name of ['FUKULOW_DB_SEND_CONNECTIONS', 'FUKULOW_DB_SEND_PREFLIGHT_CONNECTIONS'] as const) {
+        assert.equal(config.services.app.environment[name] ?? undefined, overrides[name])
         assert.equal(config.services.migrate.environment[name], undefined)
       }
     }

@@ -1,5 +1,6 @@
 import { flushSync, mount, tick, unmount } from 'svelte'
 import { describe, expect, it, vi } from 'vitest'
+import type { MessagePage } from './api'
 import { channel, fakeNetwork, ok, record, settle } from './adapter-test-helpers.svelte'
 import { createSession } from './session'
 import { syncAdapter } from './sync.svelte'
@@ -20,8 +21,8 @@ describe('Topic summary lines, TopicList and TopicView states', () => {
     try {
       await c.boot()
       for (let page = 0; page < 7; page++) await c.topics.loadMain('A')
-      c.options.listTopicMessages = async () => ok({ history_generation: HISTORY_GENERATION, as_of_seq: ([msg(1, 'T')]).at(-1)?.created_seq ?? 0, messages: [msg(1, 'T')], has_more: false })
-      const getSummary = vi.fn(async () => ok({ history_generation: HISTORY_GENERATION, as_of_seq: 1000, topic: summary('T', 1, 1) }))
+      c.options.listTopicMessages = async () => ok({ history_generation: HISTORY_GENERATION, as_of_seq: ([msg(1, 'T')]).at(-1)?.created_seq ?? 0, observed_seq: ([msg(1, 'T')]).at(-1)?.created_seq ?? 0, messages: [msg(1, 'T')], has_more: false })
+      const getSummary = vi.fn(async () => ok({ history_generation: HISTORY_GENERATION, as_of_seq: 1000, observed_seq: 1000, topic: summary('T', 1, 1) }))
       c.options.getTopicSummary = getSummary
       const host = dom.doc.createElement('div'); dom.doc.body.appendChild(host)
       const instance = mount(TopicView, { target: host as unknown as Element, props: {
@@ -44,7 +45,7 @@ describe('Topic summary lines, TopicList and TopicView states', () => {
   it.each([403, 404])('Topic history %s shows Channel denial and keeps the Topic draft', async status => {
     const net = fakeNetwork()
     const raw = createSession({ selfId: 'me', onEnded: vi.fn(), ...net.options() })
-    net.pages.A = ok({ history_generation: HISTORY_GENERATION, as_of_seq: ([{ ...record(10), topic_id: 'T' }]).at(-1)?.created_seq ?? 0, messages: [{ ...record(10), topic_id: 'T' }], has_more: false })
+    net.pages.A = ok({ history_generation: HISTORY_GENERATION, as_of_seq: ([{ ...record(10), topic_id: 'T' }]).at(-1)?.created_seq ?? 0, observed_seq: ([{ ...record(10), topic_id: 'T' }]).at(-1)?.created_seq ?? 0, messages: [{ ...record(10), topic_id: 'T' }], has_more: false })
     net.socket.onReady()
     net.lists[0].resolve(ok({ history_generation: HISTORY_GENERATION, channels: [channel('A')] }))
     await settle(); net.subscribed('A', 10); await settle()
@@ -72,10 +73,11 @@ describe('Topic summary lines, TopicList and TopicView states', () => {
     const raw = createSession({ selfId: 'me', onEnded: vi.fn(), ...net.options('me') })
     net.socket.onReady()
     net.lists[0].resolve(ok({ history_generation: HISTORY_GENERATION, channels: [channel('A', 'general')] }))
-    net.topicMessages['A:T'] = ok({ history_generation: HISTORY_GENERATION, as_of_seq: 0, messages: [], has_more: false })
+    net.topicMessages['A:T'] = ok({ history_generation: HISTORY_GENERATION, as_of_seq: 0, observed_seq: 0, messages: [], has_more: false })
     net.topicSummaries['A:T'] = ok({
       history_generation: HISTORY_GENERATION,
       as_of_seq: 0,
+      observed_seq: 0,
       topic: summary('T', 0, 0),
     })
     await vi.waitFor(() =>
@@ -196,9 +198,9 @@ describe('Topic summary lines, TopicList and TopicView states', () => {
     const t2 = { ...record(2, 'A'), topic_id: 'T', body: 'トピック2件目' }
     const t3 = { ...record(3, 'A'), topic_id: 'T', body: 'トピック3件目' }
     // Sync already holds t3 (as after main timeline bootstrap settles topic_summary.latest_message).
-    net.pages.A = ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, messages: [t3], has_more: false })
-    net.topicSummaries['A:T'] = ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, topic: summary('T', 3, 3) })
-    const topicPage = deferred<ReturnType<typeof ok<{ history_generation: string; as_of_seq: number; messages: typeof t1[]; has_more: boolean }>>>()
+    net.pages.A = ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, observed_seq: 3, messages: [t3], has_more: false })
+    net.topicSummaries['A:T'] = ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, observed_seq: 3, topic: summary('T', 3, 3) })
+    const topicPage = deferred<ReturnType<typeof ok<MessagePage>>>()
     const opts = net.options('me')
     const raw = createSession({
       selfId: 'me',
@@ -234,7 +236,7 @@ describe('Topic summary lines, TopicList and TopicView states', () => {
       expect(host.querySelector('[aria-label="トピックを読み込み中"]')).not.toBeNull()
       expect(host.querySelector(`[data-message-id="${t3.id}"]`)).toBeNull()
 
-      topicPage.resolve(ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, messages: [t1, t2, t3], has_more: false }))
+      topicPage.resolve(ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, observed_seq: 3, messages: [t1, t2, t3], has_more: false }))
       await settle()
       flushSync()
 
@@ -269,8 +271,8 @@ describe('Topic summary lines, TopicList and TopicView states', () => {
     const t1 = { ...record(1, 'A'), topic_id: 'T', body: 'トピック1件目' }
     const t2 = { ...record(2, 'A'), topic_id: 'T', body: 'トピック2件目' }
     const t3 = { ...record(3, 'A'), topic_id: 'T', body: 'トピック3件目' }
-    net.pages.A = ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, messages: [], has_more: false })
-    net.topicSummaries['A:T'] = ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, topic: summary('T', 3, 3) })
+    net.pages.A = ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, observed_seq: 3, messages: [], has_more: false })
+    net.topicSummaries['A:T'] = ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, observed_seq: 3, topic: summary('T', 3, 3) })
     let calls = 0
     const opts = net.options('me')
     const raw = createSession({
@@ -282,9 +284,9 @@ describe('Topic summary lines, TopicList and TopicView states', () => {
         listTopicMessages: async () => {
           calls++
           if (calls === 1) {
-            return ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, messages: [t3], has_more: true })
+            return ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, observed_seq: 3, messages: [t3], has_more: true })
           }
-          return ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, messages: [t1, t2], has_more: false })
+          return ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, observed_seq: 3, messages: [t1, t2], has_more: false })
         },
       },
     })
@@ -337,9 +339,9 @@ describe('Topic summary lines, TopicList and TopicView states', () => {
     const t1 = { ...record(1, 'A'), topic_id: 'T', body: 'トピック1件目' }
     const t2 = { ...record(2, 'A'), topic_id: 'T', body: 'トピック2件目' }
     const t3 = { ...record(3, 'A'), topic_id: 'T', body: 'トピック3件目' }
-    net.pages.A = ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, messages: [t3], has_more: false })
-    net.topicSummaries['A:T'] = ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, topic: summary('T', 3, 3) })
-    const firstRead = deferred<ReturnType<typeof ok<{ history_generation: string; as_of_seq: number; messages: typeof t1[]; has_more: boolean }>>>()
+    net.pages.A = ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, observed_seq: 3, messages: [t3], has_more: false })
+    net.topicSummaries['A:T'] = ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, observed_seq: 3, topic: summary('T', 3, 3) })
+    const firstRead = deferred<ReturnType<typeof ok<MessagePage>>>()
     let calls = 0
     const opts = net.options('me')
     const raw = createSession({
@@ -351,7 +353,7 @@ describe('Topic summary lines, TopicList and TopicView states', () => {
         listTopicMessages: () => {
           calls++
           if (calls === 1) return firstRead.promise
-          return Promise.resolve(ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, messages: [t1, t2, t3], has_more: false }))
+          return Promise.resolve(ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, observed_seq: 3, messages: [t1, t2, t3], has_more: false }))
         },
       },
     })
@@ -386,7 +388,7 @@ describe('Topic summary lines, TopicList and TopicView states', () => {
       })))
       expect(raw.sync.get().channels.A.versionEpoch).toBeGreaterThan(beforeEpoch)
 
-      firstRead.resolve(ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, messages: [t1, t2, t3], has_more: false }))
+      firstRead.resolve(ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, observed_seq: 3, messages: [t1, t2, t3], has_more: false }))
       await settle()
       flushSync()
 
@@ -407,9 +409,9 @@ describe('Topic summary lines, TopicList and TopicView states', () => {
     const t1 = { ...record(1, 'A'), topic_id: 'T', body: 'トピック1件目' }
     const t2 = { ...record(2, 'A'), topic_id: 'T', body: 'トピック2件目' }
     const t3 = { ...record(3, 'A'), topic_id: 'T', body: 'トピック3件目' }
-    net.pages.A = ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, messages: [t3], has_more: false })
-    net.topicSummaries['A:T'] = ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, topic: summary('T', 3, 3) })
-    type TopicPageResult = ReturnType<typeof ok<{ history_generation: string; as_of_seq: number; messages: typeof t1[]; has_more: boolean }>>
+    net.pages.A = ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, observed_seq: 3, messages: [t3], has_more: false })
+    net.topicSummaries['A:T'] = ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, observed_seq: 3, topic: summary('T', 3, 3) })
+    type TopicPageResult = ReturnType<typeof ok<MessagePage>>
     const requests: ReturnType<typeof deferred<TopicPageResult>>[] = []
     let inFlight = 0
     let maxInFlight = 0
@@ -473,7 +475,7 @@ describe('Topic summary lines, TopicList and TopicView states', () => {
       expect(maxInFlight).toBe(1)
 
       // Release the invalidated first read: exactly one replacement read starts.
-      requests[0].resolve(ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, messages: [t1, t2, t3], has_more: false }))
+      requests[0].resolve(ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, observed_seq: 3, messages: [t1, t2, t3], has_more: false }))
       await settle()
       expect(requests).toHaveLength(2)
       expect(maxInFlight).toBe(1)
@@ -482,13 +484,13 @@ describe('Topic summary lines, TopicList and TopicView states', () => {
       await retireEvidence()
       await settle()
       expect(requests).toHaveLength(2)
-      requests[1].resolve(ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, messages: [t1, t2, t3], has_more: false }))
+      requests[1].resolve(ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, observed_seq: 3, messages: [t1, t2, t3], has_more: false }))
       await settle()
       expect(requests).toHaveLength(3)
       expect(maxInFlight).toBe(1)
 
       // Clean third response initializes the Topic window.
-      requests[2].resolve(ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, messages: [t1, t2, t3], has_more: false }))
+      requests[2].resolve(ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, observed_seq: 3, messages: [t1, t2, t3], has_more: false }))
       await settle()
       flushSync()
 
@@ -509,9 +511,9 @@ describe('Topic summary lines, TopicList and TopicView states', () => {
     const t1 = { ...record(1, 'A'), topic_id: 'T', body: 'トピック1件目' }
     const t2 = { ...record(2, 'A'), topic_id: 'T', body: 'トピック2件目' }
     const t3 = { ...record(3, 'A'), topic_id: 'T', body: 'トピック3件目' }
-    net.pages.A = ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, messages: [t3], has_more: false })
-    net.topicSummaries['A:T'] = ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, topic: summary('T', 3, 3) })
-    type TopicPageResult = ReturnType<typeof ok<{ history_generation: string; as_of_seq: number; messages: typeof t1[]; has_more: boolean }>>
+    net.pages.A = ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, observed_seq: 3, messages: [t3], has_more: false })
+    net.topicSummaries['A:T'] = ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, observed_seq: 3, topic: summary('T', 3, 3) })
+    type TopicPageResult = ReturnType<typeof ok<MessagePage>>
     const requests: ReturnType<typeof deferred<TopicPageResult>>[] = []
     let inFlight = 0
     let maxInFlight = 0
@@ -568,7 +570,7 @@ describe('Topic summary lines, TopicList and TopicView states', () => {
       // Invalidate the initial read and each automatic retry until the cap (3 retries = 4 total attempts) is exceeded.
       for (let attempt = 0; attempt < 4; attempt++) {
         await retireEvidence()
-        requests[attempt].resolve(ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, messages: [t1, t2, t3], has_more: false }))
+        requests[attempt].resolve(ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, observed_seq: 3, messages: [t1, t2, t3], has_more: false }))
         await settle()
         flushSync()
       }
@@ -589,7 +591,7 @@ describe('Topic summary lines, TopicList and TopicView states', () => {
       expect(requests).toHaveLength(5)
       expect(maxInFlight).toBe(1)
 
-      requests[4].resolve(ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, messages: [t1, t2, t3], has_more: false }))
+      requests[4].resolve(ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, observed_seq: 3, messages: [t1, t2, t3], has_more: false }))
       await settle()
       flushSync()
 
@@ -610,9 +612,9 @@ describe('Topic summary lines, TopicList and TopicView states', () => {
     const t1 = { ...record(1, 'A'), topic_id: 'T', body: 'トピック1件目' }
     const t2 = { ...record(2, 'A'), topic_id: 'T', body: 'トピック2件目' }
     const t3 = { ...record(3, 'A'), topic_id: 'T', body: 'トピック3件目' }
-    net.pages.A = ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, messages: [t3], has_more: false })
-    net.topicSummaries['A:T'] = ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, topic: summary('T', 3, 3) })
-    type TopicPageResult = ReturnType<typeof ok<{ history_generation: string; as_of_seq: number; messages: typeof t1[]; has_more: boolean }>>
+    net.pages.A = ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, observed_seq: 3, messages: [t3], has_more: false })
+    net.topicSummaries['A:T'] = ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, observed_seq: 3, topic: summary('T', 3, 3) })
+    type TopicPageResult = ReturnType<typeof ok<MessagePage>>
     const requests: ReturnType<typeof deferred<TopicPageResult>>[] = []
     let inFlight = 0
     let maxInFlight = 0
@@ -680,7 +682,7 @@ describe('Topic summary lines, TopicList and TopicView states', () => {
       expect(retryButtons).toHaveLength(1)
 
       // Releasing the timed-out first request leaves the retryable error intact.
-      requests[0].resolve(ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, messages: [t1, t2, t3], has_more: false }))
+      requests[0].resolve(ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, observed_seq: 3, messages: [t1, t2, t3], has_more: false }))
       await settle()
       flushSync()
       expect(requests).toHaveLength(1)
@@ -694,7 +696,7 @@ describe('Topic summary lines, TopicList and TopicView states', () => {
       expect(requests).toHaveLength(2)
       expect(maxInFlight).toBe(1)
 
-      requests[1].resolve(ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, messages: [t1, t2, t3], has_more: false }))
+      requests[1].resolve(ok({ history_generation: HISTORY_GENERATION, as_of_seq: 3, observed_seq: 3, messages: [t1, t2, t3], has_more: false }))
       await settle()
       flushSync()
 
@@ -718,8 +720,8 @@ describe('Topic summary lines, TopicList and TopicView states', () => {
       body: `トピック${i + 1}件目`,
     }))
     const latest = { ...record(50, 'A'), topic_id: 'T', body: 'トピック50件目' }
-    net.pages.A = ok({ history_generation: HISTORY_GENERATION, as_of_seq: 50, messages: [], has_more: false })
-    net.topicSummaries['A:T'] = ok({ history_generation: HISTORY_GENERATION, as_of_seq: 50, topic: summary('T', 50, 50) })
+    net.pages.A = ok({ history_generation: HISTORY_GENERATION, as_of_seq: 50, observed_seq: 50, messages: [], has_more: false })
+    net.topicSummaries['A:T'] = ok({ history_generation: HISTORY_GENERATION, as_of_seq: 50, observed_seq: 50, topic: summary('T', 50, 50) })
     let calls = 0
     const opts = net.options('me')
     const raw = createSession({
@@ -731,9 +733,9 @@ describe('Topic summary lines, TopicList and TopicView states', () => {
         listTopicMessages: async () => {
           calls++
           if (calls === 1) {
-            return ok({ history_generation: HISTORY_GENERATION, as_of_seq: 50, messages: [latest], has_more: true })
+            return ok({ history_generation: HISTORY_GENERATION, as_of_seq: 50, observed_seq: 50, messages: [latest], has_more: true })
           }
-          return ok({ history_generation: HISTORY_GENERATION, as_of_seq: 50, messages: older, has_more: false })
+          return ok({ history_generation: HISTORY_GENERATION, as_of_seq: 50, observed_seq: 50, messages: older, has_more: false })
         },
       },
     })

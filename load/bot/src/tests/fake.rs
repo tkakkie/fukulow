@@ -91,9 +91,15 @@ pub fn apply_send(mut message: Message, body: &Value) -> Message {
 
 pub enum Action {
     Expect(ClientMessage),
-    Event(ServerEvent),
+    Event(Box<ServerEvent>),
     Events(ReplayEvents),
     Disconnect,
+}
+
+impl Action {
+    pub fn event(event: ServerEvent) -> Self {
+        Self::Event(Box::new(event))
+    }
 }
 
 struct Script {
@@ -224,7 +230,7 @@ fn upgrade(mut request: Request<Incoming>, script: &mut Script) -> Reply {
         .flat_map(|action| match action {
             Action::Events(events) => events(&script.sends)
                 .into_iter()
-                .map(Action::Event)
+                .map(Action::event)
                 .collect(),
             action => vec![action],
         })

@@ -2,6 +2,7 @@
 
 use std::{ffi::OsStr, os::unix::ffi::OsStrExt, process::Command};
 
+#[allow(dead_code, unused_imports)]
 #[path = "support/pools.rs"]
 mod test_support;
 
@@ -385,6 +386,21 @@ async fn startup_names_listener_setting_on_bind_failure(pool: sqlx::PgPool) {
     );
 }
 
+#[fukulow_test::test]
+async fn startup_treats_empty_receipt_purge_database_url_as_unset(pool: sqlx::PgPool) {
+    use sqlx::ConnectOptions;
+
+    let test_support::TestPools { admin: _, app } = test_support::TestPools::new(pool).await;
+    let database_url = app.connect_options().to_url_lossy();
+    assert_config_error(
+        server_command()
+            .env("DATABASE_URL", database_url.as_str())
+            .env("FUKULOW_RECEIPT_PURGE_DATABASE_URL", "")
+            .env("FUKULOW_ADDR", "secret-config-test-only:invalid-port"),
+        "Listener bind failed; set FUKULOW_ADDR to a local host and available port",
+    );
+}
+
 #[test]
 fn startup_rejects_partial_or_invalid_proxy_configuration_before_database_access() {
     let cases = [
@@ -522,6 +538,18 @@ fn startup_rejects_invalid_pool_configuration_before_database_access() {
                 "invalid",
             ],
         ),
+        (
+            "FUKULOW_DB_SEND_CONNECTIONS",
+            vec!["", "0", "-1", "9", "invalid"],
+        ),
+        (
+            "FUKULOW_DB_SEND_PREFLIGHT_CONNECTIONS",
+            vec!["", "0", "-1", "9", "invalid"],
+        ),
+        (
+            "FUKULOW_CHANNEL_LIST_CONCURRENCY",
+            vec!["", "0", "-1", "13", "invalid"],
+        ),
     ] {
         run_startup_cases(values, |value| {
             let error = startup_stderr(
@@ -534,6 +562,16 @@ fn startup_rejects_invalid_pool_configuration_before_database_access() {
             assert!(error.contains(name), "{error}");
             assert!(!error.contains("panicked"), "{error}");
         });
+    }
+    for (send, preflight) in [("2", "1"), ("8", "1"), ("1", "8")] {
+        assert_config_error(
+            server_command()
+                .env("DATABASE_URL", "invalid-test-url")
+                .env("FUKULOW_DB_MAX_CONNECTIONS", "3")
+                .env("FUKULOW_DB_SEND_CONNECTIONS", send)
+                .env("FUKULOW_DB_SEND_PREFLIGHT_CONNECTIONS", preflight),
+            "FUKULOW_DB_MAX_CONNECTIONS must leave at least one general connection after the send shares",
+        );
     }
 }
 

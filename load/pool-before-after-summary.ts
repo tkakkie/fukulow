@@ -10,14 +10,16 @@ export const scenarios = ['send', 'mixed'] as const;
 export type Scenario = typeof scenarios[number];
 export type Arm = 'B' | 'A';
 export function pairs() { return [['B','A'],['A','B'],['B','A']] as const; }
-export type Mode = 'formal' | 'smoke' | 'rehearsal';
+export type Mode = 'formal' | 'smoke' | 'rehearsal' | 'diagnostic';
 // Rehearsal (#769): the formal plan and generator, one run per scenario and arm, all validity checks; never evidence.
-export function sequence(mode:Mode) {
+export function sequence(mode:Exclude<Mode,'diagnostic'>) {
   if (mode==='smoke') return [{scenario:'send' as Scenario,pair:1,arm:'B' as Arm}];
   if (mode==='rehearsal') return scenarios.flatMap(scenario=>(['B','A'] as const).map(arm=>({scenario,pair:1,arm})));
   return scenarios.flatMap(scenario=>pairs().flatMap((arms,i)=>arms.map(arm=>({scenario,pair:i+1,arm}))));
 }
-export function plan(smoke = false) { return throughputPlan(smoke ? '50' : settings.rates.join(','), smoke ? '10' : '60',10); }
+export function plan(smoke = false, diagnostic = false) {
+  return throughputPlan(smoke ? '50' : (diagnostic ? settings.rates.slice(0,1) : settings.rates).join(','), smoke ? '10' : '60',10);
+}
 export type Counts = { attempted:number; accepted:number; rejected429:number; rejected503:number;
   otherErrors:number; clientTimeouts:number; transportErrors:number; droppedIterations:number;
   p95:number|null; p99:number|null };
@@ -25,6 +27,9 @@ export type Lane = Counts & { rate:number; seconds:number };
 export type Evidence = { complete:boolean; samples:number; maxSampleGapMs:number; samplingErrors:number };
 export type Row = { rate:number; seconds:number; send:Lane; reader:Lane; reads?:Lane; signin?:Lane; evidence:Evidence };
 export type Run = { scope:string; pair:number; arm:Arm; scenario:Scenario; smoke:boolean; rehearsal?:boolean; steps:Row[]; reader:Lane };
+export function continuousReaderComplete(reader:Pick<Counts,'attempted'|'droppedIterations'>, seconds:number) {
+  return reader.droppedIterations===0 && reader.attempted>=settings.otherOrganizationRate*seconds*settings.minimumOfferedFraction;
+}
 export function validity(row:Row) {
   const reasons:string[]=[];
   if (!row.evidence?.complete || !Number.isInteger(row.evidence.samples) || row.evidence.samples<=0 || row.evidence.samplingErrors!==0 ||
@@ -42,25 +47,27 @@ export function validity(row:Row) {
   return reasons;
 }
 // Whole-run other-Organization reader: continuous 2/s across all steps and drains.
-const readerInvalid=(r:Lane|undefined)=>!r || r.rate!==2 || r.seconds!==284 || r.attempted<r.rate*r.seconds*settings.minimumOfferedFraction ||
+const readerInvalid=(r:Lane|undefined, seconds=284)=>!r || r.rate!==2 || r.seconds!==seconds || r.attempted<r.rate*r.seconds*settings.minimumOfferedFraction ||
   r.droppedIterations!==0 || ![r.attempted,r.accepted,r.rejected429,r.rejected503,r.otherErrors,r.clientTimeouts,r.transportErrors].every(n=>Number.isInteger(n)&&n>=0) ||
   (r.accepted>0 && (r.p95===null||r.p99===null||!Number.isFinite(r.p95)||!Number.isFinite(r.p99)||r.p95<0||r.p99<r.p95)) ||
   r.attempted!==r.accepted+r.rejected429+r.rejected503+r.otherErrors+r.clientTimeouts+r.transportErrors;
-const settingsMismatch=(r:Row,scenario:Scenario,rate:number)=>r.seconds!==60 || r.send.rate!==rate || r.send.seconds!==60 ||
-  r.reader.rate!==2||r.reader.seconds!==60 || (scenario==='mixed' ? r.reads?.rate!==500||r.signin?.rate!==20||r.reads.seconds!==60||r.signin.seconds!==60 : !!r.reads||!!r.signin);
+const settingsMismatch=(r:Row,scenario:Scenario,rate:number, signin=scenario==='mixed')=>r.seconds!==60 || r.send.rate!==rate || r.send.seconds!==60 ||
+  r.reader.rate!==2||r.reader.seconds!==60 || (scenario==='mixed' ? r.reads?.rate!==500||r.reads.seconds!==60 : !!r.reads) ||
+  (signin ? r.signin?.rate!==20||r.signin.seconds!==60 : !!r.signin);
 // Every per-run evidence check judge() applies, for one run without pairing it (#771 rehearsal). Not a verdict.
-export function runProblems(run:Run):string[] {
+export function runProblems(run:Run, diagnostic?:{signin:boolean;duration:number}):string[] {
   const problems:string[]=[];
-  if(readerInvalid(run.reader)) problems.push('missing continuous other-Organization evidence');
-  for(const rate of settings.rates) {
+  const rates=diagnostic?settings.rates.slice(0,1):settings.rates;
+  if(readerInvalid(run.reader,diagnostic?.duration)) problems.push('missing continuous other-Organization evidence');
+  for(const rate of rates) {
     const rows=run.steps.filter(r=>r.rate===rate);
     if(rows.length!==1) { problems.push(`${rate}/s: missing or duplicate step`); continue; }
     const r=rows[0];
     if(!r.send||!r.reader||!r.evidence) { problems.push(`${rate}/s: missing step evidence`); continue; }
-    if(settingsMismatch(r,run.scenario,rate)) problems.push(`${rate}/s: settings mismatch`);
+    if(settingsMismatch(r,run.scenario,rate,diagnostic?.signin)) problems.push(`${rate}/s: settings mismatch`);
     problems.push(...validity(r).map(reason=>`${rate}/s: ${reason}`));
   }
-  if(run.steps.length!==settings.rates.length) problems.push(`${run.steps.length} steps, expected ${settings.rates.length}`);
+  if(run.steps.length!==rates.length) problems.push(`${run.steps.length} steps, expected ${rates.length}`);
   return problems;
 }
 const notGenerated=': target load not generated';
@@ -73,7 +80,7 @@ export function judgePair(bRun:Run, aRun:Run, scenario:Scenario, rate:number):Ce
   if(bRows.length!==1||aRows.length!==1) return {status:'NOT EVALUATED',reason:'missing or duplicate step'};
   const b=bRows[0],a=aRows[0];
   if([b,a].some(r=>!r.send||!r.reader||!r.evidence))return {status:'NOT EVALUATED',reason:'missing step evidence'};
-  if([bRun.reader,aRun.reader].some(readerInvalid)) return {status:'NOT EVALUATED',reason:'missing continuous other-Organization evidence'};
+  if([bRun.reader,aRun.reader].some(reader=>readerInvalid(reader))) return {status:'NOT EVALUATED',reason:'missing continuous other-Organization evidence'};
   if([b,a].some(r=>settingsMismatch(r,scenario,rate))) return {status:'NOT EVALUATED',reason:'settings mismatch'};
   const bInvalid=validity(b),aInvalid=validity(a);
   const other=[...bInvalid,...aInvalid].filter(r=>!r.endsWith(notGenerated));

@@ -1,19 +1,16 @@
 <script lang="ts">
   import { onDestroy, tick } from 'svelte'
+  import { resolvePendingFocusTargets } from './channel-list-focus-plan'
+  import { channelListSectionsAdapter, findAuthorizedChannel } from './channel-list-sections.svelte'
   import type { Channel } from './channels.svelte'
   import {
     COLUMN_RECENT_TOPICS_MAX,
     orderVisibleSectionGroups,
     sectionGroupKey,
   } from './column-navigation'
-  import { createPendingFocus, type FocusableTarget } from './focus-management'
+  import type { FocusableTarget } from './focus-management'
   import SectionDialogs, { type SectionDialogMode } from './SectionDialogs.svelte'
-  import {
-    OTHER_CHANNELS_LABEL,
-    reorderList,
-    resolveDeleteFocusTargets,
-    sectionWriteError,
-  } from './section-ui'
+  import { OTHER_CHANNELS_LABEL } from './section-ui'
   import type { SectionGroup, SectionsAdapter } from './sections.svelte'
   import type { TopicLine } from './topic-selectors'
   import Button from './ui/Button.svelte'
@@ -23,36 +20,6 @@
 
   /** Maximum number of recent Topics shown under the open Channel (`docs/ui.md` §3). */
   const RECENT_TOPICS_MAX = COLUMN_RECENT_TOPICS_MAX
-
-  type DialogIntent =
-    | { kind: 'create' }
-    | { kind: 'rename'; sectionId: string; currentName: string }
-    | { kind: 'delete'; sectionId: string; sectionName: string }
-    | { kind: 'move'; channelId: string }
-    | null
-
-  type PendingFocusIntent =
-    | { kind: 'section-move'; sectionId: string; direction: 'up' | 'down' }
-    | { kind: 'channel-move-order'; channelId: string; direction: 'up' | 'down' }
-    | { kind: 'channel-move-group'; channelId: string; destinationKey: string }
-    | {
-        kind: 'section-delete'
-        deletedId: string
-        nextSectionIds: readonly string[]
-        prevSectionIds: readonly string[]
-      }
-
-  type PendingFocusWrite = {
-    token: number
-    intent: PendingFocusIntent
-    phase: 'writing' | 'awaiting-layout' | 'applying'
-    baselineLayoutRevision: number
-  }
-
-  type PendingFocusPlan = {
-    ticks: 1 | 2
-    selectors: readonly string[]
-  }
 
   let {
     channels,
@@ -107,36 +74,38 @@
   const controlsDisabled = $derived(disabled || writing || reconnecting)
 
   // Collapse state is local memory only: no synchronization or web storage (docs/spec/sections.md).
-  let dialogMode = $state<DialogIntent>(null)
-  let dialogError = $state('')
-  let inlineError = $state('')
-  let pendingCreateId = ''
-  let pendingCreateName = ''
-  let pendingWrite: PendingFocusWrite | null = null
-  let pendingFocusTrigger = $state(0)
-  let unmounted = false
-  let dialogOpener: unknown = null
-
-  const pendingFocus = createPendingFocus({
-    cancelOnPointerDown: true,
-    requireVisible: true,
-    onUserCancel: () => {
-      pendingWrite = null
-    },
+  const dialogFocusFallback = $derived.by<FocusableTarget | null>(() => {
+    if (channelListHeading) return channelListHeading
+    return (
+      containerEl?.querySelector<HTMLElement>('[data-section-heading]') ??
+      containerEl?.querySelector<HTMLElement>('.section-channel-list__toolbar button') ??
+      null
+    )
   })
 
-  function findAuthorizedChannel(channelId: string): { channel: Channel; sectionId: string | null } | null {
-    for (const g of groups) {
-      const ch = g.channels.find((c) => c.id === channelId)
-      if (ch) return { channel: ch, sectionId: g.id }
-    }
-    return null
-  }
+  const editing = channelListSectionsAdapter({
+    getSections: () => sections,
+    getCustomGroups: () => customGroups,
+    getWriting: () => writing,
+    getControlsDisabled: () => controlsDisabled,
+    getLayoutRevision: () => sections?.state.layoutRevision ?? 0,
+    getDialogFocusFallback: () => dialogFocusFallback,
+    resolvePendingFocus: (intent, layout) =>
+      resolvePendingFocusTargets(intent, layout, () => containerEl, () => channelListHeading),
+    expandSection: (key) => {
+      if (collapsedSections[key]) collapsedSections[key] = false
+    },
+    waitTick: tick,
+  })
+  const dialogMode = $derived(editing.state.dialogMode)
+  const dialogError = $derived(editing.state.dialogError)
+  const inlineError = $derived(editing.state.inlineError)
+  const pendingFocusTrigger = $derived(editing.state.pendingFocusTrigger)
 
   const resolvedDialogMode = $derived.by<SectionDialogMode>(() => {
     if (!dialogMode) return null
     if (dialogMode.kind === 'move') {
-      const entry = findAuthorizedChannel(dialogMode.channelId)
+      const entry = findAuthorizedChannel(groups, dialogMode.channelId)
       if (!entry) return null
       return {
         kind: 'move',
@@ -148,19 +117,9 @@
     return dialogMode
   })
 
-  const dialogFocusFallback = $derived.by<FocusableTarget | null>(() => {
-    if (channelListHeading) return channelListHeading
-    return (
-      containerEl?.querySelector<HTMLElement>('[data-section-heading]') ??
-      containerEl?.querySelector<HTMLElement>('.section-channel-list__toolbar button') ??
-      null
-    )
-  })
-
   $effect(() => {
-    if (dialogMode?.kind === 'move' && !findAuthorizedChannel(dialogMode.channelId)) {
-      dialogMode = null
-      dialogError = ''
+    if (dialogMode?.kind === 'move' && !findAuthorizedChannel(groups, dialogMode.channelId)) {
+      editing.clearDialog()
     }
   })
 
@@ -168,264 +127,22 @@
     return sectionGroupKey(id)
   }
 
-  function clearPendingFocus() {
-    pendingWrite = null
-    pendingFocus.cancel()
-  }
-
-  function startPendingFocus(intent: PendingFocusIntent, extraAllowed?: readonly unknown[]): number {
-    const token = pendingFocus.begin(extraAllowed)
-    pendingWrite = {
-      token,
-      intent,
-      phase: 'writing',
-      baselineLayoutRevision: -1,
-    }
-    pendingFocusTrigger++
-    return token
-  }
-
-  function armPendingFocusAfterWrite(token: number) {
-    if (unmounted || !pendingWrite || pendingWrite.token !== token || !pendingFocus.isActive(token)) return
-    if (pendingFocus.hasUserMovedFocus(token)) {
-      clearPendingFocus()
-      return
-    }
-    if (dialogFocusFallback) pendingFocus.allow(dialogFocusFallback, token)
-    pendingWrite.baselineLayoutRevision = sections?.state.layoutRevision ?? 0
-    pendingWrite.phase = 'awaiting-layout'
-    pendingFocusTrigger++
-  }
-
   onDestroy(() => {
-    unmounted = true
-    pendingWrite = null
-    pendingFocus.destroy()
+    editing.destroy()
   })
 
   function toggleCollapse(key: string) {
     collapsedSections[key] = !collapsedSections[key]
   }
 
-  function openDialog(mode: Exclude<DialogIntent, null>) {
-    if (controlsDisabled) return
-    inlineError = ''
-    dialogError = ''
-    dialogOpener = typeof document !== 'undefined' ? document.activeElement : null
-    if (mode.kind === 'create') {
-      pendingCreateId = crypto.randomUUID()
-      pendingCreateName = ''
-    }
-    dialogMode = mode
-  }
-
-  function closeDialog() {
-    if (writing) return
-    dialogMode = null
-    dialogError = ''
-  }
-
-  async function handleCreateSection(name: string) {
-    if (!sections || controlsDisabled) return
-    dialogError = ''
-    if (!pendingCreateId || (pendingCreateName !== '' && pendingCreateName !== name)) {
-      pendingCreateId = crypto.randomUUID()
-    }
-    pendingCreateName = name
-    const result = await sections.create({ id: pendingCreateId, name })
-    if (!result.ok) {
-      if (result.kind === 'http' && (result.error === 'section_id_conflict' || result.error === 'section_deleted')) {
-        pendingCreateId = crypto.randomUUID()
-      }
-      dialogError = sectionWriteError(result)
-      return
-    }
-    pendingCreateId = ''
-    pendingCreateName = ''
-    dialogMode = null
-  }
-
-  async function handleRenameSection(sectionId: string, name: string) {
-    if (!sections || controlsDisabled) return
-    dialogError = ''
-    const result = await sections.rename(sectionId, { name })
-    if (!result.ok) {
-      dialogError = sectionWriteError(result)
-      return
-    }
-    dialogMode = null
-  }
-
-  async function handleDeleteSection(sectionId: string) {
-    if (!sections || controlsDisabled) return
-    dialogError = ''
-    const idx = customGroups.findIndex((g) => g.id === sectionId)
-    const token = startPendingFocus(
-      {
-        kind: 'section-delete',
-        deletedId: sectionId,
-        nextSectionIds: idx >= 0 ? customGroups.slice(idx + 1).map((g) => g.id) : [],
-        prevSectionIds: idx >= 0 ? customGroups.slice(0, idx).reverse().map((g) => g.id) : [],
-      },
-      [dialogOpener, dialogFocusFallback],
-    )
-    const result = await sections.delete(sectionId)
-    if (unmounted) return
-    if (!result.ok) {
-      if (pendingWrite?.token === token) clearPendingFocus()
-      dialogError = sectionWriteError(result)
-      return
-    }
-    armPendingFocusAfterWrite(token)
-    dialogMode = null
-  }
-
-  async function handleMoveChannel(channelId: string, destinationId: string | null) {
-    if (!sections || controlsDisabled) return
-    dialogError = ''
-    const destinationKey = groupKeyOf(destinationId)
-    const token = startPendingFocus(
-      { kind: 'channel-move-group', channelId, destinationKey },
-      [dialogOpener, dialogFocusFallback],
-    )
-    const result = await sections.moveChannel(channelId, { section_id: destinationId })
-    if (unmounted) return
-    if (!result.ok) {
-      if (pendingWrite?.token === token) clearPendingFocus()
-      dialogError = sectionWriteError(result)
-      return
-    }
-    if (collapsedSections[destinationKey]) collapsedSections[destinationKey] = false
-    armPendingFocusAfterWrite(token)
-    dialogMode = null
-  }
-
-  async function handleReorderSection(sectionId: string, index: number, direction: 'up' | 'down') {
-    if (!sections || controlsDisabled) return
-    inlineError = ''
-    const next = reorderList(customGroups.map((g) => g.id), index, direction)
-    if (!next) return
-    const token = startPendingFocus({ kind: 'section-move', sectionId, direction })
-    const result = await sections.reorder({ section_ids: next })
-    if (unmounted) return
-    if (!result.ok) {
-      if (pendingWrite?.token === token) clearPendingFocus()
-      inlineError = sectionWriteError(result)
-      return
-    }
-    armPendingFocusAfterWrite(token)
-  }
-
-  async function handleReorderChannel(
-    sectionId: string | null,
-    groupChannels: readonly Channel[],
-    index: number,
-    direction: 'up' | 'down',
-  ) {
-    if (!sections || controlsDisabled) return
-    inlineError = ''
-    const ids = groupChannels.map((c) => c.id)
-    const next = reorderList(ids, index, direction)
-    if (!next) return
-    const token = startPendingFocus({ kind: 'channel-move-order', channelId: ids[index], direction })
-    const result = await sections.reorderChannels({ section_id: sectionId, channel_ids: next })
-    if (unmounted) return
-    if (!result.ok) {
-      if (pendingWrite?.token === token) clearPendingFocus()
-      inlineError = sectionWriteError(result)
-      return
-    }
-    armPendingFocusAfterWrite(token)
-  }
-
-  // Wait two ticks for dialog-driven mutations so restoration runs after Dialog's close focus restoration.
-  const PENDING_FOCUS_PLANS: {
-    [K in PendingFocusIntent['kind']]: (intent: Extract<PendingFocusIntent, { kind: K }>) => PendingFocusPlan
-  } = {
-    'section-move': (p) => ({
-      ticks: 1,
-      selectors: [
-        `[data-testid="section-move-${p.direction}-${CSS.escape(p.sectionId)}"]`,
-        `[data-section-heading="${CSS.escape(p.sectionId)}"]`,
-      ],
-    }),
-    'channel-move-order': (p) => ({
-      ticks: 1,
-      selectors: [
-        `[data-testid="channel-move-${p.direction}-${CSS.escape(p.channelId)}"]`,
-        `[data-channel-id="${CSS.escape(p.channelId)}"] .ui-list-row`,
-      ],
-    }),
-    'channel-move-group': (p) => ({
-      ticks: 2,
-      selectors: [
-        `[data-channel-id="${CSS.escape(p.channelId)}"] .ui-list-row`,
-        `[data-section-heading="${CSS.escape(p.destinationKey)}"]`,
-      ],
-    }),
-    'section-delete': (p) => ({
-      ticks: 2,
-      selectors: resolveDeleteFocusTargets(
-        customGroups.map((g) => g.id),
-        p.nextSectionIds,
-        p.prevSectionIds,
-        visibleGroups.some((g) => g.id === null),
-      ).flatMap((target) => {
-        if (target.kind === 'section') return [`[data-section-heading="${CSS.escape(target.id)}"]`]
-        if (target.kind === 'other') return [`[data-section-heading="${sectionGroupKey(null)}"]`]
-        return []
-      }),
-    }),
-  }
-
-  function buildPendingFocusPlan(intent: PendingFocusIntent): PendingFocusPlan {
-    switch (intent.kind) {
-      case 'section-move':
-        return PENDING_FOCUS_PLANS['section-move'](intent)
-      case 'channel-move-order':
-        return PENDING_FOCUS_PLANS['channel-move-order'](intent)
-      case 'channel-move-group':
-        return PENDING_FOCUS_PLANS['channel-move-group'](intent)
-      case 'section-delete':
-        return PENDING_FOCUS_PLANS['section-delete'](intent)
-    }
-  }
-
   $effect(() => {
     void pendingFocusTrigger
-    const layoutRevision = sectionsState?.layoutRevision ?? 0
-    const p = pendingWrite
-    if (!p || p.phase !== 'awaiting-layout' || writing || resolvedDialogMode !== null) return
-    if (!pendingFocus.isActive(p.token)) {
-      pendingWrite = null
-      return
-    }
-    if (pendingFocus.hasUserMovedFocus(p.token)) {
-      clearPendingFocus()
-      return
-    }
-    if (layoutRevision <= p.baselineLayoutRevision) return
-    if (p.intent.kind === 'section-delete') {
-      const { deletedId } = p.intent
-      if (customGroups.some((g) => g.id === deletedId)) return
-    }
-    p.phase = 'applying'
-    const plan = buildPendingFocusPlan(p.intent)
-    const wait = plan.ticks === 2 ? tick().then(() => tick()) : tick()
-    void wait.then(() => {
-      if (unmounted || pendingWrite !== p) return
-      pendingFocus.apply(
-        plan.selectors.map((sel) => () => containerEl?.querySelector<HTMLElement>(sel)),
-        {
-          token: p.token,
-          fallback: [
-            () => channelListHeading,
-            () => containerEl?.querySelector<HTMLElement>('[data-section-heading]'),
-            () => containerEl?.querySelector<HTMLElement>('.section-channel-list__toolbar button'),
-          ],
-        },
-      )
-      if (pendingWrite === p) pendingWrite = null
+    editing.syncPendingFocus({
+      layoutRevision: sectionsState?.layoutRevision ?? 0,
+      writing,
+      dialogOpen: resolvedDialogMode !== null,
+      customGroupIds: customGroups.map((g) => g.id),
+      otherIsVisible: visibleGroups.some((g) => g.id === null),
     })
   })
 </script>
@@ -474,7 +191,7 @@
   <div class="section-channel-list" bind:this={containerEl} aria-busy={writing ? 'true' : undefined}>
     {#if !disabled}
       <div class="section-channel-list__toolbar">
-        <Button variant="secondary" disabled={controlsDisabled} onclick={() => openDialog({ kind: 'create' })}>
+        <Button variant="secondary" disabled={controlsDisabled} onclick={() => editing.openDialog({ kind: 'create' })}>
           セクションを作成
         </Button>
       </div>
@@ -499,7 +216,7 @@
         role="alert"
         message={inlineError}
         actionLabel="閉じる"
-        onaction={() => { inlineError = '' }}
+        onaction={editing.clearInlineError}
       />
     {/if}
 
@@ -531,7 +248,7 @@
                   ariaLabel="上へ移動"
                   testid={`section-move-up-${group.id}`}
                   disabled={controlsDisabled || groupIndex === 0}
-                  onclick={() => handleReorderSection(group.id, groupIndex, 'up')}
+                  onclick={() => editing.reorderSection(group.id, groupIndex, 'up')}
                 >
                   ↑
                 </Button>
@@ -540,7 +257,7 @@
                   ariaLabel="下へ移動"
                   testid={`section-move-down-${group.id}`}
                   disabled={controlsDisabled || groupIndex === customGroups.length - 1}
-                  onclick={() => handleReorderSection(group.id, groupIndex, 'down')}
+                  onclick={() => editing.reorderSection(group.id, groupIndex, 'down')}
                 >
                   ↓
                 </Button>
@@ -548,7 +265,7 @@
                   variant="icon"
                   ariaLabel="名前を変更"
                   disabled={controlsDisabled}
-                  onclick={() => openDialog({ kind: 'rename', sectionId: group.id, currentName: group.name })}
+                  onclick={() => editing.openDialog({ kind: 'rename', sectionId: group.id, currentName: group.name })}
                 >
                   ✎
                 </Button>
@@ -556,7 +273,7 @@
                   variant="icon"
                   ariaLabel="セクションを削除"
                   disabled={controlsDisabled}
-                  onclick={() => openDialog({ kind: 'delete', sectionId: group.id, sectionName: group.name })}
+                  onclick={() => editing.openDialog({ kind: 'delete', sectionId: group.id, sectionName: group.name })}
                 >
                   ×
                 </Button>
@@ -580,7 +297,7 @@
                             ariaLabel="上へ移動"
                             testid={`channel-move-up-${c.id}`}
                             disabled={controlsDisabled || channelIndex === 0}
-                            onclick={() => handleReorderChannel(group.id, group.channels, channelIndex, 'up')}
+                            onclick={() => editing.reorderChannel(group.id, group.channels, channelIndex, 'up')}
                           >
                             ↑
                           </Button>
@@ -589,7 +306,7 @@
                             ariaLabel="下へ移動"
                             testid={`channel-move-down-${c.id}`}
                             disabled={controlsDisabled || channelIndex === group.channels.length - 1}
-                            onclick={() => handleReorderChannel(group.id, group.channels, channelIndex, 'down')}
+                            onclick={() => editing.reorderChannel(group.id, group.channels, channelIndex, 'down')}
                           >
                             ↓
                           </Button>
@@ -597,7 +314,7 @@
                             variant="icon"
                             ariaLabel="チャンネルを移動"
                             disabled={controlsDisabled}
-                            onclick={() => openDialog({ kind: 'move', channelId: c.id })}
+                            onclick={() => editing.openDialog({ kind: 'move', channelId: c.id })}
                           >
                             ⇄
                           </Button>
@@ -619,12 +336,12 @@
       error={dialogError}
       customSections={customGroups}
       returnFocusFallback={dialogFocusFallback}
-      oncreate={handleCreateSection}
-      onrename={handleRenameSection}
-      ondelete={handleDeleteSection}
-      onmove={handleMoveChannel}
-      onclose={closeDialog}
-      oninputchange={() => { dialogError = '' }}
+      oncreate={editing.createSection}
+      onrename={editing.renameSection}
+      ondelete={editing.deleteSection}
+      onmove={editing.moveChannel}
+      onclose={editing.closeDialog}
+      oninputchange={editing.clearDialogError}
     />
   </div>
 {:else}

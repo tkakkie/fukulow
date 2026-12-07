@@ -153,7 +153,7 @@ describe('Channel read-reason instrumentation regressions (#983)', () => {
       organizationId: ORG,
       api: {
         listChannelEvents: async () => ({ ok: true, data: { history_generation: GEN, events: [], has_more: false } }),
-        listMessages: async () => ({ ok: true, data: { history_generation: GEN, as_of_seq: 1, messages: [], has_more: false } }),
+        listMessages: async () => ({ ok: true, data: { history_generation: GEN, as_of_seq: 1, observed_seq: 1, messages: [], has_more: false } }),
         sendMessage: async () => ({ ok: false, kind: 'network' }),
       },
     })

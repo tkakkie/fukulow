@@ -58,5 +58,8 @@ pub(super) fn message_from_row(row: &PgRow) -> Result<Message, sqlx::Error> {
         reply_to: row.try_get("reply_to")?,
         reply_root_id: row.try_get("reply_root_id")?,
         mentions,
+        reactions: None,
+        my_reactions: None,
+        reactions_version: None,
     })
 }

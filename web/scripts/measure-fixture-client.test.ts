@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { loadClientScenarios, makeProtocolClient } from './measure-fixture-client.ts'
-import { partitionScenarios, runClientScenario, type ClientScenario } from './realtime-fixtures.ts'
+import { partitionScenarios, runClientScenario, type ClientScenario } from './realtime-scenarios.ts'
 
 // The measurement smoke records traces by replaying every running protocol fixture.
 // A fixture input type the harness cannot map must fail here, not abort a measurement (#545).
@@ -35,7 +35,18 @@ describe('measurement fixture client', () => {
     const replay = (scenario: ClientScenario) => {
       const inputs: unknown[] = []
       let errs: string[] | string
-      try { errs = runClientScenario(scenario, makeProtocolClient((input) => inputs.push(input), driver)) } catch (e) { errs = `throw:${(e as Error).message}` }
+      try {
+        errs = runClientScenario(scenario, makeProtocolClient((input) => {
+          if (input.type !== 'history_result') {
+            inputs.push(input)
+            return
+          }
+          // The original copies predate the required snapshot observation.
+          const { observed_seq, ...page } = input.page
+          expect(observed_seq).toBe(page.as_of_seq)
+          inputs.push({ ...input, page })
+        }, driver))
+      } catch (e) { errs = `throw:${(e as Error).message}` }
       return { inputs, errs }
     }
     let compared = 0

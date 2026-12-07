@@ -24,7 +24,7 @@ async fn message_owner_delete_is_denied(owner: PgPool) {
 
 #[fukulow_test::test]
 async fn message_owner_truncate_is_denied(owner: PgPool) {
-    let error = sqlx::query("TRUNCATE messages, message_mentions, message_search_terms")
+    let error = sqlx::query("TRUNCATE messages, message_mentions, message_search_terms, message_reactions, message_reaction_counts")
         .execute(&owner)
         .await
         .unwrap_err();

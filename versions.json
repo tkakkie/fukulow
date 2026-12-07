@@ -1,7 +1,7 @@
 {
   "note": "Version inventory (#512). scripts/check-versions.ts checks each version against its file; .github/workflows/version-check.yml reports newer releases and support ends weekly. Rules: docs/workflow.md section 8.",
   "entries": [
-    { "component": "Rust", "version": "1.100.0", "file": "rust-toolchain.toml", "pattern": "^channel = \"([^\"]+)\"$",
+    { "component": "Rust", "version": "1.100.1", "file": "rust-toolchain.toml", "pattern": "^channel = \"([^\"]+)\"$",
       "support": "latest only", "endoflife": "rust", "updates": "weekly-check", "class": "toolchain", "latest": { "endoflife": "rust" } },
     { "component": "Node.js", "version": "26.13.1", "file": ".node-version", "pattern": "^(\\S+)$",
       "support": "2029-04-30", "endoflife": "nodejs", "updates": "weekly-check", "class": "toolchain", "latest": { "endoflife": "nodejs", "lts": true } },
@@ -19,7 +19,7 @@
       "support": "latest only", "updates": "weekly-check", "class": "patch-minor", "latest": { "github": "wasm-bindgen/wasm-bindgen" } },
     { "component": "cargo-about", "version": "0.9.3", "file": "Dockerfile", "pattern": "^RUN cargo install cargo-about --version (\\S+) --locked",
       "support": "latest only", "updates": "weekly-check", "class": "patch-minor", "latest": { "github": "EmbarkStudios/cargo-about" } },
-    { "component": "Playwright", "version": "1.65.1", "file": "web/package.json", "pattern": "\"@playwright/test\": \"([^\"]+)\"",
+    { "component": "Playwright", "version": "1.65.2", "file": "web/package.json", "pattern": "\"@playwright/test\": \"([^\"]+)\"",
       "support": "latest only", "updates": "dependabot", "class": "patch-minor" },
     { "component": "axum", "version": "0.8.9", "file": "Cargo.lock", "pattern": "name = \"axum\"\\nversion = \"([^\"]+)\"",
       "support": "latest only", "updates": "dependabot", "class": "patch-minor" },
@@ -27,9 +27,9 @@
       "support": "latest only", "updates": "dependabot", "class": "patch-minor" },
     { "component": "sqlx", "version": "0.8.6", "file": "Cargo.lock", "pattern": "name = \"sqlx\"\\nversion = \"([^\"]+)\"",
       "support": "latest only", "updates": "dependabot", "class": "patch-minor" },
-    { "component": "Svelte", "version": "5.59.2", "file": "web/package-lock.json", "pattern": "\"node_modules/svelte\": \\{\\n\\s+\"version\": \"([^\"]+)\"",
+    { "component": "Svelte", "version": "5.60.0", "file": "web/package-lock.json", "pattern": "\"node_modules/svelte\": \\{\\n\\s+\"version\": \"([^\"]+)\"",
       "support": "latest only", "endoflife": "svelte", "updates": "dependabot", "class": "patch-minor" },
-    { "component": "Vite", "version": "8.4.0", "file": "web/package-lock.json", "pattern": "\"node_modules/vite\": \\{\\n\\s+\"version\": \"([^\"]+)\"",
+    { "component": "Vite", "version": "8.4.1", "file": "web/package-lock.json", "pattern": "\"node_modules/vite\": \\{\\n\\s+\"version\": \"([^\"]+)\"",
       "support": "latest only", "updates": "dependabot", "class": "patch-minor" },
     { "component": "TypeScript", "version": "6.0.3", "file": "web/package-lock.json", "pattern": "\"node_modules/typescript\": \\{\\n\\s+\"version\": \"([^\"]+)\"",
       "support": "latest only", "updates": "dependabot", "class": "patch-minor" }

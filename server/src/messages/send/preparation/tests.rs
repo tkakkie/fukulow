@@ -73,7 +73,7 @@ async fn assert_pending<F: Future>(future: Pin<&mut F>) {
 #[tokio::test]
 async fn send_preparation_limits_running_retained_and_admitted_sets() {
     let prep = Preparation::default();
-    let admission = Admission::new(20);
+    let admission = Admission::for_test(4, 8);
     let work = Work::default();
     let org = Uuid::new_v4();
     let mut workers = Vec::new();
@@ -90,7 +90,7 @@ async fn send_preparation_limits_running_retained_and_admitted_sets() {
     }
     assert_eq!(prep.workers.available_permits(), 0);
     assert_eq!(prep.retained.available_permits(), 6);
-    assert_eq!(admission.available_permits(), 16);
+    assert_eq!(admission.available_permits(), 12);
     let mut next = std::pin::pin!(prep.prepare(
         new_lane(&admission, org, Uuid::new_v4()).await,
         input(Uuid::new_v4()),
@@ -122,15 +122,15 @@ async fn send_preparation_limits_running_retained_and_admitted_sets() {
     assert_pending(ninth.as_mut()).await;
 
     let mut admitted = Vec::new();
-    for set in retained {
+    for set in retained.drain(..4) {
         admitted.push(set.admit().await.unwrap());
     }
     let ninth = ninth.await.unwrap();
-    assert_eq!(prep.retained.available_permits(), 7);
+    assert_eq!(prep.retained.available_permits(), 3);
     let mut ninth = std::pin::pin!(ninth.admit());
     assert_pending(ninth.as_mut()).await;
     // A set waiting for the global permit still holds its memory ticket.
-    assert_eq!(prep.retained.available_permits(), 7);
+    assert_eq!(prep.retained.available_permits(), 3);
     // The distinct watermark quota still admits a read while every writer is held.
     let watermark = admission
         .acquire(
@@ -144,17 +144,17 @@ async fn send_preparation_limits_running_retained_and_admitted_sets() {
     drop(watermark);
     drop(admitted.pop());
     admitted.push(ninth.await.unwrap());
-    drop(admitted);
+    drop((admitted, retained));
     assert_eq!(prep.retained.available_permits(), 8);
     assert_eq!(admission.queued_sends(), 0);
-    assert_eq!(admission.available_permits(), 16);
+    assert_eq!(admission.available_permits(), 12);
     work.drained().await;
 }
 
 #[tokio::test]
 async fn cancelled_preparation_keeps_reservations_until_worker_stops() {
     let prep = Preparation::default();
-    let admission = Admission::new(20);
+    let admission = Admission::for_test(4, 8);
     let work = Work::default();
     let org = Uuid::new_v4();
     let channel = Uuid::new_v4();
@@ -194,7 +194,7 @@ async fn cancelled_preparation_keeps_reservations_until_worker_stops() {
 #[tokio::test]
 async fn panicking_preparation_releases_reservations_without_unknown_commit_credit() {
     let prep = Preparation::default();
-    let admission = Admission::new(20);
+    let admission = Admission::for_test(4, 8);
     let work = Work::default();
     let org = Uuid::new_v4();
     let channel = Uuid::new_v4();
@@ -220,7 +220,7 @@ async fn panicking_preparation_releases_reservations_without_unknown_commit_cred
 #[tokio::test]
 async fn preparation_and_global_wait_share_remaining_channel_deadline() {
     let prep = Preparation::default();
-    let admission = Admission::new(20);
+    let admission = Admission::for_test(4, 8);
     let work = Work::default();
     let org = Uuid::new_v4();
     let channel = Uuid::new_v4();
@@ -247,7 +247,7 @@ async fn preparation_and_global_wait_share_remaining_channel_deadline() {
     });
     after.entered().await;
     let mut permits = Vec::new();
-    for _ in 0..8 {
+    for _ in 0..4 {
         permits.push(admission.acquire(org, Uuid::new_v4(), None).await.unwrap());
     }
     tokio::time::pause();

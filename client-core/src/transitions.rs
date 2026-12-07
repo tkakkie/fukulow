@@ -85,7 +85,11 @@ impl Step<'_> {
                     }
                 });
             }
-            Input::SettleHistory { channel, messages } => {
+            Input::SettleHistory {
+                channel,
+                messages,
+                observed_seq,
+            } => {
                 if self
                     .core
                     .channel(channel)
@@ -97,7 +101,7 @@ impl Step<'_> {
                     {
                         return;
                     }
-                    self.merge(channel, messages, Source::Projection);
+                    self.merge(channel, messages, Source::Projection(observed_seq));
                 }
             }
             Input::ConnectionReady { connection } => {
@@ -229,6 +233,14 @@ impl Step<'_> {
                 subscription,
             } => self.event(connection, event, subscription),
             Input::SocketFrame { connection, event } => self.socket_frame(connection, event),
+            Input::ReactionAck {
+                channel,
+                response,
+                issue,
+                subscription,
+            } => {
+                self.observe_reaction_ack(channel, response, issue, subscription);
+            }
             Input::HistoryResult { request, page } => {
                 self.history_response(request, Ok(crate::responses::HistoryPage::Messages(page)))
             }
@@ -393,6 +405,7 @@ impl Step<'_> {
         let id = match &event {
             ServerEvent::Message { message, .. } => message.channel_id,
             ServerEvent::Move(event) => event.channel_id,
+            ServerEvent::Reaction(event) => event.channel_id,
             ServerEvent::Subscribed { channel_id, .. }
             | ServerEvent::ChannelAccessLost { channel_id } => *channel_id,
             ServerEvent::Error {
@@ -410,8 +423,10 @@ impl Step<'_> {
         if !c.watched || c.state == Availability::Unavailable {
             return;
         }
-        if !matches!(event, ServerEvent::Message { .. } | ServerEvent::Move(_))
-            && subscription.is_some_and(|n| n != sub.id)
+        if !matches!(
+            event,
+            ServerEvent::Message { .. } | ServerEvent::Move(_) | ServerEvent::Reaction(_)
+        ) && subscription.is_some_and(|n| n != sub.id)
         {
             return;
         }
@@ -429,6 +444,13 @@ impl Step<'_> {
             ServerEvent::Move(event) => {
                 if self.accept_generation(event.history_generation) {
                     self.merge_move(event, Source::Stream);
+                    self.reconcile(id, false);
+                }
+            }
+            ServerEvent::Reaction(event) => {
+                if self.accept_generation(event.history_generation)
+                    && self.merge_reaction_position(event, Source::Stream)
+                {
                     self.reconcile(id, false);
                 }
             }

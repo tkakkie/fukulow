@@ -10,9 +10,9 @@
   import {
     focusIfVisible,
     focusTarget,
-    isResetOrDisconnectedActive,
     type SkipLinkTargetId,
   } from './focus-management'
+  import { isResetOrDisconnectedActive } from './pending-focus'
   import InviteAccept from './InviteAccept.svelte'
   import Logo from './Logo.svelte'
   import { inviteFromLocation } from './invite-acceptance'

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { partitionScenarios, runClientScenarioAsync } from '../scripts/realtime-fixtures'
+import { partitionScenarios, runClientScenarioAsync } from '../scripts/realtime-scenarios'
 import { controllerClient, scenarios } from './sync-test-helpers'
 
 beforeEach(() => vi.useFakeTimers())

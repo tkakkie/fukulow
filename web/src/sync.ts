@@ -10,14 +10,14 @@ import {
 import type { DraftStore } from './drafts'
 import * as api from './api'
 import { createRequestDeadlines } from './request-deadlines'
-import type { ListMessagesQuery, Message, MessagePage, Result, SendMessageRequest } from './api'
+import type { ListMessagesQuery, Message, MessagePage, ReactionResponse, Result, SendMessageRequest } from './api'
 import { connectRealtime, type Connection, type RealtimeHandlers } from './realtime'
 import { createCore, inputMessages } from '#sync-core'
 import { accessOutcome, syncDelay } from './core-wasm'
 import { messageBodyError, topicNameError } from './message-rules'
 import { createSendObservers, type SendObserver, type SubmitReceipt } from './send-observers'
 import type { SyncCore } from './protocol-types'
-import type { AccessLifetime, ChannelState, Effect, HistoryObservation, HistoryObservationResult, Input, MoveVersion } from './protocol-types'
+import type { AccessLifetime, ChannelState, Effect, HistoryObservation, HistoryObservationResult, Input, MoveVersion, ReactionUpdates } from './protocol-types'
 
 export { foldTopicName, MESSAGE_BODY_MAX, messageBodyError, TOPIC_NAME_MAX, topicNameError } from './message-rules'
 export type { ChannelComposerState, TopicComposerState }
@@ -42,6 +42,7 @@ export type SyncOptions = {
   checkMembership?: () => Promise<Result<unknown>>
   api?: TimelineApi
   connect?: (handlers: RealtimeHandlers) => Connection
+  connectGate?: Promise<void>
   newId?: () => string
   onSessionEnded?: () => void
   reportSyncAccess?: (result: Result<unknown>, source?: SyncAccessSource) => void
@@ -75,7 +76,8 @@ export type TimelineState = {
   olderError: boolean
 }
 
-type SyncListener = (changedChannels: ReadonlySet<string>, records?: ReadonlyMap<string, Message[]>, moves?: readonly MoveVersion[]) => void
+type SyncListener = (changedChannels: ReadonlySet<string>, records?: ReadonlyMap<string, Message[]>,
+  moves?: readonly MoveVersion[], reactionUpdates?: ReactionUpdates) => void
 
 /** One controller per signed-in session; subscribers only observe, never control its lifetime. */
 export function createSync(options: SyncOptions) {
@@ -235,7 +237,7 @@ export function createSync(options: SyncOptions) {
       }
     }
     if (result.sendTransitions) sendObservers.publish(result.sendTransitions, channelAccess.isBlocked)
-    if (result.stateChanged) listeners.forEach(l => l(result.changedChannels, result.records, result.moves))
+    if (result.stateChanged) listeners.forEach(l => l(result.changedChannels, result.records, result.moves, result.reactionUpdates))
     for (const channel of result.changedChannels) {
       channelListeners.get(channel)?.forEach(l => l())
     }
@@ -251,6 +253,12 @@ export function createSync(options: SyncOptions) {
     let decision: HistoryObservationResult | undefined
     void dispatch(input, result => { decision = result.historyObservation })
     return decision
+  }
+
+  function settleHistory(channel: string, messages: Message[], observedSeq?: number,
+    observe?: (result: ReturnType<SyncCore['step']>) => void) {
+    if (channelAccess.isRevoked(channel)) return Promise.resolve()
+    return dispatch({ type: 'settle_history', channel, messages, observed_seq: observedSeq }, observe)
   }
 
   async function request<T>(run: () => Promise<Result<T>>): Promise<Result<T>> {
@@ -310,6 +318,11 @@ export function createSync(options: SyncOptions) {
   async function execute(effect: Effect): Promise<void> {
     switch (effect.type) {
       case 'connect': {
+        if (options.connectGate) {
+          const epoch = sessionEpoch
+          await options.connectGate
+          if (epoch !== sessionEpoch || !state.running || state.connection !== effect.id || state.organization !== 'available') break
+        }
         socket?.transport.close()
         try {
           let opened = false
@@ -596,6 +609,24 @@ export function createSync(options: SyncOptions) {
     }
   }
 
+  async function reactionBaselineStale(channel: string, observedSeq?: number, awaitBootstrap = true) {
+    const bootstrapping = () => {
+      const c = state.channels[channel]
+      return c?.cursor === null && c.latest !== undefined && c.watched && c.state !== 'unavailable'
+    }
+    if (awaitBootstrap && bootstrapping()) {
+      await new Promise<void>(resolve => {
+        const check = () => {
+          if (bootstrapping()) return
+          listeners.delete(check)
+          resolve()
+        }
+        listeners.add(check)
+      })
+    }
+    return core.reactionBaselineStale(channel, observedSeq)
+  }
+
   const stopAccess = channelAccess.subscribe(change => {
     if (change.kind === 'revoke') {
       retireViewports(change.channelId)
@@ -652,8 +683,16 @@ export function createSync(options: SyncOptions) {
     observeHistoryGeneration(generation?: string) {
       return dispatchObservation({ type: 'history_generation', generation }) !== 'reset'
     },
-    settleHistory: (channel: string, messages: Message[]) =>
-      channelAccess.isRevoked(channel) ? Promise.resolve() : dispatch({ type: 'settle_history', channel, messages }),
+    reactionBaselineStale,
+    applyReactionAck: (channel: string, response: ReactionResponse, issue: number, subscription: number) =>
+      channelAccess.isRevoked(channel) ? Promise.resolve() : dispatch({ type: 'reaction_ack', channel, response, issue, subscription }),
+    settleHistory,
+    settleProjection(channel: string, messages: Message[], observedSeq: number) {
+      // Send proof can cancel placement synchronously, before the projection has rows to receive these updates.
+      let reactions: ReactionUpdates[string] = {}
+      void settleHistory(channel, messages, observedSeq, result => { reactions = result.reactionUpdates?.[channel] ?? {} })
+      return reactions
+    },
     hasUnsavedChanges(): boolean {
       return composerDrafts.hasDrafts() || core.hasPending()
     },

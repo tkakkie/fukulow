@@ -21,7 +21,7 @@ it('keeps a full Main projection attached when an own send re-pins before the ne
   const net = fakeNetwork()
   const messages = Array.from({ length: MAIN_MESSAGE_LIMIT }, (_, i) => record(i + 1, 'A'))
   const history_generation = messages[0].history_generation
-  net.pages.A = ok({ history_generation, as_of_seq: MAIN_MESSAGE_LIMIT, messages, has_more: false })
+  net.pages.A = ok({ history_generation, as_of_seq: MAIN_MESSAGE_LIMIT, observed_seq: MAIN_MESSAGE_LIMIT, messages, has_more: false })
   const session = createSession({ selfId: 'me', onEnded: vi.fn(), ...net.options() })
   net.lists[0].resolve(ok({ history_generation, channels: [channel('A')] }))
   const host = dom.doc.createElement('div')
@@ -77,7 +77,7 @@ it.each(['send', 'new Messages button'])('reloads a full, unpinned DM projection
   const net = fakeNetwork()
   const messages = Array.from({ length: MAIN_MESSAGE_LIMIT }, (_, i) => record(i + 1, 'D'))
   const { history_generation } = messages[0]
-  net.pages.D = ok({ history_generation, as_of_seq: MAIN_MESSAGE_LIMIT, messages, has_more: false })
+  net.pages.D = ok({ history_generation, as_of_seq: MAIN_MESSAGE_LIMIT, observed_seq: MAIN_MESSAGE_LIMIT, messages, has_more: false })
   const direct = dm('D', {
     history_generation,
     as_of_seq: MAIN_MESSAGE_LIMIT, read_seq: MAIN_MESSAGE_LIMIT,
@@ -140,7 +140,8 @@ it.each(['send', 'new Messages button'])('reloads a full, unpinned DM projection
         send.resolve(ok(latest))
       }
       net.pages.D = ok({
-        history_generation, as_of_seq: latest.created_seq, messages: [...messages, arrival, ...(latest === arrival ? [] : [latest])],
+        history_generation, as_of_seq: latest.created_seq, observed_seq: latest.created_seq,
+        messages: [...messages, arrival, ...(latest === arrival ? [] : [latest])],
         has_more: false,
       })
       if (action === 'new Messages button') {
@@ -165,7 +166,7 @@ it('keeps the active Topic pin in sync across Search and a Topic switch (#1274)'
   const first = { ...record(1, 'A'), topic_id: 'T1' }
   const second = { ...record(2, 'A'), topic_id: 'T2' }
   const { history_generation } = first
-  net.pages.A = ok({ history_generation, as_of_seq: 2, messages: [first, second], has_more: false })
+  net.pages.A = ok({ history_generation, as_of_seq: 2, observed_seq: 2, messages: [first, second], has_more: false })
   const session = createSession({ selfId: 'me', onEnded: vi.fn(), ...net.options() })
   net.lists[0].resolve(ok({ history_generation, channels: [channel('A')] }))
   const host = dom.doc.createElement('div')
@@ -230,7 +231,7 @@ async function replyAtCap(proof: 'echo' | 'ack', userScroll: boolean) {
     ...record(i + 2, 'A'), ...replyToRoot,
   }))]
   const { history_generation } = root
-  net.pages.A = ok({ history_generation, as_of_seq: REPLY_MESSAGE_LIMIT, messages, has_more: false })
+  net.pages.A = ok({ history_generation, as_of_seq: REPLY_MESSAGE_LIMIT, observed_seq: REPLY_MESSAGE_LIMIT, messages, has_more: false })
   const session = createSession({ selfId: 'me', onEnded: vi.fn(), ...net.options() })
   net.lists[0].resolve(ok({ history_generation, channels: [channel('A')] }))
   const host = dom.doc.createElement('div')
@@ -305,6 +306,7 @@ describe('Timeline and TopicView controller regressions (#842)', () => {
       net.pages.A = ok({
         history_generation: message.history_generation,
         as_of_seq: 1,
+        observed_seq: 1,
         messages: [message],
         has_more: false,
       })
@@ -369,6 +371,7 @@ describe('Timeline and TopicView controller regressions (#842)', () => {
     net.pages.A = ok({
       history_generation: message.history_generation,
       as_of_seq: 1,
+      observed_seq: 1,
       messages: [message],
       has_more: false,
     })
@@ -489,12 +492,14 @@ describe('Timeline and TopicView controller regressions (#842)', () => {
     net.pages.A = ok({
       history_generation: historyGeneration,
       as_of_seq: 5,
+      observed_seq: 5,
       messages: messagesA,
       has_more: false,
     })
     net.pages.B = ok({
       history_generation: historyGeneration,
       as_of_seq: 1,
+      observed_seq: 1,
       messages: messagesB,
       has_more: false,
     })
@@ -561,12 +566,14 @@ describe('Timeline and TopicView controller regressions (#842)', () => {
     net.pages.A = ok({
       history_generation: historyGeneration,
       as_of_seq: 5,
+      observed_seq: 5,
       messages: messagesA,
       has_more: false,
     })
     net.pages.B = ok({
       history_generation: historyGeneration,
       as_of_seq: 1,
+      observed_seq: 1,
       messages: messagesB,
       has_more: false,
     })

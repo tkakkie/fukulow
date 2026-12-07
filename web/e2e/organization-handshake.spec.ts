@@ -54,7 +54,7 @@ async function fixture(
       reply_root_id: null,
     }
     if (path === `/api/v1/orgs/${org}/channels/${channel}/messages`) {
-      return json({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([retainedMessage]).at(-1)?.created_seq ?? 0,
+      return json({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([retainedMessage]).at(-1)?.created_seq ?? 0, observed_seq: ([retainedMessage]).at(-1)?.created_seq ?? 0,
         messages: [retainedMessage],
         has_more: false,
       })
@@ -62,6 +62,7 @@ async function fixture(
     if (path === `/api/v1/orgs/${org}/channels/${channel}/timeline`) {
       return json({ history_generation: '00000000-0000-4000-8000-000000000515',
         as_of_seq: 1,
+        observed_seq: 1,
         items: [{ kind: 'message', message: retainedMessage }],
         has_more: false,
         authors: { identities: [] },
