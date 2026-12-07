@@ -607,7 +607,17 @@ describe('first-paint measurement diagnostics (#954 R1)', () => {
   it('measures each run once without re-measuring on invalid channel reads', async () => {
     // (iv) Neither the runner nor its extracted phases define rerun helpers or state.
     expect('measureRunWithInvalidityRerun' in firstPaintModule).toBe(false)
-    for (const file of ['first-paint.ts', 'first-paint-probe.ts', 'first-paint-extract.ts']) {
+    for (const file of [
+      'first-paint.ts',
+      'first-paint-probe.ts',
+      'first-paint-extract.ts',
+      'first-paint-scenarios.ts',
+      'first-paint-scenario-browser.ts',
+      'first-paint-scenario-extract.ts',
+      'first-paint-org-switch.ts',
+      'first-paint-switch-back.ts',
+      'first-paint-channel-first-visit.ts',
+    ]) {
       const source = readFileSync(resolve(root, 'web/scripts', file), 'utf8')
       expect(source).not.toContain('measureRunWithInvalidityRerun')
       expect(source).not.toContain('rerunAttempted')
