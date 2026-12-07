@@ -75,6 +75,10 @@ function channelAdapter(sync: Sync, channel: string) {
       subscribe()
       return sync.get().channels[channel]?.subscription?.confirmed === true
     },
+    get revoked(): boolean {
+      subscribe()
+      return sync.channelAccess.isRevoked(channel)
+    },
     loadLatest: () => timeline.loadLatest(),
     loadOlder: () => timeline.loadOlder(),
     setDraft: (draft: string) => timeline.setDraft(draft),

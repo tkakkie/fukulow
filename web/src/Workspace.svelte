@@ -132,17 +132,18 @@
         capabilities: { can_add_members: { allowed: false }, can_remove_members: { allowed: false }, can_manage_managers: { allowed: false }, can_leave: { allowed: false }, can_rename: { allowed: false }, can_archive: { allowed: false } },
       } : undefined)
   })
+  const selectedChannelId = $derived(selected?.id)
   const conversationName = $derived(selected?.kind === 'dm' ? selected.peer.name : selected?.name ?? '')
   const dmLapsed = $derived(selected?.kind === 'dm' && dmState?.sendBlocks[selected.id] === 'dm_peer_access_lapsed')
   const dmSendDisabled = $derived(selected?.kind === 'dm' && (!selected.peer.active || Boolean(dmState?.sendBlocks[selected.id])))
   const selectedArchived = $derived(selected?.kind === 'channel' && (selected.archived || channels.isArchived(selected.id)))
   const archiveStatePending = $derived(s.openChannelPending && s.openChannel?.id === selected?.id)
-  const sendDisabled = $derived(dmSendDisabled || selectedArchived || archiveStatePending)
-  const reactionAddDisabled = $derived(sendDisabled)
-  const reactionRemoveDisabled = $derived(selectedArchived || archiveStatePending)
   const currentChannel = $derived(routeChannelId ? session.sync.channel(routeChannelId) : null)
   const currentTimeline = $derived(currentChannel ? currentChannel.timeline : null)
   const currentLive = $derived(currentChannel ? currentChannel.live : false)
+  const sendDisabled = $derived(dmSendDisabled || selectedArchived || archiveStatePending)
+  const reactionAddDisabled = $derived(sendDisabled || Boolean(currentChannel?.revoked))
+  const reactionRemoveDisabled = $derived(selectedArchived || archiveStatePending)
   const currentTopics = $derived(selected?.kind === 'channel' ? session.topics(selected.id) : null)
   const currentTopicsState = $derived(currentTopics ? currentTopics.state : null)
   const currentProjection = $derived(selected ? session.topics(selected.id) : null)
@@ -270,7 +271,7 @@
   }
 
   $effect(() => {
-    void selected?.id
+    void selectedChannelId
     void organizationUnavailable
     session.reactorList?.close()
     reactionPickerTarget = null
@@ -351,7 +352,6 @@
     syncSearchRoute(route, () => untrack(() => searchModel?.close()))
   })
 
-  const selectedChannelId = $derived(selected?.id)
   const selectedKind = $derived(selected?.kind)
   const memberTarget = $derived(channelMemberTarget(panelOpen, () => activePanelTab, () => selectedChannelId, () => selectedKind))
   const channelMemberModel = $derived(lifetimes.channelMembers({
