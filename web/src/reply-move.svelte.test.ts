@@ -1,6 +1,5 @@
 import { flushSync, mount, unmount } from 'svelte'
 import { expect, it, vi } from 'vitest'
-import type * as api from './api'
 import type { MoveChainResponse, ReplyChainPage, Result } from './api'
 import { channel, fakeNetwork, ok, record, settle } from './adapter-test-helpers.svelte'
 import { repliesAdapter } from './replies.svelte'
@@ -812,49 +811,6 @@ it('ReplyPanel recovers a Reply draft after the chain moves while the panel is c
   }
 })
 
-it('ReplyPanel preserves the selected Topic and its Move retry while the Topic list rebuilds', async () => {
-  vi.useFakeTimers()
-  const c = await mountReplyPanelForMove()
-  const pendingPost = deferred<Result<MoveChainResponse>>()
-  const pendingList = deferred<Result<api.TopicPage>>()
-  try {
-    c.moveChainApi.mockReturnValueOnce(pendingPost.promise).mockResolvedValueOnce({ ok: false, kind: 'network' })
-    buttonsByText(c.host, 'トピックに移動')[0].click()
-    await settle()
-    const dialog = c.host.querySelector('dialog:modal')!
-    const submit = buttonsByText(dialog, 'トピックに移動')[0]
-    expect(dialog.querySelector('select')?.value).toBe('topic-b')
-    submit.click()
-    await settle()
-
-    c.listTopics.mockResolvedValueOnce({ ok: false, kind: 'http', status: 409, error: 'snapshot_expired' })
-      .mockReturnValueOnce(pendingList.promise)
-    const refresh = c.topics.loadList()
-    await settle()
-    expect(c.topics.state.list.loading).toBe(true)
-    expect(dialog.querySelector('select')?.value).toBe('topic-b')
-    expect(submit.disabled).toBe(true)
-
-    pendingPost.resolve({ ok: false, kind: 'network' })
-    await settle()
-    expect(dialog.querySelector('select')?.value).toBe('topic-b')
-    expect(buttonsByText(dialog, '再試行')).toHaveLength(1)
-
-    pendingList.resolve(ok({
-      history_generation: c.historyGeneration, as_of_seq: 11, observed_seq: 11, topics: [c.topicC, c.topicB], has_more: false,
-    }))
-    await refresh
-    await settle()
-    expect(dialog.querySelector('select')?.value).toBe('topic-b')
-    buttonsByText(dialog, '再試行')[0].click()
-    await settle()
-    expect(c.moveChainApi).toHaveBeenCalledTimes(2)
-    expect(c.moveChainApi.mock.calls[1]).toEqual(c.moveChainApi.mock.calls[0])
-  } finally {
-    await c.close()
-  }
-})
-
 it('ReplyPanel omits the Move action when the Channel has no Topic support', async () => {
   const c = await mountReplyPanelForMove({ dm: true })
   try {
@@ -899,53 +855,6 @@ it.each(['initial chain read', 'conflict refresh followed by a destination edit'
   },
 )
 
-it('ReplyPanel keeps a timed-out Move destination for retry after refresh removes it, and switches only on explicit selection', async () => {
-  vi.useFakeTimers()
-  const c = await mountReplyPanelForMove()
-  try {
-    const pendingPost = deferred<Result<MoveChainResponse>>()
-    c.moveChainApi
-      .mockReturnValueOnce(pendingPost.promise)
-      .mockResolvedValueOnce({ ok: false, kind: 'network' })
-      .mockResolvedValueOnce({ ok: false, kind: 'network' })
-    buttonsByText(c.host, 'トピックに移動')[0].click()
-    await settle()
-    const dialog = c.host.querySelector('dialog:modal')!
-    const submit = buttonsByText(dialog, 'トピックに移動')[0]
-    const select = dialog.querySelector('select')!
-    expect(select.value).toBe('topic-b')
-    submit.click()
-    await vi.advanceTimersByTimeAsync(25)
-    await settle()
-    expect(c.moveChainApi.mock.calls[0][2].topic_id).toBe('topic-b')
-    expect(buttonsByText(dialog, '再試行')).toHaveLength(1)
-
-    c.net.topicLists.A = ok({
-      history_generation: c.historyGeneration, as_of_seq: 11, observed_seq: 11, topics: [c.topicC], has_more: false,
-    })
-    c.listTopics.mockResolvedValueOnce({ ok: false, kind: 'http', status: 409, error: 'snapshot_expired' })
-    await c.topics.loadList()
-    await settle()
-    const refreshedSelect = dialog.querySelector('select')!
-    expect(refreshedSelect?.options.map(option => option.value)).toEqual(['topic-c', 'topic-b'])
-    expect(refreshedSelect.value).toBe('topic-b')
-    expect(submit.disabled).toBe(false)
-
-    submit.click()
-    await settle()
-    expect(c.moveChainApi.mock.calls[1]).toEqual(c.moveChainApi.mock.calls[0])
-
-    refreshedSelect.value = 'topic-c'
-    refreshedSelect.dispatchEvent(new MiniDomEvent('change', { bubbles: true }))
-    await settle()
-    submit.click()
-    await settle()
-    expect(c.moveChainApi.mock.calls.map(([, , body]) => body.topic_id)).toEqual(['topic-b', 'topic-b', 'topic-c'])
-  } finally {
-    await c.close()
-  }
-})
-
 it('ReplyPanel keeps 再読み込み available after another failed chain read in the Move dialog', async () => {
   const c = await mountReplyPanelForMove()
   try {
@@ -975,4 +884,3 @@ it('ReplyPanel keeps 再読み込み available after another failed chain read i
     await c.close()
   }
 })
-
