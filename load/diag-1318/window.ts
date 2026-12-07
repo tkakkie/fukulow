@@ -8,7 +8,8 @@ import { settleCatalogs } from '../diag-621/c3-catalog-settle.ts';
 import { clockStepToleranceMs } from '../launcher/launcher.ts';
 import { docker } from '../slice5/stack.ts';
 import { count, delta, residualTail, sampleCoverage, tailSample, type Counters, type Sample } from './counters.ts';
-import { assertW1Visibility, seedMember, sendChannels } from './fixture.ts';
+import { seedMember } from './fixture.ts';
+import { verifyStartingFixture, type CloneFixture, type Manifest } from './physical-fixture.ts';
 import { checkWindow, type Result } from './judge.ts';
 import { drainSeconds, sampleSeconds, type Window } from './plan.ts';
 import { applyReloptions, checkReloptions, optionsSql, terms } from './reloptions.ts';
@@ -23,25 +24,24 @@ type Workload = Parameters<typeof prepareTraffic>[0];
 type Placement = Parameters<typeof createStack>[3];
 const dump = (dir: string, name: string, data: unknown) => writeFileSync(join(dir, name), JSON.stringify(data, null, 2) + '\n');
 
-export async function onClone<T>(opt: {stack: Stack; arm: Window['arm']; organization: string; dir: string;
-  walBudget: number; signal: AbortSignal; reserve?: number}, run: (app: string, sql: (q: string) => string, database: string, token: string, channels: string[]) => Promise<T>) {
-  const {stack, dir, arm, signal} = opt;
+export async function onClone<T>(opt: {stack: Stack; arm: Window['arm']; fixture: CloneFixture; dir: string;
+  walBudget: number; signal: AbortSignal}, run: (app: string, sql: (q: string) => string, database: string, token: string, channels: string[]) => Promise<T>) {
+  const {stack, dir, arm, signal, fixture} = opt;
   const database = 'stage_w_' + randomUUID().replaceAll('-', '');
   const cloneStart = performance.now();
-  stack.clone(database, opt.walBudget, opt.reserve);
-  dump(dir, 'clone.json', {database, fileCopyMs: performance.now() - cloneStart, templateBytes: stack.bytes});
+  stack.clone(database, opt.walBudget, fixture.kind === 'qualification' && fixture.small ? 0 : undefined);
   const sql = (query: string) => stack.sql(database, query);
   let app: string | undefined;
   try {
-    const channels = sendChannels(sql, opt.organization);
-    sql('CREATE EXTENSION IF NOT EXISTS pg_visibility;');
-    dump(dir, 'initial-visibility.json', assertW1Visibility(sql));
-    const token = seedMember(sql, opt.organization);
-    await settleCatalogs(database, stack.sql, {signal, report: evidence => dump(dir, 'catalog-settle.json', evidence)});
+    dump(dir, 'clone.json', {database, fileCopyMs: performance.now() - cloneStart, templateBytes: stack.bytes});
+    const {channels} = verifyStartingFixture(stack, database, fixture, row => dump(dir, 'initial-visibility.json', row));
+    const token = seedMember(sql, fixture.organization);
+    if (fixture.kind === 'measurement') await settleCatalogs(database, stack.sql, {signal, report: evidence => dump(dir, 'catalog-settle.json', evidence)});
     stack.checkSettings(database);
     const inherited = JSON.parse(sql(optionsSql));
     applyReloptions(sql, database, arm);
     dump(dir, 'reloptions-before.json', {inherited, effective: JSON.parse(sql(optionsSql))});
+    stack.admin('CHECKPOINT;');
     app = await stack.startApp(database);
     const result = await run(app, sql, database, token, channels);
     const after = JSON.parse(sql(optionsSql));
@@ -50,7 +50,7 @@ export async function onClone<T>(opt: {stack: Stack; arm: Window['arm']; organiz
     stack.checkSettings(database);
     return result;
   } finally {
-    try { if (app) docker('rm', '-f', '-v', app); }
+    try { if (app) stack.removeApp(app); }
     finally { stack.drop(database); }
   }
 }
@@ -93,14 +93,14 @@ export function windowWal(before: Sample, closingStart: Sample, closingEnd: Samp
 }
 
 export async function measure(opt: {
-  stack: Stack; resources: Workload; verify: Placement; window: Window; duration: number; dir: string; organization: string;
+  stack: Stack; resources: Workload; verify: Placement; window: Window; duration: number; dir: string; manifest: Manifest;
   walBudget: number; bodies: string; signal: AbortSignal; requireIdle: (ids: string[]) => void;
 }) {
-  const {stack, window, duration, dir, organization, walBudget, signal} = opt;
-  return onClone({...opt, arm: window.arm}, async (app, sql, database, token, channels) => {
+  const {stack, window, duration, dir, manifest, walBudget, signal} = opt;
+  return onClone({...opt, arm: window.arm, fixture: {...manifest, kind: 'measurement'}}, async (app, sql, database, token, channels) => {
     const trafficSignal = AbortSignal.any([signal, AbortSignal.timeout((duration + 150) * 1000)]);
     const client = await prepareTraffic(opt.resources, stack.network, dir, opt.bodies,
-      {organization, channels, token, rate: window.rate, seconds: duration}, opt.verify, trafficSignal);
+      {organization: manifest.organization, channels, token, rate: window.rate, seconds: duration}, opt.verify, trafficSignal);
     const dbCpu = cpuFile(docker('inspect', '--format', '{{.State.Pid}}', stack.db));
     const appCpu = cpuFile(docker('inspect', '--format', '{{.State.Pid}}', app));
     let opening: Sample | undefined;
@@ -176,7 +176,7 @@ export async function measure(opt: {
       opt.requireIdle([stack.db, app, client.id]);
       return await withRetainedWal(stack, run);
     } finally {
-      docker('rm', '-f', '-v', client.id);
+      opt.resources.removeContainer(client.id);
     }
   });
 }

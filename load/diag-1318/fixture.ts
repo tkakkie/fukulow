@@ -6,7 +6,7 @@ import { fixtureSize } from '../diag-621/w1-fixture/build.ts';
 import { scopedChannels } from '../diag-621/w1-fixture/case.ts';
 import { channelCount } from './plan.ts';
 
-const uuid = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i;
+export const uuid = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i;
 const positive = (n: number) => Number.isSafeInteger(n) && n > 0;
 export const expectedDatabaseBytes = 34_471_335_615;
 
@@ -26,27 +26,42 @@ export async function fixtureInput(dir: string, sha256: string, rehearsal = fals
   const hash = createHash('sha256');
   for await (const chunk of createReadStream(dump)) hash.update(chunk);
   assert.equal(hash.digest('hex'), sha256, 'W1 dump hash mismatch');
-  return {dump, organization: test.organization as string, commit: meta.commit as string, bytes: meta.sizesBytes.database as number, sha256};
+  const size = fixtureSize(meta.scale);
+  const messages = size.baseMessages + size.churnBatchSize * size.churnBatches + size.ties + 1;
+  assert.equal(meta.rowCounts?.messages, messages, 'W1 metadata Message count mismatch');
+  assert.ok(positive(meta.rowCounts?.messageSearchTerms), 'W1 metadata term count missing');
+  return {dump, organization: test.organization as string, channels: test.channels as string[], commit: meta.commit as string,
+    bytes: meta.sizesBytes.database as number, sha256, messages, terms: meta.rowCounts.messageSearchTerms as number, size, small: meta.scale === 'small'};
 }
 
 export function sendChannels(sql: (query: string) => string, organization: string) {
   assert.match(organization, uuid);
-  const result = JSON.parse(sql(`SELECT json_agg(json_build_object('id', c.id, 'visibility', c.visibility,
-      'allocator', s.seq, 'lastMessage', (SELECT max(m.seq) FROM messages m
-        WHERE m.organization_id=c.organization_id AND m.channel_id=c.id),
-      'lastEvent', (SELECT max(l.event_seq) FROM channel_log l
-        WHERE l.organization_id=c.organization_id AND l.channel_id=c.id)) ORDER BY r.n)
-    FROM repro_channels r JOIN channels c ON c.id=r.id AND c.organization_id='${organization}'
-    LEFT JOIN channel_message_sequences s ON s.organization_id=c.organization_id AND s.channel_id=c.id
-    WHERE NOT r.base`));
+  const result = JSON.parse(sql(`SELECT json_agg(json_build_object('id', c.id, 'visibility', c.visibility) ORDER BY r.n)
+    FROM repro_channels r JOIN channels c ON c.id=r.id AND c.organization_id='${organization}' WHERE NOT r.base`));
   assert.ok(Array.isArray(result) && result.length === channelCount &&
     new Set(result.map(row => row.id)).size === channelCount &&
     result.every(row => uuid.test(row.id) && row.visibility === 'public'), 'expected 200 public W1 Send Channels');
-  assert.ok(result.every(row => positive(row.allocator) && row.allocator >= row.lastMessage &&
-    row.allocator === row.lastEvent && positive(row.lastMessage)), 'W1 fixture cannot Send: missing or inconsistent Channel history');
   assert.equal(sql("SELECT to_regclass('public._sqlx_migrations') IS NOT NULL"), 't', 'W1 fixture has no SQLx migration history');
+  assert.equal(sql(historySql(organization)), 't', 'W1 fixture cannot Send: missing or inconsistent Channel history');
   return result.map(row => row.id as string);
 }
+
+// The retained Message is its Create event. channel_log contains only mutations.
+const historySql = (organization: string) => `WITH events AS (
+  SELECT organization_id, channel_id, seq FROM messages
+  UNION ALL SELECT organization_id, channel_id, event_seq FROM channel_log
+), ranges AS (
+  SELECT organization_id, channel_id, min(seq) AS first, max(seq) AS last,
+    count(*) AS events, count(DISTINCT seq) AS positions FROM events GROUP BY 1, 2
+)
+SELECT NOT EXISTS (
+  SELECT FROM ranges r FULL JOIN channel_message_sequences a USING (organization_id, channel_id)
+  WHERE r.first IS DISTINCT FROM 1 OR r.last IS DISTINCT FROM a.seq OR r.positions <> r.events OR r.last <> r.events
+) AND NOT EXISTS (
+  SELECT FROM repro_channels r WHERE NOT base AND NOT EXISTS (
+    SELECT FROM ranges h WHERE h.organization_id = '${organization}' AND h.channel_id = r.id
+  )
+);`;
 
 export function seedMember(sql: (query: string) => string, organization: string) {
   assert.match(organization, uuid);
@@ -61,15 +76,4 @@ export function seedMember(sql: (query: string) => string, organization: string)
   INSERT INTO account_sessions(token_hash,account_id)
     SELECT sha256(convert_to('${token}','UTF8')),account_id FROM member;`);
   return token;
-}
-
-export function assertW1Visibility(sql: (query: string) => string) {
-  const row = JSON.parse(sql(`SELECT jsonb_build_object('tuples', c.reltuples, 'pages', c.relpages,
-    'visible', vm.all_visible, 'frozen', vm.all_frozen, 'heapPages', pg_relation_size(c.oid) / current_setting('block_size')::int)
-    FROM pg_class c CROSS JOIN LATERAL pg_visibility_map_summary(c.oid) vm
-    WHERE c.oid='public.message_search_terms'::regclass;`));
-  assert.ok(Number.isFinite(row.tuples) && row.tuples > 0 && positive(row.pages) && positive(row.visible) &&
-    positive(row.heapPages) && Number.isSafeInteger(row.frozen) && row.frozen >= 0 &&
-    row.frozen <= row.visible && row.visible < row.heapPages, 'W1 restore did not preserve analyzed terms and the visibility tail');
-  return row;
 }

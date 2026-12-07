@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { baselineSpread, checkWindow, choose, compare, costs, decide, needsD1b, type Result } from './judge.ts';
+import { baselineSpread, checkWindow, choose, compare, costs, decide, needsD1b, walWinners, type Result } from './judge.ts';
+import type { loadStageS } from './search.ts';
 import { schedule, seconds, type Window } from './plan.ts';
 
 const row = (window: Window = {rate: 50, arm: 'D0', repeat: 1}): Result => ({
@@ -63,7 +64,7 @@ test('validity requires every window, finite values, D0 throughput and bounded r
   assert.throws(() => baselineSpread(baseline, {...baseline, acceptedInWindow: offered * 0.9}), /TPS/);
 });
 
-function stageS(cold: number[], risks: ('SAFE' | 'AT RISK' | 'OUT')[] = []) {
+function stageS(cold: number[], risks: ('SAFE' | 'AT RISK' | 'OUT')[] = []): ReturnType<typeof loadStageS> {
   return [{cell: 'T1-224-V1', levels: ([0, 3000, 18000, 116000] as const).map((tail, i) => ({
     tail, coldMs: cold[i], warmMs: 10, risk: risks[i] ?? 'SAFE', gain: {coldMs: cold[i] - cold[0], warmMs: 0},
   }))}];
@@ -108,7 +109,10 @@ test('choice uses lowest WAL, 2% simplicity and D2 closing WAL; conflicting rate
   assert.equal(choose(compare(windows.map(w => rank(w, 121, 122, 120, 16)), true), ['D1a', 'D1b', 'D2']), 'D1b');
   assert.equal(choose(compare(windows.map(w => rank(w, 130, 140, 120, 16)), true), ['D1a', 'D1b', 'D2']), 'D2');
   assert.equal(choose(compare(windows.map(w => rank(w, 130, 140, 120, 17)), true), ['D1a', 'D2']), 'D1a');
-  assert.equal(choose(compare(windows.map(w => rank(w, 130, w.rate === 50 ? 120 : 140, 150)), true), ['D1a', 'D1b']), 'NOT DECIDABLE');
+  const split = compare(windows.map(w => rank(w, 130, w.rate === 50 ? 120 : 140, 150)), true);
+  assert.deepEqual(walWinners(split, ['D1a', 'D1b']), [{rate: 50, arm: 'D1b'}, {rate: 250, arm: 'D1a'}]);
+  assert.equal(choose(split, ['D1a', 'D1b']), 'NOT DECIDABLE');
+  assert.equal(choose(split.slice(0, 1), ['D1a']), 'NOT DECIDABLE');
 });
 
 test('split sessions preserve the full order and stop before a dependent D1b decision', async () => {
@@ -122,4 +126,13 @@ test('split sessions preserve the full order and stop before a dependent D1b dec
   const costFailure = windows.map(w => w.arm === 'D1a' ? {...w, wal: 120} : w);
   assert.deepEqual(pending(costFailure).left, schedule(true));
   assert.deepEqual(pending([...costFailure, ...schedule(true).slice(0, 2).map(row)]).left, schedule(true).slice(2));
+});
+
+test('an unknown risk class can block a WAL winner only if the unknown contender could change it', () => {
+  const shape = stageS([100, 100, 105, 105], ['SAFE', 'SAFE', 'AT RISK', 'SAFE']);
+  const windows = schedule().map(window => ({...row(window), ...(window.arm === 'D1a' ? {tail: 3000} :
+    window.arm === 'D2' ? {tail: 8000, amortizedWal: 105, closingWal: window.rate === 50 ? 16 : 17} : {})}));
+  const result = decide(compare(windows, false), shape);
+  assert.equal(result.recommendation, 'NOT DECIDABLE');
+  assert.deepEqual(result.walWinners, [{rate: 50, arm: 'D1a'}, {rate: 250, arm: 'D1a'}]);
 });

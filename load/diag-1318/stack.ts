@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
-import { execFile, spawn, spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { closeSync, openSync } from 'node:fs';
 import { promisify } from 'node:util';
 import { containerCpuArgs } from '../harness-core/frequency-container-args.ts';
 import { freeBytes } from '../harness-core/host.ts';
@@ -9,14 +8,14 @@ import { waitReady } from '../harness-core/postgres.ts';
 import { image as postgres } from '../diag-621/w1-fixture/docker.ts';
 import { command, docker, sleep } from '../slice5/stack.ts';
 import { settings } from './plan.ts';
-import type { fixtureInput } from './fixture.ts';
+import { snapshotLaunch } from '../search-engines/d3r/snapshot.ts';
+import { guardBytes } from './disk.ts';
 import type { ownership } from './ownership.ts';
 
 const exec = promisify(execFile);
 export const dbImage = postgres.replace('postgres@', 'postgres:18.7@');
 export const appPort = 8080;
 export const template = 'stage_w_template';
-const guardBytes = 50_000_000_000;
 const termSlot = 'stage_w_relation_wal';
 export const k6Image = 'grafana/k6:2.4.0@sha256:d41bb79cd8de5a7ad619b53570e3712633e8bff0937010a5c6c57a4747e7a276';
 
@@ -38,45 +37,73 @@ export function validateSettings(raw: string) {
   return rows;
 }
 
-export async function createStack(resources: ReturnType<typeof ownership>, fixture: Awaited<ReturnType<typeof fixtureInput>>,
-  appImage: string, verify: (id: string, role: 'server' | 'client') => void, requiredBytes: number, signal: AbortSignal, publishApp: boolean) {
-  const network = await resources.create('network', ['fukulow-1318-stage-w']);
+export function assertRestoredCluster(admin: (query: string) => string) {
+  assert.equal(admin(`SELECT NOT pg_is_in_recovery()
+    AND NOT EXISTS (SELECT FROM pg_replication_slots)
+    AND NOT EXISTS (SELECT FROM pg_db_role_setting)
+    AND NOT EXISTS (SELECT FROM pg_file_settings WHERE sourcefile LIKE '%/postgresql.auto.conf');`), 't',
+  'restored cluster has recovery, slots or stale settings');
+}
+
+export function waitForDatabase(db: string, restoring: boolean, signal: AbortSignal, run = docker) {
+  return waitReady(() => {
+    signal.throwIfAborted();
+    try {
+      run('exec', db, 'pg_isready', '-q', '-h', '127.0.0.1', '-U', 'fukulow');
+      return true;
+    } catch {
+      const state = run('inspect', '--format', '{{.State.Running}} (exit {{.State.ExitCode}})', db);
+      assert.ok(state.startsWith('true '), `PostgreSQL container ${db} exited during startup: ${state}`);
+      return false;
+    }
+  }, restoring ? {tries: 3601} : undefined); // Allow 30 minutes for archive extraction and startup.
+}
+
+export async function createStack(resources: ReturnType<typeof ownership>, snapshot: string | undefined,
+  appImage: string, verify: (id: string, role: 'server' | 'client') => void, remainingBytes: number, signal: AbortSignal, publishApp: boolean, serverArgs = containerCpuArgs('server')) {
+  const network = await resources.create('network', ['fukulow-1318-stage-w-' + resources.owner]);
   const password = randomUUID();
   const appPassword = randomUUID();
-  const db = await resources.create('container', ['--pull', 'never', '--network', network, '--network-alias', 'db',
-    ...containerCpuArgs('server'), '-e', 'POSTGRES_USER=fukulow', '-e', 'POSTGRES_DB=postgres',
-    '-e', `POSTGRES_PASSWORD=${password}`, dbImage, ...settings.flatMap(setting => ['-c', setting])]);
+  const launch = snapshot ? snapshotLaunch(snapshot) : {options: [], args: []};
+  const databaseSettings = snapshot ? settings : [...settings, 'autovacuum=off', 'max_wal_size=16GB', 'checkpoint_timeout=1h'];
+  const db = await resources.create('container', ['--name', 'stage-w-db-' + resources.owner, '--pull', 'never', '--network', network, '--network-alias', 'db',
+    ...serverArgs, ...(snapshot ? [] : ['--shm-size', '1g']), '-e', 'POSTGRES_USER=fukulow', '-e', 'POSTGRES_DB=postgres',
+    '-e', `POSTGRES_PASSWORD=${password}`, ...launch.options, dbImage, ...launch.args, ...databaseSettings.flatMap(setting => ['-c', setting])]);
   docker('start', db);
   const sql = (database: string, query: string) => command('docker',
     ['exec', '-i', db, 'psql', '-XqAt', '-v', 'ON_ERROR_STOP=1', '-U', 'fukulow', '-d', database, '-f', '-'], query);
   const admin = (query: string) => sql('postgres', query);
-  await waitReady(() => {
-    signal.throwIfAborted();
-    try { docker('exec', db, 'pg_isready', '-q', '-h', '127.0.0.1', '-U', 'fukulow'); return true; } catch { return false; }
-  });
+  await waitForDatabase(db, Boolean(snapshot), signal);
   verify(db, 'server');
   const free = () => freeBytes(docker('exec', db, 'df', '-Pk', '/var/lib/postgresql'));
-  assert.ok(free() >= requiredBytes, 'database filesystem lacks restore, clone and WAL headroom');
+  assert.ok(free() >= remainingBytes, 'database filesystem lacks remaining restore, clone and WAL headroom');
   const settingsSql = `SELECT json_agg(json_build_object('name',name,'setting',setting,'source',source) ORDER BY name) FROM pg_settings;`;
-  const initial = validateSettings(admin(settingsSql));
-  admin(`CREATE ROLE fukulow_app LOGIN PASSWORD '${appPassword}' NOSUPERUSER NOINHERIT NOBYPASSRLS;
-    CREATE DATABASE ${template};`);
-  const fd = openSync(fixture.dump, 'r');
-  try {
-    const child = spawn('docker',
-      ['exec', '-i', db, 'pg_restore', '--exit-on-error', '-U', 'fukulow', '-d', template],
-      {signal, stdio: [fd, 'ignore', 'inherit']});
-    await new Promise<void>((resolve, reject) => {
-      child.once('error', reject);
-      child.once('close', code => code === 0 ? resolve() : reject(new Error('W1 pg_restore failed')));
-    });
-  } finally { closeSync(fd); }
-  const bytes = Number(admin(`SELECT pg_database_size('${template}');`));
-  assert.ok(Number.isSafeInteger(bytes) && bytes > 0, 'unreadable W1 database size');
-  admin(`ALTER DATABASE ${template} ALLOW_CONNECTIONS false;`);
+  const initial = snapshot ? validateSettings(admin(settingsSql)) : undefined;
+  if (snapshot) {
+    assertRestoredCluster(admin);
+    admin(`ALTER ROLE fukulow_app PASSWORD '${appPassword}';`);
+  } else {
+    admin(`CREATE ROLE fukulow_app LOGIN PASSWORD '${appPassword}' NOSUPERUSER NOINHERIT NOBYPASSRLS;
+      CREATE DATABASE ${template};`);
+  }
+  const templateBytes = () => {
+    const bytes = Number(admin(`SELECT pg_database_size('${template}');`));
+    assert.ok(Number.isSafeInteger(bytes) && bytes > 0, 'unreadable W1 database size');
+    return bytes;
+  };
   return {
-    db, network, sql, admin, bytes,
+    db, network, sql, admin, get bytes() { return templateBytes(); },
+    async migrate() {
+      assert.ok(!snapshot, 'migration requires the preparation stack');
+      resources.assertOwned('container', db);
+      const migration = await resources.create('container', ['--pull', 'never', '--network', network,
+        ...serverArgs, '-e', `DATABASE_URL=postgres://fukulow:${password}@db:5432/${template}`,
+        appImage, 'migrate']);
+      try { await exec('docker', ['start', '-a', migration], {signal, timeout: 120_000}); }
+      finally { resources.removeContainer(migration); }
+    },
     checkSettings(database: string) {
+      if (!initial) return;
       assert.deepEqual(validateSettings(sql(database, settingsSql)), initial, 'pg_settings changed between arms');
     },
     checkDisk(walBudget = 0) {
@@ -84,11 +111,13 @@ export async function createStack(resources: ReturnType<typeof ownership>, fixtu
     },
     clone(database: string, walBudget: number, reserve = guardBytes) {
       assert.match(database, /^stage_w_[a-f0-9]{32}$/);
-      assert.ok(free() >= 1.5 * bytes + reserve + walBudget, 'insufficient FILE_COPY and WAL space');
+      resources.assertOwned('container', db);
+      assert.ok(free() >= 1.5 * templateBytes() + reserve + walBudget, 'insufficient FILE_COPY and WAL space');
       admin(`CREATE DATABASE ${database} TEMPLATE ${template} STRATEGY FILE_COPY;`);
     },
     drop(database: string) {
       assert.match(database, /^stage_w_[a-f0-9]{32}$/);
+      resources.assertOwned('container', db);
       admin(`DROP DATABASE ${database} WITH (FORCE);`);
     },
     log() {
@@ -96,11 +125,18 @@ export async function createStack(resources: ReturnType<typeof ownership>, fixtu
       assert.equal(status, 0, 'PostgreSQL log unreadable');
       return stdout + '\n' + stderr;
     },
-    retainWal() { admin(`SELECT pg_create_physical_replication_slot('${termSlot}', true);`); },
-    releaseWal() { admin(`SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name='${termSlot}';`); },
+    retainWal() {
+      resources.assertOwned('container', db);
+      admin(`SELECT pg_create_physical_replication_slot('${termSlot}', true);`);
+    },
+    releaseWal() {
+      resources.assertOwned('container', db);
+      admin(`SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name='${termSlot}';`);
+    },
+    removeApp: resources.removeContainer,
     async startApp(database: string) {
       const app = await resources.create('container', ['--pull', 'never', '--network', network, '--network-alias', 'app',
-        ...containerCpuArgs('server'), '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
+        ...serverArgs, '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
         ...(publishApp ? ['-p', '127.0.0.1::8080'] : []), '-e', `DATABASE_URL=postgres://fukulow_app:${appPassword}@db:5432/${database}`,
         '-e', 'FUKULOW_ADDR=0.0.0.0:8080', '-e', `FUKULOW_SETUP_TOKEN=${randomUUID()}`,
         '-e', 'FUKULOW_SEND_BURST=1000000', '-e', 'FUKULOW_SEND_REFILL_PER_SECOND=1000000', appImage]);

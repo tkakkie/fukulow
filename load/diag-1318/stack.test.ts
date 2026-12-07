@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { launcherClaim } from '../slice5/ubuntu-options.ts';
 import { formatHostBusy } from '../launcher/host-busy.ts';
-import { validateSettings } from './stack.ts';
+import { validateSettings, waitForDatabase } from './stack.ts';
 import { checkPlan, options } from './run.ts';
 
 const original = {
@@ -15,6 +15,32 @@ const original = {
 const encode = (data: Record<string, string>) => JSON.stringify(Object.entries(data).map(([name, setting]) => ({
   name, setting, source: name === 'log_autovacuum_min_duration' || name === 'track_io_timing' ? 'command line' : 'default',
 })));
+
+test('snapshot extraction can take longer than the fresh database readiness budget', async t => {
+  t.mock.timers.enable({apis: ['setTimeout']});
+  let probes = 0;
+  const ready = assert.doesNotReject(waitForDatabase('db', true, new AbortController().signal, kind => {
+    if (kind === 'inspect') return 'true (exit 0)';
+    if (++probes <= 120) throw new Error('still extracting');
+    return '';
+  }));
+  for (let i = 0; i < 121; i++) {
+    t.mock.timers.tick(500);
+    await Promise.resolve();
+  }
+  await ready;
+  assert.equal(probes, 122);
+});
+
+test('snapshot startup fails on the first failed probe when the container has exited', async () => {
+  const calls: string[] = [];
+  await assert.rejects(waitForDatabase('db', true, new AbortController().signal, kind => {
+    calls.push(kind);
+    if (kind === 'exec') throw new Error('container stopped');
+    return 'false (exit 2)';
+  }), /exited during startup: false \(exit 2\)/);
+  assert.deepEqual(calls, ['exec', 'inspect']);
+});
 
 test('settings require PostgreSQL 18.7, checksums, defaults and only the specified command-line additions', () => {
   assert.doesNotThrow(() => validateSettings(encode(original)));

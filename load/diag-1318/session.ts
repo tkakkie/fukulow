@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { checkWindow, compare, needsD1b, type Result } from './judge.ts';
-import { schedule, type Rate, type Window } from './plan.ts';
+import { preflightPlan, schedule, type Rate, type Window } from './plan.ts';
 
-type Binding = {revision: string; image: string; fixture: string; stageS: string};
+export type Binding = {revision: string; image: string; fixture: string; stageS: string};
 
 export function pending(windows: Result[]) {
   const base = schedule();
@@ -39,4 +40,15 @@ export function sessionInput(path: string, sha: string, binding: Binding): Resul
   assert.ok(Array.isArray(result.windows) && result.windows.length > 0, 'previous Stage W windows missing');
   assert.ok(pending(result.windows).left.length, 'previous Stage W session already completed all windows');
   return result.windows;
+}
+
+export function preflightInput(path: string, binding: Binding & {walBudget: number}) {
+  const raw = readFileSync(path);
+  const required = 'completed preflight receipt for these Stage W inputs required';
+  assert.deepEqual(JSON.parse(raw.toString('utf8')), {binding, preflight: preflightPlan}, required);
+  const statusPath = join(dirname(path), 'status.json');
+  assert.ok(existsSync(statusPath), required);
+  assert.deepEqual(JSON.parse(readFileSync(statusPath, 'utf8')), {
+    label: 'NOT EVIDENCE', status: 'timed preflight completed', receiptSha256: createHash('sha256').update(raw).digest('hex'),
+  }, required);
 }
