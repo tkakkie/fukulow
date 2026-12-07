@@ -16,6 +16,8 @@ export interface MiniDomEventInit {
   metaKey?: boolean
   isComposing?: boolean
   keyCode?: number
+  deltaY?: number
+  deltaX?: number
 }
 
 export class MiniDomEvent {
@@ -33,6 +35,8 @@ export class MiniDomEvent {
   metaKey: boolean
   isComposing: boolean
   keyCode: number
+  deltaY: number
+  deltaX: number
   private path: MiniEventTarget[] = []
 
   constructor(type: string, init?: MiniDomEventInit) {
@@ -46,6 +50,8 @@ export class MiniDomEvent {
     this.metaKey = init?.metaKey ?? false
     this.isComposing = init?.isComposing ?? false
     this.keyCode = init?.keyCode ?? 0
+    this.deltaY = init?.deltaY ?? 0
+    this.deltaX = init?.deltaX ?? 0
   }
 
   preventDefault(): void {
@@ -71,14 +77,17 @@ export class MiniEventTarget {
   addEventListener(
     type: string,
     fn: ((event: MiniDomEvent) => void) | null,
-    options?: boolean | { capture?: boolean },
+    options?: boolean | { capture?: boolean; signal?: AbortSignal },
   ): void {
-    if (!fn) return
+    if (!fn || (typeof options === 'object' && options.signal?.aborted)) return
     const capture = typeof options === 'boolean' ? options : Boolean(options?.capture)
     const list = this.listeners.get(type) ?? []
     if (!list.some((e) => e.fn === fn && e.capture === capture)) {
       list.push({ fn, capture })
       this.listeners.set(type, list)
+      if (typeof options === 'object') {
+        options.signal?.addEventListener('abort', () => this.removeEventListener(type, fn, capture), { once: true })
+      }
     }
   }
 
@@ -407,6 +416,11 @@ export class MiniElement extends MiniNode {
   selectionStart: number | null = 0
   selectionEnd: number | null = 0
   setSelectionRange(start: number, end = start) { this.selectionStart = start; this.selectionEnd = end }
+  scrollTo({ top }: ScrollToOptions) {
+    const before = this.scrollTop
+    this.scrollTop = Math.max(0, Math.min(top ?? 0, this.scrollHeight - this.clientHeight))
+    if (before !== this.scrollTop) queueMicrotask(() => this.dispatchEvent(new MiniDomEvent('scroll')))
+  }
   scrollTop = 0
   scrollHeight = 0
   clientHeight = 0
@@ -1166,6 +1180,8 @@ const GLOBAL_KEYS = [
   'MutationObserver',
   'CSS',
   'customElements',
+  'requestAnimationFrame',
+  'cancelAnimationFrame',
 ] as const
 
 const OBSERVER_GLOBAL_KEYS = ['ResizeObserver', 'IntersectionObserver'] as const
@@ -1184,7 +1200,20 @@ function installGlobals(options: MiniDomOptions = {}): { doc: MiniDocument; win:
   }
   const doc = new MiniDocument(options)
   const win = new MiniWindow(doc)
+  let nextFrame = 0
+  const frames = new Map<number, FrameRequestCallback>()
   const patches: Record<string, unknown> = {
+    requestAnimationFrame: (callback: FrameRequestCallback) => {
+      const id = ++nextFrame
+      frames.set(id, callback)
+      queueMicrotask(() => {
+        const frame = frames.get(id)
+        frames.delete(id)
+        frame?.(performance.now())
+      })
+      return id
+    },
+    cancelAnimationFrame: (id: number) => { frames.delete(id) },
     window: win,
     document: doc,
     navigator: { userAgent: 'node' },
@@ -1219,6 +1248,7 @@ function installGlobals(options: MiniDomOptions = {}): { doc: MiniDocument; win:
     Object.defineProperty(globalThis, k, { value: v, configurable: true, writable: true })
   }
   const restore = () => {
+    frames.clear()
     for (const [key, desc] of savedGlobals) {
       if (desc) Object.defineProperty(globalThis, key, desc)
       else Reflect.deleteProperty(globalThis, key)

@@ -160,9 +160,21 @@
   const searchResult = $derived(route?.organizationId === currentOrganizationId ? nav.state.searchResult : undefined)
   const searchRead = $derived(session.searchAnchor?.state)
   const searchView = $derived(searchRead?.target === searchResult ? searchRead : undefined)
+  const searchRoute = $derived.by(() => {
+    const routeVisit = nav.state.searchVisit
+    const target = searchResult
+    if (!routeVisit || !target) return undefined
+    const visit = searchView?.visit ?? routeVisit
+    const isCurrent = () => {
+      const read = session.searchAnchor?.state
+      const liveVisit = read?.target === target ? read.visit : routeVisit
+      return navigation.get().searchVisit === routeVisit && liveVisit === visit && !organizationUnavailable
+    }
+    return { visit, isCurrent, exit: () => isCurrent() && navigation.leaveSearchResult(routeVisit) }
+  })
   const search = $derived<SearchPresentation | undefined>(session.searchAnchor && searchResult && !searchResult.replyRootId
     ? { target: searchResult, view: searchView, retry: session.searchAnchor.retry, loadOlder: session.searchAnchor.loadOlder,
-        loadNewer: session.searchAnchor.loadNewer, latest: navigation.leaveSearchResult }
+        loadNewer: session.searchAnchor.loadNewer, latest: navigation.leaveSearchResult, route: searchRoute }
     : undefined)
   const searchReply = $derived(Boolean(searchResult?.replyRootId))
   const inMemoryReplyAnchor = $derived(
@@ -538,7 +550,7 @@
   })
 
   $effect(() => {
-    workspace.syncSearchAnchor(session.searchAnchor, searchResult, () => { drawerOpen = false })
+    workspace.syncSearchAnchor(session.searchAnchor, searchResult, () => { drawerOpen = false }, nav.state.searchVisit)
   })
 
   $effect(() => {
@@ -1245,7 +1257,8 @@
           {resolvedReplyAnchor}
           replyTargetStatus={replyTargetState.status}
           {searchReply}
-          searchVisit={searchReply ? searchView?.visit : undefined}
+          searchVisit={searchReply ? searchRoute?.visit : undefined}
+          searchRoute={searchReply ? searchRoute : undefined}
           selfId={organization?.member.id}
           {organizationUnavailable}
           currentTimelineUnavailable={currentTimeline?.status === 'unavailable'}

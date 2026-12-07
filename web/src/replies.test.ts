@@ -117,7 +117,7 @@ it('same-Channel non-chain records cannot settle a pending Reply', async () => {
   const c = replyClient(); await c.boot(); await c.replies.open('A', root())
   c.sendMessage.mockResolvedValueOnce({ ok: false, kind: 'network' })
   await c.replies.send('A', 'hello')
-  const settle = vi.spyOn(c.source, 'settleHistory')
+  const settle = vi.spyOn(c.source, 'settleProjection')
   const unrelated = { ...recordOther(5), sender: 'me', client_message_id: 'send1' }
   c.listReplyChain.mockResolvedValueOnce(ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([reply(4), unrelated]).at(-1)?.created_seq ?? 0, observed_seq: ([reply(4), unrelated]).at(-1)?.created_seq ?? 0,  root_id: 'id1', messages: [reply(4), unrelated], has_more: true })))
   await c.replies.loadMore('A')
@@ -600,5 +600,31 @@ it('A9 revoke before the next microtask cancels a queued Reply chain transport c
 
   expect(c.listReplyChain).toHaveBeenCalledTimes(callsBefore)
   expect(c.replies.get('A').messages).toEqual([])
+  await c.sync.close()
+})
+
+it('a canceled Reply Latest read settles a send without installing its page', async () => {
+  const c = replyClient()
+  await c.boot()
+  const generation = root().history_generation
+  c.listReplyChain.mockResolvedValueOnce(ok(replyPage({
+    history_generation: generation, as_of_seq: 5, observed_seq: 5, root_id: 'id1', messages: [root()], has_more: true,
+  })))
+  await c.replies.open('A', root())
+  c.sendMessage.mockResolvedValueOnce({ ok: false, kind: 'network' })
+  await c.replies.send('A', 'unknown reply')
+  const page = deferred<Result<ReplyChainPage>>()
+  c.listReplyChain.mockReturnValueOnce(page.promise)
+  let current = true
+  const latest = c.replies.loadLatest('A', () => current)
+  await flush()
+  current = false
+  const own = { ...reply(2), sender: 'me', client_message_id: 'send1', body: 'unknown reply' }
+  page.resolve(ok(replyPage({
+    history_generation: generation, as_of_seq: 5, observed_seq: 5, root_id: 'id1', messages: [own], has_more: false,
+  })))
+  await latest
+  expect(c.sync.get().channels.A.pending).toHaveLength(0)
+  expect(c.replies.get('A')).toMatchObject({ messages: [root()], hasMore: true, loading: false })
   await c.sync.close()
 })

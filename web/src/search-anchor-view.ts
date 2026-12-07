@@ -3,8 +3,8 @@ import type { SearchResultTarget } from './navigation'
 import type { MainSearchDirection } from './search-main-read'
 import type { MainTimelineLine } from './topic-selectors'
 
-export const initialSearchView = (target: SearchResultTarget) => ({
-  target, visit: Symbol(), status: 'loading' as 'loading' | 'ready' | 'missing' | 'error',
+export const initialSearchView = (target: SearchResultTarget, visit = Symbol()) => ({
+  target, visit, status: 'loading' as 'loading' | 'ready' | 'missing' | 'error',
   lines: [] as MainTimelineLine[], messages: [] as Message[], reply: undefined as Message | undefined,
   hasOlder: false, hasNewer: false, detached: false, paging: false,
   pageError: undefined as MainSearchDirection | undefined, asOfSeq: undefined as number | undefined,

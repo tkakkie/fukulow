@@ -67,9 +67,10 @@ export function createWorkspaceController() {
         Boolean(input.replies() && input.activeReplyMessageId() && input.inMemoryReplyAnchor())
       void input.load(skipReplyHint ? { ...route, panel: null } : route)
     },
-    syncSearchAnchor(anchor: { open(result: SearchResultTarget | undefined): unknown } | undefined,
-      result: SearchResultTarget | undefined, closeDrawer: () => void) {
-      anchor?.open(result)
+    syncSearchAnchor(anchor: { open(result: SearchResultTarget | undefined, visit?: symbol): unknown } | undefined,
+      result: SearchResultTarget | undefined, closeDrawer: () => void, visit?: symbol) {
+      if (visit === undefined) anchor?.open(result)
+      else anchor?.open(result, visit)
       if (result) closeDrawer()
     },
     syncDmPanel(

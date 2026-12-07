@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Member } from './api'
   import type { MentionName } from './mentions'
-  import { tick } from 'svelte'
+  import { tick, untrack } from 'svelte'
   import { createSubscriber } from 'svelte/reactivity'
   import type { Message, ReactionEmoji } from './api'
   import type { ReactionsAdapter } from './reactions.svelte'
@@ -17,6 +17,9 @@
     createTimelineScrollController,
     handleTimelineContainerScroll,
   } from './timeline-scroll'
+  import { viewportAdapter } from './viewport.svelte'
+  import type { TimelineSearchVisit } from './timeline-send'
+  import { timelineSendAdapter } from './timeline-send.svelte'
   import { createTimelineViewController, type TimelineRowWindow } from './timeline-view'
   import type { TopicsAdapter } from './topics.svelte'
   import TimelineFrame from './TimelineFrame.svelte'
@@ -40,6 +43,7 @@
     anchorMessageId,
     searchReply = false,
     searchVisit,
+    searchRoute,
     resolvedAnchor = null,
     replyTargetStatus = 'idle',
     selfId = '',
@@ -71,6 +75,7 @@
     anchorMessageId: string
     searchReply?: boolean
     searchVisit?: symbol
+    searchRoute?: TimelineSearchVisit
     resolvedAnchor?: Message | null
     replyTargetStatus?: 'idle' | 'loading' | 'ready' | 'unavailable' | 'error'
     selfId?: string
@@ -473,9 +478,13 @@
     focusStableMoveDialogControl()
   }
 
-  const scrollController = createTimelineScrollController({
-    setProjectionPinned: (pinned) => replies.setPinned(pinned),
+  const scrollController = createTimelineScrollController()
+  const pin = viewportAdapter({
+    onGeometry(element) {
+      handleTimelineContainerScroll(element, scrollController, viewport.pinned)
+    },
   })
+  const viewport = pin.controller
   const subscribeScroll = createSubscriber((update) => scrollController.subscribe(update))
   const scrollView = $derived.by(() => {
     subscribeScroll()
@@ -520,14 +529,33 @@
   const rovingRowId = $derived(resolveRovingMessageId(focusableMessageIds.filter(id => mountedIds.includes(id)), activeRowId))
 
   // ReplyPanel omits `getPresentation` so reply chains never report read positions (`docs/ui.md` §8).
+  const searchVisitToken = $derived(searchRoute?.visit ?? searchVisit)
+  const viewportTarget = $derived(`${currentKey}/root:${effectiveRootId}`)
+  const sends = timelineSendAdapter({
+    viewport,
+    getTarget: () => viewportTarget,
+    getChannel: () => channel,
+    getSearch: () => searchRoute,
+    afterUpdate: tick,
+    onPlacement: () => {
+    },
+    hasNewer: () => rState.hasNewer,
+    loadLatest: isCurrent => replies.loadLatest(isCurrent),
+    getVisit: () => searchVisitToken,
+    bindPin: pinned => replies.bindPin(effectiveRootId, pinned),
+    getRows: () => visibleMessages.map(message => ({ id: message.id, message })),
+    getPending: () => pending,
+  })
+  const jumpToBottom = sends.latest
+
   const {
     focusMessage,
     handleRowKeydown,
     captureCurrentAnchor,
     applyScrollAction,
-    jumpToBottom,
   } = createTimelineViewController({
     scrollController,
+    viewport,
     getScrollEl: () => scrollEl,
     getRowWindow: () => rowWindow,
     getFocusableMessageIds: () => focusableMessageIds,
@@ -536,35 +564,30 @@
     },
     afterUpdate: tick,
     revealBeforeApply: false,
-    hasNewer: () => rState.hasNewer,
-    loadLatest: () => replies.loadLatest(),
   })
 
-  function handleScroll() {
-    handleTimelineContainerScroll(scrollEl, scrollController)
-  }
+
 
   $effect(() => {
     const syncMessages = chainInitialLoading ? [] : visibleMessages
     const pendingIds = chainInitialLoading ? [] : pending.map((p) => p.clientMessageId)
     const { action, anchor } = scrollController.sync({
-      channelId: `${channelId}/reply:${effectiveRootId}`,
+      channelId: viewportTarget,
+      visitId: searchVisitToken,
+      displayed: scrollEl !== null,
+      searchAnchorId: searchReply ? anchorMessageId : undefined,
       status: effectiveScrollStatus,
       messages: syncMessages,
       pendingIds,
       selfId,
+      viewport: { pinned: viewport.pinned, followsTail: false },
     })
-    if (action !== 'none') {
-      applyScrollAction(action, anchor)
-      void tick().then(() => {
-        applyScrollAction(action, anchor)
-      }).catch(console.error)
-    } else {
-      captureCurrentAnchor()
-      void tick().then(() => {
-        captureCurrentAnchor()
-      }).catch(console.error)
-    }
+    const ticket = viewport.snapshot()
+    void tick().then(() => {
+      if (!viewport.canWrite(ticket) || searchReply) return
+      if (action === 'scroll_bottom') applyScrollAction(action, anchor, undefined, ticket)
+      else captureCurrentAnchor()
+    }).catch(console.error)
   })
 
   function handleRetryLoad() {
@@ -577,9 +600,10 @@
   }
 
   async function loadOlder() {
+    const ticket = viewport.beginNavigation()
     await replies.loadOlder()
     await tick()
-    if (rState.rootId) await rowWindow?.reveal(rState.rootId)
+    if (rState.rootId) await rowWindow?.reveal(rState.rootId, false, 'start', ticket)
   }
 
   let previousAnchorKey = ''
@@ -587,26 +611,28 @@
   let previousSearchVisit: symbol | undefined
   let revealAnchorKey = $state('')
   $effect(() => {
-    const key = currentKey, root = targetRootId, visit = searchVisit
+    const key = currentKey, root = targetRootId, visit = searchVisitToken
     if (!root) return
     if (previousAnchorKey !== key || previousSearchVisit !== visit) {
-      revealAnchorKey = searchReply || previousRootId === root || matchedAnchor?.reply_root_id ? key : ''
+      const exitSameAnchor = previousAnchorKey === key && previousSearchVisit !== undefined && visit === undefined
+      revealAnchorKey = !exitSameAnchor && (searchReply || previousRootId === root || matchedAnchor?.reply_root_id) ? key : ''
     }
     previousAnchorKey = key
     previousRootId = root
     previousSearchVisit = visit
   })
   $effect(() => {
-    const key = currentKey, id = anchorMessageId, visit = searchVisit
+    const key = currentKey, id = anchorMessageId, visit = searchVisitToken
     if (revealAnchorKey !== key || !isCurrentAnchor || chainInitialLoading || !rowWindow ||
       !visibleMessages.some(m => m.id === id)) return
     revealAnchorKey = ''
+    const ticket = viewport.beginNavigation()
     void tick().then(async () => {
-      if (currentKey !== key || searchVisit !== visit) return
+      if (currentKey !== key || searchVisitToken !== visit || !viewport.canWrite(ticket)) return
       const row = scrollEl?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(id)}"]`)
-      const rect = row?.getBoundingClientRect(), viewport = scrollEl?.getBoundingClientRect()
-      if (!rect || !viewport || rect.top < viewport.top || rect.bottom > viewport.bottom) await rowWindow?.reveal(id)
-      handleScroll()
+      const rect = row?.getBoundingClientRect(), bounds = scrollEl?.getBoundingClientRect()
+      if (!rect || !bounds || rect.top < bounds.top || rect.bottom > bounds.bottom) await rowWindow?.reveal(id, false, 'start', ticket)
+      captureCurrentAnchor()
     }).catch(console.error)
   })
 
@@ -648,15 +674,7 @@
 
   async function handleSubmit(): Promise<boolean> {
     if (!canSendReply) return false
-    const ok = await rc.submit(anchorMessageId)
-    if (!ok) return false
-    if (rState.hasNewer) await replies.loadLatest()
-    const action = scrollController.onUserSubmit()
-    applyScrollAction(action, null)
-    void tick().then(() => {
-      applyScrollAction(action, null)
-    }).catch(console.error)
-    return true
+    return sends.submit(observer => rc.submitObserved(observer, anchorMessageId))
   }
 
 </script>
@@ -681,11 +699,11 @@
   {onrecheckmembership}
   {onswitchorganization}
   bind:scrollEl
-  onscroll={handleScroll}
+  {viewport}
   showOlder={showReplyBody && rState.hasOlder && !targetUnavailable}
   olderLabel="以前の返信を読み込む"
   onloadolder={() => void loadOlder().catch(console.error)}
-  pinned={scrollView.pinned}
+  pinned={pin.pinned}
   newerCount={Math.max(scrollView.belowCount, rState.newerCount)}
   onjumptobottom={() => void jumpToBottom().catch(console.error)}
   {confirmReplaceId}
@@ -744,7 +762,8 @@
         itemClass={(m) => m.id === effectiveRootId ? 'reply-panel__item reply-panel__item--root' : 'reply-panel__item'}
         container={scrollEl}
         label="返信のつながりのメッセージ一覧"
-        followBottom={scrollView.pinned}
+        {viewport}
+        rowCauses={sends.rowCauses}
         onmounted={(ids) => { mountedIds = ids }}
         onfocuslost={() => focusTarget(composerRef)}
       >

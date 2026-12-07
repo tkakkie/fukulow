@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Channel, DmDiscovery, Member, Message, ReactionEmoji } from './api'
   import type { ReactionsAdapter } from './reactions.svelte'
+  import type { TimelineSearchVisit } from './timeline-send'
   import type { channelMembersAdapter } from './channel-members.svelte'
   import ChannelMembers from './ChannelMembers.svelte'
   import ChannelOverview from './ChannelOverview.svelte'
@@ -34,6 +35,7 @@
     replyTargetStatus = 'idle',
     searchReply = false,
     searchVisit,
+    searchRoute,
     selfId,
     organizationUnavailable = false,
     currentTimelineUnavailable = false,
@@ -78,6 +80,7 @@
     replyTargetStatus?: 'idle' | 'loading' | 'ready' | 'unavailable' | 'error'
     searchReply?: boolean
     searchVisit?: symbol
+    searchRoute?: TimelineSearchVisit
     selfId?: string
     organizationUnavailable?: boolean
     currentTimelineUnavailable?: boolean
@@ -125,6 +128,7 @@
       {replyTargetStatus}
       {searchReply}
       {searchVisit}
+      {searchRoute}
       selfId={selfId ?? ''}
       {organizationUnavailable}
       {sendDisabled}

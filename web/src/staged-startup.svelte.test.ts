@@ -225,7 +225,7 @@ it('opens pinned at the bottom without a marker when T falls back to the waterma
     expect(h.session.channels.get().status).toBe('loading')
     expect(h.session.unread.get('A').entry).toMatchObject({ boundary: watermark, firstUnread: null, needsOlder: false })
     expect(host.querySelector('[data-read-marker="true"]')).toBeNull()
-    expect(scroll.scrollTop).toBe(scroll.scrollHeight)
+    expect(scroll.scrollTop).toBe(scroll.scrollHeight - scroll.clientHeight)
     expect(host.querySelector('.timeline-positioning')).toBeNull()
     expect(h.loadTimeline).not.toHaveBeenCalled()
   } finally { await h.close() }
@@ -315,7 +315,7 @@ it('keeps T hidden until L confirms zero main Unread at W+1, then opens at the b
     expect(h.session.topics.get('A').main.hasMore).toBe(true)
     expect(host.querySelector('[data-read-marker="true"]')).toBeNull()
     expect(timeline.querySelector('.timeline-positioning')).toBeNull()
-    expect(scroll.scrollTop).toBe(scroll.scrollHeight)
+    expect(scroll.scrollTop).toBe(scroll.scrollHeight - scroll.clientHeight)
     expect(h.loadTimeline).not.toHaveBeenCalled()
     expect(h.net.history).toEqual([])
   } finally { await h.close() }
@@ -415,14 +415,14 @@ it('opens at the bottom at the entry timeout while the replacement list is still
 
     await vi.advanceTimersByTimeAsync(1)
     expect(scroll.getAttribute('aria-busy')).toBeNull()
-    expect(scroll.scrollTop).toBe(scroll.scrollHeight)
+    expect(scroll.scrollTop).toBe(scroll.scrollHeight - scroll.clientHeight)
     expect(host.querySelector('[data-read-marker="true"]')).toBeNull()
 
     replacement.resolve(ok(list(['A'], generation, 0)))
     await settle()
     expect(h.session.unread.get('A').main.unreadCount).toBe(1)
     expect(h.loadTimeline).not.toHaveBeenCalled()
-    expect(scroll.scrollTop).toBe(scroll.scrollHeight)
+    expect(scroll.scrollTop).toBe(scroll.scrollHeight - scroll.clientHeight)
     expect(host.querySelector('[data-read-marker="true"]')).toBeNull()
   } finally { await h.close() }
 })
