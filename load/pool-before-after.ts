@@ -7,6 +7,7 @@ import { resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { outsideCheckout } from './proxy-target.ts';
 import { bCommit, parseArgs, usage } from './pool-before-after-args.ts';
+import { poolArtifacts, writeJson } from './pool-before-after-artifacts.ts';
 import { assertGeneratorVuCap, generatorConfig, generatorMetadata } from './pool-before-after-config.ts';
 import { aMixedDiagnosticScope, comparisonSequence, diagnosticACommit, diagnosticLabel, diagnosticNotes, diagnosticScope, diagnosticSequence, diagnosticTimeoutNotes,
   diagnosticWorkloadLabel, serverStageAMixedSequence, serverStageSequence, validateDiagnosticMatrix } from './pool-before-after-diagnostic-plan.ts';
@@ -20,13 +21,18 @@ import { openPsql } from './pool-before-after-diagnostic-sampler.ts';
 import { gatedGeneratorCommand, generatorPlacementEnd, generatorShortfall, placementGate, removeWorkloadContainer, saveGeneratorExit } from './pool-before-after-generator.ts';
 import { diagnosticContainerOptions, diagnosticPlacement, hostPlacement, placementProblems, PlacementError, verifyHostTopology } from './pool-before-after-diagnostic-placement.ts';
 import { condition, minimumRows, planQuery, planReasons, statsQuery, statsReasons } from './pool-before-after-analyze.ts';
-import { plan, sequence as runSequence, settings, scope as formalScope, timeoutNote, judgeAll, overall, rehearsalChecks, rehearsalForecast, runProblems, validity, type Run, type Arm, type Counts } from './pool-before-after-summary.ts';
+import { modePlan } from './pool-before-after-mode.ts';
+import { finishRehearsal } from './pool-before-after-rehearsal.ts';
+import { settings, scope as formalScope, timeoutNote, runProblems, validity, type Run, type Arm, type Counts } from './pool-before-after-summary.ts';
 import { assertDockerHeadroom } from './harness-core/host.ts';
+import { cellName } from './pool-before-after-fixed-limits.ts';
+import { fixedPlacement, requireFixedHost } from './pool-before-after-fixed-placement.ts';
+import type { FixedMetrics } from './pool-before-after-whole-request.ts';
 import type { NativeSessionResponse, SetupRequest, Channel, CreateChannelRequest } from '../web/src/api-schema.d.ts';
 const exec=promisify(execFile);
 const args=process.argv.slice(2);
 if(args.includes('--help')) {
-  console.log(`${formalScope}\n${usage}\n--a-commit requires exactly 40 lowercase hexadecimal characters and must resolve to a commit other than B (956f91e).\nFull: 12 fresh runs, sends and mixed; three B/A, A/B, B/A pairs per scenario.\nSmoke: B only, sends only, 50/s for 10 s; never comparison evidence.\nRehearsal: the full plan, one B and one A run per scenario with every validity check; never evidence.\nDiagnostic (Linux only): four first-step cells by default or 12 with --matrix comparison, one attempt per fresh stack. ${diagnosticLabel}. A must be ${diagnosticACommit}.`);
+  console.log(`${formalScope}\n${usage}\n--a-commit requires exactly 40 lowercase hexadecimal characters and must resolve to a commit other than B (956f91e).\nFull: 12 fresh runs, sends and mixed; three B/A, A/B, B/A pairs per scenario.\nFixed limits (Ubuntu): three repetitions of both full A scenarios; use the same A and harness commits as the Mac comparison.\nSmoke: B only, sends only, 50/s for 10 s; never comparison evidence.\nMac --rehearsal: the full plan with one B/A pair per scenario.\nUbuntu --fixed-limits --rehearsal: the full plan with one A run per scenario. Both rehearsals write rehearsal-checks.json and are never evidence.\nDiagnostic (Linux only): four first-step cells by default or 12 with --matrix comparison, one attempt per fresh stack. ${diagnosticLabel}. A must be ${diagnosticACommit}.`);
   process.exit(0);
 }
 const cli=parseArgs(args);
@@ -54,29 +60,29 @@ if(cli.mode==='check') {
   process.exit(0);
 }
 const {out,mode,aCommit}=cli;
-const diagnostic=mode==='diagnostic';
+const {smoke,diagnostic,batchSpec,cells:sequence,arms:buildArms,recordFixedMetrics,placement:runPlacement,
+  fixedPlacement:fixedPlan,steps:stepsPlan,k6Dockerfile,k6BuildContext}=modePlan(mode,diagnosticCells,expectedPlacement);
+const distribution=fixedPlan?await requireFixedHost(platform()):undefined;
 if(diagnostic && platform()!=='linux') throw new Error('--diagnostic requires a Linux host with local Docker for /proc and cgroup v2 telemetry.');
 if(diagnostic && aCommit!==diagnosticACommit) throw new Error(`--diagnostic requires --a-commit ${diagnosticACommit}`);
 // Repository-relative build inputs, bind mounts, and checkout checks use the same root.
 process.chdir(poolRepositoryRoot);
-const scope=aMixed?aMixedDiagnosticScope:diagnostic?diagnosticScope:formalScope;
+const scope=aMixed?aMixedDiagnosticScope:diagnostic?diagnosticScope:batchSpec?.scope??formalScope;
 const output=outsideCheckout(out);
 if(existsSync(output)) throw new Error('Output directory already exists');
 if(process.version!=='v26.13.1') throw new Error('Use Node 26.13.1');
-const smoke=mode==='smoke';
-const rehearsal=mode==='rehearsal';
+const rehearsal=!!batchSpec?.marks;
+if(rehearsal && platform()!==batchSpec?.platform) throw new Error(`${mode} requires ${batchSpec?.platform}, the host of the run it rehearses`);
 const generatorPlan=generatorMetadata(smoke);
 if(!diagnostic) {
   assertGeneratorVuCap(generatorPlan.send,'send');
   if(!smoke) assertGeneratorVuCap(generatorPlan.mixed,'mixed');
 }
-const sequence=mode==='diagnostic'?diagnosticCells:runSequence(mode);
-const stepsPlan=plan(smoke,diagnostic);
 const diagnosticSettings={...settings,rates:[settings.rates[0]],drainSeconds:settings.timeoutSeconds+1};
 const diagnosticTags={scope,label:diagnosticLabel,evidence:false};
 const generatorMemoryLimit=`${generatorPlan.budgetMiB}m`;
 const command=(file:string,args:string[],input?:string,env=process.env)=>execFileSync(file,args,{input,env,encoding:'utf8',maxBuffer:64*1024*1024,stdio:['pipe','pipe','pipe']}).trim();
-const B=aMixed?undefined:command('git',['rev-parse','--verify',`${bCommit}^{commit}`]);
+const B=buildArms.includes('B')?command('git',['rev-parse','--verify',`${bCommit}^{commit}`]):undefined;
 let A:string|undefined;
 if(aCommit!==undefined) {
   try {
@@ -85,16 +91,16 @@ if(aCommit!==undefined) {
     throw new Error(`--a-commit ${aCommit} does not resolve to a commit.`,{cause:error});
   }
   if(A!==aCommit) throw new Error(`--a-commit ${aCommit} is not a commit object (it resolves to ${A}).`);
-  if(A===B) throw new Error('--a-commit must differ from B (956f91e).');
+  if(A===bCommit) throw new Error('--a-commit must differ from B (956f91e).');
 }
 const commits={B,A};
 mkdirSync(output,{recursive:true});
 const scratch=mkdtempSync(`${tmpdir()}/pool196-`);
 const project=`pool196-${Date.now()}-${randomUUID().slice(0,8)}`;
+const artifacts=poolArtifacts(batchSpec);
+const {tag:evidenceBatch,save}=artifacts;
 const k6Tag=`${project}-k6`;
-const k6Dockerfile='load/move/k6-diagnostic.Dockerfile';
 const docker=(...args:string[])=>command('docker',args);
-const save=(path:string,data:unknown)=>writeFileSync(path,JSON.stringify(data,null,2));
 const images:Partial<Record<Arm,string>>={};
 const hookedImages:Partial<Record<Arm,string>>={};
 const buildTags:string[]=[];
@@ -125,18 +131,15 @@ let interrupted=false;
 const stop=()=>{interrupted=true;generator?.kill('SIGTERM'); if(generatorName) {try{docker('kill',generatorName);}catch{/* finally cleans up */}}};
 process.on('SIGINT',stop);process.on('SIGTERM',stop);
 const check=()=>{if(interrupted)throw new Error('Interrupted');};
-const summary=(complete=false)=>{const judgement=judgeAll(runs,complete&&mode==='formal');
-  return {scope,timeoutNote,poolAcquireTimeouts:'NOT EVALUATED',smoke,rehearsal,...(rehearsal?{evidence:false,checks:rehearsalChecks(runs),forecast:rehearsalForecast(runs)}:{}),runs,
-  judgement,overall:overall(judgement),cleanupErrors};};
 const saveSummary=(complete=false, final=false)=> {
   if(diagnostic) {
     save(`${output}/summary.json`,{...diagnosticTags,commits,...batchNotes,placement:expectedPlacement,
       matrix,...(cli.stageHooks?{stagePatches:selectedStagePatches}:{}),cells,cleanupErrors,complete,setupFailure});
     return;
   }
-  const report=summary(complete);
-  if(final) rehearsalClean=rehearsal&&complete&&(report.checks??[]).every(c=>!c.problems.length);
-  save(`${output}/summary.json`,final?{...report,complete,...(rehearsal?{rehearsalClean}:{})}:report);
+  const report=artifacts.summary(scope,smoke,runs,cleanupErrors,complete,final);
+  if(final&&batchSpec?.marks) rehearsalClean=finishRehearsal(output,batchSpec,report,save);
+  else save(`${output}/summary.json`,report);
 };
 let failed=false;
 let setupFailure:string|undefined;
@@ -145,13 +148,13 @@ let rehearsalClean=false;
 const postgresImage=/image: (postgres:\S+)/.exec(readFileSync('load/compose.yml','utf8'))?.[1];
 if(!postgresImage) throw new Error('No Postgres image in load/compose.yml');
 try {
-  if(expectedPlacement) {
+  if(runPlacement) {
     await verifyHostTopology();
     const host=await hostPlacement();
-    const problems=placementProblems(expectedPlacement,host,{});
+    const problems=placementProblems(runPlacement,host,{});
     if(problems.length) throw new PlacementError(problems.join('; '));
     if(docker('info','--format','{{.CgroupDriver}} {{.CgroupVersion}}')!=='systemd 2') {
-      throw new PlacementError('Diagnostic placement requires the systemd cgroup v2 driver');
+      throw new PlacementError(`${fixedPlan?'Fixed-limits':'Diagnostic'} placement requires the systemd cgroup v2 driver`);
     }
   }
   // Compose pulls this pinned image anyway; make it present first so the probe (--pull never) works on a cold cache.
@@ -160,6 +163,10 @@ try {
   const headroom=assertDockerHeadroom(postgresImage,(smoke?5:20)*1024**3);
   const harnessFiles=['load/pool-before-after.ts','load/pool-before-after-args.ts','load/pool-before-after-load.ts','load/pool-before-after-config.ts','load/pool-before-after-summary.ts','load/pool-before-after-analyze.ts','load/throughput-summary.ts','load/seed.ts','load/compose.yml','deploy/init-db-roles.sh','deploy/db-roles.sql','deploy/db-role-settings.sql','deploy/db-grants.sql'];
   harnessFiles.push('load/pool-before-after-generator.ts',k6Dockerfile,'load/move/k6-exact-arrivals.patch');
+  if(recordFixedMetrics) harnessFiles.push('load/pool-before-after-reader-drops.patch',...['whole-request','fixed-limits','fixed-placement','diagnostic-linux','diagnostic-counters',
+    'diagnostic-placement','verdict','evidence','mode','artifacts'].map(part=>`load/pool-before-after-${part}.ts`),
+    'load/harness-core/cpusets.ts','load/harness-core/frequency-layout.ts');
+  if(rehearsal) harnessFiles.push('load/pool-before-after-rehearsal.ts');
   if(diagnostic) harnessFiles.push('load/harness-core/cpusets.ts','load/harness-core/frequency-layout.ts',
     ...['plan','telemetry','linux','logs','pg','sampler','counters','coverage','placement'].map(part=>`load/pool-before-after-diagnostic-${part}.ts`));
   if(aMixed) harnessFiles.push('load/pool-before-after-refusal-metrics.ts');
@@ -180,13 +187,13 @@ try {
     generator:generatorPlan,
     sampling:'1 s /proc/1/stat CPU ticks (100 Hz, 100%=one core), /proc/1/status RSS; pg_stat_activity app-role client connections including idle and active separately; sampler excluded. Gaps >2.5 s or sampling errors invalidate.'};
   save(`${output}/metadata.json`,{...design,
+    ...(evidenceBatch?{fixedLimits:evidenceBatch}:{}),...(fixedPlan?{distribution,placement:fixedPlan}:{}),
     node:process.version,machine:{platform:platform(),arch:arch(),release:release(),hostname:hostname(),cpus:cpus(),memory:totalmem()},
     dockerHeadroom:headroom,
     ...(diagnostic?{}:{docker:JSON.parse(docker('info','--format','{"version":{{json .ServerVersion}},"cpus":{{json .NCPU}},"memory":{{json .MemTotal}}}'))}),
     harnessCommit:command('git',['rev-parse','HEAD']),dirty:command('git',['status','--porcelain']),
     harnessHashes:Object.fromEntries(harnessFiles.map(p=>[p,createHash('sha256').update(readFileSync(p)).digest('hex')]))});
   writeFileSync(`${output}/harness.patch`,command('git',['diff','HEAD']));
-  const buildArms: Arm[]=aMixed?['A']:smoke?['B']:['B','A'];
   for(const arm of buildArms) {
     const variants=cli.stageHooks ? [...new Set(diagnosticCells.filter(cell=>cell.arm===arm).map(hooked))] : [false];
     for(const stageHooks of variants) {
@@ -233,7 +240,7 @@ try {
   // Reuse the checked-in executor patch so overrun is prevented before issuing HTTP.
   try {
     const log=await exec('docker',['buildx','build','--load','--tag',k6Tag,'--build-arg',`K6_IMAGE=${k6Base}`,
-      '-f',k6Dockerfile,'load/move'],{maxBuffer:16*1024*1024});
+      '-f',k6Dockerfile,k6BuildContext],{maxBuffer:16*1024*1024});
     writeFileSync(`${output}/build-k6.log`,log.stdout+log.stderr);
   } catch(error) {
     const log=error as {stdout?:string;stderr?:string};
@@ -252,7 +259,8 @@ try {
     const stageBuild=stageControl?false:stageHooks?commits[cell.arm]:undefined;
     const image=(stageHooks?hookedImages:images)[cell.arm];
     if(!image) throw new Error(`Missing image for ${cell.arm}`);
-    const id=diagnosticCell?.id??`${cell.scenario}-${cell.pair}-${cell.arm}`;
+    const id=diagnosticCell?.id??cellName(cell);
+    const runId=recordFixedMetrics?randomUUID():undefined;
     const cellStatus=cells.find(row=>row.id===id);
     const diagnosticConfig=diagnosticPlans.get(id);
     const dir=`${output}/${id}`;mkdirSync(dir);
@@ -261,15 +269,15 @@ try {
       LOAD_PROJECT:`${project}-${id.toLowerCase()}`,LOAD_PORT:'18196',LOAD_DB_PASSWORD:randomUUID(),LOAD_APP_PASSWORD:randomUUID(),
       LOAD_SETUP_TOKEN:randomUUID(),LOAD_APP_IMAGE:image,LOAD_SERVER_SOURCE:`${scratch}/${sourceName(cell.arm,stageHooks)}`,LOAD_SEND_BURST:'10',LOAD_SEND_REFILL_PER_SECOND:'1'};
     const override=`${privateDir}/compose.json`;
-    const appPlacement=diagnosticContainerOptions(expectedPlacement,'app');
-    const dbPlacement=diagnosticContainerOptions(expectedPlacement,'db');
-    const labels=diagnosticCell?{labels:[diagnosticWorkloadLabel]}:{};
-    save(override,{services:{app:{...appPlacement,...labels,environment:{FUKULOW_CLIENT_IP_HEADER:'x-load-client-ip',FUKULOW_TRUSTED_PROXIES:'0.0.0.0/0,::/0',
+    const appPlacement=diagnosticContainerOptions(runPlacement,'app');
+    const dbPlacement=diagnosticContainerOptions(runPlacement,'db');
+    const labels=runPlacement?{labels:[diagnosticWorkloadLabel]}:{};
+    writeJson(override,{services:{app:{...appPlacement,...labels,environment:{FUKULOW_CLIENT_IP_HEADER:'x-load-client-ip',FUKULOW_TRUSTED_PROXIES:'0.0.0.0/0,::/0',
       ...diagnosticCell?.appEnvironment},
       // Diagnostic cells read pool_stats from docker logs; keep A's per-request lines from rotating them out.
       ...(diagnosticCell?{logging:{driver:'json-file',options:{'max-size':'100m','max-file':'3'}}}:{})},
-      ...(diagnosticCell?{migrate:{...dbPlacement,...labels},db:{...dbPlacement,...labels,
-        ports:[{host_ip:'127.0.0.1',target:5432,protocol:'tcp'}]}}:{})}});
+      ...(runPlacement?{migrate:{...dbPlacement,...labels},db:{...dbPlacement,...labels,
+        ...(diagnosticCell?{ports:[{host_ip:'127.0.0.1',target:5432,protocol:'tcp'}]}:{})}}:{})}});
     const compose=['compose','--env-file','/dev/null','-p',env.LOAD_PROJECT!,'-f',resolve('load/compose.yml'),'-f',override];
     activeCompose=compose;activeEnv=env;
     const dc=(...args:string[])=>command('docker',[...compose,...args],undefined,env);
@@ -281,9 +289,11 @@ try {
     const sampleErrorTimes:number[]=[];
     let startMs:number|undefined;
     let result:(Omit<Run,'pair'|'arm'|'scenario'|'smoke'|'reader'> & {lanes:unknown[];continuousReaderComplete:boolean;
-      runMetrics:Record<string,Counts>;refusalsPerSecond?:RefusalsPerSecond})|undefined;
+      runMetrics:Record<string,Counts>;refusalsPerSecond?:RefusalsPerSecond;fixedMetrics?:FixedMetrics})|undefined;
     const telemetry=diagnosticCell&&expectedPlacement?diagnosticTelemetry(
       dir,cell.arm,env,expectedPlacement,stageBuild,aMixed):undefined;
+    const placement=fixedPlan?fixedPlacement(dir,fixedPlan,async (...args) =>
+      (await exec('docker',args,{env,timeout:5000})).stdout.trim(),save):undefined;
     let app:string|undefined,db:string|undefined,launchAt:number|undefined,endAt:number|undefined,workloadEndAt:number|undefined;
     let stdout='',stderr='';
     let stage='stack startup';
@@ -291,6 +301,7 @@ try {
     let diagnosticError:string|undefined;
     let earlyStop:ReturnType<ReturnType<typeof generatorShortfall>>;
     let stopGenerator:Promise<void>|undefined;
+    let fixedEnd:Promise<unknown>|undefined;
     let placementFailed=false;
     try {
       if(cellStatus) cellStatus.status='failed';
@@ -356,9 +367,9 @@ try {
         const r=await fetch(`${base}/api/v1/orgs/${org}/channels`,{headers:{Authorization:`Bearer ${token}`},signal:AbortSignal.timeout(10000)});
         if(r.status!==200)throw new Error('Fixture preflight failed');await r.arrayBuffer();
       }
-      save(`${privateDir}/data.json`,{organization,otherOrganization,reader:reader.token,password});
-      save(`${privateDir}/channels.json`,channels);
-      save(`${privateDir}/tokens.json`,tokens);
+      writeJson(`${privateDir}/data.json`,{organization,otherOrganization,reader:reader.token,password});
+      writeJson(`${privateDir}/channels.json`,channels);
+      writeJson(`${privateDir}/tokens.json`,tokens);
       save(`${dir}/metadata.json`,{...(diagnosticCell?{...diagnosticTags,...batchNotes,settings:{...diagnosticSettings,
         readRate:cell.scenario==='mixed'?settings.readRate:0,signinRate:diagnosticCell.workload==='signin'?settings.signinRate:0},
         timeoutNote:diagnosticTimeoutNotes[cell.arm],
@@ -420,17 +431,19 @@ try {
         }).catch(()=>{sampleErrorTimes.push(at);}).finally(()=>{pending=undefined;});
       };
       generatorName=`${project}-generator`;
-      if(!telemetry) { sample();timer=setInterval(sample,1000);launchAt=Date.now(); }
-      const {cpuset,cgroup_parent}=diagnosticContainerOptions(expectedPlacement,'generator');
+      if(!runPlacement) { sample();timer=setInterval(sample,1000);launchAt=Date.now(); }
+      const {cpuset,cgroup_parent}=diagnosticContainerOptions(runPlacement,'generator');
       const generatorPlacement=[...(cpuset?['--cpuset-cpus',cpuset]:[]),...(cgroup_parent?['--cgroup-parent',cgroup_parent]:[])];
       // Run as the host user: the 0700 fixture dir is unreadable to k6's default uid on Linux (#519).
       generator=spawn('docker',['run','--name',generatorName,'--network',`${env.LOAD_PROJECT}_default`,...generatorPlan.socketOptions,
         '--memory',generatorMemoryLimit,'--memory-swap',generatorMemoryLimit,'--user',`${process.getuid!()}:${process.getgid!()}`,
         '-v',`${resolve('.') }:/work:ro`,'-v',`${privateDir}:/fixture:ro`,'-w','/work',
         '-e','BASE_URL=http://app:8080','-e',`POOL_SMOKE=${smoke?'1':'0'}`,'-e',`POOL_SCENARIO=${cell.scenario}`,
+        ...(runId?['-e',`POOL_EVIDENCE_ID=${runId}`]:[]),...(fixedPlan?['-e','POOL_FIXED_PLACEMENT=1']:[]),
         ...(aMixed?['-e','POOL_A_MIXED=1']:[]),
-        ...(diagnosticCell?['-e',`POOL_DIAGNOSTIC=${diagnosticCell.workload}`,'--label',diagnosticWorkloadLabel,...generatorPlacement,...placementGate]:[]),
-        k6Id,...(diagnosticCell?gatedGeneratorCommand:['run','load/pool-before-after-load.ts'])],{env,stdio:['ignore','pipe','pipe']});
+        ...(diagnosticCell?['-e',`POOL_DIAGNOSTIC=${diagnosticCell.workload}`]:[]),
+        ...(runPlacement?['--label',diagnosticWorkloadLabel,...generatorPlacement,...placementGate]:[]),
+        k6Id,...(runPlacement?gatedGeneratorCommand:['run','load/pool-before-after-load.ts'])],{env,stdio:['ignore','pipe','pipe']});
       const exited=new Promise<number|null>(done=>{
         generator!.on('error',()=>done(null));generator!.on('close',done);
       });
@@ -441,6 +454,9 @@ try {
       generator.stderr!.on('data',(chunk:Buffer)=>{
         const output=chunk.toString();
         stderr+=output;
+        if(placement && !fixedEnd && detectPlacementEnd(output)) {
+          fixedEnd=placement.verifyEnd(appId,dbId,generatorName!).then(()=>undefined,(error:unknown)=>error);
+        }
         if(!telemetry || workloadEndAt!==undefined) return;
         const shortfall=detectShortfall(output);
         if(shortfall || detectPlacementEnd(output)) {
@@ -457,9 +473,10 @@ try {
           }
         }
       });
-      if(telemetry) {
+      if(telemetry||placement) {
         stage='generator placement before load';
-        await telemetry.verifyGenerator(appId,dbId,generatorName,check);
+        if(telemetry) await telemetry.verifyGenerator(appId,dbId,generatorName,check);
+        else await placement!.verifyStart(appId,dbId,generatorName,check);
         check();
         stage='generator launch or execution';
         launchAt=Date.now();
@@ -469,10 +486,12 @@ try {
       }
       const code=await exited;await stopGenerator;
       endAt=Date.now();
-      saveGeneratorExit(dir,docker,generatorName,code);
+      saveGeneratorExit(dir,docker,generatorName,code,save);
       clearInterval(timer);timer=undefined;await pending;
       writeFileSync(`${dir}/generator.log`,stderr);writeFileSync(`${dir}/generator.stdout.log`,stdout);
-      const marker=(stderr+'\n'+stdout).match(/POOL_START (\d+)/);startMs=marker?Number(marker[1]):undefined;
+      const starts=[...(stderr+'\n'+stdout).matchAll(/POOL_START (\d+)/g)];
+      if(recordFixedMetrics && starts.length!==1) throw new Error('Missing or duplicate generator start');
+      startMs=starts.length?Number(starts[0][1]):undefined;
       if(earlyStop && cellStatus) {
         cellStatus.status='setup-invalid';
         cellStatus.reason=earlyStop.reason;
@@ -480,8 +499,15 @@ try {
         continue;
       }
       if(code!==0)throw new Error('Generator failed');
+      if(placement) {
+        if(!fixedEnd) throw new PlacementError('Missing end placement readback');
+        const placementError=await fixedEnd;
+        if(placementError!==undefined) throw placementError;
+      }
       stage='generator outcome parsing';
-      const line=stdout.split('\n').find(l=>l.startsWith('POOL_RESULT '));
+      const lines=stdout.split('\n').filter(l=>l.startsWith('POOL_RESULT '));
+      if(recordFixedMetrics && lines.length!==1) throw new Error('Missing or duplicate generator summary');
+      const [line]=lines;
       if(line)result=JSON.parse(line.slice(12));
       if(!result||!startMs)throw new Error('Missing/failed generator evidence');
       check();
@@ -500,7 +526,7 @@ try {
         return {...r,resources:stats,evidence:{complete:result!.continuousReaderComplete,samples:stats.samples,maxSampleGapMs:stats.maxSampleGapMs,samplingErrors:sampleErrorTimes.filter(t=>t>=startMs!+step.startSeconds*1000&&t<startMs!+(step.startSeconds+step.seconds)*1000).length}};
       });
       const last=stepsPlan.at(-1)!;
-      const run:Run={scope,...cell,smoke,...(rehearsal?{rehearsal}:{}),steps,reader:{...result.runMetrics.reader,rate:2,seconds:last.startSeconds+last.seconds+11}};
+      const run:Run=artifacts.mark({scope,...cell,smoke,steps,reader:{...result.runMetrics.reader,rate:2,seconds:last.startSeconds+last.seconds+11}});
       if(diagnosticCell && diagnosticConfig && cellStatus) {
         const problems=runProblems(run,{signin:diagnosticCell.workload==='signin',duration:diagnosticConfig.duration});
         cellStatus.status=problems.length?'invalid':'complete';
@@ -510,9 +536,15 @@ try {
         // Only this exact SQLx Display text is counted. Never infer from HTTP statuses.
         const events=logs.split('\n').filter(l=>/database operation failed: pool timed out while waiting for an open connection\s*$/.test(l)).map(l=>Date.parse(l.match(/\d{4}-\d\d-\d\dT\S+/)?.[0]??'')).filter(Number.isFinite);
         save(`${dir}/results.json`,{...run,timeoutNote,poolAcquireTimeouts:'NOT EVALUATED',
-          observedPoolTimeoutLogEvents:{total:events.length,byStep:plan(smoke).map(s=>({rate:s.rate,count:events.filter(t=>t>=startMs!+s.startSeconds*1000&&t<startMs!+(s.startSeconds+s.seconds)*1000).length})),note:'emission time only; no request attribution; late/background failures and unlogged cancellation preclude total timeout counts'},
+          observedPoolTimeoutLogEvents:{total:events.length,byStep:stepsPlan.map(s=>({rate:s.rate,count:events.filter(t=>t>=startMs!+s.startSeconds*1000&&t<startMs!+(s.startSeconds+s.seconds)*1000).length})),note:'emission time only; no request attribution; late/background failures and unlogged cancellation preclude total timeout counts'},
           lanes:result.lanes,runMetrics:result.runMetrics,resources:resources(startMs,Date.now()),samples,
           validity:steps.map(r=>{const reasons=validity(r);return {rate:r.rate,status:reasons.length?'INVALID':'VALID',reasons};})});
+        if(evidenceBatch) {
+          if(result.scope!==scope || !result.fixedMetrics || result.fixedMetrics.runId!==runId) {
+            throw new Error('Missing or mismatched fixed-limit metrics');
+          }
+          artifacts.saveMetrics(`${dir}/fixed-metrics.json`,id,commits[cell.arm],result.fixedMetrics);
+        }
         runs.push(run);
       }
     } catch(error) {
@@ -525,7 +557,7 @@ try {
       console.error(`${scope}: ${id} ${diagnosticError}`);
     } finally {
       if(timer)clearInterval(timer);await pending;
-      let diagnosticReport:unknown;
+      let diagnosticReport:object|undefined;
       if(telemetry && diagnosticConfig && cellStatus) {
         const telemetrySummary=await telemetry.finish({app,db,generator:generatorName,stdout,stderr,launchAt,endAt,workloadEndAt,startAt:startMs,
           refusalsPerSecond:result?.refusalsPerSecond,
@@ -586,7 +618,6 @@ try {
   try{if(docker('image','ls','-q',k6Tag))docker('image','rm',k6Tag);}catch{cleanupErrors.push('Generator image cleanup failed');}
   rmSync(scratch,{recursive:true,force:true});
   const complete=!failed&&!interrupted&&!cleanupErrors.length&&(diagnostic?cells.every(cell=>cell.status!=='not started'):runs.length===sequence.length);
-  // A rehearsal is clean only when it completed and every run passes every check except load generation, which is forecast (#196 decision b); never a verdict.
   saveSummary(complete,true);
   process.off('SIGINT',stop);process.off('SIGTERM',stop);
 }

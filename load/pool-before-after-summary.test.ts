@@ -235,3 +235,23 @@ test('#196 review: excess load stays a hard invalidation; saturation never prece
   for(const name of ['reads','signin'] as const){const m=mixedRuns();dropA(m,name,x=>{x.accepted-=5;x.rejected429=5;});
     assert.equal(judge(m,'mixed',250).status,'NOT EVALUATED');}
 });
+
+test('comparison JSON stays byte-for-byte unchanged with whole-request evidence present',()=>{
+  const fixture=mixedRuns();
+  const expected='{"scope":"Whole PR #388, not the acquire timeout alone; Mac-relative only","scenario":"mixed","rate":250,"status":"PASS","pairs":['+
+    [1,2,3].map(pair=>`{"pair":${pair},"status":"PASS","baselineSuccessRate":1,"candidateSuccessRate":1}`).join(',')+
+    '],"poolAcquireTimeouts":"NOT EVALUATED","timeoutNote":"The 10 s client timeout means B\'s 30 s acquire timeout itself cannot be observed directly."}';
+  const original=JSON.stringify(judgeAll(fixture,true));
+  const step=()=>JSON.stringify(judge(fixture,'mixed',250));
+  assert.equal(step(),expected);
+  for (const run of fixture) {
+    const a=run.arm==='A';
+    for (const row of run.steps) for (const lane of [row.send,row.reads,row.signin,row.reader]) {
+      Object.assign(lane!,{wholeRequestMs:{count:lane!.accepted,p50:a?900:1,p95:a?1000:2,p99:a?1200:3}});
+    }
+  }
+  assert.equal(step(),expected);
+  assert.equal(JSON.stringify(judgeAll(fixture,true)),original);
+  fixture.find(run=>run.arm==='A')!.steps[0].send.p95=11.01;
+  assert.equal(judge(fixture,'mixed',250).status,'FAIL');
+});

@@ -1,0 +1,18 @@
+--- a/lib/executor/constant_arrival_rate.go
++++ b/lib/executor/constant_arrival_rate.go
+@@ -345,4 +345,11 @@
+-			metrics.PushIfNotDone(parentCtx, out, metrics.Sample{
+-				TimeSeries: metrics.TimeSeries{
+-					Metric: droppedIterationMetric,
+-					Tags:   metricTags,
++			dropTags := metricTags
++			if scenario, _ := metricTags.Get("scenario"); scenario == "reader" {
++				// Attribute the drop by its scheduled time even if the
++				// executor wakes up after the step boundary.
++				second := notScaledTickerPeriod * time.Duration(gi) / time.Second
++				dropTags = metricTags.With("pool_reader_second", fmt.Sprint(int64(second)))
++			}
++			metrics.PushIfNotDone(parentCtx, out, metrics.Sample{
++				TimeSeries: metrics.TimeSeries{
++					Metric: droppedIterationMetric,
++					Tags:   dropTags,

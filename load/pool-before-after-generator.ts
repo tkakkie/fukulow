@@ -1,5 +1,5 @@
-import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { writeJson } from './pool-before-after-artifacts.ts';
 
 type Docker = (...args: string[]) => string;
 
@@ -40,7 +40,7 @@ export function generatorShortfall(ceilings: readonly number[]) {
   };
 }
 
-export function saveGeneratorExit(dir: string, docker: Docker, name: string, dockerRunExitCode: number | null) {
+export function saveGeneratorExit(dir: string, docker: Docker, name: string, dockerRunExitCode: number | null, save=writeJson) {
   let exitCode: number | null = null;
   let oomKilled: boolean | null = null;
   let inspectError: string | undefined;
@@ -54,7 +54,7 @@ export function saveGeneratorExit(dir: string, docker: Docker, name: string, doc
   } catch {
     inspectError = 'Could not read Docker container exit state';
   }
-  writeFileSync(join(dir,'generator-exit.json'),JSON.stringify({dockerRunExitCode,exitCode,oomKilled,inspectError},null,2));
+  save(join(dir,'generator-exit.json'),{dockerRunExitCode,exitCode,oomKilled,inspectError});
 }
 
 export function removeWorkloadContainer(docker: Docker, name: string) {

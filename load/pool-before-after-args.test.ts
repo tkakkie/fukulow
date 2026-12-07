@@ -75,3 +75,28 @@ test('A mixed stages require diagnostic mode, explicit hooks and the pinned A', 
   assert.throws(() => parseArgs([...pinned,...flags,'--matrix','server-stages']),/specified once/);
   assert.deepEqual(parseArgs([...pinned,...flags]),{out,mode:'diagnostic',aCommit:diagnosticACommit,serverStagesAMixed:true,stageHooks:true});
 });
+
+test('fixed limits requires one explicit A commit and refuses non-evidence options',()=>{
+  assert.deepEqual(parseArgs([...outputArgs,...commitArgs,'--fixed-limits']),{out,mode:'fixed-limits',aCommit});
+  assert.throws(()=>parseArgs([...outputArgs,'--fixed-limits']),/--a-commit is required in fixed-limits mode/);
+  for (const flag of ['--diagnostic','--check','--smoke','--stage-hooks','--legacy-placement']) {
+    assert.throws(()=>parseArgs([...outputArgs,...commitArgs,'--fixed-limits',flag]));
+  }
+});
+
+test('accepts only the fixed-limits and rehearsal mode combination, in either order',()=>{
+  const flags=['--fixed-limits','--rehearsal','--smoke','--diagnostic','--check'];
+  const args=[...outputArgs,...commitArgs];
+  const expected={out,mode:'fixed-limits-rehearsal',aCommit};
+  for (const [i,first] of flags.entries()) for (const second of flags.slice(i+1)) {
+    for (const pair of [[first,second],[second,first]]) {
+      if (i===0 && second==='--rehearsal') assert.deepEqual(parseArgs([...pair,...args]),expected);
+      else assert.throws(()=>parseArgs([...pair,...args]),/cannot be combined/);
+    }
+  }
+  for (const third of flags.slice(2)) assert.throws(
+    ()=>parseArgs([flags[0],third,...args,flags[1]]),/cannot be combined/);
+  assert.throws(()=>parseArgs([...outputArgs,...flags.slice(0,2)]),/--a-commit is required/);
+  assert.throws(()=>parseArgs([...args,...flags.slice(0,2),'--legacy-placement']),/require --diagnostic/);
+  assert.throws(()=>parseArgs([...args,'--fixed-limits-rehearsal']),/Unknown argument/);
+});

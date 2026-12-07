@@ -60,6 +60,27 @@ The launcher:
 
 A STOP or a failed job ends the queue. Nothing reruns: a `setup-failure` rerun under the rules below is a new queue entry with its own quoted go. Sleep prevention is `caffeinate` on macOS. On Linux it is the masked sleep targets, which are a preflight condition.
 
+### #519 pool comparison
+
+Use Node 26.13.1 and the same clean harness checkout and A commit for the separately approved Mac and Ubuntu runs. Each output directory must be new and outside the checkout.
+
+```sh
+node load/pool-before-after.ts --a-commit A_SHA --out MAC_RESULT
+node load/pool-before-after.ts --fixed-limits --a-commit A_SHA --out UBUNTU_RESULT
+node load/pool-before-after-verdict.ts MAC_RESULT UBUNTU_RESULT
+```
+
+Run the second command through the launcher on the prepared #796 Ubuntu host, with the housekeeping affinity and `io.fukulow.load=519-pool` workload label described below. The Mac run has three B/A, A/B, B/A pairs per scenario. Ubuntu repeats both full A scenarios three times and checks container placement at the start and end. Each scenario gets a fresh database.
+
+The offline judge writes `fixed-limits-verdict.json` and `fixed-limits-verdict.md` in the Mac result directory. The JSON includes the mixed 250/s verdict. Keep both complete result directories, including `fixed-metrics.json` in each run directory. They record successful-request percentiles and counts for the sum of k6 blocked, connecting, TLS handshaking and request duration. The registered Mac comparison continues to use request duration.
+
+Rehearse the full measurement path on each host using fresh output directories. Both commands write `rehearsal-checks.json` and are never evidence.
+
+```sh
+node load/pool-before-after.ts --rehearsal --a-commit A_SHA --out MAC_REHEARSAL
+node load/pool-before-after.ts --fixed-limits --rehearsal --a-commit A_SHA --out UBUNTU_REHEARSAL
+```
+
 ### #519 pool diagnostic
 
 `node load/pool-before-after.ts --check` prints the original four-cell design. Add `--matrix comparison` for the twelve-cell counterbalanced design. The check validates the matrix, SMT sets, VU reservations and estimated Ubuntu budget without Docker or an output directory.
