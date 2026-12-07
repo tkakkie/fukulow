@@ -531,4 +531,162 @@ describe('Reaction UI components', () => {
       vi.useRealTimers()
     }
   })
+
+  it('keeps ReactorListDialog and ReactionPickerDialog open across Channel list reloads with the same Channel id, and closes both on Channel switch or Organization unavailable (#1450)', async () => {
+    const prevGetComputedStyle = globalThis.getComputedStyle
+    ;(globalThis as unknown as { getComputedStyle: () => { overflowY: string } }).getComputedStyle = () => ({ overflowY: 'visible' })
+    try {
+      await withDom(async (doc) => {
+        const ME_ID = '00000000-0000-4000-8000-000000000002'
+        const CH_1 = '00000000-0000-4000-8000-000000000010'
+        const CH_2 = '00000000-0000-4000-8000-000000000020'
+        const MSG_1 = '00000000-0000-4000-8000-000000000011'
+        const MSG_2 = '00000000-0000-4000-8000-000000000021'
+        const net = fakeNetwork()
+
+        const msg1 = {
+          ...record(1, CH_1),
+          id: MSG_1,
+          sender: 'other',
+          body: 'Channel 1 message',
+          reactions_version: 1,
+          reactions: [{ emoji: '👍' as ReactionEmoji, count: 1 }],
+          my_reactions: ['👍' as ReactionEmoji],
+        }
+        const msg2 = {
+          ...record(1, CH_2),
+          id: MSG_2,
+          sender: 'other',
+          body: 'Channel 2 message',
+          reactions_version: 1,
+          reactions: [{ emoji: '👍' as ReactionEmoji, count: 1 }],
+          my_reactions: ['👍' as ReactionEmoji],
+        }
+        for (const [chId, msg] of [[CH_1, msg1], [CH_2, msg2]] as const) {
+          net.pages[chId] = ok({ history_generation: HISTORY_GENERATION, as_of_seq: 1, observed_seq: 1, messages: [msg], has_more: false })
+          net.timelines[chId] = ok({
+            authors: { identities: [] },
+            history_generation: HISTORY_GENERATION,
+            as_of_seq: 1,
+            observed_seq: 1,
+            has_more: false,
+            items: [{ kind: 'message', message: msg }],
+          })
+        }
+
+        const rawSession = createSession({
+          ...net.options(ME_ID),
+          selfId: ME_ID,
+          organizationId: 'org-1',
+          initialChannelHint: () => CH_1,
+          onEnded: () => {},
+          reactionWritesEnabled: true,
+          reactorListApi: async () => ok({
+            members: [{ id: 'u1', name: 'Alice', deactivated: false }],
+            next_cursor: 'u1',
+          }),
+        })
+        const sessionModel = {
+          ...createTopicWorkspaceSession(rawSession),
+          reactions: reactionsAdapter(rawSession.reactions),
+          reactorList: reactorListAdapter(rawSession.reactorList),
+        }
+
+        net.socket.onReady()
+        net.lists[0].resolve(ok({ history_generation: HISTORY_GENERATION, channels: [channel(CH_1, 'general'), channel(CH_2, 'random')] }))
+        await settle()
+
+        const { navigation } = createTopicWorkspaceNavigation(`/o/org-1/c/${CH_1}`, () => 1280)
+        const host = doc.createElement('div')
+        doc.body.appendChild(host)
+        const inst = mount(Workspace, {
+          target: host as unknown as Element,
+          props: {
+            navigation,
+            session: sessionModel,
+            organization: {
+              ...topicWorkspaceOrganization(),
+              member: { id: ME_ID, name: '自分', role: 'owner' as const },
+            },
+            selectedOrganizationId: 'org-1',
+          },
+        })
+        await settle()
+        net.subscribed(CH_1, 1)
+        await settle()
+
+        const reactorDialog = () => host.querySelector('dialog[aria-label="👍 いいね のリアクション"]')
+        const pickerDialog = () => host.querySelector('dialog[aria-label="リアクションを追加"]')
+        const reloadChannelsSameIds = async () => {
+          const prevChannelRef = rawSession.channels.get().channels.find(c => c.id === CH_1)
+          const loadPromise = rawSession.channels.load()
+          net.lists.at(-1)!.resolve(ok({
+            history_generation: HISTORY_GENERATION,
+            channels: [channel(CH_1, 'general'), channel(CH_2, 'random')],
+          }))
+          await loadPromise
+          await settle()
+          expect(rawSession.channels.get().channels.find(c => c.id === CH_1)).not.toBe(prevChannelRef)
+        }
+
+        // 1. Reactor dialog stays open across a Channel list reload that replaces the Channel object with the same id
+        const membersBtn = host.querySelector('.ui-reaction-chip__members')
+        expect(membersBtn).not.toBeNull()
+        membersBtn!.dispatchEvent(new MiniDomEvent('click', { bubbles: true }))
+        await settle()
+        expect(reactorDialog()).not.toBeNull()
+        expect(sessionModel.reactorList.state.open).toBe(true)
+
+        await reloadChannelsSameIds()
+        expect(reactorDialog()).not.toBeNull()
+        expect(sessionModel.reactorList.state.open).toBe(true)
+
+        // Switching to another Channel closes the Reactor dialog
+        navigation.navigate({ type: 'channel', organizationId: 'org-1', channelId: CH_2 })
+        await settle()
+        net.subscribed(CH_2, 1)
+        await settle()
+        expect(reactorDialog()).toBeNull()
+        expect(sessionModel.reactorList.state.open).toBe(false)
+
+        // 2. Reaction picker stays open across a Channel list reload with the same id, and closes on Channel switch
+        navigation.navigate({ type: 'channel', organizationId: 'org-1', channelId: CH_1 })
+        await settle()
+        const pickerTrigger = host.querySelector('[aria-label="リアクションを追加"]')
+        expect(pickerTrigger).not.toBeNull()
+        pickerTrigger!.dispatchEvent(new MiniDomEvent('click', { bubbles: true }))
+        await settle()
+        expect(pickerDialog()).not.toBeNull()
+
+        await reloadChannelsSameIds()
+        expect(pickerDialog()).not.toBeNull()
+
+        navigation.navigate({ type: 'channel', organizationId: 'org-1', channelId: CH_2 })
+        await settle()
+        expect(pickerDialog()).toBeNull()
+
+        // 3. Organization becoming unavailable closes both Reactor dialog and Reaction picker
+        const membersBtnCh2 = host.querySelector('.ui-reaction-chip__members')
+        expect(membersBtnCh2).not.toBeNull()
+        membersBtnCh2!.dispatchEvent(new MiniDomEvent('click', { bubbles: true }))
+        const pickerTriggerCh2 = host.querySelector('[aria-label="リアクションを追加"]')
+        expect(pickerTriggerCh2).not.toBeNull()
+        pickerTriggerCh2!.dispatchEvent(new MiniDomEvent('click', { bubbles: true }))
+        await settle()
+        expect(reactorDialog()).not.toBeNull()
+        expect(pickerDialog()).not.toBeNull()
+
+        await rawSession.sync.unavailable()
+        await settle()
+        expect(reactorDialog()).toBeNull()
+        expect(sessionModel.reactorList.state.open).toBe(false)
+        expect(pickerDialog()).toBeNull()
+
+        unmount(inst)
+        rawSession.close()
+      })
+    } finally {
+      ;(globalThis as unknown as { getComputedStyle: typeof prevGetComputedStyle }).getComputedStyle = prevGetComputedStyle
+    }
+  })
 })
