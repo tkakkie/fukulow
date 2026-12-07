@@ -131,10 +131,14 @@ export async function captureAfter(host: HostStability,
   return after;
 }
 
+export function beginCapture(host: HostStability, evidence: HostEvidence | undefined, signal?: AbortSignal) {
+  if (host.name === 'Ubuntu') host.captureStart(commandBudget(signal), evidence?.before.at(-1));
+}
+
 // Linux closes the CPU interval before log reads or serialization.
-export function beginEndCapture(host: HostStability, evidence: HostEvidence | undefined, startedAt: number, signal?: AbortSignal) {
+export function beginEndCapture(host: HostStability, startedAt: number, signal?: AbortSignal) {
   if (host.name !== 'Ubuntu') return;
-  const observation = host.captureEnd(commandBudget(signal), evidence?.before.at(-1), startedAt);
+  const observation = host.captureEnd(commandBudget(signal), startedAt);
   void observation.catch(() => {});
   return observation;
 }

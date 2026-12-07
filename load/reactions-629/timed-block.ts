@@ -12,7 +12,7 @@ import { judgeRequests } from './requests.ts';
 import type { SnapshotRead } from './statement-observer.ts';
 import type { HostStability } from './host-profile.ts';
 import { assertSessionWindow } from './session-window.ts';
-import { beginEndCapture, captureAfter, waitForQuietHost, type HostEvidence, type RecordHostEvidence } from './quiet-wait.ts';
+import { beginCapture, beginEndCapture, captureAfter, waitForQuietHost, type HostEvidence, type RecordHostEvidence } from './quiet-wait.ts';
 
 type Preflight = Awaited<ReturnType<typeof runPreflight>>;
 
@@ -40,17 +40,21 @@ export async function timedBlock(input: ReplayArm, unit: ReplayUnit, cohort: num
       signal?.throwIfAborted();
       const sessionWindow = hostEvidence?.sessionWindow;
       if (sessionWindow) assertSessionWindow(sessionWindow);
-      before = preflight.before(unit.surface, {});
+      before = preflight.before(unit.surface, {}, host.name === 'Ubuntu' ? () => {
+        if (sessionWindow) assertSessionWindow(sessionWindow);
+        beginCapture(host, hostEvidence, signal);
+      } : undefined);
       if (sessionWindow) assertSessionWindow(sessionWindow);
       startMs = Date.now();
       if (host.name === 'Ubuntu') startedAt = performance.now();
     };
     const end = () => {
       endMs = Date.now();
-      after = preflight.after({});
+      after = preflight.after({}, host.name === 'Ubuntu' ? () => {
+        endCapture = beginEndCapture(host, startedAt, signal);
+      } : undefined);
       const sessionWindow = hostEvidence?.sessionWindow;
       sessionWindowOverrun = sessionWindow !== undefined && performance.now() >= sessionWindow.closeAt;
-      endCapture = beginEndCapture(host, hostEvidence, startedAt, signal);
     };
     let samples: (PageRead | { ms: number; outcome?: never; positions?: never })[];
     let requests: Awaited<ReturnType<typeof collectRefillEvidence>>['requests'];

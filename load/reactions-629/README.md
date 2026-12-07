@@ -138,9 +138,15 @@ for each calibration or formal launch and the issue-comment permalink for P-R6.
   on both arms. Moving them to the client set would require moving the
   coordinator too or changing how the lanes are scheduled. The app publishes on
   IPv4 loopback. The harness records verified process affinities and effective
-  cgroup cpusets. Placement mismatch makes the run INVALID.
-- A sample requires the Linux host conditions from #796, constant Docker NCPU
-  and MemTotal within each point, and only the arm containers running. Require a
+  cgroup cpusets. For launcher and coordinator cgroups that inherit their
+  cpuset, the harness reads the nearest ancestor that exposes it and still
+  verifies every thread's exact affinity. Placement mismatch makes the run INVALID.
+- Record and check the full #796 host conditions, including systemd services and
+  snap, before quiet qualification starts at each formal replay point and after
+  the point finishes. A violation at either boundary makes the run INVALID.
+  Each sample checks load average, sysfs power settings (including governor and
+  AC), placement, constant Docker NCPU and MemTotal within the point, and only
+  the arm containers running. Require a
   one-minute load average at most 8 across the host's 16 logical CPUs
   (0.5 per CPU), no foreign process above 20% of one CPU, and total foreign CPU
   at most 80% of one CPU. Both arms share six server CPUs. Six busy server
@@ -149,26 +155,34 @@ for each calibration or formal launch and the issue-comment permalink for P-R6.
   uninterruptible I/O can take the load above eight even with only our workload.
   Linux load average includes that activity and decays after the block.
 - Ubuntu quiet qualification scans `/proc`, waits 500 ms, then scans again.
-  The load average, boundary thermal reads, host commands and Docker checks
-  follow the closing scan. Successive opening scans are at least one second
-  apart, with at least 250 ms after the previous checks finish for daemon
-  activity to subside. The quiet wait can retry within its original bound.
+  The load average, sysfs power and thermal reads, and Docker checks follow
+  the closing scan. `docker ps`, `inspect`, and `info` run in parallel after
+  socket verification. Successive opening scans are at least one second apart,
+  with at least 250 ms after the previous checks finish for daemon activity to
+  subside. For WebSocket, the first attempt settles for 2 s after observing the
+  Session recheck. If both scans and the checks add 200 ms per sample, the
+  three samples finish at 4.7 s, leaving 300 ms before the window opens at 5 s.
+  The quiet wait can retry within its original bound.
 - For replay and timeline, the end verdict averages user plus system CPU tick
-  deltas over the monotonic interval from the closing scan of the last accepted
-  quiet sample through the scan immediately after the closing SQL observation.
-  The closing scan precedes log reads, Docker checks and cool-down. The
-  interval includes the lead-in from the accepted scan through its host
-  checks, any Session wait, refill script staging and opening SQL observation.
-  The host evidence records both scans and the lead-in duration.
-- The launcher tree (including the runner and sampler children), app, DB and
-  refill client cgroups, and Docker infrastructure count as own CPU. Observer
-  psql runs in the DB cgroup. New surviving processes contribute from their
-  start, and PID reuse is identified by starttime. The record counts foreign
-  processes that vanished or lacked a baseline. Exits before the closing scan
-  can leave CPU uncounted, and processes that live entirely between scans are
-  invisible. Whole-host CPU includes own work outside the arm cgroups, and
-  reaped-child counters can include CPU from before the interval. A missing
-  quiet baseline or non-quiet end sample makes the run INVALID without retry.
+  deltas over a fresh monotonic interval. The replay scans bracket the opening
+  SQL observation, timed requests and closing SQL observation. The timeline
+  scans bracket the requests themselves. Session alignment, refill script
+  staging, host checks, log reads and cool-down are outside the interval. The
+  evidence records both scans, the lead-in duration and host-check duration.
+- The preregistered own-CPU classification includes the launcher tree, app, DB
+  and refill client cgroups, and Docker infrastructure. This includes descendants
+  of `dockerd`, `containerd` and `containerd-shim` (the 15-byte `/proc` `comm`
+  for `containerd-shim-runc-v2`), such as `runc`. Observer psql runs in the DB
+  cgroup. Linux exposes `kthreadd` and its descendants in `/proc`. This tree
+  services workload I/O and networking. Its CPU is recorded separately and
+  excluded from the foreign limits. The Mac process check has no corresponding rows.
+- New surviving processes contribute from their start, and PID reuse is
+  identified by starttime. Vanished or unmatched foreign counts are diagnostics.
+  The two scans cannot measure the missing CPU delta, and a process whose entire
+  lifetime is between scans is invisible. Whole-host CPU would include own work
+  outside the arm cgroups. Reaped-child counters can include CPU from before the
+  interval. A missing accepted quiet sample or non-quiet end sample makes the
+  run INVALID without retry.
 - Use the #515 Ubuntu launcher cooling settings below. Keep the launcher's
   thermal, frequency, clock and host records with the run. Boundary thermal
   samples use the same #796 recorder, which reads procfs and sysfs without

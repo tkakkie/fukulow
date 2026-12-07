@@ -58,7 +58,8 @@ async function main() {
   const lock = join(runs, 'HOST-BUSY');
   const verifyClaim = () => ubuntuClaim(lock);
   const launch = ubuntu ? verifyClaim() : undefined;
-  const openHost: OpenHost = ubuntu ? (stacks, budget) => ubuntuStability(stacks, budget, verifyClaim) : macStability;
+  const openUbuntuHost = (stacks: Parameters<OpenHost>[0], budget: Parameters<OpenHost>[1]) => ubuntuStability(stacks, budget, verifyClaim);
+  const openHost: OpenHost = ubuntu ? openUbuntuHost : macStability;
   const configuredOutput = process.env.FUKULOW_629_OUT ?? '';
   const id = ubuntu ? basename(configuredOutput)
     : 'reactions-629-' + (suite ? mode.slice('--formal-'.length) + '-' : '') + randomUUID().slice(0, 12);
@@ -80,10 +81,11 @@ async function main() {
         const found = await boundedExec('git', ['--no-lazy-fetch', 'rev-parse', '--verify', commit + '^{commit}'], budget);
         if (found !== commit) throw new Error(`Arm ${arm} is not present as a local commit`);
       }
-      const host = await openHost([], budget);
+      const host = await openUbuntuHost([], budget);
       const sample = await host.capture(commandBudget(signal));
-      console.log(JSON.stringify({ profile, launch, arms, sample }, null, 2));
-      if (!sample.quiet) throw new Error('Ubuntu was outside the preregistered quiet window');
+      const boundary = await host.capturePoint(commandBudget(signal));
+      console.log(JSON.stringify({ profile, launch, arms, sample, boundary }, null, 2));
+      if (!sample.quiet || !boundary.valid) throw new Error('Ubuntu was outside the preregistered host conditions');
       return;
     }
     if (ubuntu && (!/^reactions-629-[a-z0-9-]+$/.test(id) || configuredOutput !== resolve(out)))
@@ -100,10 +102,11 @@ async function main() {
     console.log(`${suite ?? 'Calibration'} evidence: runs/${id}`);
     if (ubuntu) {
       try {
-        const host = await openHost([], commandBudget(signal));
+        const host = await openUbuntuHost([], commandBudget(signal));
         const sample = await host.capture(commandBudget(signal));
-        save('host-start', sample);
-        if (!sample.quiet) throw new Error('Ubuntu was outside the preregistered quiet window');
+        const boundary = await host.capturePoint(commandBudget(signal));
+        save('host-start', { ...sample, boundary });
+        if (!sample.quiet || !boundary.valid) throw new Error('Ubuntu was outside the preregistered host conditions');
       } catch (error) {
         save('host-start-failure', observationFailure(error, signal));
         save(suite ? 'formal' : 'calibration', suite

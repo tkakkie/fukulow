@@ -1,10 +1,13 @@
 import { dirname, join, resolve } from 'node:path';
 import { formatHostBusy } from './host-busy.ts';
-import { busyReasons, type Child, type Deps } from './launcher.ts';
+import { busyReasons, processGroupAlive, processGroupStopper, type Child, type Deps } from './launcher.ts';
 
 export async function launchReactionsHostCheck(candidate: string, chainDir: string, d: Deps) {
   if (d.platform.name !== 'linux' || !/^[a-f0-9]{40}$/.test(candidate))
     throw new Error('The #629 host check requires Linux and a full candidate commit SHA');
+  let signalled = false;
+  let stop = () => {};
+  d.onSignal(() => { signalled = true; stop(); });
   const git = d.exec(['git', 'rev-parse', '--path-format=absolute', '--git-common-dir']);
   if (git.status !== 0 || !git.stdout.trim()) throw new Error('Cannot locate the main checkout');
   const marker = join(dirname(git.stdout.trim()), 'runs', 'HOST-BUSY');
@@ -18,19 +21,26 @@ export async function launchReactionsHostCheck(candidate: string, chainDir: stri
   const text = formatHostBusy(job, [job], d.now(), session);
   if (!d.claim(marker, text)) throw new Error('HOST-BUSY is already held');
   let child: Child | undefined;
-  let signalled = false;
+  const { escalate } = processGroupStopper(d.pause);
   try {
-    d.onSignal(() => { signalled = true; child?.kill('SIGTERM'); });
+    // Let Node deliver signals queued while the synchronous preflight held the event loop.
+    await d.pause(0);
     if (d.read(marker) !== text) throw new Error('HOST-BUSY changed before the check');
-    child = d.spawn([process.execPath, 'load/reactions-629/run.ts', '--check-host', '--candidate', candidate],
+    if (signalled) throw new Error('#629 host check interrupted before spawn');
+    const running = child = d.spawn([process.execPath, 'load/reactions-629/run.ts', '--check-host', '--candidate', candidate],
       { cwd: process.cwd(), log, env: { FUKULOW_HOST_BUSY: marker, FUKULOW_LAUNCH_JOB: job, FUKULOW_LAUNCH_SESSION: session } });
-    const exit = await child.done;
-    if (exit !== 0 || signalled) throw new Error(`#629 host check failed (exit ${exit}); see ${log}`);
+    const stopped = new Promise<null>(resolve => { stop = () => { void escalate(running).then(() => resolve(null)); }; });
+    if (signalled) stop();
+    const exit = await Promise.race([running.done, stopped]);
+    if (signalled) throw new Error(`#629 host check interrupted; see ${log}`);
+    if (exit !== 0) throw new Error(`#629 host check failed (exit ${exit}); see ${log}`);
+    if (processGroupAlive(running)) throw new Error(`#629 host check exited with a live process group; see ${log}`);
     return log;
   } finally {
-    if (child?.alive()) {
-      child.kill('SIGKILL');
-      throw new Error('Host check process group still present; HOST-BUSY remains held');
+    stop = () => {};
+    if (child && processGroupAlive(child)) {
+      await escalate(child);
+      if (processGroupAlive(child)) throw new Error('Host check process group still present; HOST-BUSY remains held');
     }
     if (d.read(marker) !== text) throw new Error('HOST-BUSY changed during the check');
     d.remove(marker);

@@ -2,9 +2,9 @@ import { statSync } from 'node:fs';
 import { loadavg } from 'node:os';
 import { isAbsolute } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import type { HostRecord } from '../harness-core/host-record.ts';
+import { linuxPowerSettings, linuxPowerViolations, requirementViolations, type HostRecord } from '../harness-core/host-record.ts';
 import { thermalSample } from '../harness-core/thermal.ts';
-import { ubuntuHostProblems } from '../slice5/ubuntu-host.ts';
+import { hostRequirements, ubuntuHostProblems } from '../slice5/ubuntu-host.ts';
 import { boundedExec, checkBudget, type CommandBudget } from './bounded-exec.ts';
 import { config } from './config.ts';
 import type { HostSample, HostStack } from './host-profile.ts';
@@ -65,7 +65,8 @@ const scanTime = ({ at, monoMs, scanEndMs }: ProcessSnapshot) => ({ at, monoMs, 
 export function ubuntuSampler<T extends HostChecks>(hz: number, ownPids: readonly number[],
   observe: (at: number, budget: CommandBudget) => Promise<{ state: T; cgroups: string[] }>,
   io = { scan: readProcesses, delay: (ms: number, signal?: AbortSignal) => delay(ms, undefined, { signal }) }) {
-  let baseline: { sample: HostSample; scan: ProcessSnapshot } | undefined;
+  let lastQuiet: HostSample | undefined;
+  let opening: ProcessSnapshot | undefined;
 
   const finish = async (budget: CommandBudget, before: ProcessSnapshot, after: ProcessSnapshot, window: CpuWindow) => {
     const roots = new Map(ownPids.map(pid => {
@@ -75,11 +76,14 @@ export function ubuntuSampler<T extends HostChecks>(hz: number, ownPids: readonl
       return [pid, row.start] as const;
     }));
     const at = after.at;
+    const checksStartedAt = budget.now();
     const { state, cgroups } = await observe(at, budget);
-    const { foreign, ...cpuEvidence } = processCpu(before, after, hz, roots, cgroups);
+    const hostChecksMs = budget.now() - checksStartedAt;
+    const { foreign, kernel, ...cpuEvidence } = processCpu(before, after, hz, roots, cgroups);
     const sample = { ...state, at,
       maxForeignProcessCpu: foreign[0]?.cpu ?? 0, totalForeignCpu: foreign.reduce((sum, row) => sum + row.cpu, 0),
       busiestForeignProcesses: foreign.slice(0, 5),
+      totalKernelCpu: kernel.reduce((sum, row) => sum + row.cpu, 0), busiestKernelThreads: kernel.slice(0, 5), hostChecksMs,
       processCpu: { ...cpuEvidence, ...window, clockTicksPerSecond: hz, from: scanTime(before), to: scanTime(after) },
     };
     checkBudget(budget, 'Ubuntu host capture');
@@ -89,7 +93,8 @@ export function ubuntuSampler<T extends HostChecks>(hz: number, ownPids: readonl
   return {
     name: 'Ubuntu' as const,
     async capture(budget: CommandBudget) {
-      baseline = undefined;
+      lastQuiet = undefined;
+      opening = undefined;
       const before = io.scan(hz, budget);
       const closeAt = before.scanEndMs + limits.quietProcessSampleMs;
       while (budget.now() < closeAt) {
@@ -101,19 +106,26 @@ export function ubuntuSampler<T extends HostChecks>(hz: number, ownPids: readonl
       }
       const after = io.scan(hz, budget);
       const sample = await finish(budget, before, after, { kind: 'quiet' });
-      if (sample.quiet) baseline = { sample, scan: after };
+      if (sample.quiet) lastQuiet = sample;
       return sample;
     },
-    async captureEnd(budget: CommandBudget, accepted: HostSample | undefined, startedAt: number) {
-      const saved = baseline;
-      baseline = undefined;
-      if (!saved || saved.sample !== accepted)
+    captureStart(budget: CommandBudget, accepted: HostSample | undefined) {
+      if (!lastQuiet || lastQuiet !== accepted)
         throw new Error('INVALID Ubuntu CPU interval: missing accepted quiet baseline');
-      if (!Number.isFinite(startedAt) || startedAt < saved.scan.scanEndMs || startedAt > budget.now())
+      lastQuiet = undefined;
+      opening = io.scan(hz, budget);
+    },
+    async captureEnd(budget: CommandBudget, startedAt: number) {
+      const before = opening;
+      opening = undefined;
+      if (!before) throw new Error('INVALID Ubuntu CPU interval: missing block opening scan');
+      if (!Number.isFinite(startedAt) || startedAt < before.scanEndMs || startedAt > budget.now())
         throw new Error('INVALID Ubuntu CPU interval: timed block start is outside the scan interval');
       const after = io.scan(hz, budget);
-      return finish(budget, saved.scan, after, {
-        kind: 'block', startedAt, leadInMs: startedAt - saved.scan.monoMs,
+      // Let the caller finish synchronous SQL guards before starting the host checks.
+      await Promise.resolve();
+      return finish(budget, before, after, {
+        kind: 'block', startedAt, leadInMs: startedAt - before.monoMs,
       });
     },
   };
@@ -134,9 +146,10 @@ export async function ubuntuStability(stacks: readonly HostStack[], initialBudge
   if (!known.every(id => /^[a-f0-9]{12,64}$/.test(id)) || new Set(known).size !== known.length)
     throw new Error('INVALID placement: missing or duplicate arm container IDs');
 
-  return ubuntuSampler(hz, [launcher, process.pid], async (at, budget) => {
+  const observe = async (at: number, budget: CommandBudget) => {
     verifyClaim();
     const load = loadavg();
+    const power = linuxPowerSettings();
     const thermal = thermalSample(new Date(at));
     const hostPlacement = readHostPlacement(launcher);
     if (hostPlacement.problem) throw new Error(`INVALID placement: ${JSON.stringify(hostPlacement)}`);
@@ -145,22 +158,30 @@ export async function ubuntuStability(stacks: readonly HostStack[], initialBudge
     const placement = readArmPlacement(stacks, budget);
     const daemon = readDockerInfo(budget);
     const running = boundedExec('docker', ['ps', '--no-trunc', '--format', '{{.ID}}'], budget);
-    // Bound the entire host-record process group, including its systemctl and snap children.
-    const record = boundedExec(process.execPath, ['--input-type=module', '-e',
-      `import { hostRecord } from ${JSON.stringify(recordUrl)}; console.log(JSON.stringify(hostRecord(process.cwd(), () => null)));`], budget);
-    const [entries, dockerInfo, runningIds, hostJson] = await Promise.all([
-      placement, daemon, running, record,
-    ]);
+    const [entries, dockerInfo, runningIds] = await Promise.all([placement, daemon, running]);
     verifyClaim();
     if (entries.some(entry => entry.problem)) throw new Error(`INVALID placement: ${JSON.stringify(entries)}`);
-    const hostRecord: HostRecord = JSON.parse(hostJson);
-    const hostCpus = hostRecord.logicalCpus;
-    const hostProblems = ubuntuHostProblems(hostRecord);
-    const state = { load, hostCpus, loadPerCpu: load[0] / hostCpus, thermal,
+    const hostCpus = power.logicalCpus;
+    const hostProblems = [...linuxPowerViolations(power), ...requirementViolations(power, hostRequirements)];
+    if (hostCpus !== limits.logicalCpus) hostProblems.push('Host differs from the registered Ubuntu CPU count');
+    const state = { load, hostCpus, loadPerCpu: load[0] / hostCpus, power, thermal,
       dockerInfo, initialDockerInfo: initial, dockerEndpoint: endpoint, dockerPinned: dockerPinnedUbuntu(initial, dockerInfo),
       ...containerDifferences(known, runningIds.split('\n').filter(Boolean)),
-      hostRecord, hostProblems, placement: { host: hostPlacement, containers: entries },
+      hostProblems, placement: { host: hostPlacement, containers: entries },
     };
     return { state, cgroups: entries.map(entry => entry.cgroup!) };
-  });
+  };
+  return {
+    ...ubuntuSampler(hz, [launcher, process.pid], observe),
+    async capturePoint(budget: CommandBudget) {
+      // Bound the entire host-record process group, including its systemctl and snap children.
+      const record = boundedExec(process.execPath, ['--input-type=module', '-e',
+        `import { hostRecord } from ${JSON.stringify(recordUrl)}; console.log(JSON.stringify(hostRecord(process.cwd())));`], budget);
+      const [{ state }, hostJson] = await Promise.all([observe(Date.now(), budget), record]);
+      const hostRecord: HostRecord = JSON.parse(hostJson);
+      const hostProblems = [...new Set([...ubuntuHostProblems(hostRecord), ...state.hostProblems])];
+      const valid = state.dockerPinned && !state.foreignContainers.length && !state.missingContainers.length && !hostProblems.length;
+      return { ...state, hostRecord, hostProblems, valid };
+    },
+  };
 }

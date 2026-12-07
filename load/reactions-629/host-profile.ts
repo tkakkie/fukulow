@@ -12,7 +12,9 @@ export type HostSample = {
 type Capture = { capture(budget: CommandBudget): Promise<HostSample> };
 export type HostStability = Capture & ({ name: 'Mac' } | {
   name: 'Ubuntu';
-  captureEnd(budget: CommandBudget, accepted: HostSample | undefined, startedAt: number): Promise<HostSample>;
+  capturePoint(budget: CommandBudget): Promise<{ valid: boolean }>;
+  captureStart(budget: CommandBudget, accepted: HostSample | undefined): void;
+  captureEnd(budget: CommandBudget, startedAt: number): Promise<HostSample>;
 });
 export type OpenHost = (stacks: readonly HostStack[], budget: CommandBudget) => Promise<HostStability>;
 

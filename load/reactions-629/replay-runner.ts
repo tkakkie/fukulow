@@ -4,13 +4,13 @@ import { commandBudget, observationFailure } from './bounded-exec.ts';
 import { config, type Arm } from './config.ts';
 import { readTimeline } from './http-replay.ts';
 import { runPreflight, type RecordEvidence, type ReplayArm } from './replay-calibration.ts';
-import { replayPoints, replayUnitCount, replayUnits } from './replay-schedule.ts';
+import { replayPoints, replayUnitCount, replayUnits, type ReplayUnit } from './replay-schedule.ts';
 import { readPage } from './replay-traffic.ts';
 import { timedBlock, type BlockResult } from './timed-block.ts';
 import { replayProtocol } from './replay-protocol.ts';
-import type { OpenHost } from './host-profile.ts';
+import type { HostStability, OpenHost } from './host-profile.ts';
 import { quietWaitEntry, replayResults, summarizeQuietWaits, type Result } from './replay-results.ts';
-import { beginEndCapture, captureAfter, waitForQuietHost, type HostEvidence } from './quiet-wait.ts';
+import { beginCapture, beginEndCapture, captureAfter, waitForQuietHost, type HostEvidence } from './quiet-wait.ts';
 
 type QuietWaitKind = 'blocks' | 'timelineProbes';
 type RecordQuietWait = (kind: QuietWaitKind, file: string, evidence: HostEvidence) => void;
@@ -31,6 +31,34 @@ async function runReplayPoint(arms: Record<Arm, ReplayArm>, save: RecordEvidence
     save('host-initial', { failure: observationFailure(error, signal) });
     throw error;
   });
+  return withReplayHostChecks(host, save, () => measureReplayPoint(arms, units, preflight, host, save, recordQuietWait, signal), signal);
+}
+
+export async function withReplayHostChecks<T>(host: HostStability, save: RecordEvidence, run: () => Promise<T>, signal?: AbortSignal) {
+  if (host.name === 'Mac') return run();
+  const boundary = async (where: 'start' | 'end') => {
+    const file = where === 'start' ? 'host-initial' : 'host-final';
+    const record = await host.capturePoint(commandBudget(signal)).catch(error => {
+      save(file, { failure: observationFailure(error, signal) });
+      throw error;
+    });
+    save(file, record);
+    if (!record.valid) throw new Error(`INVALID Ubuntu host conditions at replay point ${where}`);
+  };
+  await boundary('start');
+  let completed = false;
+  try {
+    const results = await run();
+    completed = true;
+    return results;
+  } finally {
+    await boundary('end').catch(error => { if (completed) throw error; });
+  }
+}
+
+async function measureReplayPoint(arms: Record<Arm, ReplayArm>, units: Record<Arm, ReplayUnit[]>,
+  preflight: Record<Arm, Awaited<ReturnType<typeof runPreflight>>>, host: HostStability, save: RecordEvidence,
+  recordQuietWait: RecordQuietWait, signal?: AbortSignal): Promise<Result[]> {
   const saveHost = (kind: QuietWaitKind, file: string) => (evidence: HostEvidence) => {
     recordQuietWait(kind, file, evidence);
     save(file, evidence);
@@ -69,10 +97,11 @@ async function runReplayPoint(arms: Record<Arm, ReplayArm>, save: RecordEvidence
         return samples;
       };
       preflight.A.assertLoggingOff();
+      beginCapture(host, hostEvidence, signal);
       const startedAt = host.name === 'Ubuntu' ? performance.now() : NaN;
       const lanes = await Promise.all(Array.from({ length: readers }, (_, i) => lane(i)));
+      const endCapture = beginEndCapture(host, startedAt, signal);
       preflight.A.assertLoggingOff();
-      const endCapture = beginEndCapture(host, hostEvidence, startedAt, signal);
       const raw = lanes.flat();
       save(unit.label + '-timeline', raw);
       const post = await captureAfter(host, evidence => saveTimelineHost({ ...hostEvidence, ...evidence }), signal, endCapture);

@@ -40,6 +40,10 @@ test('owns the launcher tree, exact arm cgroups and Docker infrastructure', () =
     [row(13, 10, 0, { command: 'pgbench' }), false],
     [row(14, 1, 0, { parent: 3 }), false], // A newer process with the old parent's PID.
     [row(15, 10, 0, { parent: 15 }), false],
+    [row(16, 10, 0, { command: 'shim-helper', parent: 9 }), true],
+    [row(17, 10, 0, { command: 'runc', parent: 10 }), true],
+    [row(18, 10, 0, { command: 'runc', parent: 16 }), true],
+    [row(19, 10, 0, { command: 'runc' }), false],
   ] as const;
   const table = rows(...cases.map(([item]) => item));
   for (const [item, expected] of cases)
@@ -58,11 +62,23 @@ test('uses elapsed monotonic time and CLK_TCK, keeping starts, exits and reused 
   assert.deepEqual(processCpu(before, after, 200, new Map(), [arm]), {
     foreign: [{ pid: 2, command: 'worker', cpu: 20 }, { pid: 3, command: 'worker', cpu: 10 },
       { pid: 5, command: 'worker', cpu: 4 }],
-    vanishedForeign: 2, unmatchedForeign: 1, intervalMs: 1250,
+    kernel: [], vanishedForeign: 2, unmatchedForeign: 1, intervalMs: 1250,
   });
   assert.throws(() => processCpu(after, before, 200, new Map(), []), /interval/);
   assert.throws(() => processCpu(before, after, 0, new Map(), []), /clock tick/);
   assert.throws(() => processCpu(before, snap(1350, 750, row(2, 10, 299)), 200, new Map(), []), /backwards/);
+});
+
+test('attributes the kthreadd tree separately from userspace commands with kernel-like names', () => {
+  const tree = (ticks: number) => [row(2, 1, 0, { parent: 0, command: 'kthreadd', cgroup: '/' }),
+    row(30, 2, ticks, { parent: 2, command: 'kworker/0:1', cgroup: '/' }),
+    row(31, 3, ticks, { parent: 30, command: 'worker', cgroup: '/' }),
+    row(32, 4, ticks, { command: 'ksoftirqd/0', cgroup: '/' })];
+  const result = processCpu(snap(0, 500, ...tree(10), row(33, 5, 10, { parent: 2 })),
+    snap(1000, 600, ...tree(50), row(34, 505, 20, { parent: 2 })), 100, new Map(), []);
+  assert.deepEqual(result.kernel.map(({ pid, cpu }) => [pid, cpu]), [[30, 40], [31, 40], [34, 20], [2, 0]]);
+  assert.deepEqual(result.foreign, [{ pid: 32, command: 'ksoftirqd/0', cpu: 40 }]);
+  assert.equal(result.vanishedForeign, 0);
 });
 
 test('keeps ticks visible when a process changes from own to foreign', () => {

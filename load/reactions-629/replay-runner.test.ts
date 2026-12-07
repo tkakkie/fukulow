@@ -1,6 +1,22 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { runReplaySuite } from './replay-runner.ts';
+import type { HostStability } from './host-profile.ts';
+import { runReplaySuite, withReplayHostChecks } from './replay-runner.ts';
+
+test('runs full Ubuntu checks outside the replay measurements and invalidates an end violation', async () => {
+  const events: string[] = [];
+  const host: HostStability = {
+    name: 'Ubuntu', captureStart: () => assert.fail(), captureEnd: async () => assert.fail(), capture: async () => assert.fail(),
+    async capturePoint() { return { valid: events.length === 0 }; },
+  };
+  await assert.rejects(withReplayHostChecks(host, (name, record) => {
+    events.push(name);
+    assert.deepEqual(record, { valid: name === 'host-initial' });
+  }, async () => {
+    events.push('measure');
+  }), /INVALID Ubuntu host conditions at replay point end/);
+  assert.deepEqual(events, ['host-initial', 'measure', 'host-final']);
+});
 
 test('records INVALID when a replay point returns no results', async () => {
   const saved: Record<string, unknown> = {};

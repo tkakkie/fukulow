@@ -61,6 +61,37 @@ export const coolPollMs = 15_000;
 export const termGraceMs = 30_000;
 export const killGraceMs = 10_000;
 export const settlePollMs = 500;
+
+export const processGroupAlive = (c: Child) => { try { return c.alive(); } catch { return true; } };
+
+export function processGroupStopper(pause: Deps['pause'], note: (line: string) => void = () => {}) {
+  const gone = async (c: Child, ms: number) => {
+    for (let waited = 0; processGroupAlive(c); waited += settlePollMs) {
+      if (waited >= ms) return false;
+      await pause(settlePollMs);
+    }
+    return true;
+  };
+  const kill = (c: Child, signal: 'SIGTERM' | 'SIGKILL') => { try { c.kill(signal); } catch (e) { note(`${signal} failed: ${String(e)}`); } };
+  // The bounded stop runs on its own timer and never waits on the child's exit.
+  const escalations = new Map<Child, Promise<void>>();
+  const escalate = (c: Child) => {
+    let p = escalations.get(c);
+    if (!p) {
+      p = (async () => {
+        kill(c, 'SIGTERM');
+        if (await gone(c, termGraceMs)) return;
+        note(`process group alive ${termGraceMs / 1000} s after SIGTERM; SIGKILL`);
+        kill(c, 'SIGKILL');
+        await gone(c, killGraceMs);
+      })().catch(e => note(`stop failed: ${String(e)}`));
+      escalations.set(c, p);
+    }
+    return p;
+  };
+  return { gone, escalate };
+}
+
 // After a job's process groups are gone, Docker is watched this long: a container whose start was
 // in flight when its client died can still appear, and then HOST-BUSY stays held.
 export const dockerSettleMs = 15_000;
@@ -227,32 +258,7 @@ export async function launch(q: Queue, d: Deps): Promise<Result> {
   // abort during a later job never signals a process group that already exited (its id may be reused).
   const onAbort = new Set<() => void>();
   const endLogs = () => { const s = stopLogs; stopLogs = null; try { s?.(); } catch (e) { note(`log capture stop failed: ${String(e)}`); } };
-  const alive = (c: Child) => { try { return c.alive(); } catch { return true; } };
-  const gone = async (c: Child, ms: number) => {
-    for (let waited = 0; alive(c); waited += settlePollMs) {
-      if (waited >= ms) return false;
-      await d.pause(settlePollMs);
-    }
-    return true;
-  };
-  const kill = (c: Child, signal: 'SIGTERM' | 'SIGKILL') => { try { c.kill(signal); } catch (e) { note(`${signal} failed: ${String(e)}`); } };
-  // The bounded stop of one process group: SIGTERM, then SIGKILL after termGraceMs, then up to
-  // killGraceMs more. It runs on its own timer (pause), never waiting on the child's exit.
-  const escalations = new Map<Child, Promise<void>>();
-  const escalate = (c: Child) => {
-    let p = escalations.get(c);
-    if (!p) {
-      p = (async () => {
-        kill(c, 'SIGTERM');
-        if (await gone(c, termGraceMs)) return;
-        note(`process group alive ${termGraceMs / 1000} s after SIGTERM; SIGKILL`);
-        kill(c, 'SIGKILL');
-        await gone(c, killGraceMs);
-      })().catch(e => note(`stop failed: ${String(e)}`));
-      escalations.set(c, p);
-    }
-    return p;
-  };
+  const { gone, escalate } = processGroupStopper(d.pause, note);
   // The one stop path for a signal, a failed sampler write or any other fault outside the main flow:
   // start the bounded stop of the running gate or job first, then log. HOST-BUSY is released only
   // after the main flow ends and the workload is confirmed stopped (release).
@@ -302,7 +308,7 @@ export async function launch(q: Queue, d: Deps): Promise<Result> {
         if (await gone(c, 0)) continue;
         // The same bounded stop as an abort; one an abort already ran is not repeated.
         await escalate(c);
-        if (alive(c)) problems.push(`${job.name}: process group still running after SIGKILL`);
+        if (processGroupAlive(c)) problems.push(`${job.name}: process group still running after SIGKILL`);
       } catch (e) { problems.push(`${job.name}: process group check failed: ${String(e)}`); }
     }
     if (started.length > 0) problems.push(...(await dockerSettled()));

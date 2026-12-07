@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
+import { posix } from 'node:path';
 import { allowedCpus, cpuList, parseCpuList } from '../harness-core/cpusets.ts';
 import { measuredCpus, sets796 } from '../harness-core/frequency-layout.ts';
 import { hostPlacement } from '../slice5/ubuntu-host.ts';
@@ -19,11 +20,22 @@ export function housekeepingProblem(placement: ReturnType<typeof hostPlacement>,
         p.threads.some(cpus => cpuList(cpus) !== housekeeping))) return 'host effective CPU sets or process affinities differ from #796';
 }
 
+export function effectiveHostCpus(cgroup: string, readFile = read) {
+  for (let path = cgroup; ; path = posix.dirname(path)) {
+    try {
+      const effective = parseCpuList(readFile(posix.join('/sys/fs/cgroup', path, 'cpuset.cpus.effective')).trim());
+      return { effective, effectiveCgroup: path };
+    } catch (error) {
+      if (path === '/' || (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+  }
+}
+
 export function readHostPlacement(launcher: number) {
   const host = hostPlacement();
   const processes = [launcher, process.pid].map(pid => {
     const cgroup = unifiedCgroup(read(`/proc/${pid}/cgroup`));
-    const effective = parseCpuList(read(`/sys/fs/cgroup${cgroup}/cpuset.cpus.effective`).trim());
+    const effective = effectiveHostCpus(cgroup);
     const threads = readdirSync(`/proc/${pid}/task`).flatMap(tid => {
       try { return [{ tid: Number(tid), cpus: allowedCpus(read(`/proc/${pid}/task/${tid}/status`)) }]; }
       catch (error) {
@@ -31,7 +43,7 @@ export function readHostPlacement(launcher: number) {
         throw error;
       }
     });
-    return { pid, cgroup, effective, threads };
+    return { pid, cgroup, ...effective, threads };
   });
   const problem = housekeepingProblem(host, processes.map(p => ({ ...p, threads: p.threads.map(t => t.cpus) })));
   return { host, processes, problem };

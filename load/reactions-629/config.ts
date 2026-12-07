@@ -67,7 +67,7 @@ export const config = freeze({
       maxTotalForeignCpu: 80,
       quietProcessSampleMs: 500,
       quietPostCheckSpacingMs: 250,
-      endProcessInterval: 'accepted quiet closing scan through bracket closing scan',
+      endProcessInterval: 'bracket opening scan through bracket closing scan',
     },
     websocketSchedule: {
       socketsPerAccount: 2,

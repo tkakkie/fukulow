@@ -29,7 +29,7 @@ export function validateConfig(candidate: Widen<typeof config> = config): string
   if (cpus796.length !== 16 || !isDeepStrictEqual(replay.ubuntu, {
     logicalCpus: 16, maxLoadPerCpu: 0.5, maxForeignProcessCpu: 20, maxTotalForeignCpu: 80,
     quietProcessSampleMs: 500, quietPostCheckSpacingMs: 250,
-    endProcessInterval: 'accepted quiet closing scan through bracket closing scan',
+    endProcessInterval: 'bracket opening scan through bracket closing scan',
   })) errors.push('P-R6 Ubuntu limits differ from preregistration');
 
   if (data.members !== fixture.members || data.publicChannels !== fixture.channels ||

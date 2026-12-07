@@ -6,7 +6,7 @@ import { config } from './config.ts';
 import { hostProfile } from './host-profile.ts';
 import type { ProcessSnapshot } from './linux-process-cpu.ts';
 import { ubuntuClaim } from './ubuntu-claim.ts';
-import { housekeepingProblem } from './ubuntu-placement.ts';
+import { effectiveHostCpus, housekeepingProblem } from './ubuntu-placement.ts';
 import { pgbenchPlacement } from './ubuntu-refill.ts';
 import { containerDifferences, dockerPinnedUbuntu, judgeQuietUbuntu, localSocketPath, ubuntuSampler } from './ubuntu-stability.ts';
 import { validateConfig } from './validate-config.ts';
@@ -48,7 +48,7 @@ function fakeSampler(rows: (scan: number) => ReturnType<typeof processRow>[]) {
   let scan = 0;
   const events: [string, number][] = [];
   const budget = { now: () => now, deadline: Infinity };
-  const sampler = ubuntuSampler(100, [2, 3], async at => {
+  const sampler = ubuntuSampler(100, [20, 30], async at => {
     events.push(['host checks', now]);
     assert.equal(at, now - 5);
     now += 200;
@@ -58,8 +58,8 @@ function fakeSampler(rows: (scan: number) => ReturnType<typeof processRow>[]) {
     scan(): ProcessSnapshot {
       events.push(['scan', now]);
       const ownTicks = scan * 800;
-      const processes = [processRow(2, 'launcher', ownTicks), processRow(3, 'runner', ownTicks, { parent: 2 }),
-        processRow(4, 'sampler', ownTicks, { parent: 2 }), processRow(5, 'docker', ownTicks, { parent: 3 }),
+      const processes = [processRow(20, 'launcher', ownTicks), processRow(30, 'runner', ownTicks, { parent: 20 }),
+        processRow(4, 'sampler', ownTicks, { parent: 20 }), processRow(5, 'docker', ownTicks, { parent: 30 }),
         processRow(6, 'psql', ownTicks, { cgroup: db }), processRow(7, 'pgbench', ownTicks, { cgroup: client }),
         processRow(8, 'dockerd', ownTicks), processRow(9, 'containerd', ownTicks), ...rows(scan++)];
       const at = now;
@@ -71,8 +71,10 @@ function fakeSampler(rows: (scan: number) => ReturnType<typeof processRow>[]) {
   return { sampler, budget, events, advance: (at: number) => { assert.ok(at >= now); now = at; } };
 }
 
-test('uses the accepted closing scan through the block and starts all host checks after each closing scan', async () => {
-  const { sampler, budget, events, advance } = fakeSampler(scan => [processRow(40, 'journald', scan === 4 ? 12 : 0)]);
+test('opens a fresh block scan and excludes CPU spent before the opening SQL observation', async () => {
+  const { sampler, budget, events, advance } = fakeSampler(scan => [processRow(40, 'journald', [0, 0, 40, 40, 80, 92][scan]),
+    processRow(2, 'kthreadd', 0, { parent: 0, cgroup: '/' }),
+    processRow(50, 'ksoftirqd/0', scan * 800, { parent: 2, cgroup: '/' })]);
   await sampler.capture(budget);
   const accepted = await sampler.capture(budget);
   assert.equal(accepted.quiet, true);
@@ -80,40 +82,48 @@ test('uses the accepted closing scan through the block and starts all host check
     ['scan', 0], ['wait', 5], ['scan', 505], ['host checks', 510],
     ['scan', 710], ['wait', 715], ['scan', 1215], ['host checks', 1220],
   ]);
-  const startedAt = 1600;
+  advance(1600);
+  sampler.captureStart(budget, accepted);
+  const startedAt = 1625; // Opening SQL is finished.
   advance(startedAt);
-  advance(11_215); // Closing SQL is finished. Log reads or cool-down could start as soon as captureEnd yields.
-  const closed = sampler.captureEnd(budget, accepted, startedAt);
-  assert.deepEqual(events, [['scan', 11_215], ['host checks', 11_220]]);
+  advance(11_600); // Closing SQL is finished.
+  const closed = sampler.captureEnd(budget, startedAt);
+  assert.deepEqual(events, [['scan', 1600], ['scan', 11_600]]);
   const end = await closed;
-  assert.deepEqual(end.processCpu, { kind: 'block', startedAt, leadInMs: 385, intervalMs: 10_000, clockTicksPerSecond: 100,
-    from: accepted.processCpu.to, to: { at: 11_215, monoMs: 11_215, scanEndMs: 11_220 },
+  assert.deepEqual(events.at(-1), ['host checks', 11_605]);
+  assert.deepEqual(end.processCpu, { kind: 'block', startedAt, leadInMs: 25, intervalMs: 10_000, clockTicksPerSecond: 100,
+    from: { at: 1600, monoMs: 1600, scanEndMs: 1605 }, to: { at: 11_600, monoMs: 11_600, scanEndMs: 11_605 },
     vanishedForeign: 0, unmatchedForeign: 0 });
   assert.deepEqual(end.busiestForeignProcesses, [{ pid: 40, command: 'journald', cpu: 1.2 }]);
+  assert.equal(end.totalKernelCpu, 80);
+  assert.deepEqual(end.busiestKernelThreads[0], { pid: 50, command: 'ksoftirqd/0', cpu: 80 });
   assert.equal(end.quiet, true); // The same 120 ms of CPU would be 24% in a 500 ms interval.
 });
 
 test('fails the end verdict on sustained foreign CPU and distinguishes a reused PID across the block', async () => {
-  const { sampler, budget, advance } = fakeSampler(scan => scan < 2
+  const { sampler, budget, advance } = fakeSampler(scan => scan < 3
     ? [processRow(40, 'old', 2000), processRow(41, 'sshd', 200)]
     : [processRow(40, 'new', 15, { start: 101 }), processRow(41, 'sshd', 550)]);
   const accepted = await sampler.capture(budget);
-  advance(10_505);
-  const end = await sampler.captureEnd(budget, accepted, 1000);
+  advance(1000);
+  sampler.captureStart(budget, accepted);
+  advance(11_000);
+  const end = await sampler.captureEnd(budget, 1005);
   assert.equal(end.quiet, false);
   assert.equal(end.processCpu.vanishedForeign, 1);
   assert.deepEqual(end.busiestForeignProcesses, [{ pid: 41, command: 'sshd', cpu: 35 }, { pid: 40, command: 'new', cpu: 1.5 }]);
 });
 
-test('rejects end captures without the current accepted quiet scan as INVALID', async () => {
+test('requires the current accepted quiet sample to open the block and requires a separate opening scan to close', async () => {
   const { sampler, budget, events } = fakeSampler(scan => [processRow(40, 'sshd', scan >= 3 ? 50 : 0)]);
-  await assert.rejects(sampler.captureEnd(budget, undefined, 1), /INVALID.*missing accepted quiet baseline/);
+  assert.throws(() => sampler.captureStart(budget, undefined), /INVALID.*missing accepted quiet baseline/);
   assert.deepEqual(events, []);
   const quiet = await sampler.capture(budget);
+  await assert.rejects(sampler.captureEnd(budget, budget.now()), /INVALID.*missing block opening scan/);
   const busy = await sampler.capture(budget);
   assert.equal(quiet.quiet, true);
   assert.equal(busy.quiet, false);
-  await assert.rejects(sampler.captureEnd(budget, quiet, budget.now()), /INVALID.*missing accepted quiet baseline/);
+  assert.throws(() => sampler.captureStart(budget, quiet), /INVALID.*missing accepted quiet baseline/);
 });
 
 test('requires native rootful Ubuntu Docker, cgroup v2 and constant resources', () => {
@@ -163,4 +173,18 @@ test('requires exact housekeeping and measured sets, plus the live pgbench affin
   assert.deepEqual(pgbenchPlacement('Cpus_allowed_list:\t1,3,5,9,11,13\n'), { cpus: sets796.client, matches: true });
   assert.equal(pgbenchPlacement('Cpus_allowed_list:\t1\n').matches, false);
   assert.equal(pgbenchPlacement('').matches, false);
+});
+
+test('reads the nearest cpuset exposed above a session scope without masking read errors', () => {
+  const cgroup = '/user.slice/user-1000.slice/session-1.scope';
+  const reading = (file: string) => {
+    if (file === '/sys/fs/cgroup/user.slice/cpuset.cpus.effective') return '0,7,8,15\n';
+    if (file === '/sys/fs/cgroup/cpuset.cpus.effective') assert.fail('Skipped the nearest cpuset');
+    throw Object.assign(new Error(file), { code: 'ENOENT' });
+  };
+  assert.deepEqual(effectiveHostCpus(cgroup, reading), { effective: sets796.housekeeping, effectiveCgroup: '/user.slice' });
+  assert.throws(() => effectiveHostCpus(cgroup, file => {
+    if (!file.includes('session-1.scope')) assert.fail('Fell back past a permission error');
+    throw Object.assign(new Error('cpuset unreadable'), { code: 'EACCES' });
+  }), /cpuset unreadable/);
 });
