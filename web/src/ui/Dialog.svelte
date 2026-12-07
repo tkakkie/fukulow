@@ -145,14 +145,13 @@
         closeOpenEl()
         const opener = openerEl
         openerEl = null
-        const fallback = returnFocusFallback
         const restore = { opener }
         pendingRestore = restore
         void tick().then(() => {
           if (openEl || pendingRestore !== restore) return
           pendingRestore = null
           if (isFocusLost()) {
-            restoreFocusAfterDialogClose(opener, fallback)
+            restoreFocusAfterDialogClose(opener, returnFocusFallback)
           }
         })
       }

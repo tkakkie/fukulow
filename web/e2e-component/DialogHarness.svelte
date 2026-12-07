@@ -13,6 +13,8 @@
   let stackAOpen = $state(false)
   let stackCMounted = $state(false)
   let fallbackBtn = $state<HTMLButtonElement | null>(null)
+  let replacementFallbackBtn = $state<HTMLButtonElement | null>(null)
+  let useReplacementFallback = $state(false)
   let otherBtn = $state<HTMLButtonElement | null>(null)
 
   function openPrimary() {
@@ -89,6 +91,22 @@
       })
       primaryMounted = false
     }
+    w.__removeOpenerCloseAndReplaceFallback = () => {
+      flushSync(() => {
+        showRemovableOpener = false
+        primaryState = { ...primaryState, open: false }
+      })
+      flushSync(() => {
+        useReplacementFallback = true
+      })
+    }
+    w.__removeOpenerCloseAndUnmountPrimary = () => {
+      flushSync(() => {
+        showRemovableOpener = false
+        primaryState = { ...primaryState, open: false }
+      })
+      primaryMounted = false
+    }
   }
 </script>
 
@@ -99,7 +117,11 @@
   {/if}
   <Button testid="lower-opener-btn" variant="secondary" onclick={() => { lowerOpen = true }}>下のダイアログを開く</Button>
   <Button testid="other-btn" bind:buttonRef={otherBtn} variant="secondary">別のボタン</Button>
-  <Button testid="fallback-btn" bind:buttonRef={fallbackBtn} variant="secondary">フォールバック先</Button>
+  {#if !useReplacementFallback}
+    <Button testid="fallback-btn" bind:buttonRef={fallbackBtn} variant="secondary">フォールバック先</Button>
+  {:else}
+    <Button testid="replacement-fallback-btn" bind:buttonRef={replacementFallbackBtn} variant="secondary">差し替えフォールバック先</Button>
+  {/if}
 
   {#if primaryMounted}
     <Dialog
@@ -108,7 +130,7 @@
       description={`状態 ${primaryState.version}`}
       confirmLabel="確定"
       cancelLabel="キャンセル"
-      returnFocusFallback={fallbackBtn}
+      returnFocusFallback={useReplacementFallback ? replacementFallbackBtn : fallbackBtn}
       onconfirm={closePrimary}
       oncancel={closePrimary}
     >
