@@ -63,10 +63,11 @@
   let openEl: HTMLDialogElement | null = null
   let wasOpen = false
   let openerEl: FocusableTarget | null = null
+  let pendingRestoreOpener: FocusableTarget | null = null
 
-  function getFocusableControls(): HTMLElement[] {
-    if (!dialogEl) return []
-    return Array.from(dialogEl.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR))
+  function getFocusableControls(root: ParentNode | null = dialogEl): HTMLElement[] {
+    if (!root) return []
+    return Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR))
   }
 
   $effect(() => {
@@ -78,7 +79,12 @@
           wasOpen = true
           openEl = el
           const active = typeof document !== 'undefined' ? document.activeElement : null
-          openerEl = active instanceof HTMLElement && active !== document.body && active !== document.documentElement ? active : null
+          const capturedOpener =
+            active instanceof HTMLElement && active !== document.body && active !== document.documentElement
+              ? active
+              : null
+          openerEl = capturedOpener ?? pendingRestoreOpener
+          pendingRestoreOpener = null
           if (!el.open) {
             el.showModal()
           }
@@ -95,10 +101,14 @@
         openEl = null
         const opener = openerEl
         openerEl = null
+        pendingRestoreOpener = opener
         void tick().then(() => {
           if (open) return
+          if (pendingRestoreOpener === opener) {
+            pendingRestoreOpener = null
+          }
           const active = typeof document !== 'undefined' ? document.activeElement : null
-          const focusResetToBody = !active || active === document.body
+          const focusResetToBody = !active || active === document.body || active === document.documentElement
           if (focusResetToBody || (opener && 'isConnected' in opener && opener.isConnected === false)) {
             restoreFocusAfterDialogClose(opener, returnFocusFallback)
           }
@@ -109,10 +119,30 @@
 
   // Close the native dialog only if the component unmounts while open; never on effect re-runs.
   $effect(() => () => {
+    const closingWhileOpen = wasOpen
+    wasOpen = false
     if (openEl?.open) {
       openEl.close()
     }
     openEl = null
+    const opener = openerEl
+    openerEl = null
+    pendingRestoreOpener = null
+    if (!closingWhileOpen) return
+    void tick().then(() => {
+      if (typeof document === 'undefined') return
+      const active = document.activeElement
+      const focusResetToBody = !active || active === document.body || active === document.documentElement
+      if (!focusResetToBody) return
+      const openModals = document.querySelectorAll<HTMLDialogElement>('dialog:modal')
+      const lowerModal = openModals.length > 0 ? openModals[openModals.length - 1] : null
+      if (!lowerModal) return
+      const openerInLower = opener instanceof HTMLElement && lowerModal.contains(opener) ? opener : null
+      const candidates = openerInLower
+        ? [openerInLower, ...getFocusableControls(lowerModal)]
+        : getFocusableControls(lowerModal)
+      focusDialogOnOpen(candidates, lowerModal)
+    })
   })
 
   function handleDialogCancel(e: Event) {
