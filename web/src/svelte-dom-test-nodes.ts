@@ -1,4 +1,5 @@
 import { parse, type AST } from 'svelte/compiler'
+import type { MiniWindow } from './svelte-dom-test-window.ts'
 
 type ListenerEntry = {
   fn: (event: MiniDomEvent) => void
@@ -815,7 +816,7 @@ export class MiniDocument extends MiniNode {
   readonly body: MiniElement
   readonly options: MiniDomOptions
   activeElement: MiniElement | null = null
-  defaultView: MiniEventTarget | null = null
+  defaultView: MiniWindow | null = null
   visibilityState = 'visible'
 
   constructor(options: MiniDomOptions = {}) {
