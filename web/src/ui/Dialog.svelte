@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick, type Snippet } from 'svelte'
+  import { tick, untrack, type Snippet } from 'svelte'
   import { isImeComposing, shouldCloseOnEscape } from '../composer-keys'
   import {
     focusDialogOnOpen,
@@ -60,6 +60,8 @@
   } = $props()
 
   let dialogEl = $state<HTMLDialogElement | null>(null)
+  const isOpen = $derived(open)
+  let openEl: HTMLDialogElement | null = null
   let wasOpen = false
   let openerEl: FocusableTarget | null = null
 
@@ -69,37 +71,56 @@
   }
 
   $effect(() => {
+    const currentlyOpen = isOpen
     const el = dialogEl
-    if (open && el) {
-      if (!wasOpen) {
-        wasOpen = true
-        const active = typeof document !== 'undefined' ? document.activeElement : null
-        openerEl = active instanceof HTMLElement && active !== document.body && active !== document.documentElement ? active : null
-        if (!el.open) {
-          el.showModal()
+    untrack(() => {
+      if (currentlyOpen && el) {
+        if (!wasOpen) {
+          wasOpen = true
+          openEl = el
+          const active = typeof document !== 'undefined' ? document.activeElement : null
+          openerEl = active instanceof HTMLElement && active !== document.body && active !== document.documentElement ? active : null
+          if (!el.open) {
+            el.showModal()
+          }
+          void tick().then(() => {
+            if (!open || !dialogEl) return
+            focusDialogOnOpen(getFocusableControls(), dialogEl)
+          })
+        } else if (openEl !== el) {
+          if (openEl?.open) openEl.close()
+          openEl = el
+          if (!el.open) {
+            el.showModal()
+          }
         }
+      } else if (!currentlyOpen && wasOpen) {
+        wasOpen = false
+        if (openEl?.open) {
+          openEl.close()
+        }
+        openEl = null
+        const opener = openerEl
+        openerEl = null
         void tick().then(() => {
-          if (!open || !dialogEl) return
-          focusDialogOnOpen(getFocusableControls(), dialogEl)
+          if (open) return
+          const active = typeof document !== 'undefined' ? document.activeElement : null
+          const focusResetToBody =
+            !active || active === document.body || ('isConnected' in active && active.isConnected === false)
+          if (focusResetToBody || (opener && 'isConnected' in opener && opener.isConnected === false)) {
+            restoreFocusAfterDialogClose(opener, returnFocusFallback)
+          }
         })
       }
-      return () => {
-        if (el.open) {
-          el.close()
-        }
-      }
-    } else if (!open && wasOpen) {
-      wasOpen = false
-      const opener = openerEl
-      openerEl = null
-      void tick().then(() => {
-        const active = typeof document !== 'undefined' ? document.activeElement : null
-        const focusResetToBody = !active || active === document.body
-        if (focusResetToBody || (opener && 'isConnected' in opener && opener.isConnected === false)) {
-          restoreFocusAfterDialogClose(opener, returnFocusFallback)
-        }
-      })
+    })
+  })
+
+  // Close the native dialog only if the component unmounts while open; never on effect re-runs.
+  $effect(() => () => {
+    if (openEl?.open) {
+      openEl.close()
     }
+    openEl = null
   })
 
   function handleDialogCancel(e: Event) {
