@@ -29,7 +29,7 @@ export function summarizeQuietWaits(entries: readonly ReturnType<typeof quietWai
 export function replayResults(results: readonly Result[]) {
   const summaries = results.map(row => {
     const blocks = [...row.blocks.B, ...row.blocks.A];
-    const samples = (arm: Arm) => row.blocks[arm].map(block => block.samples.map(sample => sample.ms ?? NaN));
+    const samples = (arm: Arm) => row.blocks[arm].map(block => Array.from(block.sampleSummary.ms));
     const latency = judgeLatency(samples('B'), samples('A'));
     const costs = (arm: Arm) => {
       const statements = row.blocks[arm].map(block => block.statements);
@@ -45,10 +45,8 @@ export function replayResults(results: readonly Result[]) {
       latency, status, protocolRequests: row.protocolRequests, A: costs('A'), B: costs('B'),
       evidence: {
         timelineP95Ms: row.timelineP95Ms, timelineReaders: config.replay.readers,
-        http5xx: blocks.flatMap(block => block.samples).filter(({ outcome }) =>
-          outcome && 'status' in outcome && outcome.status >= 500).length,
-        maxReactionEventBytes: blocks.reduce((max, block) =>
-          block.samples.reduce((value, sample) => sample.positions?.reduce((n, event) => Math.max(n, event.bytes), value) ?? value, max), 0),
+        http5xx: blocks.reduce((total, block) => total + block.sampleSummary.http5xx, 0),
+        maxReactionEventBytes: blocks.reduce((max, block) => Math.max(max, block.sampleSummary.maxReactionEventBytes), 0),
       } };
   });
 

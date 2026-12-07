@@ -1,4 +1,4 @@
-import type { PageRead } from './http-replay.ts';
+import { summarizeBlockSamples, type BlockSample } from './block-samples.ts';
 import type { ReplayArm, RecordEvidence, runPreflight } from './replay-calibration.ts';
 import type { ReplayUnit } from './replay-schedule.ts';
 import { withReplayTraffic } from './replay-traffic.ts';
@@ -15,12 +15,20 @@ import { assertSessionWindow } from './session-window.ts';
 import { beginCapture, beginEndCapture, captureAfter, waitForQuietHost, type HostEvidence, type RecordHostEvidence } from './quiet-wait.ts';
 
 type Preflight = Awaited<ReturnType<typeof runPreflight>>;
+type Requests = Awaited<ReturnType<typeof collectRefillEvidence>>['requests'];
+
+export type BlockResult = {
+  requests: Requests;
+  maintenance: ReturnType<typeof judgeBracketMaintenance>;
+  statements: ReturnType<Preflight['judge']>;
+  sampleSummary: ReturnType<typeof summarizeBlockSamples>;
+};
 
 export async function timedBlock(input: ReplayArm, unit: ReplayUnit, cohort: number, preflight: Preflight,
   host: HostStability, save: RecordEvidence, saveHost: RecordHostEvidence, signal?: AbortSignal) {
   const { arm, stack, fixture } = input;
   const { readers, discardedWarmupsPerReaderPerBlock: warmups, timedRequestsPerBlock: count } = config.replay;
-  return withReplayTraffic(stack, arm, fixture, unit, cohort, async traffic => {
+  return withReplayTraffic(stack, arm, fixture, unit, cohort, async (traffic): Promise<BlockResult> => {
     const isRefill = unit.surface === 'shared-refill';
     // Shared refill uses one fixed cursor per unit in the preregistered schedule.
     const refill = isRefill ? refillProbe(stack, arm, fixture, unit.page(0, warmups)) : null;
@@ -56,8 +64,8 @@ export async function timedBlock(input: ReplayArm, unit: ReplayUnit, cohort: num
       const sessionWindow = hostEvidence?.sessionWindow;
       sessionWindowOverrun = sessionWindow !== undefined && performance.now() >= sessionWindow.closeAt;
     };
-    let samples: (PageRead | { ms: number; outcome?: never; positions?: never })[];
-    let requests: Awaited<ReturnType<typeof collectRefillEvidence>>['requests'];
+    let samples: BlockSample[];
+    let requests: Requests;
     let placementMismatch: boolean | undefined;
     if (refill) {
       ({ samples, requests, placementMismatch } = await collectRefillEvidence(refill, async () => {
@@ -88,13 +96,11 @@ export async function timedBlock(input: ReplayArm, unit: ReplayUnit, cohort: num
         ? { status: 'INVALID', reason: 'WebSocket replay crossed its Session recheck window' } : checked;
       if (!post.quiet) throw new Error(`${host.name} was outside preregistered limits at block end`);
       if (placementMismatch) throw new Error('INVALID placement: pgbench affinity differs from the #796 client set');
-      return { requests, maintenance, statements, samples };
     } finally {
       save('samples', samples);
       save('bracket', { startMs, endMs, before, after, maintenance, statements, requests });
       if (rawLog !== undefined) save('postgres-log', rawLog);
     }
+    return { requests, maintenance, statements, sampleSummary: summarizeBlockSamples(samples) };
   });
 }
-
-export type BlockResult = Awaited<ReturnType<typeof timedBlock>>;
