@@ -4,8 +4,11 @@ import type { Fixture } from './fixture.ts';
 import { appQuery, type Query } from './psql.ts';
 import { probeListSql, type Pages } from './variants.ts';
 
-export async function probeProfile(query: Query, fixture: Fixture, pages: Pages, datum: CensusQuery, variant: 'V1' | 'Vf') {
-  const statement = probeListSql(pages[variant]) + `,
+export const probeProfileVariants = ['V1', 'Vf'] as const;
+type ProbeProfileVariant = typeof probeProfileVariants[number];
+
+export function probeProfileSql(pages: Pages, variant: ProbeProfileVariant) {
+  return probeListSql(pages[variant]) + `,
 scoped_driving AS (
   SELECT t.channel_id, t.created_at, t.message_id
   FROM public.message_search_terms t
@@ -29,7 +32,10 @@ SELECT json_build_object('terms', (SELECT coalesce(json_agg(json_build_object('t
     'rejected', coalesce(f.first_rejections,0)) ORDER BY p.rank), '[]')
     FROM other_terms, unnest(terms) WITH ORDINALITY p(term,rank) LEFT JOIN first_rejections f USING(rank)),
   'passed', coalesce((SELECT first_rejections FROM first_rejections WHERE rank IS NULL),0));`;
-  const output = await appQuery(query, fixture, `${prepare(statement, variant)}
+}
+
+export async function probeProfile(query: Query, fixture: Fixture, pages: Pages, datum: CensusQuery, variant: ProbeProfileVariant) {
+  const output = await appQuery(query, fixture, `${prepare(probeProfileSql(pages, variant), variant)}
 ${execute(fixture, datum.scope, datum.tokens, datum.ranked, variant, datum.chosen[16384])};
 DEALLOCATE diag_page;`);
   return JSON.parse(output) as {terms: {term: string; rank: number; rejected: number}[]; passed: number};

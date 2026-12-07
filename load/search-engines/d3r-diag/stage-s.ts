@@ -18,7 +18,7 @@ import { matchingCycles, sameVacuumCounts, visibleTail } from './stage-s-validit
 import { visibility, type Visibility } from './stats.ts';
 import { v4Availability } from './v4.ts';
 import { allPresent, clean, coldReads } from './validity.ts';
-import { buildPages, checkout, sourcePin } from './variants.ts';
+import { assertSourceDriftFree, buildPages, checkout, sourcePin } from './variants.ts';
 
 function verifyLevel(context: Measurement, tail: Tail, cells: Cell[]) {
   const phase = `S-${tail}` as const;
@@ -69,6 +69,7 @@ export async function stageS(options: Options, decisionTails?: DecisionTails) {
   };
   finish('INVALID');
   try {
+    assertSourceDriftFree();
     output.save('plan.json', plan);
     const fixtureHash = digest(readFileSync(options.fixture, 'utf8'));
     const head = command('git', ['-C', checkout, 'rev-parse', 'HEAD']);

@@ -1,15 +1,37 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { readSource, sources } from '../d3r/path.ts';
 
 export const sourcePin = 'bdde39264ee2e9b2d29d632d0f4d91ff03de4a9b';
+// Keep pinned SQL construction independent of the live source parsing in d3r/path.ts.
+export const sources = {
+  page: 'server/src/messages/search/page.sql',
+  engine: 'server/src/messages/search/d3r.rs',
+  search: 'server/src/messages/search.rs',
+} as const;
 export const variants = ['V0', 'V1', 'Vf', 'V2', 'V3a', 'V3b', 'V4'] as const;
 export type Variant = typeof variants[number];
 export type Pages = Record<Variant, string>;
-export const checkout = fileURLToPath(new URL('../../../', import.meta.url));
-export const pinned = (path: string, revision = sourcePin) =>
-  execFileSync('git', ['-C', checkout, 'show', `${revision}:${path}`], {encoding: 'utf8'});
+const root = new URL('../../../', import.meta.url);
+export const checkout = fileURLToPath(root);
+const pinnedBytes = (path: string, revision = sourcePin) =>
+  execFileSync('git', ['-C', checkout, 'show', `${revision}:${path}`]);
+export const pinned = (path: string, revision = sourcePin) => pinnedBytes(path, revision).toString('utf8');
+
+const reviewedRevisions = [
+  // PR 1459 changes only test-gated Edit term maintenance, leaving the Search read path unchanged.
+  '1dc80b73f5cc328c9fbc0b6e5a027f28e6dca264',
+];
+
+export function assertSourceDriftFree(readCheckout = (path: string) => readFileSync(new URL(path, root))) {
+  for (const path of [sources.page, sources.engine, sources.search]) {
+    const actual = readCheckout(path);
+    const revisions = path === sources.page ? [sourcePin] : [sourcePin, ...reviewedRevisions];
+    assert.ok(revisions.some(revision => actual.equals(pinnedBytes(path, revision))),
+      `Source drift at ${path}; the plans require a new pin or a reviewed revision`);
+  }
+}
 
 const driverEnd = '),\nother_terms AS MATERIALIZED (';
 const driverReference = '(SELECT term FROM driving)';
@@ -17,10 +39,7 @@ const types = 'uuid, uuid[], text[], text[], text, uuid, bigint';
 export const parameterTypes = (variant: Variant) => variant === 'V0' ? types.replace('text[]', 'text') : types;
 
 export function buildPages(): Pages {
-  for (const path of [sources.page, sources.engine, sources.search]) {
-    assert.equal(readSource(path), pinned(path), `Source drift at ${path}; the plans require a new pin`);
-  }
-  const V1 = readSource(sources.page);
+  const V1 = pinned(sources.page);
   const [selection, page] = V1.split(driverEnd);
   assert.ok(selection.startsWith('--') && page && V1.split(driverEnd).length === 2, 'Unexpected driving boundary');
   const comment = selection.slice(0, selection.indexOf('WITH driving'));
@@ -37,12 +56,14 @@ export function buildPages(): Pages {
   assert.equal(V0, pinned(sources.page, sourcePin + '^'), 'V0 differs from the pinned parent');
 
   const single = `    SELECT ($3::text[])[1] AS term WHERE cardinality($3) = 1`;
-  const V2 = selection.replace('    SELECT candidate.term', `${single}
+  const candidateStart = selection.indexOf('    SELECT candidate.term');
+  assert.ok(candidateStart >= 0, 'Missing V2 candidate selection boundary');
+  const V2 = selection.slice(0, candidateStart) + `${single}
     UNION ALL
     SELECT term FROM (
-${selection.slice(selection.indexOf('    SELECT candidate.term')).split('\n').map(line => '    ' + line).join('\n').replace(
+${selection.slice(candidateStart).split('\n').map(line => '    ' + line).join('\n').replace(
     'WHERE candidate.rank <= 8', 'WHERE candidate.rank <= 8 AND (SELECT cardinality($3) <> 1)')}
-    ) ranked`);
+    ) ranked`;
   const runningCount = count.replaceAll('LIMIT 16384', 'LIMIT least(16384, prior.frequency)');
   const V4 = comment + `WITH RECURSIVE ranked AS MATERIALIZED (
     SELECT term COLLATE pg_catalog."C" AS term, rank

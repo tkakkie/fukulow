@@ -24,7 +24,7 @@ import type { DecisionTails } from './stage-s-report.ts';
 import { visibility } from './stats.ts';
 import { v4Availability, type V4Status } from './v4.ts';
 import { clean, stableVisibility, validExactness } from './validity.ts';
-import { buildPages, checkout, sourcePin } from './variants.ts';
+import { assertSourceDriftFree, buildPages, checkout, sourcePin } from './variants.ts';
 
 const sha = (text: string) => createHash('sha256').update(text).digest('hex');
 const notice = {label: 'DIAGNOSTIC', 1394: 'NOT EVALUATED', 1395: 'NOT EVALUATED'};
@@ -79,6 +79,7 @@ async function main() {
   // The initial artifact survives a process failure or an interrupted run.
   output.save('status.json', {...status('INVALID'), ...(mode === 'run' ? failedRun : {})});
   try {
+    assertSourceDriftFree();
     output.save('plan.json', checkPlan());
     fixtureHash = sha(readFileSync(options.fixture, 'utf8'));
     head = command('git', ['-C', checkout, 'rev-parse', 'HEAD']);
