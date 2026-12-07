@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
+  buildColumnNavContext,
+  buildCommandSnapshot,
   buildWorkspacePaletteItems,
   dispatchWorkspacePaletteCommand,
   dispatchWorkspaceShortcut,
@@ -240,5 +242,103 @@ describe('workspace-commands: shared availability and dispatch for palette and k
     expect(getColumnNav).toHaveBeenCalledTimes(2)
     expect(getColumnNav).toHaveBeenLastCalledWith(true)
     expect(channelUnreadCount).toHaveBeenCalled()
+  })
+
+  it('buildColumnNavContext resolves active Channel, scopes Topics to active Channel, and gates Unread fields', () => {
+    const channelUnreadCount = (id: string) => (id === 'c2' ? 3 : 0)
+    const withoutUnread = buildColumnNavContext({
+      organizationUnavailable: false,
+      routeChannelId: 'c2',
+      selectedId: 'c1',
+      selectedChannelId: 'c1',
+      routeTopicId: 't1',
+      channels: [{ id: 'c1' }, { id: 'c2' }],
+      collapsedSections: { s1: true },
+      currentTopics: [{ topicId: 't1' }],
+      dmChannelIds: ['dm1'],
+      includeUnread: false,
+      channelUnreadCount,
+      topicUnreadCounts: { t1: { unreadCount: 2 } },
+    })
+
+    expect(withoutUnread.currentTarget).toEqual({ channelId: 'c2', topicId: 't1' })
+    expect(withoutUnread.columnNav.selectedChannelId).toBe('c2')
+    expect(withoutUnread.columnNav.selectedChannelTopics).toEqual([])
+    expect(withoutUnread.columnNav.dmChannelIds).toEqual(['dm1'])
+    expect(withoutUnread.columnNav.channelUnreadCount).toBeUndefined()
+    expect(withoutUnread.columnNav.topicUnreadCounts).toBeUndefined()
+
+    const withUnread = buildColumnNavContext({
+      organizationUnavailable: false,
+      routeChannelId: null,
+      selectedId: 'c1',
+      selectedChannelId: 'c1',
+      routeTopicId: null,
+      channels: [{ id: 'c1' }],
+      collapsedSections: {},
+      currentTopics: [{ topicId: 't1' }],
+      dmChannelIds: [],
+      includeUnread: true,
+      channelUnreadCount,
+    })
+
+    expect(withUnread.currentTarget).toEqual({ channelId: 'c1', topicId: null })
+    expect(withUnread.columnNav.selectedChannelTopics).toEqual([{ topicId: 't1' }])
+    expect(withUnread.columnNav.channelUnreadCount).toBe(channelUnreadCount)
+    expect(withUnread.columnNav.topicUnreadCounts).toEqual({})
+  })
+
+  it('buildCommandSnapshot maps Channels, active/deactivated DMs, Topics and unavailable/DM guards', () => {
+    const baseInput = {
+      organizationUnavailable: false,
+      routeChannelId: 'c1',
+      selectedId: 'c1',
+      selected: { id: 'c1', kind: 'channel' as const, name: 'general' },
+      routeTopicId: null,
+      channels: [
+        { id: 'c1', name: 'general' },
+        { id: 'c2', name: 'design' },
+      ],
+      collapsedSections: {},
+      currentTopics: [
+        { topicId: 't1', baseline: { summary: { name: '計画' } } },
+        { topicId: 't2' },
+      ],
+      dmRows: [
+        { identity: { id: 'dm1', peer: { name: '田中', active: true } }, baseline: { unread_count: 1 } },
+        { identity: { id: 'dm2', peer: { name: '佐藤', active: false } }, baseline: { unread_count: 0 } },
+      ],
+      channelUnreadCount: (id: string) => (id === 'c2' ? 2 : null),
+      topicUnreadCounts: { t1: { unreadCount: 1 } },
+      canTogglePanel: true,
+      panelOpen: false,
+      platform: 'mac' as const,
+    }
+
+    const snapshot = buildCommandSnapshot(baseInput)
+    expect(snapshot.channels).toEqual([
+      { id: 'c1', name: 'general', unread: false },
+      { id: 'c2', name: 'design', unread: true },
+      { id: 'dm1', name: '田中', isDm: true, unread: true },
+      { id: 'dm2', name: '佐藤（無効）', isDm: true, unread: false },
+    ])
+    expect(snapshot.topics).toEqual([
+      { topicId: 't1', name: '計画', channelName: 'general', unread: true },
+      { topicId: 't2', name: '', channelName: 'general', unread: false },
+    ])
+    expect(snapshot.columnNav.dmChannelIds).toEqual(['dm1', 'dm2'])
+
+    const dmSnapshot = buildCommandSnapshot({
+      ...baseInput,
+      selected: { id: 'dm1', kind: 'dm' },
+    })
+    expect(dmSnapshot.topics).toEqual([])
+
+    const unavailableSnapshot = buildCommandSnapshot({
+      ...baseInput,
+      organizationUnavailable: true,
+    })
+    expect(unavailableSnapshot.channels).toEqual([])
+    expect(unavailableSnapshot.topics).toEqual([])
   })
 })

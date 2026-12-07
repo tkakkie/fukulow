@@ -2,12 +2,11 @@
   import { onDestroy, tick, untrack } from 'svelte'
   import type { Navigation } from './navigation'
   import { navigationAdapter } from './navigation.svelte'
-  import type { SearchPresentation } from './search-anchor.svelte'
   import { MediaQuery } from 'svelte/reactivity'
   import { BREAKPOINT_QUERIES, resolveViewportClass, type ViewportClass } from './breakpoints'
   import type { MentionName } from './mentions'
   import { senderName } from './authors'
-  import type { Channel, ChannelVisibility, DmDiscovery, Identity, Message, ReactionEmoji, SearchHit } from './api'
+  import type { Channel, ChannelVisibility, DmDiscovery, Identity, Message, ReactionEmoji } from './api'
   import type { ChannelCreationBlocked } from './channel-creation'
   import Logo from './Logo.svelte'
   import type { Organization } from './api-schema.d.ts'
@@ -31,10 +30,11 @@
     resolveMainTimelineFocusStatus,
   } from './topic-summary-focus'
   import type { membersAdapter } from './members.svelte'
-  import type { SearchTarget } from './search'
   import type { SearchSource } from './search-source'
   import { watchWorkspaceAuthors } from './workspace-authors'
   import {
+    buildColumnNavContext,
+    buildCommandSnapshot,
     buildWorkspacePaletteItems,
     dispatchWorkspacePaletteCommand,
     dispatchWorkspaceShortcut,
@@ -42,9 +42,10 @@
     type WorkspaceCommandSnapshot,
   } from './workspace-commands'
   import { createWorkspaceController } from './workspace-controller'
-  import { channelMemberTarget, createSearchRouteSync } from './workspace-lifetimes'
+  import { channelMemberTarget } from './workspace-lifetimes'
   import { resolveReplyTarget, resolveWorkspaceReplyAnchor } from './workspace-replies'
   import { workspaceAnnouncementsAdapter, workspaceLifetimesAdapter, workspaceRepliesAdapter } from './workspace-adapter.svelte'
+  import { workspaceSearchAdapter } from './workspace-search.svelte'
   import WorkspaceChannelColumn from './WorkspaceChannelColumn.svelte'
   import WorkspaceMainView from './WorkspaceMainView.svelte'
   import WorkspacePanelContent from './WorkspacePanelContent.svelte'
@@ -158,26 +159,32 @@
   const channelMentionUnreadCount = (id: string): number | null =>
     session.unread?.(id).state.mentionUnreadCount ?? null
   const activeReplyMessageId = $derived(parseReplyMessageId(route?.panel))
-  const searchResult = $derived(route?.organizationId === currentOrganizationId ? nav.state.searchResult : undefined)
-  const searchRead = $derived(session.searchAnchor?.state)
-  const searchView = $derived(searchRead?.target === searchResult ? searchRead : undefined)
-  const searchRoute = $derived.by(() => {
-    const routeVisit = nav.state.searchVisit
-    const target = searchResult
-    if (!routeVisit || !target) return undefined
-    const visit = searchView?.visit ?? routeVisit
-    const isCurrent = () => {
-      const read = session.searchAnchor?.state
-      const liveVisit = read?.target === target ? read.visit : routeVisit
-      return navigation.get().searchVisit === routeVisit && liveVisit === visit && !organizationUnavailable
-    }
-    return { visit, isCurrent, exit: () => isCurrent() && navigation.leaveSearchResult(routeVisit) }
+  const workspaceSearch = workspaceSearchAdapter({
+    getSession: () => session,
+    getNavigation: () => navigation,
+    getNavState: () => nav.state,
+    getRoute: () => route,
+    getOrganizationId: () => currentOrganizationId,
+    isOrganizationUnavailable: () => organizationUnavailable,
+    getSearchSource: () => searchSource,
+    getChannelsState: () => s,
+    getDmRows: () => dmState?.rows,
+    isDm: (id) => isDm(id),
+    isKnownChannel: (id) => isKnownChannel(id),
+    isPhone: () => isPhone,
+    selectChannel: (id, result) => handleSelectChannel(id, result),
+    closeDrawer: () => { drawerOpen = false },
+    onAnnounce: (message) => onannounce?.(message),
+    getSearchInputRef: () => searchInputRef,
+    getChannelListSearchInputRef: () => channelListSearchInputRef,
+    getSearchResultsHeadingRef: () => searchResultsHeadingRef,
+    workspace,
+    lifetimes,
   })
-  const search = $derived<SearchPresentation | undefined>(session.searchAnchor && searchResult && !searchResult.replyRootId
-    ? { target: searchResult, view: searchView, retry: session.searchAnchor.retry, loadOlder: session.searchAnchor.loadOlder,
-        loadNewer: session.searchAnchor.loadNewer, latest: navigation.leaveSearchResult, route: searchRoute }
-    : undefined)
-  const searchReply = $derived(Boolean(searchResult?.replyRootId))
+  const searchView = $derived(workspaceSearch.view)
+  const searchRoute = $derived(workspaceSearch.route)
+  const search = $derived(workspaceSearch.presentation)
+  const searchReply = $derived(workspaceSearch.reply)
   const inMemoryReplyAnchor = $derived(
     replies.resolveInMemory({
       activeReplyMessageId,
@@ -321,13 +328,8 @@
   let navFocusBaseline: { revision: number; active: Element | null } = { revision: -1, active: null }
   const topicSummaryFocus = createTopicSummaryFocusController()
 
-  const resolvedSearchSource = $derived(searchSource ?? session.searchSource)
-  const searchModel = $derived(lifetimes.search({
-    get organizationId() { return currentOrganizationId },
-    get source() { return resolvedSearchSource },
-  }))
-  const searchState = $derived(searchModel?.state)
-  const searchOpen = $derived(Boolean(searchState?.open && !organizationUnavailable))
+  const searchState = $derived(workspaceSearch.state)
+  const searchOpen = $derived(workspaceSearch.open)
   const effectiveMobileLevel = $derived(awaitingDmIdentity ? 'view' : resolveMobileLevel(route, () => searchOpen))
   const mainViewSelected = $derived(
     !isPhone || effectiveMobileLevel === 'view',
@@ -339,18 +341,7 @@
       panelOpen,
     }),
   )
-  $effect(() => lifetimes.mountSearch(
-    { organizationId: currentOrganizationId, source: resolvedSearchSource },
-    {
-      onOpenResult: handleOpenSearchResult,
-      onAnnounce: message => onannounce?.(message),
-      onChannelRevoked: revoke => session.onChannelRevoked?.(revoke),
-    },
-  ))
-  const syncSearchRoute = createSearchRouteSync()
-  $effect(() => {
-    syncSearchRoute(route, () => untrack(() => searchModel?.close()))
-  })
+  workspaceSearch.mountRouteSync()
 
   const selectedKind = $derived(selected?.kind)
   const memberTarget = $derived(channelMemberTarget(panelOpen, () => activePanelTab, () => selectedChannelId, () => selectedKind))
@@ -547,9 +538,7 @@
     })
   })
 
-  $effect(() => {
-    workspace.syncSearchAnchor(session.searchAnchor, searchResult, () => { drawerOpen = false }, nav.state.searchVisit)
-  })
+  workspaceSearch.mountAnchorSync()
 
   $effect(() => {
     replies.sync({
@@ -751,7 +740,7 @@
     workspace.selectTopic(topicId, {
       selected,
       organizationId: () => currentOrganizationId,
-      closeSearch: () => searchModel?.close(),
+      closeSearch: () => workspaceSearch.model?.close(),
       currentTopicId: () => route?.topicId,
       phone: () => isPhone,
       navigate: nav.navigate,
@@ -848,57 +837,6 @@
     return focusIfVisible(document.getElementById(currentSkipTargetId))
   }
 
-  function resolveSearchContext(hit: SearchHit): string {
-    const channelId = hit.message.channel_id
-    if (hit.channel_kind === 'dm') {
-      const peer = dmState?.rows.find((row) => row.identity.id === channelId)?.identity.peer
-      if (!peer) return 'ダイレクトメッセージ'
-      return `ダイレクトメッセージ: ${peer.name}${peer.active ? '' : '（無効）'}`
-    }
-    const channelName =
-      s.channels.find((c) => c.id === channelId)?.name ??
-      s.archivedList?.channels.find((c) => c.id === channelId)?.name ??
-      (s.openChannel?.id === channelId ? s.openChannel.name : undefined)
-    const base = channelName ? `# ${channelName}` : 'チャンネル'
-    const topicId = hit.message.topic_id
-    if (!topicId) return base
-    const topicName = session.topics(channelId).state.topics
-      .find((t) => t.topicId === topicId)?.baseline?.summary.name
-    return topicName ? `${base} › ${topicName}` : base
-  }
-
-  function handleOpenSearchResult(organizationId: string, target: SearchTarget): boolean {
-    return workspace.openSearchResult(organizationId, target, {
-      get currentOrganizationId() { return currentOrganizationId },
-      organizationUnavailable: () => organizationUnavailable,
-      isDm,
-      isKnownChannel,
-      topics: id => session.topics(id).state,
-      select: handleSelectChannel,
-    })
-  }
-
-  function handleSubmitSearch(value: string, origin: 'main' | 'channel-list') {
-    if (!searchModel) return
-    void searchModel.submit(value)
-    if (origin === 'channel-list' && value.trim().length > 0) {
-      void tick().then(() => {
-        if (!focusTarget(searchInputRef)) focusTarget(searchResultsHeadingRef)
-      })
-    }
-  }
-
-  function handleCloseSearch() {
-    searchModel?.close()
-    void tick().then(() => {
-      const target =
-        isPhone && !route?.channelId
-          ? channelListSearchInputRef
-          : searchInputRef
-      focusTarget(target)
-    })
-  }
-
   function openPalette(opener: FocusableTarget | null) {
     paletteReturnFocusTarget = opener
     paletteOpen = true
@@ -909,68 +847,50 @@
     paletteReturnFocusTarget = null
   }
 
-  function buildColumnNavContext(includeUnread: boolean) {
-    const activeChannelId = routeChannelId ?? s.selectedId
-    const selectedTopics =
-      currentTopicsState && selected?.id === activeChannelId ? currentTopicsState.topics : []
-    return {
+  function getColumnNavContext(includeUnread: boolean) {
+    return buildColumnNavContext({
       organizationUnavailable,
-      columnNav: {
-        channels: s.channels,
-        sectionGroups: sectionsState?.groups,
-        collapsedSections,
-        selectedChannelId: activeChannelId,
-        selectedChannelTopics: selectedTopics,
-        dmChannelIds: (dmState?.rows ?? []).map((row) => row.identity.id),
-        ...(includeUnread
-          ? {
-              channelUnreadCount,
-              topicUnreadCounts: selectedChannelUnreadState?.topics ?? {},
-            }
-          : {}),
-      },
-      currentTarget: { channelId: activeChannelId, topicId: route?.topicId ?? null },
-    }
+      routeChannelId,
+      selectedId: s.selectedId,
+      selectedChannelId: selected?.id,
+      routeTopicId: route?.topicId ?? null,
+      channels: s.channels,
+      sectionGroups: sectionsState?.groups,
+      collapsedSections,
+      currentTopics: currentTopicsState?.topics,
+      dmChannelIds: (dmState?.rows ?? []).map((row) => row.identity.id),
+      includeUnread,
+      ...(includeUnread
+        ? {
+            channelUnreadCount,
+            topicUnreadCounts: selectedChannelUnreadState?.topics,
+          }
+        : {}),
+    })
   }
 
   function canTogglePanel(): boolean {
     return Boolean(panelOpen || (selected && currentChannel && selected.kind !== 'dm'))
   }
 
-  function buildCommandSnapshot(): WorkspaceCommandSnapshot {
-    const navContext = buildColumnNavContext(true)
-    const loadedChannels = organizationUnavailable
-      ? []
-      : [
-          ...s.channels.map((c) => ({
-            id: c.id,
-            name: c.name,
-            unread: (channelUnreadCount(c.id) ?? 0) > 0,
-          })),
-          ...(dmState?.rows ?? []).map((row) => ({
-            id: row.identity.id,
-            name: `${row.identity.peer.name}${row.identity.peer.active ? '' : '（無効）'}`,
-            isDm: true,
-            unread: (channelUnreadCount(row.identity.id) ?? row.baseline?.unread_count ?? 0) > 0,
-          })),
-        ]
-    const loadedTopics =
-      organizationUnavailable || !selected || selected.kind !== 'channel' || !currentTopicsState
-        ? []
-        : currentTopicsState.topics.map((t) => ({
-            topicId: t.topicId,
-            name: t.baseline?.summary.name ?? '',
-            channelName: selected.name,
-            unread: (selectedChannelUnreadState?.topics[t.topicId]?.unreadCount ?? 0) > 0,
-          }))
-    return {
-      ...navContext,
-      channels: loadedChannels,
-      topics: loadedTopics,
+  function getCommandSnapshot(): WorkspaceCommandSnapshot {
+    return buildCommandSnapshot({
+      organizationUnavailable,
+      routeChannelId,
+      selectedId: s.selectedId,
+      selected,
+      routeTopicId: route?.topicId ?? null,
+      channels: s.channels,
+      sectionGroups: sectionsState?.groups,
+      collapsedSections,
+      currentTopics: currentTopicsState?.topics,
+      dmRows: dmState?.rows,
+      channelUnreadCount,
+      topicUnreadCounts: selectedChannelUnreadState?.topics,
       canTogglePanel: canTogglePanel(),
       panelOpen,
       platform: keymapPlatform,
-    }
+    })
   }
 
   const commandActions: WorkspaceCommandActions = {
@@ -980,7 +900,7 @@
     togglePanel,
     closePanel,
     closeDrawer: () => { drawerOpen = false },
-    closeSearch: handleCloseSearch,
+    closeSearch: workspaceSearch.close,
     focusComposer: () => { focusTarget(mainComposerRef) },
     selectChannel: handleSelectChannel,
     selectTopic: handleSelectTopic,
@@ -988,11 +908,11 @@
 
   const paletteItems = $derived.by(() => {
     if (!paletteOpen) return []
-    return buildWorkspacePaletteItems(buildCommandSnapshot())
+    return buildWorkspacePaletteItems(getCommandSnapshot())
   })
 
   function runPaletteCommand(command: PaletteCommand) {
-    dispatchWorkspacePaletteCommand(command, buildCommandSnapshot(), commandActions)
+    dispatchWorkspacePaletteCommand(command, getCommandSnapshot(), commandActions)
   }
 
   function handleWindowKeydown(e: KeyboardEvent) {
@@ -1005,7 +925,7 @@
         e,
         {
           platform: keymapPlatform,
-          getColumnNav: buildColumnNavContext,
+          getColumnNav: getColumnNavContext,
           canTogglePanel,
           getLayerState: () => ({
             drawerOpen,
@@ -1089,7 +1009,7 @@
       {currentOrganizationId}
       {organization}
       {organizationUnavailable}
-      showMobileSearch={isPhone && effectiveMobileLevel === 'channels' && Boolean(searchModel && searchState)}
+      showMobileSearch={isPhone && effectiveMobileLevel === 'channels' && Boolean(workspaceSearch.model && searchState)}
       searchInput={searchState?.input ?? ''}
       {searchOpen}
       searchDisabled={organizationUnavailable || !currentOrganizationId}
@@ -1124,8 +1044,8 @@
       bind:headingRef={channelListHeadingRef}
       bind:searchInputRef={channelListSearchInputRef}
       {onselectorganization}
-      onsearchinput={(value) => searchModel?.setInput(value)}
-      onsearchsubmit={(value) => handleSubmitSearch(value, 'channel-list')}
+      onsearchinput={(value) => workspaceSearch.setInput(value)}
+      onsearchsubmit={(value) => workspaceSearch.submit(value, 'channel-list')}
       onretrychannels={() => {
         announcements.resetChannelListTimeout()
         void channels.load()
@@ -1150,7 +1070,7 @@
 
   <main id="main-content" class="main-card" tabindex="-1">
     <WorkspaceMainView
-      searchState={searchModel ? searchState : undefined}
+      searchState={workspaceSearch.model ? searchState : undefined}
       {searchOpen}
       searchDisabled={organizationUnavailable || !currentOrganizationId}
       {selected}
@@ -1186,7 +1106,7 @@
       {awaitingInitialSenders}
       members={members?.state.members ?? []}
       resolveSenderName={resolveSender}
-      {resolveSearchContext}
+      resolveSearchContext={workspaceSearch.resolveContext}
       {resolveMentionName}
       bind:searchInputRef={searchInputRef}
       bind:searchResultsHeadingRef={searchResultsHeadingRef}
@@ -1195,12 +1115,12 @@
       bind:composerRef={mainComposerRef}
       bind:topicInputRef={mainTopicInputRef}
       bind:timelineRef={mainTimelineRef}
-      onsearchinput={(value) => searchModel?.setInput(value)}
-      onsearchsubmit={(value) => handleSubmitSearch(value, 'main')}
-      onclosesearch={handleCloseSearch}
-      onopensearchresult={(target) => searchModel?.openSearchResult(target)}
-      onloadmoresearch={() => { void searchModel?.loadMore() }}
-      onretrysearch={() => { void searchModel?.retry() }}
+      onsearchinput={(value) => workspaceSearch.setInput(value)}
+      onsearchsubmit={(value) => workspaceSearch.submit(value, 'main')}
+      onclosesearch={workspaceSearch.close}
+      onopensearchresult={(target) => workspaceSearch.openSearchResult(target)}
+      onloadmoresearch={() => workspaceSearch.loadMore()}
+      onretrysearch={() => workspaceSearch.retry()}
       onbacktochannels={() => {
         if (isPhone) nav.navigate({ type: 'list' })
       }}

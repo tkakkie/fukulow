@@ -6,6 +6,7 @@
 import {
   buildColumnNavItems,
   stepColumnNav,
+  type ColumnNavGroupInput,
   type ColumnNavInput,
   type ColumnNavItem,
 } from './column-navigation'
@@ -72,6 +73,136 @@ export type WorkspaceCommandPlan = {
     readonly next: ColumnNavItem | null
     readonly prevUnread: ColumnNavItem | null
     readonly nextUnread: ColumnNavItem | null
+  }
+}
+
+export type WorkspaceColumnNavInput = {
+  readonly organizationUnavailable: boolean
+  readonly routeChannelId: string | null
+  readonly selectedId: string | null
+  readonly selectedChannelId?: string
+  readonly routeTopicId: string | null
+  readonly channels: readonly { readonly id: string }[]
+  readonly sectionGroups?: readonly ColumnNavGroupInput[]
+  readonly collapsedSections: Readonly<Record<string, boolean>>
+  readonly currentTopics?: readonly { readonly topicId: string }[]
+  readonly dmChannelIds: readonly string[]
+  readonly includeUnread: boolean
+  readonly channelUnreadCount?: (channelId: string) => number | null
+  readonly topicUnreadCounts?: Readonly<Record<string, { readonly unreadCount: number | null }>>
+}
+
+export type WorkspaceCommandChannelInput = {
+  readonly id: string
+  readonly name: string
+}
+
+export type WorkspaceCommandDmInput = {
+  readonly identity: {
+    readonly id: string
+    readonly peer: { readonly name: string; readonly active: boolean }
+  }
+  readonly baseline?: { readonly unread_count?: number } | null
+}
+
+export type WorkspaceCommandTopicInput = {
+  readonly topicId: string
+  readonly baseline?: { readonly summary: { readonly name: string } } | null
+}
+
+export type WorkspaceCommandSelectedInput =
+  | { readonly id: string; readonly kind: 'channel'; readonly name: string }
+  | { readonly id: string; readonly kind: 'dm' }
+
+export type WorkspaceCommandSnapshotInput = Omit<
+  WorkspaceColumnNavInput,
+  'channels' | 'currentTopics' | 'dmChannelIds' | 'selectedChannelId' | 'includeUnread'
+> & {
+  readonly channels: readonly WorkspaceCommandChannelInput[]
+  readonly dmRows?: readonly WorkspaceCommandDmInput[]
+  readonly selected?: WorkspaceCommandSelectedInput
+  readonly currentTopics?: readonly WorkspaceCommandTopicInput[]
+  readonly channelUnreadCount: (channelId: string) => number | null
+  readonly canTogglePanel: boolean
+  readonly panelOpen: boolean
+  readonly platform: KeymapPlatform
+}
+
+/** Builds column-navigation context from plain workspace state without reading component state. */
+export function buildColumnNavContext(input: WorkspaceColumnNavInput): WorkspaceColumnNavContext {
+  const activeChannelId = input.routeChannelId ?? input.selectedId
+  const selectedTopics =
+    input.currentTopics && input.selectedChannelId === activeChannelId ? input.currentTopics : []
+  return {
+    organizationUnavailable: input.organizationUnavailable,
+    columnNav: {
+      channels: input.channels,
+      sectionGroups: input.sectionGroups,
+      collapsedSections: input.collapsedSections,
+      selectedChannelId: activeChannelId,
+      selectedChannelTopics: selectedTopics,
+      dmChannelIds: input.dmChannelIds,
+      ...(input.includeUnread
+        ? {
+            channelUnreadCount: input.channelUnreadCount,
+            topicUnreadCounts: input.topicUnreadCounts ?? {},
+          }
+        : {}),
+    },
+    currentTarget: { channelId: activeChannelId, topicId: input.routeTopicId },
+  }
+}
+
+/** Builds a command snapshot (column navigation, palette entries and panel state) from plain inputs. */
+export function buildCommandSnapshot(input: WorkspaceCommandSnapshotInput): WorkspaceCommandSnapshot {
+  const dmRows = input.dmRows ?? []
+  const navContext = buildColumnNavContext({
+    organizationUnavailable: input.organizationUnavailable,
+    routeChannelId: input.routeChannelId,
+    selectedId: input.selectedId,
+    selectedChannelId: input.selected?.id,
+    routeTopicId: input.routeTopicId,
+    channels: input.channels,
+    sectionGroups: input.sectionGroups,
+    collapsedSections: input.collapsedSections,
+    currentTopics: input.currentTopics,
+    dmChannelIds: dmRows.map((row) => row.identity.id),
+    includeUnread: true,
+    channelUnreadCount: input.channelUnreadCount,
+    topicUnreadCounts: input.topicUnreadCounts,
+  })
+  const loadedChannels = input.organizationUnavailable
+    ? []
+    : [
+        ...input.channels.map((c) => ({
+          id: c.id,
+          name: c.name,
+          unread: (input.channelUnreadCount(c.id) ?? 0) > 0,
+        })),
+        ...dmRows.map((row) => ({
+          id: row.identity.id,
+          name: `${row.identity.peer.name}${row.identity.peer.active ? '' : '（無効）'}`,
+          isDm: true,
+          unread: (input.channelUnreadCount(row.identity.id) ?? row.baseline?.unread_count ?? 0) > 0,
+        })),
+      ]
+  const selected = input.selected
+  const loadedTopics =
+    input.organizationUnavailable || !selected || selected.kind !== 'channel' || !input.currentTopics
+      ? []
+      : input.currentTopics.map((t) => ({
+          topicId: t.topicId,
+          name: t.baseline?.summary.name ?? '',
+          channelName: selected.name,
+          unread: (input.topicUnreadCounts?.[t.topicId]?.unreadCount ?? 0) > 0,
+        }))
+  return {
+    ...navContext,
+    channels: loadedChannels,
+    topics: loadedTopics,
+    canTogglePanel: input.canTogglePanel,
+    panelOpen: input.panelOpen,
+    platform: input.platform,
   }
 }
 
