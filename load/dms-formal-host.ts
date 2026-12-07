@@ -10,7 +10,7 @@ import { mixedLoad, fixturePairs, type MixedScenario } from './dms-formal-scenar
 import { quote } from './dms-formal-config.ts';
 import { statSync, renameSync } from 'node:fs';
 import { copyVolume, removeCopy } from './dms-formal-copy.ts';
-import { requireHeadroom, directoryBytes, GiB, summaryLimit } from './dms-formal-storage.ts';
+import { requireHeadroom, directoryBytes, GiB, summaryLimit, restoreHeadroomBytes } from './dms-formal-storage.ts';
 import { captureAppLogs } from './dms-formal-logs.ts';
 import { histogramsSql } from './dms-formal-histograms.ts';
 import { applyBaselinePatch, checkoutSource, toolchainBases } from './dms-formal-source.ts';
@@ -205,7 +205,7 @@ export async function restoreVolumes(
   writeDiagnostic(write,space);
   const start=Date.now();
   await stopDb();
-  requireHeadroom(local?directory:JSON.parse(await dockerInfo()).DockerRootDir,s.mode==='smoke'||s.pilot?2*GiB:100*GiB);
+  requireHeadroom(local?directory:JSON.parse(await dockerInfo()).DockerRootDir,s.mode==='smoke'||s.pilot?2*GiB:restoreHeadroomBytes);
   await copyVolume(exec,s.id,attempt,s.id+'-snapshot',s.id+'-data',postgres,true,local,error=>{
     writeDiagnostic(write,{event:'restore-copy-failure',step:'restore',attempt,...failureDetails(error)});
   });

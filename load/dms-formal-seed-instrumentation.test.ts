@@ -9,6 +9,7 @@ import { baselinePatchLabel } from './dms-formal-images.ts';
 import { overheadClasses, overheadConditionKeys, overheadMetrics, overheadOrder } from './dms-formal-overhead.ts';
 import { run, type Runtime } from './dms-formal-run.ts';
 import { checkout, inspectImage, temporary, testImage } from './dms-formal-run-fixture.ts';
+import { GiB } from './dms-formal-storage.ts';
 import { kernelFiles, snapshotsPerSession, stopFile } from './dms-formal-seed-samplers.ts';
 
 const patchSha256 = createHash('sha256').update(readFileSync(checkout + '/load/pool-overhead-baseline.patch')).digest('hex');
@@ -38,6 +39,7 @@ function fixture(t: TestContext, {
   let dbRaw = '', secret = '', dbRoot = '';
   const self = '--- self 9 (sh) S 1 9 9 0 -1 0 0 0 0 0 1 1 0 0 20';
   const runtime: Runtime = {
+    startSpace:{platform:'darwin',freeBytes:()=>300*GiB},
     vmLogDirectory, on: (signal, listener) => { listeners.set(signal, listener); }, off: signal => { listeners.delete(signal); }, transfer: async () => {},
     exec: async command => {
       const { program, args, log, signal } = command;

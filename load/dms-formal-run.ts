@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import { isIP } from 'node:net';
 import { readRunConfig, requireSeedDiagnostic, quote, type Config } from './dms-formal-config.ts';
 import { execute, checked, transferImage, CommandFailure, type Executor } from './dms-formal-exec.ts';
-import { requireHeadroom, GiB, summaryLimit } from './dms-formal-storage.ts';
+import { requireHeadroom, requireStartHeadroom, HeadroomError, GiB, summaryLimit, type StartSpaceProbe } from './dms-formal-storage.ts';
 import { poolOverheadDesign, judgeOverhead, overheadOrder, type OverheadArm } from './dms-formal-overhead.ts';
 import { ImageSetupError, verifyLocalImages, type LocalImages } from './dms-formal-images.ts';
 import { prepareImages } from './dms-formal-prepare.ts';
@@ -18,7 +18,7 @@ import { batchSummaryFailures, seedBatchSummary, seedShape } from './dms-formal-
 import { dockerVmLogDirectory, redactHostText } from './dms-formal-host-records.ts';
 import { instrumentFormalSeed, seedInstrumentation, type FormalSeedInstrumentation } from './dms-formal-seed-instrumentation.ts';
 export const sshOptions=['-o','BatchMode=yes','-o','ConnectTimeout=10','-o','ServerAliveInterval=15','-o','ServerAliveCountMax=2','-o','StrictHostKeyChecking=yes'];
-export type Runtime = { exec:Executor; transfer:typeof transferImage; on:(signal:'SIGINT'|'SIGTERM',listener:()=>void)=>void; off:(signal:'SIGINT'|'SIGTERM',listener:()=>void)=>void; vmLogDirectory?:string };
+export type Runtime = { exec:Executor; transfer:typeof transferImage; on:(signal:'SIGINT'|'SIGTERM',listener:()=>void)=>void; off:(signal:'SIGINT'|'SIGTERM',listener:()=>void)=>void; vmLogDirectory?:string; startSpace?:StartSpaceProbe };
 const defaultRuntime:Runtime={exec:execute,transfer:transferImage,on:(s,f)=>process.on(s,f),off:(s,f)=>process.off(s,f)};
 export const cleanupReserveMs=10*60*1000;
 export const localCleanupMs=190_000;
@@ -487,7 +487,9 @@ function writeRunSummary(control: RunControl, results: unknown[]) {
 
 export async function run(config:Config, runtime:Runtime=defaultRuntime) {
   if(config.prepareImage)throw new Error('Use image preparation before running a measurement');
+  if(config.checkStartSpace)throw new Error('Use --check-start-space separately from a measurement');
   const plan = planRun(config);
+  requireStartHeadroom(config,runtime.startSpace);
   const { label, design, overhead, diagnostic, pilot, marked, patchSha256 } = plan;
   if(!isMixedScenario(config.scenario) && !overhead && config.scenario!=='smoke') {
     mkdirSync(config.output,{mode:0o700});
@@ -526,17 +528,36 @@ export async function run(config:Config, runtime:Runtime=defaultRuntime) {
   return {scenario:config.scenario,acceptance:false,infrastructureFailure:progress.infrastructureFailure||progress.statusWriteFailed,attempts:results};
 }
 
-if(process.argv[1]===import.meta.filename) {
+function reportError(error:unknown,fallback:string) {
+  if(error instanceof HeadroomError)console.error(`${error.message} (required ${error.requiredBytes} bytes, observed ${error.observedBytes ?? 'unavailable'}).`);
+  else console.error(fallback);
+  return 1;
+}
+
+export async function runCli(args:string[],startSpace?:StartSpaceProbe) {
   try {
-    const checkout=resolve(import.meta.dirname,'..'),config=readRunConfig(process.argv.slice(2),checkout);
+    const checkout=resolve(import.meta.dirname,'..'),config=readRunConfig(args,checkout);
+    if(config.checkStartSpace) {
+      planRun(config);
+      requireStartHeadroom(config,startSpace);
+      return 0;
+    }
     if(config.prepareImage) {
       planRun(config);
       const abort=new AbortController(),stop=()=>abort.abort();
       process.once('SIGINT',stop);process.once('SIGTERM',stop);
-      prepareImages(config,checkout,execute,abort.signal).then(pins=>console.log(JSON.stringify(pins,null,2))).catch(error=>{
-        console.error(error instanceof Error?error.message:'Image preparation failed');process.exitCode=1;
-      }).finally(()=>{process.off('SIGINT',stop);process.off('SIGTERM',stop);});
-    } else run(config).then(result=>{process.exitCode=result.infrastructureFailure?1:config.seedDiagnostic?0:config.pilot?(result.attempts[0] as {sustained?:boolean})?.sustained?0:2:2;}).catch(()=>{console.error('DM formal run failed; inspect private status.json and failure.json');process.exitCode=1;});
+      return prepareImages(config,checkout,execute,abort.signal).then(pins=>{
+        console.log(JSON.stringify(pins,null,2));
+        return 0;
+      }).catch(error=>reportError(error,error instanceof Error?error.message:'Image preparation failed'))
+        .finally(()=>{process.off('SIGINT',stop);process.off('SIGTERM',stop);});
+    }
+    return run(config).then(result=>result.infrastructureFailure?1:config.seedDiagnostic?0:config.pilot?(result.attempts[0] as {sustained?:boolean})?.sustained?0:2:2)
+      .catch(error=>reportError(error,'DM formal run failed; inspect private status.json and failure.json'));
   }
-  catch(error){console.error(error instanceof Error?error.message:'Invalid config');process.exitCode=1;}
+  catch(error){return reportError(error,error instanceof Error?error.message:'Invalid config');}
+}
+
+if(process.argv[1]===import.meta.filename) {
+  runCli(process.argv.slice(2)).then(code=>{process.exitCode=code;});
 }
