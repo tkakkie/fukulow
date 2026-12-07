@@ -5,12 +5,13 @@ import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { missingPlacement, placementProblems, PlacementError, type PlacementPlan } from './pool-before-after-diagnostic-placement.ts';
 import { linuxSampler, unavailable } from './pool-before-after-diagnostic-linux.ts';
-import { parseAppLog, parseProbeLogs, parseRequestTimings, summarizeAppLogs } from './pool-before-after-diagnostic-logs.ts';
-import { parsePgSample, pgDeltas, pgIdentityQuery, pgSampleQuery, pgStatementsQuery, statementDeltas } from './pool-before-after-diagnostic-pg.ts';
+import { parseAppLog, parseProbeLogs, parseRequestTimings, refusalSummary, summarizeAppLogs, type AppLog } from './pool-before-after-diagnostic-logs.ts';
+import { detailedStatementDeltas, parsePgSample, pgDeltas, pgIdentityQuery, pgSampleQuery, statementsQuery, statementDeltas } from './pool-before-after-diagnostic-pg.ts';
 import { openPsql, pgCounterPeriod, samplerBackend, samplerCpu, samplerName, samplerTicks, verifySamplerAffinity } from './pool-before-after-diagnostic-sampler.ts';
 import { summarizeStages } from './pool-before-after-diagnostic-coverage.ts';
-import { rawStageLines, stageTelemetry, unmeasuredStages } from './pool-before-after-stage-telemetry.ts';
+import { rawStageLines, stageRefusalIntervals, stageTelemetry, unmeasuredStages, type AdmissionStageFailures } from './pool-before-after-stage-telemetry.ts';
 import type { Arm } from './pool-before-after-summary.ts';
+import type { RefusalsPerSecond } from './pool-before-after-refusal-metrics.ts';
 
 const exec = promisify(execFile);
 function peaks(samples: Record<string,number>[]) {
@@ -21,7 +22,9 @@ function peaks(samples: Record<string,number>[]) {
   return max;
 }
 
-export function diagnosticTelemetry(dir: string, arm: Arm, env: NodeJS.ProcessEnv, expected: PlacementPlan, stageBuild?: string | false) {
+export function diagnosticTelemetry(dir: string, arm: Arm, env: NodeJS.ProcessEnv, expected: PlacementPlan,
+  stageBuild?: string | false, aMixed = false) {
+  const pgStatementsQuery = statementsQuery(aMixed);
   const failures = new Map<string,{source:string;reason:string;count:number;firstAt:number;lastAt:number}>();
   function fail(source: string, reason: string) {
     const key = `${source}: ${reason}`;
@@ -139,7 +142,8 @@ export function diagnosticTelemetry(dir: string, arm: Arm, env: NodeJS.ProcessEn
       return liveEndPlacement ??= capturePlacement(app,db,generator);
     },
     async finish(input: {app?:string;db?:string;generator?:string;stderr:string;stdout:string;launchAt?:number;
-      endAt?:number;workloadEndAt?:number;startAt?:number;stepSeconds:number;duration:number;probe:'reader'|'dedicated';earlyStop:boolean}) {
+      endAt?:number;workloadEndAt?:number;startAt?:number;stepSeconds:number;duration:number;probe:'reader'|'dedicated';earlyStop:boolean;
+      refusalsPerSecond?:RefusalsPerSecond}) {
       await Promise.all([pendingHost,pg?.drain()]);
       const {app,db,generator,stderr,stdout,launchAt,endAt,workloadEndAt,startAt,stepSeconds,duration,probe} = input;
       let stages = summarizeStages(arm);
@@ -149,6 +153,8 @@ export function diagnosticTelemetry(dir: string, arm: Arm, env: NodeJS.ProcessEn
       if (stageBuild !== undefined) stageHooks = {status:'invalid',reason:stageControl
         ? 'Control app logs could not be checked for stage snapshots' : 'Stage snapshots could not be collected'};
       const controlRejection = {status:'invalid',reason:'Unexpected stage telemetry in unhooked control'} as const;
+      let refusalEvents: AppLog[] | undefined;
+      let admissionStageFailures: AdmissionStageFailures | undefined;
       const appLogs = async () => {
         if (!app || (!launchAt && stageBuild === undefined)) {
           fail('App logs','Generator did not start on an available stack');
@@ -157,18 +163,24 @@ export function diagnosticTelemetry(dir: string, arm: Arm, env: NodeJS.ProcessEn
         // Include a pre-run pool snapshot as a delta baseline. Never write raw Docker output.
         try {
           const sinceMs = launchAt === undefined ? undefined : launchAt-2500;
-          const since = stageControl || sinceMs === undefined ? [] : ['--since',new Date(sinceMs).toISOString()];
+          // Admission reason counters are emitted every 60 seconds, so their baseline may precede the stage window.
+          const since = aMixed || stageControl || sinceMs === undefined ? [] : ['--since',new Date(sinceMs).toISOString()];
           const log = await exec('docker',['logs','--timestamps',...since,app],
             {env,timeout:15000,maxBuffer:64*1024*1024});
           if (stageControl) {
             stageHooks = rawStageLines(log.stdout+'\n'+log.stderr).length ? controlRejection : undefined;
           } else if (stageBuild) {
-            const raw = rawStageLines(log.stdout+'\n'+log.stderr);
+            let raw = rawStageLines(log.stdout+'\n'+log.stderr);
+            if (aMixed && sinceMs !== undefined) raw = raw.filter(line => {
+              const at = Date.parse(line.slice(0,line.indexOf(' ')));
+              return !Number.isFinite(at) || at>=sinceMs;
+            });
             try {
               writeFileSync(join(dir,'stage-snapshots.log'),raw.length ? raw.join('\n')+'\n' : '');
               const summary = stageTelemetry(raw,arm,stageBuild,startAt,workloadEndAt ?? endAt);
               if (summary.status==='valid') {
                 const {perSecond,...cell} = summary;
+                if (aMixed) admissionStageFailures = stageRefusalIntervals(perSecond);
                 stageHooks = write('stages-per-second.jsonl',perSecond,true)
                   ? cell : {status:'invalid',reason:'Could not save per-second stage summaries'};
               } else stageHooks = summary;
@@ -176,9 +188,9 @@ export function diagnosticTelemetry(dir: string, arm: Arm, env: NodeJS.ProcessEn
               stageHooks = {status:'invalid',reason:'Could not save raw stage snapshots'};
             }
           }
-          const events = (log.stdout+'\n'+log.stderr).split('\n').flatMap(line => parseAppLog(line,arm) ?? [])
-            .filter(row => !stageControl || sinceMs === undefined || row.at >= sinceMs)
-            .sort((a,b) => a.at-b.at);
+          const parsed = (log.stdout+'\n'+log.stderr).split('\n').flatMap(line => parseAppLog(line,arm) ?? []).sort((a,b) => a.at-b.at);
+          if (aMixed) refusalEvents = parsed;
+          const events = (aMixed || stageControl) && sinceMs !== undefined ? parsed.filter(row => row.at>=sinceMs) : parsed;
           write('app-events.jsonl',events,true);
           const {poolSamples,timeoutTimes,eventCounts} = summarizeAppLogs(events);
           write('pool-per-second.jsonl',poolSamples,true);
@@ -223,7 +235,10 @@ export function diagnosticTelemetry(dir: string, arm: Arm, env: NodeJS.ProcessEn
           const end = {at:Date.now(),snapshot:JSON.parse(await psql.query(pgStatementsQuery))};
           return {status:'available',startAt:baseline.at,endAt:end.at,
             deltas:statementDeltas(baseline.snapshot,end.snapshot),
-            scope:'App role, top-level matching statements only; completed statement execution, including other-Organization Channel-list reads.'};
+            ...(aMixed ? detailedStatementDeltas(baseline.snapshot,end.snapshot) : {}),
+            scope:aMixed
+              ? 'App role, top-level completed statement execution, including both Organizations. Ranked by execution time delta (wall time). Query text is a capped, redacted prefix where available.'
+              : 'App role, top-level matching statements only; completed statement execution, including other-Organization Channel-list reads.'};
         } catch {
           fail('pg_stat_statements','End snapshot or delta unavailable');
           return {status:unavailable,reason:'Extension query failed, statistics reset or entries evicted'};
@@ -279,8 +294,11 @@ export function diagnosticTelemetry(dir: string, arm: Arm, env: NodeJS.ProcessEn
       if (launchAt && !hostSamples.length) fail('Linux sampler','No sample collected');
       if (launchAt && !postgres.length) fail('PostgreSQL sampler','No sample collected');
       const lags = probeSamples.map(row => row.dispatchLagMs);
+      const refusals = aMixed ? refusalSummary(input.refusalsPerSecond,refusalEvents,startAt ?? launchAt,
+        workloadEndAt ?? endAt,admissionStageFailures) : undefined;
       const summary = {
         appLogs:logs,stages:stageHooks ? ('stages' in stageHooks ? stageHooks.stages : unmeasuredStages(arm)) : stages,
+        ...(refusals ? {refusals} : {}),
         ...(stageHooks ? {stageHooks:'reason' in stageHooks ? stageHooks : {
           status:stageHooks.status,coveredFromMs:stageHooks.coveredFromMs,coveredThroughMs:stageHooks.coveredThroughMs,
           preWindowMs:stageHooks.preWindowMs,unsampledTailMs:stageHooks.unsampledTailMs,

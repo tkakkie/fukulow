@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { parsePgSample, pgDeltas, pgSampleQuery, pgStatementsQuery, statementDeltas } from './pool-before-after-diagnostic-pg.ts';
+import { detailedStatementDeltas, parsePgSample, pgDeltas, pgSampleQuery, pgStatementsQuery, statementsQuery, statementDeltas } from './pool-before-after-diagnostic-pg.ts';
 
 function sample(n:number,stats_reset='2026-12-05') {
   return JSON.stringify({
@@ -85,4 +85,30 @@ test('differences only known top-level statement classes with a stable reset and
   assert.throws(() => statementDeltas(before,{...after,dealloc:1}),/reset or evicted/);
   assert.throws(() => statementDeltas(before,{...after,reset:'changed'}),/reset or evicted/);
   assert.throws(() => statementDeltas(after,before),/Invalid statement statistics delta/);
+});
+
+test('A mixed snapshots add bounded query prefixes and statement counters to the existing selection', () => {
+  assert.doesNotMatch(pgStatementsQuery,/queryid|shared_blks_hit|'entries'/);
+  const query = statementsQuery(true);
+  assert.match(query,/userid=.*'fukulow_app'\) AND toplevel/);
+  assert.match(query,/queryid::text AS "queryId"/);
+  assert.match(query,/WHEN query ~\* '\^\\s\*WITH unread_topics AS MATERIALIZED/);
+  assert.match(query,/THEN\s+left\(btrim\(regexp_replace\(regexp_replace\(query, \$redact\$.*\), 512\)/);
+  assert.match(query,/'rows',rows,'sharedBlocksHit',shared_blks_hit,\s*'sharedBlocksRead',shared_blks_read/);
+});
+
+test('detailed statement selection subtracts the baseline before ranking and retains count statements outside the top ten', () => {
+  const entry = (queryId: string, executionMs: number, stage: string|null = null, calls = 1) => ({
+    queryId,stage,query:'SELECT $1',executionMs,calls,rows:2*calls,sharedBlocksHit:3*calls,sharedBlocksRead:calls,
+  });
+  const common = {reset:'2026-12-05',dealloc:0,statements:{}};
+  const before = {...common,entries:[entry('100',1000),entry('101',2000,'channelListCounts')]};
+  const after = {...common,entries:[before.entries[0],entry('101',2001,'channelListCounts',2),entry('102',2,'channelListCounts'),
+    ...Array.from({length:12},(_,i) => entry(String(i),100+i))]};
+  const output = detailedStatementDeltas(before,after);
+  assert.deepEqual(output.topByExecutionMs.map(row => row.queryId),['11','10','9','8','7','6','5','4','3','2']);
+  assert.deepEqual(output.channelListCounts,[entry('102',2,'channelListCounts'),entry('101',1,'channelListCounts')]);
+  assert.throws(() => detailedStatementDeltas(before,{...after,dealloc:1}),/reset or evicted/);
+  assert.throws(() => detailedStatementDeltas(before,{...after,entries:after.entries.slice(1)}),/Unstable statement identities/);
+  assert.throws(() => detailedStatementDeltas(before,{...after,entries:[...before.entries.slice(0,1),entry('101',0)]}),/Invalid detailed statement statistics delta/);
 });

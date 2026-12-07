@@ -7,7 +7,7 @@ import { bCommit } from './pool-before-after-args.ts';
 import { diagnosticACommit } from './pool-before-after-diagnostic-plan.ts';
 import { diagnosticPlacement } from './pool-before-after-diagnostic-placement.ts';
 import { diagnosticTelemetry } from './pool-before-after-diagnostic-telemetry.ts';
-import { aOnlyStages, commonStages, rawStageLines, stageCellInvalidation, stageTelemetry, unmeasuredStages } from './pool-before-after-stage-telemetry.ts';
+import { aOnlyStages, commonStages, rawStageLines, stageCellInvalidation, stageRefusalIntervals, stageTelemetry, unmeasuredStages } from './pool-before-after-stage-telemetry.ts';
 
 type StageRow = [number,number,number,number,number[],number,number[],number,number[]];
 const empty: StageRow = [0,0,0,0,[],0,[],0,[]];
@@ -79,6 +79,23 @@ test('stage streams reject malformed, missing, regressing and mismatched snapsho
   invalid(measure(baseline,first,regressing),/inconsistent/);
   regressing.stages.list_tx = [0,0,0,1500,[0,2,0,1],0,[],0,[]];
   invalid(measure(baseline,first,regressing),/Invalid stage histogram bucket/);
+});
+
+test('per-second refusal stage evidence counts failed admission operations', () => {
+  const baseline = frame(0,'A'), first = frame(1,'A'), last = frame(2,'A');
+  baseline.stages.send_preparation = [0,0,0,0,[],500,[0,1],0,[]];
+  first.stages.send_preparation = baseline.stages.send_preparation;
+  last.stages.send_preparation = [0,0,0,500,[0,1],2000,[0,4],500,[0,1]];
+  first.stages.list_admission = [0,0,0,500,[0,1],1000,[0,2],500,[0,1]];
+  last.stages.list_admission = first.stages.list_admission;
+  last.stages.signin_admission = [0,0,0,0,[],500,[0,1],0,[]];
+  last.stages.send_checkout = [0,0,0,0,[],500,[0,1],0,[]];
+  const result = stageTelemetry([baseline,first,last].map(wire),'A',diagnosticACommit,1100,3200);
+  assert.equal(result.status,'valid');
+  assert.deepEqual(stageRefusalIntervals(result.perSecond),[
+    {from:1000,at:2000,byStage:{list_admission:2}},
+    {from:2000,at:3000,byStage:{signin_admission:1,send_preparation:3}},
+  ]);
 });
 
 test('stage streams report a late wakeup and accept its skipped tick', () => {

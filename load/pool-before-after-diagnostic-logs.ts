@@ -1,4 +1,6 @@
 import { counterDeltas } from './pool-before-after-diagnostic-counters.ts';
+import type { RefusalsPerSecond } from './pool-before-after-refusal-metrics.ts';
+import type { AdmissionStageFailures } from './pool-before-after-stage-telemetry.ts';
 import type { Arm } from './pool-before-after-summary.ts';
 
 export const waitFields = [100,500,1000,5000,10000,25000,50000,100000,500000,1000000,5000000]
@@ -122,4 +124,28 @@ export function parseRequestTimings(log: string) {
       return [{kind:row.kind,...numbers(row,[...keys])}];
     } catch { return []; }
   });
+}
+
+export function refusalSummary(perSecond: RefusalsPerSecond | undefined, events: readonly AppLog[] | undefined, start?: number, end?: number,
+  stages?: AdmissionStageFailures) {
+  if (start === undefined || end === undefined || end<start) return {status:'not available' as const};
+  const previous = new Map<string,{at:number;count:number}>();
+  const reasons = events?.flatMap(({at,event,fields}) => {
+    const listExpiry = event==='channel_list_admission' && fields.version===1;
+    const reason = listExpiry ? 'channel_list_wait_expired' : fields.kind;
+    const count = listExpiry ? fields.expired : fields.count;
+    if ((!listExpiry && event!=='admission_rejected') || typeof reason!=='string' ||
+        typeof count!=='number' || !Number.isSafeInteger(count) || count<0) return [];
+    const key = `${event}:${reason}`;
+    const before = previous.get(key);
+    previous.set(key,{at,count});
+    if (at<start || (before && before.at>=end) || (listExpiry && before?.count===count)) return [];
+    return [{source:event,reason,from:before?.at ?? null,at,cumulativeCount:count,
+      delta:before && count>=before.count ? count-before.count : null}];
+  });
+  return {status:'available' as const,windowStart:start,windowEnd:end,
+    perSecond:perSecond ?? 'not available',
+    admissionReasons:reasons ?? 'not available',
+    admissionStageFailures:stages ?? 'not available',
+    note:'k6 503 completions by lane and elapsed second on the k6 run clock, including drain. Server counter intervals use wall time and can cross the window boundaries. Stage failures count failed admission operations, including detached work. Per-request reason attribution is not measured.'};
 }

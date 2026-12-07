@@ -7,11 +7,13 @@ import type { SendMessageRequest, SignInRequest } from '../web/src/api-schema.d.
 import { uuid } from './seed.ts';
 import { continuousReaderComplete, plan, settings, scope, timeoutNote, type Counts } from './pool-before-after-summary.ts';
 import { generatorConfig } from './pool-before-after-config.ts';
-import { diagnosticLabel, diagnosticScope, type DiagnosticWorkload } from './pool-before-after-diagnostic-plan.ts';
+import { aMixedDiagnosticScope, diagnosticLabel, diagnosticScope, type DiagnosticWorkload } from './pool-before-after-diagnostic-plan.ts';
+import { refusalLanes, refusalMetricName, refusalSecond, refusalThresholds, refusalsBySecond, type RefusalLane } from './pool-before-after-refusal-metrics.ts';
 const fixture=JSON.parse(open('/fixture/data.json')) as {organization:string;otherOrganization:string;reader:string;password:string};
 const channels=new SharedArray<string>('channels',()=>JSON.parse(open('/fixture/channels.json')));
 const tokens=new SharedArray<string>('members',()=>JSON.parse(open('/fixture/tokens.json')));
 const diagnostic=__ENV.POOL_DIAGNOSTIC as DiagnosticWorkload | undefined;
+const aMixed=__ENV.POOL_A_MIXED==='1';
 const steps=plan(__ENV.POOL_SMOKE==='1',!!diagnostic);
 const mixed=__ENV.POOL_SCENARIO==='mixed';
 const signinEnabled=mixed && diagnostic!=='nosignin';
@@ -19,6 +21,8 @@ const countNames=['attempted','accepted','rejected429','rejected503','otherError
 const counts=Object.fromEntries(countNames.map(n=>[n,new Counter(`pool_${n}`)]));
 const latency=new Trend('pool_success_ms',true);
 const {lanes,duration,scenarios,probe}=generatorConfig(__ENV.POOL_SMOKE==='1',mixed,diagnostic);
+const lastRefusalSecond=duration+settings.timeoutSeconds+1; // Includes the continuous reader's graceful stop.
+const refusals=aMixed ? new Map(refusalLanes.map(lane => [lane,new Counter(refusalMetricName(lane))])) : undefined;
 export const options:Options={
   scenarios,discardResponseBodies:true,
   summaryTrendStats:diagnostic?['avg','med','p(95)','p(99)']:['p(95)','p(99)'],systemTags:['scenario','status','name'],
@@ -26,11 +30,13 @@ export const options:Options={
     [`dropped_iterations{scenario:${l.name}}`,['count>=0']], [`pool_success_ms{scenario:${l.name}}`,['max>=0']]])),
 };
 if (diagnostic) for (const lane of lanes) options.thresholds![`iteration_duration{scenario:${lane.name}}`]=['max>=0'];
+// Only the options runtime needs the bucket definitions. Each VU only emits samples.
+if (aMixed && __VU===0) Object.assign(options.thresholds!,refusalThresholds(lastRefusalSecond));
 const runKinds=['send',...(mixed?['reads']:[]),...(signinEnabled?['signin']:[])];
 for(const kind of (diagnostic?runKinds:['send','reads','signin'])) for(const [metric,threshold] of [...countNames.map(n=>[`pool_${n}`,'count>=0']),['pool_success_ms','max>=0']])
   options.thresholds![`${metric}{scenario:run_${kind}}`]=[threshold];
 const base=__ENV.BASE_URL;
-function request(kind:'send'|'reads'|'signin'|'reader') {
+function request(kind:RefusalLane) {
   const index=execution.scenario.iterationInTest;
   const tick=kind==='reader' && probe==='reader' && index%2===0 ? probeTick(index/2) : undefined;
   if(kind==='reader' && index===0) console.log('POOL_START '+execution.scenario.startTime);
@@ -48,6 +54,10 @@ function request(kind:'send'|'reads'|'signin'|'reader') {
     {headers,timeout:`${settings.timeoutSeconds}s`,redirects:0,tags:{name:kind}});
   const outcome=r.error_code===1050?'clientTimeouts':r.status>=200&&r.status<300?'accepted':r.status===429?'rejected429':r.status===503?'rejected503':
     r.status===0?(r.error_code===1050?'clientTimeouts':'transportErrors'):'otherErrors';
+  if (refusals && outcome==='rejected503') {
+    const second=refusalSecond(execution.instance.currentTestRunDuration,lastRefusalSecond);
+    refusals.get(kind)!.add(1,{second:String(second)});
+  }
   const rate=kind==='reader'?settings.otherOrganizationRate:kind==='reads'?settings.readRate:kind==='signin'?settings.signinRate:steps[0].rate;
   if (diagnostic && index%rate===0) {
     const {duration,blocked,connecting,sending,waiting,receiving}=r.timings;
@@ -108,11 +118,12 @@ export function handleSummary(data:unknown) {
   }
   const readerTotals=row('reader');
   // Global counters include tagged reader duplicates; aggregate unique scenario rows instead.
-  return {stdout:'POOL_RESULT '+JSON.stringify({...(diagnostic?{scope:diagnosticScope,label:diagnosticLabel,evidence:false}:{scope,timeoutNote}),steps:steps.map(s=>({...s,send:{...row(`${s.name}_send`),rate:s.rate,seconds:s.seconds},
+  return {stdout:'POOL_RESULT '+JSON.stringify({...(diagnostic?{scope:aMixed?aMixedDiagnosticScope:diagnosticScope,label:diagnosticLabel,evidence:false}:{scope,timeoutNote}),steps:steps.map(s=>({...s,send:{...row(`${s.name}_send`),rate:s.rate,seconds:s.seconds},
     reader:{...row(`${s.name}_reader`),droppedIterations:readerTotals.droppedIterations,rate:2,seconds:s.seconds},
     ...(mixed?{reads:{...row(`${s.name}_reads`),rate:500,seconds:s.seconds}}:{}),
     ...(signinEnabled?{signin:{...row(`${s.name}_signin`),rate:20,seconds:s.seconds}}:{})})),
     continuousReaderComplete:continuousReaderComplete(readerTotals,duration),
+    ...(aMixed ? {refusalsPerSecond:refusalsBySecond(metrics,lastRefusalSecond)} : {}),
     runMetrics:Object.fromEntries([...runKinds,'reader'].map(kind=>[kind,kind==='reader'?readerTotals:{...row(`run_${kind}`),
       droppedIterations:steps.reduce((sum,s)=>sum+row(`${s.name}_${kind}`).droppedIterations,0)}])),
     lanes:lanes.map(l=>({...l,...row(l.name),...(diagnostic?{

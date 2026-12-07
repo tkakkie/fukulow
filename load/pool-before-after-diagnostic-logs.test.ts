@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { parseAppLog, parseProbeLogs, parseRequestTimings, summarizeAppLogs } from './pool-before-after-diagnostic-logs.ts';
+import { parseAppLog, refusalSummary, parseProbeLogs, parseRequestTimings, summarizeAppLogs } from './pool-before-after-diagnostic-logs.ts';
 
 const timestamp = '2026-12-05T00:00:00.000000000Z';
 const at = Date.parse(timestamp);
@@ -65,4 +65,38 @@ test('retains correlation and numeric timing fields from known diagnostic lanes 
     'POOL_TIMING '+JSON.stringify({...timing,waiting:-1}),
     'POOL_TIMING '+JSON.stringify({...timing,body:'discarded'}),
   ].join('\n')),[timing]);
+});
+
+test('refusal summary includes exact lane counts and measured admission reason intervals', () => {
+  const generator = [{second:0,byLane:{send:2,reads:1}},{second:1,byLane:{signin:1,reader:1}}];
+  const stages = [{from:2000,at:3000,byStage:{list_admission:1,send_global:2}}];
+  const summary = refusalSummary(generator,[
+    {at:1000,event:'admission_rejected',fields:{kind:'send_preflight_pool',count:5}},
+    {at:1700,event:'channel_list_admission',fields:{version:1,expired:1}},
+    {at:2700,event:'channel_list_admission',fields:{version:1,expired:3}},
+    {at:3100,event:'admission_rejected',fields:{kind:'send_preflight_pool',count:8}},
+    {at:3100,event:'admission_rejected',fields:{kind:'password',count:1}},
+    {at:3700,event:'channel_list_admission',fields:{version:1,expired:3}},
+    {at:5900,event:'admission_rejected',fields:{kind:'password',count:2}},
+  ],2000,4000,stages);
+  assert.equal(summary.status,'available');
+  assert.deepEqual(summary.perSecond,[{second:0,byLane:{send:2,reads:1}},{second:1,byLane:{signin:1,reader:1}}]);
+  assert.deepEqual(summary.admissionReasons,[
+    {source:'channel_list_admission',reason:'channel_list_wait_expired',from:1700,at:2700,cumulativeCount:3,delta:2},
+    {source:'admission_rejected',reason:'send_preflight_pool',from:1000,at:3100,cumulativeCount:8,delta:3},
+    {source:'admission_rejected',reason:'password',from:null,at:3100,cumulativeCount:1,delta:null},
+    {source:'admission_rejected',reason:'password',from:3100,at:5900,cumulativeCount:2,delta:1},
+  ]);
+  assert.deepEqual(summary.admissionStageFailures,stages);
+  assert.match(summary.note,/reason attribution is not measured/);
+});
+
+test('refusal summary keeps generator telemetry when application logs are unavailable', () => {
+  assert.deepEqual(refusalSummary(undefined,undefined,1000),{status:'not available'});
+  assert.equal(refusalSummary(undefined,[],1000,1300).perSecond,'not available');
+  assert.deepEqual(refusalSummary([],[],1000,1300).perSecond,[]);
+  const summary = refusalSummary([{second:0,byLane:{reads:1}}],undefined,1000,1300);
+  assert.equal(summary.status,'available');
+  assert.deepEqual(summary.perSecond,[{second:0,byLane:{reads:1}}]);
+  assert.equal(summary.admissionReasons,'not available');
 });
