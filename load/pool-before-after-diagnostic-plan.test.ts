@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parseArgs } from './pool-before-after-args.ts';
 import { assertGeneratorVuCap, generatorConfig } from './pool-before-after-config.ts';
-import { comparisonSequence, diagnosticACommit, diagnosticLabel, diagnosticNotes, diagnosticScope, diagnosticSequence, validateDiagnosticMatrix } from './pool-before-after-diagnostic-plan.ts';
+import { comparisonSequence, diagnosticACommit, diagnosticLabel, diagnosticNotes, diagnosticScope, diagnosticSequence, serverStageSequence, validateDiagnosticMatrix } from './pool-before-after-diagnostic-plan.ts';
 import { plan, runProblems, type Lane, type Run } from './pool-before-after-summary.ts';
 
 test('diagnostic CLI accepts the approved A and rejects mode combinations', () => {
@@ -90,4 +90,31 @@ test('diagnostic validity checks primary samples and planned lanes in the single
   assert.deepEqual(runProblems(run,{signin:true,duration:71}),['250/s: settings mismatch']);
   run.steps[0].evidence.samples=0;
   assert.deepEqual(runProblems(run,{signin:false,duration:71}),['250/s: missing resource/run evidence']);
+});
+
+test('server stages require explicit diagnostic opt-in and preserve default formal arguments', () => {
+  const args = ['--out','/tmp/diagnostic','--a-commit',diagnosticACommit];
+  assert.deepEqual(parseArgs(args),{mode:'formal',out:'/tmp/diagnostic',aCommit:diagnosticACommit});
+  for (const mode of [[],['--rehearsal'],['--smoke'],['--check']]) {
+    assert.throws(() => parseArgs([...args,...mode,'--stage-hooks']),/requires --diagnostic/);
+  }
+  assert.throws(() => parseArgs([...args,'--diagnostic','--matrix','server-stages']),/requires explicit/);
+  assert.throws(() => parseArgs([...args,'--diagnostic','--stage-hooks','--stage-hooks']),/Duplicate/);
+  assert.deepEqual(parseArgs(['--check','--matrix','server-stages']),{mode:'check',serverStages:true});
+  assert.deepEqual(parseArgs([...args,'--diagnostic','--matrix','server-stages','--stage-hooks']),
+    {mode:'diagnostic',out:'/tmp/diagnostic',aCommit:diagnosticACommit,serverStages:true,stageHooks:true});
+});
+
+test('server-stage matrix mirrors hooked B mixed and default-pool A send-only controls', () => {
+  const durations = serverStageSequence.map(cell=>generatorConfig(false,cell.scenario==='mixed',cell.workload).duration);
+  assert.equal(validateDiagnosticMatrix(serverStageSequence,durations,false,true).totalSeconds,6164);
+  assert.deepEqual(serverStageSequence.map(cell=>[cell.arm,cell.workload,cell.stageHooks]),[
+    ['A','send',false],['A','send',true],['A','send',true],['A','send',false],
+    ['B','signin',true],['B','nosignin',true],['B','nosignin',true],['B','signin',true],
+  ]);
+  assert.deepEqual(serverStageSequence.slice(0,4).map(cell=>cell.poolSplit),Array(4).fill([14,2,4]));
+  assert.ok(serverStageSequence.every(cell=>cell.appEnvironment===undefined));
+  const invalid = [{...serverStageSequence[0],scenario:'mixed' as const},...serverStageSequence.slice(1)];
+  assert.throws(() => validateDiagnosticMatrix(invalid,durations,false,true),/Unexpected diagnostic workload/);
+  assert.throws(() => validateDiagnosticMatrix([...serverStageSequence].reverse(),durations,false,true),/mirrored/);
 });

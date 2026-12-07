@@ -9,6 +9,7 @@ import { parseAppLog, parseProbeLogs, parseRequestTimings, summarizeAppLogs } fr
 import { parsePgSample, pgDeltas, pgIdentityQuery, pgSampleQuery, pgStatementsQuery, statementDeltas } from './pool-before-after-diagnostic-pg.ts';
 import { openPsql, pgCounterPeriod, samplerBackend, samplerCpu, samplerName, samplerTicks, verifySamplerAffinity } from './pool-before-after-diagnostic-sampler.ts';
 import { summarizeStages } from './pool-before-after-diagnostic-coverage.ts';
+import { rawStageLines, stageTelemetry, unmeasuredStages } from './pool-before-after-stage-telemetry.ts';
 import type { Arm } from './pool-before-after-summary.ts';
 
 const exec = promisify(execFile);
@@ -20,7 +21,7 @@ function peaks(samples: Record<string,number>[]) {
   return max;
 }
 
-export function diagnosticTelemetry(dir: string, arm: Arm, env: NodeJS.ProcessEnv, expected: PlacementPlan) {
+export function diagnosticTelemetry(dir: string, arm: Arm, env: NodeJS.ProcessEnv, expected: PlacementPlan, stageBuild?: string | false) {
   const failures = new Map<string,{source:string;reason:string;count:number;firstAt:number;lastAt:number}>();
   function fail(source: string, reason: string) {
     const key = `${source}: ${reason}`;
@@ -32,7 +33,8 @@ export function diagnosticTelemetry(dir: string, arm: Arm, env: NodeJS.ProcessEn
     try {
       const content = jsonl ? (data as unknown[]).map(row => JSON.stringify(row)+'\n').join('') : JSON.stringify(data,null,2)+'\n';
       writeFileSync(join(dir,file),content);
-    } catch { fail(file,'Could not write telemetry artifact'); }
+      return true;
+    } catch { fail(file,'Could not write telemetry artifact'); return false; }
   }
   const docker = async (...args:string[]) => (await exec('docker',args,{env,timeout:5000})).stdout.trim();
   let linux: ReturnType<typeof linuxSampler> | undefined;
@@ -141,21 +143,46 @@ export function diagnosticTelemetry(dir: string, arm: Arm, env: NodeJS.ProcessEn
       await Promise.all([pendingHost,pg?.drain()]);
       const {app,db,generator,stderr,stdout,launchAt,endAt,workloadEndAt,startAt,stepSeconds,duration,probe} = input;
       let stages = summarizeStages(arm);
+      let stageHooks: Omit<ReturnType<typeof stageTelemetry> & {status:'valid'},'perSecond'> |
+        {status:'invalid';reason:string} | undefined;
+      const stageControl = stageBuild === false;
+      if (stageBuild !== undefined) stageHooks = {status:'invalid',reason:stageControl
+        ? 'Control app logs could not be checked for stage snapshots' : 'Stage snapshots could not be collected'};
+      const controlRejection = {status:'invalid',reason:'Unexpected stage telemetry in unhooked control'} as const;
       const appLogs = async () => {
-        if (!app || !launchAt) {
+        if (!app || (!launchAt && stageBuild === undefined)) {
           fail('App logs','Generator did not start on an available stack');
           return unavailable;
         }
         // Include a pre-run pool snapshot as a delta baseline. Never write raw Docker output.
         try {
-          const log = await exec('docker',['logs','--timestamps','--since',new Date(launchAt-2500).toISOString(),app],
+          const sinceMs = launchAt === undefined ? undefined : launchAt-2500;
+          const since = stageControl || sinceMs === undefined ? [] : ['--since',new Date(sinceMs).toISOString()];
+          const log = await exec('docker',['logs','--timestamps',...since,app],
             {env,timeout:15000,maxBuffer:64*1024*1024});
+          if (stageControl) {
+            stageHooks = rawStageLines(log.stdout+'\n'+log.stderr).length ? controlRejection : undefined;
+          } else if (stageBuild) {
+            const raw = rawStageLines(log.stdout+'\n'+log.stderr);
+            try {
+              writeFileSync(join(dir,'stage-snapshots.log'),raw.length ? raw.join('\n')+'\n' : '');
+              const summary = stageTelemetry(raw,arm,stageBuild,startAt,workloadEndAt ?? endAt);
+              if (summary.status==='valid') {
+                const {perSecond,...cell} = summary;
+                stageHooks = write('stages-per-second.jsonl',perSecond,true)
+                  ? cell : {status:'invalid',reason:'Could not save per-second stage summaries'};
+              } else stageHooks = summary;
+            } catch {
+              stageHooks = {status:'invalid',reason:'Could not save raw stage snapshots'};
+            }
+          }
           const events = (log.stdout+'\n'+log.stderr).split('\n').flatMap(line => parseAppLog(line,arm) ?? [])
+            .filter(row => !stageControl || sinceMs === undefined || row.at >= sinceMs)
             .sort((a,b) => a.at-b.at);
           write('app-events.jsonl',events,true);
           const {poolSamples,timeoutTimes,eventCounts} = summarizeAppLogs(events);
           write('pool-per-second.jsonl',poolSamples,true);
-          const windowStart = startAt ?? launchAt;
+          const windowStart = startAt ?? launchAt ?? Date.now();
           const windowEnd = workloadEndAt ?? endAt ?? Date.now();
           stages = summarizeStages(arm,events,windowStart,windowEnd);
           const inWindow = timeoutTimes.filter(at => at>=windowStart && at<=windowEnd);
@@ -175,7 +202,17 @@ export function diagnosticTelemetry(dir: string, arm: Arm, env: NodeJS.ProcessEn
             poolAcquireTimeouts:{total:inWindow.length,load:inWindow.filter(at => at<windowStart+stepSeconds*1000).length,
               afterGeneratorExit:timeoutTimes.filter(at => at>(endAt ?? windowEnd)).length,windowStart,windowEnd,
               note:'Observed log events by emission time. Includes background work and has no per-request attribution.'}};
-        } catch {
+        } catch (error) {
+          if (stageBuild !== undefined) {
+            const partial = error as {stdout?:string;stderr?:string};
+            const raw = rawStageLines((partial.stdout ?? '')+'\n'+(partial.stderr ?? ''));
+            if (stageControl && raw.length) {
+              stageHooks = controlRejection;
+            } else if (raw.length) {
+              try { writeFileSync(join(dir,'stage-snapshots.log'),raw.join('\n')+'\n'); }
+              catch { fail('stage-snapshots.log','Could not save partial stage snapshots'); }
+            }
+          }
           fail('App logs','Could not collect or parse timestamped Docker app logs');
           return unavailable;
         }
@@ -195,6 +232,7 @@ export function diagnosticTelemetry(dir: string, arm: Arm, env: NodeJS.ProcessEn
       const [logs,pgStatStatements,effectivePlacement] = await Promise.all([
         appLogs(),statements(),liveEndPlacement ?? capturePlacement(app,db,generator),
       ]);
+      if (stageHooks?.status==='invalid') fail('Stage hooks',stageHooks.reason);
       const endProblems = launchAt === undefined ? [] : 'containers' in effectivePlacement
         ? placementProblems(expected,effectivePlacement.host.end,Object.fromEntries(
           Object.entries(effectivePlacement.containers).map(([role,row]) => [role,row.end])))
@@ -242,7 +280,13 @@ export function diagnosticTelemetry(dir: string, arm: Arm, env: NodeJS.ProcessEn
       if (launchAt && !postgres.length) fail('PostgreSQL sampler','No sample collected');
       const lags = probeSamples.map(row => row.dispatchLagMs);
       const summary = {
-        appLogs:logs,stages,linuxSamples:hostSamples.length,postgresSamples:postgres.length,pgStatStatements,
+        appLogs:logs,stages:stageHooks ? ('stages' in stageHooks ? stageHooks.stages : unmeasuredStages(arm)) : stages,
+        ...(stageHooks ? {stageHooks:'reason' in stageHooks ? stageHooks : {
+          status:stageHooks.status,coveredFromMs:stageHooks.coveredFromMs,coveredThroughMs:stageHooks.coveredThroughMs,
+          preWindowMs:stageHooks.preWindowMs,unsampledTailMs:stageHooks.unsampledTailMs,
+          maxSampleGapMs:stageHooks.maxSampleGapMs,lateSamples:stageHooks.lateSamples,
+        }} : {}),
+        linuxSamples:hostSamples.length,postgresSamples:postgres.length,pgStatStatements,
         postgresSampler:{observer,counterPeriodTicks:pgCounterPeriod,successes:postgres.length,
           misses:ticks.length-postgres.length,pendingMisses:ticks.filter(row => 'miss' in row && row.miss==='pending').length,
           note:'Query wall time covers the psql round trip. Client CPU comes from container cpu.stat and backend CPU from schedstat.'},
