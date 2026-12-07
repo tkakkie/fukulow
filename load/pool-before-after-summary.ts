@@ -10,9 +10,9 @@ export const scenarios = ['send', 'mixed'] as const;
 export type Scenario = typeof scenarios[number];
 export type Arm = 'B' | 'A';
 export function pairs() { return [['B','A'],['A','B'],['B','A']] as const; }
-export type Mode = 'formal' | 'smoke' | 'rehearsal' | 'diagnostic';
+export type Mode = 'formal' | 'smoke' | 'rehearsal' | 'diagnostic' | 'fixed-limits';
 // Rehearsal (#769): the formal plan and generator, one run per scenario and arm, all validity checks; never evidence.
-export function sequence(mode:Exclude<Mode,'diagnostic'>) {
+export function sequence(mode:Exclude<Mode,'diagnostic'|'fixed-limits'>) {
   if (mode==='smoke') return [{scenario:'send' as Scenario,pair:1,arm:'B' as Arm}];
   if (mode==='rehearsal') return scenarios.flatMap(scenario=>(['B','A'] as const).map(arm=>({scenario,pair:1,arm})));
   return scenarios.flatMap(scenario=>pairs().flatMap((arms,i)=>arms.map(arm=>({scenario,pair:i+1,arm}))));

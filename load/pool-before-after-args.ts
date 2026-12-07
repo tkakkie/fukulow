@@ -3,7 +3,7 @@ import type { Mode } from './pool-before-after-summary.ts';
 export const bCommit = '956f91e17138dbdd710cca1e21aa05913773f2c2';
 export const diagnosticACommit = 'cac02bdadce60c319e6bd461b7b5a420baa3706f';
 export const usage = `Usage:
-  node load/pool-before-after.ts --out /absolute/new/external/directory --a-commit <40-hex SHA> [--rehearsal | --diagnostic]
+  node load/pool-before-after.ts --out /absolute/new/external/directory --a-commit <40-hex SHA> [--fixed-limits | --rehearsal | --diagnostic]
   node load/pool-before-after.ts --out /absolute/new/external/directory --smoke
   node load/pool-before-after.ts --check
 Diagnostic and --check options: [--matrix comparison | --matrix server-stages] [--cpu-sets 'server=LIST;client=LIST;housekeeping=LIST' | --legacy-placement]
@@ -37,6 +37,7 @@ export function parseArgs(args: readonly string[]): RunArgs {
       case '--smoke':
       case '--diagnostic':
       case '--rehearsal':
+      case '--fixed-limits':
       case '--check': {
         const requestedMode = arg.slice(2) as Exclude<Mode,'formal'> | 'check';
         if (mode !== 'formal' && mode !== requestedMode) throw new Error(`--${mode} and ${arg} cannot be combined.\n${usage}`);

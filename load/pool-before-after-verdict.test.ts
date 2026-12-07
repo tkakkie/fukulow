@@ -1,0 +1,292 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { batch, update } from './pool-before-after-fixed-fixture.ts';
+import { fixedPass } from './pool-before-after-fixed-limits.ts';
+import { verdict, verdictReport } from './pool-before-after-verdict.ts';
+import type { Operation } from './pool-before-after-whole-request.ts';
+
+function fixture() {
+  const part1=batch('formal'), part2=batch('fixed-limits');
+  const mixed=(arm:'A'|'B',pair=1)=>part1.runs.find(({run})=>run.scenario==='mixed' && run.arm===arm && run.pair===pair)!;
+  const ubuntu=(pair=1)=>part2.runs.find(({run})=>run.scenario==='mixed' && run.pair===pair)!;
+  function step() {
+    const result=verdict(part1,part2);
+    const m=result.steps.find(row=>row.scenario==='mixed' && row.rate===250);
+    assert.ok(m,result.errors.join(', '));
+    assert.deepEqual(result.mixed250,m);
+    return m;
+  }
+  const saturate=(pair=1)=>update(mixed('B',pair),'send').lose(151,'rejected503');
+  return {part1,part2,mixed,ubuntu,step,saturate};
+}
+
+test('B received at least 99% and the existing comparison governs',()=>{
+  const f=fixture();
+  update(f.mixed('B'),'send').lose(150,'otherErrors');
+  update(f.mixed('A'),'send').lose(150,'rejected503');
+  update(f.ubuntu(),'send').latency.p95=1000;
+  const step=f.step();
+  assert.equal(step.status,'PASS');
+  assert.equal(step.reported,'PASS');
+  assert.equal(step.fixed.length,0);
+  assert.equal(step.comparison[0].comparison?.baselineSuccessRate,.99);
+});
+
+test('B received the load but REPORT ONLY requires three Part 2 passes',()=>{
+  const f=fixture();
+  f.saturate();
+  assert.equal(f.step().reported,fixedPass);
+  const result=verdict(f.part1,f.part2);
+  assert.match(verdictReport(result),/\*\*#519 mixed 250\/s:\*\* PASS \(fixed limits\); comparison NOT EVALUATED/);
+  assert.equal(f.step().comparison[0].comparison?.status,'REPORT ONLY');
+  assert.deepEqual(f.step().fixed,[{run:1,status:'PASS'},{run:2,status:'PASS'},{run:3,status:'PASS'}]);
+  update(f.ubuntu(3),'signin').lose(13,'otherErrors');
+  assert.equal(f.step().status,'FAIL');
+});
+
+for (const sign of ['rejected503','rejected429','otherErrors','clientTimeouts','p95'] as const) {
+  test(`B shortfall with ${sign} requires Part 2`,()=>{
+    const f=fixture();
+    const l=update(f.mixed('B'),'reads');
+    l.drop();
+    if (sign==='p95') {
+      l.latency.p95=100.0001;
+      l.latency.p99=200;
+    } else l.lose(1,sign);
+    assert.equal(f.step().reported,fixedPass);
+    assert.equal(f.step().comparison[0].comparison?.status,'NOT EVALUATED');
+    assert.equal(f.step().comparison[0].method,'fixed limits');
+    const a=update(f.ubuntu(),'send').latency;
+    a.p95=100.0001;a.p99=200;
+    assert.equal(f.step().status,'FAIL');
+  });
+}
+
+test('send limiter interference remains invalid evidence even with a shortfall',()=>{
+  const f=fixture();
+  const b=update(f.mixed('B'),'send');
+  b.drop();
+  b.lose(1,'rejected429');
+  assert.equal(f.step().status,'NOT EVALUATED');
+  assert.equal(f.step().fixed.length,0);
+});
+
+test('B shortfall without a server sign stays NOT EVALUATED even when Part 2 would pass',()=>{
+  const f=fixture();
+  const b=update(f.mixed('B'),'send');
+  b.drop();b.lose(1,'transportErrors');
+  b.latency.p95=100;b.latency.p99=250.001;
+  update(f.mixed('B'),'reads').lose(1,'rejected503');
+  assert.equal(f.step().status,'NOT EVALUATED');
+  assert.equal(f.step().fixed.length,0);
+});
+
+test('each short B operation needs a server sign when several are short',()=>{
+  const f=fixture();
+  const b=update(f.mixed('B'),'reads');
+  b.drop();b.lose(1,'rejected503');
+  update(f.mixed('B'),'signin').drop();
+  assert.equal(f.step().status,'NOT EVALUATED');
+});
+
+test('offer shortfall uses the existing inclusive delivery tolerance even without explicit drops',()=>{
+  const f=fixture();
+  const b=update(f.mixed('B'),'send');
+  b.drop(750);
+  b.metrics.dropped=b.lane.droppedIterations=0;
+  assert.equal(f.step().status,'PASS');
+  b.drop();
+  b.metrics.dropped=b.lane.droppedIterations=0;
+  assert.equal(f.step().status,'NOT EVALUATED');
+  b.lose(1,'clientTimeouts');
+  assert.equal(f.step().reported,fixedPass);
+
+  const a=update(f.ubuntu(),'reads');
+  a.drop(1500);
+  a.metrics.dropped=a.lane.droppedIterations=0;
+  assert.equal(f.step().reported,fixedPass);
+  a.drop();
+  a.metrics.dropped=a.lane.droppedIterations=0;
+  assert.equal(f.step().status,'NOT EVALUATED');
+});
+
+test('mixed pairs require every comparison and Part 2; fixed limits never rescue a comparable FAIL',()=>{
+  const f=fixture();
+  f.saturate(1);
+  assert.equal(f.step().reported,fixedPass);
+  update(f.mixed('A',3),'send').lane.p99=22.01;
+  assert.equal(f.step().status,'FAIL');
+  assert.equal(f.step().comparison[2].comparison?.status,'FAIL');
+  update(f.mixed('B',2),'reads').drop();
+  assert.equal(f.step().status,'FAIL');
+  assert.equal(f.step().comparison[1].status,'NOT EVALUATED');
+});
+
+test('legacy FAIL takes precedence when a comparable A recorded zero successes',()=>{
+  const f=fixture();
+  f.saturate();
+  const l=update(f.mixed('A',2),'send');
+  l.lose(l.lane.attempted,'rejected503');
+  assert.equal(f.step().comparison[1].comparison?.status,'FAIL');
+  assert.equal(f.step().status,'FAIL');
+});
+
+test('a NOT EVALUATED pair blocks a fixed-limits PASS from a different pair',()=>{
+  const f=fixture();
+  f.saturate(2);
+  update(f.mixed('B'),'signin').drop();
+  assert.equal(f.step().status,'NOT EVALUATED');
+  assert.equal(f.step().fixed.length,3);
+});
+
+for (const [op,p95,p99,success] of [
+  ['send',100,250,99],['reads',100,250,99],['signin',250,500,99],['reader',100,250,100],
+] as const) {
+  test(`${op} fixed success, p95 and p99 boundaries are inclusive`,()=>{
+    const f=fixture();
+    f.saturate();
+    const a=update(f.ubuntu(2),op);
+    a.lose(a.lane.attempted*(100-success)/100,'rejected503');
+    a.latency.p95=p95;a.latency.p99=p99;
+    assert.equal(f.step().reported,fixedPass);
+    a.latency.p95=p95-0.001;a.latency.p99=p99-0.001;
+    assert.equal(f.step().status,'PASS');
+    a.lose(1,'otherErrors');
+    assert.equal(f.step().fixed[1].reason,`${op} success`);
+  });
+
+  for (const [percentile,limit] of [['p95',p95],['p99',p99]] as const) test(`${op} fixed ${percentile} fails just above its limit`,()=>{
+    const f=fixture();
+    f.saturate();
+    const {latency}=update(f.ubuntu(3),op);
+    latency.p95=p95;latency.p99=p99;
+    latency[percentile]=limit+0.00001;
+    assert.equal(f.step().status,'FAIL');
+    assert.equal(f.step().fixed[2].reason,`${op} ${percentile}`);
+  });
+}
+
+test('A shortfall fails only when every affected operation shows a server sign',()=>{
+  const f=fixture();
+  f.saturate();
+  const reads=update(f.ubuntu(2),'reads'), signins=update(f.ubuntu(2),'signin');
+  reads.drop();
+  signins.drop();
+  reads.lose(1,'rejected503');
+  signins.lose(1,'transportErrors');
+  assert.equal(f.step().fixed[1].status,'NOT EVALUATED');
+  assert.equal(f.step().status,'NOT EVALUATED');
+  signins.latency.p95=250;signins.latency.p99=501;
+  assert.equal(f.step().status,'NOT EVALUATED');
+  signins.latency.p95=250.001;
+  assert.equal(f.step().fixed[1].status,'FAIL');
+  assert.equal(f.step().status,'FAIL');
+});
+
+for (const reason of ['otherErrors','clientTimeouts'] as const) test(`A shortfall with ${reason} alone fails`,()=>{
+  const f=fixture();
+  f.saturate();
+  const a=update(f.ubuntu(),'send');
+  a.drop();
+  a.lose(1,reason);
+  assert.equal(f.step().fixed[0].status,'FAIL');
+});
+
+test('actual reader drops affect their operation at the assigned rate only',()=>{
+  const f=fixture();
+  f.saturate();
+  const reader=update(f.ubuntu(),'reader',1);
+  reader.drop();
+  reader.lose(1,'rejected503');
+  assert.equal(f.step().reported,fixedPass);
+  update(f.mixed('B'),'send',1).lose(301,'rejected503');
+  const next=verdict(f.part1,f.part2).steps.find(s=>s.scenario==='mixed' && s.rate===500)!;
+  assert.equal(next.fixed[0].reason,'A could not be given the load (reader: server sign)');
+  assert.equal(next.status,'FAIL');
+});
+
+test('send-only fallback still measures the other Organization',()=>{
+  const f=fixture();
+  const b=f.part1.runs.find(({run})=>run.scenario==='send' && run.arm==='B')!;
+  const a=f.part2.runs.find(({run})=>run.scenario==='send')!;
+  update(b,'send').lose(151,'rejected503');
+  update(a,'reader').lose(1,'clientTimeouts');
+  const step=verdict(f.part1,f.part2).steps.find(s=>s.scenario==='send' && s.rate===250)!;
+  assert.equal(step.status,'FAIL');
+  assert.equal(step.fixed[0].reason,'reader success');
+});
+
+test('missing evidence in either Part 1 arm blocks fallback',()=>{
+  for (const arm of ['B','A'] as const) {
+    const f=fixture();
+    f.saturate();
+    f.mixed(arm).run.steps[0].evidence.samples=0;
+    assert.equal(f.step().status,'NOT EVALUATED');
+    assert.equal(f.step().fixed.length,0);
+  }
+});
+
+test('zero successes cannot supply fallback or a Part 2 verdict',()=>{
+  const f=fixture();
+  const b=update(f.mixed('B'),'reads');
+  b.lose(b.lane.attempted,'clientTimeouts');
+  assert.equal(f.step().status,'NOT EVALUATED');
+  f.saturate(2);
+  const a=update(f.ubuntu(),'send');
+  a.lose(a.lane.attempted,'rejected503');
+  assert.equal(f.step().fixed[0].status,'NOT EVALUATED');
+});
+
+test('Part 2 refuses missing, malformed, unreconciled or zero-count operation evidence',()=>{
+  for (const corrupt of [
+    (m:ReturnType<typeof update>)=>{m.latency.count=0;},
+    (m:ReturnType<typeof update>)=>{m.latency.count--;},
+    (m:ReturnType<typeof update>)=>{m.latency.p95=NaN;},
+    (m:ReturnType<typeof update>)=>{m.latency.p99=Infinity;},
+    (m:ReturnType<typeof update>)=>{m.latency.p50=null;},
+    (m:ReturnType<typeof update>)=>{m.latency.p50=11;},
+    (m:ReturnType<typeof update>)=>{m.metrics.planned++;},
+    (m:ReturnType<typeof update>)=>{m.metrics.started=null;},
+    (m:ReturnType<typeof update>)=>{m.metrics.dropped++;},
+    (m:ReturnType<typeof update>)=>{m.lane.clientTimeouts--;},
+    (m:ReturnType<typeof update>)=>{m.lane.attempted++;},
+  ]) {
+    const f=fixture();
+    f.saturate();
+    corrupt(update(f.ubuntu(),'send'));
+    assert.equal(f.step().status,'NOT EVALUATED',corrupt.toString());
+  }
+  for (const name of ['send','reads','signin','reader'] as Operation[]) {
+    const f=fixture();
+    f.saturate();
+    delete f.ubuntu().metrics.steps[0].operations[name];
+    assert.equal(f.step().status,'NOT EVALUATED');
+  }
+});
+
+test('unattributed reader drops are broken evidence',()=>{
+  const f=fixture();
+  f.saturate();
+  const reader=update(f.ubuntu(),'reader');
+  reader.drop();
+  reader.lose(1,'rejected503');
+  reader.metrics.dropped=0;
+  assert.equal(f.step().fixed[0].status,'NOT EVALUATED');
+  assert.match(f.step().fixed[0].reason!,/attribution/);
+});
+
+test('drain-only reader loss cannot be used as a server sign at a rate step',()=>{
+  const f=fixture();
+  f.saturate();
+  const a=f.ubuntu();
+  a.metrics.readerDrainDrops=1;
+  a.run.reader.droppedIterations=1;
+  a.run.reader.attempted--;
+  a.run.reader.accepted--;
+  for (const row of a.run.steps) {
+    row.reader.droppedIterations=1;
+    row.evidence.complete=false;
+  }
+  assert.equal(f.step().status,'NOT EVALUATED');
+  assert.match(f.step().fixed[0].reason!,/during a drain/);
+});

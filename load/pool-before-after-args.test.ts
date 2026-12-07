@@ -75,3 +75,11 @@ test('A mixed stages require diagnostic mode, explicit hooks and the pinned A', 
   assert.throws(() => parseArgs([...pinned,...flags,'--matrix','server-stages']),/specified once/);
   assert.deepEqual(parseArgs([...pinned,...flags]),{out,mode:'diagnostic',aCommit:diagnosticACommit,serverStagesAMixed:true,stageHooks:true});
 });
+
+test('fixed limits requires one explicit A commit and refuses non-evidence options',()=>{
+  assert.deepEqual(parseArgs([...outputArgs,...commitArgs,'--fixed-limits']),{out,mode:'fixed-limits',aCommit});
+  assert.throws(()=>parseArgs([...outputArgs,'--fixed-limits']),/--a-commit is required in fixed-limits mode/);
+  for (const flag of ['--diagnostic','--check','--rehearsal','--smoke','--stage-hooks','--legacy-placement']) {
+    assert.throws(()=>parseArgs([...outputArgs,...commitArgs,'--fixed-limits',flag]));
+  }
+});

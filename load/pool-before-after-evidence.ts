@@ -1,0 +1,156 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { isDeepStrictEqual as equal } from 'node:util';
+import { bCommit } from './pool-before-after-args.ts';
+import { condition } from './pool-before-after-analyze.ts';
+import { generatorConfig, generatorMetadata } from './pool-before-after-config.ts';
+import { diagnosticPlacement } from './pool-before-after-diagnostic-placement.ts';
+import { cellName, fixedScope, fixedSequence, fixedVersion, operationRates } from './pool-before-after-fixed-limits.ts';
+import { continuousReaderComplete, plan, scope, sequence, settings, type Lane, type Run, type Scenario } from './pool-before-after-summary.ts';
+import { countNames, type FixedMetrics, type Operation, type OperationMetrics, type WholeRequest } from './pool-before-after-whole-request.ts';
+
+export type EvidenceRun = { run:Run; metrics:FixedMetrics };
+export type Batch = { aCommit:string; harnessCommit:string; harnessHashes:Record<string,unknown>; batchId:string; runs:EvidenceRun[] };
+type Mode = 'formal' | 'fixed-limits';
+type RecordValue = Record<string,unknown>;
+
+const sha = (v:unknown): v is string => typeof v==='string' && /^[0-9a-f]{40}$/.test(v);
+const uuid = (v:unknown): v is string => typeof v==='string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(v);
+const record = (v:unknown): v is RecordValue => !!v && typeof v==='object' && !Array.isArray(v);
+function requireEvidence(ok:unknown, reason:string): asserts ok {
+  if (!ok) throw new Error(reason);
+}
+function json(dir:string,file:string): RecordValue {
+  let value:unknown;
+  try { value=JSON.parse(readFileSync(join(dir,file),'utf8')); }
+  catch { throw new Error(`Missing or unreadable ${file}`); }
+  requireEvidence(record(value),`Invalid ${file}`);
+  return value;
+}
+
+function eligible(value:RecordValue, expectedScope:string) {
+  return value.scope===expectedScope && value.smoke===false &&
+    (value.rehearsal===undefined || value.rehearsal===false) && value.evidence!==false &&
+    !['label','matrix','stageHooks','stagePatch','stagePatches'].some(key=>Object.hasOwn(value,key));
+}
+
+export function readBatch(dir:string, mode:Mode):Batch {
+  const fixed=mode==='fixed-limits';
+  const expectedScope=fixed?fixedScope:scope;
+  const metadata=json(dir,'metadata.json');
+  const summary=json(dir,'summary.json');
+  const tag=metadata.fixedLimits;
+  requireEvidence(eligible(metadata,expectedScope) && eligible(summary,expectedScope) &&
+    record(tag) && tag.version===fixedVersion && tag.mode===mode && uuid(tag.batchId) &&
+    summary.complete===true && equal(summary.cleanupErrors,[]) && summary.mode===(fixed?mode:undefined),
+  'Expected a complete, unpatched '+mode+' batch');
+  requireEvidence(record(metadata.machine) && metadata.machine.platform===(fixed?'linux':'darwin') &&
+    (!fixed || (metadata.distribution==='ubuntu' && equal(metadata.placement,diagnosticPlacement()))),
+  'Wrong measurement host');
+  const {commits,harnessCommit,harnessHashes}=metadata;
+  requireEvidence(record(commits) && sha(commits.A) && commits.A!==bCommit && commits.B===(fixed?undefined:bCommit) &&
+    sha(harnessCommit) && metadata.dirty==='' && record(harnessHashes) && Object.keys(harnessHashes).length>0 &&
+    Object.values(harnessHashes).every(hash=>typeof hash==='string' && /^[0-9a-f]{64}$/.test(hash)),
+  'Missing or invalid commit provenance');
+  requireEvidence(metadata.harnessCondition===condition && equal(metadata.settings,settings) &&
+    equal(metadata.generator,generatorMetadata(false)), 'Workload or generator plan mismatch');
+  const expected=fixed?fixedSequence():sequence('formal');
+  const dirs=readdirSync(dir,{withFileTypes:true}).filter(entry=>entry.isDirectory()).map(entry=>entry.name);
+  requireEvidence(equal(dirs.sort(),expected.map(cellName).sort()),'Missing or extra run directories');
+  const summaryRuns=summary.runs;
+  requireEvidence(Array.isArray(summaryRuns) && summaryRuns.length===expected.length,'Missing or extra runs in summary');
+  const runIds=new Set<string>();
+  const runs=expected.map((cell,i)=>{
+    const id=cellName(cell);
+    const run=summaryRuns[i];
+    const result=json(dir,`${id}/results.json`);
+    const cellMetadata=json(dir,`${id}/metadata.json`);
+    requireEvidence(record(run) && [run,result,cellMetadata].every(value=>eligible(value,expectedScope) &&
+      value.scenario===cell.scenario && value.pair===cell.pair && value.arm===cell.arm) &&
+      cellMetadata.commit===commits[cell.arm] && Object.entries(run).every(([key,value])=>equal(result[key],value)),
+    `${id}: missing or conflicting run identity or results`);
+    const file=json(dir,`${id}/fixed-metrics.json`);
+    const metrics=file.metrics;
+    requireEvidence(file.version===fixedVersion && file.mode===mode && file.cell===id &&
+      file.batchId===tag.batchId && file.commit===commits[cell.arm] &&
+      record(metrics) && uuid(metrics.runId) && !runIds.has(metrics.runId),
+    `${id}: missing, mismatched or duplicate metrics identity`);
+    runIds.add(metrics.runId);
+    if (fixed) {
+      const start=json(dir,`${id}/placement-start.json`);
+      const end=json(dir,`${id}/placement.json`);
+      requireEvidence(equal(start.expected,metadata.placement) && equal(end.expected,metadata.placement) &&
+        equal(start.problems,[]) && equal(end.endProblems,[]), `${id}: missing or failed placement readback`);
+    }
+    requireEvidence(Array.isArray(run.steps) && Array.isArray(metrics.steps) &&
+      [run.steps,metrics.steps].every(steps=>steps.length===settings.rates.length &&
+        steps.every((step,j)=>record(step) && step.rate===settings.rates[j])),
+    `${id}: missing, duplicate or out-of-order steps`);
+    return {run:run as Run,metrics:metrics as FixedMetrics};
+  });
+  return {aCommit:commits.A,harnessCommit,harnessHashes,batchId:tag.batchId,runs};
+}
+
+const integer=(v:unknown):v is number=>typeof v==='number' && Number.isSafeInteger(v) && v>=0;
+const duration=(v:unknown):v is number=>typeof v==='number' && Number.isFinite(v) && v>=0;
+const fullPlan=plan();
+const readerSeconds=generatorConfig().duration;
+function counts(lane:Lane|undefined, rate:number, seconds:number) {
+  return record(lane) && lane.rate===rate && lane.seconds===seconds &&
+    countNames.every(key=>integer(lane[key])) && integer(lane.droppedIterations) &&
+    lane.attempted===lane.accepted+lane.rejected429+lane.rejected503+lane.otherErrors+lane.clientTimeouts+lane.transportErrors &&
+    lane.attempted+lane.droppedIterations<=rate*seconds+1 &&
+    (lane.accepted===0 ? lane.p95===null && lane.p99===null : ordered(lane.p95,lane.p99));
+}
+function ordered(lo:unknown, hi:unknown) {
+  return duration(lo) && duration(hi) && lo<=hi;
+}
+function whole(latency:WholeRequest, accepted:number) {
+  return record(latency) && latency.count===accepted &&
+    (accepted===0 ? latency.p50===null && latency.p95===null && latency.p99===null :
+      ordered(latency.p50,latency.p95) && ordered(latency.p95,latency.p99));
+}
+
+export type MeasuredOperation = {name:Operation;lane:Lane;metrics:OperationMetrics};
+type StepEvidence = {operations:MeasuredOperation[]} | {problem:string};
+
+export function stepEvidence({run,metrics}:EvidenceRun, scenario:Scenario, index:number):StepEvidence {
+  const {rate,seconds}=fullPlan[index];
+  const reader=run.reader;
+  const row=run.steps?.[index];
+  const operations=metrics.steps?.[index]?.operations;
+  const rateEntries=Object.entries(operationRates(scenario,rate)) as [Operation,number][];
+  if (!row || row.seconds!==seconds || !record(operations) || Object.keys(operations).length!==rateEntries.length ||
+      (scenario==='send' && (Object.hasOwn(row,'reads') || Object.hasOwn(row,'signin')))) {
+    return {problem:'Missing or mismatched step settings'};
+  }
+  if (!counts(reader,settings.otherOrganizationRate,readerSeconds) || reader.attempted===0 || reader.accepted===0 ||
+      !integer(metrics.readerDrainDrops)) return {problem:'Missing or invalid continuous reader evidence'};
+  let drops=metrics.readerDrainDrops;
+  for (const step of metrics.steps) {
+    const dropped=step.operations?.reader?.dropped;
+    if (!integer(dropped)) return {problem:'Missing reader drop attribution'};
+    drops+=dropped;
+  }
+  if (drops!==reader.droppedIterations || row.reader?.droppedIterations!==drops) return {problem:'Reader drop attribution does not match continuous total'};
+  const resources=row.evidence;
+  if (!record(resources) || resources.complete!==continuousReaderComplete(reader,readerSeconds) ||
+    !integer(resources.samples) || resources.samples===0 || resources.samplingErrors!==0 ||
+    !duration(resources.maxSampleGapMs) || resources.maxSampleGapMs>2500) return {problem:'Missing or invalid resource evidence'};
+  const measurements:MeasuredOperation[]=[];
+  for (const [name,laneRate] of rateEntries) {
+    const lane=row[name];
+    const data=operations[name];
+    // The legacy reader row repeats the continuous drop total. Use only the
+    // attributed drops to check the counts for this window.
+    if (!record(lane) || !record(data) || !integer(data.dropped) ||
+        !counts({...lane,droppedIterations:data.dropped},laneRate,seconds) ||
+        data.planned!==laneRate*seconds || data.started!==lane.attempted ||
+        (name!=='reader' && data.dropped!==lane.droppedIterations) || !whole(data.wholeRequestMs,lane.accepted)) {
+      return {problem:`${name}: missing or invalid counts or latency`};
+    }
+    measurements.push({name,lane,metrics:data});
+  }
+  if (row.send.rejected429>0) return {problem:'Send rate limit interfered (429)'};
+  return {operations:measurements};
+}
