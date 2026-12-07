@@ -3,7 +3,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { callerLock, checkIdle, hostPlacement } from '../d3r-leak/host.ts';
 import { boundedCommand, command, docker } from '../bench.ts';
-import { noOtherClients, ownerSql, type Fixture } from './fixture.ts';
+import { noOtherClients, ownerSql, type Fixture, type OwnerConnection } from './fixture.ts';
 
 // The installed copy of drop-caches.sh (README). No arguments: sudo-rs matches sudoers arguments word by
 // word, so the former `sh -ec 'sync; echo 3 > …'` call never matched its NOPASSWD entry (#1394).
@@ -11,7 +11,7 @@ export const dropCachesPath = '/usr/local/sbin/fukulow-drop-caches';
 export const dropCachesArgv = ['-n', dropCachesPath];
 
 export type HostCheck = {lock: boolean; idle: boolean; performance: boolean; governors: string[]; errors: string[]};
-export function hostCheck(fixture: Fixture, session?: string): HostCheck {
+export function hostCheck(fixture?: OwnerConnection, session?: string): HostCheck {
   const errors: string[] = [];
   let lock = false;
   let idle = false;
@@ -23,10 +23,10 @@ export function hostCheck(fixture: Fixture, session?: string): HostCheck {
   } catch (error) { errors.push(String(error)); }
   try {
     hostPlacement();
-    checkIdle([fixture.container], [process.ppid]);
+    checkIdle(fixture ? [fixture.container] : [], [process.ppid]);
     const processes = command('ps', ['-Ao', 'comm=']).split('\n').map(row => row.trim());
     assert.ok(!processes.some(name => /^(codex|neon|neon-worker|claude)$/i.test(name)), 'Codex, Claude or Neon worker active');
-    assert.ok(noOtherClients(fixture), 'Other PostgreSQL clients are active');
+    if (fixture) assert.ok(noOtherClients(fixture), 'Other PostgreSQL clients are active');
     idle = true;
   } catch (error) { errors.push(String(error)); }
   try {
@@ -43,10 +43,25 @@ export function localDocker() {
   assert.match(endpoint, /^unix:\/\/\//, 'The PostgreSQL container must be on the Ubuntu host dropping its caches');
 }
 
+export function restartCold(container: string, ownerQuery: (text: string) => string, trackIo: boolean) {
+  const startTime = () => ownerQuery('SELECT pg_postmaster_start_time();');
+  const before = startTime();
+  docker('restart', container);
+  boundedCommand('docker', ['exec', container, 'sh', '-ec',
+    'until pg_isready -q -h 127.0.0.1; do sleep 1; done'], 30_000);
+  const postmaster = startTime();
+  assert.notEqual(postmaster, before, 'Postmaster did not restart');
+  assert.equal(ownerQuery('SHOW track_io_timing;'), trackIo ? 'on' : 'off');
+  return { restarted: true, dropped: false, postmaster };
+}
+
+export function dropHostCaches() {
+  execFileSync('sudo', dropCachesArgv, {stdio: 'pipe', timeout: 60_000});
+}
+
 export function cacheController(fixture: Fixture, session: string) {
   const previousSetting = ownerSql(fixture, `SELECT setting FROM pg_file_settings
     WHERE name='track_io_timing' AND sourcefile LIKE '%/postgresql.auto.conf' ORDER BY seqno DESC LIMIT 1;`);
-  const startTime = () => ownerSql(fixture, 'SELECT pg_postmaster_start_time();');
   let override = false;
   let enabled = false;
   return {
@@ -59,16 +74,8 @@ export function cacheController(fixture: Fixture, session: string) {
           enabled = trackIo;
           override = true;
         }
-        const before = startTime();
-        docker('restart', fixture.container);
-        boundedCommand('docker', ['exec', fixture.container, 'sh', '-ec',
-          'until pg_isready -q; do sleep 1; done'], 30_000);
-        const after = startTime();
-        assert.notEqual(after, before, 'Postmaster did not restart');
-        assert.equal(ownerSql(fixture, 'SHOW track_io_timing;'), trackIo ? 'on' : 'off');
-        proof.restarted = true;
-        proof.postmaster = after;
-        execFileSync('sudo', dropCachesArgv, {stdio: 'pipe', timeout: 60_000});
+        Object.assign(proof, restartCold(fixture.container, text => ownerSql(fixture, text), trackIo));
+        dropHostCaches();
         proof.dropped = true;
       } finally {
         record(proof);

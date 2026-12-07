@@ -168,9 +168,10 @@ export async function measure(target: Target, c: Case, engine: 'block' | 'produc
     try {
       return (await withPsql(target, async query => {
         const proof = await query(`${transaction(target, 'production')}
-          SELECT json_build_array(current_user, current_setting('statement_timeout'), current_setting('plan_cache_mode'));
+          SELECT json_build_array(current_user, current_setting('statement_timeout'), current_setting('plan_cache_mode'),
+            current_setting('track_io_timing'));
           ${prepares[engine]}`);
-        assert.deepEqual(JSON.parse(proof), ['fukulow_app', '2s', 'force_generic_plan']);
+        assert.deepEqual(JSON.parse(proof), ['fukulow_app', '2s', 'force_generic_plan', 'on']);
         latch.resolve();
         await go.promise;
         started = performance.now();

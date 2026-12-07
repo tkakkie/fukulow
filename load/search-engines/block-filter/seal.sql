@@ -26,7 +26,8 @@ END $$;
 
 -- The harness has one sealer. Each call commits its blocks with the coverage update.
 -- Message timestamps and sequence numbers are immutable in this experiment.
-CREATE FUNCTION block_filter.seal(o uuid, c uuid, drain boolean) RETURNS TABLE(full_blocks int, partial_blocks int)
+CREATE FUNCTION block_filter.seal(o uuid, c uuid, drain boolean, through_seq bigint DEFAULT 9223372036854775807)
+RETURNS TABLE(full_blocks int, partial_blocks int)
 LANGUAGE plpgsql AS $$
 DECLARE
     covered bigint;
@@ -44,7 +45,8 @@ BEGIN
         WHERE organization_id = o AND channel_id = c), 0) INTO covered;
     hi := covered;
     FOR m IN SELECT seq, created_at, body, octet_length(body) AS bytes
-        FROM public.messages WHERE organization_id = o AND channel_id = c AND seq > covered ORDER BY seq
+        FROM public.messages WHERE organization_id = o AND channel_id = c AND seq > covered AND seq <= through_seq
+        ORDER BY seq
     LOOP
         IF m.bytes > @blockBytes@ THEN RAISE EXCEPTION 'Message exceeds block text budget'; END IF;
         IF cardinality(bodies) > 0 AND bytes + m.bytes > @blockBytes@ THEN

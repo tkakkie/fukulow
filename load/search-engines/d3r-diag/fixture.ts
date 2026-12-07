@@ -57,6 +57,7 @@ export function readFixture(file: string): Fixture {
   return config;
 }
 
+export type OwnerConnection = Pick<Fixture, 'container' | 'database' | 'owner'>;
 export const ownerSql = (fixture: Fixture, text: string, database = fixture.database) =>
   sql(fixture.container, database, text, fixture.owner);
 
@@ -104,7 +105,7 @@ export function verifyFixture(fixture: Fixture, inspect = docker, runSql = sql) 
 export const scopeArray = (fixture: Fixture, scope: FixtureScope) => sqlArray(fixture.channels[scope], 'uuid');
 export const sqlArray = (items: readonly string[], type = 'text') => `ARRAY[${items.map(literal).join(',')}]::${type}[]`;
 
-export function noOtherClients(fixture: Fixture) {
-  return ownerSql(fixture, `SELECT count(*) FROM pg_stat_activity
-    WHERE backend_type='client backend' AND pid <> pg_backend_pid();`) === '0';
+export function noOtherClients(fixture: OwnerConnection) {
+  return sql(fixture.container, fixture.database, `SELECT count(*) FROM pg_stat_activity
+    WHERE backend_type='client backend' AND pid <> pg_backend_pid();`, fixture.owner) === '0';
 }

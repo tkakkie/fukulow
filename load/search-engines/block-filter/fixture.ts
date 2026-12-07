@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { realpath, rm } from 'node:fs/promises';
+import { join } from 'node:path';
 import { buildSteps } from '../../diag-621/w1-fixture/build.ts';
 import { image, withPostgres } from '../../diag-621/w1-fixture/docker.ts';
 import type { Fixture } from '../../diag-621/wal/wal-fixture.ts';
-import { docker, sql } from '../bench.ts';
 import { sqlArray } from '../d3r-diag/fixture.ts';
 import { literal, org } from '../seed.ts';
 import { primary } from './config.ts';
@@ -14,20 +15,20 @@ const readSql = (file: string) => readFileSync(new URL(file, import.meta.url), '
     return String(primary[setting]);
   });
 
-export async function smokeFixture<T>(signal: AbortSignal, action: (fixture: Fixture) => Promise<T>) {
-  return withPostgres(signal, async db => {
-    for (const [, step] of buildSteps({ baseMessages: 260, churnBatches: 10, churnBatchSize: 20, ties: 90 }))
-      await step(db);
-    const host = await db.psql("SELECT btrim(pg_read_file('/etc/hostname'));");
-    assert.match(host, /^[0-9a-f]{12}$/);
-    const container = docker('inspect', '--format', '{{.Name}}', host).slice(1);
-    assert.match(container, /^fukulow-621-w1-/);
-    const database = 'fukulow';
-    const owner = (text: string) => sql(container, database, text, 'fukulow');
-    return action({ container, db: database, owner,
-      psql: async (...statements) => db.psql(statements.join('\n')),
-      logs: async () => docker('logs', container) });
-  });
+export async function withSmokeDump<T>(out: string, signal: AbortSignal, action: (dump: { path: string }) => Promise<T>) {
+  const path = join(await realpath(out), 'smoke.dump');
+  let dumping = false;
+  try {
+    await withPostgres(signal, async db => {
+      for (const [, step] of buildSteps({ baseMessages: 260, churnBatches: 10, churnBatchSize: 20, ties: 90 }))
+        await step(db);
+      dumping = true;
+      await db.dump(path);
+    });
+    return await action({ path });
+  } finally {
+    if (dumping) await rm(path, { force: true });
+  }
 }
 
 export async function install(fixture: Fixture) {
@@ -43,20 +44,22 @@ export async function install(fixture: Fixture) {
   assert.deepEqual(account, ['fukulow_app', false, false, 0]);
   assert.deepEqual(tables, Object.fromEntries(['messages', 'message_search_terms', 'blocks', 'coverage']
     .map(table => [table, [true, true, true]])));
-  // New psql sessions inherit this setting for the latency plans' read times.
-  await fixture.psql('ALTER DATABASE fukulow SET track_io_timing = on;');
+  // The disposable database keeps timing enabled across sessions and restarts.
+  const database = '"' + fixture.db.replaceAll('"', '""') + '"';
+  await fixture.psql(`ALTER DATABASE ${database} SET track_io_timing = on;`);
   const settings = JSON.parse(await fixture.psql(`SELECT json_object_agg(name, setting)
     FROM pg_settings WHERE name IN ('server_version_num', 'jit', 'shared_buffers', 'work_mem',
       'autovacuum', 'max_wal_size', 'track_io_timing', 'full_page_writes', 'wal_compression', 'block_size');`));
   assert.equal(settings.block_size, '8192');
-  return { image, container: fixture.container, account, tables, settings };
+  assert.equal(settings.track_io_timing, 'on');
+  return { image, container: fixture.container, database: fixture.db, account, tables, settings };
 }
 
 export const ownerScope = (organization: string) =>
   `SET ROLE fukulow_app; SET "fukulow.organization_id" = ${literal(organization)};`;
 
-export const seal = (organization: string, channel: string, drain: boolean) =>
-  `SELECT * FROM block_filter.seal(${literal(organization)}, ${literal(channel)}, ${drain});`;
+export const seal = (organization: string, channel: string, drain: boolean, through?: number) =>
+  `SELECT * FROM block_filter.seal(${literal(organization)}, ${literal(channel)}, ${drain}${through === undefined ? '' : ', ' + through});`;
 
 export const inlineFilters = `bool_and(pg_column_size(bits) BETWEEN octet_length(bits) + 1 AND octet_length(bits) + 4
     AND pg_column_size(b) <= current_setting('block_size')::int - 32)
@@ -80,6 +83,25 @@ export async function verifyInlineCap(fixture: Fixture, channel: string) {
   return report;
 }
 
+export async function verifyStoredTerms(fixture: Fixture, channel: string) {
+  await fixture.psql(`BEGIN; ${ownerScope(org(1))}
+    DO $$
+    DECLARE
+      bodies text[] := ARRAY(SELECT md5('block-filter-bit-test/' || i) FROM generate_series(1, 8) i);
+      saved bytea;
+    BEGIN
+      PERFORM block_filter.store('${org(1)}', '${channel}', 1, 8, now(), now(), 256, bodies);
+      SELECT bits INTO STRICT saved FROM block_filter.blocks
+      WHERE organization_id = '${org(1)}' AND channel_id = '${channel}' AND lo_seq = 1;
+      IF EXISTS (
+        SELECT FROM unnest(bodies) body
+        CROSS JOIN LATERAL block_filter.grams(public.fukulow_search_normalize(body)) term
+        WHERE block_filter.maybe(saved, block_filter.hashes(ARRAY[term])) IS DISTINCT FROM true
+      ) THEN RAISE EXCEPTION 'Stored filter rejected an inserted term'; END IF;
+    END $$;
+    ROLLBACK;`);
+}
+
 export async function scopesFrom(fixture: Fixture) {
   const ids = JSON.parse(await fixture.psql(`SELECT json_agg(c.id ORDER BY r.n)
     FROM public.repro_channels r JOIN public.channels c USING(id)
@@ -89,11 +111,14 @@ export async function scopesFrom(fixture: Fixture) {
   return ids;
 }
 
-export async function sealHistory(fixture: Fixture) {
+export async function sealHistory(fixture: Fixture, olderThrough?: number) {
   for (const o of [org(1), org(2)]) {
     const channels = JSON.parse(await fixture.psql(`SELECT json_agg(id ORDER BY id)
       FROM public.channels WHERE organization_id = ${literal(o)};`)) as string[];
-    for (const channel of channels) await fixture.psql(ownerScope(o) + seal(o, channel, false));
+    for (const channel of channels) {
+      const older = olderThrough === undefined ? '' : seal(o, channel, true, olderThrough);
+      await fixture.psql(ownerScope(o) + older + seal(o, channel, false));
+    }
   }
   await fixture.psql('VACUUM (ANALYZE) block_filter.blocks;', 'VACUUM (ANALYZE) block_filter.coverage;');
   const report = JSON.parse(await fixture.psql(`SELECT json_build_object(
@@ -112,26 +137,6 @@ export async function sealHistory(fixture: Fixture) {
     CROSS JOIN LATERAL (SELECT bit_count(bits)::double precision / (octet_length(bits) * 8) AS fill) f;`));
   assert.ok(report.inline && report.maxBodyBytes <= primary.blockBytes && report.maxFilterBytes <= primary.maxFilterBytes);
   return report;
-}
-
-export async function growHistory(fixture: Fixture, messages: number, checkActive: () => void) {
-  await fixture.psql('TRUNCATE public.message_search_terms;', 'CHECKPOINT;');
-  const stride = Number(await fixture.psql('SELECT max(seq) FROM public.messages;'));
-  assert.ok(Number.isSafeInteger(stride) && stride > 0);
-  for (let copy = 1; copy <= 9; copy++) {
-    checkActive();
-    await fixture.psql(`SET session_replication_role = replica;
-      INSERT INTO public.messages
-        (organization_id, id, channel_id, seq, sender, client_message_id, body, created_at, version, send_digest, deleted)
-      SELECT organization_id, md5('block-copy/${copy}/' || id)::uuid, channel_id,
-        seq + ${stride * copy}, sender, md5('block-client/${copy}/' || id)::uuid,
-        body || ' ' || chr(57344 + get_byte(tag, 0)) || chr(57600 + get_byte(tag, 1)),
-        created_at - interval '120 days' * ${copy}, version + ${stride * copy}, send_digest, deleted
-      FROM public.messages CROSS JOIN LATERAL (SELECT sha256(('${copy}/' || id)::bytea) AS tag) s
-      WHERE seq <= ${stride};`);
-  }
-  assert.equal(Number(await fixture.psql('SELECT count(*) FROM public.messages;')), messages * 10);
-  await fixture.psql('VACUUM (ANALYZE) public.messages;');
 }
 
 export const scopedPredicate = (organization: string, channels: string[]) =>
