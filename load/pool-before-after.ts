@@ -80,7 +80,6 @@ if(!diagnostic) {
 }
 const diagnosticSettings={...settings,rates:[settings.rates[0]],drainSeconds:settings.timeoutSeconds+1};
 const diagnosticTags={scope,label:diagnosticLabel,evidence:false};
-const generatorMemoryLimit=`${generatorPlan.budgetMiB}m`;
 const command=(file:string,args:string[],input?:string,env=process.env)=>execFileSync(file,args,{input,env,encoding:'utf8',maxBuffer:64*1024*1024,stdio:['pipe','pipe','pipe']}).trim();
 const B=buildArms.includes('B')?command('git',['rev-parse','--verify',`${bCommit}^{commit}`]):undefined;
 let A:string|undefined;
@@ -176,7 +175,7 @@ try {
     settings:diagnosticSettings,scenarios:cli.stageHooks?diagnosticCells.map(cell=>({...cell,stageHooks:hooked(cell)})):diagnosticCells,
     ...(cli.stageHooks?{stagePatches:selectedStagePatches,stageTelemetryNotes}:{}),...(aMixed?{aMixedStageGaps}:{}),
     poolTimeouts:aMixed?{A:diagnosticTimeoutNotes.A}:diagnosticTimeoutNotes,placement:expectedPlacement,timeBudget,psqlClientImageId,
-    generator:{budgetMiB:generatorPlan.budgetMiB,vuCap:generatorPlan.vuCap,socketOptions:generatorPlan.socketOptions,
+    generator:{budgetMiB:generatorPlan.budgetMiB,vuCap:generatorPlan.vuCap,socketOptions:generatorPlan.socketOptions,memoryOptions:generatorPlan.memoryOptions,
       cells:Object.fromEntries(diagnosticPlans)},
     sampling:'One-second Unix ms samples. The persistent psql sampler reads PostgreSQL activity each tick and shared counters every tenth tick.',
     poolStats:`A emits v3 stats per pool. ${aMixed?'':'B emits no pool_stats. '}Stage readouts add no validity criteria.`,
@@ -436,7 +435,7 @@ try {
       const generatorPlacement=[...(cpuset?['--cpuset-cpus',cpuset]:[]),...(cgroup_parent?['--cgroup-parent',cgroup_parent]:[])];
       // Run as the host user: the 0700 fixture dir is unreadable to k6's default uid on Linux (#519).
       generator=spawn('docker',['run','--name',generatorName,'--network',`${env.LOAD_PROJECT}_default`,...generatorPlan.socketOptions,
-        '--memory',generatorMemoryLimit,'--memory-swap',generatorMemoryLimit,'--user',`${process.getuid!()}:${process.getgid!()}`,
+        ...generatorPlan.memoryOptions,'--user',`${process.getuid!()}:${process.getgid!()}`,
         '-v',`${resolve('.') }:/work:ro`,'-v',`${privateDir}:/fixture:ro`,'-w','/work',
         '-e','BASE_URL=http://app:8080','-e',`POOL_SMOKE=${smoke?'1':'0'}`,'-e',`POOL_SCENARIO=${cell.scenario}`,
         ...(runId?['-e',`POOL_EVIDENCE_ID=${runId}`]:[]),...(fixedPlan?['-e','POOL_FIXED_PLACEMENT=1']:[]),
