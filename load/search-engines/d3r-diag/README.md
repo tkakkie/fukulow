@@ -131,3 +131,43 @@ Values outside the measured range are **NOT DECIDABLE**. Omit the flag to
 record `decision tails not given`. The original
 fixture's 18k data is a separate reference from the clone's 18k level.
 `events.ndjson` retains the raw blocks and `validity.json` records the checks.
+
+## Joint #1394/#1395 design
+
+Use the archived r6 `fixture.json` and `run/queries.json` byte for byte. Rebuild
+churned W1 with the r6 driver through its database setup, including the same
+image, settings, grants, FORCE RLS and `pg_visibility`. Use the reviewed
+checkout and Node 26.13.1. The printed plan freezes the SQL, criteria, census
+and seed-1394 schedule. Budget 4–6 hours including rebuild and checks.
+
+In a disposable PostgreSQL 18 container, run the targeted SQL and verdict
+tests. The container needs a `postgres` superuser and creates a temporary ICU
+database. Remove the container after the tests. Run preflight and timing
+under the Ubuntu launcher with r6 placement, HOST-BUSY, the performance
+governor and the cache-drop helper above. Use a new absolute directory for
+each stage and supply the maintainer's go for this run.
+
+```sh
+joint=load/search-engines/d3r-diag/joint.ts
+node "$joint" --check-plan
+SEARCH_ORACLE_POSTGRES="$test_container" node "$joint" --verify-sql --out "$tests"
+node "$joint" --preflight --fixture "$fixture" --queries "$queries" \
+  --test-report "$tests/status.json" --out "$prep"
+node "$joint" --run --fixture "$fixture" --queries "$queries" \
+  --preflight-report "$prep/status.json" --go "$approval" --out "$run"
+```
+
+The timed run records 642 independently cold P/T blocks. Keep the raw events,
+observations, plan and exactness artifacts. An existing results location is
+always refused, including after failure. V1 remains selected until an arm
+passes every applicable gate. The #689 tests ship with the product PR. To replay a
+completed joint run with those formal results, use a reviewed JSON mapping
+whose `short` and `long` keys map candidate names to `{sqlHash, report}`. Use
+the arm's hash from the frozen plan and a path to that arm's formal verdict
+JSON, relative to the mapping file or absolute. The report records each
+verdict artifact's checksum. Replay only reads artifacts, and only from the
+commit that made the run: another harness is refused.
+
+```sh
+node "$joint" --report --baseline-run "$run" --leak "$mapping" --out "$replay"
+```

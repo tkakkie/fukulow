@@ -4,6 +4,7 @@ import { boundedCommand } from '../bench.ts';
 import type { CensusQuery } from './census.ts';
 import { planFacts, readExplain, type Explain } from './explain.ts';
 import type { Fixture } from './fixture.ts';
+import type { JointCell } from './joint-plan.ts';
 import { type Cell } from './plan.ts';
 import { transaction, withPsql, type Query, type Timeout } from './psql.ts';
 import { delta, statSnapshot, type Stats } from './stats.ts';
@@ -11,7 +12,7 @@ import { rollbackV4, V4SqlError, v4Statement } from './v4.ts';
 import { selectionSql, type Pages } from './variants.ts';
 
 export type Sample = {outcome: 'completed' | 'search_timeout' | '> 60 s'; ms: number | null;
-  wallMs: number; stats: Stats; explain?: Explain; facts?: ReturnType<typeof planFacts>};
+  wallMs: number; stats: Stats; explain?: Explain; facts?: ReturnType<typeof planFacts>; guardElapsedMs?: number};
 
 export function statementResult(output: string, timeout: Timeout, guardFired: boolean) {
   const results = output.split('\n');
@@ -31,7 +32,7 @@ export function statementResult(output: string, timeout: Timeout, guardFired: bo
 }
 
 async function take(query: Query, fixture: Fixture, statement: string, timeout: Timeout, pid: number,
-  explain?: {timing: boolean; standalone?: boolean}, setup = '', v4 = false): Promise<Sample> {
+  explain?: {timing: boolean; standalone?: boolean}, setup = '', v4 = false, recordGuard = false): Promise<Sample> {
   const before = await statSnapshot(query);
   // Block T uses a cancel guard while keeping statement_timeout disabled.
   const begin = transaction(fixture, timeout === 'guard' ? 'none' : timeout);
@@ -44,9 +45,11 @@ async function take(query: Query, fixture: Fixture, statement: string, timeout: 
   const started = performance.now();
   const sql = explain ? `EXPLAIN (ANALYZE, BUFFERS, TIMING ${explain.timing ? 'ON' : 'OFF'}, FORMAT JSON) ${statement}` : statement;
   let guardFired = false;
+  let guardElapsedMs: number | undefined;
   let cancelError: unknown;
   const guard = timeout === 'guard' ? setTimeout(() => {
     guardFired = true;
+    if (recordGuard) guardElapsedMs = performance.now() - started;
     try {
       boundedCommand('docker', ['exec', '-i', fixture.container, 'psql', '-XqAt', '-v', 'ON_ERROR_STOP=1',
         '-U', fixture.owner, '-d', fixture.database], 10_000, `SELECT pg_cancel_backend(${pid});`);
@@ -74,7 +77,8 @@ ${sql};
   await query(outcome === 'completed' ? 'COMMIT;' : 'ROLLBACK;');
   const stats = delta(before, await statSnapshot(query));
   const plan = explain && outcome === 'completed' ? readExplain(body) : undefined;
-  return {outcome, ms, wallMs, stats, explain: plan, facts: plan && planFacts(plan, !!explain?.standalone)};
+  return {outcome, ms, wallMs, stats, explain: plan, facts: plan && planFacts(plan, !!explain?.standalone),
+    ...(guardElapsedMs === undefined ? {} : {guardElapsedMs})};
 }
 
 async function ready(query: Query, io: boolean) {
@@ -87,8 +91,9 @@ async function ready(query: Query, io: boolean) {
   return facts;
 }
 
-export async function runBlock(fixture: Fixture, pages: Pages, cell: Cell, datum: CensusQuery, block: 'P' | 'A' | 'T',
-  warmSelection: boolean, checkBackend: (postmaster: string) => void) {
+export async function runBlock<V extends Cell['variant'] | JointCell['variant']>(fixture: Fixture,
+  pages: Pick<Pages, 'V1'> & Record<V, string>, cell: Pick<Cell, 'p1394'> & {variant: V}, datum: CensusQuery,
+  block: 'P' | 'A' | 'T', warmSelection: boolean, checkBackend: (postmaster: string) => void, joint = false) {
   const measure = async (query: Query) => {
     const {pid, postmaster} = await ready(query, block !== 'P');
     checkBackend(postmaster);
@@ -104,11 +109,11 @@ export async function runBlock(fixture: Fixture, pages: Pages, cell: Cell, datum
     if (block === 'P') {
       for (let n = 0; n < 4; n++) production.push(await take(query, fixture, exec, timeout, pid, undefined, n === 0 ? prep : '', v4));
     } else {
-      cold = await take(query, fixture, exec, timeout, pid, {timing: true}, prep, v4);
+      cold = await take(query, fixture, exec, timeout, pid, {timing: true}, prep, v4, joint);
     }
     if (block === 'T' || block === 'P' && cell.p1394) {
-      for (let n = 0; n < 3; n++) warmOff.push(await take(query, fixture, exec, timeout, pid, {timing: false}, '', v4));
-      warmOn = await take(query, fixture, exec, timeout, pid, {timing: true}, '', v4);
+      for (let n = 0; n < 3; n++) warmOff.push(await take(query, fixture, exec, timeout, pid, {timing: false}, '', v4, joint));
+      if (block === 'T' || !joint) warmOn = await take(query, fixture, exec, timeout, pid, {timing: true}, '', v4, joint);
     }
     const prepared = await preparedFacts(query);
     if (block === 'A' && warmSelection) {

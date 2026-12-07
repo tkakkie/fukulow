@@ -4,6 +4,7 @@ import type { Counters } from './fixture.ts';
 export type ExplainNode = {
   'Node Type': string; 'Index Name'?: string; 'Index Cond'?: string; 'Relation Name'?: string; Alias?: string;
   'Subplan Name'?: string; 'Parent Relationship'?: string; 'CTE Name'?: string; 'Actual Total Time'?: number;
+  'Sort Key'?: string[];
   'Actual Rows': number; 'Actual Loops': number; 'Rows Removed by Filter'?: number;
   'Heap Fetches'?: number; 'Shared Hit Blocks'?: number; 'Shared Read Blocks'?: number;
   'I/O Read Time'?: number; 'Shared I/O Read Time'?: number; Plans?: ExplainNode[];
@@ -69,7 +70,7 @@ export function planFacts(explain: Explain, standalone = false) {
     const rows = Math.round(node['Actual Rows'] * loops);
     const index = node['Index Name'] ?? '';
     const selection = standalone || inherited === 'selection' || ['CTE driving', 'CTE ranked', 'CTE running'].includes(subplan);
-    const termIndex = index === lookup && type === 'Index Only Scan';
+    const termIndex = index === lookup && type === 'Index Only Scan' && !/^absence_term(?:_\d+)?$/.test(alias ?? '');
     const message = node['Relation Name'] === 'messages' && type === 'Index Scan';
     const component: Component = selection ? 'selection'
       : subplan === 'CTE other_terms' || inherited === 'probeList' ? 'probeList'
