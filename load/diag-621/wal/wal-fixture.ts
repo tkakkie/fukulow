@@ -9,7 +9,8 @@ import { sleep } from '../../slice5/stack.ts';
 import type { FixtureDump } from './wal-inputs.ts';
 
 const db = 'fixture';
-export type RestoreOptions = { dump: FixtureDump; image: string; verify: VerifyPlacement; checkActive: () => void; run: RunChild };
+export type RestoreOptions = { dump: Pick<FixtureDump, 'path'>; image: string; verify: VerifyPlacement | undefined;
+  checkActive: () => void; run: RunChild };
 export type Fixture = { container: string; db: string; owner: (sql: string) => string;
   psql: (...statements: string[]) => Promise<string>; logs: () => Promise<string> };
 
@@ -29,12 +30,13 @@ export async function withWalFixture<T>(options: RestoreOptions, action: (fixtur
   try {
     docker('volume', 'create', '--label', label, volume);
     boundedCommand('docker', ['run', '-d', '--pull=never', '--name', container, '--label', label, '--shm-size=1g',
-      '--network=none', ...containerCpuArgs('server'), '--mount', `type=volume,source=${volume},target=/var/lib/postgresql`,
+      '--network=none', ...(options.verify ? containerCpuArgs('server') : []),
+      '--mount', `type=volume,source=${volume},target=/var/lib/postgresql`,
       '--mount', `type=bind,"source=${dump.replaceAll('"', '""')}",target=/fixture.dump,readonly`,
       '-e', 'POSTGRES_USER=fukulow', '-e', `POSTGRES_DB=${db}`, '-e', 'POSTGRES_PASSWORD', options.image,
       ...postgresArguments, '-c', 'autovacuum=off'],
     timeouts.docker, undefined, { ...process.env, POSTGRES_PASSWORD: randomUUID() });
-    options.verify(container, 'server');
+    options.verify?.(container, 'server');
     if (docker('inspect', '--format', '{{.Image}}', container) !== options.image)
       throw new Error('Restored fixture PostgreSQL image differs from the R pin');
     let ready = false;
