@@ -8,7 +8,7 @@ license = "MIT OR Apache-2.0"
 [workspace]
 
 [dependencies]
-serde_json = "=1.0.154"
+serde_json = "=1.0.157"
 
 [target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
 # Exposes the safe perf_event_open, grouped read and event ID APIs for a configurable leader.
