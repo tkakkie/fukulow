@@ -145,13 +145,15 @@
         closeOpenEl()
         const opener = openerEl
         openerEl = null
+        // An unmount before the restore runs can make the prop unreadable.
+        const closingFallback = returnFocusFallback
         const restore = { opener }
         pendingRestore = restore
         void tick().then(() => {
           if (openEl || pendingRestore !== restore) return
           pendingRestore = null
           if (isFocusLost()) {
-            restoreFocusAfterDialogClose(opener, returnFocusFallback)
+            restoreFocusAfterDialogClose(opener, returnFocusFallback ?? closingFallback)
           }
         })
       }
