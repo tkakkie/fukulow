@@ -6,9 +6,9 @@ import { directRls, directRlsExpected, verifyRls } from '../d3r/rls.ts';
 import { appSessionSettings } from '../manifest.ts';
 import { backgroundSql, finishSequencesSql, foreignMessageCount, hit, slotIds, slotScope, slotsSql, visible, type ArmFixture } from './arms.ts';
 import { queries, type Design } from './design.ts';
+import type { database } from './cluster.ts';
 
 export type SyncSql = (text: string) => string;
-export type Database = {owner: SyncSql; app: SyncSql};
 
 function fillTerms(app: SyncSql, engine: string, from: ReadonlyArray<readonly [number, string]>) {
   for (const [o, cursor] of from) {
@@ -26,7 +26,7 @@ COMMIT;`);
   }
 }
 
-export async function seedArm({owner, app}: Database, engine: string, arm: ArmFixture, design: Design) {
+export async function seedArm({owner, app, ownerSession}: ReturnType<typeof database>, engine: string, arm: ArmFixture, design: Design) {
   owner(backgroundSql(arm, design));
   if (!arm.afterVacuum) owner(slotsSql(arm, design));
   owner(finishSequencesSql());
@@ -41,7 +41,7 @@ export async function seedArm({owner, app}: Database, engine: string, arm: ArmFi
   }
   const messages = design.messages + (arm.extraForeignMessages ?? 0);
   const termRows = Number(owner('SELECT count(*) FROM public.message_search_terms;'));
-  const termEvidence = await verifyTerms(async text => owner(text), messages, termRows);
+  const termEvidence = await ownerSession(sql => verifyTerms(sql, messages, termRows));
   assert.ok(termsMatch(termEvidence, messages, termRows), 'Term backfill disagrees with Message terms');
   return {vacuumAnalyze: true, slotsInsertedAfterVacuum: Boolean(arm.afterVacuum), termEvidence, termRows};
 }

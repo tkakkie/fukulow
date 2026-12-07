@@ -22,7 +22,7 @@ function rlsRecord(unforced?: string) {
 function backfillRecord(messages: number) {
   const termRows = messages * 4;
   return {durationMs: 1, walBytes: 1000, tableBytes: 2000, termRows, inserted: termRows,
-    indexes: {message_search_terms_lookup: 3000, message_search_terms_maintenance: 1000},
+    indexes: {message_search_terms_lookup: 3000},
     verification: {checked: messages, expectedTermRows: termRows, mismatches: 0, equal: true, durationMs: 1}};
 }
 

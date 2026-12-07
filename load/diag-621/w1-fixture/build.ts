@@ -28,7 +28,8 @@ export function buildSteps(size: ReturnType<typeof fixtureSize>) {
     [`Load ${size.baseMessages} base Messages and the other-Organization Message`, ({ psql }) =>
       psql(loadSql('10-base-messages.sql'), { variables: { base_rows: size.baseMessages } })],
     ['Backfill base terms in 8 partitions, rebuild both indexes, then VACUUM (ANALYZE)', async ({ psql }) => {
-      await psql(`DROP INDEX message_search_terms_lookup; DROP INDEX message_search_terms_maintenance;
+      // The WAL comparison needs the indexed baseline even when checkout migrations already dropped it.
+      await psql(`DROP INDEX message_search_terms_lookup; DROP INDEX IF EXISTS message_search_terms_maintenance;
         ALTER TABLE message_search_terms SET (autovacuum_enabled = false);`, { transaction: true });
       const backfill = loadSql('20-base-terms.sql');
       await Promise.all(Array.from({ length: 8 }, (_, partition) => psql(backfill, { variables: { partition } })));

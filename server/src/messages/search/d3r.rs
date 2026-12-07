@@ -3,7 +3,7 @@ use ring::aead::LessSafeKey;
 
 const PAGE_SQL: &str = include_str!("page.sql");
 #[cfg(test)]
-const EDIT_TERMS_SQL: &str = include_str!("edit_terms.sql");
+pub(in crate::messages) const EDIT_TERMS_SQL: &str = include_str!("edit_terms.sql");
 const DRIVING_CANDIDATE_LIMIT: usize = 8;
 
 pub(in crate::messages) fn driving_candidates<'a>(
@@ -172,24 +172,60 @@ impl D3rEngine {
 
     #[cfg(test)]
     pub(super) async fn index_edit(
-        tx: &mut commit::Transaction,
+        mut tx: commit::Transaction,
         organization: Uuid,
-        message: &Message,
-        terms: &extractor::Terms,
-    ) -> Result<EditTermCounts, sqlx::Error> {
-        let (deleted, inserted, unchanged) = sqlx::query_as(EDIT_TERMS_SQL)
-            .bind(organization)
-            .bind(message.channel_id)
-            .bind(&message.created_at)
-            .bind(message.id)
-            .bind(terms.iter().collect::<Vec<_>>())
-            .fetch_one(tx.connection()?)
-            .await?;
-        Ok(EditTermCounts {
-            deleted,
-            inserted,
-            unchanged,
-        })
+        message: Uuid,
+        new_body: &str,
+    ) -> Result<(commit::Transaction, EditTermCounts), crate::database::InternalError> {
+        use crate::database::InternalError;
+
+        let (channel, created_at, old_body): (Uuid, String, String) = sqlx::query_as(
+            "SELECT channel_id, created_at::text, body FROM messages
+             WHERE organization_id=$1 AND id=$2 AND NOT deleted FOR UPDATE",
+        )
+        .bind(organization)
+        .bind(message)
+        .fetch_one(tx.connection_mut()?)
+        .await?;
+        let extract = |body| {
+            let normalized =
+                extractor::normalize(body, || false).ok_or(InternalError::Invariant)?;
+            extractor::Terms::new(normalized, || false).ok_or(InternalError::Invariant)
+        };
+        let old_terms = extract(&old_body)?;
+        let new_terms = extract(new_body)?;
+
+        sqlx::query(
+            "UPDATE messages SET body=$3, version=version+1 WHERE organization_id=$1 AND id=$2",
+        )
+        .bind(organization)
+        .bind(message)
+        .bind(new_body)
+        .execute(tx.connection_mut()?)
+        .await?;
+
+        let (deleted, inserted, unchanged, expected_deleted) =
+            sqlx::query_as::<_, (i64, i64, i64, i64)>(EDIT_TERMS_SQL)
+                .bind(organization)
+                .bind(channel)
+                .bind(created_at)
+                .bind(message)
+                .bind(old_terms.iter().collect::<Vec<_>>())
+                .bind(new_terms.iter().collect::<Vec<_>>())
+                .fetch_one(tx.connection_mut()?)
+                .await?;
+        if deleted != expected_deleted {
+            tx.rollback().await?;
+            return Err(InternalError::Invariant);
+        }
+        Ok((
+            tx,
+            EditTermCounts {
+                deleted,
+                inserted,
+                unchanged,
+            },
+        ))
     }
 
     #[cfg(test)]
