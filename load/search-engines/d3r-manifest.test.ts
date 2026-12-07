@@ -165,8 +165,30 @@ function pinnedV40(): ReturnType<typeof loadManifest>['frozen'] {
   return doc.frozen;
 }
 
-test('v41 records the auth split with v40 run conditions', () => {
+function pinnedV41(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('./manifest-v41.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '5b8e5f91239ba91802bc68f4b77069812077cf8cfd8f0acbde31f73f636e92a8');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+test('v42 records the auth handler split with v41 run conditions', () => {
   const {version, date, sourceHashes, ...conditions} = loadManifest().frozen;
+  const {version: previousVersion, date: previousDate, sourceHashes: previousSources, ...previousConditions} = pinnedV41();
+  assert.equal(version, previousVersion + 1);
+  assert.equal(date, previousDate);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path),
+    [...previousSources.map(source => source.path), sources.authIdentity].sort());
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r/manifest.ts', 'load/search-engines/d3r/path.ts', sources.auth,
+      sources.authError, sources.authIdentity]);
+});
+
+test('v41 records the auth split with v40 run conditions', () => {
+  const {version, date, sourceHashes, ...conditions} = pinnedV41();
   const {version: previousVersion, date: previousDate, sourceHashes: previousSources, ...previousConditions} = pinnedV40();
   assert.equal(version, previousVersion + 1);
   assert.deepEqual([previousDate, date], ['2026-12-07', '2026-12-08']);

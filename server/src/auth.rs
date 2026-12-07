@@ -1,14 +1,14 @@
 #[cfg(test)]
-use axum::extract::Request;
+use axum::extract::{ConnectInfo, Request};
 use axum::{
     Json,
-    extract::{ConnectInfo, FromRequestParts, Path, State},
-    http::{HeaderMap, StatusCode, header, request::Parts},
+    extract::{FromRequestParts, Path, State},
+    http::{StatusCode, header, request::Parts},
     response::{IntoResponse, Response},
 };
-use rand::{TryRng, rngs::SysRng};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+#[cfg(test)]
 use subtle::ConstantTimeEq;
 use utoipa::ToSchema;
 use uuid::Uuid;
@@ -25,457 +25,56 @@ mod cleanup;
 mod credential;
 #[cfg(test)]
 mod credential_tests;
+mod entropy;
 mod error;
+mod identity;
 mod input;
 #[cfg(test)]
 mod internal_error_tests;
 pub mod invites;
+mod me;
 pub mod members;
 mod password;
 pub mod security;
 #[cfg(test)]
 mod text_input_tests;
-use password::{PasswordWorkers, check_password, hash_password};
+#[cfg(test)]
+use password::check_password;
+use password::{PasswordWorkers, hash_password};
 mod session;
-pub(crate) use session::report_session_check_failure;
+mod setup;
+mod sign_in;
+mod sign_out;
 mod throttle;
 pub use api_json::ApiJson;
 pub use cleanup::SessionCleanup;
 #[cfg(test)]
 use credential::cookie_name;
-use credential::{COOKIE, SECURE_COOKIE, clear_legacy_cookie, cookie, credential_hash};
-pub(crate) use error::ApiErrorDetail;
+use credential::{COOKIE, SECURE_COOKIE, credential_hash};
+use entropy::fill_random;
 pub use error::{ApiError, ErrorBody};
+pub(crate) use error::{ApiErrorDetail, RetryAfterSeconds};
+pub(crate) use identity::ALL_ROLES;
+pub use identity::{Account, AccountIdentity, Identity, Member, Organization, Role};
 use input::email;
 pub(crate) use input::validate_text;
+pub(crate) use me::{__path_me, __path_organization_me};
+pub use me::{me, organization_me};
+pub(crate) use session::report_session_check_failure;
 pub use session::{SessionChanges, SubscriptionRecheck, SubscriptionScope};
+pub(crate) use setup::{__path_setup, __path_setup_status};
+pub use setup::{SetupRequest, SetupStatus, setup, setup_status};
+#[cfg(test)]
+use setup::{setup_with_hash, setup_with_workers};
+pub(crate) use sign_in::{__path_native_sign_in, __path_sign_in};
+pub use sign_in::{NativeSessionResponse, SessionResponse, SignInRequest, native_sign_in, sign_in};
+#[cfg(test)]
+use sign_in::{sign_in_with_entropy, web_sign_in_with_entropy};
+pub(crate) use sign_out::__path_sign_out;
+pub use sign_out::sign_out;
 pub use throttle::{AccountSecurityThrottle, SignInThrottle};
 
 static PASSWORD_WORKERS: PasswordWorkers = PasswordWorkers::new();
-
-const SESSION_SECONDS: u32 = 30 * 24 * 60 * 60;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema, sqlx::Type)]
-#[serde(rename_all = "lowercase")]
-#[sqlx(type_name = "text", rename_all = "lowercase")]
-pub enum Role {
-    Owner,
-    Admin,
-    Member,
-    Guest,
-}
-
-pub(crate) const ALL_ROLES: [Role; 4] = [Role::Owner, Role::Admin, Role::Member, Role::Guest];
-
-#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
-pub struct Organization {
-    pub organization_id: Uuid,
-    pub name: String,
-    pub capabilities: OrganizationCapabilities,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
-pub struct Member {
-    pub id: Uuid,
-    pub name: String,
-    pub role: Role,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
-pub struct Identity {
-    pub organization: Organization,
-    pub member: Member,
-}
-
-#[derive(Debug, Serialize, Deserialize, ToSchema)]
-pub struct Account {
-    pub id: Uuid,
-    pub email: String,
-}
-
-#[derive(Debug, Serialize, Deserialize, ToSchema)]
-pub struct AccountIdentity {
-    pub account: Account,
-    pub organizations: Vec<Organization>,
-}
-
-#[derive(Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct SetupRequest {
-    /// Must match the server's required FUKULOW_SETUP_TOKEN.
-    // Preserve generic 401 responses for absent/null tokens after body extraction.
-    #[schema(format = Password, required = true, nullable = false)]
-    pub setup_token: Option<String>,
-    #[schema(min_length = 1, max_length = 200)]
-    pub organization_name: String,
-    #[schema(min_length = 1, max_length = 200)]
-    pub name: String,
-    #[schema(max_length = 254)]
-    pub email: String,
-    /// At least 12 characters, at most 1024 UTF-8 bytes.
-    #[schema(min_length = 12, max_length = 1024, format = Password)]
-    pub password: String,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct SetupStatus {
-    pub setup_required: bool,
-}
-
-#[derive(Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct SignInRequest {
-    pub email: String,
-    #[schema(max_length = 1024, format = Password)]
-    pub password: String,
-}
-
-#[derive(Serialize, Deserialize, ToSchema)]
-pub struct SessionResponse {
-    pub identity: AccountIdentity,
-    pub expires_in: u32,
-}
-
-#[derive(Serialize, Deserialize, ToSchema)]
-pub struct NativeSessionResponse {
-    pub identity: AccountIdentity,
-    /// Opaque bearer credential. Store securely; returned only on native sign-in.
-    pub token: String,
-    pub expires_in: u32,
-}
-
-impl IntoResponse for NativeSessionResponse {
-    fn into_response(self) -> Response {
-        ([(header::CACHE_CONTROL, "no-store")], Json(self)).into_response()
-    }
-}
-
-// Global bootstrap is a tenant-scope exception: RLS hides other Organizations,
-// so a SECURITY DEFINER function exposes only whether any exists (#314).
-async fn organization_exists(connection: &mut sqlx::PgConnection) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar("SELECT NOT fukulow_setup_required()")
-        .fetch_one(connection)
-        .await
-}
-
-/// Report whether the first organization still needs to be created.
-/// Accessible without authentication or a setup token; reveals only setup_required.
-#[utoipa::path(get, path = "/api/v1/setup", security(),
-    responses((status = 200, description = "Whether the first Organization still needs to be created", body = SetupStatus,
-        headers(("Cache-Control" = String, description = "no-store"))),
-    (status = 500, description = "Database failure while checking whether an Organization exists", body = ErrorBody)))]
-pub async fn setup_status(State(state): State<AppState>) -> Result<Response, ApiError> {
-    authorization::require(Actor::Anonymous, Action::Public, Resource::Global)?;
-    let setup_required =
-        !organization_exists(&mut *crate::database::acquire(&state.pool).await?).await?;
-    Ok((
-        [(header::CACHE_CONTROL, "no-store")],
-        Json(SetupStatus { setup_required }),
-    )
-        .into_response())
-}
-
-/// Create the first organization and Owner.
-///
-/// Body extraction precedes setup-token verification: malformed JSON or invalid field
-/// types return 400, oversized bodies return 413, and unsupported content types return
-/// 415 even when the setup token is missing or invalid. After extraction, the token is
-/// checked before semantic input validation, password hashing, or database access.
-#[utoipa::path(post, path = "/api/v1/setup", request_body = SetupRequest,
-    responses((status = 201, description = "Created the first Organization and Owner; returns their identity", body = Identity),
-    (status = 400, description = "Invalid JSON, fields, or input; body extraction precedes setup-token verification", body = ErrorBody),
-    (status = 401, description = "Missing or invalid setup token after successful body extraction", body = ErrorBody),
-    (status = 409, description = "Setup already completed", body = ErrorBody),
-    (status = 413, description = "Request body too large", body = ErrorBody),
-    (status = 415, description = "Expected application/json", body = ErrorBody),
-    (status = 500, description = "Database or password hashing failure while creating the first Organization and Owner", body = ErrorBody),
-    (status = 503, description = "Argon2 queue is full or the one second admission wait expired; password admission unavailable; no setup writes", body = ErrorBody)))]
-pub async fn setup(
-    State(state): State<AppState>,
-    ApiJson(input): ApiJson<SetupRequest>,
-) -> Result<Response, ApiError> {
-    setup_with_workers(state, input, &PASSWORD_WORKERS).await
-}
-
-async fn setup_with_workers(
-    state: AppState,
-    input: SetupRequest,
-    workers: &'static PasswordWorkers,
-) -> Result<Response, ApiError> {
-    setup_with_hash(state, input, |password| hash_password(password, workers)).await
-}
-
-async fn setup_with_hash<Hash: std::future::Future<Output = Result<String, ApiError>>>(
-    state: AppState,
-    input: SetupRequest,
-    hash_password: impl FnOnce(String) -> Hash,
-) -> Result<Response, ApiError> {
-    authorization::require(Actor::Anonymous, Action::Public, Resource::Global)?;
-    let supplied = input
-        .setup_token
-        .as_deref()
-        .ok_or_else(ApiError::unauthorized)?;
-    // Compare fixed-size digests so equality never exits on token length or prefix.
-    if !bool::from(
-        Sha256::digest(state.setup_token.as_bytes()).ct_eq(&Sha256::digest(supplied.as_bytes())),
-    ) {
-        return Err(ApiError::unauthorized());
-    }
-    let email = email(&input.email)?;
-    validate_text(&input.organization_name)?;
-    validate_text(&input.name)?;
-    let organization_name = input.organization_name.trim();
-    let name = input.name.trim();
-    if organization_name.is_empty()
-        || organization_name.chars().count() > 200
-        || name.is_empty()
-        || name.chars().count() > 200
-        || input.password.chars().count() < 12
-        || input.password.len() > 1024
-    {
-        return Err(ApiError::bad_request());
-    }
-    // Global bootstrap fast path: completed setup never consumes password workers
-    // or takes the setup lock. The transactional check below still closes the race.
-    if organization_exists(&mut *crate::database::acquire(&state.pool).await?).await? {
-        return Err(ApiError(
-            StatusCode::CONFLICT,
-            "setup already completed",
-            None,
-        ));
-    }
-    let password_hash = hash_password(input.password).await?;
-    let organization_id = Uuid::new_v4();
-    let id = crate::database::organization(&state.pool, organization_id, async |tx: &mut sqlx::PgConnection| {
-        // Global bootstrap is a tenant-scope exception. The table lock also
-        // serializes setup across processes and concurrent first requests.
-        sqlx::query("LOCK TABLE organizations IN EXCLUSIVE MODE")
-            .execute(&mut *tx)
-            .await?;
-        if organization_exists(&mut *tx).await? {
-            return Err(ApiError(
-                StatusCode::CONFLICT,
-                "setup already completed",
-                None,
-            ));
-        }
-        let id = Uuid::new_v4();
-        sqlx::query("INSERT INTO organizations (organization_id, name) VALUES ($1, $2)")
-            .bind(organization_id)
-            .bind(organization_name)
-            .execute(&mut *tx)
-            .await?;
-        let account_id = Uuid::new_v4();
-        sqlx::query("INSERT INTO accounts (id, email, password_hash) VALUES ($1, $2, $3)")
-            .bind(account_id)
-            .bind(&email)
-            .bind(password_hash)
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query("INSERT INTO users (organization_id, id, account_id, name, role) VALUES ($1, $2, $3, $4, 'owner')")
-            .bind(organization_id).bind(id).bind(account_id).bind(name).execute(&mut *tx).await?;
-        Ok::<_, ApiError>(id)
-    }).await?;
-    Ok((
-        StatusCode::CREATED,
-        [(header::CACHE_CONTROL, "no-store")],
-        Json(Identity {
-            organization: Organization {
-                organization_id,
-                name: organization_name.into(),
-                capabilities: OrganizationCapabilities::for_member(organization_id, Role::Owner),
-            },
-            member: Member {
-                id,
-                name: name.into(),
-                role: Role::Owner,
-            },
-        }),
-    )
-        .into_response())
-}
-
-pub(crate) struct RetryAfterSeconds;
-
-impl utoipa::PartialSchema for RetryAfterSeconds {
-    fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
-        use utoipa::openapi::schema::{KnownFormat, Object, SchemaFormat, Type};
-
-        Object::builder()
-            .schema_type(Type::Integer)
-            .format(Some(SchemaFormat::KnownFormat(KnownFormat::Int64)))
-            .minimum(Some(1.0))
-            .build()
-            .into()
-    }
-}
-
-impl ToSchema for RetryAfterSeconds {}
-
-#[utoipa::path(post, path = "/api/v1/session", request_body = SignInRequest,
-    responses((status = 200, description = "Signed in for the web; returns only identity and expiry and sets the session cookie", body = SessionResponse, headers(("Set-Cookie" = String, description = "__Host-fukulow_session; Secure; HttpOnly; SameSite=Strict; Path=/; no Domain. Local HTTP uses fukulow_session. Legacy cookie expired on HTTPS"))),
-    (status = 400, description = "Invalid sign-in JSON, fields, email or password length", body = ErrorBody),
-    (status = 401, description = "Email or password does not match an Account", body = ErrorBody),
-    (status = 413, description = "Request body too large", body = ErrorBody),
-    (status = 415, description = "Expected application/json", body = ErrorBody),
-    (status = 429, description = "Too many failed or in-flight sign-in attempts", body = ErrorBody,
-        headers(("Retry-After" = inline(RetryAfterSeconds), description = "Seconds until retry; at least 1"))),
-    (status = 500, description = "Database, password verification, or credential generation failure while signing in", body = ErrorBody),
-    (status = 503, description = "Argon2 queue is full or the one second admission wait expired; password admission unavailable; no Account Session created", body = ErrorBody)))]
-pub async fn sign_in(
-    State(state): State<AppState>,
-    peer: ConnectInfo<std::net::SocketAddr>,
-    headers: HeaderMap,
-    ApiJson(input): ApiJson<SignInRequest>,
-) -> Result<Response, ApiError> {
-    web_sign_in_with_entropy(state, peer, headers, input, &PASSWORD_WORKERS, fill_random).await
-}
-
-async fn web_sign_in_with_entropy(
-    state: AppState,
-    peer: ConnectInfo<std::net::SocketAddr>,
-    headers: HeaderMap,
-    input: SignInRequest,
-    workers: &'static PasswordWorkers,
-    entropy: impl FnOnce(&mut [u8]) -> Result<(), ApiError>,
-) -> Result<Response, ApiError> {
-    let session =
-        sign_in_with_entropy(state.clone(), peer, headers, input, workers, entropy).await?;
-    let mut response = (
-        [
-            (
-                header::SET_COOKIE,
-                cookie(&state, &session.token, SESSION_SECONDS),
-            ),
-            (header::CACHE_CONTROL, "no-store".into()),
-        ],
-        Json(SessionResponse {
-            identity: session.identity,
-            expires_in: session.expires_in,
-        }),
-    )
-        .into_response();
-    clear_legacy_cookie(&state, &mut response);
-    Ok(response)
-}
-
-#[utoipa::path(post, path = "/api/v1/native/session", request_body = SignInRequest,
-    responses((status = 200, description = "Signed in for a native client; returns identity, bearer token and expiry without setting cookies", body = NativeSessionResponse),
-    (status = 400, description = "Invalid sign-in JSON, fields, email or password length", body = ErrorBody),
-    (status = 401, description = "Email or password does not match an Account", body = ErrorBody),
-    (status = 413, description = "Request body too large", body = ErrorBody),
-    (status = 415, description = "Expected application/json", body = ErrorBody),
-    (status = 429, description = "Too many failed or in-flight sign-in attempts; budget shared with web sign-in", body = ErrorBody,
-        headers(("Retry-After" = inline(RetryAfterSeconds), description = "Seconds until retry; at least 1"))),
-    (status = 500, description = "Database, password verification, or credential generation failure while signing in", body = ErrorBody),
-    (status = 503, description = "Argon2 queue is full or the one second admission wait expired; password admission unavailable; no Account Session created", body = ErrorBody)))]
-pub async fn native_sign_in(
-    State(state): State<AppState>,
-    peer: ConnectInfo<std::net::SocketAddr>,
-    headers: HeaderMap,
-    ApiJson(input): ApiJson<SignInRequest>,
-) -> Result<Response, ApiError> {
-    sign_in_with_workers(state, peer, headers, input, &PASSWORD_WORKERS)
-        .await
-        .map(IntoResponse::into_response)
-}
-
-async fn sign_in_with_workers(
-    state: AppState,
-    peer: ConnectInfo<std::net::SocketAddr>,
-    headers: HeaderMap,
-    input: SignInRequest,
-    workers: &'static PasswordWorkers,
-) -> Result<NativeSessionResponse, ApiError> {
-    sign_in_with_entropy(state, peer, headers, input, workers, fill_random).await
-}
-
-async fn sign_in_with_entropy(
-    state: AppState,
-    peer: ConnectInfo<std::net::SocketAddr>,
-    headers: HeaderMap,
-    input: SignInRequest,
-    workers: &'static PasswordWorkers,
-    entropy: impl FnOnce(&mut [u8]) -> Result<(), ApiError>,
-) -> Result<NativeSessionResponse, ApiError> {
-    authorization::require(Actor::Anonymous, Action::Public, Resource::Global)?;
-    let email = email(&input.email)?;
-    if input.password.is_empty() || input.password.len() > 1024 {
-        return Err(ApiError::bad_request());
-    }
-    let ip = state.sign_in_throttle.client_ip(peer, &headers);
-    let mut attempt = state
-        .sign_in_throttle
-        .begin(ip)
-        .map_err(ApiError::throttled)?;
-    attempt
-        .account(email.clone())
-        .map_err(ApiError::throttled)?;
-    // Admission covers lookup too, so overload does not turn into a DB flood.
-    let permit = workers.acquire().await?;
-    let (user_id, token) = {
-        let mut checkout = crate::database::acquire(&state.pool).await?;
-        let mut tx = sqlx::Connection::begin(&mut *checkout).await?;
-        let stored = sqlx::query_as::<_, (Uuid, String)>(
-            "SELECT id, password_hash FROM accounts WHERE email = $1 FOR UPDATE",
-        )
-        .bind(email)
-        .fetch_optional(&mut *tx)
-        .await?;
-        let (user_id, password_hash) = stored.unzip();
-        if !check_password(input.password, password_hash, attempt, permit).await? {
-            return Err(ApiError::unauthorized());
-        }
-        let user_id = user_id.ok_or_else(ApiError::unauthorized)?;
-        let mut random = [0u8; 32];
-        entropy(&mut random)?;
-        let secret: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
-        let token = secret;
-        let token_hash = Sha256::digest(token.as_bytes()).to_vec();
-        sqlx::query("INSERT INTO account_sessions (token_hash, account_id) VALUES ($1, $2)")
-            .bind(&token_hash)
-            .bind(user_id)
-            .execute(&mut *tx)
-            .await?;
-        tx.commit().await?;
-        (user_id, token)
-    };
-    let identity = account_identity(&state.pool, user_id).await?;
-    state.session_cleanup.trigger(&state.pool);
-    Ok(NativeSessionResponse {
-        identity,
-        token,
-        expires_in: SESSION_SECONDS,
-    })
-}
-
-fn fill_random(bytes: &mut [u8]) -> Result<(), ApiError> {
-    SysRng
-        .try_fill_bytes(bytes)
-        .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "internal error", None))
-}
-
-async fn account_identity(
-    pool: &sqlx::PgPool,
-    account_id: Uuid,
-) -> Result<AccountIdentity, ApiError> {
-    crate::database::account_read_only(pool, account_id, async |tx: &mut sqlx::PgConnection| {
-        let email = sqlx::query_scalar("SELECT email FROM accounts WHERE id = $1")
-            .bind(account_id)
-            .fetch_one(&mut *tx)
-            .await?;
-        let organizations = sqlx::query_as::<_, (Uuid, String, Role)>(
-            "SELECT o.organization_id, o.name, u.role FROM organizations o JOIN users u USING (organization_id) WHERE u.account_id = $1 AND u.deactivated_at IS NULL ORDER BY o.organization_id"
-        ).bind(account_id).fetch_all(&mut *tx).await?.into_iter().map(|(organization_id,name,role)|Organization{organization_id,name,capabilities: OrganizationCapabilities::for_member(organization_id,role)}).collect();
-        Ok(AccountIdentity {
-            account: Account {
-                id: account_id,
-                email,
-            },
-            organizations,
-        })
-    }).await
-}
 
 pub struct AccountAuth {
     account_id: Uuid,
@@ -744,75 +343,6 @@ pub(crate) async fn set_member_active_for_test(
 ) {
     sqlx::query("UPDATE users SET deactivated_at=CASE WHEN $3 THEN NULL ELSE now() END WHERE organization_id=$1 AND id=$2")
         .bind(organization).bind(member).bind(active).execute(pool).await.unwrap();
-}
-
-#[utoipa::path(get, path = "/api/v1/me", security(("cookie" = []), ("bearer" = [])),
-    responses((status = 200, description = "Current Account and active Organizations", body = AccountIdentity),
-    (status = 401, description = "Missing, invalid, expired, or revoked Account Session credential", body = ErrorBody),
-    (status = 500, description = "Database failure while resolving the session identity", body = ErrorBody)))]
-pub async fn me(State(state): State<AppState>, auth: AccountAuth) -> Result<Response, ApiError> {
-    authorization::require(Actor::Account, Action::Account, Resource::Global)?;
-    Ok((
-        [(header::CACHE_CONTROL, "no-store")],
-        Json(account_identity(&state.pool, auth.account_id).await?),
-    )
-        .into_response())
-}
-
-#[utoipa::path(get, path = "/api/v1/orgs/{org}/me", params(("org" = Uuid, Path, description = "Organization id")), security(("cookie" = []), ("bearer" = [])),
- responses((status=200, description="Active Member in this Organization",body=Identity),
- (status=400,description="Malformed Organization id",body=ErrorBody),
- (status=401,description="Account Session ended",body=ErrorBody),
- (status=404,description="Non-Member, unknown Organization or deactivated Member: organization_unavailable",body=ErrorBody),
- (status=500,description="Database failure",body=ErrorBody)))]
-pub async fn organization_me(auth: Auth) -> Result<Response, ApiError> {
-    auth.require(Action::ReadOrganization)?;
-    Ok(([(header::CACHE_CONTROL, "no-store")], Json(auth.identity)).into_response())
-}
-
-#[utoipa::path(delete, path = "/api/v1/session", security(("cookie" = []), ("bearer" = [])),
-    responses((status = 204, description = "Session revoked and cookie cleared", headers(("Set-Cookie" = String))),
-    (status = 401, description = "Missing, invalid, expired, or revoked Account Session credential; current and legacy cookies cleared without revocation", body = ErrorBody, headers(("Set-Cookie" = String))),
-    (status = 500, description = "Database or worker failure while resolving or revoking the session", body = ErrorBody)))]
-pub async fn sign_out(
-    State(state): State<AppState>,
-    auth: Result<AccountAuth, ApiError>,
-) -> Result<Response, ApiError> {
-    let auth = match auth {
-        Ok(auth) => auth,
-        Err(error) if error.0 == StatusCode::UNAUTHORIZED => {
-            let mut response =
-                ([(header::SET_COOKIE, cookie(&state, "", 0))], error).into_response();
-            clear_legacy_cookie(&state, &mut response);
-            return Ok(response);
-        }
-        Err(error) => return Err(error),
-    };
-    authorization::require(Actor::Account, Action::Account, Resource::Global)?;
-    let pool = state.pool.clone();
-    let changes = state.session_changes.clone();
-    // Finish revocation + notification even if the HTTP caller disconnects.
-    let revocation = async move {
-        sqlx::query("DELETE FROM account_sessions WHERE token_hash = $1")
-            .bind(&auth.token_hash)
-            .execute(&mut *crate::database::acquire(&pool).await?)
-            .await?;
-        changes.revoked(auth.token_hash);
-        Ok::<_, sqlx::Error>(())
-    };
-    #[cfg(test)]
-    let revocation = crate::database::test_inherit_acquisitions(revocation);
-    tokio::spawn(revocation).await??;
-    let mut response = (
-        StatusCode::NO_CONTENT,
-        [
-            (header::SET_COOKIE, cookie(&state, "", 0)),
-            (header::CACHE_CONTROL, "no-store".into()),
-        ],
-    )
-        .into_response();
-    clear_legacy_cookie(&state, &mut response);
-    Ok(response)
 }
 
 impl Auth {
