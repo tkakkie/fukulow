@@ -4,21 +4,23 @@ import type { Config } from './dms-formal-config.ts';
 export const imageIdPattern = /^sha256:[a-f0-9]{64}$/;
 export const revisionLabel = 'org.opencontainers.image.revision';
 export const baselinePatchLabel = 'org.fukulow.dms-formal.baseline-patch-sha256';
+export const ubuntuHostLabel = 'org.fukulow.dms-formal.ubuntu-host';
 
-export type ImageTarget = { revision: string; patchSha256?: string };
+export type ImageTarget = { revision: string; patchSha256?: string; ubuntuMachine?: string };
 export type ImagePin = ImageTarget & { imageId: string };
 export type LocalImages = { candidate: ImagePin; baseline?: ImagePin };
 export class ImageSetupError extends Error {}
 
-export function localImageTargets(config: Config) {
-  const candidate: ImageTarget = { revision: config.sha };
+export function localImageTargets(config: Config, ubuntuMachine?: string) {
+  const host = ubuntuMachine ? { ubuntuMachine } : {};
+  const candidate: ImageTarget = { revision: config.sha, ...host };
   if (config.scenario !== 'pool-overhead' || config.pilot || config.seedDiagnostic) return { candidate };
   const revision = config.baselineSha ?? config.sha;
-  return { candidate, baseline: { revision, ...(revision === config.sha ? { patchSha256: config.reviewedPatchSha256 } : {}) } };
+  return { candidate, baseline: { revision, ...host, ...(revision === config.sha ? { patchSha256: config.reviewedPatchSha256 } : {}) } };
 }
 
-export function localImagePins(config: Config): LocalImages {
-  const targets = localImageTargets(config);
+export function localImagePins(config: Config, ubuntuMachine?: string): LocalImages {
+  const targets = localImageTargets(config, ubuntuMachine);
   const pin = (target: ImageTarget, imageId: string | undefined, setting: string): ImagePin => {
     if (!imageId || !imageIdPattern.test(imageId)) throw new ImageSetupError(`${setting} requires a prepared image ID`);
     return { ...target, imageId };
@@ -38,10 +40,12 @@ export async function verifyImage(exec: Executor, pin: ImagePin, signal?: AbortS
   if (image.Id !== pin.imageId) throw new ImageSetupError(`Prepared image ID mismatch: ${pin.imageId}`);
   if (image.Config?.Labels?.[revisionLabel] !== pin.revision) throw new ImageSetupError(`Prepared image revision mismatch: ${pin.imageId}`);
   if (image.Config?.Labels?.[baselinePatchLabel] !== pin.patchSha256) throw new ImageSetupError(`Prepared image baseline patch mismatch: ${pin.imageId}`);
+  if (image.Config?.Labels?.[ubuntuHostLabel] !== pin.ubuntuMachine) throw new ImageSetupError(`Prepared image host mismatch: ${pin.imageId}`);
+  if (pin.ubuntuMachine && (image.Os !== 'linux' || image.Architecture !== 'amd64')) throw new ImageSetupError(`Prepared image platform mismatch: ${pin.imageId}`);
 }
 
-export async function verifyLocalImages(exec: Executor, config: Config, signal?: AbortSignal, timeout?: number) {
-  const pins = localImagePins(config);
+export async function verifyLocalImages(exec: Executor, config: Config, signal?: AbortSignal, timeout?: number, ubuntuMachine?: string) {
+  const pins = localImagePins(config, ubuntuMachine);
   await verifyImage(exec, pins.candidate, signal, timeout);
   if (pins.baseline) await verifyImage(exec, pins.baseline, signal, timeout);
   return pins;

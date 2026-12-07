@@ -6,7 +6,7 @@ import { requiredScenarios, deferredNames, type Scenario } from './dms-formal-sc
 import { seedRehearsal } from './dms-formal-seed-diagnostic.ts';
 import { imageIdPattern } from './dms-formal-images.ts';
 
-export type Config = { app: string; db: string; generator: string; sha: string; output: string; scenario: Scenario; attempts: number; mode: 'formal' | 'smoke'; deadline?: number; reviewedPatchSha256?:string; downloadRaw?: boolean; target?: 'ssh'|'local'; loadScale?:string; limits?:LocalLimits; pilot?:boolean; seedDiagnostic?:boolean; seedBaseline?:boolean; seedRehearsal?:boolean; pilotSeconds?:number;pilotImage?:string; imageId?:string; baselineImageId?:string; baselineSha?:string; prepareImage?:boolean };
+export type Config = { app: string; db: string; generator: string; sha: string; output: string; scenario: Scenario; attempts: number; mode: 'formal' | 'smoke'; deadline?: number; reviewedPatchSha256?:string; downloadRaw?: boolean; target?: 'ssh'|'local'; loadScale?:string; limits?:LocalLimits; pilot?:boolean; seedDiagnostic?:boolean; seedBaseline?:boolean; seedRehearsal?:boolean; pilotSeconds?:number;pilotImage?:string; imageId?:string; baselineImageId?:string; baselineSha?:string; prepareImage?:boolean; checkStartSpace?:boolean };
 export const quote = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'";
 export function external(path: string, checkout: string): string {
   if (!isAbsolute(path)) throw new Error('Paths must be absolute');
@@ -15,12 +15,13 @@ export function external(path: string, checkout: string): string {
   return canonical;
 }
 const seedOptions = ['--seed-diagnostic', '--seed-diagnostic-baseline', '--seed-diagnostic-rehearsal', '--seed-diagnostic-baseline-rehearsal'];
-export const runUsage = `Expected <config> [--prepare-image] [--pilot | ${seedOptions.join(' | ')}]. The -rehearsal options run the same seed diagnostic arm `
+export const runUsage = `Expected <config> --check-start-space or <config> [--prepare-image] [--pilot | ${seedOptions.join(' | ')}]. The -rehearsal options run the same seed diagnostic arm `
   + `with the collectors of the matching full arm (the instrumented arm also streams DB logs and runs the samplers) at small size: ${seedRehearsal.organizations} Organization, ${seedRehearsal.batchesPerOrganization} Message batches `
   + `(${seedRehearsal.organizations * seedRehearsal.batchesPerOrganization * 25_000} Messages), about 2-5 minutes per arm on the Mac (estimate). A rehearsal is never pair evidence; `
   + 'compare two rehearsal arms with dms-formal-seed-effect.ts --rehearsal.';
 export function readRunConfig(args: string[], checkout: string): Config {
   const [path = '', ...flags] = args;
+  if (flags.length === 1 && flags[0] === '--check-start-space') return { ...readConfig(path, checkout), checkStartSpace:true };
   const prepareImage = flags[0] === '--prepare-image';
   const [option, ...extra] = prepareImage ? flags.slice(1) : flags;
   if (extra.length || (option !== undefined && option !== '--pilot' && !seedOptions.includes(option))) throw new Error(runUsage);

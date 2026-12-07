@@ -12,6 +12,8 @@ export type Placement = { name: string; role: Role; expected: number[]; configur
 export type VerifyPlacement = (name: string, role: Role) => void;
 
 export const composePlacement = { cgroup_parent: measurementSlice, cpuset: cpuList(sets796.server) };
+export const placementInspectFormat = '[{{.State.Pid}},{{json .HostConfig.CpusetCpus}},{{json .HostConfig.CgroupParent}},{{json .Id}}]';
+export class PlacementError extends Error {}
 
 export function placementProblem(entry: Placement) {
   const expected = cpuList(entry.expected);
@@ -25,8 +27,7 @@ export function verifyContainer(name: string, role: Role, save: (entry: Placemen
   inspect = docker, read = (path: string) => readFileSync(path, 'utf8')) {
   const entry: Placement = { name, role, expected: sets796[role] };
   try {
-    const [pid, configured, parent, id] = JSON.parse(inspect('inspect', '--format',
-      '[{{.State.Pid}},{{json .HostConfig.CpusetCpus}},{{json .HostConfig.CgroupParent}},{{json .Id}}]', name));
+    const [pid, configured, parent, id] = JSON.parse(inspect('inspect', '--format', placementInspectFormat, name));
     entry.parent = parent;
     if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error('container is not running');
     entry.configured = parseCpuList(configured);
@@ -39,7 +40,8 @@ export function verifyContainer(name: string, role: Role, save: (entry: Placemen
     entry.problem = 'container cpuset readback unavailable or outside the measurement slice';
   }
   save(entry);
-  if (entry.problem) throw new Error(`INVALID placement for ${name}: ${entry.problem}`);
+  if (entry.problem) throw new PlacementError(`INVALID placement for ${name}: ${entry.problem}`);
+  return entry;
 }
 
 // Keep the container's initial process in place until the host reads back its effective masks.
