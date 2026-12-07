@@ -84,7 +84,7 @@ for(const failSeed of [false,true])test(failSeed?'local executor retains timing 
   t.after(()=>{for(const root of roots)rmSync(root,{recursive:true,force:true});});
   const patch=createHash('sha256').update(readFileSync(import.meta.dirname+'/pool-overhead-baseline.patch')).digest('hex');
   const timing='{"kind":"organization","organization":0,"durationMs":123}\n';
-  const running=run({target:'local',pilot:true,pilotSeconds:30,loadScale:'1/50',app:'app',db:'db',generator:'generator',sha:testImage.revision,imageId:testImage.imageId,output,scenario:'pool-overhead',mode:'formal',attempts:3,reviewedPatchSha256:patch},{vmLogDirectory:dir+'/vm',on:()=>{},off:()=>{},transfer:async()=>{throw new Error('No image transfer on shared daemon');},exec:async command=>{
+  const running=run({target:'local',pilot:true,pilotSeconds:30,loadScale:'1/50',app:'app',db:'db',generator:'generator',sha:testImage.revision,imageId:testImage.imageId,output,scenario:'pool-overhead',mode:'formal',attempts:3,reviewedPatchSha256:patch},{startSpace:{platform:'darwin',freeBytes:()=>0},vmLogDirectory:dir+'/vm',on:()=>{},off:()=>{},transfer:async()=>{throw new Error('No image transfer on shared daemon');},exec:async command=>{
     assert.ok(command.timeout);assert.ok(!['ssh','scp','timeout'].includes(command.program));
     events.push(command.program+' '+command.args.join(' '));
     if(command.program==='docker' && command.args[0]==='image') {

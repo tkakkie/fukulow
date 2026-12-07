@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { test } from 'node:test';
 import type { Config } from './dms-formal-config.ts';
 import type { Command } from './dms-formal-exec.ts';
-import { baselinePatchLabel, localDockerArgs, localImagePins, revisionLabel, verifyImage, verifyLocalImages } from './dms-formal-images.ts';
+import { baselinePatchLabel, localDockerArgs, localImagePins, revisionLabel, ubuntuHostLabel, verifyImage, verifyLocalImages } from './dms-formal-images.ts';
 import { prepareBuildArgs, prepareImages } from './dms-formal-prepare.ts';
 import { imageArms, run } from './dms-formal-run.ts';
 import { GiB } from './dms-formal-storage.ts';
@@ -116,4 +116,59 @@ test('only preparation builds online from detached revisions and returns their p
   await assert.rejects(run(config),/Use image preparation/);
   for(const command of ['build','buildx','pull']) assert.throws(()=>localDockerArgs([command]),/prepared images only/);
   assert.deepEqual(localDockerArgs(['run','--network=none',testImage.imageId]),['run','--pull=never','--network=none',testImage.imageId]);
+});
+
+test('Ubuntu pins carry the local host and platform on both arms', async () => {
+  const machine='a'.repeat(64);
+  const inspect=(command:Command, host:string|undefined, architecture='amd64')=>{
+    const pin=command.args[2]===baseline.imageId?baseline:testImage;
+    const [image]=inspectImage(pin);
+    if(host!==undefined)Object.assign(image!.Config.Labels,{[ubuntuHostLabel]:host});
+    return {code:0,stdout:JSON.stringify([{...image,Os:'linux',Architecture:architecture}])};
+  };
+  const pins=await verifyLocalImages(async command=>inspect(command,machine),comparison,undefined,undefined,machine);
+  assert.equal(pins.candidate.ubuntuMachine,machine);
+  assert.equal(pins.baseline?.ubuntuMachine,machine);
+  for(const wrong of [undefined,'b'.repeat(64)]) {
+    await assert.rejects(verifyLocalImages(async command=>inspect(command,command.args[2]===baseline.imageId?wrong:machine),
+      comparison,undefined,undefined,machine),/host mismatch/);
+  }
+  await assert.rejects(verifyLocalImages(async command=>inspect(command,machine,'arm64'),
+    comparison,undefined,undefined,machine),/platform mismatch/);
+  await assert.rejects(verifyLocalImages(async command=>inspect(command,machine),comparison),/host mismatch/);
+});
+
+test('Ubuntu preparation uses native Docker, binds the image pin and releases HOST-BUSY', async t => {
+  const dir=temporary(t), output=dir+'/output', marker=dir+'/runs/HOST-BUSY', machine='a'.repeat(64);
+  const config={...comparison,output,pilot:true,prepareImage:true};
+  const commands:Command[]=[];
+  const exec=async(command:Command)=>{
+    commands.push(command);
+    const {program,args}=command;
+    if(program==='docker' && args[0]==='context')return {code:0,stdout:'unix:///run/docker.sock'};
+    if(program==='git' && args.includes('--git-common-dir'))return {code:0,stdout:dir+'/.git'};
+    assert.equal(existsSync(marker),true);
+    if(program==='docker' && args[0]==='info')return {code:0,stdout:JSON.stringify({OSType:'linux',OperatingSystem:'Ubuntu 24.04',Architecture:'x86_64',CgroupVersion:'2',CgroupDriver:'systemd',SecurityOptions:[]})};
+    if(program==='git' && args[0]==='clone') {
+      const source=args.at(-1)!;
+      assert.ok(source.startsWith(dir+'/dm-formal-prepare-'));
+      mkdirSync(source);
+      writeFileSync(source+'/Dockerfile',readFileSync(checkout+'/Dockerfile'));
+    } else if(program==='git' && args[2]==='rev-parse')return {code:0,stdout:testImage.revision};
+    else if(program==='docker' && args[0]==='build') {
+      assert.equal(args[args.indexOf('--platform')+1],'linux/amd64');
+      assert.ok(args.includes(`${ubuntuHostLabel}=${machine}`));
+    } else if(program==='docker' && args[0]==='image') {
+      if(args[2]==='--format')return {code:0,stdout:testImage.imageId};
+      const [image]=inspectImage();
+      Object.assign(image!.Config.Labels,{[ubuntuHostLabel]:machine});
+      return {code:0,stdout:JSON.stringify([{...image,Os:'linux',Architecture:'amd64'}])};
+    } else assert.ok(['ps','-C','pull'].includes(args[0]!));
+    return {code:0,stdout:''};
+  };
+  assert.deepEqual(await prepareImages(config,checkout,exec,undefined,{platform:'linux',freeBytes:()=>0},()=>machine),
+    {candidate:{...testImage,ubuntuMachine:machine}});
+  assert.equal(commands.filter(({args})=>args[0]==='build').length,1);
+  assert.equal(existsSync(marker),false);
+  assert.equal(existsSync(output),false);
 });

@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { readRunConfig, type Config } from './dms-formal-config.ts';
 import { prepareImages } from './dms-formal-prepare.ts';
-import { run, runCli } from './dms-formal-run.ts';
+import { planRun, run, runCli } from './dms-formal-run.ts';
 import { checkout, temporary, testImage } from './dms-formal-run-fixture.ts';
 import { GiB, HeadroomError, requireStartHeadroom } from './dms-formal-storage.ts';
 
@@ -80,13 +80,64 @@ test('run refuses a start-space-only config before probing or creating output', 
   assert.equal(existsSync(output), false);
 });
 
-test('pilot, smoke, seed diagnostics, SSH and Linux skip the formal Mac budget', () => {
+test('pilot, smoke, seed diagnostics and SSH skip the formal local budget', () => {
   const freeBytes = () => assert.fail('An exempt invocation probed the formal Mac budget');
   for (const exempt of [
     { ...config, pilot: true }, { ...config, mode: 'smoke', scenario: 'smoke' },
     { ...config, seedDiagnostic: true }, { ...config, target: 'ssh' },
   ] satisfies Config[]) {
     requireStartHeadroom(exempt, { platform: 'darwin', freeBytes });
+    requireStartHeadroom(exempt, { platform: 'linux', freeBytes, dockerRoot: freeBytes });
   }
-  requireStartHeadroom(config, { platform: 'linux', freeBytes });
+});
+
+test('Ubuntu checks the combined growth and restore reserve on a shared device', async t => {
+  const { args, output } = startSpaceArgs(t);
+  const config = readRunConfig(args, checkout);
+  const calls: string[] = [];
+  const probe = {
+    platform: 'linux' as const, dockerRoot: () => '/docker/data', device: () => 1,
+    freeBytes: (path: string) => { calls.push(path); return requiredBytes; },
+  };
+  assert.equal(await runCli(args, probe), 0);
+  assert.deepEqual(calls, [realpathSync(join(output, '..')), '/docker/data']);
+  assert.throws(() => requireStartHeadroom(config, { ...probe, freeBytes: () => requiredBytes - 1 }),
+    { constructor: HeadroomError, requiredBytes, observedBytes: requiredBytes - 1 });
+  assert.equal(existsSync(output), false);
+});
+
+test('Ubuntu budgets combined growth conservatively when the filesystems are split', () => {
+  const output = '/runs/new';
+  const probe = { platform: 'linux' as const, dockerRoot: () => '/data/docker', device: (path: string) => path === '/runs' ? 1 : 2 };
+  assert.doesNotThrow(() => requireStartHeadroom({...config, output}, {
+    ...probe, freeBytes: path => path === '/runs' ? 200*GiB : requiredBytes,
+  }));
+  for (const [path, budget] of [['/runs', 200*GiB], ['/data/docker', requiredBytes]] as const) {
+    assert.throws(() => requireStartHeadroom({...config, output}, {
+      ...probe, freeBytes: p => p === path ? budget - 1 : requiredBytes,
+    }), { constructor: HeadroomError, requiredBytes: budget, observedBytes: budget - 1 });
+  }
+});
+
+test('Ubuntu refuses unknown Docker roots, devices or available bytes', () => {
+  const output = '/runs/new';
+  const probe = { platform: 'linux' as const, dockerRoot: () => '/data/docker', device: () => 1, freeBytes: () => requiredBytes };
+  for (const override of [
+    { dockerRoot: () => 'relative' }, { dockerRoot: () => { throw new Error('unreadable'); } },
+    { device: () => NaN }, { freeBytes: () => Infinity },
+    { freeBytes: (p: string) => { if (p === '/data/docker') throw new Error('unreadable'); return requiredBytes; } },
+  ]) assert.throws(() => requireStartHeadroom({...config, output}, { ...probe, ...override }),
+    { constructor: HeadroomError, requiredBytes, observedBytes: null });
+});
+
+test('local plan labels every Ubuntu comparison path and leaves the Mac labels intact', () => {
+  for (const flags of [{}, {pilot:true}, {prepareImage:true}, {checkStartSpace:true}]) {
+    assert.equal(planRun({...config,...flags},'linux').label,'UBUNTU-RELATIVE');
+    assert.equal(planRun({...config,...flags},'darwin').label,'MAC-RELATIVE');
+  }
+  assert.equal(planRun({...config,seedDiagnostic:true},'linux').label,'UBUNTU-RELATIVE DIAGNOSTIC');
+  assert.equal(planRun({...config,seedDiagnostic:true,seedRehearsal:true},'linux').label,'UBUNTU-RELATIVE DIAGNOSTIC REHEARSAL');
+  assert.equal(planRun({...config,seedDiagnostic:true},'darwin').label,'DIAGNOSTIC');
+  assert.equal(planRun({...config,target:'ssh'},'linux').label,'FORMAL');
+  assert.throws(()=>planRun(config,'freebsd'),/Unsupported local/);
 });

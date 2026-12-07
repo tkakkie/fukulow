@@ -5,14 +5,23 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync } from 'node
 import { reportOverheadArm } from './dms-formal-overhead-results.ts';
 import { overheadClasses } from './dms-formal-overhead.ts';
 import { waitEdges, occupancyEdges } from './dms-formal-pool.ts';
+import { scaledLoad } from './dms-formal-local.ts';
+import { ubuntuGeneratorAddress } from './dms-formal-network.ts';
+import { ubuntuRelative } from './dms-formal-platform.ts';
+import { placementFixture } from './dms-formal-run-fixture.ts';
 const from=1800000000000,to=from+300000,sha='a'.repeat(40),image='sha256:'+'c'.repeat(64);
 for(const arm of ['B','C'])
-for(const fault of [...['app','db','generator'].flatMap(role=>['empty','short','directory','symlink','missing','manifest-missing','manifest-incomplete','manifest-bytes'].map(kind=>role+'-'+kind)),'none','app-log','db-log','generator-log','generator-config','generator-restart','resources','coverage','pool_stats','restart','start-time','errors','dropped','snapshot','offered','toolchains','sha','image','class'])test('overhead reduction evidence: '+arm+' '+fault,async t=>{
+for(const fault of [...['app','db','generator'].flatMap(role=>['empty','short','directory','symlink','missing','manifest-missing','manifest-incomplete','manifest-bytes'].map(kind=>role+'-'+kind)),'none','app-log','db-log','generator-log','generator-config','generator-restart','resources','coverage','pool_stats','restart','start-time','errors','dropped','snapshot','offered','toolchains','sha','image','class','ubuntu-none','ubuntu-caddy','ubuntu-k6','ubuntu-copy'])test('overhead reduction evidence: '+arm+' '+fault,async t=>{
   const directory=mkdtempSync(tmpdir()+'/overhead-results-');t.after(()=>rmSync(directory,{recursive:true,force:true}));
   const save=(name:string,value:unknown)=>writeFileSync(directory+'/'+name,JSON.stringify(value));
-  const before={host:'machine',limits:{cpu:8,memory:4},toolchains:{node:'26.13.0',rust:'1.99.0',source:{sha}},sha,revision:sha,image,identity:{id:'app',startedAt:'same',restarts:0}};
+  const ubuntu=fault.startsWith('ubuntu-'), host={machine:'f'.repeat(64),kernel:'linux test x64'};
   for(const role of ['app','db']) {
+    const id=ubuntu?(role==='app'?'a':'b').repeat(64):'app', proxy='c'.repeat(64);
+    const before={host:ubuntu?host:'machine',limits:{cpu:8,memory:4},toolchains:{node:'26.13.0',rust:'1.99.0',source:{sha}},sha,revision:sha,image,identity:{id,startedAt:'same',restarts:0},
+      ...(ubuntu?{placement:{service:placementFixture('server',id),...(role==='app'?{proxy:placementFixture('server',proxy)}:{})},
+        ...(role==='app'?{proxy:{id:proxy}}:{})}:{})};
     const after=structuredClone(before);
+    if(fault==='ubuntu-caddy' && after.placement?.proxy)after.placement.proxy.process=[0,7,8,15];
     if(fault==='start-time')after.identity.startedAt='changed';
     if(fault==='toolchains')after.toolchains.node='changed';
     save('overhead-observation-'+role+'.json',{before:{...before,sha:fault==='sha'?'wrong':sha,image:fault==='image'?'wrong':image},after:{...after,sha:fault==='sha'?'wrong':sha,image:fault==='image'?'wrong':image}});
@@ -20,9 +29,13 @@ for(const fault of [...['app','db','generator'].flatMap(role=>['empty','short','
   }
   const epoch=from-600000;
   const configurations=Array.from({length:11},(_,i)=>({DM_FORMAL:'1',DM_FORMAL_SCENARIO:'main',DM_EPOCH:String(epoch),DM_SECONDS:'605',DM_SEND_START:'300',DM_CONNECT_INTERVAL_MS:'30000',DM_SOCKETS:'1000',DM_SENDERS:'200',DM_RATE:i===10?'0':'200',DM_OPEN_RATE:i===10?'0':'2',DM_BROWSE_RATE:i===10?'100':'0',DM_BROWSER_ONLY:i===10?'1':'0',DM_LEDGER:'1',DM_SMOKE:'0'}));
+  if(ubuntu)configurations.forEach(config=>Object.assign(config,{DM_FORMAL_LABEL:ubuntuRelative,BASE_URL:'https://'+ubuntuGeneratorAddress,DM_LOAD_SCALE:'1/1'}));
   if(fault==='generator-config')configurations[0]!.DM_RATE='199';
-  save('overhead-context.json',{epoch,generatorBefore:{k6:'k6'},generatorAfter:{k6:'k6'},arm,sha,patchSha256:'a'.repeat(64),expectedImage:image,window:{from,to},generator:{host:'gen',configurations},toolchains:{node:'26.13.0',sha}});
-  save('overhead-restore.json',{snapshot:'snapshot',expectedSnapshot:fault==='snapshot'?'different':'snapshot'});
+  const generator={k6:'k6',...(ubuntu?{host}:{})};
+  save('overhead-context.json',{epoch,generatorBefore:generator,generatorAfter:generator,arm,sha,patchSha256:'a'.repeat(64),expectedImage:image,window:{from,to},generator:{host:ubuntu?host:'gen',configurations},toolchains:{node:'26.13.0',sha},
+    ...(ubuntu?{label:ubuntuRelative,target:'local',ubuntuMachine:host.machine,loadScale:'1/1',load:scaledLoad('1/1')}:{})});
+  save('overhead-restore.json',{snapshot:'snapshot',expectedSnapshot:fault==='snapshot'?'different':'snapshot',
+    ...(ubuntu?{placement:{space:placementFixture('server'),...(fault==='ubuntu-copy'?{}:{copy:placementFixture('server')})}}:{})});
   const log=(role:string,path:string,manifest:string,content:string)=>{
     const matches=(kind:string)=>fault===role+'-'+kind;
     if(!matches('manifest-missing'))save(manifest,{bytes:matches('manifest-bytes')?0:Buffer.byteLength(content),complete:!matches('manifest-incomplete') && fault!==role+'-log',startedAt:from-1000,endedAt:to+1000});
@@ -37,10 +50,12 @@ for(const fault of [...['app','db','generator'].flatMap(role=>['empty','short','
   save('exits.json',Array.from({length:11},(_,shard)=>({shard,code:0})));
   for(let shard=0;shard<11;shard++) {
     mkdirSync(directory+'/shard-'+shard);
-    save(`shard-${shard}/container.json`,{startedAt:epoch-1000,createdAt:epoch-2000,restarts:fault==='generator-restart'?1:0,exit:0,image:'k6',limits:{cpu:0,memory:0}});
+    const id=shard.toString(16).repeat(64);
+    save(`shard-${shard}/container.json`,{startedAt:epoch-1000,createdAt:epoch-2000,restarts:fault==='generator-restart'?1:0,exit:0,image:'k6',limits:{cpu:0,memory:0},...(ubuntu?{id}:{})});
+    if(ubuntu && !(fault==='ubuntu-k6' && shard===10))save(`shard-${shard}/placement.json`,placementFixture('client',id));
     log('generator',`shard-${shard}/run.log`,`shard-${shard}/run.log-retention.json`,'ledger');
     writeFileSync(directory+'/shard-'+shard+'/metrics.json','');
-    save(`shard-${shard}/summary.json`,{state:{testRunDurationMs:1000000},metrics:{dm_errors:{values:{count:fault==='errors'?1:0}},dropped_iterations:{values:{count:fault==='dropped'?1:0}},iterations:{values:{count:1}}}});
+    save(`shard-${shard}/summary.json`,{state:{testRunDurationMs:1000000},metrics:{dm_errors:{values:{count:fault==='errors'?1:0}},dropped_iterations:{values:{count:fault==='dropped'?1:0}},iterations:{values:{count:1}}},...(ubuntu?{label:ubuntuRelative}:{})});
   }
   const result=await reportOverheadArm(directory,async command=>{
     const dir=command.args.at(-1)!;
@@ -48,7 +63,14 @@ for(const fault of [...['app','db','generator'].flatMap(role=>['empty','short','
     if(fault==='class')delete latencies['dm_latency_ms:renew'];
     const offeredWork={bucketMs:60000,buckets:Array.from({length:5},(_,i)=>({from:from+i*60000,to:from+(i+1)*60000,offered:{send:fault==='offered'?11998:12000,resolve:60,create:30,renew:30,first:3000,deep:3000},rounds:Array.from({length:1000},(_,member)=>[0,30000].map(offset=>({member,at:from+i*60000+offset,retained:member%2?50:0,lanes:['delta','coverage','browse','recovery',member%2?'held':'recovery']}))).flat()}))};
     writeFileSync(dir+'/combined.json',JSON.stringify({latencies,fullIntervals:[{start:from,end:to}],offeredWork}));return {code:0,stdout:''};
-  });
-  if(fault==='none' || (arm==='B' && fault==='pool_stats')){assert.deepEqual(result.reasons,[]);assert.equal(result.metrics['send.p95'],1);assert.equal(result.samples.send,1000);}
+  },ubuntu?ubuntuRelative:undefined);
+  if(fault==='ubuntu-none') {
+    assert.deepEqual(result.reasons,[]);
+    const placement=result.conditions.placement;
+    assert.deepEqual(Object.keys(placement as object),['app','db','caddy','generators','restore']);
+    assert.doesNotMatch(JSON.stringify(placement),/docker-.*\.scope/);
+  }
+  else if(ubuntu){assert.equal(result.infrastructureFailure,true);assert.match(result.reasons.join(),/Ubuntu .*placement evidence/);}
+  else if(fault==='none' || (arm==='B' && fault==='pool_stats')){assert.deepEqual(result.reasons,[]);assert.equal(result.metrics['send.p95'],1);assert.equal(result.samples.send,1000);}
   else {assert.ok(result.reasons.length,fault);if(/^(app|db|generator)-(empty|short|directory|symlink|missing|manifest-)/.test(fault))assert.match(result.reasons.join('; '),/log|ENOENT/i);}
 });

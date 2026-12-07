@@ -2,27 +2,34 @@
 import { readFileSync, writeFileSync, mkdirSync, rmSync, readdirSync, appendFileSync, existsSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
+import { availableParallelism } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import { lines, parseSend } from './dms-formal-results.ts';
 import { currentGroup, stopRecordedGroups } from './dms-formal-groups.ts';
 import { checked, execute, type Executor } from './dms-formal-exec.ts';
 import { mixedLoad, fixturePairs, type MixedScenario } from './dms-formal-scenarios.ts';
 import { quote } from './dms-formal-config.ts';
-import { statSync, renameSync } from 'node:fs';
+import { statSync, renameSync, chmodSync } from 'node:fs';
 import { copyVolume, removeCopy } from './dms-formal-copy.ts';
-import { requireHeadroom, directoryBytes, GiB, summaryLimit, restoreHeadroomBytes } from './dms-formal-storage.ts';
+import { requireHeadroom, HeadroomError, directoryBytes, GiB, summaryLimit, restoreHeadroomBytes } from './dms-formal-storage.ts';
 import { captureAppLogs } from './dms-formal-logs.ts';
 import { histogramsSql } from './dms-formal-histograms.ts';
 import { applyBaselinePatch, checkoutSource, toolchainBases } from './dms-formal-source.ts';
 import { localDockerArgs, revisionLabel, type LocalImages } from './dms-formal-images.ts';
 import { overheadOrder } from './dms-formal-overhead.ts';
 import { reportOverheadArm } from './dms-formal-overhead-results.ts';
-import { scaledLoad, localIdentity, localCopy, sha256File, harnessCaddyfile, localNames, type LocalLimits } from './dms-formal-local.ts';
+import { scaledLoad, localCopy, sha256File, harnessCaddyfile, type LocalLimits } from './dms-formal-local.ts';
 import { reportPilot } from './dms-formal-pilot.ts';
 import { reportAttempt } from './dms-formal-results.ts';
 import { failureDetails, restoreSpace, workerLog, writeDiagnostic, type DiagnosticWriter, type ProbeDocker } from './dms-formal-diagnostics.ts';
 import { postgresCommand, seedRehearsal } from './dms-formal-seed-diagnostic.ts';
-export type HostState = { seedInstrumentation?:true; seedDiagnostic?:boolean; seedBaseline?:boolean; seedRehearsal?:boolean; target?:'local'|'ssh';loadScale?:string;limits:LocalLimits;sourceCheckout?:string;localRoot?:string;pilot?:boolean;pilotSeconds?:number;localImages?:LocalImages;label?:string; overhead?:boolean; patchSha256?:string; id: string; sha: string; role: 'app' | 'db' | 'generator'; mode: 'formal' | 'smoke'; scenario: MixedScenario; appAddress: string; dbAddress: string; dbPassword: string; appPassword: string; setupToken: string; k6: string; postgres: string; caddy: string; nodeVersion: string; generatorTarget:string; attempts:number };
+import { localPlatform, localHostIdentity, ubuntuMachine, ubuntuRelative, macRelative } from './dms-formal-platform.ts';
+import { generatorRoute, proxyBinding, ubuntuHttpsPort } from './dms-formal-network.ts';
+import { localPreflight } from './dms-formal-preflight.ts';
+import { containerCpuArgs } from './harness-core/frequency-container-args.ts';
+import { composePlacement, type Placement } from './slice5/ubuntu-placement.ts';
+import { initPlacementGate, recordPlacement, runUbuntuContainer } from './dms-formal-placement.ts';
+export type HostState = { ubuntuMachine?:string; seedInstrumentation?:true; seedDiagnostic?:boolean; seedBaseline?:boolean; seedRehearsal?:boolean; target?:'local'|'ssh';loadScale?:string;limits:LocalLimits;sourceCheckout?:string;localRoot?:string;pilot?:boolean;pilotSeconds?:number;localImages?:LocalImages;label?:string; overhead?:boolean; patchSha256?:string; id: string; sha: string; role: 'app' | 'db' | 'generator'; mode: 'formal' | 'smoke'; scenario: MixedScenario; appAddress: string; dbAddress: string; dbPassword: string; appPassword: string; setupToken: string; k6: string; postgres: string; caddy: string; nodeVersion: string; generatorTarget:string; attempts:number };
 const root = resolve(import.meta.dirname,'../..');
 const statePath = `${root}/state.json`;
 let cleaning = false;
@@ -32,6 +39,11 @@ const docker = (args: string[], input?: string, timeout = 120000) => {
 };
 const command = (program: string, args: string[], timeout = 120000) => checked(execute, { program,args,timeout,captureStderr:true });
 const save = (path: string, value: unknown) => writeFileSync(path, typeof value === 'string' ? value : JSON.stringify(value,null,2), { mode: 0o600 });
+const placementRecord = (path:string) => (entry:Placement) => {
+  save(path,entry);
+  if(entry.problem)writeDiagnostic(workerLog,{event:'placement-failure',...entry});
+};
+const verifyServer = (name:string,path:string) => recordPlacement(docker,name,'server',placementRecord(path));
 // The seed diagnostic stops after the seed, so it never starts the baseline arm.
 // The seed diagnostic baseline arm runs the formal seed on the formal DB command: only the instrumented arm adds the
 // diagnostic PostgreSQL logging and the batch clocks.
@@ -46,9 +58,7 @@ export const seedMessagesPerOrganization = (s: SeedSizeState) => s.seedRehearsal
 // DM_FORMAL_SEED_BATCHES is always set ('' is every batch) so an exported shell value cannot shrink a full-size seed.
 export const seedSizeEnv = (s: SeedSizeState) => ({ DM_FORMAL_SMOKE:s.mode === 'smoke'||s.pilot ? '1' : '0', DM_FORMAL_SEED_ORGS:s.pilot?'10':'', DM_FORMAL_SEED_BATCHES:'',
   ...(s.seedRehearsal ? { DM_FORMAL_SEED_ORGS:String(seedRehearsal.organizations), DM_FORMAL_SEED_BATCHES:String(seedRehearsal.batchesPerOrganization) } : {}) });
-// The local preflight record carries the run's label and, for a rehearsal, the rehearsal marker.
-export const preflightMarks = (s: Pick<HostState,'label'|'seedDiagnostic'|'seedRehearsal'>) =>
-  ({ label:s.label ?? (s.seedDiagnostic?'DIAGNOSTIC':'MAC-RELATIVE'), ...(s.seedRehearsal?{ rehearsal:true as const }:{}) });
+export { preflightMarks } from './dms-formal-preflight.ts';
 export const buildsBaseline = (s: Pick<HostState,'target'|'overhead'|'pilot'|'seedDiagnostic'>) => s.target!=='local' && !!s.overhead && !s.pilot && !s.seedDiagnostic;
 function state(): HostState { return JSON.parse(readFileSync(statePath,'utf8')); }
 function image(s: HostState, arm: 'B'|'C' = 'C') {
@@ -63,15 +73,8 @@ const countsSql = "SELECT json_build_object('organizations',(SELECT count(*) FRO
 async function preflight(s: HostState) {
   const info = JSON.parse(await docker(['info','--format','{{json .}}']));
   if(s.target==='local') {
-    if(process.platform!=='darwin')throw new Error('Local target requires macOS');
-    requireHeadroom(root,2*GiB);
-    const node=await command('node',['--version']);
-    if(node!==`v${s.nodeVersion}`||!info.CgroupVersion)throw new Error('Pinned Node and Docker resource enforcement required');
-    for(const pin of [s.postgres,s.k6,s.caddy])await docker(['image','inspect',pin]);
-    const report = s.seedDiagnostic
-      ? { CgroupVersion:info.CgroupVersion, NCPU:info.NCPU, MemTotal:info.MemTotal, Driver:info.Driver, ServerVersion:info.ServerVersion }
-      : info;
-    const record={...localIdentity(),docker:report,node,...preflightMarks(s),limits:s.limits,load:scaledLoad(s.loadScale)};save(root+'/preflight.json',record);return record;
+    const record=await localPreflight(s,root,info,{command,docker});
+    save(root+'/preflight.json',record);return record;
   }
   const machine = await command('cat',['/etc/machine-id']);
   const memory = Number((await command('cat',['/proc/meminfo'])).match(/MemTotal:\s+(\d+)/)?.[1])*1024;
@@ -93,7 +96,13 @@ async function preflight(s: HostState) {
   if (process.platform !== 'linux' || node !== `v${s.nodeVersion}` || clock !== 'yes') throw new Error('Linux, exact Node version and synchronized NTP required');
   if (running) throw new Error('Dedicated hosts must have no running Docker containers');
   if (info.Warnings?.some((value:string)=>/No (memory|cpu|cpuset)|No swap limit/.test(value))) throw new Error('Docker resource enforcement unavailable');
-  if (info.SecurityOptions?.some((value: string) => value.includes('rootless')) || !info.CgroupVersion || info.NCPU < (s.mode === 'smoke' ? 1 : 8)) throw new Error('Docker CPU/cgroup enforcement required');
+  if (info.SecurityOptions?.some((value: string) => value.includes('rootless')) || !info.CgroupVersion) throw new Error('Docker CPU/cgroup enforcement required');
+  // The standalone SSH workers use Docker's per-container admission limit.
+  // Ubuntu local mode verifies the separate #796 masks before reaching this path.
+  if (s.role !== 'generator' && !(info.NCPU >= (s.mode === 'smoke' ? 1 : 8)))
+    throw new Error('Docker would refuse the configured app/DB CPU quota on the dedicated SSH host');
+  if (s.role === 'generator' && s.mode !== 'smoke' && availableParallelism() < 8)
+    throw new Error('Dedicated generator host requires at least 8 CPUs available to the harness');
   if (Number(limits.split('\n')[0]) < 65536) throw new Error('Hard nofile limit below 65536');
   if (s.mode !== 'smoke') {
     const minRam = s.role === 'db' ? 32 : s.role === 'generator' ? 16 : 4;
@@ -108,17 +117,36 @@ async function clone(s: HostState) {
   if(readFileSync(`${root}/source/.node-version`,'utf8').trim()!==s.nodeVersion)throw new Error('Source/operator Node pins differ');
   save(`${root}/source-toolchains.json`,{sha:s.sha,node:readFileSync(`${root}/source/.node-version`,'utf8').trim(),rust:readFileSync(`${root}/source/rust-toolchain.toml`,'utf8'),dockerfile:readFileSync(`${root}/source/Dockerfile`,'utf8')});
 }
+export function makeDbInitFilesAccessible(directory:string) {
+  // PostgreSQL switches UID before reading the bind mounts and sources shell files it cannot execute.
+  for(const name of ['init-db-roles.sh','db-roles.sql','db-role-settings.sql','db-grants.sql']) {
+    const path=`${directory}/${name}`;
+    chmodSync(path,(statSync(path).mode & 0o777) | (name==='init-db-roles.sh'?0o555:0o444));
+  }
+}
 async function database(s: HostState) {
   save(`${root}/image.json`,await docker(['image','inspect',image(s)]));
   await clone(s);
   if (!readFileSync(`${root}/source/load/compose.yml`,'utf8').includes(s.postgres)) throw new Error('PostgreSQL pin differs from requested SHA');
   save(`${root}/compose.env`, `LOAD_PROJECT=${s.id}\nLOAD_APP_IMAGE=${image(s)}\nLOAD_DB_PASSWORD=${s.dbPassword}\nLOAD_APP_PASSWORD=${s.appPassword}\nLOAD_SETUP_TOKEN=${s.setupToken}\nLOAD_PORT=18151\n`);
   const local=s.target==='local';
+  if(s.ubuntuMachine)makeDbInitFilesAccessible(root+'/source/deploy');
   if(local)await docker(['network','create','--label',`dm-formal=${s.id}`,`${s.id}-edge`]);
   const memory = local?s.limits.dbMemory:s.mode === 'smoke' ? '2g' : '32g';
-  save(`${root}/db.json`,{ services:{ db:{ ...(local?{image:s.postgres.replace(/:[^/:@]+@/,'@'),pull_policy:'never'}:{}), cpus:local?s.limits.dbCpu:s.mode === 'smoke' ? 1 : 8, mem_limit:memory, ...(local?{}:{ports:['5432:5432']}), volumes:[`${s.id}-data:/var/lib/postgresql`], command:dbPostgresCommand(s) } }, ...(local?{networks:{default:{external:true,name:s.id+'-edge'}}}:{}), volumes:{ [`${s.id}-data`]:{name:`${s.id}-data`,labels:{'dm-formal':s.id}} } });
+  const gate = s.ubuntuMachine ? initPlacementGate(root+'/migration-gate') : undefined;
+  save(`${root}/db.json`,{ services:{ db:{ ...(local?{image:s.postgres.replace(/:[^/:@]+@/,'@'),pull_policy:'never'}:{}), cpus:local?s.limits.dbCpu:s.mode === 'smoke' ? 1 : 8, mem_limit:memory, ...(local?{}:{ports:['5432:5432']}), volumes:[`${s.id}-data:/var/lib/postgresql`], command:dbPostgresCommand(s), ...(gate?composePlacement:{}) },
+    ...(gate?{migrate:{...composePlacement,volumes:[gate.mount],
+      entrypoint:['/bin/sh',...gate.command.map(arg=>arg.replaceAll('$',()=>'$$')),'fukulow-server','migrate']}}:{}) },
+    ...(local?{networks:{default:{external:true,name:s.id+'-edge'}}}:{}), volumes:{ [`${s.id}-data`]:{name:`${s.id}-data`,labels:{'dm-formal':s.id}} } });
   await docker([...compose(s),'up','-d','--no-build',...(s.target==='local'?['--pull','never']:[]),'--wait','db'],undefined,180000);
-  await docker([...compose(s),'run','--rm',...(s.target==='local'?['--pull','never']:[]),'migrate'],undefined,600000);
+  if(gate) {
+    await verifyServer(s.id+'-db-1',root+'/placement-db.json');
+    await docker([...compose(s),'up','-d','--no-build','--pull','never','--no-deps','migrate']);
+    const migrate = s.id+'-migrate-1';
+    await verifyServer(migrate,root+'/placement-migrate.json');
+    gate.open();
+    if(await docker(['wait',migrate],undefined,600000)!=='0')throw new Error('Migration failed');
+  } else await docker([...compose(s),'run','--rm',...(s.target==='local'?['--pull','never']:[]),'migrate'],undefined,600000);
   await sql(s,'CREATE EXTENSION IF NOT EXISTS pg_stat_statements;');
   save(`${root}/base-images.json`, await docker(['image','inspect',s.postgres]));
   const guards = await sql(s,"SELECT NOT rolsuper AND NOT rolbypassrls FROM pg_roles WHERE rolname='fukulow_app'; SELECT count(*) FROM pg_tables WHERE schemaname='public' AND tablename NOT IN ('accounts','account_sessions','_sqlx_migrations') AND NOT rowsecurity;");
@@ -130,10 +158,11 @@ async function app(s: HostState) {
   if(s.target!=='local')await docker(['network','create','--label',`dm-formal=${s.id}`,`${s.id}-edge`]);
   save(`${root}/app.env`, `DATABASE_URL=postgres://fukulow_app:${s.appPassword}@${s.dbAddress}:5432/fukulow\nFUKULOW_DB_MAX_CONNECTIONS=32\nFUKULOW_COOKIE_SECURE=true\nFUKULOW_ADDR=0.0.0.0:8080\nFUKULOW_SETUP_TOKEN=${s.setupToken}\nFUKULOW_TRUSTED_PROXIES=${s.id}-caddy\nFUKULOW_CLIENT_IP_HEADER=x-forwarded-for\n`);
   // Resolve the proxy's address first, preserving production trusted-proxy semantics.
-  const caddyfile = harnessCaddyfile(readFileSync(`${root}/harness/deploy/Caddyfile`,'utf8'),s.target==='local');
+  const caddyfile = harnessCaddyfile(readFileSync(`${root}/harness/deploy/Caddyfile`,'utf8'),s.target==='local',s.ubuntuMachine?ubuntuHttpsPort:undefined);
   save(`${root}/Caddyfile`,caddyfile);
   await docker(['volume','create','--label',`dm-formal=${s.id}`,`${s.id}-caddy-data`]);
-  await docker(['run','-d','--log-driver','json-file','--log-opt','max-size=10m','--log-opt','max-file=3','--name',`${s.id}-caddy`,'--label',`dm-formal=${s.id}`,'--network',`${s.id}-edge`,'-p',s.target==='local'?'127.0.0.1:443:443':'443:443','-e',`FUKULOW_DOMAIN=${s.target==='local'?localNames.join(', '):s.appAddress}`,'-v',`${root}/Caddyfile:/etc/caddy/Caddyfile:ro`,'-v',`${s.id}-caddy-data:/data`,s.caddy]);
+  await docker(['run','-d','--log-driver','json-file','--log-opt','max-size=10m','--log-opt','max-file=3','--name',`${s.id}-caddy`,'--label',`dm-formal=${s.id}`,'--network',`${s.id}-edge`,...proxyBinding(s.target,!!s.ubuntuMachine,s.appAddress),...(s.ubuntuMachine?containerCpuArgs('server'):[]),'-v',`${root}/Caddyfile:/etc/caddy/Caddyfile:ro`,'-v',`${s.id}-caddy-data:/data`,s.caddy]);
+  if(s.ubuntuMachine)await verifyServer(s.id+'-caddy',root+'/placement-caddy.json');
   const proxy = await docker(['inspect','--format','{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}',`${s.id}-caddy`]);
   const env = readFileSync(`${root}/app.env`,'utf8').replace(`${s.id}-caddy`,proxy);
   save(`${root}/app.env`,env);
@@ -141,8 +170,9 @@ async function app(s: HostState) {
   await docker(['cp',`${s.id}-caddy:/data/caddy/pki/authorities/local/root.crt`,`${root}/ca.crt`]);
   save(`${root}/image.json`,await docker(['image','inspect',image(s)]));
 }
-async function launchApp(s:HostState,tag=image(s)) {
-  await docker(['run','-d','--log-driver','json-file','--log-opt','max-size=10m','--log-opt','max-file=3','--name',`${s.id}-app-1`,'--label',`dm-formal=${s.id}`,'--network',`${s.id}-edge`,'--network-alias','app','--cpus',s.target==='local'?String(s.limits.appCpu):s.mode === 'smoke' ? '1' : '8','--memory',s.target==='local'?s.limits.appMemory:s.mode === 'smoke' ? '1g' : '4g','--ulimit','nofile=65536:65536','--env-file',`${root}/app.env`,tag]);
+async function launchApp(s:HostState,tag=image(s),attempt=0) {
+  await docker(['run','-d','--log-driver','json-file','--log-opt','max-size=10m','--log-opt','max-file=3','--name',`${s.id}-app-1`,'--label',`dm-formal=${s.id}`,'--network',`${s.id}-edge`,'--network-alias','app',...(s.ubuntuMachine?containerCpuArgs('server'):[]),'--cpus',s.target==='local'?String(s.limits.appCpu):s.mode === 'smoke' ? '1' : '8','--memory',s.target==='local'?s.limits.appMemory:s.mode === 'smoke' ? '1g' : '4g','--ulimit','nofile=65536:65536','--env-file',`${root}/app.env`,tag]);
+  if(s.ubuntuMachine)await verifyServer(s.id+'-app-1',root+`/placement-app${attempt?'-'+attempt:''}.json`);
   for (let i=0;i<60;i++) {
     const probe = await execute({program:'docker',args:['exec',`${s.id}-app-1`,'fukulow-server','probe'],timeout:5000});
     if (probe.code === 0) break;
@@ -191,24 +221,33 @@ async function seed(s: HostState) {
 async function snapshot(s: HostState) {
   await docker([...compose(s),'stop','db']);
   await docker(['volume','create','--label',`dm-formal=${s.id}`,`${s.id}-snapshot`]);
-  await copyVolume(execute,s.id,0,s.id+'-data',s.id+'-snapshot',s.target==='local'?s.postgres.replace(/:[^/:@]+@/,'@'):s.postgres,false,s.target==='local');
+  await copyVolume(execute,s.id,0,s.id+'-data',s.id+'-snapshot',s.target==='local'?s.postgres.replace(/:[^/:@]+@/,'@'):s.postgres,false,s.target==='local',undefined,
+    s.ubuntuMachine?{directory:root+'/copy-gate-0',save:placementRecord(root+'/placement-copy-0.json')}:undefined);
   if(s.overhead)save(`${root}/overhead-snapshot.json`,await docker(['volume','inspect',s.id+'-snapshot']));
 }
 export async function restoreVolumes(
-  s: Pick<HostState,'id'|'target'|'postgres'|'mode'|'pilot'>, attempt:number,
-  {directory,stopDb,dockerInfo,exec=execute,probe,write=workerLog}:
-  {directory:string;stopDb:()=>Promise<string>;dockerInfo:()=>Promise<string>;exec?:Executor;probe?:ProbeDocker;write?:DiagnosticWriter},
+  s: Pick<HostState,'id'|'target'|'postgres'|'mode'|'pilot'|'ubuntuMachine'>, attempt:number,
+  {directory,stopDb,dockerInfo,exec=execute,probe,write=workerLog,readPlacement}:
+  {directory:string;stopDb:()=>Promise<string>;dockerInfo:()=>Promise<string>;exec?:Executor;probe?:ProbeDocker;write?:DiagnosticWriter;readPlacement?:(path:string)=>string},
 ) {
   const local=s.target==='local';
   const postgres=local?s.postgres.replace(/:[^/:@]+@/,'@'):s.postgres;
-  const space=await restoreSpace(directory,s.id,postgres,attempt,probe);
-  writeDiagnostic(write,space);
+  const readSpace=()=>restoreSpace(directory,s.id,postgres,attempt,probe,s.ubuntuMachine?{
+    directory:directory+`/space-gate-${attempt}`,save:placementRecord(directory+`/placement-space-${attempt}.json`),read:readPlacement,
+  }:undefined);
+  if(!s.ubuntuMachine)writeDiagnostic(write,await readSpace());
   const start=Date.now();
   await stopDb();
-  requireHeadroom(local?directory:JSON.parse(await dockerInfo()).DockerRootDir,s.mode==='smoke'||s.pilot?2*GiB:restoreHeadroomBytes);
+  const required=s.mode==='smoke'||s.pilot?2*GiB:restoreHeadroomBytes;
+  if(s.ubuntuMachine) {
+    const space=await readSpace();
+    writeDiagnostic(write,space);
+    const free=space.dataFreeBytes===null||space.snapshotFreeBytes===null?null:Math.min(space.dataFreeBytes,space.snapshotFreeBytes);
+    if(free===null||free<required)throw new HeadroomError('Docker volumes',required,free);
+  } else requireHeadroom(local?directory:JSON.parse(await dockerInfo()).DockerRootDir,required);
   await copyVolume(exec,s.id,attempt,s.id+'-snapshot',s.id+'-data',postgres,true,local,error=>{
     writeDiagnostic(write,{event:'restore-copy-failure',step:'restore',attempt,...failureDetails(error)});
-  });
+  },s.ubuntuMachine?{directory:directory+`/copy-gate-${attempt}`,save:placementRecord(directory+`/placement-copy-${attempt}.json`),read:readPlacement}:undefined);
   return start;
 }
 async function restore(s: HostState, attempt: number) {
@@ -218,12 +257,17 @@ async function restore(s: HostState, attempt: number) {
     dockerInfo:()=>docker(['info','--format','{{json .}}']),
   });
   await docker([...compose(s),'up','-d','--no-build',...(s.target==='local'?['--pull','never']:[]),'--wait','db']);
+  if(s.ubuntuMachine)await verifyServer(s.id+'-db-1',root+`/placement-db-${attempt}.json`);
   const counts = await sql(s,countsSql);
   save(`${root}/restore-${attempt}.json`,{ms:Date.now()-start,counts:JSON.parse(counts)});
   if(s.overhead) {
     const snapshot=await docker(['volume','inspect',s.id+'-snapshot']);
     mkdirSync(`${root}/attempt-${attempt}`,{recursive:true,mode:0o700});
-    save(`${root}/attempt-${attempt}/overhead-restore.json`,{snapshot,expectedSnapshot:readFileSync(`${root}/overhead-snapshot.json`,'utf8')});
+    const placement=s.ubuntuMachine?{
+      space:JSON.parse(readFileSync(`${root}/placement-space-${attempt}.json`,'utf8')),
+      copy:JSON.parse(readFileSync(`${root}/placement-copy-${attempt}.json`,'utf8')),
+    }:undefined;
+    save(`${root}/attempt-${attempt}/overhead-restore.json`,{snapshot,expectedSnapshot:readFileSync(`${root}/overhead-snapshot.json`,'utf8'),...(placement?{placement}:{})});
   }
   if (counts !== readFileSync(`${root}/seed-counts.json`,'utf8')) throw new Error('Restored row counts differ');
   save(`${root}/histograms-before-${attempt}.json`,await sql(s,histogramsSql));
@@ -232,8 +276,9 @@ async function restore(s: HostState, attempt: number) {
 async function observe(s: HostState, attempt: number, until: number) {
   const directory = `${root}/attempt-${attempt}`; mkdirSync(directory,{recursive:true,mode:0o700});
   const name = `${s.id}-${s.role}-1`;
+  const ubuntuBefore=s.ubuntuMachine?await observePlacement(s,directory,'before'):undefined;
   const stopLogs=s.role==='app'||s.overhead ? captureAppLogs(directory,['logs','--follow','--timestamps','--since',await docker(['inspect','--format','{{.State.StartedAt}}',name]),name],undefined,undefined,s.role,s.target==='local'?'SIGKILL':'SIGTERM') : undefined;
-  const before=s.overhead?await observation(s):undefined;
+  const before=s.overhead?await observation(s,ubuntuBefore):undefined;
   try {
     let previous: { at:number; usage:number } | undefined;
     let next = Date.now();
@@ -251,7 +296,8 @@ async function observe(s: HostState, attempt: number, until: number) {
       next += 1000; await delay(Math.max(0,next-Date.now()));
     }
   } finally { if(stopLogs)await stopLogs(); }
-  if(s.overhead)save(`${directory}/overhead-observation-${s.role}.json`,{before,after:await observation(s)});
+  const ubuntuAfter=s.ubuntuMachine?await observePlacement(s,directory,'after'):undefined;
+  if(s.overhead)save(`${directory}/overhead-observation-${s.role}.json`,{before,after:await observation(s,ubuntuAfter)});
   if (s.role === 'db') save(`${directory}/sql-after.json`,await sql(s,"SELECT coalesce(json_agg(t),'[]') FROM (SELECT query,toplevel,calls,total_exec_time,rows FROM pg_stat_statements ORDER BY calls DESC) t;"));
 }
 async function generators(s: HostState, attempt: number, epoch: number) {
@@ -270,15 +316,23 @@ async function generators(s: HostState, attempt: number, epoch: number) {
   const generatorBefore=s.overhead?await generatorObservation(s):undefined;
   const configurations:Record<string,string>[]=[];
   let results:{shard:number;code:number}[];
+  const route=generatorRoute(s.target,!!s.ubuntuMachine,s.appAddress,s.id+'-edge');
   try { results = await Promise.all(Array.from({length:orgs+1},async(_,index) => {
     const browser = index === orgs, shard = browser ? 10 : index;
     const out = `${directory}/shard-${shard}`; mkdirSync(out,{recursive:true,mode:0o700});
-    const settings = { BASE_URL:`https://${s.target==='local'?'host.docker.internal':s.appAddress}`, DM_FORMAL:'1', DM_FORMAL_SCENARIO:s.scenario, DM_EPOCH:String(epoch), DM_SOCKETS:smoke ? '20' : String(s.overhead?load.socketsPerOrganization:mixedLoad.socketsPerOrganization), DM_SENDERS:smoke ? '10' : String(s.overhead?load.sendersPerOrganization:200), DM_OFFSET:'0', DM_SHARD:'0', DM_RATE:browser ? '0' : smoke ? '2' : String(s.overhead?load.sendsPerOrganization:mixedLoad.sendsPerOrganization), DM_OPEN_RATE:browser ? '0' : smoke ? '1' : String(s.overhead?load.opensPerOrganization:2), DM_BROWSE_RATE:browser ? smoke ? '2' : String(s.overhead?load.browsing:100) : '0', DM_LEDGER:'1', DM_BROWSER_ONLY:browser ? '1' : '0', DM_CONNECT_INTERVAL_MS:smoke ? '1000' : String((s.overhead?ramp:mixedLoad.rampSeconds)*100), DM_SEND_START:smoke ? '30' : String(s.overhead?ramp:300), DM_SECONDS:smoke ? '95' : s.overhead?String(seconds):'2345', SSL_CERT_FILE:'/ca.crt', DM_SMOKE:smoke ? '1' : '0' };
+    const settings = { BASE_URL:`https://${route.address}`, DM_FORMAL:'1', DM_FORMAL_SCENARIO:s.scenario, DM_EPOCH:String(epoch), DM_SOCKETS:smoke ? '20' : String(s.overhead?load.socketsPerOrganization:mixedLoad.socketsPerOrganization), DM_SENDERS:smoke ? '10' : String(s.overhead?load.sendersPerOrganization:200), DM_OFFSET:'0', DM_SHARD:'0', DM_RATE:browser ? '0' : smoke ? '2' : String(s.overhead?load.sendsPerOrganization:mixedLoad.sendsPerOrganization), DM_OPEN_RATE:browser ? '0' : smoke ? '1' : String(s.overhead?load.opensPerOrganization:2), DM_BROWSE_RATE:browser ? smoke ? '2' : String(s.overhead?load.browsing:100) : '0', DM_LEDGER:'1', DM_BROWSER_ONLY:browser ? '1' : '0', DM_CONNECT_INTERVAL_MS:smoke ? '1000' : String((s.overhead?ramp:mixedLoad.rampSeconds)*100), DM_SEND_START:smoke ? '30' : String(s.overhead?ramp:300), DM_SECONDS:smoke ? '95' : s.overhead?String(seconds):'2345', SSL_CERT_FILE:'/ca.crt', DM_SMOKE:smoke ? '1' : '0' };
     if(s.overhead)Object.assign(settings,{DM_LOAD_SCALE:load.factor});
     if(s.target==='local')Object.assign(settings,{DM_FORMAL_TARGET:'local'});
+    if(s.ubuntuMachine)Object.assign(settings,{DM_FORMAL_LABEL:ubuntuRelative});
     configurations[shard]=settings;
-    const args = ['run',...(s.target==='local'?['--pull=never']:[]),...(s.overhead?[]:['--rm']),'--name',`${s.id}-k6-${shard}`,'--label',`dm-formal=${s.id}`,'--user',`${process.getuid?.()}:${process.getgid?.()}`,'--ulimit','nofile=65536:65536','--sysctl','net.ipv4.ip_local_port_range=1024 65535',...(s.target==='local'?['--cpus',String(s.limits.generatorCpu),'--memory',s.limits.generatorMemory]:[]),'-v',`${root}/harness:/work:ro`,'-v',`${browser ? root+'/deep.json' : root+`/formal/org-${index}.json`}:/seed.json:ro`,'-v',`${out}:/output`,'-v',`${root}/ca.crt:/ca.crt:ro`,...Object.entries(settings).flatMap(([key,value])=>['-e',`${key}=${value}`]),s.k6,'run','--log-format','raw','--out','json=/output/metrics.json','/work/load/dms.ts'];
-    const result = await execute({program:'docker',args,timeout:(smoke ? 360 : 3000)*1000,log:`${out}/run.log`}).catch(() => ({code:124,stdout:''}));
+    const name = `${s.id}-k6-${shard}`;
+    const options = ['--label',`dm-formal=${s.id}`,'--user',`${process.getuid?.()}:${process.getgid?.()}`,'--ulimit','nofile=65536:65536',...route.args,'--sysctl','net.ipv4.ip_local_port_range=1024 65535',...(s.target==='local'?['--cpus',String(s.limits.generatorCpu),'--memory',s.limits.generatorMemory]:[]),'-v',`${root}/harness:/work:ro`,'-v',`${browser ? root+'/deep.json' : root+`/formal/org-${index}.json`}:/seed.json:ro`,'-v',`${out}:/output`,'-v',`${root}/ca.crt:/ca.crt:ro`,...Object.entries(settings).flatMap(([key,value])=>['-e',`${key}=${value}`])];
+    const argv = ['run','--log-format','raw','--out','json=/output/metrics.json','/work/load/dms.ts'];
+    const attach=(args:string[])=>execute({program:'docker',args,timeout:(smoke ? 360 : 3000)*1000,log:`${out}/run.log`});
+    const result = s.ubuntuMachine
+      ? await runUbuntuContainer({directory:out+'/gate',name,role:'client',options,image:s.k6,
+        command:['k6',...argv],docker,attach,save:placementRecord(out+'/placement.json')})
+      : await attach(['run',...(s.target==='local'?['--pull=never']:[]),...(s.overhead?[]:['--rm']),'--name',name,...options,s.k6,...argv]).catch(() => ({code:124,stdout:''}));
     if(s.overhead) {
       const c=JSON.parse(await docker(['inspect',`${s.id}-k6-${shard}`]))[0];
       save(`${out}/container.json`,{id:c.Id,startedAt:Date.parse(c.State.StartedAt),createdAt:Date.parse(c.Created),restarts:c.RestartCount,exit:c.State.ExitCode,image:c.Image,limits:{cpu:c.HostConfig.NanoCpus,memory:c.HostConfig.Memory,cpuset:c.HostConfig.CpusetCpus,ulimits:c.HostConfig.Ulimits,sysctls:c.HostConfig.Sysctls,network:c.HostConfig.NetworkMode}});
@@ -288,7 +342,7 @@ async function generators(s: HostState, attempt: number, epoch: number) {
   } finally {clearInterval(monitor);}
   save(`${directory}/exits.json`,results);
   const arm=s.pilot?'C':overheadOrder[attempt-1];
-  if(s.overhead)save(`${directory}/overhead-context.json`,{target:s.target,label:s.label,loadScale:load.factor,load,pilot:s.pilot,arm,sha:s.sha,patchSha256:s.patchSha256,expectedRevision:arm==='B'?s.localImages?.baseline?.revision ?? s.sha:s.sha,expectedImage:s.target==='local'?image(s,arm):JSON.parse(readFileSync(root+'/overhead-images.json','utf8'))[arm],epoch,window:{from:epoch+(ramp+warm)*1000,to:epoch+(ramp+warm+core)*1000},generatorBefore,generatorAfter:await generatorObservation(s),generator:{fixtures:Object.fromEntries(Array.from({length:11},(_,i)=>{const path=i===10?'deep.json':'formal/org-'+i+'.json';return [path,createHash('sha256').update(readFileSync(root+'/'+path)).digest('hex')];})),configurations,host:s.target==='local'?localIdentity():await command('cat',['/etc/machine-id']),node:await command('node',['--version']),docker:await docker(['version','--format','{{json .}}']),k6:await docker(['image','inspect','--format','{{.Id}}',s.k6]),settings:{...load,scenario:'main',ramp,warm,core,seconds},harness:createHash('sha256').update(readFileSync(root+'/harness.tgz')).digest('hex')},toolchains:JSON.parse(readFileSync(root+'/source-toolchains.json','utf8'))});
+  if(s.overhead)save(`${directory}/overhead-context.json`,{target:s.target,label:s.label,...(s.ubuntuMachine?{ubuntuMachine:s.ubuntuMachine}:{}),loadScale:load.factor,load,pilot:s.pilot,arm,sha:s.sha,patchSha256:s.patchSha256,expectedRevision:arm==='B'?s.localImages?.baseline?.revision ?? s.sha:s.sha,expectedImage:s.target==='local'?image(s,arm):JSON.parse(readFileSync(root+'/overhead-images.json','utf8'))[arm],epoch,window:{from:epoch+(ramp+warm)*1000,to:epoch+(ramp+warm+core)*1000},generatorBefore,generatorAfter:await generatorObservation(s),generator:{fixtures:Object.fromEntries(Array.from({length:11},(_,i)=>{const path=i===10?'deep.json':'formal/org-'+i+'.json';return [path,createHash('sha256').update(readFileSync(root+'/'+path)).digest('hex')];})),configurations,host:s.target==='local'?localHostIdentity(localPlatform()):await command('cat',['/etc/machine-id']),node:await command('node',['--version']),docker:await docker(['version','--format','{{json .}}']),k6:await docker(['image','inspect','--format','{{.Id}}',s.k6]),settings:{...load,scenario:'main',ramp,warm,core,seconds},harness:createHash('sha256').update(readFileSync(root+'/harness.tgz')).digest('hex')},toolchains:JSON.parse(readFileSync(root+'/source-toolchains.json','utf8'))});
   if(storageFault) {save(`${directory}/storage-failure.json`,{failed:true,operation:'generator-storage-monitor'});throw new Error('Generator storage budget/headroom failed');}
   const drained = { attempted:0, succeeded:0, failed:0 };
   for (const {shard} of results) {
@@ -400,11 +454,11 @@ async function reduce(s: HostState, attempt: number) {
   const directory=`${root}/attempt-${attempt}`;
   requireHeadroom(root,directoryBytes(directory)+(s.mode==='smoke'||s.target==='local'?GiB:20*GiB));
   await command('gzip',['-df',directory+'/durable.jsonl.gz'],900000);
-  if(s.pilot)await reportPilot(directory);else if(s.overhead)await reportOverheadArm(directory,execute,s.label);else {
-    const report=await reportAttempt(directory,s.mode,s.target==='local'?command=>execute({...command,env:{...process.env,DM_FORMAL_TARGET:'local'}}):execute,s.scenario);
+  if(s.pilot)await reportPilot(directory,s.ubuntuMachine?ubuntuRelative:undefined);else if(s.overhead)await reportOverheadArm(directory,execute,s.label);else {
+    const report=await reportAttempt(directory,s.mode,s.target==='local'?command=>execute({...command,env:{...process.env,DM_FORMAL_TARGET:'local',...(s.ubuntuMachine?{DM_FORMAL_LABEL:ubuntuRelative}:{})}}):execute,s.scenario);
     if(s.target==='local') {
-      save(directory+'/judgment.json',{...report,label:'MAC-RELATIVE',acceptance:false});
-      save(directory+'/judgment.md',readFileSync(directory+'/judgment.md','utf8').replace(/^NON-ACCEPTANCE/,'MAC-RELATIVE'));
+      save(directory+'/judgment.json',{...report,label:s.ubuntuMachine?ubuntuRelative:macRelative,acceptance:false});
+      save(directory+'/judgment.md',readFileSync(directory+'/judgment.md','utf8').replace(/^NON-ACCEPTANCE/,s.ubuntuMachine?ubuntuRelative:macRelative));
     }
   }
   rmSync(directory+'/ledger-buckets',{recursive:true,force:true});
@@ -412,7 +466,7 @@ async function reduce(s: HostState, attempt: number) {
   renameSync(`${root}/raw-${attempt}.tgz.tmp`,`${root}/raw-${attempt}.tgz`);
   const archive=`${root}/raw-${attempt}.tgz`;
   const hash=await fileHash(s,archive);
-  save(directory+'/manifest.json',{reductionHost:s.generatorTarget,rawPath:archive,rawBytes:statSync(archive).size,sha256:hash.split(' ')[0],retention:'Until operator deletes VM; raw download opt-in'});
+  save(directory+'/manifest.json',{reductionHost:s.generatorTarget,rawPath:archive,rawBytes:statSync(archive).size,sha256:hash.split(' ')[0],retention:s.ubuntuMachine?'Until operator deletes local raw evidence; raw download opt-in':'Until operator deletes VM; raw download opt-in'});
   await command('tar',['-czf',`${root}/summary-${attempt}.tgz`,'-C',directory,...['judgment.json','judgment.md','manifest.json','combined.json'].filter(file=>existsSync(directory+'/'+file))],120000);
   if(statSync(`${root}/summary-${attempt}.tgz`).size>summaryLimit)throw new Error('Summary exceeds 32 MiB transfer budget');
   rmSync(directory,{recursive:true,force:true});
@@ -441,16 +495,19 @@ async function prepareGenerator(s: HostState) {
 
 async function startOverheadArm(s: HostState, attempt: number) {
   await docker(['rm','-f',`${s.id}-app-1`]);
-  await launchApp(s,image(s,overheadOrder[attempt-1]));
+  await launchApp(s,image(s,overheadOrder[attempt-1]),attempt);
 }
 
-async function restartApp(s: HostState) {
+async function restartApp(s: HostState,attempt:number) {
   await docker(['start',`${s.id}-app-1`]);
+  if(s.ubuntuMachine)await verifyServer(s.id+'-app-1',root+`/placement-app-${attempt}.json`);
   await delay(5000);
 }
 
 async function main() {
   const s = state(), phase = process.argv[2], attempt = Number(process.argv[3]), epoch = Number(process.argv[4]);
+  if(s.target==='local' && (localPlatform()==='linux' ? s.ubuntuMachine!==ubuntuMachine() : s.ubuntuMachine!==undefined))
+    throw new Error('Local worker host mismatch');
   if (!/^dm-formal-[a-f0-9-]+$/.test(s.id)) throw new Error('Invalid run identity');
   // The outer executor (or GNU timeout on Linux) owns this group. Persist it before any command can start.
   const pidFile=`${root}/worker-${process.pid}.pid`;save(pidFile,String(currentGroup()));
@@ -474,7 +531,7 @@ async function main() {
     case 'restore': await restore(s,attempt); break;
     case 'retain-raw': return retainRaw(s,attempt);
     case 'stop-app': await docker(['stop','--time','75',`${s.id}-app-1`]); break;
-    case 'start-app': return restartApp(s);
+    case 'start-app': return restartApp(s,attempt);
     case 'observe': await observe(s,attempt,epoch); break;
     case 'generators': await generators(s,attempt,epoch); break;
     case 'durable': await durable(s,attempt); break;
@@ -504,16 +561,21 @@ async function containerIdentity(name:string) {
   if(!c.State.Running || c.RestartCount!==0)throw new Error('Container stopped or restarted');
   return {id:c.Id,startedAt:c.State.StartedAt,restarts:c.RestartCount};
 }
-async function observation(s:HostState) {
+async function observePlacement(s:HostState,directory:string,when:'before'|'after') {
+  const service=await verifyServer(`${s.id}-${s.role}-1`,`${directory}/placement-${s.role}-${when}.json`);
+  const proxy=s.role==='app'?await verifyServer(s.id+'-caddy',`${directory}/placement-caddy-${when}.json`):undefined;
+  return {service,...(proxy?{proxy}:{})};
+}
+async function observation(s:HostState,placement?:Awaited<ReturnType<typeof observePlacement>>) {
   const name=`${s.id}-${s.role}-1`,c=JSON.parse(await docker(['inspect',name]))[0];
   return {proxy:s.role==='app'?await containerIdentity(s.id+'-caddy'):undefined,identity:await containerIdentity(name),image:c.Image,sha:JSON.parse(readFileSync(root+'/source-toolchains.json','utf8')).sha,
-    revision:c.Config.Labels?.[revisionLabel],
-    host:s.target==='local'?localIdentity():{machine:await command('cat',['/etc/machine-id']),kernel:await command('uname',['-a']),cpu:JSON.parse(await command('lscpu',['-J'])).lscpu.filter((row:{field:string})=>!row.field.includes('MHz')),memory:await command('sh',['-c',"sed -n '/^MemTotal:/p' /proc/meminfo"])},
+    revision:c.Config.Labels?.[revisionLabel],...(placement?{placement}:{}),
+    host:s.target==='local'?localHostIdentity(localPlatform()):{machine:await command('cat',['/etc/machine-id']),kernel:await command('uname',['-a']),cpu:JSON.parse(await command('lscpu',['-J'])).lscpu.filter((row:{field:string})=>!row.field.includes('MHz')),memory:await command('sh',['-c',"sed -n '/^MemTotal:/p' /proc/meminfo"])},
     limits:{cpu:c.HostConfig.NanoCpus,memory:c.HostConfig.Memory,swap:c.HostConfig.MemorySwap,cpuset:c.HostConfig.CpusetCpus,ulimits:c.HostConfig.Ulimits,envSha256:createHash('sha256').update(JSON.stringify(c.Config.Env)).digest('hex'),command:c.Config.Cmd},
     toolchains:{node:await command('node',['--version']),docker:await docker(['version','--format','{{json .}}']),source:JSON.parse(readFileSync(root+'/source-toolchains.json','utf8'))}};
 }
 async function generatorObservation(s:HostState) {
-  return {host:s.target==='local'?localIdentity():await command('cat',['/etc/machine-id']),node:await command('node',['--version']),docker:await docker(['version','--format','{{json .}}']),k6:await docker(['image','inspect','--format','{{.Id}}',s.k6])};
+  return {host:s.target==='local'?localHostIdentity(localPlatform()):await command('cat',['/etc/machine-id']),node:await command('node',['--version']),docker:await docker(['version','--format','{{json .}}']),k6:await docker(['image','inspect','--format','{{.Id}}',s.k6])};
 }
 async function recordBuildToolchains() {
   const path=root+'/source-toolchains.json',record=JSON.parse(readFileSync(path,'utf8'));

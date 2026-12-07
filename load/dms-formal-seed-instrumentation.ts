@@ -12,13 +12,13 @@ export const formalSeedDbLogReserveMs = dbLogStreamLimits.markerCommandMs + dbLo
 export const samplerStopEndMs = (end: number, dbLogReserveMs = seedDbLogMs.fast) => end - dbLogReserveMs - hostStopMaxMs - abortSettleMs;
 
 type Options = {
-  exec: Executor; container: string; directory: string; rawDirectory: string; local: boolean; vmLogDirectory?: string;
+  exec: Executor; container: string; directory: string; rawDirectory: string; local: boolean; ubuntu?: boolean; vmLogDirectory?: string;
   secrets: string[]; baseline?: boolean; signal: AbortSignal; collectionEnd: () => number; hostLogTimeout: () => number;
   runDbLogTimeoutMs?: number;
 };
 
 export function seedInstrumentation({
-  exec, container, directory, rawDirectory, local, vmLogDirectory, secrets, baseline, signal, collectionEnd, hostLogTimeout, runDbLogTimeoutMs = 0,
+  exec, container, directory, rawDirectory, local, ubuntu = false, vmLogDirectory, secrets, baseline, signal, collectionEnd, hostLogTimeout, runDbLogTimeoutMs = 0,
 }: Options) {
   let stopSamplers: ReturnType<typeof startSeedSamplers> | undefined;
   let stopHost: ReturnType<typeof startHostSampler> | undefined;
@@ -37,7 +37,7 @@ export function seedInstrumentation({
     if (!baseline) {
       mkdirSync(rawDirectory, { recursive: true, mode: 0o700 });
       stopSamplers = startSeedSamplers(exec, container, { kernel: directory + '/db-kernel.txt', postgres: directory + '/db-samples.txt' }, rawDirectory, redact);
-      if (local) stopHost = startHostSampler(exec, directory + '/host-samples.jsonl');
+      if (local) stopHost = startHostSampler(exec, directory + '/host-samples.jsonl', undefined, undefined, ubuntu);
       // The DB log can rotate during the seed, so follow it while it runs.
       stopDbLog = startDbLogStream(exec, container, directory + '/db.log', rawDirectory);
     }
@@ -78,11 +78,12 @@ export function seedInstrumentation({
       const unavailable = { status: 'unavailable' as const, reason: 'unavailable on the SSH target' };
       return { ...collection, hostSamples: unavailable, vmLogs: unavailable, hostLog: unavailable };
     }
-    const vmLogs = stopVmLog ? stopVmLog({ untilMs: end }) : { status: 'failed' as const, reason: 'Docker VM log stream not started' };
+    const vmLogs = ubuntu ? { status: 'unavailable' as const, reason: 'Native Docker Engine has no Desktop VM. Daemon events are in the system journal.' }
+      : stopVmLog ? stopVmLog({ untilMs: end }) : { status: 'failed' as const, reason: 'Docker VM log stream not started' };
     const hostLog = await saveHostLog(exec, directory + '/host.log', startedAtMs, endedAtMs, redact,
-      { timeoutMs: hostLogTimeout(), signal, skip: signal.aborted });
+      { timeoutMs: hostLogTimeout(), signal, skip: signal.aborted, ubuntu });
     for (const [name, record] of [['docker-vm', vmLogs], ['host.log', hostLog]] as const)
-      if (record.status !== 'complete') collectionFailures.push(`${name}: ${record.status}`);
+      if (record.status !== 'complete' && record.status !== 'unavailable') collectionFailures.push(`${name}: ${record.status}`);
     return { ...collection, hostSamples: host ?? null, vmLogs, hostLog };
   }
 
