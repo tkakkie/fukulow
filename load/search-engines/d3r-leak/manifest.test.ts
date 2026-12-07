@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { editTermsSource } from '../d3r/manifest.ts';
 import { productionPath, sources } from '../d3r/path.ts';
 import { hash } from '../manifest.ts';
 import { loadManifest, schemaCommit, verifyPinnedSchema } from './manifest.ts';
@@ -156,8 +157,30 @@ function pinnedV43(): ReturnType<typeof loadManifest>['frozen'] {
   return doc.frozen;
 }
 
-test('leak v44 records the Reactor page migration with v43 schema and conditions', () => {
+function pinnedV44(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('../manifest-d3r-leak-v44.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '43cbd36a95e55f712d3fda9d18d8c4650b122652749d6511934f8940534e0ea9');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+test('leak v45 records the live index drop and Edit statement with v44 schema and conditions', () => {
   const {version, sourceHashes, ...conditions} = loadManifest().frozen;
+  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV44();
+  assert.equal(version, previousVersion + 1);
+  assert.deepEqual(conditions, previousConditions);
+  const migration = 'server/migrations/202612070001_drop_search_maintenance_index.sql';
+  assert.deepEqual(sourceHashes.map(source => source.path),
+    [...previousSources.map(source => source.path), migration, editTermsSource].sort());
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r-leak/manifest.ts', 'load/search-engines/d3r/backfill.ts',
+      'load/search-engines/d3r/manifest.ts', migration, sources.search, sources.engine, editTermsSource]);
+});
+
+test('leak v44 records the Reactor page migration with v43 schema and conditions', () => {
+  const {version, sourceHashes, ...conditions} = pinnedV44();
   const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV43();
   assert.equal(version, previousVersion + 1);
   assert.deepEqual(conditions, previousConditions);

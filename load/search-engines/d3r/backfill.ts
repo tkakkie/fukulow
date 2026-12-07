@@ -127,11 +127,11 @@ export function termsMatch(record: TermVerification, messages: number, termRows:
   return record.equal && record.checked === messages && record.expectedTermRows === termRows && record.mismatches === 0;
 }
 
-const indexes = ['message_search_terms_lookup', 'message_search_terms_maintenance'];
 export function verifiedBackfill(record: Partial<BackfillRecord> | undefined, messages: number) {
-  return record && Number.isFinite(record.durationMs) && record.durationMs! >= 0 &&
-    [record.walBytes, record.tableBytes, record.termRows, record.inserted,
-      ...indexes.map(name => record.indexes?.[name])].every(n => Number.isSafeInteger(n) && n! > 0) &&
+  return record?.indexes && Object.keys(record.indexes).length === 1 &&
+    Number.isFinite(record.durationMs) && record.durationMs! >= 0 &&
+    [record.walBytes, record.tableBytes, record.termRows, record.inserted, record.indexes.message_search_terms_lookup]
+      .every(n => Number.isSafeInteger(n) && n! > 0) &&
     record.inserted === record.termRows && termEvidence(record.verification) &&
     termsMatch(record.verification!, messages, record.termRows!);
 }
