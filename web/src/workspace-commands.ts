@@ -88,7 +88,7 @@ export type WorkspaceColumnNavInput = {
   readonly currentTopics?: readonly { readonly topicId: string }[]
   readonly dmChannelIds: readonly string[]
   readonly includeUnread: boolean
-  readonly channelUnreadCount?: (channelId: string) => number | null
+  readonly channelUnreadCounts?: Readonly<Record<string, number | null>>
   readonly topicUnreadCounts?: Readonly<Record<string, { readonly unreadCount: number | null }>>
 }
 
@@ -122,10 +122,17 @@ export type WorkspaceCommandSnapshotInput = Omit<
   readonly dmRows?: readonly WorkspaceCommandDmInput[]
   readonly selected?: WorkspaceCommandSelectedInput
   readonly currentTopics?: readonly WorkspaceCommandTopicInput[]
-  readonly channelUnreadCount: (channelId: string) => number | null
+  readonly channelUnreadCounts?: Readonly<Record<string, number | null>>
   readonly canTogglePanel: boolean
   readonly panelOpen: boolean
   readonly platform: KeymapPlatform
+}
+
+function lookupUnreadCount(
+  counts: Readonly<Record<string, number | null>> | undefined,
+  channelId: string,
+): number | null {
+  return counts && Object.hasOwn(counts, channelId) ? (counts[channelId] ?? null) : null
 }
 
 /** Builds column-navigation context from plain workspace state without reading component state. */
@@ -133,6 +140,7 @@ export function buildColumnNavContext(input: WorkspaceColumnNavInput): Workspace
   const activeChannelId = input.routeChannelId ?? input.selectedId
   const selectedTopics =
     input.currentTopics && input.selectedChannelId === activeChannelId ? input.currentTopics : []
+  const unreadCounts = input.includeUnread ? input.channelUnreadCounts : undefined
   return {
     organizationUnavailable: input.organizationUnavailable,
     columnNav: {
@@ -144,7 +152,9 @@ export function buildColumnNavContext(input: WorkspaceColumnNavInput): Workspace
       dmChannelIds: input.dmChannelIds,
       ...(input.includeUnread
         ? {
-            channelUnreadCount: input.channelUnreadCount,
+            channelUnreadCount: unreadCounts
+              ? (channelId: string) => lookupUnreadCount(unreadCounts, channelId)
+              : undefined,
             topicUnreadCounts: input.topicUnreadCounts ?? {},
           }
         : {}),
@@ -156,6 +166,7 @@ export function buildColumnNavContext(input: WorkspaceColumnNavInput): Workspace
 /** Builds a command snapshot (column navigation, palette entries and panel state) from plain inputs. */
 export function buildCommandSnapshot(input: WorkspaceCommandSnapshotInput): WorkspaceCommandSnapshot {
   const dmRows = input.dmRows ?? []
+  const unreadCounts = input.channelUnreadCounts
   const navContext = buildColumnNavContext({
     organizationUnavailable: input.organizationUnavailable,
     routeChannelId: input.routeChannelId,
@@ -168,7 +179,7 @@ export function buildCommandSnapshot(input: WorkspaceCommandSnapshotInput): Work
     currentTopics: input.currentTopics,
     dmChannelIds: dmRows.map((row) => row.identity.id),
     includeUnread: true,
-    channelUnreadCount: input.channelUnreadCount,
+    channelUnreadCounts: unreadCounts,
     topicUnreadCounts: input.topicUnreadCounts,
   })
   const loadedChannels = input.organizationUnavailable
@@ -177,13 +188,13 @@ export function buildCommandSnapshot(input: WorkspaceCommandSnapshotInput): Work
         ...input.channels.map((c) => ({
           id: c.id,
           name: c.name,
-          unread: (input.channelUnreadCount(c.id) ?? 0) > 0,
+          unread: (lookupUnreadCount(unreadCounts, c.id) ?? 0) > 0,
         })),
         ...dmRows.map((row) => ({
           id: row.identity.id,
           name: `${row.identity.peer.name}${row.identity.peer.active ? '' : '（無効）'}`,
           isDm: true,
-          unread: (input.channelUnreadCount(row.identity.id) ?? row.baseline?.unread_count ?? 0) > 0,
+          unread: (lookupUnreadCount(unreadCounts, row.identity.id) ?? row.baseline?.unread_count ?? 0) > 0,
         })),
       ]
   const selected = input.selected

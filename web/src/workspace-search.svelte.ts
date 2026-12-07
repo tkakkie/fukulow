@@ -2,12 +2,11 @@
  * Thin reactive adapter for Workspace search state, search handlers, and search-route `$effect` wiring.
  * Preserves effect order and tracked reads by registering route and anchor effects at caller-chosen points.
  */
-import { tick, untrack } from 'svelte'
+import { untrack } from 'svelte'
 import type { SearchHit } from './api'
 import type { SessionModel } from './auth.svelte'
 import type { ChannelsState } from './channels'
 import type { DmRow } from './dm-list'
-import { focusTarget } from './focus-management'
 import type { Navigation } from './navigation'
 import type { NavigationTarget } from './navigation-url'
 import type { SearchTarget } from './search'
@@ -29,13 +28,9 @@ export type WorkspaceSearchOptions = {
   getDmRows(): readonly DmRow[] | undefined
   isDm(id: string): boolean
   isKnownChannel(id: string): boolean
-  isPhone(): boolean
   selectChannel(id: string, result: SearchTarget): void
   closeDrawer(): void
   onAnnounce?(message: string): void
-  getSearchInputRef(): HTMLInputElement | HTMLTextAreaElement | null
-  getChannelListSearchInputRef(): HTMLInputElement | HTMLTextAreaElement | null
-  getSearchResultsHeadingRef(): HTMLElement | null
   workspace: ReturnType<typeof createWorkspaceController>
   lifetimes: ReturnType<typeof workspaceLifetimesAdapter>
 }
@@ -122,25 +117,14 @@ export function workspaceSearchAdapter(options: WorkspaceSearchOptions) {
     })
   }
 
-  function submit(value: string, origin: 'main' | 'channel-list') {
-    if (!searchModel) return
+  function submit(value: string): boolean {
+    if (!searchModel) return false
     void searchModel.submit(value)
-    if (origin === 'channel-list' && value.trim().length > 0) {
-      void tick().then(() => {
-        if (!focusTarget(options.getSearchInputRef())) focusTarget(options.getSearchResultsHeadingRef())
-      })
-    }
+    return true
   }
 
   function close() {
     searchModel?.close()
-    void tick().then(() => {
-      const target =
-        options.isPhone() && !options.getRoute()?.channelId
-          ? options.getChannelListSearchInputRef()
-          : options.getSearchInputRef()
-      focusTarget(target)
-    })
   }
 
   function mountRouteSync() {

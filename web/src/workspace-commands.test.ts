@@ -245,7 +245,7 @@ describe('workspace-commands: shared availability and dispatch for palette and k
   })
 
   it('buildColumnNavContext resolves active Channel, scopes Topics to active Channel, and gates Unread fields', () => {
-    const channelUnreadCount = (id: string) => (id === 'c2' ? 3 : 0)
+    const channelUnreadCounts = { c1: 0, c2: 3 }
     const withoutUnread = buildColumnNavContext({
       organizationUnavailable: false,
       routeChannelId: 'c2',
@@ -257,7 +257,7 @@ describe('workspace-commands: shared availability and dispatch for palette and k
       currentTopics: [{ topicId: 't1' }],
       dmChannelIds: ['dm1'],
       includeUnread: false,
-      channelUnreadCount,
+      channelUnreadCounts,
       topicUnreadCounts: { t1: { unreadCount: 2 } },
     })
 
@@ -279,12 +279,14 @@ describe('workspace-commands: shared availability and dispatch for palette and k
       currentTopics: [{ topicId: 't1' }],
       dmChannelIds: [],
       includeUnread: true,
-      channelUnreadCount,
+      channelUnreadCounts,
     })
 
     expect(withUnread.currentTarget).toEqual({ channelId: 'c1', topicId: null })
     expect(withUnread.columnNav.selectedChannelTopics).toEqual([{ topicId: 't1' }])
-    expect(withUnread.columnNav.channelUnreadCount).toBe(channelUnreadCount)
+    expect(withUnread.columnNav.channelUnreadCount?.('c1')).toBe(0)
+    expect(withUnread.columnNav.channelUnreadCount?.('c2')).toBe(3)
+    expect(withUnread.columnNav.channelUnreadCount?.('missing')).toBeNull()
     expect(withUnread.columnNav.topicUnreadCounts).toEqual({})
   })
 
@@ -308,7 +310,7 @@ describe('workspace-commands: shared availability and dispatch for palette and k
         { identity: { id: 'dm1', peer: { name: '田中', active: true } }, baseline: { unread_count: 1 } },
         { identity: { id: 'dm2', peer: { name: '佐藤', active: false } }, baseline: { unread_count: 0 } },
       ],
-      channelUnreadCount: (id: string) => (id === 'c2' ? 2 : null),
+      channelUnreadCounts: { c1: null, c2: 2, dm1: null, dm2: null },
       topicUnreadCounts: { t1: { unreadCount: 1 } },
       canTogglePanel: true,
       panelOpen: false,
@@ -322,6 +324,8 @@ describe('workspace-commands: shared availability and dispatch for palette and k
       { id: 'dm1', name: '田中', isDm: true, unread: true },
       { id: 'dm2', name: '佐藤（無効）', isDm: true, unread: false },
     ])
+    expect(snapshot.columnNav.channelUnreadCount?.('c2')).toBe(2)
+    expect(snapshot.columnNav.channelUnreadCount?.('c1')).toBeNull()
     expect(snapshot.topics).toEqual([
       { topicId: 't1', name: '計画', channelName: 'general', unread: true },
       { topicId: 't2', name: '', channelName: 'general', unread: false },

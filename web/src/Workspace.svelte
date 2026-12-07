@@ -171,13 +171,9 @@
     getDmRows: () => dmState?.rows,
     isDm: (id) => isDm(id),
     isKnownChannel: (id) => isKnownChannel(id),
-    isPhone: () => isPhone,
     selectChannel: (id, result) => handleSelectChannel(id, result),
     closeDrawer: () => { drawerOpen = false },
     onAnnounce: (message) => onannounce?.(message),
-    getSearchInputRef: () => searchInputRef,
-    getChannelListSearchInputRef: () => channelListSearchInputRef,
-    getSearchResultsHeadingRef: () => searchResultsHeadingRef,
     workspace,
     lifetimes,
   })
@@ -837,6 +833,26 @@
     return focusIfVisible(document.getElementById(currentSkipTargetId))
   }
 
+  function handleSubmitSearch(value: string, origin: 'main' | 'channel-list') {
+    if (!workspaceSearch.submit(value)) return
+    if (origin === 'channel-list' && value.trim().length > 0) {
+      void tick().then(() => {
+        if (!focusTarget(searchInputRef)) focusTarget(searchResultsHeadingRef)
+      })
+    }
+  }
+
+  function handleCloseSearch() {
+    workspaceSearch.close()
+    void tick().then(() => {
+      const target =
+        isPhone && !route?.channelId
+          ? channelListSearchInputRef
+          : searchInputRef
+      focusTarget(target)
+    })
+  }
+
   function openPalette(opener: FocusableTarget | null) {
     paletteReturnFocusTarget = opener
     paletteOpen = true
@@ -845,6 +861,21 @@
   function closePalette() {
     paletteOpen = false
     paletteReturnFocusTarget = null
+  }
+
+  function captureChannelUnreadCounts(): Record<string, number | null> {
+    if (organizationUnavailable) return {}
+    const counts: Record<string, number | null> = {}
+    for (const c of s.channels) counts[c.id] = channelUnreadCount(c.id)
+    for (const group of sectionsState?.groups ?? []) {
+      for (const c of group.channels) {
+        if (!Object.hasOwn(counts, c.id)) counts[c.id] = channelUnreadCount(c.id)
+      }
+    }
+    for (const row of dmState?.rows ?? []) {
+      if (!Object.hasOwn(counts, row.identity.id)) counts[row.identity.id] = channelUnreadCount(row.identity.id)
+    }
+    return counts
   }
 
   function getColumnNavContext(includeUnread: boolean) {
@@ -862,7 +893,7 @@
       includeUnread,
       ...(includeUnread
         ? {
-            channelUnreadCount,
+            channelUnreadCounts: captureChannelUnreadCounts(),
             topicUnreadCounts: selectedChannelUnreadState?.topics,
           }
         : {}),
@@ -885,7 +916,7 @@
       collapsedSections,
       currentTopics: currentTopicsState?.topics,
       dmRows: dmState?.rows,
-      channelUnreadCount,
+      channelUnreadCounts: captureChannelUnreadCounts(),
       topicUnreadCounts: selectedChannelUnreadState?.topics,
       canTogglePanel: canTogglePanel(),
       panelOpen,
@@ -900,7 +931,7 @@
     togglePanel,
     closePanel,
     closeDrawer: () => { drawerOpen = false },
-    closeSearch: workspaceSearch.close,
+    closeSearch: handleCloseSearch,
     focusComposer: () => { focusTarget(mainComposerRef) },
     selectChannel: handleSelectChannel,
     selectTopic: handleSelectTopic,
@@ -1045,7 +1076,7 @@
       bind:searchInputRef={channelListSearchInputRef}
       {onselectorganization}
       onsearchinput={(value) => workspaceSearch.setInput(value)}
-      onsearchsubmit={(value) => workspaceSearch.submit(value, 'channel-list')}
+      onsearchsubmit={(value) => handleSubmitSearch(value, 'channel-list')}
       onretrychannels={() => {
         announcements.resetChannelListTimeout()
         void channels.load()
@@ -1116,8 +1147,8 @@
       bind:topicInputRef={mainTopicInputRef}
       bind:timelineRef={mainTimelineRef}
       onsearchinput={(value) => workspaceSearch.setInput(value)}
-      onsearchsubmit={(value) => workspaceSearch.submit(value, 'main')}
-      onclosesearch={workspaceSearch.close}
+      onsearchsubmit={(value) => handleSubmitSearch(value, 'main')}
+      onclosesearch={handleCloseSearch}
       onopensearchresult={(target) => workspaceSearch.openSearchResult(target)}
       onloadmoresearch={() => workspaceSearch.loadMore()}
       onretrysearch={() => workspaceSearch.retry()}
