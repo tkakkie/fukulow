@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 import { hash, settings, snapshot as baseSnapshot } from './manifest.ts';
-import { argumentsForPostgres, loadManifest, removedSettings } from './d3r/manifest.ts';
+import { argumentsForPostgres, editTermsSource, loadManifest, removedSettings } from './d3r/manifest.ts';
 import { productionPath, sources } from './d3r/path.ts';
 import { searchTables } from './d3r/rls.ts';
 
@@ -149,8 +149,33 @@ function pinnedV38(): ReturnType<typeof loadManifest>['frozen'] {
   return doc.frozen;
 }
 
+function pinnedV39(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('./manifest-v39.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '041df59c3bbc8dcbd68591d8369f9b23c024a1415d3c2e51e2a6694668e53a30');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+test('v40 records the index drop and Edit statement with v39 run conditions', () => {
+  const {version, date, migrations, sourceHashes, ...conditions} = loadManifest().frozen;
+  const {version: previousVersion, date: previousDate, migrations: previousMigrations, sourceHashes: previousSources,
+    ...previousConditions} = pinnedV39();
+  assert.equal(version, previousVersion + 1);
+  assert.deepEqual([previousDate, date], ['2026-12-05', '2026-12-07']);
+  assert.deepEqual(conditions, previousConditions);
+  const migration = 'server/migrations/202612070001_drop_search_maintenance_index.sql';
+  assert.deepEqual(migrations, [...previousMigrations, migration].sort());
+  assert.deepEqual(sourceHashes.map(source => source.path),
+    [...previousSources.map(source => source.path), migration, editTermsSource].sort());
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r/backfill.ts', 'load/search-engines/d3r/manifest.ts', 'load/search-engines/d3r/session.ts',
+      migration, sources.search, sources.engine, editTermsSource]);
+});
+
 test('v39 records the Reactor page migration with v38 conditions', () => {
-  const {version, migrations, sourceHashes, ...conditions} = loadManifest().frozen;
+  const {version, migrations, sourceHashes, ...conditions} = pinnedV39();
   const {version: previousVersion, migrations: previousMigrations, sourceHashes: previousSources,
     ...previousConditions} = pinnedV38();
   assert.equal(version, previousVersion + 1);
