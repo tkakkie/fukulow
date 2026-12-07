@@ -487,6 +487,7 @@ function writeRunSummary(control: RunControl, results: unknown[]) {
 
 export async function run(config:Config, runtime:Runtime=defaultRuntime) {
   if(config.prepareImage)throw new Error('Use image preparation before running a measurement');
+  if(config.checkStartSpace)throw new Error('Use --check-start-space separately from a measurement');
   const plan = planRun(config);
   requireStartHeadroom(config,runtime.startSpace);
   const { label, design, overhead, diagnostic, pilot, marked, patchSha256 } = plan;
@@ -527,25 +528,36 @@ export async function run(config:Config, runtime:Runtime=defaultRuntime) {
   return {scenario:config.scenario,acceptance:false,infrastructureFailure:progress.infrastructureFailure||progress.statusWriteFailed,attempts:results};
 }
 
-if(process.argv[1]===import.meta.filename) {
-  const reportError=(error:unknown,fallback:string)=>{
-    if(error instanceof HeadroomError)console.error(`${error.message} (required ${error.requiredBytes} bytes, observed ${error.observedBytes ?? 'unavailable'}).`);
-    else console.error(fallback);
-    process.exitCode=1;
-  };
+function reportError(error:unknown,fallback:string) {
+  if(error instanceof HeadroomError)console.error(`${error.message} (required ${error.requiredBytes} bytes, observed ${error.observedBytes ?? 'unavailable'}).`);
+  else console.error(fallback);
+  return 1;
+}
+
+export async function runCli(args:string[],startSpace?:StartSpaceProbe) {
   try {
-    const checkout=resolve(import.meta.dirname,'..'),config=readRunConfig(process.argv.slice(2),checkout);
+    const checkout=resolve(import.meta.dirname,'..'),config=readRunConfig(args,checkout);
     if(config.checkStartSpace) {
       planRun(config);
-      requireStartHeadroom(config);
-    } else if(config.prepareImage) {
+      requireStartHeadroom(config,startSpace);
+      return 0;
+    }
+    if(config.prepareImage) {
       planRun(config);
       const abort=new AbortController(),stop=()=>abort.abort();
       process.once('SIGINT',stop);process.once('SIGTERM',stop);
-      prepareImages(config,checkout,execute,abort.signal).then(pins=>console.log(JSON.stringify(pins,null,2))).catch(error=>{
-        reportError(error,error instanceof Error?error.message:'Image preparation failed');
-      }).finally(()=>{process.off('SIGINT',stop);process.off('SIGTERM',stop);});
-    } else run(config).then(result=>{process.exitCode=result.infrastructureFailure?1:config.seedDiagnostic?0:config.pilot?(result.attempts[0] as {sustained?:boolean})?.sustained?0:2:2;}).catch(error=>reportError(error,'DM formal run failed; inspect private status.json and failure.json'));
+      return prepareImages(config,checkout,execute,abort.signal).then(pins=>{
+        console.log(JSON.stringify(pins,null,2));
+        return 0;
+      }).catch(error=>reportError(error,error instanceof Error?error.message:'Image preparation failed'))
+        .finally(()=>{process.off('SIGINT',stop);process.off('SIGTERM',stop);});
+    }
+    return run(config).then(result=>result.infrastructureFailure?1:config.seedDiagnostic?0:config.pilot?(result.attempts[0] as {sustained?:boolean})?.sustained?0:2:2)
+      .catch(error=>reportError(error,'DM formal run failed; inspect private status.json and failure.json'));
   }
-  catch(error){reportError(error,error instanceof Error?error.message:'Invalid config');}
+  catch(error){return reportError(error,error instanceof Error?error.message:'Invalid config');}
+}
+
+if(process.argv[1]===import.meta.filename) {
+  runCli(process.argv.slice(2)).then(code=>{process.exitCode=code;});
 }
