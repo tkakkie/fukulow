@@ -12,8 +12,8 @@ import type { Arm } from './pool-before-after-summary.ts';
 export const poolRepositoryRoot = fileURLToPath(new URL('../',import.meta.url));
 
 export const stagePatches = {
-  A:{commit:diagnosticACommit,path:'load/pool-stage-cac02bda.patch',sha256:'4758c02b99f3383f756047ee7d23974d87f255a9375ba5f1d4f344b09daaa675'},
-  B:{commit:bCommit,path:'load/pool-stage-956f91e1.patch',sha256:'b8757527f2e3d1ec3533415abfb8058da83b25de6cd0c9f4fa18b7e02639f87c'},
+  A:{commit:diagnosticACommit,path:'load/pool-stage-cac02bda.patch',sha256:'8020d2a441742140942090454e29d6f3c16263e7702eab2e9f13f85417d00094'},
+  B:{commit:bCommit,path:'load/pool-stage-956f91e1.patch',sha256:'f70f493be04e7381abd1981999177df0b83acc1081698b155dafa1317d38a6a5'},
 } as const;
 
 export function verifyStagePatch(arm: Arm, commit: string, patch: Buffer) {

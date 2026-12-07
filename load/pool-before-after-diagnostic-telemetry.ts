@@ -284,6 +284,7 @@ export function diagnosticTelemetry(dir: string, arm: Arm, env: NodeJS.ProcessEn
         ...(stageHooks ? {stageHooks:'reason' in stageHooks ? stageHooks : {
           status:stageHooks.status,coveredFromMs:stageHooks.coveredFromMs,coveredThroughMs:stageHooks.coveredThroughMs,
           preWindowMs:stageHooks.preWindowMs,unsampledTailMs:stageHooks.unsampledTailMs,
+          maxSampleGapMs:stageHooks.maxSampleGapMs,lateSamples:stageHooks.lateSamples,
         }} : {}),
         linuxSamples:hostSamples.length,postgresSamples:postgres.length,pgStatStatements,
         postgresSampler:{observer,counterPeriodTicks:pgCounterPeriod,successes:postgres.length,

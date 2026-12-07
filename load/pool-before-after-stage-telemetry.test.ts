@@ -7,13 +7,13 @@ import { bCommit } from './pool-before-after-args.ts';
 import { diagnosticACommit } from './pool-before-after-diagnostic-plan.ts';
 import { diagnosticPlacement } from './pool-before-after-diagnostic-placement.ts';
 import { diagnosticTelemetry } from './pool-before-after-diagnostic-telemetry.ts';
-import { aOnlyStages, commonStages, rawStageLines, stageTelemetry, unmeasuredStages } from './pool-before-after-stage-telemetry.ts';
+import { aOnlyStages, commonStages, rawStageLines, stageCellInvalidation, stageTelemetry, unmeasuredStages } from './pool-before-after-stage-telemetry.ts';
 
 type StageRow = [number,number,number,number,number[],number,number[],number,number[]];
 const empty: StageRow = [0,0,0,0,[],0,[],0,[]];
 function frame(tick: number, arm: 'A'|'B' = 'B') {
   const names = arm==='A' ? [...commonStages,...aOnlyStages] : commonStages;
-  return {build:arm==='A'?diagnosticACommit:bCommit,tick,monoNs:(tick+9)*1e9,wallMs:(tick+1)*1000,
+  return {build:arm==='A'?diagnosticACommit:bCommit,tick,seq:tick,monoNs:(tick+9)*1e9,wallMs:(tick+1)*1000,
     pools:{general:[20,4],...(arm==='A'?{send_preflight:[2,1],send_admitted:[4,2]}:{})},
     stages:Object.fromEntries(names.map(name=>[name,structuredClone(empty)]))};
 }
@@ -31,6 +31,8 @@ test('stage summaries subtract the baseline, report upper bounds and include unf
   assert.equal(result.status,'valid');
   assert.equal(result.preWindowMs,100);
   assert.equal(result.unsampledTailMs,200);
+  assert.equal(result.maxSampleGapMs,1000);
+  assert.equal(result.lateSamples,0);
   const tx = result.stages.list_tx;
   assert.equal(tx.status,'measured');
   assert.deepEqual(tx.byOutcome?.ok,{count:2,totalNs:2500,p50UpperNs:1024,p95UpperNs:2048,p99UpperNs:2048,overflowCount:0});
@@ -59,8 +61,8 @@ test('stage streams reject malformed, missing, regressing and mismatched snapsho
   invalid(stageTelemetry([],'B',bCommit,1100,3200),/pre-window/);
   invalid(stageTelemetry([wire(baseline),'POOL_STAGE_V1 {bad','timestamped garbage'],'B',bCommit,1100,3200),/Malformed/);
   invalid(stageTelemetry([wire(baseline),wire(first)],'B',bCommit,1100,5100),/final/);
-  invalid(measure(baseline,last),/Missing stage snapshot tick/);
-  invalid(measure(baseline,first,first),/Missing stage snapshot tick/);
+  invalid(measure(baseline,first,first),/Noncontiguous stage snapshot sequence/);
+  invalid(measure(baseline,{...first,tick:0},last),/Regressing stage snapshot tick/);
   invalid(measure(baseline,{...first,build:diagnosticACommit},last),/build-id mismatch/);
   invalid(measure(baseline,{...first,monoNs:baseline.monoNs},last),/clocks/);
   invalid(measure(baseline,{...first,wallMs:baseline.wallMs-1},last),/clocks/);
@@ -77,6 +79,41 @@ test('stage streams reject malformed, missing, regressing and mismatched snapsho
   invalid(measure(baseline,first,regressing),/inconsistent/);
   regressing.stages.list_tx = [0,0,0,1500,[0,2,0,1],0,[],0,[]];
   invalid(measure(baseline,first,regressing),/Invalid stage histogram bucket/);
+});
+
+test('stage streams report a late wakeup and accept its skipped tick', () => {
+  const baseline = frame(0);
+  const late = {...frame(1),monoNs:11.6e9,wallMs:3600};
+  const afterSkip = {...frame(3),seq:2};
+  const result = stageTelemetry([baseline,late,afterSkip].map(wire),'B',bCommit,1100,4200);
+  assert.equal(result.status,'valid');
+  assert.equal(result.maxSampleGapMs,2600);
+  assert.equal(result.lateSamples,1);
+  assert.deepEqual(result.perSecond.map(({tick,seq,skippedTicks}) => [tick,seq,skippedTicks]),[[1,1,0],[3,2,1]]);
+  assert.equal(measure(baseline,{...frame(2),seq:1}).status,'valid');
+});
+
+test('stage streams reject a lost record even when timer ticks can be skipped', () => {
+  assert.deepEqual(measure(frame(0),frame(2)),{
+    status:'invalid',reason:'Noncontiguous stage snapshot sequence',
+  });
+});
+
+test('invalid stage telemetry invalidates a completed cell and preserves earlier invalid reasons', () => {
+  const stageResult = measure(frame(0),frame(2));
+  assert.equal(stageResult.status,'invalid');
+  const reason = stageResult.reason;
+  assert.deepEqual(stageCellInvalidation({status:'complete'},bCommit,reason),{status:'invalid',reason});
+  assert.deepEqual(stageCellInvalidation({status:'complete'},false,reason),{status:'invalid',reason});
+  for (const status of ['invalid','setup-invalid'] as const) {
+    assert.deepEqual(stageCellInvalidation({status,reason:'VU ceiling reached'},bCommit,reason),
+      {status:'invalid',reason:`VU ceiling reached; ${reason}`});
+  }
+  for (const status of ['setup-failure','failed','not started'] as const) {
+    assert.equal(stageCellInvalidation({status,reason:'Existing status reason'},bCommit,reason),undefined);
+  }
+  assert.equal(stageCellInvalidation({status:'complete'},undefined,reason),undefined);
+  assert.equal(stageCellInvalidation({status:'complete'},bCommit,undefined),undefined);
 });
 
 test('raw stage artifacts preserve malformed hook lines and omit unrelated Docker logs', () => {

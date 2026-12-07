@@ -16,17 +16,28 @@ export const aOnlyStages = [
 type Stage = typeof commonStages[number] | typeof aOnlyStages[number];
 const allStages = [...commonStages,...aOnlyStages];
 const bucketCount = 38;
-const maxSampleGapMs = 2500;
+const maxBoundaryGapMs = 2500;
+const lateSampleGapMs = 2500;
 const outcomes = ['ok','failed','cancelled'] as const;
 type Histogram = {totalNs:number; buckets:number[]};
 type Sample = {inFlight:number; oldestTrackedAgeLowerBoundMs:number; untrackedAges:number; histograms:Histogram[]};
-type Snapshot = {tick:number; monoNs:number; wallMs:number; pools:Record<string,{size:number;idle:number}>;
+type Snapshot = {tick:number; seq:number; monoNs:number; wallMs:number; pools:Record<string,{size:number;idle:number}>;
   stages:Partial<Record<Stage,Sample>>};
+
+export type DiagnosticCellStatus = 'not started'|'complete'|'invalid'|'failed'|'setup-failure'|'setup-invalid';
+
+export function stageCellInvalidation(cell: {status:DiagnosticCellStatus;reason?:string},
+  stageBuild: string|false|undefined, telemetryReason?: string) {
+  if (stageBuild === undefined || telemetryReason === undefined ||
+      (cell.status !== 'complete' && cell.status !== 'invalid' && cell.status !== 'setup-invalid')) return;
+  return {status:'invalid' as const,reason:cell.reason ? [cell.reason,telemetryReason].join('; ') : telemetryReason};
+}
 
 export const stageTelemetryNotes = {
   attribution:'Absent stages do not exist in the build. For stages marked not measured, no cause is attributed.',
   scope:'Diagnostic only. Interval histograms describe completions, including failures and observed cancellations. In-flight counts and oldest tracked age describe work still open at each sample.',
-  window:'Deltas start at the last sample at or before generator start and end at the last sample at or before workload stop. Boundary spill and the unsampled tail are reported. Snapshot ticks are nominally one second.',
+  window:'Deltas start at the last sample at or before generator start and end at the last sample at or before workload stop. Both samples must be within 2.5 seconds of their boundary to limit spill and the unsampled tail.',
+  sampling:'Snapshot sequence numbers detect dropped records. Timer ticks are nominally one second and may skip when the reporter is late. The maximum gap and the count of gaps over 2.5 seconds describe sampling within the covered window. Per-sample summaries report skipped ticks.',
   auth:'Send and Channel-list Account Session SQL is timed separately from domain work. Sign-in has no existing Session to authenticate. Both Channel-list callers share one list lane.',
   sql:'Statement durations include client-side execution, fetching/decoding, network and scheduler wait. PostgreSQL statement deltas measure server execution separately.',
   holds:'Application checkout ownership, ending when the app releases or discards the slot. SQLx asynchronous return/rollback/close, other work and server-side cleanup after detach can account for additional non-idle connections. Pool and stage gauges are sampled separately, so the signed difference can be negative.',
@@ -88,9 +99,9 @@ function snapshot(line: string, arm: Arm, build: string): Snapshot {
   let raw: unknown;
   try { raw = JSON.parse(body.slice(stageMarker.length+1)); }
   catch { return bad('Malformed stage snapshot JSON'); }
-  const row = fields(raw,['build','tick','monoNs','wallMs','pools','stages']);
+  const row = fields(raw,['build','tick','seq','monoNs','wallMs','pools','stages']);
   if (row.build !== build) bad('Stage snapshot build-id mismatch');
-  const tick = integer(row.tick), monoNs = integer(row.monoNs), wallMs = integer(row.wallMs);
+  const tick = integer(row.tick), seq = integer(row.seq), monoNs = integer(row.monoNs), wallMs = integer(row.wallMs);
   const poolKeys = arm==='A' ? ['general','send_preflight','send_admitted'] : ['general'];
   const poolFields = fields(row.pools,poolKeys);
   const pools = Object.fromEntries(poolKeys.map(pool => {
@@ -113,7 +124,7 @@ function snapshot(line: string, arm: Arm, build: string): Snapshot {
     histograms.forEach(validateTotals);
     return [name,{inFlight,oldestTrackedAgeLowerBoundMs,untrackedAges,histograms}];
   }));
-  return {tick,monoNs,wallMs,pools,stages};
+  return {tick,seq,monoNs,wallMs,pools,stages};
 }
 
 function diff(current: Histogram, previous: Histogram): Histogram {
@@ -128,7 +139,8 @@ function diff(current: Histogram, previous: Histogram): Histogram {
 function checkSequence(previous: Snapshot,current: Snapshot) {
   const monotonicMs = (current.monoNs-previous.monoNs)/1e6;
   const wallMs = current.wallMs-previous.wallMs;
-  if (current.tick !== previous.tick+1 || monotonicMs > maxSampleGapMs) bad('Missing stage snapshot tick');
+  if (current.seq !== previous.seq+1) bad('Noncontiguous stage snapshot sequence');
+  if (current.tick <= previous.tick) bad('Regressing stage snapshot tick');
   if (monotonicMs <= 0 || wallMs <= 0 || Math.abs(wallMs-monotonicMs) > 250) bad('Regressing or misaligned stage clocks');
   for (const stage of allStages) {
     const sample = current.stages[stage], baseline = previous.stages[stage];
@@ -194,17 +206,21 @@ export function stageTelemetry(raw: readonly string[], arm: Arm, build: string, 
     const rows = raw.map(line => snapshot(line,arm,build));
     for (let i=1;i<rows.length;i++) checkSequence(rows[i-1],rows[i]);
     const baseline = rows.findLast(row => row.wallMs <= start!);
-    if (!baseline || start!-baseline.wallMs > maxSampleGapMs) return bad('Missing pre-window stage snapshot');
+    if (!baseline || start!-baseline.wallMs > maxBoundaryGapMs) return bad('Missing pre-window stage snapshot');
     const inWindow = rows.filter(row => row.wallMs > start! && row.wallMs <= end!);
     const last = inWindow.at(-1);
-    if (!last || end!-last.wallMs > maxSampleGapMs) return bad('Missing in-window or final stage snapshot');
+    if (!last || end!-last.wallMs > maxBoundaryGapMs) return bad('Missing in-window or final stage snapshot');
+    const perSecond = inWindow.map((row,i) => {
+      const previous = inWindow[i-1] ?? baseline;
+      return {tick:row.tick,seq:row.seq,fromWallMs:previous.wallMs,wallMs:row.wallMs,monoNs:row.monoNs,
+        gapMs:(row.monoNs-previous.monoNs)/1e6,skippedTicks:row.tick-previous.tick-1,
+        pools:poolOccupancy(row),stages:summarize(previous,row,[row])};
+    });
     return {status:'valid' as const,coveredFromMs:baseline.wallMs,coveredThroughMs:last.wallMs,
       preWindowMs:start!-baseline.wallMs,unsampledTailMs:end!-last.wallMs,
-      stages:summarize(baseline,last,inWindow),perSecond:inWindow.map((row,i) => {
-        const previous = inWindow[i-1] ?? baseline;
-        return {tick:row.tick,fromWallMs:previous.wallMs,wallMs:row.wallMs,monoNs:row.monoNs,
-          pools:poolOccupancy(row),stages:summarize(previous,row,[row])};
-      })};
+      maxSampleGapMs:Math.max(...perSecond.map(row => row.gapMs)),
+      lateSamples:perSecond.filter(row => row.gapMs > lateSampleGapMs).length,
+      stages:summarize(baseline,last,inWindow),perSecond};
   } catch (error) {
     return {status:'invalid' as const,reason:(error as Error).message};
   }

@@ -12,7 +12,7 @@ import { comparisonSequence, diagnosticACommit, diagnosticLabel, diagnosticNotes
   diagnosticWorkloadLabel, serverStageSequence, validateDiagnosticMatrix } from './pool-before-after-diagnostic-plan.ts';
 import { stageCoverageMetadata, summarizeStages } from './pool-before-after-diagnostic-coverage.ts';
 import { checkStageArchives, extractStageArchive, poolRepositoryRoot, stagePatches } from './pool-before-after-stage-patches.ts';
-import { stageTelemetryNotes, unmeasuredStages } from './pool-before-after-stage-telemetry.ts';
+import { stageCellInvalidation, stageTelemetryNotes, unmeasuredStages, type DiagnosticCellStatus } from './pool-before-after-stage-telemetry.ts';
 import { diagnosticTelemetry } from './pool-before-after-diagnostic-telemetry.ts';
 import { openPsql } from './pool-before-after-diagnostic-sampler.ts';
 import { gatedGeneratorCommand, generatorPlacementEnd, generatorShortfall, placementGate, removeWorkloadContainer, saveGeneratorExit } from './pool-before-after-generator.ts';
@@ -100,7 +100,7 @@ const buildTag=(arm:Arm,stageHooks:boolean)=>stageHooks
 const runs:Run[]=[];
 const cells=diagnosticCells.map(cell=>({id:cell.id,arm:cell.arm,description:cell.description,
   ...(cli.stageHooks?{stageHooks:hooked(cell)}:{}),
-  status:'not started' as 'not started'|'complete'|'invalid'|'failed'|'setup-failure'|'setup-invalid',
+  status:'not started' as DiagnosticCellStatus,
   telemetryFailures:0,reason:undefined as string|undefined}));
 const cleanupErrors:string[]=[];
 let activeCompose:string[]|undefined;
@@ -241,8 +241,8 @@ try {
     check();
     const diagnosticCell='id' in cell?cell:undefined;
     const stageHooks=hooked(diagnosticCell);
-    const stageBuild=stageHooks?commits[cell.arm]:undefined;
     const stageControl=diagnosticCell?.stageHooks===false;
+    const stageBuild=stageControl?false:stageHooks?commits[cell.arm]:undefined;
     const image=(stageHooks?hookedImages:images)[cell.arm];
     if(!image) throw new Error(`Missing image for ${cell.arm}`);
     const id=diagnosticCell?.id??`${cell.scenario}-${cell.pair}-${cell.arm}`;
@@ -275,7 +275,7 @@ try {
     let startMs:number|undefined;
     let result:(Omit<Run,'pair'|'arm'|'scenario'|'smoke'|'reader'> & {lanes:unknown[];continuousReaderComplete:boolean;runMetrics:Record<string,Counts>})|undefined;
     const telemetry=diagnosticCell&&expectedPlacement?diagnosticTelemetry(
-      dir,cell.arm,env,expectedPlacement,stageControl?false:stageBuild):undefined;
+      dir,cell.arm,env,expectedPlacement,stageBuild):undefined;
     let app:string|undefined,db:string|undefined,launchAt:number|undefined,endAt:number|undefined,workloadEndAt:number|undefined;
     let stdout='',stderr='';
     let stage='stack startup';
@@ -518,7 +518,7 @@ try {
         const telemetrySummary=await telemetry.finish({app,db,generator:generatorName,stdout,stderr,launchAt,endAt,workloadEndAt,startAt:startMs,
           stepSeconds:diagnosticSettings.seconds,duration:diagnosticConfig.duration,probe:diagnosticConfig.probe!,earlyStop:!!earlyStop}).catch(() => ({
           appLogs:'not available' as const,stages:stageHooks?unmeasuredStages(cell.arm):summarizeStages(cell.arm),
-          ...(stageHooks||stageControl?{stageHooks:{status:'invalid',reason:'Unexpected finalization error'}}:{}),
+          ...(stageBuild!==undefined?{stageHooks:{status:'invalid',reason:'Unexpected finalization error'}}:{}),
           failures:[{source:'Telemetry collection',reason:'Unexpected finalization error'}],
           placement:{endProblems:launchAt===undefined?[]:['End placement could not be verified']},
         }));
@@ -528,10 +528,12 @@ try {
           cellStatus.status='setup-failure';
           diagnosticError=cellStatus.reason=telemetrySummary.placement.endProblems.join('; ');
         }
-        if(stageControl && telemetrySummary.stageHooks && 'reason' in telemetrySummary.stageHooks &&
-          (cellStatus.status==='complete'||cellStatus.status==='invalid')) {
-          cellStatus.status='invalid';
-          diagnosticError=cellStatus.reason=telemetrySummary.stageHooks.reason;
+        const stageResult=telemetrySummary.stageHooks;
+        const telemetryReason=stageResult && 'reason' in stageResult ? stageResult.reason : undefined;
+        const stageInvalidation=stageCellInvalidation(cellStatus,stageBuild,telemetryReason);
+        if(stageInvalidation) {
+          cellStatus.status=stageInvalidation.status;
+          diagnosticError=cellStatus.reason=stageInvalidation.reason;
         }
         cellStatus.telemetryFailures=telemetrySummary.failures.length;
         if(cellStatus.telemetryFailures) console.error(`${scope}: ${id} recorded ${cellStatus.telemetryFailures} telemetry issues`);

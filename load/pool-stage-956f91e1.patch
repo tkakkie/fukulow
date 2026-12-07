@@ -773,10 +773,10 @@ index feb1ce49..8d13d6bc 100644
  #[utoipa::path(put, path = "/api/v1/orgs/{org}/channels/{id}/read", request_body = MarkReadRequest,
 diff --git a/server/src/database/stage.rs b/server/src/database/stage.rs
 new file mode 100644
-index 00000000..b59f01f6
+index 00000000..ae2974de
 --- /dev/null
 +++ b/server/src/database/stage.rs
-@@ -0,0 +1,620 @@
+@@ -0,0 +1,623 @@
 +// Diagnostic-only, applied to an archived build by the #519 harness.
 +use std::{
 +    cell::{Cell, RefCell},
@@ -1204,6 +1204,7 @@ index 00000000..b59f01f6
 +    tokio::spawn(async move {
 +        let mut next = tokio::time::Instant::now() + Duration::from_secs(1);
 +        let mut tick = 0u64;
++        let mut seq = 0u64;
 +        loop {
 +            tokio::time::sleep_until(next).await;
 +            let lag = next.elapsed().as_nanos() as u64;
@@ -1217,7 +1218,7 @@ index 00000000..b59f01f6
 +                .unwrap_or_default()
 +                .as_millis();
 +            let mut line = format!(
-+                r#"POOL_STAGE_V1 {{"build":"{build}","tick":{tick},"monoNs":{mono},"wallMs":{wall},"pools":{{"#
++                r#"POOL_STAGE_V1 {{"build":"{build}","tick":{tick},"seq":{seq},"monoNs":{mono},"wallMs":{wall},"pools":{{"#
 +            );
 +            let mut separator = "";
 +            for (name, size, idle) in pools() {
@@ -1247,6 +1248,8 @@ index 00000000..b59f01f6
 +            } else {
 +                eprintln!("POOL_STAGE_V1 snapshot contention at tick {tick}");
 +            }
++            // Count contention records too, so dropping one leaves a sequence gap.
++            seq += 1;
 +            tick += 1;
 +            // A late tick is itself a scheduler sample. Never emit a catch-up burst.
 +            next += Duration::from_secs(1);
