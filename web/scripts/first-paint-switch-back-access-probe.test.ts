@@ -10,7 +10,7 @@ import {
   waitForAccessTimelineInPage,
 } from './first-paint-switch-back-access-probe.ts'
 import { withScenarioProbeGlobals } from './first-paint-scenarios-test-helpers.ts'
-import { installFirstPaintProbe } from './first-paint.ts'
+import { installFirstPaintProbe } from './first-paint-probe.ts'
 
 const c1 = { expectedOrg: 'org', expectedChannel: 'c1', expectedUrlPrefix: '/c1' }
 const refreshArgs = { org: 'org', waitLimitMs: CONFIRMED_REFRESH_TIMEOUT_MS }

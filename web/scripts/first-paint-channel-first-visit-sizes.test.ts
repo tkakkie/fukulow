@@ -10,7 +10,7 @@ import {
 } from './first-paint-scenarios-summary.ts'
 import { withScenarioProbeGlobals } from './first-paint-scenarios-test-helpers.ts'
 import { extractPhaseMetricsInPage } from './first-paint-scenarios.ts'
-import { installFirstPaintProbe } from './first-paint.ts'
+import { installFirstPaintProbe } from './first-paint-probe.ts'
 
 const timelinePath = '/api/v1/orgs/{org}/channels/{channel}/timeline'
 const authorsPath = '/api/v1/orgs/{org}/message-authors'

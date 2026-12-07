@@ -13,7 +13,7 @@ import { TIMELINE_FALLBACK_OUTCOME, TIMELINE_FALLBACK_START, TIMELINE_GRACE_ARME
 import { countTimelineStarts } from './first-paint-startup-criteria.ts'
 import type { ScreenSample } from './first-paint-startup-screen.ts'
 import { withScenarioProbeGlobals } from './first-paint-scenarios-test-helpers.ts'
-import { installFirstPaintProbe } from './first-paint.ts'
+import { installFirstPaintProbe } from './first-paint-probe.ts'
 
 vi.mock('node:fs/promises', () => ({ writeFile: vi.fn(async () => {}) }))
 vi.mock('node:timers/promises', () => ({

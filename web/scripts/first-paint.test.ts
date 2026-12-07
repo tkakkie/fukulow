@@ -13,14 +13,11 @@ import {
   computeNameUpdateLayoutShift,
   extractRunMetricsInPage,
   findDiagnosticStarts,
-  installFirstPaintProbe,
-  parseNetworkProfiles,
-  resolveArmSourceSha,
-  summarizeCell,
   waitForPageMilestones,
   type MilestoneProbe,
-  type RunMetrics,
-} from './first-paint.ts'
+} from './first-paint-extract.ts'
+import { installFirstPaintProbe } from './first-paint-probe.ts'
+import { parseNetworkProfiles, resolveArmSourceSha, summarizeCell, type RunMetrics } from './first-paint.ts'
 import { summarizeReportChannelReads } from './read-reasons.ts'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
@@ -608,12 +605,14 @@ describe('first-paint measurement diagnostics (#954 R1)', () => {
   })
 
   it('measures each run once without re-measuring on invalid channel reads', async () => {
-    // (iv) No rerun helper or inconclusive/rerunAttempted state exists in first-paint.ts.
+    // (iv) Neither the runner nor its extracted phases define rerun helpers or state.
     expect('measureRunWithInvalidityRerun' in firstPaintModule).toBe(false)
-    const source = readFileSync(resolve(root, 'web/scripts/first-paint.ts'), 'utf8')
-    expect(source).not.toContain('measureRunWithInvalidityRerun')
-    expect(source).not.toContain('rerunAttempted')
-    expect(source).not.toContain('inconclusive')
+    for (const file of ['first-paint.ts', 'first-paint-probe.ts', 'first-paint-extract.ts']) {
+      const source = readFileSync(resolve(root, 'web/scripts', file), 'utf8')
+      expect(source).not.toContain('measureRunWithInvalidityRerun')
+      expect(source).not.toContain('rerunAttempted')
+      expect(source).not.toContain('inconclusive')
+    }
 
     // Behavioral check: collectRunMetrics evaluates the page exactly once even when reads are invalid.
     performance.clearMarks('fukulow:read:channels')
