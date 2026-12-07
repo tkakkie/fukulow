@@ -13,6 +13,7 @@ import {
   createTopicWorkspaceNavigation,
   createTopicWorkspaceSession,
   HISTORY_GENERATION,
+  topicSummaryItem,
   topicWorkspaceOrganization,
 } from './topic-workspace-test-helpers'
 import MessageRow from './ui/MessageRow.svelte'
@@ -681,6 +682,108 @@ describe('Reaction UI components', () => {
         expect(reactorDialog()).toBeNull()
         expect(sessionModel.reactorList.state.open).toBe(false)
         expect(pickerDialog()).toBeNull()
+
+        unmount(inst)
+        rawSession.close()
+      })
+    } finally {
+      ;(globalThis as unknown as { getComputedStyle: typeof prevGetComputedStyle }).getComputedStyle = prevGetComputedStyle
+    }
+  })
+
+  it('denial: closes an open Reaction picker on a Topic view and disables adding when channel_access_revoked arrives before channel_access_lost', async () => {
+    const prevGetComputedStyle = globalThis.getComputedStyle
+    ;(globalThis as unknown as { getComputedStyle: () => { overflowY: string } }).getComputedStyle = () => ({ overflowY: 'visible' })
+    try {
+      await withDom(async (doc) => {
+        const ME_ID = '00000000-0000-4000-8000-000000000002'
+        const CH_1 = '00000000-0000-4000-8000-000000000010'
+        const TOPIC_1 = '00000000-0000-4000-8000-000000000099'
+        const MSG_1 = '00000000-0000-4000-8000-000000000011'
+        const net = fakeNetwork()
+
+        const topicMsg = {
+          ...record(1, CH_1),
+          id: MSG_1,
+          sender: 'other',
+          body: 'Topic message',
+          topic_id: TOPIC_1,
+          reactions_version: 1,
+          reactions: [{ emoji: '👍' as ReactionEmoji, count: 1 }],
+          my_reactions: ['👍' as ReactionEmoji],
+        }
+        net.pages[CH_1] = ok({ history_generation: HISTORY_GENERATION, as_of_seq: 1, observed_seq: 1, messages: [topicMsg], has_more: false })
+        net.timelines[CH_1] = ok({
+          authors: { identities: [] },
+          history_generation: HISTORY_GENERATION,
+          as_of_seq: 1,
+          observed_seq: 1,
+          has_more: false,
+          items: [{ kind: 'topic', topic: topicSummaryItem(TOPIC_1, '仕様相談', topicMsg) }],
+        })
+        net.topicMessages[`${CH_1}:${TOPIC_1}`] = ok({
+          history_generation: HISTORY_GENERATION,
+          as_of_seq: 1,
+          observed_seq: 1,
+          messages: [topicMsg],
+          has_more: false,
+        })
+        net.topicSummaries[`${CH_1}:${TOPIC_1}`] = ok({
+          history_generation: HISTORY_GENERATION,
+          as_of_seq: 1,
+          observed_seq: 1,
+          topic: topicSummaryItem(TOPIC_1, '仕様相談', topicMsg),
+        })
+
+        const rawSession = createSession({
+          ...net.options(ME_ID),
+          selfId: ME_ID,
+          organizationId: 'org-1',
+          initialChannelHint: () => CH_1,
+          onEnded: () => {},
+          reactionWritesEnabled: true,
+        })
+        const sessionModel = {
+          ...createTopicWorkspaceSession(rawSession),
+          reactions: reactionsAdapter(rawSession.reactions),
+          reactorList: reactorListAdapter(rawSession.reactorList),
+        }
+
+        net.socket.onReady()
+        net.lists[0].resolve(ok({ history_generation: HISTORY_GENERATION, channels: [channel(CH_1, 'general')] }))
+        await settle()
+
+        const { navigation } = createTopicWorkspaceNavigation(`/o/org-1/c/${CH_1}/t/${TOPIC_1}`, () => 1280)
+        const host = doc.createElement('div')
+        doc.body.appendChild(host)
+        const inst = mount(Workspace, {
+          target: host as unknown as Element,
+          props: {
+            navigation,
+            session: sessionModel,
+            organization: {
+              ...topicWorkspaceOrganization(),
+              member: { id: ME_ID, name: '自分', role: 'owner' as const },
+            },
+            selectedOrganizationId: 'org-1',
+          },
+        })
+        await settle()
+        net.subscribed(CH_1, 1)
+        await settle()
+
+        const pickerDialog = () => host.querySelector('dialog[aria-label="リアクションを追加"]')
+        const pickerTrigger = () => host.querySelector('[aria-label="リアクションを追加"]')
+        expect(pickerTrigger()).not.toBeNull()
+        pickerTrigger()!.dispatchEvent(new MiniDomEvent('click', { bubbles: true }))
+        await settle()
+        expect(pickerDialog()).not.toBeNull()
+
+        net.socket.onEvent({ type: 'channel_access_revoked', channel_id: CH_1 })
+        await settle()
+
+        expect(pickerDialog()).toBeNull()
+        expect(pickerTrigger()).toBeNull()
 
         unmount(inst)
         rawSession.close()
