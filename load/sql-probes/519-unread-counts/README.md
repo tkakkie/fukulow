@@ -125,6 +125,18 @@ mise exec node@26.13.1 -- node load/sql-probes/519-unread-counts/counts-explain.
 
 On Mac, append `--smoke` for a short check. Each run writes `summary.md`, `plan-NN.json`, `plan-summary.json`, `auto-explain.log`, `pgbench-*.log`, `pgbench.json`, `host.json` and `placement.json` in its own directory under `RUNS_DIR`.
 
+### Stored H3 run (2026-12-04)
+
+DIAGNOSTIC / NOT EVIDENCE. The [§14 record](../../../docs/workflow.md#14-focused-sql-measurements) of PR 1392's merge bar, run once with the commands above on the checkout and image of `8f7e3c91`.
+
+- **Raw data:** [`runs/2026-12-04-h3/raw.tar.xz`](runs/2026-12-04-h3/raw.tar.xz), 734,488 bytes, synthetic fixture only. SHA-256 `f5318cdb8203fcc27f4febac29f6dd61cdd9ba6e217e3e6b841e908572667fa7`; `SHA256SUMS` inside covers each file. One edit before bundling: the host's output path in `host.json` became `$RUNS_DIR`.
+- **Retention:** until 2027-12-04, and longer while a current result or decision cites it.
+- **Code and image:** commit and image IDs in `source.json`. PostgreSQL `18.6@sha256:e3d24f6906d0760bf4da0dae872415391ededefad23fd471c47dc53b0ddf3c42`, every setting in `postgres.json`.
+- **Role:** `fukulow_app`, checked by the runner (it stops unless RLS is forced and active); FORCE RLS on the counts tables, REPEATABLE READ READ ONLY, transaction-local Organization context.
+- **Plans:** `plan_cache_mode=auto`. `pg_prepared_statements` on the serial connection ended at 5 custom and 36 generic plans (`plan-summary.json`).
+- **Cache and repetitions:** warm, one warm-up, then 20 alternating EXPLAIN/plain pairs; pgbench 30 s at each client count. No cold case and no repeat run.
+- **Not stored:** the 7.99 ms "before" run (`e90835f8`, PR 1370).
+
 ## Direction 3 set-wise Topic counts
 
 **DIAGNOSTIC / NOT EVIDENCE.** From the repository root on the Mac with the pinned
