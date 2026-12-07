@@ -19,9 +19,10 @@ function expectedCommit(arm: Arm, candidate: string) {
 }
 
 // The build receipt binds a Git object to the image ID returned by Docker and the shipped executable.
-export function buildReplayArm(arm: Arm, candidate: string, repository = process.cwd()): Build {
+export function buildReplayArm(arm: Arm, candidate: string, repository = process.cwd(), ubuntu = false): Build {
   const commit = expectedCommit(arm, candidate);
-  if (command('git', ['-C', repository, 'rev-parse', '--verify', commit + '^{commit}']) !== commit) {
+  const local = [...(ubuntu ? ['--no-lazy-fetch'] : []), '-C', repository];
+  if (command('git', [...local, 'rev-parse', '--verify', commit + '^{commit}']) !== commit) {
     throw new Error('Replay build commit did not resolve exactly');
   }
   const directory = mkdtempSync(join(tmpdir(), 'reactions-629-build-'));
@@ -31,9 +32,9 @@ export function buildReplayArm(arm: Arm, candidate: string, repository = process
     const iid = join(directory, 'iid');
     const binary = join(directory, 'server');
     mkdirSync(source);
-    command('git', ['-C', repository, 'archive', '--format=tar', '--output=' + archive, commit]);
+    command('git', [...local, 'archive', '--format=tar', '--output=' + archive, commit]);
     command('tar', ['-xf', archive, '-C', source]);
-    docker('build', '--iidfile', iid, source);
+    docker('build', ...(ubuntu ? ['--platform', 'linux/amd64'] : []), '--iidfile', iid, source);
     const image = readFileSync(iid, 'utf8').trim();
     if (!imageId.test(image)) throw new Error('Replay build did not yield an immutable image ID');
 

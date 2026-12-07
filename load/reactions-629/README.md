@@ -118,7 +118,154 @@ It saves the timed pgbench transaction log and failure output. Incomplete
 untimed evidence, failed timed iterations or missing timed samples make the
 cell INVALID.
 
-## Formal P-R3 on the Mac
+## Ubuntu #796
+
+Use the qualified x86-64 Ubuntu host with the #796 boot setup, rootful Docker on a
+local Unix socket, systemd cgroup v2, and the repository's pinned Node. The
+same P-R6 cells, schedule, warm-ups, settle and cool-down, 120 s preparation
+bound, Session windows, thresholds and INVALID rules apply. Use a separate go
+for each calibration or formal launch and the issue-comment permalink for P-R6.
+
+- App and PostgreSQL share CPUs `2,4,6,10,12,14` under `fukulow796.slice`.
+  Each arm's single pgbench client uses `1,3,5,9,11,13` and the same
+  PostgreSQL Unix socket through a read-only volume mount. It uses the arm's
+  PostgreSQL image and the same script, role, transaction boundaries and
+  pgbench latency log. Untimed refill validation and observer psql use the DB
+  container as before.
+- HTTP, WebSocket and timeline lanes are asynchronous in the coordinator's
+  Node process. Run it and the launcher on `0,7,8,15`. Keeping the lanes in
+  that process preserves their event loop, open sockets and bracket boundaries
+  on both arms. Moving them to the client set would require moving the
+  coordinator too or changing how the lanes are scheduled. The app publishes on
+  IPv4 loopback. The harness records verified process affinities and effective
+  cgroup cpusets. For launcher and coordinator cgroups that inherit their
+  cpuset, the harness reads the nearest ancestor that exposes it and still
+  verifies every thread's exact affinity. Placement mismatch makes the run INVALID.
+- Record and check the full #796 host conditions, including systemd services and
+  snap, before quiet qualification starts at each formal replay point and after
+  the point finishes. A violation at either boundary makes the run INVALID.
+  The ACPI platform profile must be `performance` and is read only at these
+  two boundaries.
+  Resolve the local Docker endpoint and read daemon information at both
+  boundaries. Docker NCPU and MemTotal must stay constant across the point.
+  Each sample checks load average, sysfs power settings (including governor and
+  AC), placement, and that exactly the arm containers are running. Require a
+  one-minute load average at most 8 across the host's 16 logical CPUs
+  (0.5 per CPU), no foreign process above 20% of one CPU, and total foreign CPU
+  at most 80% of one CPU. Both arms share six server CPUs. Six busy server
+  CPUs plus the Node event loop give seven runnable tasks, or eight with one
+  pgbench client. Additional runnable threads, Docker work, or tasks blocked in
+  uninterruptible I/O can take the load above eight even with only our workload.
+  Linux load average includes that activity and decays after the block.
+- Ubuntu quiet qualification scans `/proc`, waits 500 ms, then scans again.
+  After the closing scan, make one running-container list request through the
+  local Docker Unix socket. Use the full container IDs, PIDs and cgroups
+  recorded at the point start to check live process identities and CPU masks
+  in procfs and sysfs. Read load, power and thermal settings at every sample.
+  Successive opening scans are at least one second apart,
+  with at least 250 ms after the previous checks finish for daemon activity to
+  subside. For WebSocket, the first attempt settles for 2 s after observing the
+  Session recheck. The target for host checks is under 100 ms per sample.
+  The three samples must finish before the window opens at 5 s. The quiet
+  wait can retry within its original bound.
+- For replay and timeline, the end verdict averages user plus system CPU tick
+  deltas over a fresh monotonic interval. The replay scans bracket the opening
+  SQL observation, timed requests and closing SQL observation. The timeline
+  scans bracket the requests themselves. Session alignment, refill script
+  staging, host checks, log reads and cool-down are outside the interval. The
+  evidence records both scans, the lead-in duration and `hostChecksMs`.
+- The preregistered own-CPU classification includes the launcher tree, app, DB
+  and refill client cgroups, and Docker infrastructure. This includes descendants
+  of `dockerd`, `containerd` and `containerd-shim` (the 15-byte `/proc` `comm`
+  for `containerd-shim-runc-v2`), such as `runc`. Observer psql runs in the DB
+  cgroup. Linux exposes `kthreadd` and its descendants in `/proc`. This tree
+  services workload I/O and networking. Its CPU is recorded separately and
+  excluded from the foreign limits. The Mac process check has no corresponding rows.
+- New surviving processes contribute from their start, and PID reuse is
+  identified by starttime. Vanished or unmatched foreign counts are diagnostics.
+  The two scans cannot measure the missing CPU delta, and a process whose entire
+  lifetime is between scans is invisible. Whole-host CPU would include own work
+  outside the arm cgroups. Reaped-child counters can include CPU from before the
+  interval. A missing accepted quiet sample or non-quiet end sample makes the
+  run INVALID without retry.
+- Use the #515 Ubuntu launcher cooling settings below. Keep the launcher's
+  thermal, frequency, clock and host records with the run. Boundary thermal
+  samples use the same #796 recorder, which reads procfs and sysfs without
+  spawning commands. They have no additional block threshold.
+
+Reserve five hours for the full-size P-R6 rehearsal or formal run. This is the
+Mac-based estimate (about four hours and 15 minutes of work) and remains
+unmeasured on Ubuntu. Allow for host cooling before launch. A full-size
+rehearsal is **REHEARSAL / NOT EVIDENCE** and takes a separate go.
+
+### Read-only preflight
+
+From the prepared worktree, use a fresh check-log directory. Pass the shared,
+absolute `runs/HOST-BUSY` path used by the measurement queues. Its parent
+directory must exist. On the Ubuntu host, `runs` is a sibling of `repo`.
+The launcher briefly holds that marker, writes the check output to
+`reactions-629-check-host.log` and releases the claim. The check confirms both
+arm commits are in the local Git object store, checks host placement and takes
+one quiet capture with zero running containers. It needs no go and starts no stack.
+Container placement and the socket mount are verified when the real stacks start.
+
+```sh
+mkdir -p "$check_dir"
+env -u DOCKER_CONTEXT DOCKER_HOST=unix:///var/run/docker.sock \
+  taskset -c 0,7,8,15 node load/launch.ts --check-reactions-629 "$candidate" \
+    --chain-dir "$check_dir" --host-busy "$runs/HOST-BUSY"
+```
+
+### Launch calibration or formal P-R6
+
+Create a fresh chain directory and a queue JSON file. The example calibrates.
+Use absolute paths, the full commit of the clean harness worktree and the full
+candidate commit. The launcher passes its claim in `FUKULOW_HOST_BUSY`.
+Put the new `reactions-629-*` output directory directly in the marker's
+parent `runs` directory, where the harness also checks prior go records.
+Set `FUKULOW_629_OUT` to the same path as `out`. Have the pinned PostgreSQL image from each arm's `load/compose.yml`
+available locally before launch. Retain the chain and output directories together.
+
+```json
+{
+  "name": "reactions-629-calibration",
+  "chainDir": "/measurement/runs/reactions-629-calibration-chain",
+  "hostBusy": "/measurement/runs/HOST-BUSY",
+  "jobs": [
+    {
+      "name": "calibration",
+      "issue": 629,
+      "worktree": "/measurement/repo/wt/629-ubuntu",
+      "commit": "<full harness SHA>",
+      "command": ["node", "load/reactions-629/run.ts", "--calibrate", "--candidate", "<full candidate SHA>"],
+      "out": "/measurement/runs/reactions-629-calibration",
+      "env": { "FUKULOW_629_OUT": "/measurement/runs/reactions-629-calibration" },
+      "go": { "quote": "<maintainer's calibration go from chat>", "date": "<date>" },
+      "workloadLabel": "io.fukulow.load=reactions-629-ubuntu",
+      "thermalSampleSeconds": 5,
+      "cooldown": { "maxTctlC": 50, "maxWaitSeconds": 1200 },
+      "requireHost": { "boost": "0", "policyBoost": "0", "platformProfile": "performance" },
+      "confirmations": { "airflow": { "quote": "<maintainer's L3 airflow confirmation>", "date": "<date>" } }
+    }
+  ]
+}
+```
+
+For formal P-R6 use a fresh chain and output, quote its go in the queue, and
+use this job command array.
+
+```json
+["node", "load/reactions-629/run.ts", "--formal-pr6", "--candidate", "<full candidate SHA>", "--go", "<issue-comment permalink>"]
+```
+
+Launch either queue from the prepared worktree.
+
+```sh
+env -u DOCKER_CONTEXT DOCKER_HOST=unix:///var/run/docker.sock \
+  taskset -c 0,7,8,15 node load/launch.ts --queue "$queue"
+```
+
+## Formal P-R3
 
 `--formal-pr3` is disabled. The P-R3 write workload (Sends on both arms and
 Reaction writes on the candidate alongside D6) lands in its own PR, which

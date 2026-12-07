@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { config } from './config.ts';
-import type { MacStability } from './mac-stability.ts';
-import { waitForQuietHost, type HostEvidence } from './quiet-wait.ts';
+import type { HostStability } from './host-profile.ts';
+import { beginCapture, beginEndCapture, captureAfter, waitForQuietHost, type HostEvidence } from './quiet-wait.ts';
 import { quietWaitEntry, summarizeQuietWaits } from './replay-results.ts';
 
 function fakeClock() {
@@ -13,8 +13,9 @@ function fakeClock() {
 
 const spotlight = { pid: 42, cpu: 35, command: 'mds' };
 
-function fakeMac(read: () => number, isQuiet: (at: number) => boolean): MacStability {
+function fakeMac(read: () => number, isQuiet: (at: number) => boolean): HostStability {
   return {
+    name: 'Mac',
     async capture() {
       const at = read();
       const quiet = isQuiet(at);
@@ -140,4 +141,64 @@ test('WebSocket realignment shares the original deadline even when the host even
   assert.equal(saved[0].quietWait.boundHit, true);
   assert.equal(saved[0].quietWait.sessionWindowRealignments, 1);
   assert.deepEqual(saved[0].before.slice(-3).map(sample => sample.at), [115_000, 116_000, 117_000]);
+});
+
+test('Ubuntu qualifies on the first WebSocket Session window with 300 ms of opening margin', async () => {
+  const clock = fakeClock();
+  const host = { ...fakeMac(clock.now, () => true), name: 'Ubuntu' as const, captureEnd: async () => assert.fail(),
+    captureStart: () => assert.fail(), capturePoint: async () => assert.fail() };
+  const capture = host.capture;
+  let lastCheckFinishedAt = NaN;
+  host.capture = async budget => {
+    const sample = await capture(budget);
+    await clock.delay(700); // 500 ms of CPU sampling plus 200 ms for scans and host checks.
+    lastCheckFinishedAt = clock.now();
+    return sample;
+  };
+  const evidence = await waitForQuietHost(host, () => {}, { sessionRecheckCalls: () => sessionCalls(clock.now()) }, clock);
+  assert.equal(evidence.quietWait.sessionWindowRealignments, 0);
+  assert.equal(evidence.sessionWindow?.openAt, 6_000);
+  assert.equal(evidence.sessionWindow?.closeAt, 25_750);
+  assert.equal(evidence.sessionWindow!.openAt - lastCheckFinishedAt, 300);
+  assert.deepEqual(evidence.before.map(sample => sample.at), [3_000, 4_000, 5_000]);
+});
+
+test('Ubuntu waits after slow host checks finish before opening the next quiet scan', async () => {
+  const clock = fakeClock();
+  const mac = fakeMac(clock.now, () => true);
+  const host: HostStability = { name: 'Ubuntu', captureEnd: async () => assert.fail(), captureStart: () => assert.fail(),
+    capturePoint: async () => assert.fail(), async capture(budget) {
+    const sample = await mac.capture(budget);
+    await clock.delay(925);
+    return sample;
+  } };
+  const evidence = await waitForQuietHost(host, () => {}, {}, clock);
+  assert.deepEqual(evidence.before.map(sample => sample.at), [2000, 3175, 4350]);
+});
+
+test('Ubuntu closes the end scan at the bracket boundary and retains a non-quiet reading', async () => {
+  let now = 500;
+  const mac = fakeMac(() => now, () => false);
+  const clock = fakeClock();
+  const evidenceBefore = await waitForQuietHost(fakeMac(clock.now, () => true), () => {}, {}, clock);
+  beginCapture(mac, evidenceBefore);
+  assert.equal(beginEndCapture(mac, 400), undefined);
+  const ubuntu: HostStability = { name: 'Ubuntu', capture: async () => assert.fail(),
+    capturePoint: async () => assert.fail(),
+    captureStart(_budget, accepted) {
+      assert.equal(accepted, evidenceBefore.before.at(-1));
+    },
+    captureEnd(budget, startedAt) {
+      assert.equal(startedAt, 400);
+      return mac.capture(budget);
+    },
+  };
+  beginCapture(ubuntu, evidenceBefore);
+  const pending = beginEndCapture(ubuntu, 400);
+  now = 2000; // Log handling starts after the closing scan.
+  const evidence: Pick<HostEvidence, 'after'> = {};
+  const sample = await captureAfter(ubuntu, result => Object.assign(evidence, result), undefined, pending);
+  assert.equal(sample.at, 500);
+  assert.equal(sample.quiet, false);
+  assert.equal(evidence.after, sample);
 });

@@ -2,6 +2,7 @@ import { verifyReplayArm, type buildReplayArm } from './arm-provenance.ts';
 import { observedPageCalls } from './calibration-counts.ts';
 import type { Arm, Cell } from './config.ts';
 import { readTimeline } from './http-replay.ts';
+import type { HostStack } from './host-profile.ts';
 import type { MixedPage } from './mixed-overlay.ts';
 import { replayDatabase } from './replay-database.ts';
 import type { ReplayFixture } from './replay-fixture.ts';
@@ -14,7 +15,7 @@ import { readStatementObservation } from './statement-observer.ts';
 import type { Stack } from '../slice5/stack.ts';
 
 export type ReplayArm = {
-  arm: Arm; candidate: string; build: ReturnType<typeof buildReplayArm>; stack: Stack;
+  arm: Arm; candidate: string; build: ReturnType<typeof buildReplayArm>; stack: Stack & HostStack;
   fixture: ReplayFixture; cell: Cell; reactors: number;
 };
 export type RecordEvidence = (file: string, value: unknown) => void;

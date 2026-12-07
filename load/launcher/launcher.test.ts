@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { HostRecord } from '../harness-core/host-record.ts';
 import { formatHostBusy, parseHostBusy } from './host-busy.ts';
-import { clockEvents, dockerPollMs, dockerSettleMs, fixedRate, launch, launchExitCode, pollMs, workers, type Deps } from './launcher.ts';
+import { clockEvents, dockerPollMs, dockerSettleMs, fixedRate, killGraceMs, launch, launchExitCode, pollMs, termGraceMs, workers, type Deps } from './launcher.ts';
 import type { Platform } from './platform.ts';
 import { parseQueue, type Queue } from './queue.ts';
+import { launchReactionsHostCheck } from './reactions-host-check.ts';
 
 const GiB = 1024 ** 3;
 const job = (name: string, extra: Record<string, unknown> = {}) => ({
@@ -95,6 +96,83 @@ function deps(w: World, platform?: Platform): Deps {
   };
 }
 const chain = (w: World) => w.files.get('/runs/chain/chain.log') ?? '';
+
+function reactionsCheckDeps(w: World) {
+  w.files.set('/checks', '');
+  const d = deps(w);
+  d.platform.name = 'linux';
+  return { ...d, isDirectory: (path: string) => path === '/runs' };
+}
+
+const checkMarker = '/runs/HOST-BUSY';
+
+test('the read-only #629 check receives a real claim without a queued job or go', async () => {
+  const w = world();
+  const d = reactionsCheckDeps(w);
+  const candidate = 'a'.repeat(40);
+  assert.equal(await launchReactionsHostCheck(candidate, '/checks', checkMarker, d), '/checks/reactions-629-check-host.log');
+  assert.deepEqual(w.spawned, [[process.execPath, 'load/reactions-629/run.ts', '--check-host', '--candidate', candidate]]);
+  assert.deepEqual(w.envs[0], { FUKULOW_HOST_BUSY: '/runs/HOST-BUSY', FUKULOW_LAUNCH_JOB: 'reactions-629-check-host', FUKULOW_LAUNCH_SESSION: 'sess-1' });
+  assert.deepEqual(w.busyAtExit, [true]);
+  assert.equal(w.files.has('/runs/HOST-BUSY'), false);
+  w.files.set('/runs/HOST-BUSY', 'another run');
+  await assert.rejects(launchReactionsHostCheck(candidate, '/checks', checkMarker, d), /HOST-BUSY is already held/);
+  assert.equal(w.spawned.length, 1);
+  assert.equal(w.files.get('/runs/HOST-BUSY'), 'another run');
+  assert.throws(() => queue([job('a', { issue: 629, go: undefined })]), /no quoted go/);
+});
+
+test('the #629 check requires an absolute HOST-BUSY in an existing runs directory', async () => {
+  const w = world();
+  const d = reactionsCheckDeps(w);
+  d.exec = () => assert.fail('Invalid marker reached host preflight');
+  for (const marker of ['runs/HOST-BUSY', '/other/HOST-BUSY', '/runs/wrong', '/runs/HOST-BUSY/', '/missing/runs/HOST-BUSY']) {
+    await assert.rejects(launchReactionsHostCheck('a'.repeat(40), '/checks', marker, d), /--host-busy must be an absolute/);
+  }
+  assert.deepEqual(w.spawned, []);
+  assert.deepEqual([...w.files.keys()], ['/checks']);
+});
+
+test('the #629 check releases HOST-BUSY after a surviving group exits following SIGKILL', async () => {
+  let polledAfterKill = false;
+  const w = world({ alive: signals => !signals.includes('SIGKILL') || !polledAfterKill });
+  const d = reactionsCheckDeps(w);
+  d.pause = async () => {
+    assert.equal(w.files.has('/runs/HOST-BUSY'), true);
+    polledAfterKill ||= w.signals.includes('SIGKILL');
+  };
+  await assert.rejects(launchReactionsHostCheck('a'.repeat(40), '/checks', checkMarker, d), /exited with a live process group/);
+  assert.deepEqual(w.signals, ['SIGTERM', 'SIGKILL']);
+  assert.equal(polledAfterKill, true);
+  assert.equal(w.files.has('/runs/HOST-BUSY'), false);
+});
+
+test('the #629 check escalates an interrupt without waiting for the child exit promise', async () => {
+  const w = world({ signal: { at: 'gate' }, exitsOn: 'none', alive: signals => !signals.includes('SIGKILL') });
+  const d = reactionsCheckDeps(w);
+  await assert.rejects(launchReactionsHostCheck('a'.repeat(40), '/checks', checkMarker, d), /host check interrupted/);
+  assert.deepEqual(w.signals, ['SIGTERM', 'SIGKILL']);
+  assert.equal(w.files.has('/runs/HOST-BUSY'), false);
+});
+
+test('the #629 check retains HOST-BUSY if its process group survives both grace periods', async () => {
+  const w = world({ signal: { at: 'gate' }, exitsOn: 'none', alive: () => true });
+  const d = reactionsCheckDeps(w);
+  const start = w.clock;
+  await assert.rejects(launchReactionsHostCheck('a'.repeat(40), '/checks', checkMarker, d), /HOST-BUSY remains held/);
+  assert.deepEqual(w.signals, ['SIGTERM', 'SIGKILL']);
+  assert.equal(w.clock - start, termGraceMs + killGraceMs);
+  assert.equal(w.files.has('/runs/HOST-BUSY'), true);
+});
+
+test('the #629 check starts nothing if interrupted before spawn', async () => {
+  const w = world();
+  const d = reactionsCheckDeps(w);
+  d.onSignal = handler => { queueMicrotask(() => handler('SIGTERM')); };
+  await assert.rejects(launchReactionsHostCheck('a'.repeat(40), '/checks', checkMarker, d), /interrupted before spawn/);
+  assert.deepEqual(w.spawned, []);
+  assert.equal(w.files.has('/runs/HOST-BUSY'), false);
+});
 
 test('a queue runs every job once, in order, and releases HOST-BUSY', async () => {
   const w = world();

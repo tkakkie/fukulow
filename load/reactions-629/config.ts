@@ -60,6 +60,15 @@ export const config = freeze({
       dockerMemoryMiB: 20_480,
       dockerMemoryOverheadMiB: 1_024,
     },
+    ubuntu: {
+      logicalCpus: 16,
+      maxLoadPerCpu: 0.5,
+      maxForeignProcessCpu: 20,
+      maxTotalForeignCpu: 80,
+      quietProcessSampleMs: 500,
+      quietPostCheckSpacingMs: 250,
+      endProcessInterval: 'bracket opening scan through bracket closing scan',
+    },
     websocketSchedule: {
       socketsPerAccount: 2,
       pagesPerAccount: 250,

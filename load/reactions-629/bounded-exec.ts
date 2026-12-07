@@ -23,6 +23,11 @@ class CommandFailure extends Error {
   }
 }
 
+export function checkBudget(budget: CommandBudget, operation: string) {
+  if (budget.signal?.aborted) throw new CommandFailure('aborted', operation, 'Observation aborted');
+  if (budget.now() >= budget.deadline) throw new CommandFailure('timeout', operation, 'Observation timed out');
+}
+
 export function observationFailure(error: unknown, signal?: AbortSignal, timedOut = false) {
   if (error instanceof CommandFailure) return { kind: error.kind, command: error.command, reason: error.message };
   const kind: FailureKind = timedOut ? 'timeout' : signal?.aborted ? 'aborted' : 'error';

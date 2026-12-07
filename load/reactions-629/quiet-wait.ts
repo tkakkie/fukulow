@@ -1,13 +1,12 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { commandBudget, observationFailure, type CommandBudget } from './bounded-exec.ts';
 import { config } from './config.ts';
-import type { MacStability } from './mac-stability.ts';
+import type { HostSample, HostStability } from './host-profile.ts';
 import { nextSessionWindow, waitForSessionWindow, type SessionWindow } from './session-window.ts';
 
-type MacSample = Awaited<ReturnType<MacStability['capture']>>;
 type ObservationFailure = ReturnType<typeof observationFailure>;
 export type HostEvidence = {
-  before: MacSample[];
+  before: HostSample[];
   quietWait: {
     startedAtMs: number; endedAtMs: number; durationMs: number;
     nonQuietSamples: number; boundHit: boolean; sessionWindowRealignments: number;
@@ -15,7 +14,7 @@ export type HostEvidence = {
   };
   sessionWindow?: SessionWindow;
   timeOriginMs: number;
-  after?: MacSample;
+  after?: HostSample;
   afterFailure?: ObservationFailure;
   sessionWindowOverrun?: boolean;
 };
@@ -29,13 +28,13 @@ type QuietWaitOptions = {
 
 const { settleMs, maxQuietWaitMs, quietSampleSpacingMs, quietSamples } = config.replay.stabilization;
 
-export async function waitForQuietHost(host: MacStability, saveHost: RecordHostEvidence,
-  { signal, sessionRecheckCalls, failureMessage = 'Mac was outside the preregistered quiet window' }: QuietWaitOptions = {},
+export async function waitForQuietHost(host: HostStability, saveHost: RecordHostEvidence,
+  { signal, sessionRecheckCalls, failureMessage = `${host.name} was outside the preregistered quiet window` }: QuietWaitOptions = {},
   clock = { now: () => performance.now(), delay: (ms: number): Promise<void> => delay(ms, undefined, { signal }) }) {
   const startedAt = clock.now();
   const deadline = startedAt + maxQuietWaitMs;
   const budget = { deadline, now: clock.now, signal };
-  const before: MacSample[] = [];
+  const before: HostSample[] = [];
   let boundHit = false;
   let failure: ObservationFailure | undefined;
   let sessionWindow: SessionWindow | undefined;
@@ -68,9 +67,13 @@ export async function waitForQuietHost(host: MacStability, saveHost: RecordHostE
       while (clock.now() < nextSampleAt) await boundedClock.delay(Math.ceil(nextSampleAt - clock.now()));
       check();
       if (latestSampleAt !== undefined && clock.now() > latestSampleAt) break;
+      const sampleStartedAt = clock.now();
       const sample = await host.capture(budget);
       before.push(sample);
-      nextSampleAt = clock.now() + quietSampleSpacingMs;
+      // Leave time for daemon activity from the checks to subside before the next Ubuntu scan.
+      nextSampleAt = host.name === 'Ubuntu'
+        ? Math.max(sampleStartedAt + quietSampleSpacingMs, clock.now() + config.replay.ubuntu.quietPostCheckSpacingMs)
+        : clock.now() + quietSampleSpacingMs;
       check();
       consecutive = sample.quiet ? consecutive + 1 : 0;
     }
@@ -114,15 +117,28 @@ export async function waitForQuietHost(host: MacStability, saveHost: RecordHostE
   return evidence;
 }
 
-export async function captureAfter(host: MacStability,
-  save: (post: Pick<HostEvidence, 'after' | 'afterFailure'>) => void, signal?: AbortSignal) {
-  let after: MacSample;
+export async function captureAfter(host: HostStability,
+  save: (post: Pick<HostEvidence, 'after' | 'afterFailure'>) => void, signal?: AbortSignal, pending?: Promise<HostSample>) {
+  let after: HostSample;
   try {
-    after = await host.capture(commandBudget(signal));
+    if (!pending && host.name === 'Ubuntu') throw new Error('INVALID Ubuntu CPU interval: missing bracket closing scan');
+    after = await (pending ?? host.capture(commandBudget(signal)));
   } catch (error) {
     save({ afterFailure: observationFailure(error, signal) });
     throw error;
   }
   save({ after });
   return after;
+}
+
+export function beginCapture(host: HostStability, evidence: HostEvidence | undefined, signal?: AbortSignal) {
+  if (host.name === 'Ubuntu') host.captureStart(commandBudget(signal), evidence?.before.at(-1));
+}
+
+// Linux closes the CPU interval before log reads or serialization.
+export function beginEndCapture(host: HostStability, startedAt: number, signal?: AbortSignal) {
+  if (host.name !== 'Ubuntu') return;
+  const observation = host.captureEnd(commandBudget(signal), startedAt);
+  void observation.catch(() => {});
+  return observation;
 }

@@ -1,19 +1,22 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
-import { command, docker, type Stack } from '../slice5/stack.ts';
+import { command, type Stack } from '../slice5/stack.ts';
 import { config, type Arm } from './config.ts';
 import type { PageRead, Position } from './http-replay.ts';
+import type { HostStack } from './host-profile.ts';
+import { boundedExec, commandBudget } from './bounded-exec.ts';
 import type { MixedPage } from './mixed-overlay.ts';
 import { checksum, type ReplayFixture } from './replay-fixture.ts';
 import { roles } from './runner-stack.ts';
 import { statementSources } from './statement-sources.ts';
+import { pgbenchPlacement, pgbenchPlacementCommand, refillSocket } from './ubuntu-refill.ts';
 
 const exec = promisify(execFile);
 const separator = '\x1f';
 const q = (value: string) => "'" + value.replaceAll("'", "''") + "'";
 
-export function refillProbe(stack: Stack, arm: Arm, fixture: ReplayFixture, page: MixedPage) {
+export function refillProbe(stack: Stack & HostStack, arm: Arm, fixture: ReplayFixture, page: MixedPage) {
   const { organization, subscribers } = fixture;
   const { channel, afterSeq, limit } = page;
   if (subscribers.length !== config.replay.sharedRefillSubscribers) throw new Error('Incomplete refill subscriber set');
@@ -26,7 +29,7 @@ export function refillProbe(stack: Stack, arm: Arm, fixture: ReplayFixture, page
   ].map(line => line.replace(/\s+/g, ' '));
   const prepare = [`PREPARE refill (uuid,uuid,bigint,bigint,bigint) AS ${replay};`,
     `PREPARE recipients (uuid,uuid,uuid[],bigint[]) AS ${access};`].map(line => line.replace(/\s+/g, ' '));
-  const connection = ['-h', '/var/run/postgresql', '-d', 'fukulow', '-U', roles.refill];
+  const connection = ['-h', refillSocket, '-d', 'fukulow', '-U', roles.refill];
   function read(explain = '') {
     return command('docker', ['exec', '-i', stack.db, 'psql', '-XqAtw', '-F', separator,
       '-v', 'ON_ERROR_STOP=1', ...connection],
@@ -57,21 +60,29 @@ export function refillProbe(stack: Stack, arm: Arm, fixture: ReplayFixture, page
       const path = '/tmp/replay-' + randomUUID();
       const script = ['\\if :replay_iteration = 0', ...prepare,
         '\\endif', '\\set replay_iteration :replay_iteration + 1', ...queries].join('\n') + '\n';
-      command('docker', ['exec', '-i', stack.db, 'sh', '-c', 'cat > "$1"', 'refill', path], script);
+      const client = stack.refillClient ?? stack.db;
+      const benchmark = stack.refillClient ? ['sh', '-c', pgbenchPlacementCommand, 'refill'] : ['pgbench'];
+      const clientCommand = (args: string[], input?: string) => stack.refillClient
+        ? boundedExec('docker', args, commandBudget(), input)
+        : command('docker', args, input);
+      const written = clientCommand(['exec', '-i', client, 'sh', '-c', 'cat > "$1"', 'refill', path], script);
+      if (typeof written !== 'string') await written;
       try {
         before();
-        const process = await exec('docker', ['exec', stack.db, 'pgbench', ...connection, '-n', '-M', 'simple', '-c', '1',
+        const process = await exec('docker', ['exec', client, ...benchmark, ...connection, '-n', '-M', 'simple', '-c', '1',
           '-j', '1', '-t', String(count), '-l', '--failures-detailed', '--verbose-errors', '--max-tries=1',
           '--log-prefix=' + path, '-D', 'replay_iteration=0', '-f', path], { timeout: 180000 }).then(
           ({ stdout, stderr }) => ({ exitCode: 0, stdout, stderr }),
           error => ({ exitCode: error.code ?? null, stdout: error.stdout ?? '', stderr: error.stderr || error.message }),
         );
         after();
-        const log = docker('exec', stack.db, 'sh', '-c',
-          'for log in "$1".*; do if [ -f "$log" ]; then cat "$log" || exit; fi; done', 'refill', path);
-        return { ...process, log };
+        const readLog = clientCommand(['exec', client, 'sh', '-c',
+          'for log in "$1".*; do if [ -f "$log" ]; then cat "$log" || exit; fi; done', 'refill', path]);
+        const log = typeof readLog === 'string' ? readLog : await readLog;
+        return { ...process, log, ...(stack.refillClient && { placement: pgbenchPlacement(process.stderr) }) };
       } finally {
-        docker('exec', stack.db, 'sh', '-c', 'rm -f "$1" "$1".*', 'refill', path);
+        const removed = clientCommand(['exec', client, 'sh', '-c', 'rm -f "$1" "$1".*', 'refill', path]);
+        if (typeof removed !== 'string') await removed;
       }
     },
   };

@@ -77,17 +77,19 @@ export async function prepareReplayBlock(input: Input, record: (evidence: Eviden
         throw new Error('Session recheck observer changed database or role');
       return sessionRecheckCalls(current);
     },
-    before(surface: Surface, maintenanceResets: Readonly<Record<string, string | null>>) {
+    before(surface: Surface, maintenanceResets: Readonly<Record<string, string | null>>, scan?: () => void) {
       if (input.calibration) throw new Error('Calibration cannot open a timed bracket');
       checkArm();
       assertStatementLoggingOff(database.sql);
+      scan?.();
       const read = snapshot(maintenanceResets);
       if (!sameDatabase(read)) throw new Error('Observer instance or database changed before timing');
       if (missingAtStart(surface, read)) throw new Error('Preregistered statement missing before timing');
       return read;
     },
-    after(maintenanceResets: Readonly<Record<string, string | null>>) {
+    after(maintenanceResets: Readonly<Record<string, string | null>>, scan?: () => void) {
       const read = snapshot(maintenanceResets);
+      scan?.();
       assertStatementLoggingOff(database.sql);
       return read;
     },
