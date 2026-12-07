@@ -31,7 +31,7 @@ export function fixedLimitFailures(operation: Operation, started: number, accept
   const failures = [];
   // Validation bounds the counts by the registered plan before multiplying.
   if (100*accepted < limit.success*started) failures.push('success');
-  if (latency.p95! > limit.p95) failures.push('p95');
-  if (latency.p99! > limit.p99) failures.push('p99');
+  if (latency.p95!==null && latency.p95 > limit.p95) failures.push('p95');
+  if (latency.p99!==null && latency.p99 > limit.p99) failures.push('p99');
   return failures;
 }

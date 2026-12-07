@@ -124,15 +124,25 @@ export function stepEvidence({run,metrics}:EvidenceRun, scenario:Scenario, index
       (scenario==='send' && (Object.hasOwn(row,'reads') || Object.hasOwn(row,'signin')))) {
     return {problem:'Missing or mismatched step settings'};
   }
-  if (!counts(reader,settings.otherOrganizationRate,readerSeconds) || reader.attempted===0 || reader.accepted===0 ||
+  if (!counts(reader,settings.otherOrganizationRate,readerSeconds) || reader.attempted===0 ||
       !integer(metrics.readerDrainDrops)) return {problem:'Missing or invalid continuous reader evidence'};
   let drops=metrics.readerDrainDrops;
-  for (const step of metrics.steps) {
+  const drainCounts={...reader};
+  for (const [i,step] of metrics.steps.entries()) {
     const dropped=step.operations?.reader?.dropped;
     if (!integer(dropped)) return {problem:'Missing reader drop attribution'};
     drops+=dropped;
+    const window=run.steps[i]?.reader;
+    if (!record(window) || !countNames.every(key=>integer(window[key]))) return {problem:'Missing or invalid reader window counts'};
+    for (const key of countNames) drainCounts[key]-=window[key];
   }
   if (drops!==reader.droppedIterations || row.reader?.droppedIterations!==drops) return {problem:'Reader drop attribution does not match continuous total'};
+  if (countNames.some(key=>drainCounts[key]<0)) return {problem:'Reader window counts exceed continuous totals'};
+  if (metrics.readerDrainDrops>0) return {problem:'Other-Organization reader dropped arrivals during a drain'};
+  // Attributed window drops can be judged at their own rates in Part 2.
+  if (!continuousReaderComplete({attempted:reader.attempted+drops,droppedIterations:0},readerSeconds)) {
+    return {problem:'Incomplete continuous reader arrivals'};
+  }
   const resources=row.evidence;
   if (!record(resources) || resources.complete!==continuousReaderComplete(reader,readerSeconds) ||
     !integer(resources.samples) || resources.samples===0 || resources.samplingErrors!==0 ||

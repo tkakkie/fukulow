@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { batch, update } from './pool-before-after-fixed-fixture.ts';
+import type { EvidenceRun } from './pool-before-after-evidence.ts';
 import { fixedPass } from './pool-before-after-fixed-limits.ts';
 import { verdict, verdictReport } from './pool-before-after-verdict.ts';
 import type { Operation } from './pool-before-after-whole-request.ts';
@@ -226,15 +227,127 @@ test('missing evidence in either Part 1 arm blocks fallback',()=>{
   }
 });
 
-test('zero successes cannot supply fallback or a Part 2 verdict',()=>{
+test('B with full load and zero successes from timeouts routes to Part 2',()=>{
   const f=fixture();
   const b=update(f.mixed('B'),'reads');
   b.lose(b.lane.attempted,'clientTimeouts');
-  assert.equal(f.step().status,'NOT EVALUATED');
-  f.saturate(2);
-  const a=update(f.ubuntu(),'send');
+  const step=f.step();
+  assert.equal(step.reported,fixedPass);
+  assert.equal(step.comparison[0].comparison?.status,'REPORT ONLY');
+  assert.equal(step.comparison[0].method,'fixed limits');
+});
+
+test('B drops arrivals and gets only 503s on started requests',()=>{
+  const f=fixture();
+  const b=update(f.mixed('B'),'send');
+  b.drop();
+  b.lose(b.lane.attempted,'rejected503');
+  const step=f.step();
+  assert.equal(step.reported,fixedPass);
+  assert.equal(step.comparison[0].method,'fixed limits');
+  assert.match(step.comparison[0].reason ?? '',/B shortfall with server signs/);
+});
+
+test('A with zero successes from 503s can use Part 2 when B is REPORT ONLY',()=>{
+  const f=fixture();
+  f.saturate();
+  const a=update(f.mixed('A'),'send');
   a.lose(a.lane.attempted,'rejected503');
-  assert.equal(f.step().fixed[0].status,'NOT EVALUATED');
+  assert.equal(f.step().reported,fixedPass);
+  assert.equal(f.step().comparison[0].comparison?.status,'REPORT ONLY');
+});
+
+for (const arm of ['A','B'] as const) {
+  test(`Part 1 ${arm} with only transport errors stays NOT EVALUATED`,()=>{
+    for (const shortfall of [false,true]) {
+      const f=fixture();
+      const operation=update(f.mixed(arm),'reads');
+      if (shortfall) {
+        if (arm==='A') f.saturate();
+        else operation.drop();
+      }
+      operation.lose(operation.lane.attempted,'transportErrors');
+      assert.equal(f.step().status,'NOT EVALUATED');
+      assert.equal(f.step().fixed.length,0);
+    }
+  });
+}
+
+for (const name of ['send','reads','signin','reader'] as const) {
+  test(`Part 2 ${name} fails with full load and only 503s`,()=>{
+    const f=fixture();
+    f.saturate();
+    const a=update(f.ubuntu(),name);
+    a.lose(a.lane.attempted,'rejected503');
+    const step=f.step();
+    assert.equal(step.status,'FAIL');
+    assert.equal(step.fixed[0].reason,`${name} success`);
+  });
+
+  test(`Part 2 ${name} fails with drops and only timeouts among started requests`,()=>{
+    const f=fixture();
+    f.saturate();
+    const a=update(f.ubuntu(),name);
+    a.drop();
+    a.lose(a.lane.attempted,'clientTimeouts');
+    const step=f.step();
+    assert.equal(step.status,'FAIL');
+    assert.equal(step.fixed[0].reason,`A could not be given the load (${name}: server sign)`);
+  });
+}
+
+test('Part 2 with no successes stays NOT EVALUATED for generator faults or missing evidence',()=>{
+  for (const problem of ['transport errors','no starts','missing counts'] as const) {
+    const f=fixture();
+    f.saturate();
+    const a=update(f.ubuntu(),'send');
+    if (problem==='no starts') a.drop(a.lane.attempted);
+    a.lose(a.lane.attempted,problem==='missing counts'?'rejected503':'transportErrors');
+    if (problem==='missing counts') a.metrics.started=null;
+    assert.equal(f.step().status,'NOT EVALUATED',problem);
+    assert.equal(f.step().fixed[0].status,'NOT EVALUATED',problem);
+  }
+});
+
+function failAllReaderRequests(run:EvidenceRun) {
+  for (const index of run.run.steps.keys()) {
+    const reader=update(run,'reader',index);
+    reader.lose(reader.lane.attempted,'rejected503');
+  }
+  const reader=run.run.reader;
+  reader.rejected503+=reader.accepted;
+  reader.accepted=0;
+  reader.p95=reader.p99=null;
+}
+
+test('Part 1 a full continuous reader outage obeys the comparison when B carries the load',()=>{
+  const f=fixture();
+  failAllReaderRequests(f.mixed('B'));
+  assert.equal(f.step().status,'FAIL');
+  assert.equal(f.step().comparison[0].reason,'other Organization');
+  assert.equal(f.step().fixed.length,0);
+  f.saturate();
+  assert.equal(f.step().reported,fixedPass);
+});
+
+test('Part 2 a full continuous reader outage fails the reader success limit',()=>{
+  const f=fixture();
+  f.saturate();
+  failAllReaderRequests(f.ubuntu());
+  const step=f.step();
+  assert.equal(step.status,'FAIL');
+  assert.equal(step.fixed[0].reason,'reader success');
+});
+
+test('conflicting continuous and step reader outcomes block fallback',()=>{
+  const f=fixture();
+  f.saturate();
+  const reader=f.mixed('A').run.reader;
+  reader.rejected503=reader.attempted;
+  reader.accepted=0;
+  reader.p95=reader.p99=null;
+  assert.equal(f.step().status,'NOT EVALUATED');
+  assert.equal(f.step().fixed.length,0);
 });
 
 test('Part 2 refuses missing, malformed, unreconciled or zero-count operation evidence',()=>{
@@ -275,18 +388,94 @@ test('unattributed reader drops are broken evidence',()=>{
   assert.match(f.step().fixed[0].reason!,/attribution/);
 });
 
+function missReaderDuringDrains(run:EvidenceRun, missing:number, dropped:number) {
+  run.metrics.readerDrainDrops=dropped;
+  run.run.reader.droppedIterations=dropped;
+  run.run.reader.attempted-=missing;
+  run.run.reader.accepted-=missing;
+  for (const row of run.run.steps) {
+    row.reader.droppedIterations=dropped;
+    row.evidence.complete=false;
+  }
+}
+
+for (const arm of ['A','B'] as const) {
+  for (const [label,missing,dropped,reason] of [
+    ['a drain drop',1,1,'Other-Organization reader dropped arrivals during a drain'],
+    ['silent drain stalls',88,0,'Incomplete continuous reader arrivals'],
+  ] as const) {
+    test(`Part 1 ${label} in ${arm} blocks fallback even when B shows server shortfall`,()=>{
+      const f=fixture();
+      const b=update(f.mixed('B'),'send');
+      b.drop();
+      b.lose(1,'rejected503');
+      missReaderDuringDrains(f.mixed(arm),missing,dropped);
+      const step=f.step();
+      assert.equal(step.status,'NOT EVALUATED');
+      assert.equal(step.comparison[0].status,'NOT EVALUATED');
+      assert.equal(step.comparison[0].method,'comparison');
+      assert.equal(step.comparison[0].reason,`${arm}: ${reason}`);
+      assert.equal(step.fixed.length,0);
+    });
+  }
+}
+
+test('Part 1 an attributed reader drop is still incomplete continuous evidence for comparison',()=>{
+  const f=fixture();
+  update(f.mixed('A'),'reader').drop();
+  const step=f.step();
+  assert.equal(step.status,'NOT EVALUATED');
+  assert.equal(step.comparison[0].method,'comparison');
+  assert.deepEqual(step.comparison[0].comparison,{
+    status:'NOT EVALUATED',reason:'missing continuous other-Organization evidence',
+  });
+  assert.equal(step.fixed.length,0);
+});
+
+test('B attributed reader window drops with a server sign route to Part 2',()=>{
+  const f=fixture();
+  const reader=update(f.mixed('B'),'reader');
+  reader.drop();
+  reader.lose(1,'rejected503');
+  const step=f.step();
+  assert.equal(step.reported,fixedPass);
+  assert.equal(step.comparison[0].method,'fixed limits');
+  assert.equal(step.comparison[0].reason,'B shortfall with server signs (reader)');
+  assert.equal(step.comparison[0].comparison?.status,'NOT EVALUATED');
+  assert.equal(step.fixed.length,3);
+});
+
+test('B attributed reader window drops require a server sign on the reader',()=>{
+  const f=fixture();
+  const b=f.mixed('B');
+  const send=update(b,'send');
+  send.drop();
+  send.lose(1,'rejected503');
+  update(b,'reader').drop();
+  const step=f.step();
+  assert.equal(step.status,'NOT EVALUATED');
+  assert.equal(step.comparison[0].method,'comparison');
+  assert.equal(step.comparison[0].reason,'B shortfall without a server sign for reader');
+  assert.equal(step.fixed.length,0);
+});
+
 test('drain-only reader loss cannot be used as a server sign at a rate step',()=>{
   const f=fixture();
   f.saturate();
-  const a=f.ubuntu();
-  a.metrics.readerDrainDrops=1;
-  a.run.reader.droppedIterations=1;
-  a.run.reader.attempted--;
-  a.run.reader.accepted--;
-  for (const row of a.run.steps) {
-    row.reader.droppedIterations=1;
-    row.evidence.complete=false;
-  }
+  missReaderDuringDrains(f.ubuntu(),1,1);
   assert.equal(f.step().status,'NOT EVALUATED');
   assert.match(f.step().fixed[0].reason!,/during a drain/);
+  const a=update(f.ubuntu(),'send');
+  a.drop();
+  a.lose(1,'rejected503');
+  assert.equal(f.step().status,'NOT EVALUATED');
+});
+
+test('Part 2 silent drain stalls block PASS even with no explicit reader drops',()=>{
+  const f=fixture();
+  f.saturate();
+  missReaderDuringDrains(f.ubuntu(),88,0);
+  assert.equal(f.step().status,'NOT EVALUATED');
+  assert.equal(f.step().fixed[0].status,'NOT EVALUATED');
+  assert.match(f.step().fixed[0].reason ?? '',/continuous reader/);
 });

@@ -16,13 +16,17 @@ function statusOf(rows: Decision[]):Status {
 }
 
 const minimumOfferedPercent=100*settings.minimumOfferedFraction;
-function short({metrics:{planned,started,dropped}}:MeasuredOperation) {
-  return dropped>0 || 100*started!<minimumOfferedPercent*planned;
+function short({lane,metrics:{planned,dropped}}:MeasuredOperation) {
+  return dropped>0 || 100*lane.attempted<minimumOfferedPercent*planned;
 }
 
-function serverSign({name,lane,metrics}:MeasuredOperation) {
+function serverSign({name,lane,metrics:{wholeRequestMs:{p95}}}:MeasuredOperation) {
   return lane.rejected503>0 || lane.rejected429>0 || lane.otherErrors>0 ||
-    lane.clientTimeouts>0 || aboveP95Limit(name,metrics.wholeRequestMs.p95!);
+    lane.clientTimeouts>0 || (p95!==null && aboveP95Limit(name,p95));
+}
+
+function unexplainedZero(operation:MeasuredOperation) {
+  return operation.lane.accepted===0 && !serverSign(operation);
 }
 
 function compare(b:EvidenceRun,a:EvidenceRun,scenario:Scenario,index:number):PairDecision {
@@ -31,13 +35,11 @@ function compare(b:EvidenceRun,a:EvidenceRun,scenario:Scenario,index:number):Pai
     const reasons=[...('problem' in baseline?[`B: ${baseline.problem}`]:[]),...('problem' in candidate?[`A: ${candidate.problem}`]:[])];
     return {method:'comparison',status:'NOT EVALUATED',reason:reasons.join('; ')};
   }
-  const comparison=judgePair(b.run,a.run,scenario,settings.rates[index]);
-  // A fully supported comparison failure stays final, including the legacy
-  // success-rate failure when the candidate recorded zero successes.
-  if (comparison.status==='FAIL') return {method:'comparison',status:'FAIL',reason:comparison.reason,comparison};
-  if ([...baseline.operations,...candidate.operations].some(op=>op.lane.accepted===0)) {
-    return {method:'comparison',status:'NOT EVALUATED',reason:'Zero successful requests',comparison};
+  if ([...baseline.operations,...candidate.operations].some(unexplainedZero)) {
+    return {method:'comparison',status:'NOT EVALUATED',reason:'Zero successful requests without a server sign'};
   }
+  const comparison=judgePair(b.run,a.run,scenario,settings.rates[index]);
+  if (comparison.status==='FAIL') return {method:'comparison',status:'FAIL',reason:comparison.reason,comparison};
   const affected=baseline.operations.filter(short);
   if (affected.length) {
     if (affected.every(serverSign)) return {method:'fixed limits',reason:`B shortfall with server signs (${affected.map(op=>op.name).join(', ')})`,comparison};
@@ -50,13 +52,12 @@ function compare(b:EvidenceRun,a:EvidenceRun,scenario:Scenario,index:number):Pai
 function fixedRun(run:EvidenceRun, scenario:Scenario,index:number):Decision {
   const step=stepEvidence(run,scenario,index);
   if ('problem' in step) return {status:'NOT EVALUATED',reason:step.problem};
-  if (step.operations.some(op=>op.lane.accepted===0)) return {status:'NOT EVALUATED',reason:'Zero successful requests'};
+  if (step.operations.some(unexplainedZero)) return {status:'NOT EVALUATED',reason:'Zero successful requests without a server sign'};
   const affected=step.operations.filter(short);
   if (affected.length) return {
     status:affected.every(serverSign)?'FAIL':'NOT EVALUATED',
     reason:`A could not be given the load (${affected.map(op=>`${op.name}: ${serverSign(op)?'server sign':'no server sign'}`).join(', ')})`,
   };
-  if (run.metrics.readerDrainDrops>0) return {status:'NOT EVALUATED',reason:'Other-Organization reader dropped arrivals during a drain'};
   const failures=step.operations.flatMap(({name,lane,metrics})=>
     fixedLimitFailures(name,lane.attempted,lane.accepted,metrics.wholeRequestMs).map(limit=>`${name} ${limit}`));
   return failures.length ? {status:'FAIL',reason:failures.join(', ')} : {status:'PASS'};
