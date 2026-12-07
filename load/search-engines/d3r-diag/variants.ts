@@ -36,7 +36,7 @@ export function assertSourceDriftFree(readCheckout = (path: string) => readFileS
 const driverEnd = '),\nother_terms AS MATERIALIZED (';
 const driverReference = '(SELECT term FROM driving)';
 const types = 'uuid, uuid[], text[], text[], text, uuid, bigint';
-export const parameterTypes = (variant: Variant) => variant === 'V0' ? types.replace('text[]', 'text') : types;
+export const parameterTypes = (variant: string) => variant === 'V0' ? types.replace('text[]', 'text') : types;
 
 export function buildPages(): Pages {
   const V1 = pinned(sources.page);
@@ -90,7 +90,7 @@ driving AS MATERIALIZED (
     V3b: finish(selection.replaceAll('LIMIT 16384', 'LIMIT 1024')), V4: finish(V4)};
 }
 
-export function selectionSql(pages: Pages, variant: Variant) {
+export function selectionSql<V extends string>(pages: Record<V, string>, variant: V) {
   if (variant === 'V0') return 'SELECT $3::text AS term;';
   return pages[variant].split(driverEnd)[0] + '\n)\nSELECT * FROM driving;';
 }
