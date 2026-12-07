@@ -1,0 +1,88 @@
+import { readFileSync, readdirSync } from 'node:fs';
+import { checkBudget, type CommandBudget } from './bounded-exec.ts';
+
+export type ProcStat = { pid: number; parent: number; command: string; ticks: number; start: number };
+type ProcRow = ProcStat & { cgroup: string };
+
+export function parseProcessStat(raw: string): ProcStat {
+  // comm is parenthesized and can itself contain spaces, newlines and closing parentheses.
+  const match = /^(\d+) \(([\s\S]*)\) [A-Za-z] (.*)\s*$/.exec(raw);
+  if (!match) throw new Error('Could not parse /proc process stat');
+  const fields = match[3].trim().split(/\s+/);
+  const [pid, parent, user, system, start] = [match[1], fields[0], fields[10], fields[11], fields[18]]
+    .map(field => /^\d+$/.test(field ?? '') ? Number(field) : NaN);
+  if (pid < 1 || ![pid, parent, user, system, start, user + system].every(Number.isSafeInteger))
+    throw new Error('Invalid /proc process stat counters');
+  return { pid, parent, command: match[2], ticks: user + system, start };
+}
+
+export function unifiedCgroup(raw: string) {
+  const path = /^0::(\/[^\r\n]*)$/m.exec(raw)?.[1];
+  if (!path) throw new Error('Missing cgroup v2 process path');
+  return path;
+}
+
+export type ProcessSnapshot = { at: number; monoMs: number; scanEndMs: number; bootTicks: number; rows: Map<number, ProcRow> };
+
+export function readProcesses(hz: number, budget: CommandBudget): ProcessSnapshot {
+  checkBudget(budget, '/proc process scan');
+  const monoMs = budget.now();
+  const at = Date.now();
+  const uptime = Number(readFileSync('/proc/uptime', 'utf8').split(' ')[0]);
+  if (!Number.isFinite(uptime) || uptime < 0) throw new Error('Invalid /proc uptime');
+  const rows = new Map<number, ProcRow>();
+  for (const name of readdirSync('/proc')) {
+    if (!/^\d+$/.test(name)) continue;
+    checkBudget(budget, '/proc process scan');
+    try {
+      const stat = () => parseProcessStat(readFileSync(`/proc/${name}/stat`, 'utf8'));
+      const first = stat();
+      const cgroup = readFileSync(`/proc/${name}/cgroup`, 'utf8');
+      const last = stat();
+      if (first.start === last.start) rows.set(last.pid, { ...last, cgroup: unifiedCgroup(cgroup) });
+    } catch (error) {
+      if (!['ENOENT', 'ESRCH'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+    }
+  }
+  checkBudget(budget, '/proc process scan');
+  return { at, monoMs, scanEndMs: budget.now(), bootTicks: Math.round(uptime * hz), rows };
+}
+
+const dockerProcesses = new Set(['dockerd', 'containerd', 'containerd-shim', 'containerd-shim-runc-v2', 'docker-proxy']);
+
+export function isOwnProcess(row: ProcRow, rows: ReadonlyMap<number, ProcRow>,
+  roots: ReadonlyMap<number, number>, armCgroups: readonly string[]) {
+  if (dockerProcesses.has(row.command) || armCgroups.some(path => row.cgroup === path || row.cgroup.startsWith(path + '/'))) return true;
+  const visited = new Set<number>();
+  for (let current: ProcRow | undefined = row; current && !visited.has(current.pid);) {
+    if (roots.get(current.pid) === current.start) return true;
+    visited.add(current.pid);
+    const parent: ProcRow | undefined = rows.get(current.parent);
+    current = parent && parent.start <= current.start ? parent : undefined;
+  }
+  return false;
+}
+
+export function processCpu(before: ProcessSnapshot, after: ProcessSnapshot, hz: number,
+  roots: ReadonlyMap<number, number>, armCgroups: readonly string[]) {
+  const intervalMs = after.monoMs - before.monoMs;
+  if (!(Number.isFinite(intervalMs) && intervalMs > 0 && Number.isSafeInteger(hz) && hz > 0))
+    throw new Error('Invalid /proc CPU sample interval or clock tick rate');
+  const own = (row: ProcRow, snapshot: ProcessSnapshot) => isOwnProcess(row, snapshot.rows, roots, armCgroups);
+  const foreign = [];
+  let vanishedForeign = 0, unmatchedForeign = 0;
+  for (const row of before.rows.values()) {
+    if (after.rows.get(row.pid)?.start !== row.start && !own(row, before)) vanishedForeign++;
+  }
+  for (const row of after.rows.values()) {
+    const previous = before.rows.get(row.pid);
+    const same = previous?.start === row.start ? previous : undefined;
+    if (own(row, after) && (!same || own(same, before))) continue;
+    if (!same && row.start < before.bootTicks) { unmatchedForeign++; continue; }
+    const ticks = row.ticks - (same?.ticks ?? 0);
+    if (ticks < 0) throw new Error('Process CPU counters went backwards');
+    foreign.push({ pid: row.pid, command: row.command, cpu: ticks * 100_000 / (hz * intervalMs) });
+  }
+  foreign.sort((a, b) => b.cpu - a.cpu);
+  return { foreign, vanishedForeign, unmatchedForeign, intervalMs };
+}

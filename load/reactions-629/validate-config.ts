@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { fixture, partC } from '../slice5/config.ts';
+import { cpus796 } from '../harness-core/frequency-layout.ts';
 import { config } from './config.ts';
 
 const preregisteredSeed = 'PREREG-629-v1';
@@ -25,6 +26,11 @@ export function validateConfig(candidate: Widen<typeof config> = config): string
     socketsPerAccount: 2, pagesPerAccount: 250, recheckIntervalMs: 30_000,
     recheckTimeoutMs: 5_000, recheckPollMs: 250, protocolBatchReserveMs: 6_000,
   }) || replay.protocolBatchSize !== 50) errors.push('P-R6 stabilization or WebSocket schedule differs from preregistration');
+  if (cpus796.length !== 16 || !isDeepStrictEqual(replay.ubuntu, {
+    logicalCpus: 16, maxLoadPerCpu: 0.5, maxForeignProcessCpu: 20, maxTotalForeignCpu: 80,
+    quietProcessSampleMs: 500, quietPostCheckSpacingMs: 250,
+    endProcessInterval: 'accepted quiet closing scan through bracket closing scan',
+  })) errors.push('P-R6 Ubuntu limits differ from preregistration');
 
   if (data.members !== fixture.members || data.publicChannels !== fixture.channels ||
       !isDeepStrictEqual(data.replayChannels, fixture.replayChannels) || cells.a.expandMembers ||

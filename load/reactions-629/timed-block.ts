@@ -10,14 +10,14 @@ import { collectRefillEvidence } from './refill-evidence.ts';
 import { authorizedExplain } from './authorized-explain.ts';
 import { judgeRequests } from './requests.ts';
 import type { SnapshotRead } from './statement-observer.ts';
-import type { MacStability } from './mac-stability.ts';
+import type { HostStability } from './host-profile.ts';
 import { assertSessionWindow } from './session-window.ts';
-import { captureAfter, waitForQuietHost, type HostEvidence, type RecordHostEvidence } from './quiet-wait.ts';
+import { beginEndCapture, captureAfter, waitForQuietHost, type HostEvidence, type RecordHostEvidence } from './quiet-wait.ts';
 
 type Preflight = Awaited<ReturnType<typeof runPreflight>>;
 
 export async function timedBlock(input: ReplayArm, unit: ReplayUnit, cohort: number, preflight: Preflight,
-  host: MacStability, save: RecordEvidence, saveHost: RecordHostEvidence, signal?: AbortSignal) {
+  host: HostStability, save: RecordEvidence, saveHost: RecordHostEvidence, signal?: AbortSignal) {
   const { arm, stack, fixture } = input;
   const { readers, discardedWarmupsPerReaderPerBlock: warmups, timedRequestsPerBlock: count } = config.replay;
   return withReplayTraffic(stack, arm, fixture, unit, cohort, async traffic => {
@@ -33,8 +33,9 @@ export async function timedBlock(input: ReplayArm, unit: ReplayUnit, cohort: num
       hostEvidence = await waitForQuietHost(host, saveHost, { sessionRecheckCalls, signal });
     };
     let before: SnapshotRead | undefined, after: SnapshotRead | undefined;
-    let startMs = NaN, endMs = NaN;
+    let startMs = NaN, endMs = NaN, startedAt = NaN;
     let sessionWindowOverrun = false;
+    let endCapture: ReturnType<typeof beginEndCapture>;
     const begin = () => {
       signal?.throwIfAborted();
       const sessionWindow = hostEvidence?.sessionWindow;
@@ -42,17 +43,20 @@ export async function timedBlock(input: ReplayArm, unit: ReplayUnit, cohort: num
       before = preflight.before(unit.surface, {});
       if (sessionWindow) assertSessionWindow(sessionWindow);
       startMs = Date.now();
+      if (host.name === 'Ubuntu') startedAt = performance.now();
     };
     const end = () => {
       endMs = Date.now();
       after = preflight.after({});
       const sessionWindow = hostEvidence?.sessionWindow;
       sessionWindowOverrun = sessionWindow !== undefined && performance.now() >= sessionWindow.closeAt;
+      endCapture = beginEndCapture(host, hostEvidence, startedAt, signal);
     };
     let samples: (PageRead | { ms: number; outcome?: never; positions?: never })[];
     let requests: Awaited<ReturnType<typeof collectRefillEvidence>>['requests'];
+    let placementMismatch: boolean | undefined;
     if (refill) {
-      ({ samples, requests } = await collectRefillEvidence(refill, async () => {
+      ({ samples, requests, placementMismatch } = await collectRefillEvidence(refill, async () => {
         await prepare();
         return refill.benchmark(count, begin, end);
       }, count, save));
@@ -71,14 +75,15 @@ export async function timedBlock(input: ReplayArm, unit: ReplayUnit, cohort: num
       const post = await captureAfter(host, evidence => {
         if (hostEvidence) saveHost({ ...hostEvidence, ...evidence, sessionWindowOverrun });
         else save('host', { before: [], ...evidence, sessionWindowOverrun, timeOriginMs: performance.timeOrigin });
-      }, signal);
+      }, signal, endCapture);
       rawLog = await containerLogs(stack.db);
       maintenance = judgeBracketMaintenance(unit.surface, maintenanceIntervals(rawLog), before, after);
       const checked = before && after ? preflight.judge(unit.surface, samples.length, before, after)
         : { status: 'INVALID' as const, reason: 'timed bracket did not run' };
       statements = checked.status === 'PASS' && sessionWindowOverrun
         ? { status: 'INVALID', reason: 'WebSocket replay crossed its Session recheck window' } : checked;
-      if (!post.quiet) throw new Error('Mac was outside preregistered limits at block end');
+      if (!post.quiet) throw new Error(`${host.name} was outside preregistered limits at block end`);
+      if (placementMismatch) throw new Error('INVALID placement: pgbench affinity differs from the #796 client set');
       return { requests, maintenance, statements, samples };
     } finally {
       save('samples', samples);

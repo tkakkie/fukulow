@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { formatHostBusy } from '../launcher/host-busy.ts';
 
 test('formal requires a go comment before reaching the shared HOST-BUSY claim', t => {
   const cwd = mkdtempSync(join(tmpdir(), '629-run-test-'));
@@ -25,7 +26,7 @@ test('formal requires a go comment before reaching the shared HOST-BUSY claim', 
     }
     const approved = run(mode, '--go', 'https://github.com/tkakkie/fukulow/issues/629#issuecomment-1');
     assert.equal(approved.status, 1);
-    assert.match(approved.stderr, /HOST-BUSY exists/);
+    assert.match(approved.stderr, process.platform === 'darwin' ? /HOST-BUSY exists/ : /launcher.*HOST-BUSY/);
   }
   // P-R3 stays unrunnable until its write workload PR lands, whatever the go.
   const pr3 = run('--formal-pr3', '--go', 'https://github.com/tkakkie/fukulow/issues/629#issuecomment-1');
@@ -42,12 +43,18 @@ test('each formal suite refuses a go already recorded by the other suite', t => 
   execFileSync('git', ['init', '--quiet', '--template=', cwd]);
   const prior = join(cwd, 'runs', 'reactions-629-prior');
   mkdirSync(prior, { recursive: true });
+  const env = { ...process.env };
+  if (process.platform === 'linux') {
+    const file = join(cwd, 'runs', 'HOST-BUSY');
+    writeFileSync(file, formatHostBusy('test', ['test'], new Date(), 'test-session'));
+    Object.assign(env, { FUKULOW_HOST_BUSY: file, FUKULOW_LAUNCH_JOB: 'test', FUKULOW_LAUNCH_SESSION: 'test-session' });
+  }
   const path = fileURLToPath(new URL('./run.ts', import.meta.url));
   const go = 'https://github.com/tkakkie/fukulow/issues/629#issuecomment-1';
   for (const [mode, suite, other] of [['--formal-pr6', 'P-R6', 'P-R3']]) {
     writeFileSync(join(prior, 'configuration.json'), JSON.stringify({ go, suite: other }));
     const run = () => spawnSync(process.execPath, [path, mode, '--candidate', 'a'.repeat(40), '--go', go],
-      { cwd, encoding: 'utf8' });
+      { cwd, encoding: 'utf8', env });
     const crossSuite = run();
     assert.equal(crossSuite.status, 1);
     assert.ok(crossSuite.stderr.includes(`Go already recorded for ${other}`), crossSuite.stderr);

@@ -15,6 +15,10 @@ export async function collectRefillEvidence(refill: Pick<Refill, 'probe'>, run: 
 
   const result = await run();
   save('pgbench', result);
+  if (result.placement && !result.placement.matches) {
+    return { placementMismatch: true,
+      requests: { status: 'INVALID' as const, reason: 'Ubuntu pgbench affinity differs from the #796 client set' }, samples: [] };
+  }
   if (result.exitCode !== 0) {
     return { requests: { status: 'INVALID' as const, reason: `pgbench exited unsuccessfully (${result.exitCode})` }, samples: [] };
   }

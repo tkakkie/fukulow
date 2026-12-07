@@ -5,6 +5,7 @@ import { formatHostBusy, parseHostBusy } from './host-busy.ts';
 import { clockEvents, dockerPollMs, dockerSettleMs, fixedRate, launch, launchExitCode, pollMs, workers, type Deps } from './launcher.ts';
 import type { Platform } from './platform.ts';
 import { parseQueue, type Queue } from './queue.ts';
+import { launchReactionsHostCheck } from './reactions-host-check.ts';
 
 const GiB = 1024 ** 3;
 const job = (name: string, extra: Record<string, unknown> = {}) => ({
@@ -95,6 +96,26 @@ function deps(w: World, platform?: Platform): Deps {
   };
 }
 const chain = (w: World) => w.files.get('/runs/chain/chain.log') ?? '';
+
+test('the read-only #629 check receives a real claim without a queued job or go', async () => {
+  const w = world();
+  w.files.set('/checks', '');
+  const d = deps(w);
+  d.platform.name = 'linux';
+  const exec = d.exec;
+  d.exec = argv => argv.includes('--git-common-dir') ? { status: 0, stdout: '/.git\n' } : exec(argv);
+  const candidate = 'a'.repeat(40);
+  assert.equal(await launchReactionsHostCheck(candidate, '/checks', d), '/checks/reactions-629-check-host.log');
+  assert.deepEqual(w.spawned, [[process.execPath, 'load/reactions-629/run.ts', '--check-host', '--candidate', candidate]]);
+  assert.deepEqual(w.envs[0], { FUKULOW_HOST_BUSY: '/runs/HOST-BUSY', FUKULOW_LAUNCH_JOB: 'reactions-629-check-host', FUKULOW_LAUNCH_SESSION: 'sess-1' });
+  assert.deepEqual(w.busyAtExit, [true]);
+  assert.equal(w.files.has('/runs/HOST-BUSY'), false);
+  w.files.set('/runs/HOST-BUSY', 'another run');
+  await assert.rejects(launchReactionsHostCheck(candidate, '/checks', d), /HOST-BUSY is already held/);
+  assert.equal(w.spawned.length, 1);
+  assert.equal(w.files.get('/runs/HOST-BUSY'), 'another run');
+  assert.throws(() => queue([job('a', { issue: 629, go: undefined })]), /no quoted go/);
+});
 
 test('a queue runs every job once, in order, and releases HOST-BUSY', async () => {
   const w = world();

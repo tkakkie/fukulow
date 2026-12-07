@@ -4,7 +4,8 @@ import { runReplaySuite } from './replay-runner.ts';
 
 test('records INVALID when a replay point returns no results', async () => {
   const saved: Record<string, unknown> = {};
-  await assert.rejects(runReplaySuite(async () => [], (name, evidence) => { saved[name] = evidence; }),
+  await assert.rejects(runReplaySuite(async () => [], (name, evidence) => { saved[name] = evidence; },
+    () => assert.fail('Point never opened')),
     /Expected 16 replay results for a-0, received 0/);
   assert.deepEqual(saved.results, {
     status: 'INVALID', stoppedAt: { cell: 'a', reactors: 0 }, completed: [],

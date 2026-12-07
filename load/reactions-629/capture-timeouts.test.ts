@@ -121,7 +121,7 @@ test('a hung host-sample command invalidates the run and kills descendants holdi
   await assert.rejects(runReplaySuite(async () => {
     await waitForQuietHost(host, evidence => save('host', evidence), {}, clock);
     assert.fail('Timed section ran');
-  }, save), /Command timed out: \/usr\/bin\/pmset -g therm/);
+  }, save, macStability), /Command timed out: \/usr\/bin\/pmset -g therm/);
   assert.equal((saved.get('results') as { status: string }).status, 'INVALID');
   const { before, quietWait } = saved.get('host') as HostEvidence;
   assert.deepEqual(before, []);
@@ -141,7 +141,7 @@ test('a late host capture uses the remaining wait and retains the preceding samp
   await assert.rejects(runReplaySuite(async () => {
     await waitForQuietHost(host, evidence => save('host', evidence), {}, clock);
     assert.fail('Timed section ran');
-  }, save), /Command timed out: docker ps/);
+  }, save, macStability), /Command timed out: docker ps/);
   assert.equal((saved.get('results') as { status: string }).status, 'INVALID');
   const { before, quietWait } = saved.get('host') as HostEvidence;
   assert.deepEqual(before.map(sample => sample.quiet), [true]);
@@ -159,7 +159,7 @@ test('aborting a running host command saves cancellation evidence without markin
   await assert.rejects(runReplaySuite(async () => {
     await waitForQuietHost(host, evidence => save('host', evidence), { signal: controller.signal }, fakeClock());
     assert.fail('Timed section ran');
-  }, save, controller.signal), /Command aborted: \/usr\/bin\/pmset/);
+  }, save, macStability, controller.signal), /Command aborted: \/usr\/bin\/pmset/);
   assert.equal((saved.get('results') as { status: string }).status, 'INVALID');
   const { before, quietWait } = saved.get('host') as HostEvidence;
   assert.deepEqual(before, []);
@@ -177,7 +177,7 @@ test('a command exit saves its failure without marking the quiet-wait bound hit'
   await assert.rejects(runReplaySuite(async () => {
     await waitForQuietHost(host, evidence => save('host', evidence), {}, fakeClock());
     assert.fail('Timed section ran');
-  }, save), /Command failed \(7\): \/usr\/bin\/pmset/);
+  }, save, macStability), /Command failed \(7\): \/usr\/bin\/pmset/);
   assert.equal((saved.get('results') as { status: string }).status, 'INVALID');
   const { quietWait } = saved.get('host') as HostEvidence;
   assert.equal(quietWait.boundHit, false);
@@ -224,7 +224,7 @@ test('a hung preflight Session recheck poll uses the remaining SQL budget and in
   await assert.rejects(runReplaySuite(async () => {
     await waitForQuietHost(host, evidence => save('host', evidence), { sessionRecheckCalls: preflight.sessionRecheckCalls }, clock);
     assert.fail('Timed section ran');
-  }, save), /Command timed out: docker exec.*psql/);
+  }, save, macStability), /Command timed out: docker exec.*psql/);
   assert.equal((saved.get('results') as { status: string }).status, 'INVALID');
   assert.deepEqual(sqlTimeouts, [maxQuietWaitMs, shortMs]);
   assert.ok(saved.has('preflight'));
@@ -266,6 +266,7 @@ test('a hung end-of-block capture leaves the timed samples and bracket in INVALI
   await assert.rejects(runReplaySuite(async () => {
     await timedBlock(input, { label: '100k', surface: 'rest-50', page: () => ({ channel, surface: 'rest-50',
       limit: 50, afterSeq: 0, depth: 0 }) }, 0, preflight, {
+      name: 'Mac',
       capture(budget) {
         if (!bracketClosed) return host.capture(budget);
         postCapture = true;
@@ -273,7 +274,7 @@ test('a hung end-of-block capture leaves the timed samples and bracket in INVALI
       },
     }, save, evidence => save('host', evidence));
     assert.fail('Replay continued after block-end failure');
-  }, save), /Command timed out: docker info/);
+  }, save, macStability), /Command timed out: docker info/);
   assert.equal((saved.get('results') as { status: string }).status, 'INVALID');
   const evidence = saved.get('host') as HostEvidence;
   assert.equal(evidence.before.length, config.replay.stabilization.quietSamples);

@@ -1,9 +1,15 @@
 import { availableParallelism, loadavg } from 'node:os';
-import type { Stack } from '../slice5/stack.ts';
+import { docker, type Stack } from '../slice5/stack.ts';
 import { boundedExec, type CommandBudget } from './bounded-exec.ts';
 import { config } from './config.ts';
 
 const limits = config.replay.stabilization;
+
+export function requireLocalMacDocker() {
+  const endpoint = process.env.DOCKER_HOST && !process.env.DOCKER_CONTEXT ? process.env.DOCKER_HOST
+    : docker('context', 'inspect', '--format', '{{.Endpoints.docker.Host}}');
+  if (!endpoint.startsWith('unix://')) throw new Error('Use a local Docker socket');
+}
 
 export function thermalIsNominal(raw: string) {
   const fields = new Set<string>();
@@ -82,7 +88,5 @@ export async function macStability(stacks: readonly Pick<Stack, 'app' | 'db'>[],
       busiestForeignProcesses: foreign.slice(0, 5) };
     return { ...sample, quiet: judgeQuietMac(sample) && missingContainers.length === 0 };
   };
-  return { capture };
+  return { name: 'Mac' as const, capture };
 }
-
-export type MacStability = Awaited<ReturnType<typeof macStability>>;

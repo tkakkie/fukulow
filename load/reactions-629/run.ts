@@ -1,23 +1,32 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { command, sleep, type Stack } from '../slice5/stack.ts';
+import type { Placement } from '../slice5/ubuntu-placement.ts';
 import { buildReplayArm, verifyReplayArm } from './arm-provenance.ts';
+import { boundedExec, commandBudget, observationFailure } from './bounded-exec.ts';
 import { config, type Arm } from './config.ts';
 import { requireSeparateGo } from './formal-approval.ts';
 import { runFormalReplay } from './formal-run.ts';
 import { claimHost } from './host-lock.ts';
+import { hostProfile, type OpenHost } from './host-profile.ts';
+import { macStability, requireLocalMacDocker } from './mac-stability.ts';
 import { containerLogs } from './maintenance-log.ts';
 import { scheduleExpirations, seedReclaim } from './reclaim-fixture.ts';
 import { asyncReclaimSql, observeReclaim } from './reclaim-observation.ts';
 import { calibrateReplay, type ReplayArm } from './replay-calibration.ts';
 import { materializeReplay } from './replay-fixture.ts';
 import { replayPoints } from './replay-schedule.ts';
-import { archiveRuntime, armStack, requireLocalMac } from './runner-stack.ts';
+import { archiveRuntime, armStack } from './runner-stack.ts';
+import { ubuntuClaim } from './ubuntu-claim.ts';
+import { readArmPlacement } from './ubuntu-placement.ts';
+import { startRefillClient } from './ubuntu-refill.ts';
+import { ubuntuStability } from './ubuntu-stability.ts';
 import { validateConfig } from './validate-config.ts';
 
 const usage = 'Usage: node load/reactions-629/run.ts --calibrate --candidate <full git SHA>\n' +
-  '       node load/reactions-629/run.ts --formal-pr6 --candidate <full git SHA> --go <issue-comment-url>';
+  '       node load/reactions-629/run.ts --formal-pr6 --candidate <full git SHA> --go <issue-comment-url>\n' +
+  '       node load/reactions-629/run.ts --check-host --candidate <full git SHA>';
 // The P-R3 write workload lands in a separate PR; until then --formal-pr3 cannot run (#629).
 const pr3Disabled = '--formal-pr3 is disabled until the P-R3 write workload lands in its own PR (#629)';
 const goLink = /^https:\/\/github\.com\/tkakkie\/fukulow\/issues\/[1-9]\d*#issuecomment-[1-9]\d*$/;
@@ -31,20 +40,31 @@ const errorMessage = (error: unknown) => {
 async function main() {
   const [mode, option, candidate, goOption, go = '', ...extra] = process.argv.slice(2);
   if (mode === '--formal-pr3') throw new Error(pr3Disabled);
+  const checkHost = mode === '--check-host';
   const suite = mode === '--formal-pr6' ? 'P-R6' : undefined;
   if (option !== '--candidate' || !/^[a-f0-9]{40}$/.test(candidate ?? '') ||
       !(suite ? goOption === '--go' && goLink.test(go) && extra.length === 0
-        : mode === '--calibrate' && goOption === undefined))
+        : (mode === '--calibrate' || checkHost) && goOption === undefined))
     throw new Error(usage);
   if (candidate === config.replay.arms.B) throw new Error('Candidate must differ from the pinned baseline');
   const errors = validateConfig();
   if (errors.length) throw new Error(errors.join('\n'));
-  const gitDir = command('git', ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+  const profile = hostProfile(process.platform);
+  const ubuntu = profile.name === 'Ubuntu';
+  if (checkHost && !ubuntu) throw new Error('--check-host requires the #796 Ubuntu profile');
+  const gitArgs = ['rev-parse', '--path-format=absolute', '--git-common-dir'];
+  const gitDir = ubuntu ? await boundedExec('git', gitArgs, commandBudget()) : command('git', gitArgs);
   const runs = join(dirname(gitDir), 'runs');
-  mkdirSync(runs, { recursive: true });
   const lock = join(runs, 'HOST-BUSY');
-  const id = 'reactions-629-' + (suite ? mode.slice('--formal-'.length) + '-' : '') + randomUUID().slice(0, 12);
-  const release = claimHost(lock, id);
+  const verifyClaim = () => ubuntuClaim(lock);
+  const launch = ubuntu ? verifyClaim() : undefined;
+  const openHost: OpenHost = ubuntu ? (stacks, budget) => ubuntuStability(stacks, budget, verifyClaim) : macStability;
+  const configuredOutput = process.env.FUKULOW_629_OUT ?? '';
+  const id = ubuntu ? basename(configuredOutput)
+    : 'reactions-629-' + (suite ? mode.slice('--formal-'.length) + '-' : '') + randomUUID().slice(0, 12);
+  const out = join(runs, id);
+  if (!ubuntu) mkdirSync(runs, { recursive: true });
+  const release = ubuntu ? () => {} : claimHost(lock, id);
   let scratch: string | undefined;
   const cancelled = new AbortController();
   const signal = cancelled.signal;
@@ -53,24 +73,53 @@ async function main() {
   process.on('SIGTERM', interrupt);
   try {
     if (suite) requireSeparateGo(runs, suite, go);
-    requireLocalMac();
-    const out = join(runs, id);
+    if (checkHost) {
+      const budget = commandBudget(signal);
+      const arms = { A: candidate, B: config.replay.arms.B };
+      for (const [arm, commit] of Object.entries(arms)) {
+        const found = await boundedExec('git', ['--no-lazy-fetch', 'rev-parse', '--verify', commit + '^{commit}'], budget);
+        if (found !== commit) throw new Error(`Arm ${arm} is not present as a local commit`);
+      }
+      const host = await openHost([], budget);
+      const sample = await host.capture(commandBudget(signal));
+      console.log(JSON.stringify({ profile, launch, arms, sample }, null, 2));
+      if (!sample.quiet) throw new Error('Ubuntu was outside the preregistered quiet window');
+      return;
+    }
+    if (ubuntu && (!/^reactions-629-[a-z0-9-]+$/.test(id) || configuredOutput !== resolve(out)))
+      throw new Error('Set FUKULOW_629_OUT to the new launcher job output directly under the main checkout’s runs directory');
+    if (!ubuntu) requireLocalMacDocker();
     mkdirSync(out, { mode: 0o700 });
     const working = mkdtempSync(join(out, '.scratch-'));
     scratch = working;
     const save = (name: string, value: unknown) => writeFileSync(join(out, name + '.json'),
       JSON.stringify(value, null, 2) + '\n', { mode: 0o600 });
     const issues: string[] = [];
-    save('configuration', { mode: suite ? 'formal' : 'untimed calibration', candidate, ...(suite && { suite, go }), config });
+    save('configuration', { mode: suite ? 'formal' : 'untimed calibration', candidate, ...(suite && { suite, go }),
+      hostProfile: profile, ...(launch && { launch }), config });
     console.log(`${suite ?? 'Calibration'} evidence: runs/${id}`);
+    if (ubuntu) {
+      try {
+        const host = await openHost([], commandBudget(signal));
+        const sample = await host.capture(commandBudget(signal));
+        save('host-start', sample);
+        if (!sample.quiet) throw new Error('Ubuntu was outside the preregistered quiet window');
+      } catch (error) {
+        save('host-start-failure', observationFailure(error, signal));
+        save(suite ? 'formal' : 'calibration', suite
+          ? { status: 'INVALID', suite, go, issues: [errorMessage(error)] }
+          : { completed: false, issues: [errorMessage(error)] });
+        throw error;
+      }
+    }
     const fixtureChecks = new Map<string, ReplayArm['fixture']['hashes']>();
     const builds = new Map<Arm, { build: ReturnType<typeof buildReplayArm>; source: string }>();
     for (const arm of ['B', 'A'] as const) {
       signal.throwIfAborted();
       try {
-        const build = buildReplayArm(arm, candidate);
+        const build = buildReplayArm(arm, candidate, process.cwd(), ubuntu);
         const source = join(working, 'source-' + arm);
-        archiveRuntime(build.commit, source);
+        archiveRuntime(build.commit, source, ubuntu);
         builds.set(arm, { build, source });
         save(arm + '-build', build);
       } catch (error) {
@@ -78,7 +127,7 @@ async function main() {
       }
     }
 
-    const withStack = async <T>(arm: Arm, label: string, run: (stack: Stack, build: ReplayArm['build']) => Promise<T>) => {
+    const withStack = async <T>(arm: Arm, label: string, run: (stack: ReplayArm['stack'], build: ReplayArm['build']) => Promise<T>) => {
       signal.throwIfAborted();
       const built = builds.get(arm);
       if (!built) throw new Error(`Missing replay build for arm ${arm}`);
@@ -86,11 +135,29 @@ async function main() {
       const name = `${arm}-${label}`;
       const directory = join(working, name);
       mkdirSync(directory);
+      const placement: Placement[] = [];
+      const savePlacement = (entry: Placement) => {
+        placement.push(entry);
+        save(name + '-placement', placement);
+      };
+      if (ubuntu) verifyClaim();
       const stack = await armStack(arm, build, source, directory, id + '-' + name,
-        label === 'reclaim' ? sql => seedReclaim(sql, arm) : undefined);
+        label === 'reclaim' ? sql => seedReclaim(sql, arm) : undefined, ubuntu ? savePlacement : undefined);
+      const clientName = ubuntu && label !== 'reclaim' ? id + '-' + name.toLowerCase() + '-refill' : undefined;
       try {
         signal.throwIfAborted();
-        return await run(stack, build);
+        if (ubuntu && !/^http:\/\/127\.0\.0\.1:\d+$/.test(stack.base))
+          throw new Error('Ubuntu requires the app port published on IPv4 loopback');
+        const refillClient = clientName && await startRefillClient(stack, clientName, savePlacement, signal);
+        const runtime = { ...stack, refillClient };
+        const result = await run(runtime, build);
+        if (ubuntu) {
+          verifyClaim();
+          const readback = await readArmPlacement([runtime], commandBudget(signal));
+          save(name + '-placement-after', readback);
+          if (readback.some(entry => entry.problem)) throw new Error('INVALID placement at arm teardown');
+        }
+        return result;
       } finally {
         try {
           save(name + '-server-log', await containerLogs(stack.app));
@@ -98,6 +165,10 @@ async function main() {
         } catch {
           issues.push(name + ': log capture failed');
         } finally {
+          if (clientName) {
+            try { await boundedExec('docker', ['rm', '-f', '-v', clientName], commandBudget()); }
+            catch { issues.push(name + ': refill client cleanup failed'); }
+          }
           try { stack.down(); } catch { issues.push(name + ': stack cleanup failed'); }
         }
       }
@@ -154,7 +225,7 @@ async function main() {
     };
 
     if (suite) {
-      const status = await runFormalReplay(go, withReplayArm, save, signal, issues);
+      const status = await runFormalReplay(go, withReplayArm, save, signal, issues, openHost);
       if (status !== 'PASS') process.exitCode = 1;
       return;
     }

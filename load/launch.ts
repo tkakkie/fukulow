@@ -5,17 +5,17 @@ import { performance } from 'node:perf_hooks';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs, promisify } from 'node:util';
 import { dockerFreeBytes, freeBytes } from './harness-core/host.ts';
-import { fixedRate, launch, launchExitCode, type Child } from './launcher/launcher.ts';
+import { fixedRate, launch, launchExitCode, type Child, type Deps } from './launcher/launcher.ts';
 import { currentPlatform } from './launcher/platform.ts';
 import { parseQueue } from './launcher/queue.ts';
+import { launchReactionsHostCheck } from './launcher/reactions-host-check.ts';
 
 // Runs an approved queue of measurement jobs (#867). See load/launcher/launcher.ts.
-const usage = 'node load/launch.ts --queue FILE';
-const { values } = parseArgs({ options: { queue: { type: 'string' }, help: { type: 'boolean' } } });
+const usage = 'node load/launch.ts --queue FILE\n' +
+  'node load/launch.ts --check-reactions-629 CANDIDATE --chain-dir DIRECTORY';
+const { values } = parseArgs({ options: { queue: { type: 'string' }, help: { type: 'boolean' },
+  'check-reactions-629': { type: 'string' }, 'chain-dir': { type: 'string' } } });
 if (values.help) { console.log(usage); process.exit(0); }
-if (!values.queue) throw new Error(usage);
-const queue = parseQueue(readFileSync(values.queue, 'utf8'));
-if (!existsSync(queue.chainDir)) throw new Error(`chainDir does not exist: ${queue.chainDir}`);
 
 const exec = (argv: string[], cwd?: string) => {
   const c = spawnSync(argv[0], argv.slice(1), { cwd, encoding: 'utf8', timeout: 120_000, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024 });
@@ -83,7 +83,7 @@ const safe = <T>(f: () => T) => { try { return f(); } catch { return null; } };
 
 // A signal also ends the idle wait at once instead of after the current poll.
 const signalled = new AbortController();
-const result = await launch(queue, {
+const deps: Deps = {
   platform: currentPlatform(), exec, spawn: run, captureLogs,
   exists: existsSync, read: p => safe(() => readFileSync(p, 'utf8')), claim,
   remove: p => rmSync(p, { force: true }), append: appendFileSync, write: writeFileSync,
@@ -92,6 +92,14 @@ const result = await launch(queue, {
   pause: ms => sleep(ms),
   every: (ms, fn) => fixedRate(ms, fn, { mono: () => performance.now(), setTimeout: (f, ms) => setTimeout(f, ms), clearTimeout: h => clearTimeout(h as NodeJS.Timeout) }),
   onSignal: handler => { for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.on(s, () => { signalled.abort(); handler(s); }); },
-});
+};
+if (values['check-reactions-629'] && values['chain-dir'] && !values.queue) {
+  console.log(await launchReactionsHostCheck(values['check-reactions-629'], values['chain-dir'], deps));
+  process.exit(0);
+}
+if (!values.queue || values['check-reactions-629'] !== undefined || values['chain-dir'] !== undefined) throw new Error(usage);
+const queue = parseQueue(readFileSync(values.queue, 'utf8'));
+if (!existsSync(queue.chainDir)) throw new Error(`chainDir does not exist: ${queue.chainDir}`);
+const result = await launch(queue, deps);
 console.log(JSON.stringify(result));
 process.exit(launchExitCode(result.outcome));

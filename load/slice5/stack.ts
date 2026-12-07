@@ -46,14 +46,16 @@ export async function startStack(o: { arm?: Arm; id: string; project: string; so
   burst: number; refill: number; labels?: Record<string, string>; port?: string; diagnostic?: boolean;
   appEnvironment?: Record<string, string>; dbOptions?: string[];
   prepareDatabase?: (sql: (query: string) => string) => void;
-  ubuntu?: { placement: { cgroup_parent: string; cpuset: string }; verify: VerifyPlacement; verifyMigration?: boolean }; }) {
+  ubuntu?: { placement: { cgroup_parent: string; cpuset: string }; verify: VerifyPlacement; verifyMigration?: boolean;
+    labels?: Record<string, string>; postgresSocketVolume?: string }; }) {
   const env: NodeJS.ProcessEnv = { PATH: process.env.PATH, HOME: process.env.HOME, DOCKER_HOST: process.env.DOCKER_HOST, DOCKER_CONTEXT: process.env.DOCKER_CONTEXT,
     LOAD_PROJECT: `${o.project}-${o.id}`.toLowerCase(), LOAD_PORT: o.port ?? port, LOAD_DB_PASSWORD: randomUUID(), LOAD_APP_PASSWORD: randomUUID(),
     LOAD_SETUP_TOKEN: randomUUID(), LOAD_APP_IMAGE: o.image, LOAD_SERVER_SOURCE: o.source,
     LOAD_SEND_BURST: String(o.burst), LOAD_SEND_REFILL_PER_SECOND: String(o.refill) };
   const override = `${o.privateDir}/compose.json`;
   const placement = o.ubuntu?.placement;
-  const labels = o.ubuntu ? { ...workloadLabel, ...o.labels } : o.labels;
+  const socketVolume = o.ubuntu?.postgresSocketVolume;
+  const labels = o.ubuntu ? { ...workloadLabel, ...o.labels, ...o.ubuntu.labels } : o.labels;
   const migrationGate = o.ubuntu?.verifyMigration ? join(o.privateDir, 'migration-gate') : undefined;
   // The migration image runs as a different UID and sees only the bind-mounted gate directory.
   if (migrationGate) {
@@ -64,8 +66,17 @@ export async function startStack(o: { arm?: Arm; id: string; project: string; so
     app: { labels, ...placement, ...(o.diagnostic && { logging: { options: { 'max-size': '40m' } } }), environment: { FUKULOW_CLIENT_IP_HEADER: 'x-load-client-ip', FUKULOW_TRUSTED_PROXIES: '0.0.0.0/0,::/0', ...o.appEnvironment } },
     migrate: { labels, ...placement, ...(migrationGate && { volumes: [`${migrationGate}:${placementGateMount}:ro`],
       entrypoint: ['/bin/sh', '-c', placementGateCommand.replaceAll('$', () => '$$'), 'migrate', 'fukulow-server', 'migrate'] }) },
-    db: { labels, ...placement, command: [...dbCommand(o.diagnostic), ...(o.dbOptions ?? [])], ...(o.labels && { volumes: ['db-data:/var/lib/postgresql'] }) },
-  }, ...(o.labels && { networks: { default: { labels: o.labels } }, volumes: { 'db-data': { labels: o.labels } } }) }), { mode: 0o600 });
+    db: { labels, ...placement, command: [...dbCommand(o.diagnostic), ...(o.dbOptions ?? [])],
+      ...((o.labels || socketVolume) && { volumes: [
+        ...(o.labels ? ['db-data:/var/lib/postgresql'] : []),
+        ...(socketVolume ? [`${socketVolume}:/var/run/postgresql`] : []),
+      ] }) },
+  }, ...(o.labels && { networks: { default: { labels: o.labels } } }),
+    ...((o.labels || socketVolume) && { volumes: {
+      ...(o.labels && { 'db-data': { labels: o.labels } }),
+      ...(socketVolume && { [socketVolume]: {} }),
+    } }),
+  }), { mode: 0o600 });
   // The arm's own load/compose.yml, so ../deploy is that arm's deploy/.
   const compose = ['compose', '--env-file', '/dev/null', '-p', env.LOAD_PROJECT!, '-f', `${o.source}/load/compose.yml`, '-f', override];
   const dc = (...args: string[]) => command('docker', [...compose, ...args], undefined, env);

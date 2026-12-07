@@ -15,7 +15,7 @@ test('formal P-R6 provisions both replay arms and retains INVALID replay evidenc
     } finally {
       order.push(`close ${arm}`);
     }
-  }, (name, value) => records.set(name, value), new AbortController().signal, []);
+  }, (name, value) => records.set(name, value), new AbortController().signal, [], () => assert.fail('Point never opened'));
 
   assert.deepEqual(order, ['open B a-0', 'open A a-0', 'close B']);
   assert.equal(status, 'INVALID');

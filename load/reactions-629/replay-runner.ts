@@ -8,15 +8,15 @@ import { replayPoints, replayUnitCount, replayUnits } from './replay-schedule.ts
 import { readPage } from './replay-traffic.ts';
 import { timedBlock, type BlockResult } from './timed-block.ts';
 import { replayProtocol } from './replay-protocol.ts';
-import { macStability } from './mac-stability.ts';
+import type { OpenHost } from './host-profile.ts';
 import { quietWaitEntry, replayResults, summarizeQuietWaits, type Result } from './replay-results.ts';
-import { captureAfter, waitForQuietHost, type HostEvidence } from './quiet-wait.ts';
+import { beginEndCapture, captureAfter, waitForQuietHost, type HostEvidence } from './quiet-wait.ts';
 
 type QuietWaitKind = 'blocks' | 'timelineProbes';
 type RecordQuietWait = (kind: QuietWaitKind, file: string, evidence: HostEvidence) => void;
 
 async function runReplayPoint(arms: Record<Arm, ReplayArm>, save: RecordEvidence, recordQuietWait: RecordQuietWait,
-  signal?: AbortSignal): Promise<Result[]> {
+  openHost: OpenHost, signal?: AbortSignal): Promise<Result[]> {
   const units = { A: replayUnits(arms.A.cell, arms.A.fixture), B: replayUnits(arms.B.cell, arms.B.fixture) };
   const prepare = async (arm: Arm) => {
     const input = arms[arm];
@@ -27,7 +27,7 @@ async function runReplayPoint(arms: Record<Arm, ReplayArm>, save: RecordEvidence
     return runPreflight(input, (name, value) => save(`${arm}-${name}`, value), false);
   };
   const preflight = { B: await prepare('B'), A: await prepare('A') };
-  const host = await macStability([arms.A.stack, arms.B.stack], commandBudget(signal)).catch(error => {
+  const host = await openHost([arms.A.stack, arms.B.stack], commandBudget(signal)).catch(error => {
     save('host-initial', { failure: observationFailure(error, signal) });
     throw error;
   });
@@ -59,7 +59,7 @@ async function runReplayPoint(arms: Record<Arm, ReplayArm>, save: RecordEvidence
       }));
       const saveTimelineHost = saveHost('timelineProbes', unit.label + '-timeline-host');
       const hostEvidence = await waitForQuietHost(host, saveTimelineHost, {
-        signal, failureMessage: 'Mac was outside the timeline quiet window',
+        signal, failureMessage: `${host.name} was outside the timeline quiet window`,
       });
       signal?.throwIfAborted();
       const lane = async (reader: number) => {
@@ -69,11 +69,14 @@ async function runReplayPoint(arms: Record<Arm, ReplayArm>, save: RecordEvidence
         return samples;
       };
       preflight.A.assertLoggingOff();
-      const raw = (await Promise.all(Array.from({ length: readers }, (_, i) => lane(i)))).flat();
+      const startedAt = host.name === 'Ubuntu' ? performance.now() : NaN;
+      const lanes = await Promise.all(Array.from({ length: readers }, (_, i) => lane(i)));
       preflight.A.assertLoggingOff();
+      const endCapture = beginEndCapture(host, hostEvidence, startedAt, signal);
+      const raw = lanes.flat();
       save(unit.label + '-timeline', raw);
-      const post = await captureAfter(host, evidence => saveTimelineHost({ ...hostEvidence, ...evidence }), signal);
-      if (!post.quiet) throw new Error('Mac was outside preregistered limits at timeline end');
+      const post = await captureAfter(host, evidence => saveTimelineHost({ ...hostEvidence, ...evidence }), signal, endCapture);
+      if (!post.quiet) throw new Error(`${host.name} was outside preregistered limits at timeline end`);
       timeline.set(channel, quantiles(raw).p95);
       await delay(config.replay.stabilization.cooldownMs, undefined, { signal });
     }
@@ -94,6 +97,7 @@ async function runReplayPoint(arms: Record<Arm, ReplayArm>, save: RecordEvidence
 export async function runReplaySuite(
   withPoint: (point: typeof replayPoints[number], run: (arms: Record<Arm, ReplayArm>) => Promise<Result[]>) => Promise<Result[]>,
   save: RecordEvidence,
+  openHost: OpenHost,
   signal?: AbortSignal,
 ) {
   const results: Result[] = [];
@@ -117,7 +121,7 @@ export async function runReplaySuite(
         if (arms.B.stack.db === arms.A.stack.db || arms.B.fixture.hashes.base !== arms.A.fixture.hashes.base ||
             arms.B.fixture.hashes.expansion !== arms.A.fixture.hashes.expansion) throw new Error('Unmatched replay fixture or database');
         return runReplayPoint(arms, (file, data) => save(prefix + '-' + file, data),
-          (kind, file, evidence) => recordQuietWait(kind, prefix + '-' + file, evidence), signal);
+          (kind, file, evidence) => recordQuietWait(kind, prefix + '-' + file, evidence), openHost, signal);
       });
       const expected = replayUnitCount(point.cell);
       if (!expected || pointResults.length !== expected) {
