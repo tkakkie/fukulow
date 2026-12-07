@@ -37,12 +37,14 @@ export function buildPages(): Pages {
   assert.equal(V0, pinned(sources.page, sourcePin + '^'), 'V0 differs from the pinned parent');
 
   const single = `    SELECT ($3::text[])[1] AS term WHERE cardinality($3) = 1`;
-  const V2 = selection.replace('    SELECT candidate.term', `${single}
+  const candidateStart = selection.indexOf('    SELECT candidate.term');
+  assert.ok(candidateStart >= 0, 'Missing V2 candidate selection boundary');
+  const V2 = selection.slice(0, candidateStart) + `${single}
     UNION ALL
     SELECT term FROM (
-${selection.slice(selection.indexOf('    SELECT candidate.term')).split('\n').map(line => '    ' + line).join('\n').replace(
+${selection.slice(candidateStart).split('\n').map(line => '    ' + line).join('\n').replace(
     'WHERE candidate.rank <= 8', 'WHERE candidate.rank <= 8 AND (SELECT cardinality($3) <> 1)')}
-    ) ranked`);
+    ) ranked`;
   const runningCount = count.replaceAll('LIMIT 16384', 'LIMIT least(16384, prior.frequency)');
   const V4 = comment + `WITH RECURSIVE ranked AS MATERIALIZED (
     SELECT term COLLATE pg_catalog."C" AS term, rank

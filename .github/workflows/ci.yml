@@ -146,15 +146,19 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: '0'
     steps:
       - uses: actions/checkout@v7
+        # The diagnostic serializes V0 from the pinned Search commit's parent.
+        with:
+          fetch-depth: ${{ matrix.shard == 1 && '0' || '1' }}
       - uses: actions/setup-node@v7
         with: { node-version-file: .node-version, cache: npm, cache-dependency-path: web/package-lock.json }
-      - name: Verify the Search writer scalar map and benchmark driving candidates
+      - name: Verify the Search writer scalar map, driving candidates and diagnostic SQL
         if: matrix.shard == 1
         env:
           SEARCH_ORACLE_POSTGRES: ${{ job.services.postgres.id }}
         run: |
           node scripts/generate-search-oracle.ts scalar --check "$SEARCH_ORACLE_POSTGRES"
-          node --test load/search-engines/d3r-query-path.test.integration.ts
+          node --test load/search-engines/d3r-query-path.test.integration.ts \
+            load/search-engines/d3r-diag/variants.test.ts load/search-engines/d3r-diag/variants.test.integration.ts
       - run: rustup toolchain install --profile minimal  # version and components come from rust-toolchain.toml
       # Prebuilt, checksum-verified binary: `cargo install` compiled it for 60-90 s in every job.
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12

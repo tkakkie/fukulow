@@ -16,9 +16,24 @@ test('driver rewrites retain the production page suffix', () => {
     assert.equal(pages[name].split('other_terms AS MATERIALIZED')[1], suffix);
   }
   assert.doesNotMatch(selectionSql(pages, 'Vf'), /message_search_terms/);
-  assert.match(selectionSql(pages, 'V2'), /cardinality\(\$3\) = 1[\s\S]*cardinality\(\$3\) <> 1/);
   assert.equal(pages.V3a.match(/LIMIT 4096/g)?.length, 2);
   assert.equal(pages.V3b.match(/LIMIT 1024/g)?.length, 2);
   assert.equal(pages.V4.match(/LIMIT least\(16384, prior.frequency\)/g)?.length, 2);
   assert.match(pages.V4, /counted\.frequency < prior\.frequency/);
+});
+
+test('V2 emits the V1 count path exactly once, gated on multiple candidates', () => {
+  const pages = buildPages();
+  const prefix = 'WITH driving AS MATERIALIZED (\n';
+  const suffix = '\n)\nSELECT * FROM driving;';
+  const v1 = selectionSql(pages, 'V1');
+  const body = v1.slice(v1.indexOf(prefix) + prefix.length, -suffix.length);
+  const slowPath = body.replace('WHERE candidate.rank <= 8',
+    'WHERE candidate.rank <= 8 AND (SELECT cardinality($3) <> 1)');
+  const v2 = selectionSql(pages, 'V2');
+  assert.equal(v2.split('FROM unnest($3::text[]) WITH ORDINALITY').length - 1, 1);
+  assert.equal(v2, v1.slice(0, v1.indexOf(prefix)) + prefix +
+    '    SELECT ($3::text[])[1] AS term WHERE cardinality($3) = 1\n' +
+    '    UNION ALL\n    SELECT term FROM (\n' +
+    slowPath.split('\n').map(line => '    ' + line).join('\n') + '\n    ) ranked' + suffix);
 });
