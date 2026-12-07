@@ -9,7 +9,7 @@ import { appEvidence, cgroupSample, dbEvidence, k6CeilingWarnings, k6Evidence, p
   readTimingProblems, requiredReadPhases, sendTimingProblems, statementGroup, statementGroupSql,
   steadyChannelListTimings, steadyCpuUsage, steadyRequestRates } from './diagnostic-evidence.ts';
 import { attributionLabel, diagnosticCommit, diagnosticSelection, diagnosticTargets, f2PairArm, f2PairBaseline, readSampleEnvironment, remainingArmsSkipped,
-  rejectDiagnosticImage, sendRateEnvironment, splitPoolBaseline, splitPoolCandidate, targetSendRate } from './diagnostic-mode.ts';
+  rejectDiagnosticImage, sendRateEnvironment, splitPoolBaseline, splitPoolCandidate, splitPoolConfirmation, targetSendRate } from './diagnostic-mode.ts';
 import { judge } from './judge.ts';
 import { plan, type Step } from './plan.ts';
 
@@ -340,6 +340,7 @@ test('the main patch ports every hook of the pinned patch and adds the read-lane
     const port = hooks(diagnosticTargets[commit].patch);
     assert.deepEqual([...pair].filter(hook => !port.has(hook)), [], commit);
   }
+  assert.deepEqual(hooks(diagnosticTargets[splitPoolConfirmation].patch), hooks(diagnosticTargets[splitPoolCandidate].patch));
 });
 
 test('the #1321 patches apply to their detached app revisions', () => {
@@ -350,6 +351,7 @@ test('the #1321 patches apply to their detached app revisions', () => {
   try {
     for (const [commit, splitPools, name] of [
       [splitPoolBaseline, false, '59eb6c8e'], [splitPoolCandidate, true, '2c92fb79'],
+      [splitPoolConfirmation, true, '9ac7dc22'],
     ] as const) {
       const selection = diagnosticSelection({ diagnostic: true, commit })!;
       assert.equal(selection.patch, `load/move/diagnostic-${name}.patch`);

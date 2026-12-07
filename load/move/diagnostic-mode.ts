@@ -10,6 +10,7 @@ export const f2PairArm = '9c61a2daee19f00c9ab79f432b3714a42a645a3c';
 const f2PairTarget = { ...readLaneTarget, patch: 'load/move/diagnostic-c9eb42a7.patch' } as const;
 export const splitPoolBaseline = '59eb6c8e284838edc342c5bd1c2578d94d08875d';
 export const splitPoolCandidate = '2c92fb79304abd1ac966d071299fbc483cfe3f95';
+export const splitPoolConfirmation = '9ac7dc22c482ff7971c095d0f624fe8a05690244';
 type DiagnosticTarget = { patch: string; readTimingSampleEvery: number | null; sendBreakdown?: true; splitPools?: boolean };
 export const diagnosticTargets: Record<string, DiagnosticTarget> = {
   [diagnosticCommit]: { patch: 'load/move/diagnostic.patch', readTimingSampleEvery: null },
@@ -22,6 +23,7 @@ export const diagnosticTargets: Record<string, DiagnosticTarget> = {
   [f2PairArm]: f2PairTarget,
   [splitPoolBaseline]: { ...readLaneTarget, patch: 'load/move/diagnostic-59eb6c8e.patch', splitPools: false },
   [splitPoolCandidate]: { ...readLaneTarget, patch: 'load/move/diagnostic-2c92fb79.patch', splitPools: true },
+  [splitPoolConfirmation]: { ...readLaneTarget, patch: 'load/move/diagnostic-9ac7dc22.patch', splitPools: true },
 };
 export const readLaneChoices = ['all', 'channels', 'topics'] as const;
 export type ReadLanes = typeof readLaneChoices[number];
