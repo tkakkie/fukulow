@@ -1,5 +1,5 @@
 {
-  "sha256": "982e1ff55e656799267848627b976d4d45adc56178d76f783c41b448d82d43b7",
+  "sha256": "31a918c65e32adb5af3166e8a87f28021ce0ab65f680eb2dd155c1b6b3c895c0",
   "frozen": {
     "version": 45,
     "schemaCommit": "66e6e266477b1a860358b1d735ad271e7d4f6489",
@@ -223,7 +223,7 @@
       },
       {
         "path": "load/search-engines/d3r-leak/cluster.ts",
-        "sha256": "5bb66bcb6ca992664ae206fa3d27e7c4c096a9c59b7fb3a6b2a53f2040e02dc3"
+        "sha256": "19c68c5f42b2c18e5b9dabd4fbc51e19d635f9014d76dd806beb0804f8c009f1"
       },
       {
         "path": "load/search-engines/d3r-leak/design.ts",
@@ -231,7 +231,7 @@
       },
       {
         "path": "load/search-engines/d3r-leak/fixture.ts",
-        "sha256": "ec1e09f289531f57f753d4ff457559718cc9506a8b17abeb836de933c28abd82"
+        "sha256": "92a3ded04c6b6c3d27765eae16e907f2e179355d324ab0b40cf28db7619edc14"
       },
       {
         "path": "load/search-engines/d3r-leak/host.ts",
@@ -283,7 +283,7 @@
       },
       {
         "path": "load/search-engines/d3r/backfill.ts",
-        "sha256": "9895a5f5db395c87c59c133bd37eb3f3d6c1ff73ba3ea9329d0d6a48743764a2"
+        "sha256": "31aa2c278993b51b6d4cfacc2c9fadc9d8539693c8f39964f98f2870c0eb2614"
       },
       {
         "path": "load/search-engines/d3r/engine.ts",
@@ -315,7 +315,7 @@
       },
       {
         "path": "load/search-engines/d3r/session.ts",
-        "sha256": "e0035a6f57e8687cdbe9f95b0bb08c3c7e7d2845ffa8d263ed16be006ffa22b1"
+        "sha256": "cc358800473bbcddfde1067500168cc85fc5ce03619184367d086debbd80fb52"
       },
       {
         "path": "load/search-engines/d3r/snapshot.ts",

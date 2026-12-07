@@ -170,7 +170,7 @@ test('v40 records the index drop and Edit statement with v39 run conditions', ()
     [...previousSources.map(source => source.path), migration, editTermsSource].sort());
   const before = new Map(previousSources.map(source => [source.path, source.sha256]));
   assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
-    ['load/search-engines/d3r/backfill.ts', 'load/search-engines/d3r/manifest.ts',
+    ['load/search-engines/d3r/backfill.ts', 'load/search-engines/d3r/manifest.ts', 'load/search-engines/d3r/session.ts',
       migration, sources.search, sources.engine, editTermsSource]);
 });
 

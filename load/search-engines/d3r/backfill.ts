@@ -5,6 +5,7 @@ import { scopeContext } from './path.ts';
 import type { Sql } from './engine.ts';
 
 const batchSize = 5_000;
+const fixtureOrganizations = [1, 2, 3];
 const initialID = '00000000-0000-0000-0000-000000000000';
 const fromScope = (o: number, after: string) =>
   `organization_id = '${org(o)}' AND id > ${literal(after)}::uuid`;
@@ -49,50 +50,63 @@ const rowCounts = `SELECT json_build_object(
     FROM pg_index WHERE indrelid = 'public.message_search_terms'::regclass)
 );`;
 
-function checkSql(o: number, after: string) {
-  return `WITH batch AS MATERIALIZED (
-    SELECT id, channel_id, created_at, body, deleted FROM public.messages
-    WHERE ${fromScope(o, after)} ORDER BY id LIMIT ${batchSize}
-  ), actual AS (
-    SELECT t.message_id, count(*) AS rows,
-      encode(sha256(convert_to(string_agg(length(t.term)::text || t.term, '' ORDER BY t.term), 'UTF8')), 'hex') AS digest,
-      bool_and(t.created_at = m.created_at AND t.channel_id = m.channel_id) AS keys_match
-    FROM batch m JOIN public.message_search_terms t ON t.organization_id = '${org(o)}' AND t.message_id = m.id
-    GROUP BY t.message_id
-  )
-  SELECT json_build_array(m.id, CASE WHEN m.deleted THEN '' ELSE public.fukulow_search_normalize(m.body) END,
-    coalesce(a.rows, 0), a.digest, coalesce(a.keys_match, true))
-  FROM batch m LEFT JOIN actual a ON a.message_id = m.id ORDER BY m.id;`;
-}
+// Aggregate the heap once, then page the Message evidence through a cursor.
+// Full-key matches and the unfiltered term count also reject rows under orphaned or wrong keys.
+const declareVerification = `BEGIN READ ONLY;
+SET LOCAL statement_timeout = '55min';
+SET LOCAL work_mem = '64MB';
+SET LOCAL cursor_tuple_fraction = 1.0;
+SET LOCAL enable_indexscan = off;
+SET LOCAL enable_indexonlyscan = off;
+SET LOCAL enable_bitmapscan = off;
+DECLARE term_verification NO SCROLL CURSOR FOR
+WITH actual AS MATERIALIZED (
+  SELECT organization_id, channel_id, created_at, message_id, count(*) AS rows,
+    encode(sha256(convert_to(string_agg(length(term)::text || term, '' ORDER BY term), 'UTF8')), 'hex') AS digest
+  FROM public.message_search_terms
+  GROUP BY organization_id, channel_id, created_at, message_id
+)
+SELECT json_build_array(CASE WHEN m.deleted THEN '' ELSE public.fukulow_search_normalize(m.body) END,
+  coalesce(a.rows, 0), a.digest)
+FROM public.messages m LEFT JOIN actual a
+  ON (a.organization_id, a.channel_id, a.created_at, a.message_id) = (m.organization_id, m.channel_id, m.created_at, m.id)
+WHERE m.organization_id IN (${fixtureOrganizations.map(o => literal(org(o))).join(', ')}) AND m.id > '${initialID}';`;
 
-export async function verifyTerms(sql: Sql, expectedRows: number, termRows: number) {
+type VerificationSql = (text: string, timeoutMs?: number) => Promise<string>;
+const verificationFetchTimeoutMs = 60 * 60_000;
+
+export async function verifyTerms(sql: VerificationSql, expectedRows: number, termRows: number) {
   let checked = 0;
   let sum = 0;
   let mismatches = 0;
-  for (const o of [1, 2, 3]) {
-    let after = initialID;
+  await sql(declareVerification);
+  try {
     for (;;) {
-      const text = await sql(checkSql(o, after));
+      const text = await sql(`FETCH FORWARD ${batchSize} FROM term_verification;`, verificationFetchTimeoutMs);
       if (!text) break;
       for (const line of text.split('\n')) {
-        const [id, normalized, count, digest, keys]: [string, string, number, string | null, boolean] = JSON.parse(line);
+        const [normalized, count, digest]: [string, number, string | null] = JSON.parse(line);
         const expected = expectedTerms(normalized);
-        if (!keys || count !== expected.count || digest !== (expected.count ? expected.sha256 : null)) mismatches++;
+        if (count !== expected.count || digest !== (expected.count ? expected.sha256 : null)) mismatches++;
         checked++;
         sum += expected.count;
-        after = id;
       }
     }
+  } catch (error) {
+    // A failed psql session has already lost its cursor and local settings.
+    await sql('ROLLBACK;').catch(() => {});
+    throw error;
   }
+  await sql('ROLLBACK;');
   return { checked, expectedTermRows: sum, mismatches,
     equal: checked === expectedRows && sum === termRows && mismatches === 0 };
 }
 
-export async function backfill(owner: Sql, app: Sql, engine: string, expectedRows: number) {
+export async function backfill(owner: VerificationSql, app: Sql, engine: string, expectedRows: number) {
   const oldLsn = await owner('SELECT pg_current_wal_insert_lsn();');
   const start = performance.now();
   let inserted = 0;
-  for (const o of [1, 2, 3]) {
+  for (const o of fixtureOrganizations) {
     let after = initialID;
     for (;;) {
       const output = await app(`BEGIN;

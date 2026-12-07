@@ -175,8 +175,9 @@ test('leak v45 records the live index drop and Edit statement with v44 schema an
     [...previousSources.map(source => source.path), migration, editTermsSource].sort());
   const before = new Map(previousSources.map(source => [source.path, source.sha256]));
   assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
-    ['load/search-engines/d3r-leak/manifest.ts', 'load/search-engines/d3r/backfill.ts',
-      'load/search-engines/d3r/manifest.ts', migration, sources.search, sources.engine, editTermsSource]);
+    ['load/search-engines/d3r-leak/cluster.ts', 'load/search-engines/d3r-leak/fixture.ts', 'load/search-engines/d3r-leak/manifest.ts',
+      'load/search-engines/d3r/backfill.ts', 'load/search-engines/d3r/manifest.ts', 'load/search-engines/d3r/session.ts',
+      migration, sources.search, sources.engine, editTermsSource]);
 });
 
 test('leak v44 records the Reactor page migration with v43 schema and conditions', () => {

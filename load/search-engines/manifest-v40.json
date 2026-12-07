@@ -1,5 +1,5 @@
 {
-  "sha256": "a32c69ee716460a7fc120f8c21b44d95afc1c2b8dae49a57db56dac346f15949",
+  "sha256": "6ee157e2f049d8c6f6dbadd8bba1550e573a3e28e472c260b0388788c937c675",
   "frozen": {
     "version": 40,
     "date": "2026-12-07",
@@ -116,7 +116,7 @@
       },
       {
         "path": "load/search-engines/d3r/backfill.ts",
-        "sha256": "9895a5f5db395c87c59c133bd37eb3f3d6c1ff73ba3ea9329d0d6a48743764a2"
+        "sha256": "31aa2c278993b51b6d4cfacc2c9fadc9d8539693c8f39964f98f2870c0eb2614"
       },
       {
         "path": "load/search-engines/d3r/engine.ts",
@@ -148,7 +148,7 @@
       },
       {
         "path": "load/search-engines/d3r/session.ts",
-        "sha256": "e0035a6f57e8687cdbe9f95b0bb08c3c7e7d2845ffa8d263ed16be006ffa22b1"
+        "sha256": "cc358800473bbcddfde1067500168cc85fc5ce03619184367d086debbd80fb52"
       },
       {
         "path": "load/search-engines/d3r/snapshot.ts",
