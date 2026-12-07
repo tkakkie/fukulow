@@ -267,4 +267,4 @@ export function openDm() {
   calls.add(1, { shape }); latency.add(Date.now()-started, { shape });
   if (response.status !== (create ? 201 : 200)) errors.add(1, { shape, status: String(response.status) });
 }
-export function handleSummary(data: unknown) { return { '/output/summary.json': JSON.stringify({...(data as Record<string, unknown>),scenario:__ENV.DM_FORMAL_SCENARIO || 'main',label:__ENV.DM_FORMAL_TARGET==='local'?'MAC-RELATIVE':formal ? (__ENV.DM_SMOKE === '1' ? 'NON-ACCEPTANCE' : 'FORMAL') : undefined}, null, 2) }; }
+export function handleSummary(data: unknown) { return { '/output/summary.json': JSON.stringify({...(data as Record<string, unknown>),scenario:__ENV.DM_FORMAL_SCENARIO || 'main',label:__ENV.DM_FORMAL_TARGET==='local'?(__ENV.DM_FORMAL_LABEL==='UBUNTU-RELATIVE'?'UBUNTU-RELATIVE':'MAC-RELATIVE'):formal ? (__ENV.DM_SMOKE === '1' ? 'NON-ACCEPTANCE' : 'FORMAL') : undefined}, null, 2) }; }

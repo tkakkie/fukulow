@@ -12,6 +12,8 @@ import { dbLogStreamLimits } from './dms-formal-log-stream.ts';
 import type { Command } from './dms-formal-exec.ts';
 import { kernelFiles, snapshotsPerSession, stopTiming } from './dms-formal-seed-samplers.ts';
 import { checkout, inspectImage, temporary, testImage } from './dms-formal-run-fixture.ts';
+import { ubuntuHostLabel } from './dms-formal-images.ts';
+import { GiB } from './dms-formal-storage.ts';
 
 function stub(t:Parameters<typeof temporary>[0],interrupt:boolean) {
   const path=temporary(t),events:string[]=[],listeners=new Map<string,()=>void>();
@@ -38,6 +40,56 @@ test('preflight failure aborts before build, seeding or timing and cleans all ho
   assert.deepEqual(JSON.parse(readFileSync(`${config.output}/host-0-preflight-0-invocation-failure.json`,'utf8')),{
     event:'worker-invocation-failure',step:'preflight',attempt:0,exitCode:1,errorClass:'CommandFailure',message:'Command exited unsuccessfully',
   });
+});
+
+test('Ubuntu logs preflight and placement failures as infrastructure failures before seeding',async t=>{
+  const path=temporary(t),machine='a'.repeat(64);
+  const baseline={revision:'b'.repeat(40),imageId:'sha256:'+'2'.repeat(64)};
+  const patch=createHash('sha256').update(readFileSync(checkout+'/load/pool-overhead-baseline.patch')).digest('hex');
+  for(const [i,[op,errorClass,message]] of ([
+    ['preflight','UbuntuPreflightError','Ubuntu preflight needs readable kernel entries in the system journal as the measurement user without sudo'],
+    ['preflight','UbuntuPreflightError','Generator CPU caps total 11 (11 × 1), exceeding the 6 #796 client CPUs'],
+    ['app','PlacementError','INVALID placement for caddy: container cgroup or process cpuset mismatch'],
+  ] as const).entries()) {
+    const config:Config={app:'app',db:'db',generator:'generator',target:'local',sha:testImage.revision,
+      output:`${path}/output-${i}`,scenario:'pool-overhead',attempts:3,mode:'formal',
+      reviewedPatchSha256:patch,imageId:testImage.imageId,baselineImageId:baseline.imageId,baselineSha:baseline.revision};
+    const events:string[]=[];
+    const runtime:Runtime={on:()=>{},off:()=>{},transfer:async()=>assert.fail('unexpected transfer'),
+      readUbuntuMachine:()=>machine,
+      startSpace:{platform:'linux',freeBytes:()=>400*GiB,dockerRoot:()=>path,device:()=>1},
+      exec:async ({program,args,log})=>{
+        const ok=(stdout='')=>({code:0,stdout});
+        if(program==='git')return ok(path+'/.git');
+        if(program==='docker' && args[0]==='context')return ok('unix:///run/docker.sock');
+        if(program==='docker' && args[0]==='image') {
+          const [image]=inspectImage(args.at(-1)===baseline.imageId?baseline:testImage);
+          Object.assign(image.Config.Labels,{[ubuntuHostLabel]:machine});
+          return ok(JSON.stringify([{...image,Os:'linux',Architecture:'amd64'}]));
+        }
+        if(program==='tar'){writeFileSync(args[2]!,'private archive');return ok();}
+        if(program==='cp'){cpSync(args[1]!,args[2]!);return ok();}
+        if(program===process.execPath)return ok('1');
+        assert.equal(program,'sh');
+        const text=args[1]!;
+        const roleRoot=/'([^']+\/dm-formal-[a-f0-9-]+\/(?:db|app|generator))/.exec(text)?.[1];
+        if(text.includes('umask 077'))mkdirSync(roleRoot+'/harness',{recursive:true});
+        const operation=/'([a-z-]+)' \d+ \d+/.exec(text)?.[1];
+        if(operation)events.push(operation);
+        if(operation===op) {
+          writeFileSync(log!,JSON.stringify({event:'worker-failure',step:op,errorClass,message})+'\n');
+          return {code:1,stdout:''};
+        }
+        if(operation==='preflight')writeFileSync(roleRoot+'/preflight.json',JSON.stringify({machine}));
+        return ok();
+      }};
+    await assert.rejects(run(config,runtime),{message});
+    const summary=JSON.parse(readFileSync(config.output+'/summary.json','utf8'));
+    assert.deepEqual([summary.status,summary.infrastructureFailure,summary.reason],['NOT EVALUATED',true,message]);
+    assert.ok(events.includes(op));
+    assert.ok(!events.some(event=>['seed','observe','generators','reduce'].includes(event)));
+    assert.ok(!existsSync(path+'/runs/HOST-BUSY'));
+  }
 });
 test('remote IPv4 app HostName is rejected before uploading the harness',async t=>{
   const {config,runtime,events}=stub(t,false),original=runtime.exec;
@@ -369,7 +421,7 @@ async function seedDiagnosticArm(t:TestContext,outcome:string,rehearsal=false) {
   let follower:{log:string}|undefined;
   const samplersStopped=new Promise<void>(resolve=>{releaseSamplers=resolve;});
   const self='--- self 9 (sh) S 1 9 9 0 -1 0 0 0 0 0 1 1 0 0 20';
-  const runtime:Runtime={vmLogDirectory,on:(signal,listener)=>{listeners.set(signal,listener);},off:()=>{},transfer:async()=>{},
+  const runtime:Runtime={startSpace:{platform:'darwin',freeBytes:()=>0},vmLogDirectory,on:(signal,listener)=>{listeners.set(signal,listener);},off:()=>{},transfer:async()=>{},
     exec:async command=>{
       const text=command.args.join(' ');
       if(command.program==='docker' && command.args[0]==='image')return {code:0,stdout:JSON.stringify(inspectImage())};

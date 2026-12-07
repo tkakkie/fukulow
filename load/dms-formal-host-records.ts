@@ -1,9 +1,11 @@
-// Host-side seed diagnostic records (#426): macOS disk and memory counters during the seed and the macOS log for the
-// run window (the Docker Desktop VM logs are streamed in dms-formal-log-stream.ts). All text is redacted.
+// Host-side seed diagnostic records (#426): disk and memory counters during the seed and the system log for the
+// run window. Docker Desktop VM logs are streamed separately. All system-log text is redacted.
 import { appendFileSync, writeFileSync } from 'node:fs';
 import { homedir, hostname, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { checked, type Executor } from './dms-formal-exec.ts';
+import { UbuntuPreflightError } from './dms-formal-placement.ts';
+import type { HostCommand } from './dms-formal-ubuntu.ts';
 
 const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -36,7 +38,7 @@ export type HostSampleCoverage = { attempted: number; iostatFailed: number; vmSt
 
 // Cumulative counters each second (iostat -I totals since boot, vm_stat page counts): a missed tick loses no
 // counts, and each row carries its own wall clock. Ticks run one after another and never overlap.
-export function startHostSampler(exec: Executor, path: string, intervalMs = 1_000, now = Date.now) {
+export function startHostSampler(exec: Executor, path: string, intervalMs = 1_000, now = Date.now, ubuntu = false) {
   writeFileSync(path, '', { mode: 0o600 });
   const coverage: HostSampleCoverage = { attempted: 0, iostatFailed: 0, vmStatFailed: 0, writeFailures: 0, commands: 0, sampleMs: 0, complete: false };
   let stopped = false, timer: ReturnType<typeof setTimeout> | undefined, current: Promise<void> = Promise.resolve();
@@ -45,13 +47,14 @@ export function startHostSampler(exec: Executor, path: string, intervalMs = 1_00
   const tick = () => {
     const atMs = now();
     coverage.attempted++;
-    current = Promise.all([read('iostat', ['-I']), read('vm_stat', [])])
+    current = Promise.all(ubuntu ? [read('cat', ['/proc/diskstats']), read('cat', ['/proc/vmstat'])]
+      : [read('iostat', ['-I']), read('vm_stat', [])])
       .then(([iostat, vmStat]) => {
         if (iostat === null) coverage.iostatFailed++;
         if (vmStat === null) coverage.vmStatFailed++;
         const durationMs = now() - atMs;
         coverage.sampleMs += durationMs;
-        appendFileSync(path, JSON.stringify({ atMs, durationMs, iostat, vmStat }) + '\n');
+        appendFileSync(path, JSON.stringify({ atMs, durationMs, ...(ubuntu ? {diskstats:iostat, vmstat:vmStat} : {iostat, vmStat}) }) + '\n');
       })
       .catch(() => { coverage.writeFailures++; })
       .finally(() => { if (!stopped) timer = setTimeout(tick, Math.max(0, intervalMs - (now() - atMs))); });
@@ -87,15 +90,33 @@ export const hostLogPredicate = 'process == "kernel" OR process == "powerd" OR p
   + ' OR process CONTAINS "Docker" OR subsystem BEGINSWITH "com.apple.Virtualization" OR eventMessage CONTAINS[c] "memory pressure"'
   + ' OR eventMessage CONTAINS[c] "memorystatus" OR eventMessage CONTAINS[c] "sleep"';
 
+const ubuntuJournalArgs = ['--system','--quiet','--no-pager','--output=short-iso-precise'];
+const hasJournalEntries = (raw: string) => Boolean(raw.trim() && raw.trim() !== '-- No entries --');
+
+export async function requireUbuntuJournal(command: HostCommand) {
+  // journalctl can exit successfully even when the user cannot see system entries.
+  for (const [source, match] of [['kernel','_TRANSPORT=kernel'], ['Docker daemon','_SYSTEMD_UNIT=docker.service']]) {
+    const raw = await command('journalctl', [...ubuntuJournalArgs, '--boot', '--lines=1', match!]).catch(() => '');
+    if (!hasJournalEntries(raw)) throw new UbuntuPreflightError(`Ubuntu preflight needs readable ${source} entries in the system journal as the measurement user without sudo`);
+  }
+  return { kernel: true, docker: true };
+}
+
 // timeoutMs comes from the runner's deadline budget; skip is set after an interrupt or the deadline, so the
 // collection never delays container removal. A skipped log is recorded as failed, with the reason.
 export async function saveHostLog(exec: Executor, path: string, startMs: number, endMs: number, redact: (text: string) => string,
-  { timeoutMs = 600_000, signal, skip = false }: { timeoutMs?: number; signal?: AbortSignal; skip?: boolean } = {}): Promise<CopyRecord> {
+  { timeoutMs = 600_000, signal, skip = false, ubuntu = false }: { timeoutMs?: number; signal?: AbortSignal; skip?: boolean; ubuntu?: boolean } = {}): Promise<CopyRecord> {
   if (skip) return { status: 'failed', files: [], skippedOlder: 0, truncated: [], reason: 'skipped: run interrupted or deadline reached' };
   const window = [logShowTime(startMs - 60_000), logShowTime(endMs + 60_000)];
   try {
-    const raw = await checked(exec, { program: 'log', args: ['show', '--style', 'syslog', '--start', window[0]!, '--end', window[1]!, '--predicate', hostLogPredicate], timeout: timeoutMs, signal });
+    const command = ubuntu
+      ? {program:'journalctl', args:[...ubuntuJournalArgs,
+        '--since',`@${Math.floor(startMs/1000)-60}`,'--until',`@${Math.ceil(endMs/1000)+60}`]}
+      : {program:'log', args:['show','--style','syslog','--start',window[0]!,'--end',window[1]!,'--predicate',hostLogPredicate]};
+    const raw = await checked(exec, {...command, timeout: timeoutMs, signal});
+    if (ubuntu && !hasJournalEntries(raw)) throw new Error('System journal unavailable');
     writeFileSync(path, redact(raw) + '\n', { mode: 0o600 });
     return { status: 'complete', files: [path.split('/').at(-1)!], skippedOlder: 0, truncated: [] };
-  } catch { return { status: 'failed', files: [], skippedOlder: 0, truncated: [], reason: 'log show failed, was interrupted or exceeded the time or output limit' }; }
+  } catch { return { status: 'failed', files: [], skippedOlder: 0, truncated: [], reason:
+    (ubuntu ? 'System journal was unreadable or empty' : 'log show failed') + ', was interrupted or exceeded the time or output limit' }; }
 }

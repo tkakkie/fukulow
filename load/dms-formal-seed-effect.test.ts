@@ -3,6 +3,8 @@ import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
 import { compareSeedArms, effectArgs } from './dms-formal-seed-effect.ts';
 import { dbPostgresCommand, preflightMarks, seedScriptArgs } from './dms-formal-host.ts';
+import { placementConditions } from './dms-formal-placement.ts';
+import { placementFixture } from './dms-formal-run-fixture.ts';
 import { postgresCommand } from './dms-formal-seed-diagnostic.ts';
 
 const conditions = { sha: 'a'.repeat(40), machine: 'm1', load: '1/25', limits: { dbCpu: 2 }, scenario: 'main', mode: 'formal', postgres: 'postgres:18',
@@ -111,4 +113,18 @@ test('the local preflight record carries the run label, and a rehearsal adds the
   assert.deepEqual(preflightMarks({ label: 'MAC-RELATIVE' }), { label: 'MAC-RELATIVE' });
   assert.deepEqual(preflightMarks({ seedDiagnostic: true }), { label: 'DIAGNOSTIC' });
   assert.deepEqual(preflightMarks({}), { label: 'MAC-RELATIVE' });
+});
+
+test('the Ubuntu seed effect rejects a different host, Mac evidence or a different label', () => {
+  const label='UBUNTU-RELATIVE DIAGNOSTIC', ubuntuMachine='a'.repeat(64);
+  const server=placementConditions(placementFixture('server'),'server');
+  const placement={app:server,db:server,caddy:server,migrate:server};
+  const ubuntu={...conditions,label,ubuntuMachine,placement};
+  const instrumented=arm('instrumented',900,3000,{label,conditions:ubuntu});
+  const baseline=arm('baseline',880,2950,{label,conditions:ubuntu});
+  assert.equal(compareSeedArms(instrumented,baseline).status,'compared');
+  assert.equal(compareSeedArms(instrumented,{...baseline,label:'DIAGNOSTIC'}).status,'unevaluated');
+  assert.equal(compareSeedArms(instrumented,{...baseline,conditions:{...ubuntu,ubuntuMachine:'b'.repeat(64)}}).status,'unevaluated');
+  assert.equal(compareSeedArms(instrumented,{...baseline,conditions:{...ubuntu,placement:undefined}}).status,'unevaluated');
+  assert.equal(compareSeedArms(instrumented,arm('baseline',880,2950)).status,'unevaluated');
 });

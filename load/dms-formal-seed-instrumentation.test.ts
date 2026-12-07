@@ -309,3 +309,24 @@ test('smoke runs without seed instrumentation', async t => {
   assert.equal(json('metadata.json').seedInstrumentation, undefined);
   for (const file of artifactNames) assert.equal(existsSync(output + '/formal/' + file), false);
 });
+
+test('native Ubuntu seed collection uses the system journal and has no Desktop VM stream', async t => {
+  const { seedInstrumentation }=await import('./dms-formal-seed-instrumentation.ts');
+  const path=temporary(t);
+  const commands:string[]=[];
+  const collectors=seedInstrumentation({
+    exec:async ({program})=>{
+      commands.push(program);
+      return {code:0,stdout:program==='journalctl'?'dockerd: ready':'2026-11-30T00:00:00Z PostgreSQL init process complete'};
+    },
+    container:'db',directory:path+'/formal',rawDirectory:path+'/raw',local:true,ubuntu:true,baseline:true,
+    secrets:[],signal:new AbortController().signal,collectionEnd:()=>Infinity,hostLogTimeout:()=>600_000,
+  });
+  collectors.start();
+  const result=await collectors.collect(200000,300000);
+  assert.deepEqual(result.collectionFailures,[]);
+  assert.equal(result.vmLogs.status,'unavailable');
+  assert.equal(result.hostLog.status,'complete');
+  assert.deepEqual(commands,['sh','journalctl']);
+  assert.equal(existsSync(path+'/formal/docker-vm'),false);
+});

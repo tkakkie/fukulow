@@ -1,16 +1,20 @@
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { retainedLog, overheadResources } from './dms-formal-overhead-results.ts';
 import { productionPoolEvidence } from './dms-formal-pool.ts';
+import { macRelative, matchesUbuntuHost, ubuntuRelative } from './dms-formal-platform.ts';
 import { scaledLoad } from './dms-formal-local.ts';
 import { o5MaxGapMs, o5Reasons } from './dms-formal-concurrency.ts';
 import { recordO5Point, type OfferedRound } from './dms-o5-evidence.ts';
+import { placementConditions, servicePlacementConditions } from './dms-formal-placement.ts';
+import { PlacementError } from './slice5/ubuntu-placement.ts';
 
 // A pilot diagnoses generator headroom and evidence capture. It has no latency
 // judgment, no baseline, and cannot be passed to the six-arm comparison.
-export async function reportPilot(directory:string) {
+export async function reportPilot(directory:string,label=macRelative) {
   const read=(name:string)=>JSON.parse(readFileSync(directory+'/'+name,'utf8'));
   const reasons:string[]=[], faults:string[]=[];
   let errors=0,dropped=0,load:unknown;
+  let placementFailure=false;
   try {
     const context=read('overhead-context.json'),{from,to}=context.window;
     const targets=scaledLoad(context.loadScale);load=targets;
@@ -18,11 +22,19 @@ export async function reportPilot(directory:string) {
     const seconds=context.generator?.settings?.seconds-5;
     if(!Number.isSafeInteger(seconds)||seconds!==15+(to-from)/1000)throw new Error('Missing/mismatched pilot timing');
     const offers=(base:number)=>Number((BigInt(base)*BigInt(targets.numerator)*BigInt(seconds)+BigInt(targets.denominator)-1n)/BigInt(targets.denominator));
-    if(!context.pilot||context.arm!=='C'||context.target!=='local'||context.label!=='MAC-RELATIVE')throw new Error('Invalid pilot provenance');
+    const ubuntu=label===ubuntuRelative, ubuntuHost=(host:unknown)=>matchesUbuntuHost(host,context.ubuntuMachine);
+    if(!context.pilot||context.arm!=='C'||context.target!=='local'||context.label!==label)throw new Error('Invalid pilot provenance');
+    if(ubuntu && ![context.generator?.host,context.generatorBefore?.host,context.generatorAfter?.host].every(ubuntuHost))
+      throw new Error('Missing/mismatched Ubuntu generator host');
     const exits=read('exits.json');
     if(exits.length!==11||new Set(exits.map((r:{shard:number})=>r.shard)).size!==11||exits.some((r:{shard:number;code:number})=>r.shard<0||r.shard>10||r.code!==0))faults.push('Missing/failed generator');
     for(let shard=0;shard<11;shard++) {
       const prefix=`shard-${shard}/`, summary=read(prefix+'summary.json'),c=read(prefix+'container.json');
+      if(ubuntu) {
+        if(!c.id || !existsSync(directory+'/'+prefix+'placement.json'))throw new PlacementError('Missing Ubuntu generator placement evidence');
+        placementConditions(read(prefix+'placement.json'),'client',c.id);
+      }
+      if(ubuntu && summary.label!==label)throw new Error('Mismatched Ubuntu generator summary label');
       if(!retainedLog(directory+'/'+prefix+'run.log',read(prefix+'run.log-retention.json'))||!existsSync(directory+'/'+prefix+'metrics.json'))throw new Error('Missing/incomplete generator evidence');
       // Validate every JSONL record, including the tail; summaries alone cannot
       // establish that the retained output is complete.
@@ -68,12 +80,18 @@ export async function reportPilot(directory:string) {
       reasons.push(...overheadResources(resources,from,to).reasons);
       if(role==='app')reasons.push(...productionPoolEvidence(readFileSync(directory+'/app.log','utf8').split('\n'),from,to,manifest).reasons);
       const observation=read('overhead-observation-'+role+'.json');
+      if(ubuntu) {
+        const service=role==='app'?'app':'db';
+        servicePlacementConditions(observation.before,service);
+        servicePlacementConditions(observation.after,service);
+      }
+      if(ubuntu && ![observation.before?.host,observation.after?.host].every(ubuntuHost))reasons.push('Missing/mismatched Ubuntu service host');
       if(!observation.before||JSON.stringify(observation.before)!==JSON.stringify(observation.after))reasons.push('Changed '+role+' observation');
       if(role==='app' && (observation.before?.image!==context.expectedImage||observation.before?.revision!==context.sha))reasons.push('Changed candidate image provenance');
     }
     if(JSON.stringify(context.generatorBefore)!==JSON.stringify(context.generatorAfter))reasons.push('Changed generator conditions');
-  } catch(error) {reasons.push(error instanceof Error?error.message:'Missing pilot evidence');}
+  } catch(error) {placementFailure=error instanceof PlacementError;reasons.push(error instanceof Error?error.message:'Missing pilot evidence');}
   const completeEvidence=reasons.length===0 && faults.length===0;
-  const report={label:'MAC-RELATIVE',pilot:true,acceptance:false,load,errors,dropped,zeroErrors:completeEvidence&&errors===0,zeroDroppedArrivals:completeEvidence&&dropped===0,completeEvidence,sustained:completeEvidence&&errors===0&&dropped===0&&faults.length===0,reasons:[...reasons,...faults],limits:'Short candidate-only diagnostic; never comparison or capacity evidence'};
+  const report={label,pilot:true,acceptance:false,load,errors,dropped,zeroErrors:completeEvidence&&errors===0,zeroDroppedArrivals:completeEvidence&&dropped===0,completeEvidence,sustained:completeEvidence&&errors===0&&dropped===0&&faults.length===0,reasons:[...reasons,...faults],limits:'Short candidate-only diagnostic; never comparison or capacity evidence',...(placementFailure?{status:'NOT EVALUATED',infrastructureFailure:true}:{})};
   writeFileSync(directory+'/judgment.json',JSON.stringify(report,null,2),{mode:0o600});return report;
 }

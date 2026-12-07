@@ -7,6 +7,7 @@ import { test, type TestContext } from 'node:test';
 import { checked, execute, type Executor } from './dms-formal-exec.ts';
 import { buildsBaseline, restoreVolumes, runWorkerStep } from './dms-formal-host.ts';
 import { GiB } from './dms-formal-storage.ts';
+import { placementFixture } from './dms-formal-run-fixture.ts';
 
 function fixture(t:TestContext) {
   const directory=fs.mkdtempSync(tmpdir()+'/dm-restore-test-');
@@ -165,4 +166,43 @@ test('only SSH pool-overhead runs build the baseline image during measurement se
   assert.equal(buildsBaseline({ overhead: true, seedDiagnostic: true }), false);
   assert.equal(buildsBaseline({ overhead: false }), false);
   assert.equal(buildsBaseline({ target: 'local', overhead: true }), false);
+});
+
+test('Ubuntu requires the existing restore reserve on both mounted volumes after DB stop', async t => {
+  const {directory,write,records}=fixture(t);
+  fakeAvailable(t,120);
+  for (const [output, copies] of [
+    ['100 1073741824\n100 1073741824\n',1],
+    ['100 1073741824\n99 1073741824\n',0],
+    ['bad\n100 1073741824\n',0],
+  ] as const) {
+    let stopped=false, copied=0;
+    const placement=placementFixture('server'),cpus=placement.configured.join(',');
+    const inspect=JSON.stringify([100,cpus,placement.parent,'1'.repeat(64)]);
+    const restore=restoreVolumes({...config,ubuntuMachine:'a'.repeat(64)},4,{
+      directory,write,dockerInfo:noDockerInfo,stopDb:async()=>{stopped=true;return '';},
+      readPlacement:path=>path.endsWith('/cgroup')?`0::${placement.cgroup}\n`:path.endsWith('/status')?`Cpus_allowed_list: ${cpus}\n`:cpus,
+      probe:async args=>{
+        assert.ok(stopped);
+        if (args[0]==='create') {
+          assert.ok(args.includes('--pull=never'));
+          assert.equal(args[args.indexOf('--cpuset-cpus')+1],cpus);
+        }
+        if (args[0]==='inspect')return args.includes('{{.State.Running}}')?'true\n':inspect+'\n';
+        return args[0]==='start'?output:'';
+      },
+      exec:async ({args})=>{
+        if(args[0]==='create') {
+          assert.equal(args[args.indexOf('--cpuset-cpus')+1],cpus);
+          copied++;
+        }
+        return {code:0,stdout:args[0]==='inspect'?args.includes('{{.State.Running}}')?'true':inspect:''};
+      },
+    });
+    if(copies)await restore;
+    else await assert.rejects(restore,/Storage headroom (insufficient|unreadable)/);
+    assert.equal(copied,copies);
+  }
+  assert.deepEqual(records().map(record=>record.snapshotFreeBytes),[100*GiB,99*GiB,100*GiB]);
+  for(const helper of ['space','copy'])assert.deepEqual(JSON.parse(fs.readFileSync(`${directory}/placement-${helper}-4.json`,'utf8')).effective,placementFixture('server').effective);
 });
