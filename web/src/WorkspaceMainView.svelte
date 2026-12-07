@@ -317,6 +317,7 @@
             unread={currentUnread}
             {reactions}
             channelId={selected.id}
+            archived={selectedArchived}
             {sendDisabled}
             reactionAddDisabled={reactionAddDisabled ?? sendDisabled}
             reactionRemoveDisabled={reactionRemoveDisabled ?? (selectedArchived || archiveStatePending)}

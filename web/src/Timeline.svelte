@@ -49,6 +49,7 @@
     awaitingInitialSenders = false,
     organizationUnavailable = false,
     reconnecting = false,
+    archived = false,
     sendDisabled = false,
     reactionAddDisabled,
     reactionRemoveDisabled = false,
@@ -80,6 +81,7 @@
     awaitingInitialSenders?: boolean
     organizationUnavailable?: boolean
     reconnecting?: boolean
+    archived?: boolean
     sendDisabled?: boolean
     reactionAddDisabled?: boolean
     reactionRemoveDisabled?: boolean
@@ -129,12 +131,16 @@
         lines.some((l) => l.kind === 'message' && l.message.id === entry.firstUnread!.id),
     ),
   )
-  // Before the list count arrives, T can position only at a first Unread already in the view.
   // Once positioned, keep the marker if a newer window evicts its row during list recovery.
   const hasUnreadAtEntry = $derived(Boolean(entry && (entry.unreadAtEntry === null
     ? scrolledFirstUnreadId !== null || hasFirstUnreadInView ||
       (uState?.main.unreadCount != null && (entry.firstUnread || entry.needsOlder))
     : entry.unreadAtEntry > 0)))
+  // A seeded entry can have a boundary without a count. Wait before paging only when
+  // the first page cannot resolve that boundary on its own.
+  const awaitingInitialUnreadCount = $derived(
+    Boolean(topics && !archived && entry?.unreadAtEntry === null && entry.needsOlder && uState?.main.unreadCount == null),
+  )
   const needsOlderUnreadPage = $derived(
     Boolean(
       entry &&
@@ -198,7 +204,8 @@
   const mainHistoryPending = $derived(Boolean(tState && tState.main.asOfSeq === undefined && !tState.main.error))
   const awaitingEntryPosition = $derived(
     !search && !skipUnreadVisit && !entryPositionAbandoned &&
-      (awaitingEntryBoundary || Boolean(needsOlderUnreadPage && (hasOlder || mainHistoryPending) && !olderError)),
+      (awaitingEntryBoundary ||
+        Boolean((awaitingInitialUnreadCount || needsOlderUnreadPage) && (hasOlder || mainHistoryPending) && !olderError)),
   )
   let initialScrollApplied = $state(false)
   const loadFailed = $derived(effectiveStatus === 'error' || (effectiveStatus === 'loading' && scrollView.loadingTimedOut))
