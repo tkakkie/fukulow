@@ -144,6 +144,8 @@ for each calibration or formal launch and the issue-comment permalink for P-R6.
 - Record and check the full #796 host conditions, including systemd services and
   snap, before quiet qualification starts at each formal replay point and after
   the point finishes. A violation at either boundary makes the run INVALID.
+  The ACPI platform profile must be `performance` and is read only at these
+  two boundaries.
   Resolve the local Docker endpoint and read daemon information at both
   boundaries. Docker NCPU and MemTotal must stay constant across the point.
   Each sample checks load average, sysfs power settings (including governor and

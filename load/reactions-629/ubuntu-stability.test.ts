@@ -6,6 +6,7 @@ import { formatHostBusy } from '../launcher/host-busy.ts';
 import { config } from './config.ts';
 import { hostProfile } from './host-profile.ts';
 import type { ProcessSnapshot } from './linux-process-cpu.ts';
+import { withReplayHostChecks } from './replay-runner.ts';
 import { ubuntuClaim } from './ubuntu-claim.ts';
 import { containerDifferences, dockerPinnedUbuntu, localSocketPath } from './ubuntu-docker.ts';
 import { effectiveHostCpus, housekeepingProblem } from './ubuntu-placement.ts';
@@ -168,8 +169,9 @@ test('refreshes Docker configuration at point boundaries and lists containers on
   let memory = pinned.MemTotal;
   let load = 0;
   let online = true;
+  let platformProfile = 'performance';
   const power = () => ({ logicalCpus: 16, governors: { performance: cpus796 }, boost: '0',
-    policyBoost: { '0': cpus796 }, ac: [{ supply: 'AC', online }], platformProfile: 'performance' });
+    policyBoost: { '0': cpus796 }, ac: [{ supply: 'AC', online }] });
   const calls: string[] = [];
   const endpoint = 'unix:///docker.sock';
   const checks = ubuntuHostChecks([{ app: app.slice(0, 12), db }], 1, () => {}, {
@@ -186,7 +188,7 @@ test('refreshes Docker configuration at point boundaries and lists containers on
     async readArmPlacement() { calls.push('inspect placement'); return placement; },
     readPinnedArmPlacement(entries) { calls.push('live placement'); return [...entries]; },
     async readHostRecord(): Promise<HostRecord> {
-      return { ...power(), at: '', platform: 'linux', kernel: '', cpuModel: null, energyPreference: null, maxFrequencyKHz: null,
+      return { ...power(), platformProfile, at: '', platform: 'linux', kernel: '', cpuModel: null, energyPreference: null, maxFrequencyKHz: null,
         powerProfile: 'performance', memoryBytes: pinned.MemTotal, meminfoKiB: null, swappiness: null, loadAverage: [],
         temperaturesC: null, fanControl: null, fansRpm: null, disk: null, docker: null, snapHold: 'absent',
         updateUnits: [...updateUnits, ...timerServices].map(unit => ({ unit, enabled: 'disabled', active: 'inactive' })),
@@ -203,6 +205,23 @@ test('refreshes Docker configuration at point boundaries and lists containers on
   assert.deepEqual(calls.splice(0), ['Docker boundary', 'inspect placement', 'container list']);
   assert.deepEqual((await checks.observe(0, budget)).cgroups, placement.map(entry => entry.identity.cgroup));
   assert.deepEqual(calls.splice(0), ['container list', 'live placement']);
+
+  const host = { name: 'Ubuntu' as const, capturePoint: checks.capturePoint,
+    capture: async () => assert.fail(), captureStart: () => assert.fail(), captureEnd: async () => assert.fail() };
+  for (const boundary of ['start', 'end'] as const) {
+    platformProfile = boundary === 'start' ? 'balanced' : 'performance';
+    await assert.rejects(withReplayHostChecks(host, (name, record) => {
+      if (name === (boundary === 'start' ? 'host-initial' : 'host-final')) {
+        assert.deepEqual((record as { hostProblems: string[] }).hostProblems,
+          ['platform profile is balanced, required performance']);
+      }
+    }, async () => {
+      assert.equal(boundary, 'end');
+      platformProfile = 'balanced';
+    }), { message: `INVALID Ubuntu host conditions at replay point ${boundary}` });
+  }
+  platformProfile = 'performance';
+  calls.length = 0;
 
   memory--;
   load = 9;

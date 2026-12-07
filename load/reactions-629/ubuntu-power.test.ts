@@ -24,18 +24,17 @@ test('reads Ubuntu power settings from sysfs and reports each unmet condition', 
   set(`${supplies}/AC/online`, '1');
   set(`${supplies}/BAT/type`, 'Battery');
   set(`${supplies}/BAT/online`, '1');
-  set('firmware/acpi/platform_profile', 'performance');
+  set('firmware/acpi/platform_profile', 'balanced');
 
   const power = linuxPowerSettings(sysfs, 2);
   assert.deepEqual(power, { logicalCpus: 2, governors: { performance: [0, 1] }, boost: '0',
-    policyBoost: { 0: [0, 1] }, ac: [{ supply: 'AC', online: true }], platformProfile: 'performance' });
+    policyBoost: { 0: [0, 1] }, ac: [{ supply: 'AC', online: true }] });
   assert.deepEqual(linuxPowerViolations(power), []);
   const violations: [Partial<typeof power>, string][] = [
     [{ governors: { performance: [0] } }, 'CPU governor is not performance on every CPU: {"performance":[0]}'],
     [{ ac: [{ supply: 'AC', online: false }] }, 'not on AC power'],
     [{ boost: '1' }, 'boost is 1, required 0'],
     [{ policyBoost: { 0: [1] } }, 'per-CPU boost is not 0 on every CPU: {"0":[1]}'],
-    [{ platformProfile: 'balanced' }, 'platform profile is balanced, required performance'],
   ];
   for (const [change, violation] of violations)
     assert.deepEqual(linuxPowerViolations({ ...power, ...change }), [violation]);
@@ -44,6 +43,5 @@ test('reads Ubuntu power settings from sysfs and reports each unmet condition', 
   assert.deepEqual(linuxPowerViolations(linuxPowerSettings(sysfs, 2)), [
     'CPU governor is not performance on every CPU: "unreadable"', 'not on AC power',
     'boost is unreadable, required 0', 'per-CPU boost is not 0 on every CPU: "unreadable"',
-    'platform profile is unreadable, required performance',
   ]);
 });
