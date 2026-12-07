@@ -22,6 +22,11 @@ const req = (seq: number, readId: string | null | undefined, search = ''): Captu
 
 const mark = (id: unknown, reasons: unknown): CapturedReadMark => ({ id, reasons })
 
+const startupReq = (readId: string | null, search = '?timeline=false'): CapturedChannelRequest => ({
+  ...req(1, readId, search),
+  path: '/api/v1/orgs/{org}/startup',
+})
+
 describe('read-reasons classification (#983)', () => {
   it('excludes O5-only reads ({periodic}) from Target 1 counted reads', () => {
     const result = classifyChannelReads([req(1, 'ch-1')], [mark('ch-1', ['periodic'])])
@@ -64,6 +69,67 @@ describe('read-reasons classification (#983)', () => {
     expect(result.reads.every((r) => r.counted)).toBe(true)
     expect(result.countsByClass).toEqual({ 'O5-only': 0, startup: 0, composite: 2, empty: 0, unknown: 0 })
     expect(result.countedReads).toBe(2)
+  })
+
+  it('counts a staged startup list read once', () => {
+    const result = classifyChannelReads([startupReq('ch-1')], [mark('ch-1', ['initial', 'startup-list'])])
+    expect(result.valid).toBe(true)
+    expect(result.countedReads).toBe(1)
+    expect(result.reads).toEqual([
+      { seq: 1, readId: 'ch-1', reasons: ['initial', 'startup-list'], classification: 'startup', counted: true },
+    ])
+  })
+
+  it('counts the staged list and its fallback as two reads', () => {
+    const result = classifyChannelReads(
+      [startupReq('ch-1'), req(2, 'ch-2')],
+      [mark('ch-1', ['initial', 'startup-list']), mark('ch-2', ['initial', 'startup-fallback'])],
+    )
+    expect(result.valid).toBe(true)
+    expect(result.countedReads).toBe(2)
+    expect(result.reads.map((r) => r.classification)).toEqual(['startup', 'startup'])
+  })
+
+  it('still excludes only periodic-only reads after the staged list', () => {
+    const result = classifyChannelReads(
+      [startupReq('ch-1'), req(2, 'ch-2'), req(3, 'ch-3')],
+      [mark('ch-1', ['initial', 'startup-list']), mark('ch-2', ['notice', 'periodic']), mark('ch-3', ['periodic'])],
+    )
+    expect(result.valid).toBe(true)
+    expect(result.countedReads).toBe(2)
+    expect(result.reads.map((r) => r.classification)).toEqual(['startup', 'composite', 'O5-only'])
+  })
+
+  it.each(['', '?channel_id=ch-1'])('counts an uninstrumented combined startup read (%j) as invalid', (search) => {
+    const result = classifyChannelReads([startupReq(null, search)], [])
+    expect(result.valid).toBe(false)
+    expect(result.invalidReasons).toEqual(['missing_or_malformed_request_id'])
+    expect(result.countedReads).toBe(1)
+  })
+
+  it.each([
+    { requests: [startupReq(null)], marks: [], reason: 'missing_or_malformed_request_id', count: 1 },
+    { requests: [startupReq('ch-1')], marks: [], reason: 'unmatched_request', count: 1 },
+    { requests: [], marks: [mark('ch-1', ['initial', 'startup-list'])], reason: 'unmatched_mark', count: 0 },
+    { requests: [startupReq('ch-1')], marks: [mark('ch-1', ['bogus'])], reason: 'malformed_mark_reasons', count: 1 },
+    {
+      requests: [startupReq('ch-1'), req(2, 'ch-1')],
+      marks: [mark('ch-1', ['periodic'])],
+      reason: 'duplicate_request_id',
+      count: 2,
+    },
+    {
+      requests: [startupReq('ch-1')],
+      marks: [mark('ch-1', ['periodic']), mark('ch-1', ['initial', 'startup-list'])],
+      reason: 'duplicate_mark_id',
+      count: 1,
+    },
+  ])('keeps staged startup evidence invalid for $reason', ({ requests, marks, reason, count }) => {
+    const result = classifyChannelReads(requests, marks)
+    expect(result.valid).toBe(false)
+    expect(result.invalidReasons).toEqual([reason])
+    expect(result.countsByClass.unknown).toBe(count)
+    expect(result.countedReads).toBe(count)
   })
 
   it('counts empty reads (paired with empty reason set)', () => {

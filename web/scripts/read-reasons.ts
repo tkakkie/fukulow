@@ -1,10 +1,12 @@
 /** Pure pairing and classification of startup Channel list reads for #983 Target 1. */
 
 export const CHANNELS_API_PATH = '/api/v1/orgs/{org}/channels'
+const STARTUP_API_PATH = '/api/v1/orgs/{org}/startup'
 export const CHANNEL_READ_ID_HEADER = 'x-fukulow-read-id'
 export const CHANNEL_READ_MARK_NAME = 'fukulow:read:channels'
 
-export type ReadReason = 'initial' | 'notice' | 'access' | 'reconcile' | 'periodic'
+const READ_REASONS = ['initial', 'notice', 'access', 'reconcile', 'periodic', 'startup-list', 'startup-fallback'] as const
+export type ReadReason = typeof READ_REASONS[number]
 export type ChannelReadClass = 'O5-only' | 'startup' | 'composite' | 'empty' | 'unknown'
 export type ChannelReadMeasurementStatus = 'valid' | 'invalid'
 export type InvalidRunReason =
@@ -68,11 +70,12 @@ export type ReportChannelReadSummary = {
   countsByClass: Record<ChannelReadClass, number>
 }
 
-const VALID_REASONS = new Set<string>(['initial', 'notice', 'access', 'reconcile', 'periodic'])
+const VALID_REASONS = new Set<string>(READ_REASONS)
 const READ_ID_PATTERN = /^[A-Za-z0-9._-]+$/
 
 export function isChannelListRequest(req: Pick<CapturedChannelRequest, 'method' | 'path'>): boolean {
-  return req.method.toUpperCase() === 'GET' && req.path === CHANNELS_API_PATH
+  // Combined startup returns a Channel list too, so its unmarked reads must fail pairing.
+  return req.method.toUpperCase() === 'GET' && (req.path === CHANNELS_API_PATH || req.path === STARTUP_API_PATH)
 }
 
 export function parseReadId(raw: unknown): string | null {
