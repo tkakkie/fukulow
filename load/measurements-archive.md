@@ -2336,3 +2336,55 @@ All 132 cell records (44 × 3 rounds) carry the fields.
 - Raw output stayed outside Git.
 
 **Follow-up:** the 16 C3 NOT MET cells are filed as defect #1367 (#1173 Done-when 4). Changing the 10 s deadline or the fallback is a later maintainer product decision, not part of #1173.
+
+## PGroonga M1 summary (#153, moved 2026-12-08)
+
+Moved verbatim from `docs/measurements.md`:
+
+2026-11-20 JST at `31118ce`, Mac. **No material impact** in `many` or `hot` under #153 criteria. All three pairs sustained 50–250/s. Median A/B send p95 ratio ≤ 1.13 (+0.26 ms). At 250/s, WAL/send rose 26–29 %, DB growth ~2.5× and peak DB CPU ~1.8×. App CPU stayed flat. Limiter raised in both arms. F1 input only, outside #431. Search latency unmeasured. Adoption on hold. [Full record](../load/measurements-archive.md#pgroonga-message-send-write-cost-153-m1-2026-11-20-jst-mac)
+
+Overnight on an idle Mac with Node 26.13.1 run `node load/search-m1.ts --out <new-absolute-dir>` and `node load/search-m1-report.ts <dir>`. Smoke mode is unjudged.
+
+## Subscription burst (#530, 2026-12-08 JST, Ubuntu)
+
+One recorded run (R1), evidence only: no capacity or latency threshold, no pass or fail, and no claim about production performance.
+
+**Conditions:**
+- Server and harness `7e87e7d9526055986921ebb31f87ec6136cd571b`, clean build. Production watermark limits and Account socket cap, and the default connection pools (no override).
+- 512 sockets, 32 Channels, 4 of them popular. Half the sockets went to the popular Channels and half across all 32. 32 sockets per Account, 32 concurrent handshakes, 65 s hold before the burst, 30 s outcome timeout, 65,536 file limit.
+- Ubuntu 26.04.1, AMD Ryzen AI 7 350 (16 logical CPUs, 4 for Docker), Docker 29.10.0, Node 26.13.1, k6 2.4.0, PostgreSQL 18.6. The generator joined the project network directly (no proxy or TLS).
+- HOST-BUSY held after three idle minutes; no other containers. A 64-socket check passed first. Started 2026-12-07 16:09:56Z.
+
+**Validity:** the five P1 criteria and the R1 readiness check all hold. Every socket has an outcome, and complete aggregates bracket the burst. Eight CPU samples per container fall inside the burst, with gaps up to 101.5 ms (limit 150), clock uncertainty 2.7 ms (limit 10) and no telemetry issue.
+
+| Result | Value |
+|---|---|
+| Sockets subscribed | 512 of 512 (256 popular, 256 spread) |
+| 1011 or other Closes, errors, upgrade failures | 0 |
+| Watermark rejections (per Channel, global) | 0, 0 |
+| All frames sent within | 11 ms |
+| All outcomes settled, from the first send | 863 ms |
+| Subscribe to `subscribed`, min/p50/p90/p95/p99/max | 621/815/845/848/849/851 ms |
+| WebSocket handshake, min/p50/p90/p95/p99/max | 3/10/21/29/42/50 ms |
+| General pool, peak connections in use | 14 |
+| General pool, peak acquisitions in flight | 512 |
+| Pool acquisitions, over 1 s, timeouts | 4,098, 0, 0 |
+| CPU cores in the burst, about 100 ms intervals: database | 2.1–3.4 |
+| Same: app, generator | 0.3–0.9, up to 0.4 |
+
+Watermark stages completed in the covering second, 512 each, as histogram upper bounds:
+
+| Stage | First read, p50 / p99 | Confirmation, p50 / p99 |
+|---|---:|---:|
+| Per-Channel admission wait | 500 / 500 ms | 100 / 500 ms |
+| Global admission wait | 100 / 500 ms | 5 / 100 ms |
+| Pool acquisition | 5 / 500 ms | 0.5 / 5 ms |
+| SQL work | 5 / 10 ms | 1 / 5 ms |
+
+The stage percentiles cannot be added up. Most of the time was spent waiting for admission, not in SQL.
+
+**Limits:**
+- One run on one host, warm, with no sends during the burst.
+- The pool peaks come from the server's one-second statistics (#1302) around the burst (84 ms before to 52 ms after), so they are upper bounds for the burst itself.
+
+**Command:** `LOAD_DIRECT_NETWORK=1 make load-subscriptions` (`load/record.ts` with `load/subscriptions.ts`, default inputs). Raw output stayed outside Git: `results.json` SHA-256 `255772a7b936ef9a92e56f2e88f360ec5b2c026047d19f05261d70c04ba6c962`.

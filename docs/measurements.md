@@ -91,9 +91,7 @@ Run `node load/search-engines/run.ts` and `node load/search-engines/quality/run.
 
 ## PGroonga Message-send write cost (#153 M1)
 
-2026-11-20 JST at `31118ce`, Mac. **No material impact** in `many` or `hot` under #153 criteria. All three pairs sustained 50–250/s. Median A/B send p95 ratio ≤ 1.13 (+0.26 ms). At 250/s, WAL/send rose 26–29 %, DB growth ~2.5× and peak DB CPU ~1.8×. App CPU stayed flat. Limiter raised in both arms. F1 input only, outside #431. Search latency unmeasured. Adoption on hold. [Full record](../load/measurements-archive.md#pgroonga-message-send-write-cost-153-m1-2026-11-20-jst-mac)
-
-Overnight on an idle Mac with Node 26.13.1 run `node load/search-m1.ts --out <new-absolute-dir>` and `node load/search-m1-report.ts <dir>`. Smoke mode is unjudged.
+2026-11-20 JST at `31118ce`, Mac. **No material impact** on sends at 50–250/s, but at 250/s WAL/send rose 26–29 %, DB growth ~2.5× and peak DB CPU ~1.8×. Search uses d3r instead. [Full record](../load/measurements-archive.md#pgroonga-message-send-write-cost-153-m1-2026-11-20-jst-mac) · [Command and limits](../load/measurements-archive.md#pgroonga-m1-summary-153-moved-2026-12-08)
 
 ## d3r Message search (#689)
 
@@ -189,11 +187,16 @@ Run `load/conn-setup/queue.ts`, then `load/launch.ts`. [Record](../load/measurem
 
 2026-12-03 Mac `bdf77824`: **PASS** (R1, R2 PASS; N0 control FAIL). 272 s: run threshold, no guarantee. [Record](../load/measurements-archive.md#receipt-reclaim-883-2026-12-03-mac)
 
+## Subscription burst (#530)
+
+2026-12-08 JST, Ubuntu, `7e87e7d9`, one run, no pass/fail. 512 sockets subscribed at once, 32 Channels: 512/512 in 863 ms (p50/p99 815/849 ms), no rejections. General pool peak 14 in use, upper bound. Admission policy evidence: [#478](../load/measurements-archive.md#watermark-subscription-admission-investigation-478-2026-11-17-jst).
+
+`LOAD_DIRECT_NETWORK=1 make load-subscriptions`. [Record](../load/measurements-archive.md#subscription-burst-530-2026-12-08-jst-ubuntu)
+
 ## Archived only
 
 - [`make load` and `load/record.ts` methods](../load/measurements-archive.md#load-harness-methods-20-57) · [Load decisions](decisions/load.md#load-testing-and-measurement)
 - #519 A3 supersedes [Unread Topic-count index bound under RLS (#356)](../load/measurements-archive.md#unread-topic-count-seq-index-bound-under-rls-356-2026-11-17-jst). Guard `unread_list_counts_never_read_messages_in_any_plan_mode`.
 - [DM Q4 offered work and overhead](../load/measurements-archive.md#dm-q4-concurrent-offered-work-evidence-151-2026-11-15) (procedure, `load/dms-formal-run.ts`).
 - [Proxy comparison](../load/measurements-archive.md#proxy-comparison-harness-469-part-3--results-pending) (pending).
-- [Watermark investigation](../load/measurements-archive.md#watermark-subscription-admission-investigation-478-2026-11-17-jst) supports [admission policy](decisions/realtime.md#admission-and-timeouts).
 - [Precompressed web assets](../load/measurements-archive.md#precompressed-web-asset-transfer-486-2026-11-17-jst) cut Wasm 131,573 → 103,813 B with [Brotli sidecars](decisions/auth.md#auth-accounts-and-tenancy).
