@@ -8,12 +8,13 @@ import { promisify } from 'node:util';
 import { outsideCheckout } from './proxy-target.ts';
 import { bCommit, parseArgs, usage } from './pool-before-after-args.ts';
 import { assertGeneratorVuCap, generatorConfig, generatorMetadata } from './pool-before-after-config.ts';
-import { comparisonSequence, diagnosticACommit, diagnosticLabel, diagnosticNotes, diagnosticScope, diagnosticSequence, diagnosticTimeoutNotes,
-  diagnosticWorkloadLabel, serverStageSequence, validateDiagnosticMatrix } from './pool-before-after-diagnostic-plan.ts';
+import { aMixedDiagnosticScope, comparisonSequence, diagnosticACommit, diagnosticLabel, diagnosticNotes, diagnosticScope, diagnosticSequence, diagnosticTimeoutNotes,
+  diagnosticWorkloadLabel, serverStageAMixedSequence, serverStageSequence, validateDiagnosticMatrix } from './pool-before-after-diagnostic-plan.ts';
 import { stageCoverageMetadata, summarizeStages } from './pool-before-after-diagnostic-coverage.ts';
 import { checkStageArchives, extractStageArchive, poolRepositoryRoot, stagePatches } from './pool-before-after-stage-patches.ts';
-import { stageCellInvalidation, stageTelemetryNotes, unmeasuredStages, type DiagnosticCellStatus } from './pool-before-after-stage-telemetry.ts';
+import { aMixedStageGaps, stageCellInvalidation, stageTelemetryNotes, unmeasuredStages, type DiagnosticCellStatus } from './pool-before-after-stage-telemetry.ts';
 import { diagnosticTelemetry } from './pool-before-after-diagnostic-telemetry.ts';
+import type { refusalSummary } from './pool-before-after-diagnostic-logs.ts';
 import { openPsql } from './pool-before-after-diagnostic-sampler.ts';
 import { gatedGeneratorCommand, generatorPlacementEnd, generatorShortfall, placementGate, removeWorkloadContainer, saveGeneratorExit } from './pool-before-after-generator.ts';
 import { diagnosticContainerOptions, diagnosticPlacement, hostPlacement, placementProblems, PlacementError, verifyHostTopology } from './pool-before-after-diagnostic-placement.ts';
@@ -28,8 +29,10 @@ if(args.includes('--help')) {
   process.exit(0);
 }
 const cli=parseArgs(args);
-const matrix=cli.serverStages?'server-stages':cli.comparison?'comparison':'original';
-const diagnosticCells=cli.serverStages?serverStageSequence:cli.comparison?comparisonSequence:diagnosticSequence;
+const aMixed=!!cli.serverStagesAMixed;
+const matrix=aMixed?'server-stages-a-mixed':cli.serverStages?'server-stages':cli.comparison?'comparison':'original';
+const diagnosticCells=aMixed?serverStageAMixedSequence:cli.serverStages?serverStageSequence:cli.comparison?comparisonSequence:diagnosticSequence;
+const selectedStagePatches=aMixed?{A:stagePatches.A}:stagePatches;
 const checkStageHooks=cli.mode==='check'&&!!cli.serverStages;
 const hooked=(cell: {stageHooks?:boolean} | undefined)=>(!!cli.stageHooks || checkStageHooks) && cell?.stageHooks!==false;
 const batchNotes=matrix!=='original'?{attemptsPerCell:diagnosticNotes.attemptsPerCell,automaticRerun:diagnosticNotes.automaticRerun}:diagnosticNotes;
@@ -41,7 +44,7 @@ for(const [id,config] of diagnosticPlans) {
     throw new Error(`Mixed send and Channel-list VU ceilings changed in ${id}`);
   }
 }
-const timeBudget=expectedPlacement?validateDiagnosticMatrix(diagnosticCells,[...diagnosticPlans.values()].map(config=>config.duration),!!cli.comparison,!!cli.serverStages):undefined;
+const timeBudget=expectedPlacement?validateDiagnosticMatrix(diagnosticCells,[...diagnosticPlans.values()].map(config=>config.duration),matrix):undefined;
 if(cli.mode==='check') {
   if(checkStageHooks) checkStageArchives();
   console.log(JSON.stringify({scope:diagnosticScope,label:diagnosticLabel,placement:expectedPlacement,timeBudget,
@@ -55,7 +58,7 @@ if(diagnostic && platform()!=='linux') throw new Error('--diagnostic requires a 
 if(diagnostic && aCommit!==diagnosticACommit) throw new Error(`--diagnostic requires --a-commit ${diagnosticACommit}`);
 // Repository-relative build inputs, bind mounts, and checkout checks use the same root.
 process.chdir(poolRepositoryRoot);
-const scope=diagnostic?diagnosticScope:formalScope;
+const scope=aMixed?aMixedDiagnosticScope:diagnostic?diagnosticScope:formalScope;
 const output=outsideCheckout(out);
 if(existsSync(output)) throw new Error('Output directory already exists');
 if(process.version!=='v26.13.1') throw new Error('Use Node 26.13.1');
@@ -72,7 +75,7 @@ const diagnosticSettings={...settings,rates:[settings.rates[0]],drainSeconds:set
 const diagnosticTags={scope,label:diagnosticLabel,evidence:false};
 const generatorMemoryLimit=`${generatorPlan.budgetMiB}m`;
 const command=(file:string,args:string[],input?:string,env=process.env)=>execFileSync(file,args,{input,env,encoding:'utf8',maxBuffer:64*1024*1024,stdio:['pipe','pipe','pipe']}).trim();
-const B=command('git',['rev-parse','--verify',`${bCommit}^{commit}`]);
+const B=aMixed?undefined:command('git',['rev-parse','--verify',`${bCommit}^{commit}`]);
 let A:string|undefined;
 if(aCommit!==undefined) {
   try {
@@ -101,7 +104,7 @@ const runs:Run[]=[];
 const cells=diagnosticCells.map(cell=>({id:cell.id,arm:cell.arm,description:cell.description,
   ...(cli.stageHooks?{stageHooks:hooked(cell)}:{}),
   status:'not started' as DiagnosticCellStatus,
-  telemetryFailures:0,reason:undefined as string|undefined}));
+  telemetryFailures:0,reason:undefined as string|undefined,refusals:undefined as ReturnType<typeof refusalSummary>|undefined}));
 const cleanupErrors:string[]=[];
 let activeCompose:string[]|undefined;
 let activeEnv:NodeJS.ProcessEnv|undefined;
@@ -127,7 +130,7 @@ const summary=(complete=false)=>{const judgement=judgeAll(runs,complete&&mode===
 const saveSummary=(complete=false, final=false)=> {
   if(diagnostic) {
     save(`${output}/summary.json`,{...diagnosticTags,commits,...batchNotes,placement:expectedPlacement,
-      matrix,...(cli.stageHooks?{stagePatches}:{}),cells,cleanupErrors,complete,setupFailure});
+      matrix,...(cli.stageHooks?{stagePatches:selectedStagePatches}:{}),cells,cleanupErrors,complete,setupFailure});
     return;
   }
   const report=summary(complete);
@@ -159,14 +162,15 @@ try {
   if(diagnostic) harnessFiles.push('load/harness-core/cpusets.ts','load/harness-core/frequency-layout.ts',
     ...['plan','telemetry','linux','logs','pg','sampler','counters','coverage','placement'].map(part=>`load/pool-before-after-diagnostic-${part}.ts`));
   if(cli.stageHooks) harnessFiles.push('load/pool-before-after-stage-patches.ts','load/pool-before-after-stage-telemetry.ts',
-    ...Object.values(stagePatches).map(patch=>patch.path));
+    ...Object.values(selectedStagePatches).map(patch=>patch.path));
   const design=diagnostic?{...diagnosticTags,...batchNotes,...(cli.stageHooks?{stageTelemetryNotes}:stageCoverageMetadata),harnessCondition:condition,commits,aCommit:{given:aCommit,source:'--a-commit'},
     settings:diagnosticSettings,scenarios:cli.stageHooks?diagnosticCells.map(cell=>({...cell,stageHooks:hooked(cell)})):diagnosticCells,
-    ...(cli.stageHooks?{stagePatches,stageTelemetryNotes}:{}),poolTimeouts:diagnosticTimeoutNotes,placement:expectedPlacement,timeBudget,psqlClientImageId,
+    ...(cli.stageHooks?{stagePatches:selectedStagePatches,stageTelemetryNotes}:{}),...(aMixed?{aMixedStageGaps}:{}),
+    poolTimeouts:aMixed?{A:diagnosticTimeoutNotes.A}:diagnosticTimeoutNotes,placement:expectedPlacement,timeBudget,psqlClientImageId,
     generator:{budgetMiB:generatorPlan.budgetMiB,vuCap:generatorPlan.vuCap,socketOptions:generatorPlan.socketOptions,
       cells:Object.fromEntries(diagnosticPlans)},
     sampling:'One-second Unix ms samples. The persistent psql sampler reads PostgreSQL activity each tick and shared counters every tenth tick.',
-    poolStats:'A emits v3 stats per pool. B emits no pool_stats. Stage readouts add no validity criteria.',
+    poolStats:`A emits v3 stats per pool. ${aMixed?'':'B emits no pool_stats. '}Stage readouts add no validity criteria.`,
   }:{scope,harnessCondition:condition,timeoutNote,commits,...(aCommit===undefined?{}:{aCommit:{given:aCommit,source:'--a-commit'}}),settings,smoke,rehearsal,scenarios:{send:'sends only',mixed:'sends + 500 Channel-list reads/s + 20 correct sign-ins/s'},
     memberArithmetic:'4000 Members; max 2000 sends/s / 4000 = 0.5 sends/s/Member; round robin returns every 2 s; default bucket burst 10, refill 1/s unchanged.',
     poolTimeouts:'Both: SQLx PoolTimedOut -> ApiError::from -> HTTP 500, ErrorBody.error="internal error"; stderr database operation failed: pool timed out while waiting for an open connection. Logs have no request ID, include background/late failures: per-request counts NOT EVALUATED. No server patches.',
@@ -180,7 +184,8 @@ try {
     harnessCommit:command('git',['rev-parse','HEAD']),dirty:command('git',['status','--porcelain']),
     harnessHashes:Object.fromEntries(harnessFiles.map(p=>[p,createHash('sha256').update(readFileSync(p)).digest('hex')]))});
   writeFileSync(`${output}/harness.patch`,command('git',['diff','HEAD']));
-  for(const arm of (smoke?['B']:['B','A']) as Arm[]) {
+  const buildArms: Arm[]=aMixed?['A']:smoke?['B']:['B','A'];
+  for(const arm of buildArms) {
     const variants=cli.stageHooks ? [...new Set(diagnosticCells.filter(cell=>cell.arm===arm).map(hooked))] : [false];
     for(const stageHooks of variants) {
       check();
@@ -235,7 +240,7 @@ try {
   }
   const k6Id=docker('image','inspect','--format','{{.Id}}',k6Tag);
   save(`${output}/images.json`,{...(diagnostic?diagnosticTags:{scope}),commits,images,
-    ...(cli.stageHooks?{hookedImages,stagePatches,hookedTags:Object.fromEntries(
+    ...(cli.stageHooks?{hookedImages,stagePatches:selectedStagePatches,hookedTags:Object.fromEntries(
       (Object.keys(hookedImages) as Arm[]).map(arm=>[arm,buildTag(arm,true)]))}:{}),k6:k6Tag,k6Base,k6Id});
   for(const cell of sequence) {
     check();
@@ -275,7 +280,7 @@ try {
     let startMs:number|undefined;
     let result:(Omit<Run,'pair'|'arm'|'scenario'|'smoke'|'reader'> & {lanes:unknown[];continuousReaderComplete:boolean;runMetrics:Record<string,Counts>})|undefined;
     const telemetry=diagnosticCell&&expectedPlacement?diagnosticTelemetry(
-      dir,cell.arm,env,expectedPlacement,stageBuild):undefined;
+      dir,cell.arm,env,expectedPlacement,stageBuild,aMixed):undefined;
     let app:string|undefined,db:string|undefined,launchAt:number|undefined,endAt:number|undefined,workloadEndAt:number|undefined;
     let stdout='',stderr='';
     let stage='stack startup';
@@ -420,6 +425,7 @@ try {
         '--memory',generatorMemoryLimit,'--memory-swap',generatorMemoryLimit,'--user',`${process.getuid!()}:${process.getgid!()}`,
         '-v',`${resolve('.') }:/work:ro`,'-v',`${privateDir}:/fixture:ro`,'-w','/work',
         '-e','BASE_URL=http://app:8080','-e',`POOL_SMOKE=${smoke?'1':'0'}`,'-e',`POOL_SCENARIO=${cell.scenario}`,
+        ...(aMixed?['-e','POOL_A_MIXED=1']:[]),
         ...(diagnosticCell?['-e',`POOL_DIAGNOSTIC=${diagnosticCell.workload}`,'--label',diagnosticWorkloadLabel,...generatorPlacement,...placementGate]:[]),
         k6Id,...(diagnosticCell?gatedGeneratorCommand:['run','load/pool-before-after-load.ts'])],{env,stdio:['ignore','pipe','pipe']});
       const exited=new Promise<number|null>(done=>{
@@ -536,6 +542,7 @@ try {
           diagnosticError=cellStatus.reason=stageInvalidation.reason;
         }
         cellStatus.telemetryFailures=telemetrySummary.failures.length;
+        if(aMixed) cellStatus.refusals='refusals' in telemetrySummary ? telemetrySummary.refusals : {status:'not available'};
         if(cellStatus.telemetryFailures) console.error(`${scope}: ${id} recorded ${cellStatus.telemetryFailures} telemetry issues`);
         diagnosticReport={...diagnosticTags,...(stageHooks?{stageTelemetryNotes}:stageCoverageMetadata),cell:diagnosticCell,commit:commits[cell.arm],status:cellStatus.status,
           timeoutNote:diagnosticTimeoutNotes[cell.arm],outcomes:placementFailed?undefined:diagnosticOutcome,error:diagnosticError,

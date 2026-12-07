@@ -47,6 +47,14 @@ export const stageTelemetryNotes = {
   scheduler:'One Tokio timer wakeup per second measures delay on the worker that resumes it. The probe cannot rule out starvation on another worker.',
 };
 
+export const aMixedStageGaps = {
+  sendPreflightCheckout: 'not measured as a standalone stage outside Session auth. The send_preflight pool histogram covers those checkouts.',
+  signinIdentityCheckout: 'not measured as a standalone stage. The sign-in identity envelope and general pool histogram include the wait.',
+  channelListByOrganization: 'not measured. Both Channel-list callers share the list stages.',
+  poolReturnAndBackgroundHolds: 'not measured by request stages. Holds cover application checkout ownership.',
+  statementCpu: 'not measured. PostgreSQL statement execution time includes waits.',
+};
+
 const bad = (reason:string): never => { throw new Error(reason); };
 function integer(value: unknown): number {
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) return bad('Invalid integer in stage snapshot');
@@ -225,3 +233,18 @@ export function stageTelemetry(raw: readonly string[], arm: Arm, build: string, 
     return {status:'invalid' as const,reason:(error as Error).message};
   }
 }
+
+const admissionStages = ['list_admission','signin_admission','send_channel','send_global'] as const;
+type StageInterval = Extract<ReturnType<typeof stageTelemetry>,{status:'valid'}>['perSecond'][number];
+
+export function stageRefusalIntervals(intervals: readonly StageInterval[]) {
+  return intervals.flatMap(({fromWallMs,wallMs,stages}) => {
+    const failed = admissionStages.flatMap(name => {
+      const stage = stages[name];
+      return stage.status!=='absent' && stage.byOutcome.failed.count ? [[name,stage.byOutcome.failed.count] as const] : [];
+    });
+    return failed.length ? [{from:fromWallMs,at:wallMs,byStage:Object.fromEntries(failed)}] : [];
+  });
+}
+
+export type AdmissionStageFailures = ReturnType<typeof stageRefusalIntervals>;

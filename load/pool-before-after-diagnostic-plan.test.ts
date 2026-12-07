@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { parseArgs } from './pool-before-after-args.ts';
 import { assertGeneratorVuCap, generatorConfig } from './pool-before-after-config.ts';
-import { comparisonSequence, diagnosticACommit, diagnosticLabel, diagnosticNotes, diagnosticScope, diagnosticSequence, serverStageSequence, validateDiagnosticMatrix } from './pool-before-after-diagnostic-plan.ts';
+import { comparisonSequence, diagnosticACommit, diagnosticLabel, diagnosticNotes, diagnosticScope, diagnosticSequence,
+  serverStageAMixedSequence, serverStageSequence, validateDiagnosticMatrix } from './pool-before-after-diagnostic-plan.ts';
 import { plan, runProblems, type Lane, type Run } from './pool-before-after-summary.ts';
 
 test('diagnostic CLI accepts the approved A and rejects mode combinations', () => {
@@ -18,12 +20,12 @@ test('offline check validates options, the repeated order and the Ubuntu budget'
   assert.throws(() => parseArgs(['--check','--out','/tmp/new']),/does not accept/);
   assert.throws(() => parseArgs(['--smoke','--out','/tmp/new','--legacy-placement']),/require --diagnostic/);
   const durations = comparisonSequence.map(cell => generatorConfig(false,cell.scenario==='mixed',cell.workload).duration);
-  assert.equal(validateDiagnosticMatrix(comparisonSequence,durations,true).totalSeconds,7296);
+  assert.equal(validateDiagnosticMatrix(comparisonSequence,durations,'comparison').totalSeconds,7296);
   assert.deepEqual(comparisonSequence.slice(0,4).map(cell => cell.workload),['signin','nosignin','nosignin','signin']);
   const allocations = comparisonSequence.slice(4).map(cell => cell.poolSplit);
   assert.deepEqual(allocations.slice(4),allocations.slice(0,4).reverse());
-  assert.throws(() => validateDiagnosticMatrix([...comparisonSequence].reverse(),durations,true),/order/);
-  assert.throws(() => validateDiagnosticMatrix(comparisonSequence,[...durations.slice(0,11),72],true),/duration/);
+  assert.throws(() => validateDiagnosticMatrix([...comparisonSequence].reverse(),durations,'comparison'),/order/);
+  assert.throws(() => validateDiagnosticMatrix(comparisonSequence,[...durations.slice(0,11),72],'comparison'),/duration/);
 });
 
 test('the one-attempt Ubuntu diagnostic schedules exactly four fresh cells in order', () => {
@@ -107,7 +109,7 @@ test('server stages require explicit diagnostic opt-in and preserve default form
 
 test('server-stage matrix mirrors hooked B mixed and default-pool A send-only controls', () => {
   const durations = serverStageSequence.map(cell=>generatorConfig(false,cell.scenario==='mixed',cell.workload).duration);
-  assert.equal(validateDiagnosticMatrix(serverStageSequence,durations,false,true).totalSeconds,6164);
+  assert.equal(validateDiagnosticMatrix(serverStageSequence,durations,'server-stages').totalSeconds,6164);
   assert.deepEqual(serverStageSequence.map(cell=>[cell.arm,cell.workload,cell.stageHooks]),[
     ['A','send',false],['A','send',true],['A','send',true],['A','send',false],
     ['B','signin',true],['B','nosignin',true],['B','nosignin',true],['B','signin',true],
@@ -115,6 +117,33 @@ test('server-stage matrix mirrors hooked B mixed and default-pool A send-only co
   assert.deepEqual(serverStageSequence.slice(0,4).map(cell=>cell.poolSplit),Array(4).fill([14,2,4]));
   assert.ok(serverStageSequence.every(cell=>cell.appEnvironment===undefined));
   const invalid = [{...serverStageSequence[0],scenario:'mixed' as const},...serverStageSequence.slice(1)];
-  assert.throws(() => validateDiagnosticMatrix(invalid,durations,false,true),/Unexpected diagnostic workload/);
-  assert.throws(() => validateDiagnosticMatrix([...serverStageSequence].reverse(),durations,false,true),/mirrored/);
+  assert.throws(() => validateDiagnosticMatrix(invalid,durations,'server-stages'),/Unexpected diagnostic workload/);
+  assert.throws(() => validateDiagnosticMatrix([...serverStageSequence].reverse(),durations,'server-stages'),/mirrored/);
+});
+
+test('legacy server-stages plan stays byte-for-byte identical', () => {
+  const cells = serverStageSequence.map(cell => ({...cell,generator:generatorConfig(false,cell.scenario==='mixed',cell.workload)}));
+  const timeBudget = validateDiagnosticMatrix(serverStageSequence,cells.map(cell => cell.generator.duration),'server-stages');
+  const digest = createHash('sha256').update(JSON.stringify({timeBudget,cells})).digest('hex');
+  assert.equal(digest,'390338cd5dcd8f593b9230ad191f2c91905e88d6f52829b1d8b548fcc9cf5d05');
+});
+
+test('A mixed stages reuse the B mixed lanes in the same order with the default A pools', () => {
+  const cells = serverStageAMixedSequence;
+  const config = (cell: typeof cells[number]) => generatorConfig(false,cell.scenario==='mixed',cell.workload);
+  const durations = cells.map(cell => config(cell).duration);
+  assert.deepEqual(cells.map(cell => cell.id),[
+    'stage-mixed-A-signin-1','stage-mixed-A-nosignin-2','stage-mixed-A-nosignin-3','stage-mixed-A-signin-4',
+  ]);
+  assert.deepEqual(cells.map(cell => cell.workload),['signin','nosignin','nosignin','signin']);
+  assert.deepEqual(cells.map(cell => config(cell)),serverStageSequence.filter(cell => cell.arm==='B').map(config));
+  for (const [index,cell] of cells.entries()) {
+    assert.deepEqual([cell.arm,cell.scenario,cell.pair,cell.stageHooks,cell.poolSplit,cell.globalSendPermits,cell.appEnvironment],
+      ['A','mixed',index+1,true,[14,2,4],4,undefined]);
+  }
+  const matrix = 'server-stages-a-mixed';
+  assert.equal(validateDiagnosticMatrix(cells,durations,matrix).totalSeconds,5032);
+  assert.throws(() => validateDiagnosticMatrix([...cells].reverse(),durations,matrix),/mirrored/);
+  assert.throws(() => validateDiagnosticMatrix([{...cells[0],stageHooks:false},...cells.slice(1)],durations,matrix),/mirrored/);
+  assert.throws(() => validateDiagnosticMatrix([{...cells[0],arm:'B'},...cells.slice(1)],durations,matrix),/workload/);
 });

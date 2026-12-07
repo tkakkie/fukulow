@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { parseArgs } from './pool-before-after-args.ts';
+import { diagnosticACommit, parseArgs } from './pool-before-after-args.ts';
 
 const out = '/tmp/pool-before-after';
 const aCommit = 'fa1790bbb2338333be7a4ebb615abf497425e82e';
@@ -61,4 +61,17 @@ test('rejects an A commit flag with no value', () => {
 
 test('rejects two A commit flags', () => {
   assert.throws(() => parseArgs([...outputArgs, ...commitArgs, ...commitArgs]), /Duplicate --a-commit/);
+});
+
+test('A mixed stages require diagnostic mode, explicit hooks and the pinned A', () => {
+  const matrix = ['--matrix','server-stages-a-mixed'];
+  const pinned = [...outputArgs,'--a-commit',diagnosticACommit];
+  for (const mode of [[],['--check'],['--smoke'],['--rehearsal']]) {
+    assert.throws(() => parseArgs([...pinned,...matrix,...mode]),/requires --diagnostic/);
+  }
+  assert.throws(() => parseArgs([...pinned,...matrix,'--diagnostic']),/requires explicit --stage-hooks/);
+  const flags = [...matrix,'--diagnostic','--stage-hooks'];
+  assert.throws(() => parseArgs([...outputArgs,...commitArgs,...flags]),new RegExp(`requires --a-commit ${diagnosticACommit}`));
+  assert.throws(() => parseArgs([...pinned,...flags,'--matrix','server-stages']),/specified once/);
+  assert.deepEqual(parseArgs([...pinned,...flags]),{out,mode:'diagnostic',aCommit:diagnosticACommit,serverStagesAMixed:true,stageHooks:true});
 });

@@ -1,8 +1,9 @@
-import { bCommit } from './pool-before-after-args.ts';
+import { bCommit, diagnosticACommit } from './pool-before-after-args.ts';
 import type { Arm, Scenario } from './pool-before-after-summary.ts';
 
-export const diagnosticACommit = 'cac02bdadce60c319e6bd461b7b5a420baa3706f';
+export { diagnosticACommit };
 export const diagnosticScope = `#519 diagnostic batch on Ubuntu host (B ${bCommit}, A ${diagnosticACommit})`;
+export const aMixedDiagnosticScope = `#519 A mixed diagnostic batch on Ubuntu host (A ${diagnosticACommit})`;
 export const diagnosticLabel = 'DIAGNOSTIC / NOT EVIDENCE';
 export const diagnosticWorkloadLabel = 'io.fukulow.load=519-pool';
 export const diagnosticNotes = {
@@ -56,8 +57,7 @@ export const comparisonSequence: readonly DiagnosticCell[] = [
   })),
 ];
 
-// A mixed is outside the diagnostic workload rule below. A send-only gives
-// the overhead control a full window; the B contrasts retain the early stop.
+// A send-only gives the overhead control a full window; the B contrasts retain the early stop.
 export const serverStageSequence: readonly DiagnosticCell[] = [
   ...[false,true,true,false].map((stageHooks,index) => ({...diagnosticSequence[2],stageHooks,
     id:`stage-send-A-${stageHooks?'on':'off'}-${index+1}`,pair:index+1})),
@@ -65,17 +65,24 @@ export const serverStageSequence: readonly DiagnosticCell[] = [
     id:`stage-${cell.id}-${index+1}`,pair:index+1})),
 ];
 
+export const serverStageAMixedSequence: readonly DiagnosticCell[] = serverStageSequence.filter(cell => cell.arm==='B')
+  .map(cell => ({...cell,id:`stage-mixed-A-${cell.workload}-${cell.pair}`,arm:'A',
+    poolSplit:diagnosticSequence[2].poolSplit,globalSendPermits:diagnosticSequence[2].globalSendPermits}));
+
 export const generatorReadbackSeconds = 2;
 export const ubuntuBudget = {prepSeconds:45*60,cooldownSeconds:20*60,
   setupPerCellSeconds:150,cleanupPerCellSeconds:60,limitSeconds:130*60};
 
-export function validateDiagnosticMatrix(cells: readonly DiagnosticCell[], durations: readonly number[], comparison: boolean, serverStages = false) {
+export function validateDiagnosticMatrix(cells: readonly DiagnosticCell[], durations: readonly number[],
+  matrix: 'original' | 'comparison' | 'server-stages' | 'server-stages-a-mixed') {
+  const comparison = matrix==='comparison', serverStages = matrix==='server-stages', aMixed = matrix==='server-stages-a-mixed';
   if (cells.length !== (serverStages ? 8 : comparison ? 12 : 4) || new Set(cells.map(cell => cell.id)).size !== cells.length ||
       durations.length !== cells.length || durations.some(seconds => seconds !== 71)) {
     throw new Error('Invalid diagnostic cell count, identity or workload duration');
   }
   for (const cell of cells) {
-    if ((cell.workload === 'send') !== (cell.scenario === 'send') || (cell.arm === 'A') !== (cell.workload === 'send')) {
+    if ((cell.workload === 'send') !== (cell.scenario === 'send') ||
+        (aMixed ? cell.arm !== 'A' || cell.workload === 'send' : (cell.arm === 'A') !== (cell.workload === 'send'))) {
       throw new Error(`Unexpected diagnostic workload for ${cell.id}`);
     }
     if (cell.arm === 'A' && cell.poolSplit) {
@@ -100,6 +107,11 @@ export function validateDiagnosticMatrix(cells: readonly DiagnosticCell[], durat
       cell.stageHooks !== expected.stageHooks || cell.poolSplit?.join('/') !== expected.poolSplit?.join('/') ||
       cell.appEnvironment !== undefined;
   })) throw new Error('Server-stage matrix differs from the mirrored default-pool design');
+  if (aMixed && cells.some((cell,index) => {
+    const expected = serverStageAMixedSequence[index];
+    return cell.id !== expected.id || cell.pair !== expected.pair || cell.workload !== expected.workload ||
+      cell.stageHooks !== true || cell.poolSplit?.join('/') !== '14/2/4' || cell.appEnvironment !== undefined;
+  })) throw new Error('A mixed matrix differs from the mirrored default-pool design');
   const totalSeconds = ubuntuBudget.prepSeconds+ubuntuBudget.cooldownSeconds+durations.reduce((total,seconds) =>
     total+seconds+generatorReadbackSeconds+ubuntuBudget.setupPerCellSeconds+ubuntuBudget.cleanupPerCellSeconds,0);
   if (totalSeconds > ubuntuBudget.limitSeconds) throw new Error('Diagnostic estimate exceeds the Ubuntu time budget');

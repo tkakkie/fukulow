@@ -7,11 +7,12 @@ import type { SendMessageRequest, SignInRequest } from '../web/src/api-schema.d.
 import { uuid } from './seed.ts';
 import { continuousReaderComplete, plan, settings, scope, timeoutNote, type Counts } from './pool-before-after-summary.ts';
 import { generatorConfig } from './pool-before-after-config.ts';
-import { diagnosticLabel, diagnosticScope, type DiagnosticWorkload } from './pool-before-after-diagnostic-plan.ts';
+import { aMixedDiagnosticScope, diagnosticLabel, diagnosticScope, type DiagnosticWorkload } from './pool-before-after-diagnostic-plan.ts';
 const fixture=JSON.parse(open('/fixture/data.json')) as {organization:string;otherOrganization:string;reader:string;password:string};
 const channels=new SharedArray<string>('channels',()=>JSON.parse(open('/fixture/channels.json')));
 const tokens=new SharedArray<string>('members',()=>JSON.parse(open('/fixture/tokens.json')));
 const diagnostic=__ENV.POOL_DIAGNOSTIC as DiagnosticWorkload | undefined;
+const aMixed=__ENV.POOL_A_MIXED==='1';
 const steps=plan(__ENV.POOL_SMOKE==='1',!!diagnostic);
 const mixed=__ENV.POOL_SCENARIO==='mixed';
 const signinEnabled=mixed && diagnostic!=='nosignin';
@@ -48,6 +49,7 @@ function request(kind:'send'|'reads'|'signin'|'reader') {
     {headers,timeout:`${settings.timeoutSeconds}s`,redirects:0,tags:{name:kind}});
   const outcome=r.error_code===1050?'clientTimeouts':r.status>=200&&r.status<300?'accepted':r.status===429?'rejected429':r.status===503?'rejected503':
     r.status===0?(r.error_code===1050?'clientTimeouts':'transportErrors'):'otherErrors';
+  if (aMixed && outcome==='rejected503') console.log(`POOL_REFUSAL ${kind} ${Date.now()}`);
   const rate=kind==='reader'?settings.otherOrganizationRate:kind==='reads'?settings.readRate:kind==='signin'?settings.signinRate:steps[0].rate;
   if (diagnostic && index%rate===0) {
     const {duration,blocked,connecting,sending,waiting,receiving}=r.timings;
@@ -108,7 +110,7 @@ export function handleSummary(data:unknown) {
   }
   const readerTotals=row('reader');
   // Global counters include tagged reader duplicates; aggregate unique scenario rows instead.
-  return {stdout:'POOL_RESULT '+JSON.stringify({...(diagnostic?{scope:diagnosticScope,label:diagnosticLabel,evidence:false}:{scope,timeoutNote}),steps:steps.map(s=>({...s,send:{...row(`${s.name}_send`),rate:s.rate,seconds:s.seconds},
+  return {stdout:'POOL_RESULT '+JSON.stringify({...(diagnostic?{scope:aMixed?aMixedDiagnosticScope:diagnosticScope,label:diagnosticLabel,evidence:false}:{scope,timeoutNote}),steps:steps.map(s=>({...s,send:{...row(`${s.name}_send`),rate:s.rate,seconds:s.seconds},
     reader:{...row(`${s.name}_reader`),droppedIterations:readerTotals.droppedIterations,rate:2,seconds:s.seconds},
     ...(mixed?{reads:{...row(`${s.name}_reads`),rate:500,seconds:s.seconds}}:{}),
     ...(signinEnabled?{signin:{...row(`${s.name}_signin`),rate:20,seconds:s.seconds}}:{})})),

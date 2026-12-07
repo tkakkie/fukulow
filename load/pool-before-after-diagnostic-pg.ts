@@ -95,22 +95,49 @@ export function pgDeltas(current: PgSample, previous?: PgSample) {
   }));
 }
 
-export const pgStatementsQuery = `
+const queryTextLimit = 512;
+const topStatementLimit = 10;
+// Keep bind placeholders. Cut DML text before quoted content or comments, and
+// expose transaction control text only for the fixed commands below.
+const statementText = String.raw`CASE
+  WHEN query ~* '^\s*(SELECT|WITH|INSERT|UPDATE|DELETE|MERGE|VALUES)\s' THEN
+    left(btrim(regexp_replace(regexp_replace(query, $redact$(['"]|--|/\*|\$(?![0-9])).*$redact$, ''), '\s+', ' ', 'g')), ${queryTextLimit})
+  WHEN query ~* '^\s*(BEGIN|COMMIT|ROLLBACK)(\s+(READ ONLY|READ WRITE|ISOLATION LEVEL REPEATABLE READ))*\s*;?\s*$' THEN
+    left(btrim(regexp_replace(query, '\s+', ' ', 'g')), ${queryTextLimit})
+END`;
+
+export function statementsQuery(detailed = false) {
+  return `
 WITH labeled AS (
-  SELECT ${statementClass} AS stage, calls, total_exec_time FROM pg_stat_statements
+  SELECT ${statementClass} AS stage, calls, total_exec_time${detailed ? `,
+    queryid::text AS "queryId", ${statementText} AS query, rows, shared_blks_hit, shared_blks_read` : ''} FROM pg_stat_statements
   WHERE dbid=(SELECT oid FROM pg_database WHERE datname=current_database())
     AND userid=(SELECT oid FROM pg_roles WHERE rolname='fukulow_app') AND toplevel
 ), grouped AS (
   SELECT stage, sum(calls) AS calls, sum(total_exec_time) AS "executionMs" FROM labeled WHERE stage IS NOT NULL GROUP BY stage
 )
 SELECT json_build_object('reset',stats_reset,'dealloc',dealloc,
-  'statements',(SELECT coalesce(json_object_agg(stage,json_build_object('calls',calls,'executionMs',"executionMs")),'{}') FROM grouped))
+  'statements',(SELECT coalesce(json_object_agg(stage,json_build_object('calls',calls,'executionMs',"executionMs")),'{}') FROM grouped)${detailed ? `,
+  'entries',(SELECT coalesce(json_agg(json_build_object('queryId',"queryId",'query',query,'stage',stage,
+    'calls',calls,'executionMs',total_exec_time,'rows',rows,'sharedBlocksHit',shared_blks_hit,
+    'sharedBlocksRead',shared_blks_read)), '[]') FROM labeled)` : ''})
 FROM pg_stat_statements_info;
 `;
+}
 
-type StatementSnapshot = {reset:string;dealloc:number;statements:Record<string,{calls:number;executionMs:number}>};
-export function statementDeltas(before: StatementSnapshot, after: StatementSnapshot) {
+export const pgStatementsQuery = statementsQuery();
+
+type DetailedStatement = {queryId:string;query:string|null;stage:string|null;calls:number;executionMs:number;
+  rows:number;sharedBlocksHit:number;sharedBlocksRead:number};
+type StatementSnapshot = {reset:string;dealloc:number;statements:Record<string,{calls:number;executionMs:number}>;
+  entries?:DetailedStatement[]};
+
+function assertStableStatements(before: StatementSnapshot, after: StatementSnapshot) {
   if (before.reset !== after.reset || before.dealloc !== after.dealloc) throw new Error('Statement statistics reset or evicted entries');
+}
+
+export function statementDeltas(before: StatementSnapshot, after: StatementSnapshot) {
+  assertStableStatements(before,after);
   return Object.fromEntries(statementNames.flatMap(name => {
     const start = before.statements[name];
     const end = after.statements[name];
@@ -122,4 +149,25 @@ export function statementDeltas(before: StatementSnapshot, after: StatementSnaps
     }
     return [[name,{calls,executionMs,meanExecutionMs:calls ? executionMs/calls : null}]];
   }));
+}
+
+export function detailedStatementDeltas(before: StatementSnapshot, after: StatementSnapshot) {
+  assertStableStatements(before,after);
+  if (!Array.isArray(before.entries) || !Array.isArray(after.entries)) throw new Error('Missing detailed statement snapshots');
+  const baseline = new Map(before.entries.map(row => [row.queryId,row]));
+  const current = new Set(after.entries.map(row => row.queryId));
+  if (baseline.size !== before.entries.length || current.size !== after.entries.length ||
+      [...baseline.keys()].some(id => !current.has(id))) throw new Error('Unstable statement identities');
+  const deltas = after.entries.map(({queryId,query,stage,...counters}) => {
+    const start = baseline.get(queryId);
+    const {calls,executionMs,rows,sharedBlocksHit,sharedBlocksRead} = counters;
+    const delta = {calls:calls-(start?.calls ?? 0),executionMs:executionMs-(start?.executionMs ?? 0),
+      rows:rows-(start?.rows ?? 0),sharedBlocksHit:sharedBlocksHit-(start?.sharedBlocksHit ?? 0),
+      sharedBlocksRead:sharedBlocksRead-(start?.sharedBlocksRead ?? 0)};
+    if (![delta.calls,delta.rows,delta.sharedBlocksHit,delta.sharedBlocksRead].every(n => Number.isSafeInteger(n) && n>=0) ||
+        !Number.isFinite(delta.executionMs) || delta.executionMs<0) throw new Error('Invalid detailed statement statistics delta');
+    return {queryId,query,stage,...delta};
+  }).sort((a,b) => b.executionMs-a.executionMs || a.queryId.localeCompare(b.queryId));
+  return {channelListCounts:deltas.filter(row => row.stage==='channelListCounts'),
+    topByExecutionMs:deltas.filter(row => row.calls>0).slice(0,topStatementLimit)};
 }
