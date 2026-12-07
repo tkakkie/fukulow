@@ -30,3 +30,9 @@ export function walInventory(db: string, sql: (query: string) => string) {
     },
   };
 }
+
+export async function withRetainedWal<T>(stack: {retainWal: () => void; releaseWal: () => void}, run: () => Promise<T>) {
+  stack.retainWal();
+  try { return await run(); }
+  finally { stack.releaseWal(); }
+}

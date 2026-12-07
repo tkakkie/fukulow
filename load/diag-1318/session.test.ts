@@ -12,6 +12,7 @@ test('a resumed session is hash-bound to the same inputs and its scheduled prefi
   try {
     const binding = {revision: 'commit', image: 'image', fixture: 'fixture', stageS: 'stageS'};
     const windows = schedule().slice(0, 6).map(window => ({...window, accepted: window.rate * seconds[window.rate],
+      acceptedInWindow: window.rate * seconds[window.rate],
       dropped: 0, p50: 1, p95: 1, p99: 1, rowsPerSend: 297, wal: 100, amortizedWal: 120, closingWal: 500, io: 50,
       cpu: 0.0001, duty: 0.2, tail: 18_000, indexScans: [0]}));
     const path = join(dir, 'windows.json');

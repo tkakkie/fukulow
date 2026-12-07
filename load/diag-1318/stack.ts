@@ -97,7 +97,7 @@ export async function createStack(resources: ReturnType<typeof ownership>, fixtu
       return stdout + '\n' + stderr;
     },
     retainWal() { admin(`SELECT pg_create_physical_replication_slot('${termSlot}', true);`); },
-    releaseWal() { admin(`SELECT pg_drop_replication_slot('${termSlot}');`); },
+    releaseWal() { admin(`SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name='${termSlot}';`); },
     async startApp(database: string) {
       const app = await resources.create('container', ['--pull', 'never', '--network', network, '--network-alias', 'app',
         ...containerCpuArgs('server'), '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
