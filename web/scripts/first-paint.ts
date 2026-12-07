@@ -18,6 +18,7 @@ import { installFirstPaintProbe } from './first-paint-probe.ts'
 import { primeStartupCache, startupCaptureConfig } from './first-paint-startup-cells.ts'
 import { runStartupCapture } from './first-paint-startup-worker.ts'
 import { startStartupProxy } from './first-paint-startup-fault.ts'
+import { ubuntuStartupStack } from './first-paint-startup-placement.ts'
 import { STARTUP_SERVICES, STARTUP_WORKLOAD_LABEL } from './first-paint-startup-plan.ts'
 import type { PaintPilot } from './wasm-cap-pilot/paint.ts'
 import { PRIVATE_CHANNEL_ID, SEED_OWNER_EMAIL } from './first-paint-switch-back-fixture.ts'
@@ -174,14 +175,14 @@ const image = prebuiltImage || `${project}-app`
 let env: NodeJS.ProcessEnv = { ...process.env }
 const composeFlags: string[] = external ? JSON.parse(process.env.FIRST_PAINT_COMPOSE!) : ['compose', '--env-file', '/dev/null', '-p', project, '-f', 'compose.yml', '-f', 'compose.dev.yml', '-f', overridePath, '--profile', 'caddy']
 
-function docker(args: string[], input?: string): string {
+function docker(args: string[], input?: string, timeout = 600_000): string {
   return execFileSync('docker', args, {
     cwd: root,
     env,
     input,
     encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024,
-    timeout: 600_000,
+    timeout,
   }).trim()
 }
 
@@ -302,6 +303,8 @@ async function main(pilot?: PaintPilot): Promise<void> {
     },
     checkoutSha: commitSha,
   })
+  const ubuntuStartup = process.platform === 'linux' && startupCapture?.mode && !external && !pilot
+    ? ubuntuStartupStack(outDir, dc, docker) : undefined
   const networkProfiles = parseNetworkProfiles(process.env.FIRST_PAINT_RTT_MS)
   if (accessSwitchBack) validateAccessSwitchBackConfig(accessSwitchBack, sourceSha, networkProfiles)
   if (!external) writeFileSync(
@@ -311,14 +314,17 @@ ${(startupCapture?.mode ? STARTUP_SERVICES : ['app', 'migrate', 'caddy']).map((s
       const labels = startupCapture?.mode ? `    labels: ["${STARTUP_WORKLOAD_LABEL}"]\n` : ''
       const settings = service === 'caddy' ? '    ports: !override\n      - "127.0.0.1::443"\n' :
         service === 'app' || service === 'migrate' ? `    image: ${image}\n` : ''
-      return `  ${service}:\n${labels}${settings}`
+      return `  ${service}:\n${labels}${settings}${ubuntuStartup?.override(service) ?? ''}`
     }).join('')}`,
   )
 
   try {
     const startMode = external ? 'Using disposable' : prebuiltImage ? `Starting prebuilt image ${image} in` : 'Building and starting'
     console.log(`${startMode} Compose stack (${project}, profile: ${profile})...`)
-    if (!external) {
+    if (ubuntuStartup) {
+      if (!prebuiltImage) throw new Error('Linux startup matrix requires prebuilt images')
+      ubuntuStartup.start()
+    } else if (!external) {
       if (!prebuiltImage) dc(['build', 'app'])
       dc(['up', '-d', '--no-build', ...(pilot ? ['--pull', 'never'] : []), '--wait', '--wait-timeout', '120'])
       placement?.recordComposePlacement(outDir, dc)
