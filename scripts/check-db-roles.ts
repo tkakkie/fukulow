@@ -11,6 +11,7 @@ import { psql as runPsql, run } from './compose-harness.ts'
 const cwd = fileURLToPath(new URL('..', import.meta.url))
 const name = `fukulow-role-check-${randomUUID().slice(0, 8)}`
 const image = process.env.CHECK_COMPOSE_IMAGE || 'fukulow-app'
+const appRoleError = 'App database role must be a non-superuser without BYPASSRLS, CREATEROLE, CREATEDB, REPLICATION, ownership of relations in public, or role memberships in either direction'
 const env = { PATH: process.env.PATH, COMPOSE_DISABLE_ENV_FILE: '1',
   LOAD_PROJECT: name, LOAD_PORT: '18194', LOAD_DB_PASSWORD: 'role-owner-test-only',
   LOAD_APP_PASSWORD: 'role-init-test-only', LOAD_SETUP_TOKEN: 'role-setup-test-only' }
@@ -171,10 +172,26 @@ networks:
     assert.equal(ownerSql("SELECT relowner = current_user::regrole FROM pg_class WHERE oid = 'public.organizations'::regclass"), 't')
     const ownerAsApp = dc('run', '--rm', '--no-deps', '-e', `DATABASE_URL=${composeEnv.FUKULOW_MIGRATE_DATABASE_URL}`, 'app')
     assert.equal(ownerAsApp.status, 1)
-    assert.match(ownerAsApp.stderr, /App database role must be a non-superuser without BYPASSRLS, CREATEROLE, CREATEDB, ownership of relations in public, or role memberships in either direction/)
+    assert.ok(ownerAsApp.stderr.includes(appRoleError), 'missing app role diagnostic for the owner URL')
     assert.ok(!ownerAsApp.stderr.includes(ownerPassword))
     assert.equal(ownerSql("SELECT rolcanlogin AND NOT (rolsuper OR rolinherit OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls) " +
       "FROM pg_roles WHERE rolname = 'fukulow_app'"), 't')
+    succeeds(dc('stop', 'app'))
+    try {
+      sql('ALTER ROLE fukulow_app REPLICATION')
+      for (const [pool, options] of [
+        ['app pools', []],
+        ['receipt purge pool', ['-e', `FUKULOW_RECEIPT_PURGE_DATABASE_URL=${composeEnv.FUKULOW_APP_DATABASE_URL}`]],
+      ] as const) {
+        const replication = dc('run', '--rm', '--no-deps', ...options, 'app')
+        assert.equal(replication.status, 1, `${pool} must refuse REPLICATION`)
+        assert.ok(replication.stderr.includes(appRoleError), `missing app role diagnostic for ${pool}`)
+      }
+    } finally {
+      sql('ALTER ROLE fukulow_app NOREPLICATION')
+    }
+    succeeds(dc('up', '--no-build', '--wait', '--wait-timeout', '35', 'app'))
+    succeeds(dc('exec', '-T', 'app', 'fukulow-server', 'probe'))
     const history = appSql('SELECT count(*) > 0 FROM _sqlx_migrations')
     succeeds(history)
     assert.equal(history.stdout.trim(), 't')
@@ -254,7 +271,7 @@ async function check() {
     await start(false, db)
     checkExternal(db.image)
     noSecrets()
-    console.log('PASS external PostgreSQL: app and migrate TLS defaults, bootstrap preflight and admin role setup, owner migrations, app readiness, owner URL rejection, RLS and privilege denials, migration history checks, app password absent from logs and SQL snapshots')
+    console.log('PASS external PostgreSQL: app and migrate TLS defaults, bootstrap preflight and admin role setup, owner migrations, app readiness, owner URL and REPLICATION rejection, RLS and privilege denials, migration history checks, app password absent from logs and SQL snapshots')
   } finally {
     spawnSync('docker', ['rm', '-f', '-v', name], { env, stdio: 'ignore' })
     spawnSync('docker', ['network', 'rm', name], { env, stdio: 'ignore' })

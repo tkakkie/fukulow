@@ -155,6 +155,7 @@ async fn startup_role_check_rejects_unsafe_roles(pool: PgPool) {
         ("bypassrls", "ALTER ROLE test_role BYPASSRLS"),
         ("createrole", "ALTER ROLE test_role CREATEROLE"),
         ("createdb", "ALTER ROLE test_role CREATEDB"),
+        ("replication", "ALTER ROLE test_role REPLICATION"),
         (
             "public relation owner",
             "CREATE SEQUENCE public.owned_sequence; ALTER SEQUENCE public.owned_sequence OWNER TO test_role",
@@ -181,7 +182,8 @@ async fn assert_role_rejected(pool: &PgPool, case: &str, setup: &str) {
     // Roles are cluster-wide. Roll back all fixtures, even on assertion failure.
     let mut tx = pool.begin().await.unwrap();
     sqlx::raw_sql(&format!(
-        "CREATE ROLE {role} LOGIN NOINHERIT; SET LOCAL ROLE {role}"
+        "CREATE ROLE {role} LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB \
+         NOINHERIT NOREPLICATION; SET LOCAL ROLE {role}"
     ))
     .execute(&mut *tx)
     .await
@@ -190,6 +192,17 @@ async fn assert_role_rejected(pool: &PgPool, case: &str, setup: &str) {
     let setup =
         format!("RESET ROLE; {setup}; SET LOCAL ROLE test_role").replace("test_role", &role);
     sqlx::raw_sql(&setup).execute(&mut *tx).await.unwrap();
+    if case == "replication" {
+        let replication_only: bool = sqlx::query_scalar(
+            "SELECT rolreplication AND rolcanlogin AND NOT
+                (rolsuper OR rolbypassrls OR rolcreaterole OR rolcreatedb OR rolinherit)
+             FROM pg_roles WHERE rolname = current_user",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert!(replication_only);
+    }
     assert_eq!(
         validate_app_role(&mut tx).await,
         Err(APP_ROLE_ERROR),
