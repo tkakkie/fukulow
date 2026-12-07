@@ -6,14 +6,16 @@ import type { Config } from './dms-formal-config.ts';
 import { checked, execute, type Executor } from './dms-formal-exec.ts';
 import { baselinePatchLabel, imageIdPattern, localImageTargets, revisionLabel, verifyImage, type ImagePin, type ImageTarget, type LocalImages } from './dms-formal-images.ts';
 import { applyBaselinePatch, checkoutSource, toolchainBases } from './dms-formal-source.ts';
+import { requireStartHeadroom, type StartSpaceProbe } from './dms-formal-storage.ts';
 
 export function prepareBuildArgs(source: string, tag: string, target: ImageTarget) {
   return ['build', '--load', '--quiet', '--network=default', '--pull=true', '--label', `${revisionLabel}=${target.revision}`,
     ...(target.patchSha256 ? ['--label', `${baselinePatchLabel}=${target.patchSha256}`] : []), '-t', tag, source];
 }
 
-export async function prepareImages(config: Config, checkout: string, exec: Executor = execute, signal?: AbortSignal): Promise<LocalImages> {
+export async function prepareImages(config: Config, checkout: string, exec: Executor = execute, signal?: AbortSignal, startSpace?: StartSpaceProbe): Promise<LocalImages> {
   if (config.target !== 'local' || !config.prepareImage) throw new Error('Image preparation requires --prepare-image with the local target');
+  requireStartHeadroom(config, startSpace);
   const scratch = mkdtempSync(join(tmpdir(), 'dm-formal-prepare-'));
   const docker = (args: string[]) => checked(exec, { program: 'docker', args, timeout: 7_200_000, signal, captureStderr: true });
   const targets = localImageTargets(config);

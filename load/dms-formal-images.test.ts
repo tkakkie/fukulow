@@ -7,6 +7,7 @@ import type { Command } from './dms-formal-exec.ts';
 import { baselinePatchLabel, localDockerArgs, localImagePins, revisionLabel, verifyImage, verifyLocalImages } from './dms-formal-images.ts';
 import { prepareBuildArgs, prepareImages } from './dms-formal-prepare.ts';
 import { imageArms, run } from './dms-formal-run.ts';
+import { GiB } from './dms-formal-storage.ts';
 import { checkout, inspectImage, temporary, testImage } from './dms-formal-run-fixture.ts';
 
 const baseline={revision:'b'.repeat(40),imageId:'sha256:'+'2'.repeat(64)};
@@ -66,6 +67,7 @@ test('a local A/B mismatch fails setup before any service, seed or sampling comm
   const output=temporary(t)+'/output';
   const commands:string[][]=[];
   await assert.rejects(run({...comparison,output},{
+    startSpace:{platform:'darwin',freeBytes:()=>300*GiB},
     on:()=>{},off:()=>{},transfer:async()=>{throw new Error('Unexpected transfer');},
     exec:async command=>{
       assert.equal(command.program,'docker');
@@ -106,7 +108,7 @@ test('only preparation builds online from detached revisions and returns their p
     } else assert.equal(args[0],'pull');
     return {code:0,stdout:''};
   };
-  assert.deepEqual(await prepareImages(config,checkout,exec),{candidate:testImage,baseline});
+  assert.deepEqual(await prepareImages(config,checkout,exec,undefined,{platform:'darwin',freeBytes:()=>300*GiB}),{candidate:testImage,baseline});
   assert.deepEqual([...revisions.values()],[testImage.revision,baseline.revision]);
   assert.equal(commands.filter(({args})=>args[0]==='build').length,2);
   assert.equal(commands.filter(({args})=>args[0]==='pull').length,2);
