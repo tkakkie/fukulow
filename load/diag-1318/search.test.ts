@@ -12,13 +12,25 @@ const cell = {cell: 'T1-224-V1', levels: [
 
 test('Stage S uses interpolation, the exact risk class at a measured tail, and no extrapolation', () => {
   assert.equal(searchGain(cell, 1500, 0), 'MATERIAL'); // 50 ms
-  assert.equal(searchGain(cell, 1000, 0), 'NOT DECIDABLE'); // no interpolated risk classification
+  assert.equal(searchGain(cell, 1000, 0), 'NOT MATERIAL'); // both brackets are SAFE
   assert.equal(searchGain(cell, 18000, 0), 'MATERIAL');
   assert.equal(searchGain(cell, 116000, 0), 'NOT MATERIAL');
   assert.equal(searchGain(cell, 116001, 0), 'NOT DECIDABLE');
   assert.equal(searchGain(cell, 0, -1), 'NOT DECIDABLE');
   assert.equal(searchGain(cell, NaN, 0), 'NOT DECIDABLE');
   assert.throws(() => loadStageS(new URL(import.meta.url).pathname), /hash mismatch/);
+});
+
+test('interpolated risk contributes only when the bracket agrees or the timing already settles the gain', () => {
+  const steadyWarm = {...cell, levels: cell.levels.map(point => ({
+    ...point, warmMs: 20, gain: {...point.gain, warmMs: 0},
+  }))};
+  assert.equal(searchGain(steadyWarm, 17_000, 0), 'NOT DECIDABLE');
+  assert.equal(searchGain(cell, 3_100, 0), 'MATERIAL');
+  assert.equal(searchGain(steadyWarm, 18_000, 17_000), 'NOT DECIDABLE');
+  assert.equal(searchGain(steadyWarm, 0, 17_000), 'NOT MATERIAL');
+  const levels = steadyWarm.levels.map(point => point.tail === 116_000 ? {...point, risk: 'AT RISK' as const} : point);
+  assert.equal(searchGain({...cell, levels}, 20_000, 0), 'MATERIAL');
 });
 
 test('R1 considers a material gain at an intermediate measured tail', () => {

@@ -25,8 +25,20 @@ test('vacuum logs provide count, scans, frozen pages and clipped union of overla
 
 test('maintenance logs reject wraparound, catalog overlap, missing coverage or missing fields', () => {
   assert.throws(() => parse(vacuum('17', 5, 'postgres.pg_catalog.pg_statistic')), /catalog autovacuum/);
-  assert.throws(() => parse(vacuum('17', 5, 'clone.public.message_search_terms', 'aggressive ') + ' to prevent wraparound'), /anti-wraparound/);
+  for (const type of ['', 'aggressive ']) {
+    const wraparound = (sec: string, duration: number) => vacuum(sec, duration, undefined, type)
+      .replace('vacuum of table', 'vacuum to prevent wraparound of table');
+    assert.throws(() => parse(wraparound('17', 5)), /anti-wraparound/);
+    assert.doesNotThrow(() => parse(wraparound('18', 1)));
+  }
   assert.throws(() => parse(vacuum('17', 5).replace('index scans:', 'invalid:')), /index scans/);
   assert.throws(() => vacuumLog(begin, token, 'clone', start, end), /missing/);
   assert.doesNotThrow(() => parse(vacuum('18', 1, 'postgres.pg_catalog.pg_class')));
+});
+
+test('autovacuum completion count uses the actual sample times while duty uses the Send window', () => {
+  const log = [begin, vacuum('04', 1), vacuum('16', 0.5), vacuum('17', 5), finish].join('\n');
+  const report = vacuumLog(log, token, 'clone', start, end, {start: start - 2000, end: end + 1500});
+  assert.equal(report.completed, 2);
+  assert.equal(report.duty, 0.3);
 });

@@ -12,7 +12,8 @@ export const sampleSql = `SELECT jsonb_build_object(
   'wal', (SELECT to_jsonb(w) FROM pg_stat_wal w),
   'io', (SELECT jsonb_agg(to_jsonb(i)) FROM pg_stat_io i),
   'checkpoints', (SELECT to_jsonb(c) FROM pg_stat_checkpointer c),
-  'term', (SELECT to_jsonb(t) FROM pg_stat_user_tables t WHERE relid='public.message_search_terms'::regclass),
+  'term', (SELECT to_jsonb(t) || jsonb_build_object('sample_at', floor(extract(epoch FROM clock_timestamp()) * 1000))
+      FROM pg_stat_user_tables t WHERE relid='public.message_search_terms'::regclass),
   'messages', (SELECT n_tup_ins FROM pg_stat_user_tables WHERE relid='public.messages'::regclass),
   'catalog', (SELECT jsonb_build_object('pages',relpages,'visible',relallvisible,'frozen',relallfrozen,'tuples',reltuples)
       FROM pg_class WHERE oid='public.message_search_terms'::regclass),
@@ -27,7 +28,7 @@ function reset(value: unknown, key: string, nullable = false) {
   return value;
 }
 
-export function parseSample(raw: string, cpu: number, appCpu: number | undefined, io: string, target: number, at: number): Sample {
+export function parseSample(raw: string, cpu: number, appCpu: number | undefined, io: string, target: number): Sample {
   const s = JSON.parse(raw);
   assert.match(s.lsn, /^[A-F\d]+\/[A-F\d]+$/i, 'unreadable LSN');
   const resets: Sample['resets'] = {db: reset(s.dbReset, 'db', true), started: reset(s.started, 'postmaster'),
@@ -66,13 +67,13 @@ export function parseSample(raw: string, cpu: number, appCpu: number | undefined
   assert.ok(visibility.frozen <= visibility.visible && visibility.visible <= visibility.pages &&
     catalog.frozen <= catalog.visible && catalog.visible <= catalog.pages && catalog.pages > 0, 'invalid visibility counters');
   assert.ok(Array.isArray(s.progress), 'unreadable vacuum progress');
-  return {target, at, lsn: s.lsn, resets, counters, pgIo, visibility, catalog, progress: s.progress};
+  return {target, at: count(s.term.sample_at, 'term sample timestamp'), lsn: s.lsn, resets, counters, pgIo, visibility, catalog, progress: s.progress};
 }
 
 export function readSample(sql: (text: string) => string, cpuFile: string, target: number, appCpuFile?: string, read = readFileSync) {
-  const at = Date.now(), start = performance.now();
+  const start = performance.now();
   const raw = sql(sampleSql);
   const dockerExecMs = performance.now() - start;
   return {...parseSample(raw, usage(cpuFile), appCpuFile === undefined ? undefined : usage(appCpuFile),
-    read(cpuFile.replace(/cpu\.stat$/, 'io.stat'), 'utf8'), target, at), dockerExecMs};
+    read(cpuFile.replace(/cpu\.stat$/, 'io.stat'), 'utf8'), target), dockerExecMs};
 }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { parseTraffic } from './traffic.ts';
+import { parseTraffic, waitForK6 } from './traffic.ts';
 import { decodeBody } from './bodies.ts';
 
 const base = {attempted: 10, iterations: 10, accepted: 10, acceptedInWindow: 9, ackCount: 10, p50: 0, p95: 10, p99: 20};
@@ -20,4 +20,15 @@ test('ACK metrics require real percentile samples, complete iterations and witne
 test('Phase A TSV uses the original body column and escape decoding', () => {
   assert.equal(decodeBody('a\tb\tc\td\te\tf\t甲\\n乙\\t丙\\\\丁\tstamp'), '甲\n乙\t丙\\丁');
   assert.throws(() => decodeBody('missing'), /missing/);
+});
+
+test('k6 paused flag alone does not establish readiness to sample', async () => {
+  const phases = [1, 3, 4];
+  await waitForK6('http://unused', AbortSignal.timeout(2_000), async () => Response.json({
+    data: {attributes: {status: phases.shift(), paused: true, running: false, stopped: false}},
+  }));
+  assert.deepEqual(phases, []);
+  await assert.rejects(waitForK6('http://unused', AbortSignal.timeout(2_000), async () => Response.json({
+    data: {attributes: {status: 7, paused: false, running: true, stopped: false}},
+  })), /left the startup gate/);
 });

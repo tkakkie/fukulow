@@ -7,7 +7,7 @@ import { cpuFile } from '../diag-621/c3-observer.ts';
 import { settleCatalogs } from '../diag-621/c3-catalog-settle.ts';
 import { clockStepToleranceMs } from '../launcher/launcher.ts';
 import { docker } from '../slice5/stack.ts';
-import { count, delta, residualTail, sampleCoverage, tailSample, type Sample } from './counters.ts';
+import { count, delta, residualTail, sampleCoverage, tailSample, type Counters, type Sample } from './counters.ts';
 import { assertW1Visibility, seedMember, sendChannels } from './fixture.ts';
 import { checkWindow, type Result } from './judge.ts';
 import { drainSeconds, sampleSeconds, type Window } from './plan.ts';
@@ -81,13 +81,24 @@ export function windowRows(before: Sample, end: Sample, drained: Sample, accepte
   return {inside, total, rowsPerSend: total.terms / accepted};
 }
 
+export function windowWal(before: Sample, closingStart: Sample, closingEnd: Sample, inside: Counters, committed: number) {
+  const close = delta(closingStart, closingEnd).counters;
+  assert.equal(close.vacuum, 1, 'closing VACUUM not reported by pg_stat_user_tables');
+  assert.equal(close.autovacuum, 0, 'term autovacuum overlapped closing VACUUM');
+  return {
+    wal: inside.wal / inside.messages,
+    amortizedWal: delta(before, closingEnd).counters.wal / committed,
+    closingWal: close.wal,
+  };
+}
+
 export async function measure(opt: {
   stack: Stack; resources: Workload; verify: Placement; window: Window; duration: number; dir: string; organization: string;
   walBudget: number; bodies: string; signal: AbortSignal; requireIdle: (ids: string[]) => void;
 }) {
   const {stack, window, duration, dir, organization, walBudget, signal} = opt;
-  const trafficSignal = AbortSignal.any([signal, AbortSignal.timeout((duration + 30) * 1000)]);
   return onClone({...opt, arm: window.arm}, async (app, sql, database, token, channels) => {
+    const trafficSignal = AbortSignal.any([signal, AbortSignal.timeout((duration + 150) * 1000)]);
     const client = await prepareTraffic(opt.resources, stack.network, dir, opt.bodies,
       {organization, channels, token, rate: window.rate, seconds: duration}, opt.verify, trafficSignal);
     const dbCpu = cpuFile(docker('inspect', '--format', '{{.State.Pid}}', stack.db));
@@ -107,13 +118,13 @@ export async function measure(opt: {
     try {
       opt.requireIdle([stack.db, app, client.id]);
       stack.retainWal();
-      const wal = walInventory(stack.db, sql, signal);
+      const wal = walInventory(stack.db, sql);
       sql(markSql('BEGIN', marker));
       const wall = Date.now(), mono = performance.now();
       const before = readSample(sql, dbCpu, Date.now(), appCpu);
       const checkpoint = wal.start(before.lsn);
       opening = before;
-      client.release();
+      await client.release();
       const start = await client.start;
       before.target = start;
       appendFileSync(join(dir, 'samples.ndjson'), JSON.stringify(before) + '\n');
@@ -137,20 +148,16 @@ export async function measure(opt: {
       sql(markSql('END', marker));
       const log = stack.log();
       writeFileSync(join(dir, 'postgres.log'), log);
-      const maintenance = vacuumLog(log, marker, database, start, end);
-      const logCompleted = maintenance.vacuums.filter(v => v.end <= endSample.at).length;
-      if (logCompleted !== inside.autovacuum) throw new Error('autovacuum log and pg_stat counts do not agree at window boundary');
+      const maintenance = vacuumLog(log, marker, database, start, end, {start: before.at, end: endSample.at});
+      assert.equal(maintenance.completed, inside.autovacuum, 'autovacuum log and pg_stat counts do not agree at window boundary');
       const closingStart = sample(Date.now());
       const clock = performance.now();
       sql(`SELECT pg_stat_force_next_flush();\nVACUUM ${terms};`);
       const ms = performance.now() - clock;
       const closingEnd = sample(Date.now());
-      const close = delta(closingStart, closingEnd).counters;
-      assert.equal(close.vacuum, 1, 'closing VACUUM not reported by pg_stat_user_tables');
       const result: Result = {...window,
         accepted: traffic.accepted, dropped: traffic.dropped, p50: traffic.p50, p95: traffic.p95, p99: traffic.p99,
-        rowsPerSend, wal: inside.wal / inside.messages, amortizedWal: (inside.wal + close.wal) / inside.messages,
-        closingWal: close.wal,
+        rowsPerSend, ...windowWal(before, closingStart, closingEnd, inside, total.messages),
         io: Object.entries(inside).filter(([key]) => /^io\..*\.[rw]bytes$/.test(key)).reduce((sum, [, value]) => sum + value, 0) / inside.messages,
         cpu: inside.cpu / 1_000_000 / inside.messages, duty: maintenance.duty, indexScans: maintenance.indexScans,
         tail: residualTail(samples, start + (end - start) / 2, rowsPerSend),
@@ -161,8 +168,8 @@ export async function measure(opt: {
         visibilitySeries: samples.map(sample => tailSample(sample, rowsPerSend)), maintenance});
       checkWindow(result, duration);
       dump(dir, 'relation-wal.json', {
-        window: await wal.window(before.lsn, endSample.lsn, checkpoint, inside.messages, inside.terms),
-        closing: await wal.closing(closingStart.lsn, closingEnd.lsn, checkpoint.timeline),
+        window: wal.window(before.lsn, endSample.lsn, checkpoint, inside.messages, inside.terms),
+        closing: wal.closing(closingStart.lsn, closingEnd.lsn, checkpoint.timeline),
       });
       stack.releaseWal();
       return result;

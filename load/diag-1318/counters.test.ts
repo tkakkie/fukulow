@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { cgroupIo, delta, residualTail, sampleCoverage, type Sample } from './counters.ts';
-import { lsnBytes, windowRows } from './window.ts';
+import { lsnBytes, windowRows, windowWal } from './window.ts';
 
 const sample = (at: number, wal = 0): Sample => ({target: at, at, lsn: '0/1', resets: {wal: 'first'},
-  counters: {wal, messages: 10, terms: 100, autovacuum: 0}, pgIo: {read_bytes: wal, null: null},
+  counters: {wal, messages: 10, terms: 100, autovacuum: 0, vacuum: 0}, pgIo: {read_bytes: wal, null: null},
   visibility: {pages: 80, visible: 60, frozen: 20}, catalog: {pages: 60, visible: 60, frozen: 20, tuples: 600, sinceVacuum: 0}, progress: []});
 
 test('deltas require a readable monotone inventory and consistent reset epochs', () => {
@@ -45,4 +45,28 @@ test('tail uses only the second half and verifies the Send-to-counter reconcilia
   end.counters.terms += 2970;
   assert.equal(windowRows(before, end, end, 10).rowsPerSend, 297);
   assert.throws(() => windowRows(before, end, end, 11), /ACKs/);
+});
+
+test('amortized WAL includes the drain and vacuum wait and uses all committed Sends', () => {
+  const before = sample(0, 10);
+  const end = sample(10, 110);
+  const drained = sample(20, 140);
+  const closingStart = sample(30, 240);
+  const closingEnd = sample(40, 280);
+  end.counters.messages += 10;
+  end.counters.terms += 2970;
+  drained.counters.messages += 12;
+  drained.counters.terms += 3564;
+  for (const row of [closingStart, closingEnd]) {
+    row.counters.messages = drained.counters.messages;
+    row.counters.terms = drained.counters.terms;
+    row.counters.autovacuum = 1;
+  }
+  closingEnd.counters.vacuum = 1;
+  const {inside, total} = windowRows(before, end, drained, 12);
+  assert.deepEqual(windowWal(before, closingStart, closingEnd, inside, total.messages), {
+    wal: 10, amortizedWal: 22.5, closingWal: 40,
+  });
+  closingEnd.counters.autovacuum++;
+  assert.throws(() => windowWal(before, closingStart, closingEnd, inside, total.messages), /autovacuum overlapped closing VACUUM/);
 });

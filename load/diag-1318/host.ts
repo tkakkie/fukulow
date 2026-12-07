@@ -23,8 +23,9 @@ export function diskHeadroom(path: string, required: number) {
   return free;
 }
 
-export function startHost(output: string, requireClaim: boolean) {
-  const launch = requireClaim ? claim() : undefined;
+export function startHost(output: string) {
+  const launch = claim();
+  localDocker();
   const info = readDockerInfo();
   preflightHost(info, output);
   const before = bootSnapshot();
@@ -36,7 +37,7 @@ export function startHost(output: string, requireClaim: boolean) {
   writeFileSync(join(output, 'host.json'), JSON.stringify({launch, info, before, boot, record}, null, 2));
   return {
     check(allowed: string[], idle = true) {
-      if (launch) assert.deepEqual(claim(), launch, 'launcher claim changed');
+      assert.deepEqual(claim(), launch, 'launcher claim changed');
       assert.deepEqual(ubuntuHostProblems(localHost(output)), []);
       assert.equal(hostPlacement().problem, undefined);
       checkIdle(allowed, idle, loadavg()[2], command('ps', ['-Ao', 'pid=,command=']), docker('ps', '--no-trunc', '-q'), process.pid);

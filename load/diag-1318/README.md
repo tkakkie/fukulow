@@ -12,7 +12,8 @@ approved `--preflight-rate` and `--preflight-seconds`. `--rehearsal` allows the
 small export and attempts one Send on a qualified fixture. Both modes are
 **NOT EVIDENCE**.
 
-An approved timed launch needs the launcher claim and `--wal-budget-gb`.
+All Docker-backed modes need the Ubuntu launcher claim. Timed modes also need
+`--wal-budget-gb`.
 `--run` also needs `--stage-s REPORT`. Use `--rate 50` and `--rate 250` to
 split the approved sessions. Continue with `--resume WINDOWS_JSON
 --resume-sha256 SHA`. Only completed, cleaned sessions publish that file.
@@ -29,5 +30,5 @@ restore, including a 50 GB reserve. A clone copy at 100–500 MB/s takes about
 closing VACUUM are extra. The base exposure is 8 h and conditional D1b adds
 2 h 40 min of exposure.
 
-`node --test load/diag-1318/*.test.ts` and `load/node_modules/.bin/tsc -p load/diag-1318`
-run the new checks. The shared CI scripts are unchanged.
+`node --test load/diag-1318/*.test.ts` runs the targeted tests. The load CI
+test and type-check scripts include Stage W.

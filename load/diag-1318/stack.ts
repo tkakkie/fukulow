@@ -39,12 +39,12 @@ export function validateSettings(raw: string) {
 }
 
 export async function createStack(resources: ReturnType<typeof ownership>, fixture: Awaited<ReturnType<typeof fixtureInput>>,
-  appImage: string, verify: (id: string, role: 'server' | 'client') => void, requiredBytes: number, signal: AbortSignal, placed: boolean) {
+  appImage: string, verify: (id: string, role: 'server' | 'client') => void, requiredBytes: number, signal: AbortSignal, publishApp: boolean) {
   const network = await resources.create('network', ['fukulow-1318-stage-w']);
   const password = randomUUID();
   const appPassword = randomUUID();
   const db = await resources.create('container', ['--pull', 'never', '--network', network, '--network-alias', 'db',
-    ...(placed ? containerCpuArgs('server') : []), '-e', 'POSTGRES_USER=fukulow', '-e', 'POSTGRES_DB=postgres',
+    ...containerCpuArgs('server'), '-e', 'POSTGRES_USER=fukulow', '-e', 'POSTGRES_DB=postgres',
     '-e', `POSTGRES_PASSWORD=${password}`, dbImage, ...settings.flatMap(setting => ['-c', setting])]);
   docker('start', db);
   const sql = (database: string, query: string) => command('docker',
@@ -100,8 +100,8 @@ export async function createStack(resources: ReturnType<typeof ownership>, fixtu
     releaseWal() { admin(`SELECT pg_drop_replication_slot('${termSlot}');`); },
     async startApp(database: string) {
       const app = await resources.create('container', ['--pull', 'never', '--network', network, '--network-alias', 'app',
-        ...(placed ? containerCpuArgs('server') : []), '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
-        ...(placed ? [] : ['-p', '127.0.0.1::8080']), '-e', `DATABASE_URL=postgres://fukulow_app:${appPassword}@db:5432/${database}`,
+        ...containerCpuArgs('server'), '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
+        ...(publishApp ? ['-p', '127.0.0.1::8080'] : []), '-e', `DATABASE_URL=postgres://fukulow_app:${appPassword}@db:5432/${database}`,
         '-e', 'FUKULOW_ADDR=0.0.0.0:8080', '-e', `FUKULOW_SETUP_TOKEN=${randomUUID()}`,
         '-e', 'FUKULOW_SEND_BURST=1000000', '-e', 'FUKULOW_SEND_REFILL_PER_SECOND=1000000', appImage]);
       docker('start', app);

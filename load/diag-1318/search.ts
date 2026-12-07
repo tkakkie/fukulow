@@ -24,6 +24,12 @@ export function loadStageS(path: string) {
   return cells;
 }
 
+function riskAt(levels: Point[], tail: number): Risk | undefined {
+  const high = levels.findIndex(point => point.tail >= tail);
+  const upper = levels[high];
+  if (upper.tail === tail || upper.risk === levels[high - 1]?.risk) return upper.risk;
+}
+
 export function searchGain(cell: Cell, from: number, to: number): Gain {
   const left = interpolateGain(cell.levels, from), right = interpolateGain(cell.levels, to);
   if (left === 'NOT DECIDABLE' || right === 'NOT DECIDABLE') return 'NOT DECIDABLE';
@@ -32,11 +38,11 @@ export function searchGain(cell: Cell, from: number, to: number): Gain {
     coldMs: gain.coldMs === null || zero.coldMs === null ? null : gain.coldMs + zero.coldMs,
     warmMs: gain.warmMs === null || zero.warmMs === null ? null : gain.warmMs + zero.warmMs,
   });
-  const a = cell.levels.find(p => p.tail === from), b = cell.levels.find(p => p.tail === to);
-  const result = materialGain({...timing(left), risk: a && b ? a.risk : 'SAFE'},
-    {...timing(right), risk: a && b ? b.risk : 'SAFE'}).result;
-  // Stage S supplies observed risk classes, but no rule for classifying interpolated tails.
-  const unknownTransition = from !== to && a?.risk !== 'SAFE' && (b === undefined || b.risk === 'SAFE') && (!a || !b);
+  const a = riskAt(cell.levels, from), b = riskAt(cell.levels, to);
+  // Evaluate a risk change only when both classes are known.
+  const result = materialGain({...timing(left), risk: a ?? 'SAFE'},
+    {...timing(right), risk: b ?? 'AT RISK'}).result;
+  const unknownTransition = from !== to && a !== 'SAFE' && (b === undefined || b === 'SAFE') && (!a || !b);
   if (result === 'NOT MATERIAL' && unknownTransition) return 'NOT DECIDABLE';
   return result;
 }

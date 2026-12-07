@@ -6,7 +6,7 @@ import { parseArgs } from 'node:util';
 import { command, docker } from '../slice5/stack.ts';
 import { writeBodies } from './bodies.ts';
 import { expectedDatabaseBytes, fixtureInput } from './fixture.ts';
-import { diskHeadroom, localDocker, startHost } from './host.ts';
+import { diskHeadroom, startHost } from './host.ts';
 import { compare, decide, type Result } from './judge.ts';
 import { ownership, refuseLeftovers } from './ownership.ts';
 import { arms, channelCount, drainSeconds, limits, rates, sampleSeconds, schedule, seconds, seed,
@@ -39,41 +39,43 @@ export function checkPlan() {
     stageS: {sha256: stageSHash, tails: [0, 3000, 18000, 116000]},
     gates: ['Send-capable W1 artifact', 'Ubuntu #796', 'launcher HOST-BUSY', 'separate run approval'],
     sourceDatabaseBytes: expectedDatabaseBytes,
-    ambiguity: ['risk class at interpolated tails', 'selection if rates disagree', 'full-size preflight rate and duration']};
+    ambiguity: ['selection if rates disagree', 'full-size preflight rate and duration']};
 }
 
 async function main(args: string[]) {
   const opt = options(args);
   const stageS = opt['stage-s'] ? loadStageS(opt['stage-s']) : undefined;
-  if (opt.mode === 'check') {
+  const {mode} = opt;
+  if (mode === 'check') {
     console.log(JSON.stringify({...checkPlan(), stageSVerified: !!stageS}, null, 2));
     return;
   }
-  const rehearsal = opt.mode === 'rehearsal';
-  const formal = opt.mode === 'run';
-  const preflightRate = Number(opt['preflight-rate']);
-  const preflightSeconds = Number(opt['preflight-seconds']);
-  const load = formal || opt['preflight-rate'] !== undefined || opt['preflight-seconds'] !== undefined;
-  assert.ok(!formal || stageS, '--run requires the pinned --stage-s report');
+  let preflight: {rate: 50 | 250; duration: number} | undefined;
+  if (opt['preflight-rate'] !== undefined || opt['preflight-seconds'] !== undefined) {
+    assert.equal(mode, 'preflight', 'preflight settings are for --preflight');
+    const rate = Number(opt['preflight-rate']), duration = Number(opt['preflight-seconds']);
+    assert.ok((rate === 50 || rate === 250) && Number.isSafeInteger(duration) && duration >= sampleSeconds &&
+      duration < seconds[rate] && duration % sampleSeconds === 0,
+    'full-size timed preflight needs the approved rate and duration (10 s grid)');
+    preflight = {rate, duration};
+  }
+  assert.ok(mode !== 'run' || stageS, '--run requires the pinned --stage-s report');
   const rate = opt.rate === undefined ? undefined : Number(opt.rate);
-  assert.ok(rate === undefined || (formal && (rate === 50 || rate === 250)), '--rate is only for --run at 50 or 250');
-  assert.ok(!opt.resume && !opt['resume-sha256'] || (formal && opt.resume && opt['resume-sha256']),
+  assert.ok(rate === undefined || (mode === 'run' && (rate === 50 || rate === 250)), '--rate is only for --run at 50 or 250');
+  assert.ok(!opt.resume && !opt['resume-sha256'] || (mode === 'run' && opt.resume && opt['resume-sha256']),
     '--resume and --resume-sha256 are paired --run options');
   assert.ok(opt.out && opt.fixture && opt['fixture-sha256'] && opt['app-image'], 'missing --out, --fixture, --fixture-sha256 or --app-image');
   assert.match(opt['app-image'], appPin, 'use an immutable app image ID');
-  assert.ok(!load || formal || (!rehearsal && (preflightRate === 50 || preflightRate === 250) &&
-    Number.isSafeInteger(preflightSeconds) && preflightSeconds >= sampleSeconds && preflightSeconds < seconds[preflightRate] &&
-    preflightSeconds % sampleSeconds === 0), 'full-size timed preflight needs the approved rate and duration (10 s grid)');
-  assert.ok(!formal || (!opt['preflight-rate'] && !opt['preflight-seconds']), 'preflight settings are for --preflight');
-  const walBudget = load ? 1_000_000_000 * Number(opt['wal-budget-gb']) : 0;
-  assert.ok(Number.isSafeInteger(walBudget) && (!load || walBudget > 0), 'timed modes need a positive --wal-budget-gb');
+  let walBudget = 0;
+  if (mode === 'run' || preflight) {
+    walBudget = 1_000_000_000 * Number(opt['wal-budget-gb']);
+    assert.ok(Number.isSafeInteger(walBudget) && walBudget > 0, 'timed modes need a positive --wal-budget-gb');
+  }
 
-  localDocker();
-  refuseLeftovers();
   const out = resolve(opt.out);
   mkdirSync(out, {mode: 0o700});
   const save = (name: string, data: unknown) => writeFileSync(join(out, name), JSON.stringify(data, null, 2) + '\n');
-  const label = formal ? 'DIAGNOSTIC' : 'NOT EVIDENCE';
+  const label = mode === 'run' ? 'DIAGNOSTIC' : 'NOT EVIDENCE';
   save('plan.json', {...checkPlan(), label});
   const controller = new AbortController();
   const interrupt = (signal: NodeJS.Signals) => controller.abort(new Error(`interrupted by ${signal}`));
@@ -81,32 +83,35 @@ async function main(args: string[]) {
   process.on('SIGINT', interrupt);
   let resources: ReturnType<typeof ownership> | undefined;
   try {
-    const host = rehearsal ? undefined : startHost(out, formal || load);
-    host?.check([]);
+    const host = startHost(out);
+    refuseLeftovers();
+    host.check([]);
+    const rehearsal = mode === 'rehearsal';
     const fixture = await fixtureInput(opt.fixture, opt['fixture-sha256'], rehearsal);
     assert.equal(docker('image', 'inspect', '--format', '{{index .Config.Labels "org.opencontainers.image.revision"}}',
       opt['app-image']), fixture.commit, 'app image revision does not match the fixture');
     const binding = {revision: command('git', ['rev-parse', 'HEAD']), image: opt['app-image'], fixture: fixture.sha256, stageS: stageSHash};
     const windows: Result[] = opt.resume ? sessionInput(opt.resume, opt['resume-sha256']!, binding) : [];
-    if (formal) selectRate(pending(windows).left, rate);
-    const required = Math.ceil(2.5 * fixture.bytes + 50_000_000_000 + walBudget);
-    if (host) diskHeadroom(host.dockerRoot, required);
+    if (mode === 'run') selectRate(pending(windows).left, rate);
+    const required = rehearsal ? 0 : Math.ceil(2.5 * fixture.bytes + 50_000_000_000 + walBudget);
+    diskHeadroom(host.dockerRoot, required);
     save('inputs.json', {app: opt['app-image'], fixture, stageS: opt['stage-s'], stageSHash, walBudget, required});
     resources = ownership();
-    const verify = host?.verify ?? (() => {});
-    const stack = await createStack(resources, fixture, opt['app-image'], verify, rehearsal ? 0 : required, controller.signal, !rehearsal);
+    const {verify} = host;
+    const stack = await createStack(resources, fixture, opt['app-image'], verify, required, controller.signal, rehearsal);
     const nextDir = (name: string) => {
       const dir = join(out, name);
       mkdirSync(dir, {mode: 0o700});
       return dir;
     };
     const common = {stack, organization: fixture.organization, signal: controller.signal, walBudget, verify,
-      resources, requireIdle: (ids: string[]) => host?.check(ids)};
+      resources, requireIdle: (ids: string[]) => host.check(ids)};
     let summary: unknown;
     let report: unknown;
     let checkpoint: {binding: typeof binding; windows: Result[]} | undefined;
-    if (!load) {
+    if (mode !== 'run' && !preflight) {
       for (const arm of rehearsal ? ['D0'] as const : ['D0', 'D1a', 'D2'] as const) {
+        host.check([stack.db]);
         const dir = nextDir(arm);
         await onClone({...common, dir, arm, reserve: rehearsal ? 0 : undefined}, async (app, sql, _database, token, channels) => {
           if (!rehearsal) return;
@@ -127,7 +132,6 @@ async function main(args: string[]) {
       }
       summary = {label, status: 'setup completed'};
     } else {
-      assert.ok(host);
       docker('image', 'inspect', k6Image);
       const bodies = await writeBodies(out);
       save('bodies-meta.json', bodies);
@@ -136,9 +140,8 @@ async function main(args: string[]) {
         const dir = nextDir(`W-${window.rate}-${window.arm}-${window.repeat}`);
         windows.push(await measure({...common, dir, bodies: bodies.file, window, duration}));
       };
-      if (!formal) {
-        assert.ok(preflightRate === 50 || preflightRate === 250);
-        for (const arm of ['D0', 'D1a', 'D2'] as const) await execute({rate: preflightRate, arm, repeat: 1}, preflightSeconds);
+      if (preflight) {
+        for (const arm of ['D0', 'D1a', 'D2'] as const) await execute({rate: preflight.rate, arm, repeat: 1}, preflight.duration);
         summary = {label, status: 'timed preflight completed'};
       } else {
         assert.ok(stageS);

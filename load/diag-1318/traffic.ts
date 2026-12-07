@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { containerCpuArgs } from '../harness-core/frequency-container-args.ts';
 import { docker } from '../slice5/stack.ts';
@@ -32,11 +33,15 @@ export async function prepareTraffic(resources: ReturnType<typeof ownership>, ne
   const {token, ...spec} = input;
   writeFileSync(join(dir, 'send.json'), JSON.stringify(spec), {flag: 'wx', mode: 0o600});
   const gate = join(dir, 'start');
+  const address = '127.0.0.1';
+  const port = '6565';
   const id = await resources.create('container', ['--pull', 'never', '--network', network, ...containerCpuArgs('client'),
     '--mount', `type=bind,source=${root},target=/work,readonly`, '--mount', `type=bind,source=${dir},target=/inputs,readonly`,
     '--mount', `type=bind,source=${bodies},target=/inputs/bodies.json,readonly`,
-    '--user', `${process.getuid!()}:${process.getgid!()}`, '-e', `STAGE_W_TOKEN=${token}`, '--entrypoint', '/bin/sh',
-    k6Image, '-c', 'while [ ! -f /inputs/start ]; do sleep 0.05; done; exec k6 run --quiet --log-format raw --log-output stdout /work/load/diag-1318/send-k6.ts']);
+    '--user', `${process.getuid!()}:${process.getgid!()}`, '-e', `STAGE_W_TOKEN=${token}`, '-p', `${address}::${port}`, '--entrypoint', '/bin/sh',
+    k6Image, '-c', 'while [ ! -f /inputs/start ]; do sleep 0.05; done; exec k6 "$@"', 'k6',
+    'run', '--paused', '--address', `0.0.0.0:${port}`, '--quiet', '--log-format', 'raw', '--log-output', 'stdout',
+    '/work/load/diag-1318/send-k6.ts']);
   let output = '', starts = 0;
   const child = spawn('docker', ['start', '--attach', id], {signal, stdio: ['ignore', 'pipe', 'inherit']});
   let begin!: (start: number) => void;
@@ -64,9 +69,45 @@ export async function prepareTraffic(resources: ReturnType<typeof ownership>, ne
     signal.throwIfAborted();
     if (docker('inspect', '--format', '{{.State.Running}}', id) === 'true') {
       verify(id, 'client');
-      return {id, start, result, release: () => writeFileSync(gate, '', {flag: 'wx'})};
+      const endpoint = docker('port', id, port + '/tcp');
+      assert.match(endpoint, /^127\.0\.0\.1:\d+$/, 'unreadable k6 control port');
+      const url = `http://${endpoint}/v1/status`;
+      writeFileSync(gate, '', {flag: 'wx'});
+      const initSignal = AbortSignal.any([signal, AbortSignal.timeout(120_000)]);
+      await Promise.race([waitForK6(url, initSignal), result.then(() => {
+        throw new Error('k6 exited before the window was released');
+      })]);
+      return {id, start, result, async release() {
+        const res = await fetch(url, {
+          method: 'PATCH', signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({data: {type: 'status', id: 'default', attributes: {paused: false}}}),
+        });
+        assert.ok(res.ok && (await k6Status(res)).paused === false, 'k6 did not resume');
+      }};
     }
-    await new Promise(done => setTimeout(done, 50));
+    await sleep(50, undefined, {signal});
   }
   throw new Error('k6 placement gate failed');
+}
+
+async function k6Status(response: Response) {
+  const body = await response.json() as {data: {attributes: {
+    status: number; paused: boolean; running: boolean; stopped: boolean;
+  }}};
+  return body.data.attributes;
+}
+
+export async function waitForK6(url: string, signal: AbortSignal, request = fetch) {
+  for (;;) {
+    signal.throwIfAborted();
+    const res = await request(url, {signal: AbortSignal.any([signal, AbortSignal.timeout(1_000)])}).catch(() => undefined);
+    if (res?.ok) {
+      const status = await k6Status(res);
+      // k6 2.4.0 exposes the API before Init. Status 4 is PausedBeforeRun, after VUs and executors initialize.
+      assert.ok(status.paused === true && status.running === false && status.stopped === false, 'k6 left the startup gate');
+      if (status.status === 4) return;
+    }
+    await sleep(100, undefined, {signal});
+  }
 }

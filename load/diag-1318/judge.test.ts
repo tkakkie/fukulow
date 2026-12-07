@@ -43,6 +43,7 @@ test('validity requires every window, finite values, D0 throughput and bounded r
   assert.throws(() => compare(windows.slice(1), false), /missing/);
   assert.throws(() => compare(windows.toReversed(), false), /out-of-order/);
   assert.doesNotThrow(() => checkWindow({...baseline, accepted: offered * 0.99, rowsPerSend: 297 * 1.1}));
+  assert.doesNotThrow(() => checkWindow({...baseline, amortizedWal: 99.99}));
   assert.throws(() => checkWindow({...baseline, accepted: offered * 0.99 - 1}), /D0/);
   assert.throws(() => checkWindow({...baseline, rowsPerSend: 267}), /rows per Send/);
   assert.throws(() => checkWindow({...baseline, rowsPerSend: 327}), /rows per Send/);
@@ -62,16 +63,22 @@ function stageS(cold: number[]) {
 test('R2, R3, and adoption use all required rates and refuse out-of-range gains', () => {
   const windows = schedule().map(row);
   assert.equal(decide(compare(windows, false), stageS([100, 100, 100, 300])).recommendation, 'R2');
+  const interpolated = windows.map(w => w.arm === 'D0' ? {...w, tail: 16_500} : w);
+  assert.equal(decide(compare(interpolated, false), stageS([100, 100, 120, 300])).recommendation, 'R2');
   const expensive = windows.map(w => w.arm !== 'D0' ? {...w, wal: 190, amortizedWal: 200} : w);
   const gain = stageS([100, 120, 200, 400]);
   assert.equal(decide(compare(expensive, false), gain).recommendation, 'R3');
-  assert.equal(decide(compare(windows, false), gain).recommendation, 'NOT DECIDABLE'); // no tail reduction
+  assert.equal(decide(compare(windows, false), gain).recommendation, 'DO NOT ADOPT'); // no tail reduction
   const reduced = windows.map(w => w.arm === 'D1a' ? {...w, tail: 3000} : w);
   assert.equal(decide(compare(reduced, false), gain).recommendation, 'D1a');
   const oneRate = reduced.map(w => w.rate === 250 && w.arm === 'D1a' ? {...w, tail: 18_000} : w);
-  assert.equal(decide(compare(oneRate, false), gain).recommendation, 'NOT DECIDABLE');
+  assert.equal(decide(compare(oneRate, false), gain).recommendation, 'DO NOT ADOPT');
   const outside = reduced.map(w => w.arm === 'D0' ? {...w, tail: 116_001} : w);
   assert.equal(decide(compare(outside, false), gain).recommendation, 'NOT DECIDABLE');
+  const outsideOneRate = reduced.map(w => w.rate === 250 && w.arm === 'D0' ? {...w, tail: 116_001} : w);
+  assert.equal(decide(compare(outsideOneRate, false), gain).recommendation, 'NOT DECIDABLE');
+  const weakerGain = reduced.map(w => w.rate === 250 && w.arm === 'D0' ? {...w, tail: 9_000} : w);
+  assert.equal(decide(compare(weakerGain, false), gain).recommendation, 'DO NOT ADOPT');
 });
 
 test('choice uses lowest WAL, 2% simplicity and D2 closing WAL; conflicting rate winners stay unresolved', () => {

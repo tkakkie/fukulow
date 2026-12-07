@@ -19,7 +19,7 @@ export function checkWindow(row: Result, duration = seconds[row.rate] as number)
   const offered = row.rate * duration;
   assert.ok(Number.isSafeInteger(row.accepted) && Number.isSafeInteger(row.dropped) &&
     row.accepted > 0 && row.accepted + row.dropped <= offered &&
-    row.p50 <= row.p95 && row.p95 <= row.p99 && row.wal > 0 && row.amortizedWal >= row.wal &&
+    row.p50 <= row.p95 && row.p95 <= row.p99 && row.wal > 0 && row.amortizedWal > 0 &&
     row.io > 0 && row.cpu > 0 && row.duty <= 1 && Array.isArray(row.indexScans) &&
     row.indexScans.every(value => Number.isSafeInteger(value) && value >= 0), 'invalid window metrics');
   assert.ok(row.rowsPerSend >= targetTerms * (1 - termsTolerance) && row.rowsPerSend <= targetTerms * (1 + termsTolerance), 'rows per Send outside 297 ± 10%');
@@ -113,8 +113,10 @@ export function decide(comparison: Comparison, stageS: ReturnType<typeof loadSta
     });
     return {recommendation: 'R3', defaultGain, gains, lowestWalWithGain};
   }
-  const eligible = passing.filter(row => row.rates.every(rate => rate.halved) &&
-    row.rates.some(rate => rate.anchors.some(anchor => anchor.gain === 'MATERIAL'))).map(row => row.arm);
-  const winner = eligible.length ? choose(comparison, eligible) : 'NOT DECIDABLE';
+  const eligible = passing.filter(row => row.rates.every(rate =>
+    rate.halved && rate.anchors.some(anchor => anchor.gain === 'MATERIAL'))).map(row => row.arm);
+  const unresolved = passing.some(row => row.rates.every(rate =>
+    rate.halved && rate.anchors.some(anchor => anchor.gain !== 'NOT MATERIAL')));
+  const winner = eligible.length ? choose(comparison, eligible) : unresolved ? 'NOT DECIDABLE' : 'DO NOT ADOPT';
   return {recommendation: winner, eligible, defaultGain, gains};
 }
