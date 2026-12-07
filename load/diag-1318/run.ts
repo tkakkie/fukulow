@@ -105,7 +105,7 @@ async function main(args: string[]) {
       // Prevent new template clients while the app probe uses a disposable clone.
       source.admin(`ALTER DATABASE ${template} ALLOW_CONNECTIONS false;`);
       const search = await qualify(source, probe, controller.signal, fixture, geometry, facts => save('search-comparability.json', facts));
-      const manifest = await capture(out, source, resources, fixture, app, revision, geometry, search);
+      const manifest = await capture(out, source, resources, fixture, app, revision, geometry, search, controller.signal);
       await resources.close();
       resources = ownership(checkClaim);
       const restored = await createStack(resources, out, app, verify, 0, controller.signal, false);

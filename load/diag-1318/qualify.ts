@@ -24,10 +24,10 @@ export async function qualify(stack: Parameters<typeof onClone>[0]['stack'], dir
     const stageSTail = termProfile(sql, `SELECT i AS message_id, term
       FROM generate_series(${churnLast + 1}, ${churnLast + size.churnBatchSize}) i
       CROSS JOIN LATERAL fukulow_search_terms(repro_body(5000000 + i)) term`);
-    const visibility = "NOT (pg_visibility_map('public.message_search_terms'::regclass, (t.ctid::text::point)[0]::bigint)).all_visible";
+    // Preparation verified that the clone's nonvisible pages start at geometry.visible.
     const tail = termProfile(sql, `SELECT t.message_id, t.term FROM message_search_terms t
-      WHERE t.ctid >= '(${geometry.visible},0)'::tid AND ${visibility}`);
-    save({index, anchors, tail, stageSTail});
+      WHERE t.ctid >= '(${geometry.visible},0)'::tid`);
+    save({index, lookupBytes, anchors, tail, stageSTail});
     const {file} = await writeBodies(dir, small ? 1 : 1_000);
     const bodies: string[] = JSON.parse(readFileSync(file, 'utf8'));
     const address = docker('port', app, '8080/tcp');
@@ -44,6 +44,7 @@ export async function qualify(stack: Parameters<typeof onClone>[0]['stack'], dir
       await response.body?.cancel();
     }
     const sent = `SELECT id, body FROM messages WHERE organization_id='${organization}' AND client_message_id IN (${ids.map(literal).join(',')})`;
+    const visibility = "NOT (pg_visibility_map('public.message_search_terms'::regclass, (t.ctid::text::point)[0]::bigint)).all_visible";
     const appTerms = termProfile(sql, `SELECT t.message_id, t.term FROM message_search_terms t JOIN (${sent}) m ON m.id=t.message_id
       WHERE t.organization_id='${organization}' AND t.ctid >= '(${geometry.heapPages - 1},0)'::tid AND ${visibility}`);
     const oracle = termProfile(sql, `SELECT m.id AS message_id, term FROM (${sent}) m CROSS JOIN LATERAL fukulow_search_terms(m.body) term`);

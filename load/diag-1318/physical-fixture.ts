@@ -3,13 +3,14 @@ import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { closeSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { preserveSnapshot, snapshotFile, stageSnapshot } from '../search-engines/d3r/snapshot.ts';
+import { snapshotFile, stageSnapshot } from '../search-engines/d3r/snapshot.ts';
 import { command } from '../slice5/stack.ts';
 import { uuid, type fixtureInput } from './fixture.ts';
 import { type Geometry, checkGeometry, geometrySql } from './geometry.ts';
 import { type SearchEvidence, checkSearchEvidence } from './comparability.ts';
 import { stageSHash } from './plan.ts';
 import { restoreList } from './prepare.ts';
+import { preserveSnapshot } from './snapshot-backup.ts';
 import { dbImage, template, type createStack } from './stack.ts';
 import type { ownership } from './ownership.ts';
 
@@ -58,13 +59,14 @@ export function readGeometry(stack: Pick<Stack, 'sql'>, database: string, small:
 }
 
 export async function capture(out: string, stack: Stack, resources: Owner, fixture: Awaited<ReturnType<typeof fixtureInput>>,
-  appImage: string, revision: string, geometry: Geometry, search: SearchEvidence): Promise<Manifest> {
+  appImage: string, revision: string, geometry: Geometry, search: SearchEvidence, signal: AbortSignal): Promise<Manifest> {
+  signal.throwIfAborted();
   resources.assertOwned('container', stack.db);
   stack.admin(`ALTER DATABASE ${template} ALLOW_CONNECTIONS false;
     ALTER ROLE fukulow_app PASSWORD NULL;
     ALTER ROLE fukulow PASSWORD NULL;
     CHECKPOINT;`);
-  const snapshot = await preserveSnapshot(stack.db, out, systemIdentifier(stack));
+  const snapshot = await preserveSnapshot(stack.db, out, systemIdentifier(stack), signal);
   return {version: 1, dbImage, appImage, revision, sourceRevision: fixture.commit, sourceSha256: fixture.sha256,
     stageSHash, small: fixture.small, organization: fixture.organization, bytes: stack.bytes, geometry, search, snapshot};
 }

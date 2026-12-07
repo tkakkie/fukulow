@@ -14,7 +14,7 @@ import { snapshotIdentity } from '../search-engines/d3r/snapshot.ts';
 import { sendChannels } from './fixture.ts';
 import { checkZonePlacement } from './geometry.ts';
 import { capture, readGeometry, restoreData, verifyRestored } from './physical-fixture.ts';
-import { prepareData } from './prepare.ts';
+import { churnId, prepareData, zones } from './prepare.ts';
 import { qualify } from './qualify.ts';
 import { ownership } from './ownership.ts';
 import { assertRestoredCluster, createStack, template } from './stack.ts';
@@ -53,6 +53,7 @@ test('small PG18 W1 restores through real migrations, sends, and preserves three
     const searchIdentity = (run: (q: string) => string) => run(`SELECT md5(string_agg(
       (organization_id, channel_id, id, created_at, body, deleted)::text, '' ORDER BY created_at DESC, id DESC)) FROM messages;`);
     const identity = searchIdentity(sql);
+    const ties = sql("SELECT string_agg(quote_literal(id), ',') FROM messages WHERE seq > 100000;");
     await owner.close();
 
     owner = ownership(claim);
@@ -70,11 +71,22 @@ test('small PG18 W1 restores through real migrations, sends, and preserves three
     assert.ok(Object.values(anchors).every(counter => counter.selection > 0));
     const geometry = readGeometry(prepared, template, true, () => {});
     checkZonePlacement(prep, geometry, () => {});
+    const {middleFirst, tailFirst, churnLast} = zones(size);
+    assert.equal(prep(`SELECT count(*) FROM (
+      SELECT t.ctid, lag(t.ctid) OVER (ORDER BY CASE
+        WHEN m.id IN (${ties}) THEN 3
+        WHEN m.id >= '${churnId(tailFirst)}' AND m.id <= '${churnId(churnLast)}' THEN 3
+        WHEN m.id >= '${churnId(middleFirst)}' AND m.id < '${churnId(tailFirst)}' THEN 2
+        ELSE 1 END,
+        t.created_at, t.message_id, t.organization_id, t.term COLLATE pg_catalog."C") AS previous
+      FROM message_search_terms t JOIN messages m
+        ON (m.organization_id, m.id) = (t.organization_id, t.message_id)
+    ) ordered WHERE ctid <= previous;`), '0');
     prepared.admin(`ALTER DATABASE ${template} ALLOW_CONNECTIONS false;`);
     const probe = join(out, 'probe');
     mkdirSync(probe);
     const search = await qualify(prepared, probe, signal, fixture, geometry, () => {});
-    const manifest = await capture(out, prepared, owner, fixture, image!, fixture.commit, geometry, search);
+    const manifest = await capture(out, prepared, owner, fixture, image!, fixture.commit, geometry, search, signal);
     await owner.close();
 
     owner = ownership(claim);
