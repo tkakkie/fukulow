@@ -42,14 +42,33 @@ test('preflight failure aborts before build, seeding or timing and cleans all ho
   });
 });
 
+test('Ubuntu releases HOST-BUSY when the output cannot be created before host setup',async t=>{
+  const path=temporary(t),output=path+'/output',marker=path+'/runs/HOST-BUSY';
+  writeFileSync(output,'Existing file');
+  const config:Config={app:'app',db:'db',generator:'generator',target:'local',sha:testImage.revision,
+    output,scenario:'smoke',attempts:1,mode:'smoke'};
+  const unregistered:string[]=[];
+  const runtime:Runtime={on:()=>{},off:signal=>{unregistered.push(signal);},transfer:async()=>assert.fail('unexpected transfer'),
+    readUbuntuMachine:()=>'a'.repeat(64),startSpace:{platform:'linux',freeBytes:()=>400*GiB},
+    exec:async ({program,args})=>{
+      if(program==='git')return {code:0,stdout:path+'/.git'};
+      if(program==='docker' && args[0]==='context')return {code:0,stdout:'unix:///run/docker.sock'};
+      assert.fail('Host setup and cleanup must not run');
+    }};
+  await assert.rejects(run(config,runtime),{code:'EEXIST',syscall:'mkdir',path:output});
+  assert.equal(existsSync(marker),false);
+  assert.deepEqual(unregistered,['SIGINT','SIGTERM']);
+});
+
 test('Ubuntu logs preflight and placement failures as infrastructure failures before seeding',async t=>{
   const path=temporary(t),machine='a'.repeat(64);
   const baseline={revision:'b'.repeat(40),imageId:'sha256:'+'2'.repeat(64)};
   const patch=createHash('sha256').update(readFileSync(checkout+'/load/pool-overhead-baseline.patch')).digest('hex');
-  for(const [i,[op,errorClass,message]] of ([
-    ['preflight','UbuntuPreflightError','Ubuntu preflight needs readable kernel entries in the system journal as the measurement user without sudo'],
-    ['preflight','UbuntuPreflightError','Generator CPU caps total 11 (11 × 1), exceeding the 6 #796 client CPUs'],
-    ['app','PlacementError','INVALID placement for caddy: container cgroup or process cpuset mismatch'],
+  const placementFailure='INVALID placement for caddy: container cgroup or process cpuset mismatch';
+  for(const [i,[op,errorClass,message,cleanupFails]] of ([
+    ['preflight','UbuntuPreflightError','Ubuntu preflight needs readable kernel entries in the system journal as the measurement user without sudo',false],
+    ['app','PlacementError',placementFailure,false],
+    ['app','PlacementError',placementFailure,true],
   ] as const).entries()) {
     const config:Config={app:'app',db:'db',generator:'generator',target:'local',sha:testImage.revision,
       output:`${path}/output-${i}`,scenario:'pool-overhead',attempts:3,mode:'formal',
@@ -76,6 +95,7 @@ test('Ubuntu logs preflight and placement failures as infrastructure failures be
         if(text.includes('umask 077'))mkdirSync(roleRoot+'/harness',{recursive:true});
         const operation=/'([a-z-]+)' \d+ \d+/.exec(text)?.[1];
         if(operation)events.push(operation);
+        if(operation==='cleanup' && cleanupFails)return {code:1,stdout:''};
         if(operation===op) {
           writeFileSync(log!,JSON.stringify({event:'worker-failure',step:op,errorClass,message})+'\n');
           return {code:1,stdout:''};
@@ -88,7 +108,9 @@ test('Ubuntu logs preflight and placement failures as infrastructure failures be
     assert.deepEqual([summary.status,summary.infrastructureFailure,summary.reason],['NOT EVALUATED',true,message]);
     assert.ok(events.includes(op));
     assert.ok(!events.some(event=>['seed','observe','generators','reduce'].includes(event)));
-    assert.ok(!existsSync(path+'/runs/HOST-BUSY'));
+    assert.equal(existsSync(path+'/runs/HOST-BUSY'),cleanupFails);
+    assert.deepEqual(JSON.parse(readFileSync(config.output+'/cleanup.json','utf8')).map((row:{ok:boolean})=>row.ok),
+      Array(3).fill(!cleanupFails));
   }
 });
 test('remote IPv4 app HostName is rejected before uploading the harness',async t=>{

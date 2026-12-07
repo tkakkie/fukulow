@@ -61,12 +61,16 @@ export async function restoreSpace(root:string,id:string,image:string,attempt:nu
       // Like the copy, this runs with PostgreSQL stopped and before timing.
       const name=`${id}-space-${attempt}`;
       const docker=(args:string[])=>probe(args,signal);
+      let sampled=false;
       try {
         output=await runUbuntuContainer({...ubuntu,name,role:'server',options,image,command:['stat',...argv],docker,attach:docker});
+        sampled=true;
       } finally {
-        const cleanup=AbortSignal.timeout(5000);
-        const existing=await probe(['ps','-aq','--filter',`name=^/${name}$`],cleanup);
-        if(existing.trim())await probe(['rm','-f',name],cleanup);
+        try {
+          const cleanup=AbortSignal.timeout(5000);
+          const existing=await probe(['ps','-aq','--filter',`name=^/${name}$`],cleanup);
+          if(existing.trim())await probe(['rm','-f',name],cleanup);
+        } catch(error) { if(sampled)throw error; }
       }
     } else output=await probe(['run','--rm','--pull=never',...options,'--entrypoint','stat',image,...argv],signal);
     const [dataStat,snapshotStat]=output.trimEnd().split('\n');

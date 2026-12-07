@@ -80,6 +80,7 @@ function createRunControl(config: Config, runtime: Runtime, plan: RunPlan, id: s
     seedInstrumentation: undefined as FormalSeedInstrumentation | undefined,
     infrastructureFailure: false,
     statusWriteFailed: false,
+    hostSetupStarted: false,
   };
   const start=new Date().toISOString();
   const status = () => {
@@ -137,6 +138,7 @@ function createRunControl(config: Config, runtime: Runtime, plan: RunPlan, id: s
   };
   let cleanupPromise:Promise<void>|undefined;
   const cleanup=()=>cleanupPromise ??= (async()=>{
+    if(plan.ubuntu && !progress.hostSetupStarted)return;
     progress.phase='cleanup';status();
     if(!diagnostic)await saveRunDbLog();
     // Local roles share one daemon: cleanup is sequential to avoid racing the
@@ -178,7 +180,7 @@ function createRunControl(config: Config, runtime: Runtime, plan: RunPlan, id: s
     try {
       if(progress.outcome!=='setup-failure')await cleanup();
     } catch (error) {
-      progress.lastError='Remote cleanup incomplete';
+      if(!plan.ubuntu || !progress.lastError)progress.lastError='Remote cleanup incomplete';
       throw error;
     } finally {
       clearInterval(heartbeat);
@@ -236,6 +238,8 @@ async function preflight(control: RunControl) {
   chmodSync(`${config.output}/harness.tgz`,0o600);
   for(const [index,host] of hosts.entries()) {
     checkpoint();
+    // A failed invocation can leave host setup in flight.
+    control.progress.hostSetupStarted=true;
     await remote(host,`umask 077; mkdir ${local?'-p ':''}${quote(root)}; mkdir ${quote(root+'/harness')}`);
     await upload(host,`${config.output}/harness.tgz`,'harness.tgz');
     const hostState={...common,role:['app','db','generator'][index]};
@@ -538,9 +542,13 @@ export async function run(config:Config, runtime:Runtime=defaultRuntime) {
   const release=plan.ubuntu?await claimUbuntuHost(runtime.exec,resolve(import.meta.dirname,'..'),id):undefined;
   let control: RunControl;
   try {control=createRunControl(config,runtime,plan,id,machine);}
-  catch(error){release?.();throw error;}
+  catch(error){
+    try {release?.();} catch { /* Keep the initialization error. */ }
+    throw error;
+  }
   const { change, json, progress, finish } = control;
   const results:unknown[]=[];
+  let runFailed=false;
   try {
     const fixture = await preflight(control);
     const imageId = await startServices(control,fixture.common.localImages);
@@ -557,17 +565,22 @@ export async function run(config:Config, runtime:Runtime=defaultRuntime) {
     await retainHostEvidence(control);
     writeRunSummary(control,results);
   } catch(error) {
+    runFailed=true;
     progress.lastError=diagnostic && !(error instanceof ImageSetupError)?failureDetails(error).message:error instanceof Error?error.message:'Runner failed';
     const {phase, attempt, lastError, seedStop} = progress;
     if(phase==='verify-images')progress.outcome='setup-failure';
-    json('failure.json',{label,phase,attempt,lastError,acceptance:false,...(progress.outcome==='setup-failure'?{outcome:progress.outcome}:{}),
-      ...(diagnostic?{status:'NOT EVALUATED',seedStop,...marked}:{}),...(plan.ubuntu?{status:'NOT EVALUATED',infrastructureFailure:true}:{})});
-    if((phase==='seed' && !diagnostic) || (plan.ubuntu && (!diagnostic || !existsSync(`${config.output}/summary.json`))))
-      json('summary.json',{status:'NOT EVALUATED',acceptance:false,infrastructureFailure:true,attempts:results,phase,reason:lastError,...(overhead?{design}:{})});
+    try {
+      json('failure.json',{label,phase,attempt,lastError,acceptance:false,...(progress.outcome==='setup-failure'?{outcome:progress.outcome}:{}),
+        ...(diagnostic?{status:'NOT EVALUATED',seedStop,...marked}:{}),...(plan.ubuntu?{status:'NOT EVALUATED',infrastructureFailure:true}:{})});
+      if((phase==='seed' && !diagnostic) || (plan.ubuntu && (!diagnostic || !existsSync(`${config.output}/summary.json`))))
+        json('summary.json',{status:'NOT EVALUATED',acceptance:false,infrastructureFailure:true,attempts:results,phase,reason:lastError,...(overhead?{design}:{})});
+    } catch (recordError) { if(!plan.ubuntu)throw recordError; }
     throw error;
   } finally {
-    await finish();
-    release?.();
+    try {
+      await finish();
+      release?.();
+    } catch(error) { if(!plan.ubuntu || !runFailed)throw error; }
   }
   return {scenario:config.scenario,acceptance:false,infrastructureFailure:progress.infrastructureFailure||progress.statusWriteFailed,attempts:results};
 }

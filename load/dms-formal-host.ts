@@ -117,19 +117,20 @@ async function clone(s: HostState) {
   if(readFileSync(`${root}/source/.node-version`,'utf8').trim()!==s.nodeVersion)throw new Error('Source/operator Node pins differ');
   save(`${root}/source-toolchains.json`,{sha:s.sha,node:readFileSync(`${root}/source/.node-version`,'utf8').trim(),rust:readFileSync(`${root}/source/rust-toolchain.toml`,'utf8'),dockerfile:readFileSync(`${root}/source/Dockerfile`,'utf8')});
 }
+export function makeDbInitFilesAccessible(directory:string) {
+  // PostgreSQL switches UID before reading the bind mounts and sources shell files it cannot execute.
+  for(const name of ['init-db-roles.sh','db-roles.sql','db-role-settings.sql','db-grants.sql']) {
+    const path=`${directory}/${name}`;
+    chmodSync(path,(statSync(path).mode & 0o777) | (name==='init-db-roles.sh'?0o555:0o444));
+  }
+}
 async function database(s: HostState) {
   save(`${root}/image.json`,await docker(['image','inspect',image(s)]));
   await clone(s);
   if (!readFileSync(`${root}/source/load/compose.yml`,'utf8').includes(s.postgres)) throw new Error('PostgreSQL pin differs from requested SHA');
   save(`${root}/compose.env`, `LOAD_PROJECT=${s.id}\nLOAD_APP_IMAGE=${image(s)}\nLOAD_DB_PASSWORD=${s.dbPassword}\nLOAD_APP_PASSWORD=${s.appPassword}\nLOAD_SETUP_TOKEN=${s.setupToken}\nLOAD_PORT=18151\n`);
   const local=s.target==='local';
-  if(s.ubuntuMachine) {
-    // PostgreSQL reads these bind-mounted scripts after switching to its container UID.
-    for(const name of ['init-db-roles.sh','db-roles.sql','db-role-settings.sql','db-grants.sql']) {
-      const path=`${root}/source/deploy/${name}`;
-      chmodSync(path,(statSync(path).mode & 0o777) | 0o444);
-    }
-  }
+  if(s.ubuntuMachine)makeDbInitFilesAccessible(root+'/source/deploy');
   if(local)await docker(['network','create','--label',`dm-formal=${s.id}`,`${s.id}-edge`]);
   const memory = local?s.limits.dbMemory:s.mode === 'smoke' ? '2g' : '32g';
   const gate = s.ubuntuMachine ? initPlacementGate(root+'/migration-gate') : undefined;

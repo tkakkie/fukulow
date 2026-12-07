@@ -109,6 +109,46 @@ test('Ubuntu only releases the container gate after host verification and remove
   }
 });
 
+test('Ubuntu removes the container when attach exits before placement verification', async t => {
+  const directory = join(temporary(t), 'gate'), commands: string[][] = [];
+  await assert.rejects(runUbuntuContainer({
+    directory, name:'owned', role:'server', options:[], image:'pinned-image', command:['work'],
+    docker:async args => {
+      commands.push(args);
+      return args[0]==='inspect' ? 'false' : '';
+    },
+    attach:async () => '',
+    save:() => assert.fail('placement was never reached'),
+  }), PlacementError);
+  assert.deepEqual(commands.at(-1), ['rm', '-f', 'owned']);
+  assert.equal(existsSync(directory), false);
+});
+
+test('Ubuntu removes the container after an attach timeout and preserves the error if removal fails', async t => {
+  const directory = join(temporary(t), 'gate'), fixture = readbacks('server');
+  const attachError = new Error('Docker attach timed out');
+  let removeAttempted = false;
+  let rejectAttach: (error: Error) => void = () => assert.fail('missing attach rejection handler');
+  const attach = new Promise<string>((_, reject) => { rejectAttach = reject; });
+  await assert.rejects(runUbuntuContainer({
+    directory, name:'owned', role:'server', options:[], image:'pinned-image', command:['work'],
+    docker:async args => {
+      if(args[0]==='inspect')return args.includes('{{.State.Running}}') ? 'true' : JSON.stringify(fixture.args);
+      if(args[0]==='rm') {
+        assert.deepEqual(args, ['rm', '-f', 'owned']);
+        removeAttempted = true;
+        throw new Error('Docker removal failed');
+      }
+      return '';
+    },
+    attach:() => attach,
+    save:() => rejectAttach(attachError),
+    read:fixture.read,
+  }), error => error === attachError);
+  assert.equal(removeAttempted, true);
+  assert.equal(existsSync(directory), false);
+});
+
 test('Ubuntu compares stable masks across different scopes and rejects unbound Caddy evidence',()=>{
   const other='2'.repeat(64);
   assert.deepEqual(placementConditions(placementFixture('client',id),'client',id),

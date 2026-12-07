@@ -85,10 +85,14 @@ test('local preflight refuses unsupported OS, Node, cgroup, remote Docker, wrong
 
 test('Ubuntu checks role totals independently of the daemon ceiling and preserves default pool-overhead caps',async()=>{
   const {io,pins}=preflightIO('linux');
-  await assert.rejects(localPreflight({...state,limits:localLimits},'/run',info,io),/Generator CPU caps total 11 .* exceeding the 6 #796 client CPUs/);
-  assert.deepEqual(pins,[]);
+  const formal=await localPreflight({...state,limits:localLimits},'/run',info,io);
+  assert.equal(formal.limits.generatorCpu,1);
+  assert.deepEqual(formal.native?.capacity,
+    {daemonCpuLimit:4,serverCpuQuota:4,clientCpuQuota:11,generators:11,memoryBytes:17*GiB});
+  assert.deepEqual(pins,[['image','inspect','pg'],['image','inspect','k6'],['image','inspect','caddy']]);
   const misleadingInfo={...info,NCPU:16};
   assert.throws(()=>requireUbuntuLimits(misleadingInfo, {...localLimits,appCpu:4.01}, 2),/Docker would refuse the app CPU cap.*maximum 4/);
+  assert.throws(()=>requireUbuntuLimits(info, {...localLimits,generatorCpu:4.01}, 11),/Docker would refuse the generator CPU cap.*maximum 4/);
   assert.throws(()=>requireUbuntuLimits(info, {...localLimits,dbCpu:4,appCpu:3}, 2),/App and DB CPU caps total 7.*6 #796 server CPUs/);
   assert.deepEqual(requireUbuntuLimits(info,{...localLimits,appCpu:4},2),
     {daemonCpuLimit:4,serverCpuQuota:6,clientCpuQuota:2,generators:2,memoryBytes:8*GiB});

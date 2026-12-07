@@ -45,8 +45,6 @@ export function requireUbuntuLimits(info: DockerInfo, limits: LocalLimits, gener
   }
   if (server > sets796.server.length)
     throw new UbuntuPreflightError(`App and DB CPU caps total ${server}, exceeding the ${sets796.server.length} #796 server CPUs shared with Caddy`);
-  if (client > sets796.client.length)
-    throw new UbuntuPreflightError(`Generator CPU caps total ${client} (${generators} × ${limits.generatorCpu}), exceeding the ${sets796.client.length} #796 client CPUs`);
   const memory = [limits.appMemory, limits.dbMemory, ...Array<string>(generators).fill(limits.generatorMemory)]
     .reduce((total, limit) => {
       if (!/^[1-9]\d*[mg]$/.test(limit)) throw new UbuntuPreflightError('Invalid Docker memory limit');

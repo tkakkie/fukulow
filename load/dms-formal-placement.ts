@@ -49,11 +49,12 @@ export function initPlacementGate(directory: string) {
 
 async function startWithPlacement<T>(name: string, docker: PlacementDocker, start: () => Promise<T>,
   verify: () => Promise<unknown>, open: () => void) {
-  let exited = false;
-  const running = start().finally(() => { exited = true; });
-  void running.catch(() => {});
+  let attachSettled = false;
+  let running: Promise<T> | undefined;
   try {
-    for (let i = 0; i < 100 && !exited; i++) {
+    running = start().finally(() => { attachSettled = true; });
+    void running.catch(() => {});
+    for (let i = 0; i < 100 && !attachSettled; i++) {
       if ((await docker(['inspect', '--format', '{{.State.Running}}', name])).trim() === 'true') {
         await verify();
         open();
@@ -63,10 +64,11 @@ async function startWithPlacement<T>(name: string, docker: PlacementDocker, star
     }
     throw new PlacementError('Container did not start for placement verification');
   } catch (error) {
-    if (!exited) {
+    // The Docker CLI can exit while the daemon still owns the container.
+    try {
       await docker(['rm', '-f', name]);
-      await running.catch(() => {});
-    }
+      await running?.catch(() => {});
+    } catch { /* Keep the startup error for the caller's cleanup path. */ }
     throw error;
   }
 }
@@ -76,13 +78,18 @@ export async function runUbuntuContainer<T>(o: {
   docker: PlacementDocker; attach: (args: string[]) => Promise<T>; save: (entry: Placement) => void; read?: Read;
 }) {
   const gate = initPlacementGate(o.directory);
+  let failed = false;
   try {
     await o.docker(['create', '--name', o.name, '--pull=never', ...containerCpuArgs(o.role), ...o.options,
       '-v', gate.mount, '--entrypoint', '/bin/sh', o.image, ...gate.command, ...o.command]);
     return await startWithPlacement(o.name, o.docker, () => o.attach(['start', '--attach', o.name]),
       () => recordPlacement(o.docker, o.name, o.role, o.save, o.read), gate.open);
+  } catch (error) {
+    failed = true;
+    throw error;
   } finally {
-    rmSync(o.directory, { recursive: true, force: true });
+    try { rmSync(o.directory, { recursive: true, force: true }); }
+    catch (error) { if (!failed) throw error; }
   }
 }
 

@@ -8,6 +8,7 @@ import { checked, execute, type Executor } from './dms-formal-exec.ts';
 import { buildsBaseline, restoreVolumes, runWorkerStep } from './dms-formal-host.ts';
 import { GiB } from './dms-formal-storage.ts';
 import { placementFixture } from './dms-formal-run-fixture.ts';
+import { PlacementError } from './slice5/ubuntu-placement.ts';
 
 function fixture(t:TestContext) {
   const directory=fs.mkdtempSync(tmpdir()+'/dm-restore-test-');
@@ -205,4 +206,31 @@ test('Ubuntu requires the existing restore reserve on both mounted volumes after
   }
   assert.deepEqual(records().map(record=>record.snapshotFreeBytes),[100*GiB,99*GiB,100*GiB]);
   for(const helper of ['space','copy'])assert.deepEqual(JSON.parse(fs.readFileSync(`${directory}/placement-${helper}-4.json`,'utf8')).effective,placementFixture('server').effective);
+});
+
+test('Ubuntu restore preserves a placement failure through both Docker cleanup attempts', async t => {
+  const {directory,write}=fixture(t);
+  const removals:AbortSignal[]=[];
+  let probeSignal:AbortSignal|undefined;
+  await assert.rejects(restoreVolumes({...config,ubuntuMachine:'a'.repeat(64)},4,{
+    directory,write,dockerInfo:noDockerInfo,stopDb:async()=>'',
+    exec:async()=>assert.fail('A placement failure must prevent the copy'),
+    probe:async (args,signal)=>{
+      if(args[0]==='volume')probeSignal=signal;
+      if(args[0]==='inspect') {
+        if(args.includes('{{.State.Running}}'))return 'true';
+        throw new DOMException('Probe timed out','AbortError');
+      }
+      if(args[0]==='ps')return 'container-id';
+      if(args[0]==='rm') {
+        assert.deepEqual(args,['rm','-f',config.id+'-space-4']);
+        removals.push(signal);
+        throw new DOMException('Cleanup timed out','AbortError');
+      }
+      return '';
+    },
+  }),PlacementError);
+  assert.equal(removals.length,2);
+  assert.equal(removals[0],probeSignal);
+  assert.notEqual(removals[1],probeSignal);
 });
