@@ -64,7 +64,7 @@ it.each(['A', 'A′', 'A″', 'B'] as const)('refuses a rebuilt arm %s before fo
   schedule.mockRejectedValue(new Error('Formal scheduling started'))
   await expect(runStartupMatrix(args)).rejects.toThrow(`Rehearsal image ID differs for arm ${arm}`)
   expect(schedule).not.toHaveBeenCalled()
-  expect(JSON.parse(readFileSync(join(out, 'matrix.json'), 'utf8'))).toMatchObject({ outcome: 'INVALID', startupFaultRevision: 6 })
+  expect(JSON.parse(readFileSync(join(out, 'matrix.json'), 'utf8'))).toMatchObject({ outcome: 'INVALID', startupFaultRevision: 6, host: { platform: 'darwin' } })
 })
 
 it('records the highest in-cell load without failing and still rejects foreign projects', async () => {
@@ -161,4 +161,14 @@ it('closes all Compose workers when A″ exits before an F0 triplet is ready', a
   await runStartupMatrix(args)
   expect(launched).toEqual([STARTUP_PROJECTS.A, STARTUP_PROJECTS['A′'], STARTUP_PROJECTS['A″']])
   expect(stopped).toEqual([STARTUP_PROJECTS.A, STARTUP_PROJECTS['A′']])
+})
+
+it('refuses an Ubuntu rehearsal before a Mac formal run even if all image IDs match', async () => {
+  const { args } = fixture()
+  const manifest = join(directory, 'matrix.json')
+  const previous = JSON.parse(readFileSync(manifest, 'utf8'))
+  writeFileSync(manifest, JSON.stringify({ ...previous, host: { platform: 'linux' } }))
+  await expect(runStartupMatrix(args)).rejects.toThrow('Rehearsal host platform or CPU placement differs')
+  expect(schedule).not.toHaveBeenCalled()
+  expect(execFileSync.mock.calls.some(([, command]) => command[0]?.endsWith('first-paint-startup-gate.ts'))).toBe(false)
 })

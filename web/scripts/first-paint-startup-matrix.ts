@@ -1,4 +1,4 @@
-// Run under the Mac launcher after the applicable go.
+// Run under the measurement launcher after the applicable go.
 // node web/scripts/first-paint-startup-matrix.ts config.json --rehearsal
 // node web/scripts/first-paint-startup-matrix.ts config.json --formal <rehearsal-dir>
 // node web/scripts/first-paint-startup-matrix.ts config.json --check
@@ -7,12 +7,12 @@ import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { loadavg } from 'node:os'
 import { dirname, join, relative, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { fileURLToPath, pathToFileURL } from 'node:url'
-import { parseHostBusy } from '../../load/launcher/host-busy.ts'
+import { fileURLToPath } from 'node:url'
+import { matchesStartupHost, startupHostGuard } from './first-paint-startup-host.ts'
 import { SCORED_NAVIGATIONS, STARTUP_FAULT_REVISION, STARTUP_WARMUPS } from './first-paint-startup-cells.ts'
 import { FORMAL_ROUNDS, MAX_VOID_ROUNDS, runStartupSchedule, settleStartupLoad, startupMatrix } from './first-paint-startup-schedule.ts'
-import { checkStartupPins, plannedStartupCells, STARTUP_ARMS, STARTUP_DIAGNOSTIC_LABEL, STARTUP_PROJECTS,
-  STARTUP_REHEARSAL_LABEL, STARTUP_SERVICES, STARTUP_WORKLOAD_LABEL, startupCellId, validStartupFaultModes,
+import { checkStartupPins, plannedStartupCells, STARTUP_ARMS, STARTUP_DIAGNOSTIC_LABEL,
+  STARTUP_REHEARSAL_LABEL, STARTUP_WORKLOAD_LABEL, startupCellId, validStartupFaultModes,
   type StartupArm } from './first-paint-startup-plan.ts'
 import { startupCellRunner, type StartupImage } from './first-paint-startup-run-cell.ts'
 import { renderStartupSummary, summarizeStartupMatrix, summarizeStartupCriteria } from './first-paint-startup-summary.ts'
@@ -69,39 +69,7 @@ export async function runStartupMatrix(args: string[]) {
     return
   }
   if (mode !== '--rehearsal' && mode !== '--formal') throw new Error('Unexpected matrix mode')
-  if (process.platform !== 'darwin') throw new Error('The #1367 matrix requires the Mac launcher')
-
-  const { FUKULOW_HOST_BUSY: busy, FUKULOW_LAUNCH_JOB: job, FUKULOW_LAUNCH_SESSION: session } = process.env
-  function claimHeld() {
-    try {
-      const claim = busy ? parseHostBusy(readFileSync(busy, 'utf8')) : null
-      return claim?.jobs.length === 1 && !!job && claim.jobs[0] === job && claim.session === session
-    } catch {
-      return false
-    }
-  }
-  if (!claimHeld()) throw new Error('Exclusive Mac launcher HOST-BUSY claim required')
-  const { findForeign } = await import(pathToFileURL(resolve(config.hostGuard)).href) as {
-    findForeign: (comm: string, args: string, self: number) => string[]
-  }
-  function hostFailures(duringCell = false) {
-    const failures = claimHeld() ? [] : ['Mac launcher HOST-BUSY claim lost']
-    try {
-      const ps = (column: string) => command('ps', ['-ww', '-axo', `pid=,ppid=,${column}=`])
-      failures.push(...findForeign(ps('comm'), ps('args'), process.pid))
-      if (!command('pmset', ['-g', 'batt']).includes("'AC Power'")) failures.push('AC power missing')
-      const [key, value] = STARTUP_WORKLOAD_LABEL.split('=')
-      const containers = command('docker', ['ps', '--format', `{{.ID}} {{.Label "com.docker.compose.project"}} {{.Label "com.docker.compose.service"}} {{.Label "${key}"}}`])
-      const own = (row: string) => {
-        const [, project, service, label] = row.split(' ')
-        return Object.values(STARTUP_PROJECTS).includes(project) && STARTUP_SERVICES.includes(service) && label === value
-      }
-      if (containers.split('\n').some((row) => row && !(duringCell && own(row)))) failures.push('Foreign container running')
-    } catch (error) {
-      failures.push(`Host guard check failed: ${String(error)}`)
-    }
-    return failures
-  }
+  const { host, failures: hostFailures } = await startupHostGuard(config.hostGuard)
 
   const rehearsal = mode === '--rehearsal'
   if (rehearsal) console.log(STARTUP_REHEARSAL_LABEL)
@@ -126,7 +94,7 @@ export async function runStartupMatrix(args: string[]) {
       ...(rehearsal ? { rehearsalChecks: checks } : { criteria: checks }),
       makeUpPlacement: 'End of run. All members of each interleaved group are made up together.',
       tFaultModes: config.tFaultModes, ...(config.tFaultModes.includes('all-matching-T') ? { diagnostic: STARTUP_DIAGNOSTIC_LABEL } : {}),
-      images, imageRevisions, pins: config.images, scoredRuns: SCORED_NAVIGATIONS, warmupRuns: STARTUP_WARMUPS,
+      host, images, imageRevisions, pins: config.images, scoredRuns: SCORED_NAVIGATIONS, warmupRuns: STARTUP_WARMUPS,
     }, null, 2))
   }
   record('RUNNING')
@@ -141,6 +109,7 @@ export async function runStartupMatrix(args: string[]) {
       const directory = resolve(rehearsalDir!)
       const manifest = JSON.parse(readFileSync(join(directory, 'matrix.json'), 'utf8'))
       if (manifest?.outcome !== 'COMPLETE') throw new Error('Formal run requires a completed rehearsal')
+      if (!matchesStartupHost(manifest.host, host)) throw new Error('Rehearsal host platform or CPU placement differs')
       checkGate(directory)
       if (JSON.stringify(manifest.tFaultModes) !== JSON.stringify(config.tFaultModes)) {
         throw new Error('Rehearsal T fault modes differ')

@@ -4,6 +4,21 @@ import { join } from 'node:path';
 import { groupBy, type HostRecord } from '../harness-core/host-record.ts';
 import { hostRequirements } from '../slice5/ubuntu-host.ts';
 
+function mainsPower(supplies: string) {
+  const names = list(supplies);
+  if (!names) return null;
+  const mains: { supply: string; online: boolean }[] = [];
+  for (const supply of names) {
+    const type = read(join(supplies, supply, 'type'));
+    if (!type) return null;
+    if (type !== 'Mains') continue;
+    const online = read(join(supplies, supply, 'online'));
+    if (online !== '0' && online !== '1') return null;
+    mains.push({ supply, online: online === '1' });
+  }
+  return mains;
+}
+
 type PowerSettings = Pick<HostRecord, 'logicalCpus' | 'governors' | 'boost' | 'policyBoost' | 'ac'>;
 
 const read = (path: string) => { try { return readFileSync(path, 'utf8').trim(); } catch { return null; } };
@@ -13,22 +28,21 @@ export function linuxPowerSettings(sysfs = '/sys', logicalCpus = cpus().length):
   const cpuRoot = join(sysfs, 'devices/system/cpu');
   const perCpu = (file: string) => groupBy(Array.from({ length: logicalCpus }, (_, cpu) =>
     read(join(cpuRoot, `cpu${cpu}/cpufreq`, file))));
-  const supplies = join(sysfs, 'class/power_supply');
   return {
     logicalCpus,
     governors: perCpu('scaling_governor'),
     boost: read(join(cpuRoot, 'cpufreq/boost')),
     // amd-pstate per-policy boost can be off while the global flag is on.
     policyBoost: perCpu('boost'),
-    ac: list(supplies)?.filter(s => read(join(supplies, s, 'type')) === 'Mains')
-      .map(s => ({ supply: s, online: read(join(supplies, s, 'online')) === '1' })) ?? null,
+    ac: mainsPower(join(sysfs, 'class/power_supply')),
   };
 }
 
 export function linuxPowerViolations(r: PowerSettings): string[] {
   const v: string[] = [];
-  const everyCpu = (cpus: number[] = []) => cpus.length === r.logicalCpus && cpus.every((cpu, i) => cpu === i);
-  if (r.logicalCpus < 1 || !everyCpu(r.governors?.performance))
+  const everyCpu = (cpus: number[] = []) =>
+    r.logicalCpus > 0 && cpus.length === r.logicalCpus && cpus.every((cpu, i) => cpu === i);
+  if (!everyCpu(r.governors?.performance))
     v.push(`CPU governor is not performance on every CPU: ${JSON.stringify(r.governors ?? 'unreadable')}`);
   if (!r.ac?.some(s => s.online)) v.push('not on AC power');
   const { boost, policyBoost } = hostRequirements;
