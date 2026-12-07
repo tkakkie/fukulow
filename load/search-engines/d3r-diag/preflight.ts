@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import type { Census } from './census.ts';
 import type { Measurement } from './measurement.ts';
 import { cells, type Cell } from './plan.ts';
-import { knownDelta } from './stats.ts';
+import { knownColdDelta, knownDelta } from './stats.ts';
 import { variants } from './variants.ts';
 
 export async function preflight(context: Measurement, list: Cell[], census: Census) {
@@ -37,8 +37,8 @@ export async function preflight(context: Measurement, list: Cell[], census: Cens
   context.check('Warm pg_statio delta matches known standalone selection',
     !!known?.facts && knownDelta(known.stats, known.facts), known?.stats);
   const cold = await context.coldSelection('T1', 1);
-  context.check('pg_statio delta matches known standalone selection', !!cold.facts && knownDelta(cold.stats, cold.facts),
-    {stats: cold.stats, sharedReads: cold.facts?.sharedReads, sharedHits: cold.facts?.nodes[0]?.hits});
+  const {ok, details} = knownColdDelta(cold.stats, cold.explain);
+  context.check('pg_statio delta matches known standalone selection', ok, details);
   const long = find('M-L254', 224, 'V1');
   const miss = list.find(cell => cell.query.startsWith('N-') && cell.scope === 224 && cell.variant === 'V1');
   const prep = [long, miss].filter((cell): cell is Cell => !!cell);

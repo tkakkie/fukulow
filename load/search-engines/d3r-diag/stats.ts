@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { relationScanBuffers, type Explain } from './explain.ts';
 import { ownerSql, type Fixture } from './fixture.ts';
 import type { Query } from './psql.ts';
 
@@ -41,6 +42,23 @@ export function knownDelta(observed: Stats, plan: {sharedReads: number; nodes: {
     termHeap.hit + termIndex.hit === plan.nodes[0]?.hits &&
     termIndex.read + termIndex.hit > 0 &&
     messageHeap.read + messageHeap.hit + messageIndexes.read + messageIndexes.hit === 0;
+}
+
+export function knownColdDelta(stats: Stats, explain?: Explain) {
+  const {termHeap, termIndex, messageHeap, messageIndexes} = stats;
+  const terms = {read: termHeap.read + termIndex.read, hit: termHeap.hit + termIndex.hit};
+  const scan = explain?.Plan ? relationScanBuffers(explain.Plan, 'message_search_terms') : null;
+  const planning = explain?.Planning && {
+    read: explain.Planning['Shared Read Blocks'] ?? null, hit: explain.Planning['Shared Hit Blocks'] ?? null,
+  };
+  // The scan excludes cold catalog accesses elsewhere in the plan. Planning can still touch the term index.
+  const ok = !!scan && !!planning && (['read', 'hit'] as const).every(kind => {
+    const allowance = planning[kind];
+    return allowance !== null && Number.isSafeInteger(allowance) &&
+      terms[kind] >= scan[kind] && terms[kind] - scan[kind] <= allowance;
+  }) && termIndex.read + termIndex.hit > 0 &&
+    messageHeap.read + messageHeap.hit + messageIndexes.read + messageIndexes.hit === 0;
+  return {ok, details: {stats, terms, scan, planning: planning ?? null}};
 }
 
 export type Visibility = {pages: number; allVisible: number; vacuum: number; autovacuum: number; statsReset: string | null};

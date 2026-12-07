@@ -8,7 +8,25 @@ export type ExplainNode = {
   'Heap Fetches'?: number; 'Shared Hit Blocks'?: number; 'Shared Read Blocks'?: number;
   'I/O Read Time'?: number; 'Shared I/O Read Time'?: number; Plans?: ExplainNode[];
 };
-export type Explain = {Plan: ExplainNode; 'Execution Time': number; 'Planning Time': number};
+type SharedBuffers = Pick<ExplainNode, 'Shared Hit Blocks' | 'Shared Read Blocks'>;
+export type Explain = {Plan: ExplainNode; Planning?: SharedBuffers; 'Execution Time': number; 'Planning Time': number};
+
+export function relationScanBuffers(node: ExplainNode, relation: string): {read: number; hit: number} | null {
+  if (!node.Plans?.length) {
+    return node['Relation Name'] === relation && node['Node Type'].endsWith('Scan')
+      ? {read: node['Shared Read Blocks'] ?? 0, hit: node['Shared Hit Blocks'] ?? 0} : null;
+  }
+  const blocks = {read: 0, hit: 0};
+  let found = false;
+  for (const child of node.Plans) {
+    const scan = relationScanBuffers(child, relation);
+    if (!scan) continue;
+    blocks.read += scan.read;
+    blocks.hit += scan.hit;
+    found = true;
+  }
+  return found ? blocks : null;
+}
 export type Component = 'selection' | 'probeList' | 'driving' | 'probes' | 'messages' | 'rest';
 const lookup = 'message_search_terms_lookup';
 const ms = (node: ExplainNode) => node['Actual Total Time'] === undefined ? null :
