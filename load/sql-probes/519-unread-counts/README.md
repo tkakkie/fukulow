@@ -129,6 +129,7 @@ On Mac, append `--smoke` for a short check. Each run writes `summary.md`, `plan-
 
 DIAGNOSTIC / NOT EVIDENCE. The [§14 record](../../../docs/workflow.md#14-focused-sql-measurements) of PR 1392's merge bar, run once with the commands above on the checkout and image of `8f7e3c91`.
 
+- **Result:** plain median 7.99 → 2.670 ms (bar ≤ 5.593). pgbench p95 at 1/4/8/16 clients: 2.641/4.500/8.671/17.176 ms. `LIST_COUNTS_SQL` merged unchanged as `9f8953ed`.
 - **Raw data:** [`runs/2026-12-04-h3/raw.tar.xz`](runs/2026-12-04-h3/raw.tar.xz), 734,488 bytes, synthetic fixture only. SHA-256 `f5318cdb8203fcc27f4febac29f6dd61cdd9ba6e217e3e6b841e908572667fa7`; `SHA256SUMS` inside covers each file. One edit before bundling: the host's output path in `host.json` became `$RUNS_DIR`.
 - **Retention:** until 2027-12-04, and longer while a current result or decision cites it.
 - **Code and image:** commit and image IDs in `source.json`. PostgreSQL `18.6@sha256:e3d24f6906d0760bf4da0dae872415391ededefad23fd471c47dc53b0ddf3c42`, every setting in `postgres.json`.

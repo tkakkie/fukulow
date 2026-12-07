@@ -127,9 +127,7 @@ Use `load/hot-plans/seed.sql` and `EXPLAIN (ANALYZE, BUFFERS)` on the before/aft
 
 2026-11-23 JST. Stop rule only (no gate). Step 1 read p95 (current → final, ms) was 5.701 → 2.104 at cut 75, 9.155 → 2.439 at 150, 18.453 → 2.818 at 575 and 58.435 → 5.130 at 2150. Sends STOP. Median tps ratios were 0.898 send-only and 0.806 with the #820 UPDATE-first migration (limit 0.90). Median WAL/send ratios were 1.190 and 1.125 (limit 1.20). [Harness steps](../load/sql-probes/519-unread-counts/README.md#10-step-1-final-design-finalts) · [§14 record](https://github.com/tkakkie/fukulow/issues/519#issuecomment-7196020998) · [Ubuntu continuation](https://github.com/tkakkie/fukulow/issues/519#issuecomment-7117805873)
 
-## Channel-list counts (#519 H3, Ubuntu, diagnostic)
-
-2026-12-04, `8f7e3c91` (merged unchanged as `LIST_COUNTS_SQL`, `9f8953ed`), warm D-100 r1, one run, no evidence for #519. 20 plain samples: median 7.99 → 2.670 ms (bar ≤ 5.593). pgbench p95 at 1/4/8/16 clients: 2.641/4.500/8.671/17.176 ms. `fukulow_app`, FORCE RLS, `plan_cache_mode=auto` (5 custom, 36 generic plans). [Steps, conditions and raw data](../load/sql-probes/519-unread-counts/README.md#stored-h3-run-2026-12-04), SHA-256 `f5318cdb…`, kept until 2027-12-04 or while cited.
+**H3 list counts (Ubuntu, diagnostic):** 2026-12-04, `8f7e3c91`, warm, one run. Plain median 7.99 → 2.670 ms. [Steps, conditions, raw data](../load/sql-probes/519-unread-counts/README.md#stored-h3-run-2026-12-04), SHA-256 `f5318cdb…`, until 2027-12-04 or while cited.
 
 ## Lazy Topic read positions (#403, Mac)
 
