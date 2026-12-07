@@ -188,6 +188,9 @@ test('the formal verdict checks backfill records, fixture controls and malformed
     Reflect.deleteProperty(missing.backfill, field);
     assert.equal(judge(missing), 'NOT EVALUATED', field);
   }
+  const previousSchema = evidence();
+  Object.assign(previousSchema.backfill.indexes, {message_search_terms_maintenance: 1000});
+  assert.equal(judge(previousSchema), 'NOT EVALUATED');
   const partial = evidence();
   partial.backfill.verification.checked--;
   assert.equal(judge(partial), 'NOT EVALUATED');

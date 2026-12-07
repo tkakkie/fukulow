@@ -1,5 +1,7 @@
+use super::paging::plan_nodes;
 use super::*;
-use crate::messages::search::{EditTermCounts, extractor};
+use crate::database::InternalError;
+use crate::messages::search::{EditTermCounts, d3r::EDIT_TERMS_SQL};
 use crate::test_support::{Blocked, Count, wait_blocked};
 use sqlx::PgConnection;
 use std::time::Duration;
@@ -66,44 +68,6 @@ async fn begin(f: &Fixture) -> commit::Transaction {
         .unwrap()
 }
 
-fn extract(body: &str) -> extractor::Terms {
-    let normalized = extractor::normalize(body, || false).unwrap();
-    extractor::Terms::new(normalized, || false).unwrap()
-}
-
-async fn lock_live_message(tx: &mut PgConnection, org: Uuid, message: Uuid) -> bool {
-    sqlx::query_scalar::<_, Uuid>(
-        "SELECT id FROM messages WHERE organization_id=$1 AND id=$2 AND NOT deleted FOR UPDATE",
-    )
-    .bind(org)
-    .bind(message)
-    .fetch_optional(tx)
-    .await
-    .unwrap()
-    .is_some()
-}
-
-async fn edit_locked(
-    tx: &mut commit::Transaction,
-    org: Uuid,
-    message: &Message,
-    body: &str,
-) -> EditTermCounts {
-    let result = sqlx::query(
-        "UPDATE messages SET body=$3, version=version+1 WHERE organization_id=$1 AND id=$2",
-    )
-    .bind(org)
-    .bind(message.id)
-    .bind(body)
-    .execute(tx.connection().unwrap())
-    .await
-    .unwrap();
-    assert_eq!(result.rows_affected(), 1);
-    SearchEngine::index_edit(tx, org, message, &extract(body))
-        .await
-        .unwrap()
-}
-
 async fn remove_terms(tx: &mut PgConnection, org: Uuid, message: Uuid) {
     sqlx::query("DELETE FROM message_search_terms WHERE organization_id=$1 AND message_id=$2")
         .bind(org)
@@ -113,18 +77,18 @@ async fn remove_terms(tx: &mut PgConnection, org: Uuid, message: Uuid) {
         .unwrap();
 }
 
-async fn delete_locked(tx: &mut PgConnection, org: Uuid, message: Uuid) {
-    let result = sqlx::query(
-        "UPDATE messages SET body='', deleted=true, version=version+1
-         WHERE organization_id=$1 AND id=$2",
-    )
-    .bind(org)
-    .bind(message)
-    .execute(&mut *tx)
-    .await
-    .unwrap();
+async fn tombstone(tx: commit::Transaction, org: Uuid, message: Uuid) -> commit::Transaction {
+    let (mut tx, _) = SearchEngine::index_edit(tx, org, message, "")
+        .await
+        .unwrap();
+    let result = sqlx::query("UPDATE messages SET deleted=true WHERE organization_id=$1 AND id=$2")
+        .bind(org)
+        .bind(message)
+        .execute(tx.connection().unwrap())
+        .await
+        .unwrap();
     assert_eq!(result.rows_affected(), 1);
-    remove_terms(tx, org, message).await;
+    tx
 }
 
 async fn message_state(f: &Fixture, message: Uuid) -> (String, i64, bool) {
@@ -170,9 +134,9 @@ async fn edit_term_diff_matches_full_regeneration_and_preserves_retained_rows(po
     ] {
         let message = post(&f, old).await;
         let before = terms(&f, f.org, message.id).await;
-        let mut tx = begin(&f).await;
-        assert!(lock_live_message(tx.connection().unwrap(), f.org, message.id).await);
-        let counts = edit_locked(&mut tx, f.org, &message, new).await;
+        let (tx, counts) = SearchEngine::index_edit(begin(&f).await, f.org, message.id, new)
+            .await
+            .unwrap();
         tx.commit().await.unwrap();
         assert_eq!(
             counts,
@@ -199,9 +163,9 @@ async fn edit_term_diff_rolls_back_with_message_body_and_version(pool: PgPool) {
     let f = Fixture::new(pool).await;
     let message = post(&f, "abc").await;
     let before = terms(&f, f.org, message.id).await;
-    let mut tx = begin(&f).await;
-    assert!(lock_live_message(tx.connection().unwrap(), f.org, message.id).await);
-    let counts = edit_locked(&mut tx, f.org, &message, "bcd").await;
+    let (mut tx, counts) = SearchEngine::index_edit(begin(&f).await, f.org, message.id, "bcd")
+        .await
+        .unwrap();
     assert_eq!(
         counts,
         EditTermCounts {
@@ -224,20 +188,110 @@ async fn edit_term_diff_rolls_back_with_message_body_and_version(pool: PgPool) {
 }
 
 #[fukulow_test::test]
+async fn edit_term_diff_aborts_the_transaction_when_a_removed_term_is_missing(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    let message = post(&f, "abc").await;
+    let removed = sqlx::query(
+        "DELETE FROM message_search_terms
+         WHERE organization_id=$1 AND channel_id=$2 AND term='ab'
+             AND created_at=$3::text::timestamptz AND message_id=$4",
+    )
+    .bind(f.org)
+    .bind(f.public)
+    .bind(&message.created_at)
+    .bind(message.id)
+    .execute(&f.pools.admin)
+    .await
+    .unwrap();
+    assert_eq!(removed.rows_affected(), 1);
+    let before = terms(&f, f.org, message.id).await;
+    let state = message_state(&f, message.id).await;
+
+    assert!(matches!(
+        SearchEngine::index_edit(begin(&f).await, f.org, message.id, "def").await,
+        Err(InternalError::Invariant)
+    ));
+    assert_eq!(message_state(&f, message.id).await, state);
+    assert_eq!(terms(&f, f.org, message.id).await, before);
+}
+
+#[fukulow_test::test]
+async fn edit_term_delete_plan_uses_the_full_lookup_key(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    let message = post(&f, "abc").await;
+    bulk(&f, f.public, 2..=501, "abc def", "0 minutes", false).await;
+    sqlx::query("ANALYZE message_search_terms")
+        .execute(&f.pools.admin)
+        .await
+        .unwrap();
+
+    let mut tx = begin(&f).await;
+    sqlx::raw_sql(&format!("PREPARE edit_explain AS {EDIT_TERMS_SQL}"))
+        .execute(tx.connection().unwrap())
+        .await
+        .unwrap();
+    let explain = format!(
+        "EXPLAIN (FORMAT JSON) EXECUTE edit_explain('{}', '{}', '{}', '{}', '{{ab,bc,abc}}', '{{bc,cd,bcd}}')",
+        f.org, f.public, message.created_at, message.id
+    );
+    for mode in ["force_custom_plan", "force_generic_plan"] {
+        sqlx::query("SELECT set_config('plan_cache_mode', $1, true)")
+            .bind(mode)
+            .execute(tx.connection().unwrap())
+            .await
+            .unwrap();
+        let plan: Value = sqlx::query_scalar(&explain)
+            .persistent(false)
+            .fetch_one(tx.connection().unwrap())
+            .await
+            .unwrap();
+        let nodes = plan_nodes(&plan[0]["Plan"]);
+        let probes: Vec<_> = nodes
+            .iter()
+            .filter(|node| node["Index Name"] == "message_search_terms_lookup")
+            .collect();
+        assert_eq!(probes.len(), 1, "{mode}: {plan}");
+        let condition = probes[0]["Index Cond"].as_str().unwrap();
+        for key in [
+            "organization_id",
+            "channel_id",
+            "term",
+            "created_at",
+            "message_id",
+        ] {
+            assert!(condition.contains(&format!("{key} = ")), "{mode}: {plan}");
+        }
+        assert!(
+            !nodes.iter().any(|node| {
+                node["Node Type"] == "Seq Scan" && node["Relation Name"] == "message_search_terms"
+            }),
+            "{mode}: {plan}"
+        );
+    }
+    sqlx::query("DEALLOCATE edit_explain")
+        .execute(tx.connection().unwrap())
+        .await
+        .unwrap();
+    tx.rollback().await.unwrap();
+}
+
+#[fukulow_test::test]
 async fn concurrent_edits_diff_against_the_preceding_committed_terms(pool: PgPool) {
     let f = Fixture::new(crate::test_support::with_connection_budget(&pool, 10)).await;
     let message = post(&f, "ab").await;
     let (id, version) = (message.id, message.version);
     let mut first = begin(&f).await;
-    let mut second = begin(&f).await;
-    assert!(lock_live_message(first.connection().unwrap(), f.org, id).await);
+    let second = begin(&f).await;
     let holder = lock_holder_pid(first.connection().unwrap()).await;
-    edit_locked(&mut first, f.org, &message, "abc").await;
+    let (first, _) = SearchEngine::index_edit(first, f.org, id, "abc")
+        .await
+        .unwrap();
 
     let org = f.org;
     let edit = tokio::spawn(async move {
-        assert!(lock_live_message(second.connection().unwrap(), org, id).await);
-        let counts = edit_locked(&mut second, org, &message, "bcd").await;
+        let (second, counts) = SearchEngine::index_edit(second, org, id, "bcd")
+            .await
+            .unwrap();
         second.commit().await.unwrap();
         counts
     });
@@ -266,15 +320,13 @@ async fn delete_waiting_for_edit_removes_all_terms_and_search_hits(pool: PgPool)
     let (org, id) = (f.org, message.id);
     assert_eq!(ids(&page(&f, &f.token, "needle", None, None).await), [id]);
     let mut edit = begin(&f).await;
-    let mut delete = begin(&f).await;
-    assert!(lock_live_message(edit.connection().unwrap(), org, id).await);
+    let delete = begin(&f).await;
     let holder = lock_holder_pid(edit.connection().unwrap()).await;
-    edit_locked(&mut edit, org, &message, "needle edited").await;
+    let (edit, _) = SearchEngine::index_edit(edit, org, id, "needle edited")
+        .await
+        .unwrap();
     let deletion = tokio::spawn(async move {
-        let tx = delete.connection().unwrap();
-        assert!(lock_live_message(tx, org, id).await);
-        delete_locked(tx, org, id).await;
-        delete.commit().await.unwrap();
+        tombstone(delete, org, id).await.commit().await.unwrap();
     });
     wait_message_lock(&f, holder).await;
     edit.commit().await.unwrap();
@@ -294,19 +346,16 @@ async fn edit_waiting_for_delete_does_not_recreate_terms(pool: PgPool) {
     let message = post(&f, "needle").await;
     let (org, id) = (f.org, message.id);
     let mut delete = begin(&f).await;
-    let mut edit = begin(&f).await;
-    let tx = delete.connection().unwrap();
-    assert!(lock_live_message(tx, org, id).await);
-    let holder = lock_holder_pid(tx).await;
-    delete_locked(tx, org, id).await;
-    let edit_lock = tokio::spawn(async move {
-        let live = lock_live_message(edit.connection().unwrap(), org, id).await;
-        edit.rollback().await.unwrap();
-        live
-    });
+    let edit = begin(&f).await;
+    let holder = lock_holder_pid(delete.connection().unwrap()).await;
+    let delete = tombstone(delete, org, id).await;
+    let edit_lock = tokio::spawn(SearchEngine::index_edit(edit, org, id, "needle edited"));
     wait_message_lock(&f, holder).await;
     delete.commit().await.unwrap();
-    assert!(!edit_lock.await.unwrap());
+    assert!(matches!(
+        edit_lock.await.unwrap(),
+        Err(InternalError::Db(sqlx::Error::RowNotFound))
+    ));
 
     assert_eq!(
         message_state(&f, id).await,
@@ -351,9 +400,11 @@ async fn edit_term_diff_denies_foreign_writes_under_forced_rls(pool: PgPool) {
     .await
     .unwrap();
     assert!(forced);
-    assert!(lock_live_message(tx.connection().unwrap(), f.org, message.id).await);
+    let (tx, counts) = SearchEngine::index_edit(tx, f.org, message.id, "abc")
+        .await
+        .unwrap();
     assert_eq!(
-        edit_locked(&mut tx, f.org, &message, "abc").await,
+        counts,
         EditTermCounts {
             deleted: 2,
             inserted: 2,
@@ -365,20 +416,29 @@ async fn edit_term_diff_denies_foreign_writes_under_forced_rls(pool: PgPool) {
     assert_matches_regeneration(&f, message.id, &own_after).await;
     assert_eq!(terms(&f, foreign, message.id).await, foreign_before);
 
+    assert!(matches!(
+        SearchEngine::index_edit(begin(&f).await, foreign, message.id, "abc").await,
+        Err(InternalError::Db(sqlx::Error::RowNotFound))
+    ));
     let mut denied = begin(&f).await;
-    assert!(!lock_live_message(denied.connection().unwrap(), foreign, message.id).await);
     // Exercise the SQL's RLS protection directly, even if a caller passes the wrong scope.
-    assert_eq!(
-        SearchEngine::index_edit(&mut denied, foreign, &message, &extract(""))
-            .await
-            .unwrap(),
-        EditTermCounts {
-            deleted: 0,
-            inserted: 0,
-            unchanged: 0
-        }
-    );
-    let error = SearchEngine::index_edit(&mut denied, foreign, &message, &extract("abc"))
+    let diff = || {
+        sqlx::query_as::<_, (i64, i64, i64, i64)>(EDIT_TERMS_SQL)
+            .bind(foreign)
+            .bind(message.channel_id)
+            .bind(&message.created_at)
+            .bind(message.id)
+            .bind(["abc"].as_slice())
+    };
+    let counts = diff()
+        .bind(Vec::<String>::new())
+        .fetch_one(denied.connection().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(counts, (0, 0, 0, 1));
+    let error = diff()
+        .bind(["def"].as_slice())
+        .fetch_one(denied.connection().unwrap())
         .await
         .unwrap_err();
     assert_eq!(

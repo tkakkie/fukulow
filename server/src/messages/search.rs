@@ -75,15 +75,15 @@ impl SearchEngine {
         D3rEngine::index_send(tx, organization, message, terms).await
     }
 
-    /// Lock the live Message row in an earlier statement of the same transaction.
+    /// Own the transaction so a failed Edit cannot leave a partial diff available to commit.
     #[cfg(test)] // The Edit caller lands separately.
     pub(super) async fn index_edit(
-        tx: &mut commit::Transaction,
+        tx: commit::Transaction,
         organization: Uuid,
-        message: &Message,
-        terms: &extractor::Terms,
-    ) -> Result<EditTermCounts, sqlx::Error> {
-        D3rEngine::index_edit(tx, organization, message, terms).await
+        message: Uuid,
+        new_body: &str,
+    ) -> Result<(commit::Transaction, EditTermCounts), crate::database::InternalError> {
+        D3rEngine::index_edit(tx, organization, message, new_body).await
     }
 
     pub(super) fn index_move(tx: &mut commit::Transaction, event: &MessageMoveEvent) {

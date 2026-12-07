@@ -7,7 +7,7 @@ import { benchmarkScript, drivingCandidates, pgbenchFormat, productionPath, read
 
 test('production d3r steps and SQL bind order have an independent source guard', () => {
   const path = productionPath();
-  assert.equal(path.hashes[sources.engine], '13e1bf497cd086e006893aeec06c8bf6ea89d64795106d748aec8a2de1210ff6');
+  assert.equal(path.hashes[sources.engine], 'b96a129466c7cd52af278d03af9b4ae5ff3c9c1a9e69a3b5e90bd18da944e722');
   assert.equal(path.page + ';', readSource(sources.page).trim());
   assert.match(prepare(path.page), /uuid, uuid\[\], text\[\], text\[\], text, uuid, bigint/);
   const script = benchmarkScript(path.page, '開発 API', true);

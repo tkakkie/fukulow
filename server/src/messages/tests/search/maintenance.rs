@@ -290,6 +290,12 @@ async fn search_migration_backfills_live_messages_in_each_organization_and_force
         orgs.push((org, token, text, live));
     }
     sqlx::migrate!().run(&pool).await.unwrap();
+    let maintenance_index_absent: bool =
+        sqlx::query_scalar("SELECT to_regclass('public.message_search_terms_maintenance') IS NULL")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(maintenance_index_absent);
     let rls: (bool, bool) = sqlx::query_as(
         "SELECT relrowsecurity, relforcerowsecurity FROM pg_class WHERE oid='message_search_terms'::regclass",
     ).fetch_one(&pool).await.unwrap();
