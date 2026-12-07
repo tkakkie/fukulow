@@ -113,9 +113,11 @@ export function createReplyMoveController(options: ReplyMoveControllerOptions) {
   }
 
   function ensureTopicsLoaded(): void {
+    if (!options.getOpen()) return
     const topics = options.getTopics()
+    if (!topics) return
     const tState = options.getTopicsState()
-    if (!options.getOpen() || !topics || !tState || options.getTargetUnavailable() || tState.unavailable) return
+    if (!tState || options.getTargetUnavailable() || tState.unavailable) return
     if (tState.list.asOfSeq === undefined && !tState.list.loading && !tState.list.error) {
       void topics.loadList().catch(console.error)
     }
