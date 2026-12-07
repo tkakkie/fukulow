@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -26,7 +26,7 @@ test('Docker-backed setup modes require the launcher claim before any Docker com
       '--app-image', 'sha256:' + '0'.repeat(64));
     assert.equal(result.status, 1, result.stderr);
     assert.match(result.stderr, /held launcher claim/);
-    assert.equal(JSON.parse(readFileSync(join(out, 'status.json'), 'utf8')).status, 'INVALID');
+    assert.equal(existsSync(out), false);
   }
 });
 

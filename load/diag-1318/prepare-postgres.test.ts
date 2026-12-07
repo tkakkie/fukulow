@@ -10,7 +10,7 @@ import { buildSteps, fixtureSize } from '../diag-621/w1-fixture/build.ts';
 import { anchorFingerprints } from './comparability.ts';
 import { formatHostBusy } from '../launcher/host-busy.ts';
 import { launcherClaim } from '../slice5/ubuntu-options.ts';
-import { snapshotIdentity } from '../search-engines/d3r/snapshot.ts';
+import { snapshotFile, snapshotIdentity, stageSnapshot } from '../search-engines/d3r/snapshot.ts';
 import { sendChannels } from './fixture.ts';
 import { startingState } from './fixture-state.ts';
 import { checkZonePlacement, geometrySql } from './geometry.ts';
@@ -19,6 +19,7 @@ import { churnId, prepareData, zones } from './prepare.ts';
 import { qualify } from './qualify.ts';
 import { ownership } from './ownership.ts';
 import { assertRestoredCluster, createStack, template } from './stack.ts';
+import { measure, onClone } from './window.ts';
 
 const image = process.env.STAGE_W_LOCAL_APP;
 test('small PG18 W1 restores through real migrations, sends, and preserves three zones through a backup and clone', {skip: !image}, async t => {
@@ -93,16 +94,20 @@ test('small PG18 W1 restores through real migrations, sends, and preserves three
       FROM message_search_terms t JOIN messages m
         ON (m.organization_id, m.id) = (t.organization_id, t.message_id)
     ) ordered WHERE ctid <= previous;`), '0');
-    const state = startingState(prep, organization);
+    const {fingerprint: state} = startingState(prep, organization);
     prepared.admin(`ALTER DATABASE ${template} ALLOW_CONNECTIONS false;`);
     const probe = join(out, 'probe');
     mkdirSync(probe);
-    const search = await qualify(prepared, probe, signal, fixture, geometry, () => {});
+    const search = await qualify(prepared, probe, signal, fixture, geometry, state, () => {});
     const manifest = await capture(out, prepared, owner, fixture, image!, fixture.commit, geometry, search, state, signal);
     await owner.close();
 
     owner = ownership(claim);
-    const restored = await createStack(owner, out, image!, () => {}, 0, signal, false, []);
+    const staging = join(out, 'staging');
+    mkdirSync(staging);
+    await stageSnapshot(join(out, snapshotFile), manifest.snapshot, staging);
+    const restored = await createStack(owner, staging, image!, () => {}, 0, signal, false, []);
+    rmSync(join(staging, snapshotFile));
     verifyRestored(restored, manifest, () => {});
     const first = channels[0];
     await t.test('trial restore rejects Message, Channel, Unread and Search index drift', () => {
@@ -121,6 +126,70 @@ test('small PG18 W1 restores through real migrations, sends, and preserves three
         }}, manifest, () => {}), error);
         assert.equal(restored.admin(`SELECT datallowconn FROM pg_database WHERE datname='${template}';`), 'f');
       }
+    });
+    const cloneOptions = {signal, walBudget: 0};
+    for (const [dimension, corrupt, error] of [
+      ['Message', `SET session_replication_role=replica; UPDATE messages SET body=body || 'x' WHERE channel_id='${first}';`, /starting state/],
+      ['Channel', `UPDATE channels SET name=name || 'x' WHERE id='${first}';`, /starting state/],
+      ['Unread', `UPDATE message_append_counts SET appended=appended+1 WHERE channel_id='${first}';`, /Unread totals/],
+      ['Search', `DELETE FROM message_search_terms WHERE ctid='(${geometry.visible},1)';`, /Search tail/],
+    ] as const) {
+      await t.test(`measurement drops a clone with ${dimension} drift before setup or app start`, async () => {
+        const dir = join(out, dimension);
+        mkdirSync(dir);
+        let database = '';
+        const setup: string[] = [];
+        const stack = {...restored,
+          clone(name: string) {
+            restored.clone(name, 0, 0);
+            database = name;
+            restored.sql(name, corrupt);
+          },
+          sql(db: string, query: string) {
+            if (/INSERT INTO accounts|ALTER TABLE .*message_search_terms/i.test(query)) setup.push('setup SQL');
+            return restored.sql(db, query);
+          },
+          async startApp() {
+            setup.push('app start');
+            throw new Error('unexpected app start');
+          },
+        };
+        const opt = {...cloneOptions, stack, dir, manifest, resources: owner, verify: () => {}, requireIdle: () => {},
+          bodies: '', window: {arm: 'D0', rate: 50, repeat: 1} as const, duration: 1};
+        try { await assert.rejects(measure(opt), error); }
+        finally {
+          assert.match(database, /^stage_w_[a-f0-9]{32}$/);
+          assert.equal(restored.admin(`SELECT EXISTS (SELECT FROM pg_database WHERE datname='${database}');`), 'f');
+        }
+        assert.deepEqual(setup, []);
+      });
+    }
+    await t.test('a matching measurement clone keeps inserts, reltuples and VM geometry through verification', async () => {
+      const dir = join(out, 'matching');
+      mkdirSync(dir);
+      const vm = `SELECT md5(string_agg(concat(blkno, ':', all_visible, ':', all_frozen), ',' ORDER BY blkno))
+        FROM pg_visibility_map('message_search_terms');`;
+      let before: string[] = [];
+      let checkpointed = false;
+      const stack = {...restored,
+        clone(db: string) {
+          restored.clone(db, 0, 0);
+          before = [restored.sql(db, geometrySql), restored.sql(db, vm)];
+        },
+        admin(query: string) {
+          const result = restored.admin(query);
+          if (/^CHECKPOINT;$/i.test(query)) checkpointed = true;
+          return result;
+        },
+      };
+      const database = await onClone({...cloneOptions, stack, dir, arm: 'D0', fixture: {...manifest, kind: 'measurement'}}, async (_app, sql, db) => {
+        const baseline = JSON.parse(before[0]);
+        assert.deepEqual({...JSON.parse(sql(geometrySql)), freezeAge: baseline.freezeAge}, baseline);
+        assert.equal(sql(vm), before[1]);
+        assert.ok(checkpointed, 'the clone must checkpoint before exposure');
+        return db;
+      });
+      assert.equal(restored.admin(`SELECT EXISTS (SELECT FROM pg_database WHERE datname='${database}');`), 'f');
     });
     restored.retainWal();
     assert.throws(() => assertRestoredCluster(restored.admin), /slots or stale settings/);

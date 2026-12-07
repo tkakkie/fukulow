@@ -50,10 +50,20 @@ Keep the export metadata and case file alongside the dump.
 
 The full-size gates are `u` 0.17–0.18, reltuples within 1% of 159.76M, 57,891
 nonvisible pages ±1%, 84–89 rows per heap page and zero inserts since vacuum.
-The restore and every clone must match starting counts and the freeze XID.
+The restored template and every measurement clone check the manifest's Message
+and Channel fingerprint, Unread totals and read positions, and Search lookup,
+anchor counters and nonvisible term profile. The preparation probe checks the
+starting fingerprint and Unread totals before generating Search evidence.
+Geometry, zone placement and the freeze XID are checked after the state scans.
 The XID age may advance with setup and Sends, within 5,000 XIDs on restore and
 10M overall. The fixture uses a fixed cut after churn Send 79,000 and a
-visible middle through Send 162,000. Setup stops on a failed gate.
+visible middle through Send 162,000. A failed clone gate drops the clone and
+invalidates the session before Member seeding, arm settings, app startup or traffic.
+
+Verification scans can warm PostgreSQL and OS caches, set hint bits and prune
+pages on access. All arms use the same check order. A checkpoint flushes dirty
+pages and WAL before the opening counters. The cache warming carries into the
+window. Verification limits temporary files to 1 GiB per PostgreSQL process.
 
 ## Preflight and timed sessions
 
@@ -72,13 +82,20 @@ Pass a fresh `--out` per job.
   D1b extension starts at 50/s and needs its own approved continuation.
   Only completed, cleaned timed sessions publish `windows.json`.
 
-At the 34.47 GB reference size, budget about 187 GB free on the Docker
-filesystem for prep and at least 52 GB free at the artifact destination.
-Allow about 136 GB free plus retained WAL for each session after the artifact
-is stored. The study's logical-restore proxy is 12–17 min. Backup, verification,
-restore and each clone are extra. At 100–500 MB/s each 34.47 GB copy pass alone
-takes about 1–6 min. Full-size prep, including the term reload and index build,
-is unverified. Preflight has 15 min of exposure plus setup, drain and analysis.
+At the 34.47 GB reference size, prep needs about 187 GB free on the Docker
+filesystem and 52 GB at the artifact destination, about 239 GB when shared.
+For preflight and timed sessions, allow about 136 GB on the Docker filesystem
+plus the retained WAL budget. This includes extraction at the reference size,
+with more space reserved if the archive is larger. The output filesystem needs
+the archive size for a temporary verified copy plus 40 GiB for generated bodies,
+logs, samples and reports. The harness sums the budgets on a shared filesystem
+or when device identity is uncertain. It checks space before creating `--out`
+and removes the staged copy after extraction.
+
+The study's logical-restore proxy is 12–17 min. Backup, verification, restore
+and each clone are extra. At 100–500 MB/s each 34.47 GB copy pass alone takes
+about 1–6 min. Full-size prep, including the term reload and index build, is
+unverified. Preflight has 15 min of exposure plus setup, drain and analysis.
 The base windows have 8 h of exposure, plus overhead. Conditional D1b adds
 2 h 40 min of exposure.
 

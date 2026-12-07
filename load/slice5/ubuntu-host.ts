@@ -65,12 +65,13 @@ export function checkBootConditions() {
   return { maxFrequencyKHz, journal: logs };
 }
 
+export const preflightDiskMinimum = 40 * 1024 ** 3;
 export function preflightHost(info: ReturnType<typeof readDockerInfo>, output: string) {
   if (info.cgroupDriver !== 'systemd' || info.cgroupVersion !== '2' || !/^Ubuntu\b/.test(info.os) ||
     info.security.some(option => option.includes('rootless'))) throw new Error('Expected rootful Ubuntu Docker with systemd cgroup v2');
   for (const path of [output, info.rootDir]) {
     const disk = statfsSync(path);
-    if (disk.bavail * disk.bsize < 40 * 1024 ** 3) throw new Error(`Insufficient disk headroom at ${path}`);
+    if (disk.bavail * disk.bsize < preflightDiskMinimum) throw new Error(`Insufficient disk headroom at ${path}`);
   }
   if (docker('ps', '-q')) throw new Error('Other containers are running');
 }

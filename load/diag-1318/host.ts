@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { statfsSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { loadavg } from 'node:os';
 import { maxLoad15, workers } from '../launcher/launcher.ts';
@@ -16,28 +16,24 @@ function claim() {
   return held;
 }
 
-export function diskHeadroom(path: string, required: number) {
-  const {bavail, bsize} = statfsSync(path);
-  const free = bavail * bsize;
-  assert.ok(Number.isSafeInteger(free) && free >= required, `disk preflight requires ${required} bytes, available ${free}`);
-  return free;
-}
-
 export function startHost(output: string) {
   const launch = claim();
   localDocker();
   const info = readDockerInfo();
-  preflightHost(info, output);
+  const parent = dirname(output);
+  preflightHost(info, parent);
   const before = bootSnapshot();
   assert.deepEqual(bootProblems(before), []);
   const boot = checkBootConditions();
-  const record = localHost(output);
+  const record = localHost(parent);
   assert.deepEqual(ubuntuHostProblems(record), []);
   assert.equal(hostPlacement().problem, undefined, 'wrong #796 CPU placement');
-  writeFileSync(join(output, 'host.json'), JSON.stringify({launch, info, before, boot, record}, null, 2));
   const checkClaim = () => assert.deepEqual(claim(), launch, 'launcher claim changed');
   return {
     checkClaim,
+    record() {
+      writeFileSync(join(output, 'host.json'), JSON.stringify({launch, info, before, boot, record}, null, 2));
+    },
     check(allowed: string[], idle = true) {
       checkClaim();
       assert.deepEqual(ubuntuHostProblems(localHost(output)), []);

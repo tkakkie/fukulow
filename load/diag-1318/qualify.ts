@@ -12,10 +12,10 @@ import { zones } from './prepare.ts';
 import { onClone } from './window.ts';
 
 export async function qualify(stack: Parameters<typeof onClone>[0]['stack'], dir: string, signal: AbortSignal,
-  fixture: Awaited<ReturnType<typeof fixtureInput>>, geometry: Geometry, save: (evidence: unknown) => void) {
+  fixture: Awaited<ReturnType<typeof fixtureInput>>, geometry: Geometry, startingState: string, save: (evidence: unknown) => void) {
   const {organization, small, size, commit} = fixture;
-  return onClone({stack, dir, arm: 'D0', organization, geometry, small, walBudget: 0, signal,
-    reserve: small ? 0 : undefined, settle: false}, async (app, sql, _database, token, channels) => {
+  return onClone({stack, dir, arm: 'D0', fixture: {kind: 'qualification', organization, geometry, small, startingState},
+    walBudget: 0, signal}, async (app, sql, _database, token, channels) => {
     const index = lookupDefinition(sql);
     const lookupBytes = Number(sql(`SELECT pg_relation_size(to_regclass('public.message_search_terms_lookup'));`));
     save({index, lookupBytes});

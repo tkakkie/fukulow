@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { closeSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { snapshotFile, stageSnapshot } from '../search-engines/d3r/snapshot.ts';
+import { snapshotFile } from '../search-engines/d3r/snapshot.ts';
 import { command } from '../slice5/stack.ts';
 import { uuid, type fixtureInput } from './fixture.ts';
 import { type Geometry, checkGeometry, checkZonePlacement, geometrySql } from './geometry.ts';
@@ -24,6 +24,9 @@ export type Manifest = {
   small: boolean; organization: string; bytes: number; geometry: Geometry; search: SearchEvidence; startingState: string;
   snapshot: Awaited<ReturnType<typeof preserveSnapshot>>;
 };
+export type CloneFixture = Pick<Manifest, 'small' | 'organization' | 'geometry' | 'startingState'> & (
+  {kind: 'qualification'} | ({kind: 'measurement'} & Pick<Manifest, 'sourceRevision' | 'search'>)
+);
 
 export async function restoreData(db: string, dump: string, resources: Owner, signal: AbortSignal) {
   resources.assertOwned('container', db);
@@ -83,19 +86,32 @@ export function manifestBinding(record: Manifest, appImage: string, revision: st
   assert.match(record.organization, uuid);
   assert.match(record.startingState, /^[a-f0-9]{32}$/);
   assert.ok(record.snapshot.file === snapshotFile && /^\d+$/.test(record.snapshot.systemIdentifier) &&
+    digest.test(record.snapshot.sha256) && Number.isSafeInteger(record.snapshot.bytes) && record.snapshot.bytes > 0 &&
     Number.isSafeInteger(record.bytes) && record.bytes > 0, 'unreadable physical fixture identity');
   checkGeometry(record.geometry, record.small);
   checkSearchEvidence(record.search, record.small);
 }
 
-export async function physicalInput(dir: string, sha256: string, app: string, revision: string, small = false) {
+export function physicalInput(dir: string, sha256: string, app: string, revision: string, small = false) {
   assert.match(sha256, digest);
   const raw = readFileSync(join(dir, manifestFile));
   assert.equal(createHash('sha256').update(raw).digest('hex'), sha256, 'physical fixture manifest checksum mismatch');
   const manifest: Manifest = JSON.parse(raw.toString('utf8'));
   manifestBinding(manifest, app, revision, small);
-  const directory = await stageSnapshot(join(dir, snapshotFile), manifest.snapshot);
-  return {manifest, directory, sha256};
+  return {manifest, archive: join(dir, snapshotFile), sha256};
+}
+
+export function verifyStartingFixture(stack: Pick<Stack, 'sql'>, database: string, fixture: CloneFixture, record: (r: unknown) => void) {
+  // One statement at a time, with spills bounded per backend within the disk reserve.
+  const sql = (query: string) => stack.sql(database, `SET temp_file_limit='1GB';\n${query}`);
+  const {channels, fingerprint} = startingState(sql, fixture.organization);
+  assert.equal(fingerprint, fixture.startingState, 'W1 starting state differs');
+  if (fixture.kind !== 'qualification') {
+    verifyRestoredSearch(sql, fixture.organization, fixture.sourceRevision, fixture.geometry.visible, fixture.search);
+  }
+  // Heap reads can prune pages. Check the VM after all starting-state scans.
+  const geometry = readGeometry(stack, database, fixture.small, record, fixture.geometry);
+  return {channels, geometry};
 }
 
 export function verifyRestored(stack: Pick<Stack, 'admin' | 'sql'>, manifest: Manifest, record: (r: unknown) => void) {
@@ -104,11 +120,8 @@ export function verifyRestored(stack: Pick<Stack, 'admin' | 'sql'>, manifest: Ma
     'restored template must reject connections');
   stack.admin(`ALTER DATABASE ${template} ALLOW_CONNECTIONS true;`);
   try {
-    const restored = readGeometry(stack, template, manifest.small, record, manifest.geometry);
-    assert.ok(restored.freezeAge - manifest.geometry.freezeAge <= 5_000, 'restored freeze age drift exceeds setup transactions');
-    const sql = (query: string) => stack.sql(template, query);
-    assert.equal(startingState(sql, manifest.organization), manifest.startingState, 'restored W1 starting state differs');
-    verifyRestoredSearch(sql, manifest.organization, manifest.sourceRevision, restored.visible, manifest.search);
+    const {geometry} = verifyStartingFixture(stack, template, {...manifest, kind: 'measurement'}, record);
+    assert.ok(geometry.freezeAge - manifest.geometry.freezeAge <= 5_000, 'restored freeze age drift exceeds setup transactions');
   } finally { stack.admin(`ALTER DATABASE ${template} ALLOW_CONNECTIONS false;`); }
 }
 

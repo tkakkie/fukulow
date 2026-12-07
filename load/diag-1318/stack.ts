@@ -9,13 +9,13 @@ import { image as postgres } from '../diag-621/w1-fixture/docker.ts';
 import { command, docker, sleep } from '../slice5/stack.ts';
 import { settings } from './plan.ts';
 import { snapshotLaunch } from '../search-engines/d3r/snapshot.ts';
+import { guardBytes } from './disk.ts';
 import type { ownership } from './ownership.ts';
 
 const exec = promisify(execFile);
 export const dbImage = postgres.replace('postgres@', 'postgres:18.7@');
 export const appPort = 8080;
 export const template = 'stage_w_template';
-const guardBytes = 50_000_000_000;
 const termSlot = 'stage_w_relation_wal';
 export const k6Image = 'grafana/k6:2.4.0@sha256:d41bb79cd8de5a7ad619b53570e3712633e8bff0937010a5c6c57a4747e7a276';
 
@@ -60,7 +60,7 @@ export function waitForDatabase(db: string, restoring: boolean, signal: AbortSig
 }
 
 export async function createStack(resources: ReturnType<typeof ownership>, snapshot: string | undefined,
-  appImage: string, verify: (id: string, role: 'server' | 'client') => void, requiredBytes: number, signal: AbortSignal, publishApp: boolean, serverArgs = containerCpuArgs('server')) {
+  appImage: string, verify: (id: string, role: 'server' | 'client') => void, remainingBytes: number, signal: AbortSignal, publishApp: boolean, serverArgs = containerCpuArgs('server')) {
   const network = await resources.create('network', ['fukulow-1318-stage-w-' + resources.owner]);
   const password = randomUUID();
   const appPassword = randomUUID();
@@ -76,7 +76,7 @@ export async function createStack(resources: ReturnType<typeof ownership>, snaps
   await waitForDatabase(db, Boolean(snapshot), signal);
   verify(db, 'server');
   const free = () => freeBytes(docker('exec', db, 'df', '-Pk', '/var/lib/postgresql'));
-  assert.ok(free() >= requiredBytes, 'database filesystem lacks restore, clone and WAL headroom');
+  assert.ok(free() >= remainingBytes, 'database filesystem lacks remaining restore, clone and WAL headroom');
   const settingsSql = `SELECT json_agg(json_build_object('name',name,'setting',setting,'source',source) ORDER BY name) FROM pg_settings;`;
   const initial = snapshot ? validateSettings(admin(settingsSql)) : undefined;
   if (snapshot) {

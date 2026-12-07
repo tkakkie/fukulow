@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
+import { snapshotFile, stageSnapshot } from '../search-engines/d3r/snapshot.ts';
 import { command, docker } from '../slice5/stack.ts';
 import { writeBodies } from './bodies.ts';
+import { createOutput, sessionDisk } from './disk.ts';
 import { expectedDatabaseBytes, fixtureInput } from './fixture.ts';
 import { startingState } from './fixture-state.ts';
-import { diskHeadroom, startHost } from './host.ts';
+import { startHost } from './host.ts';
 import { compare, decide, type Result } from './judge.ts';
 import { ownership, refuseLeftovers } from './ownership.ts';
 import { arms, channelCount, drainSeconds, limits, preflightPlan, rates, runPreflight, sampleSeconds, schedule, seconds, seed,
@@ -69,45 +71,53 @@ async function main(args: string[]) {
   }
 
   const out = resolve(opt.out);
-  mkdirSync(out, {mode: 0o700});
   const save = (name: string, data: unknown) => writeFileSync(join(out, name), JSON.stringify(data, null, 2) + '\n');
   const label = mode === 'run' ? 'DIAGNOSTIC' : 'NOT EVIDENCE';
-  save('plan.json', {...checkPlan(), label});
   const controller = new AbortController();
   const interrupt = (signal: NodeJS.Signals) => controller.abort(new Error(`interrupted by ${signal}`));
   process.on('SIGTERM', interrupt);
   process.on('SIGINT', interrupt);
   let resources: ReturnType<typeof ownership> | undefined;
+  let hasOutput = false;
   try {
     const host = startHost(out);
     refuseLeftovers();
-    host.check([]);
     const app = opt['app-image'];
     const revision = command('git', ['rev-parse', 'HEAD']);
     const path = resolve(opt.fixture), sha = opt['fixture-sha256'];
     const {verify, checkClaim} = host;
-    if (mode === 'prepare' || mode === 'rehearsal') {
-      const fixture = await fixtureInput(path, sha, mode === 'rehearsal');
+    const prepare = mode === 'prepare' || mode === 'rehearsal';
+    const input = prepare
+      ? {kind: 'logical' as const, fixture: await fixtureInput(path, sha, mode === 'rehearsal')}
+      : {kind: 'physical' as const, fixture: physicalInput(path, sha, app, revision)};
+    const disk = input.kind === 'physical' ? sessionDisk(input.fixture.manifest, walBudget) : {
+      docker: input.fixture.small ? 0 : Math.ceil(3.5 * input.fixture.bytes + 66_000_000_000),
+      output: input.fixture.small ? 0 : Math.ceil(1.5 * input.fixture.bytes),
+    };
+    createOutput(out, host.dockerRoot, disk);
+    hasOutput = true;
+    save('plan.json', {...checkPlan(), label});
+    host.record();
+    host.check([]);
+    if (input.kind === 'logical') {
+      const {fixture} = input;
       assert.equal(docker('image', 'inspect', '--format', '{{index .Config.Labels "org.opencontainers.image.revision"}}',
         app), fixture.commit, 'app image revision does not match the W1 export');
-      const required = fixture.small ? 0 : Math.ceil(3.5 * fixture.bytes + 66_000_000_000);
-      diskHeadroom(host.dockerRoot, required);
-      diskHeadroom(out, fixture.small ? 0 : Math.ceil(1.5 * fixture.bytes));
-      save('inputs.json', {app, fixture, revision, required});
+      save('inputs.json', {app, fixture, revision, disk});
       resources = ownership(checkClaim);
-      const source = await createStack(resources, undefined, app, verify, required, controller.signal, true);
+      const source = await createStack(resources, undefined, app, verify, disk.docker, controller.signal, true);
       await source.migrate();
       await restoreData(source.db, fixture.dump, resources, controller.signal);
       resources.assertOwned('container', source.db);
       prepareData(query => source.sql(template, query), fixture, facts => save('term-reload.json', facts));
+      const {fingerprint: state} = startingState(query => source.sql(template, query), fixture.organization);
       const geometry = readGeometry(source, template, fixture.small, row => save('prepared-geometry.json', row));
       checkZonePlacement(query => source.sql(template, query), geometry, row => save('term-zones.json', row));
-      const state = startingState(query => source.sql(template, query), fixture.organization);
       const probe = join(out, 'comparability');
       mkdirSync(probe, {mode: 0o700});
       // Prevent new template clients while the app probe uses a disposable clone.
       source.admin(`ALTER DATABASE ${template} ALLOW_CONNECTIONS false;`);
-      const search = await qualify(source, probe, controller.signal, fixture, geometry, facts => save('search-comparability.json', facts));
+      const search = await qualify(source, probe, controller.signal, fixture, geometry, state, facts => save('search-comparability.json', facts));
       const manifest = await capture(out, source, resources, fixture, app, revision, geometry, search, state, controller.signal);
       await resources.close();
       resources = ownership(checkClaim);
@@ -121,7 +131,7 @@ async function main(args: string[]) {
       return;
     }
 
-    const fixture = await physicalInput(path, sha, app, revision);
+    const {fixture} = input;
     const {manifest} = fixture;
     const binding = {revision, image: app, fixture: fixture.sha256, stageS: stageSHash};
     const preflightBinding = {...binding, walBudget};
@@ -130,14 +140,18 @@ async function main(args: string[]) {
       preflightInput(opt['preflight-receipt']!, preflightBinding);
       selectRate(pending(windows).left, rate);
     }
-    const required = Math.ceil(2.5 * manifest.bytes + 50_000_000_000 + walBudget);
-    diskHeadroom(host.dockerRoot, required);
-    save('inputs.json', {app, fixture, walBudget, required});
-    resources = ownership(checkClaim);
-    const stack = await createStack(resources, fixture.directory, app, verify, required, controller.signal, false);
+    assert.ok('remaining' in disk);
+    save('inputs.json', {app, fixture, walBudget, disk});
+    let stack;
+    try {
+      const directory = await stageSnapshot(fixture.archive, manifest.snapshot, out);
+      controller.signal.throwIfAborted();
+      resources = ownership(checkClaim);
+      stack = await createStack(resources, directory, app, verify, disk.remaining, controller.signal, false);
+    } finally { rmSync(join(out, snapshotFile), {force: true}); }
     resources.assertOwned('container', stack.db);
     verifyRestored(stack, manifest, row => save('restored-geometry.json', row));
-    const common = {stack, organization: manifest.organization, geometry: manifest.geometry, small: false,
+    const common = {stack, manifest,
       signal: controller.signal, walBudget, verify, resources, requireIdle: (ids: string[]) => host.check(ids)};
     let summary: unknown;
     let report: unknown;
@@ -182,7 +196,7 @@ async function main(args: string[]) {
     if (checkpoint) save('windows.json', checkpoint);
     save('status.json', summary);
   } catch (error) {
-    save('status.json', {label, status: 'INVALID', error: error instanceof Error ? error.message : String(error)});
+    if (hasOutput) save('status.json', {label, status: 'INVALID', error: error instanceof Error ? error.message : String(error)});
     throw error;
   } finally {
     try { await resources?.close(); }

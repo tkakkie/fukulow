@@ -20,14 +20,16 @@ const tables = [
 ];
 
 export function startingState(sql: Sql, organization: string) {
-  sendChannels(sql, organization);
+  const channels = sendChannels(sql, organization);
   assert.equal(sql(`SELECT NOT EXISTS (
     SELECT FROM organizations o CROSS JOIN LATERAL message_counts_check(o.organization_id)
   );`), 't', 'restored W1 Unread totals mismatch');
   // Include the other-Organization rows that share the Search indexes.
-  return sql(`SELECT md5(concat_ws(':', ${tables.map(([table, keys]) =>
+  // Messages is the largest hashed table (580,091 W1 rows); Search terms use separate evidence.
+  const fingerprint = sql(`SELECT md5(concat_ws(':', ${tables.map(([table, keys]) =>
     `(SELECT md5(COALESCE(string_agg(md5(to_jsonb(row)::text), '' ORDER BY ${keys}), '')) FROM ${table} row)`
   ).join(',\n')}));`);
+  return {channels, fingerprint};
 }
 
 export function tailProfile(sql: Sql, visible: number) {
