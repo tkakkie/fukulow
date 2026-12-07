@@ -103,6 +103,20 @@ test('off-quartet warm D3 records the diagnostic guard elapsed lower bound', () 
   assert.deepEqual(result.timings['T3-1-V1'].warm[2], {ms: 60001, censored: true});
 });
 
+test('a V1 guard timeout keeps completed plans available for counter and fingerprint checks', () => {
+  const records = entries();
+  const historical = {'T1-224-V1': {selection: 0, driving: 0, probes: 0, visits: 0}};
+  records[1].data.cold = {...production(), outcome: '> 60 s', ms: null, guardElapsedMs: 60001};
+  const censored = verify(records, historical);
+  assert.deepEqual(censored.errors, []);
+  assert.equal(censored.cells[0].a3, 'NOT DECIDABLE');
+
+  Object.assign(records[1].data.warmOn!.explain!.Plan, {'Subplan Name': 'CTE candidates'});
+  const drift = verify(records, historical);
+  assert.equal(drift.cells[0].a3, 'FAIL');
+  assert.match(drift.errors.join('\n'), /Historical fingerprint drift.*T1-224-V1/);
+});
+
 test('census bytes, plan mode, fingerprints, visibility, vacuum and reset drift are rejected', () => {
   assert.throws(() => frozenCensus(Buffer.from('{}'), 'fixture'), /Census differs/);
   const records = entries();

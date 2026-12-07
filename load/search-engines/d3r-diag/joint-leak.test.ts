@@ -24,3 +24,19 @@ test('formal #689 verdicts need a valid report mapped to the frozen candidate SQ
   writeFileSync(map, JSON.stringify({short}));
   assert.throws(() => jointLeak(map, sqlHashes), /SQL hash differs/);
 });
+
+test('the #689 mapping rejects unknown modes and candidate names', t => {
+  const temp = mkdtempSync(join(tmpdir(), 'd3r-joint-leak-'));
+  t.after(() => rmSync(temp, {recursive: true}));
+  const sqlHashes = jointPlan().sqlHashes as Record<Arm, string>;
+  const map = join(temp, 'map.json');
+  const pointer = {sqlHash: sqlHashes['V2+absence'], report: 'verdict.json'};
+  for (const [mapping, message] of [
+    [{shrot: {'V2+absence': pointer}}, /Unknown #689 mode: shrot/],
+    [{short: {'V2+absense': pointer}}, /Unknown #689 candidate: V2\+absense/],
+    [{long: {V1: pointer}}, /Unknown #689 candidate: V1/],
+  ] as const) {
+    writeFileSync(map, JSON.stringify(mapping));
+    assert.throws(() => jointLeak(map, sqlHashes), message);
+  }
+});

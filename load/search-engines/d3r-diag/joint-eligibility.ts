@@ -10,6 +10,8 @@ import { all, type Evidence, type Gate } from './joint-verdict.ts';
 const gate = (value: boolean): Gate => value ? 'PASS' : 'FAIL';
 const count = (r: {ok: boolean}[]) => ({ok: r.filter(x => x.ok).length, diff: r.filter(x => !x.ok).length});
 const id = ({suite, id, scope}: Pick<JointExactness, 'suite' | 'id' | 'scope'>) => `${suite}/${id}/${scope}`;
+// #1320 A3: the typical (T1) and heavy (T4a) cases.
+const v0Anchors = ['T1-224-V0', 'T4a-224-V0'];
 
 export function jointEligibility(fixture: Fixture, census: Census, observed: ReturnType<typeof observeJoint>,
   controls: JointExactness[], winners: Record<typeof candidates[number], string>) {
@@ -23,16 +25,20 @@ export function jointEligibility(fixture: Fixture, census: Census, observed: Ret
     controls.some(r => r.variant === 'V1' && !r.ok) ? ['V1 exactness failure'] : [];
   const a4 = (arm: JointExactness['variant']) => count(controls.filter(r => r.variant === arm && r.suite === 'A4'));
   const v0 = a4('V0');
-  const references = all(observed.cells.filter(c => !candidates.some(arm => arm === c.arm)).map(c => c.planAndCounters));
+  const anchors = all(observed.cells.filter(c => v0Anchors.includes(c.id)).map(c => c.planAndCounters));
+  // Reference timeouts belong to the timing gates. Completed reference plans still constrain eligibility.
+  const referencePlans = gate(!observed.cells.some(c =>
+    !candidates.some(arm => arm === c.arm) && c.planAndCounters === 'FAIL'));
   const gates = candidates.map(arm => {
-    const anchor = observed.cells.find(cell => cell.id === `T1-224-${arm}`);
+    const cells = observed.cells.filter(c => c.arm === arm);
+    const anchor = cells.find(cell => cell.id === `T1-224-${arm}`);
     const counts = a4(arm);
     const parity = count(controls.filter(r => r.variant === arm && r.suite === 'census'));
-    const a1 = gate(observed.cells.find(cell => cell.id === `T4a-224-${arm}`)?.complete === 12);
+    const a1 = gate(cells.find(cell => cell.id === `T4a-224-${arm}`)?.complete === 12);
     const a2 = anchor?.complete !== 12 || winners[arm] !== 'api' ? 'FAIL' : !anchor.counters ? 'NOT DECIDABLE'
       : gate(anchor.counters.driving === 4704 && anchor.counters.probes === 2490 && anchor.counters.visits === 21);
-    const a3 = all([references, ...observed.cells.filter(c => c.arm === arm).map(c => c.a3)]);
-    const plan = all(observed.cells.filter(c => c.arm === arm).map(c => c.planCheck));
+    const a3 = all([anchors, ...cells.map(c => c.a3)]);
+    const plan = all([referencePlans, ...cells.map(c => c.planCheck)]);
     const a4Gate = gate(v0.ok === 66 && v0.diff === 0 && counts.ok === 66 && counts.diff === 0 &&
       parity.ok === censusIds.length && parity.diff === 0);
     const empty = misses.every(({query, scope}) => controls.some(record => record.variant === arm &&

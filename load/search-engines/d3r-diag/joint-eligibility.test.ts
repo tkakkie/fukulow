@@ -34,9 +34,46 @@ test('A1 and A2 require 12 completions and the exact T1 counters', () => {
   assert.equal(check(cells => { cells.find(c => c.id === 'T1-224-V2')!.counters = undefined; }).gates[0].a2, 'NOT DECIDABLE');
 });
 
+test('censored V1 and Vf plans do not limit candidate A3 even on the quartet', () => {
+  for (const id of ['N-L120-224-V1', 'T1-224-V1', 'T2a-224-Vf']) {
+    const result = check(cells => {
+      const reference = cells.find(c => c.id === id)!;
+      reference.a3 = reference.planAndCounters = 'NOT DECIDABLE';
+      reference.planCheck = 'NOT DECIDABLE';
+    });
+    assert.deepEqual(result.gates.map(g => [g.a3, g.status]), Array(3).fill(['PASS', 'PASS']), id);
+  }
+});
+
+test('V0 anchors and every candidate cell require repeatable counters', () => {
+  for (const id of ['T1-224-V0', 'T4a-224-V0', 'N-L29-1-V2+absence']) {
+    const result = check(cells => {
+      const cell = cells.find(c => c.id === id)!;
+      cell.a3 = cell.planAndCounters = 'NOT DECIDABLE';
+    });
+    assert.deepEqual(result.gates.map(g => g.a3), id.endsWith('V0')
+      ? Array(3).fill('NOT DECIDABLE') : ['PASS', 'NOT DECIDABLE', 'PASS'], id);
+  }
+  assert.ok(check(cells => {
+    const otherV0 = cells.find(c => c.id === 'L1-224-V0')!;
+    otherV0.a3 = otherV0.planAndCounters = 'NOT DECIDABLE';
+  }).gates.every(g => g.a3 === 'PASS'));
+});
+
+test('contradictory or invalid completed reference plans still block candidates', () => {
+  for (const field of ['a3', 'planCheck'] as const) {
+    const result = check(cells => {
+      const reference = cells.find(c => c.id === 'N-L120-224-V1')!;
+      reference[field] = reference.planAndCounters = 'FAIL';
+    });
+    assert.ok(result.gates.every(g => g.status === 'FAIL'), field);
+  }
+});
+
 test('A3 rejects non-anchor counter drift and A4 requires 66 OK against both oracles', () => {
   assert.equal(check(cells => { cells.find(c => c.id === 'N-L29-1-V2')!.a3 = 'FAIL'; }).gates[0].a3, 'FAIL');
-  assert.equal(check(cells => { cells.find(c => c.id === 'L1-224-V0')!.planAndCounters = 'FAIL'; }).gates[0].a3, 'FAIL');
+  assert.equal(check(cells => { cells.find(c => c.id === 'T4a-224-V0')!.planAndCounters = 'FAIL'; }).gates[0].a3, 'FAIL');
+  assert.equal(check(cells => { cells.find(c => c.id === 'L1-224-V0')!.planAndCounters = 'FAIL'; }).gates[0].status, 'FAIL');
   for (const variant of ['V0', 'V2']) {
     assert.equal(check((_, controls) => { controls.find(r => r.variant === variant)!.ok = false; }).gates[0].a4, 'FAIL');
   }
