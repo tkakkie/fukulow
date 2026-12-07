@@ -60,7 +60,6 @@
   } = $props()
 
   let dialogEl = $state<HTMLDialogElement | null>(null)
-  const isOpen = $derived(open)
   let openEl: HTMLDialogElement | null = null
   let wasOpen = false
   let openerEl: FocusableTarget | null = null
@@ -71,7 +70,7 @@
   }
 
   $effect(() => {
-    const currentlyOpen = isOpen
+    const currentlyOpen = open
     const el = dialogEl
     untrack(() => {
       if (currentlyOpen && el) {
@@ -87,12 +86,6 @@
             if (!open || !dialogEl) return
             focusDialogOnOpen(getFocusableControls(), dialogEl)
           })
-        } else if (openEl !== el) {
-          if (openEl?.open) openEl.close()
-          openEl = el
-          if (!el.open) {
-            el.showModal()
-          }
         }
       } else if (!currentlyOpen && wasOpen) {
         wasOpen = false
@@ -105,8 +98,7 @@
         void tick().then(() => {
           if (open) return
           const active = typeof document !== 'undefined' ? document.activeElement : null
-          const focusResetToBody =
-            !active || active === document.body || ('isConnected' in active && active.isConnected === false)
+          const focusResetToBody = !active || active === document.body
           if (focusResetToBody || (opener && 'isConnected' in opener && opener.isConnected === false)) {
             restoreFocusAfterDialogClose(opener, returnFocusFallback)
           }
