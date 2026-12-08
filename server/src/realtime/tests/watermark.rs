@@ -837,6 +837,7 @@ async fn watermark_timing_callers(pool: PgPool) {
         sender: f.member,
         body: Some("synthetic live gap".into()),
         created_at: "2026-12-02T00:00:00Z".into(),
+        edited_at: None,
         topic_id: None,
         reply_to: None,
         reply_root_id: None,

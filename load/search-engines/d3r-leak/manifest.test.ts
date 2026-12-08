@@ -165,8 +165,29 @@ function pinnedV44(): ReturnType<typeof loadManifest>['frozen'] {
   return doc.frozen;
 }
 
-test('leak v45 records the live index drop and Edit statement with v44 schema and conditions', () => {
+function pinnedV45(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('../manifest-d3r-leak-v45.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '25cd98235cd2ffd61eb4fcabd59e199abf8e807207c8e1bd29d41b9188c7ca63');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+test('leak v47 pins the live Message Edit and Delete migration with the same schema and conditions', () => {
   const {version, sourceHashes, ...conditions} = loadManifest().frozen;
+  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV45();
+  assert.deepEqual([previousVersion, version], [45, 47]);
+  assert.deepEqual(conditions, previousConditions);
+  const migration = 'server/migrations/202612080001_message_edit_delete.sql';
+  assert.deepEqual(sourceHashes.map(source => source.path), [...previousSources.map(source => source.path), migration].sort());
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['.gitattributes', 'deploy/db-grants.sql', 'load/search-engines/d3r-leak/manifest.ts', 'load/search-engines/d3r/manifest.ts',
+      'load/search-engines/manifest.ts', 'load/search-engines/summarize.ts', migration, sources.search]);
+});
+
+test('leak v45 records the live index drop and Edit statement with v44 schema and conditions', () => {
+  const {version, sourceHashes, ...conditions} = pinnedV45();
   const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV44();
   assert.equal(version, previousVersion + 1);
   assert.deepEqual(conditions, previousConditions);

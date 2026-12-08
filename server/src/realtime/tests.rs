@@ -27,6 +27,7 @@ mod activity;
 mod commit;
 mod contract;
 mod dms;
+mod edit_delete;
 mod fanout;
 mod history;
 pub(super) mod hooks;

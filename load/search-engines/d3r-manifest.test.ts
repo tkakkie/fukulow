@@ -157,8 +157,32 @@ function pinnedV39(): ReturnType<typeof loadManifest>['frozen'] {
   return doc.frozen;
 }
 
-test('v40 records the index drop and Edit statement with v39 run conditions', () => {
+function pinnedV40(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('./manifest-v40.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '087cae827a0ce14dc9237dd0918fad4af724625c68e30cbb6ed4b7def1b9b4f5');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+test('v42 pins the Message Edit and Delete migration with the same run conditions', () => {
   const {version, date, migrations, sourceHashes, ...conditions} = loadManifest().frozen;
+  const {date: previousDate, migrations: previousMigrations, sourceHashes: previousSources,
+    version: previousVersion, ...previousConditions} = pinnedV40();
+  assert.deepEqual([previousVersion, version], [40, 42]);
+  assert.deepEqual([previousDate, date], ['2026-12-07', '2026-12-08']);
+  assert.deepEqual(conditions, previousConditions);
+  const migration = 'server/migrations/202612080001_message_edit_delete.sql';
+  assert.deepEqual(migrations, [...previousMigrations, migration].sort());
+  assert.deepEqual(sourceHashes.map(source => source.path), [...previousSources.map(source => source.path), migration].sort());
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['.gitattributes', 'deploy/db-grants.sql', 'load/search-engines/d3r/manifest.ts',
+      'load/search-engines/manifest.ts', 'load/search-engines/summarize.ts', migration, sources.search]);
+});
+
+test('v40 records the index drop and Edit statement with v39 run conditions', () => {
+  const {version, date, migrations, sourceHashes, ...conditions} = pinnedV40();
   const {version: previousVersion, date: previousDate, migrations: previousMigrations, sourceHashes: previousSources,
     ...previousConditions} = pinnedV39();
   assert.equal(version, previousVersion + 1);

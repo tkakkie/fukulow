@@ -333,11 +333,11 @@ async fn step(
             format!("to main {n}")
         }
         11 => {
-            assert_topic_summaries(pool, org, channel, "before delete toggle").await;
-            let n = sqlx::query("UPDATE messages SET deleted=NOT deleted WHERE organization_id=$1 AND channel_id=$2 AND id=(SELECT id FROM messages WHERE organization_id=$1 AND channel_id=$2 ORDER BY seq OFFSET $3 LIMIT 1)")
+            assert_topic_summaries(pool, org, channel, "before Delete").await;
+            let n = sqlx::query("UPDATE messages SET deleted=true WHERE organization_id=$1 AND channel_id=$2 AND id=(SELECT id FROM messages WHERE organization_id=$1 AND channel_id=$2 AND NOT deleted ORDER BY seq OFFSET $3 LIMIT 1)")
                 .bind(org).bind(channel).bind(rng.below(10) as i64).execute(pool).await.unwrap().rows_affected();
             resync_topics(pool, org, channel).await;
-            format!("delete toggle {n}")
+            format!("delete {n}")
         }
         12 => {
             let target = world.members[1 + rng.below(world.members.len() - 1)].0;
@@ -549,12 +549,15 @@ async fn a3_migration_backfill_keeps_counts_of_a_populated_database(pool: PgPool
         .to_mut()
         .retain(|migration| migration.version < 202611221100);
     previous.run(&pool).await.unwrap();
-    // The current Move writer clears a Reaction-specific receipt column. Add it
-    // only while seeding the historical fixture and let its migration add it for real.
-    sqlx::query("ALTER TABLE operation_receipts ADD COLUMN outcome_present boolean")
-        .execute(&pool)
-        .await
-        .unwrap();
+    // Current send and Move handlers need these columns while seeding the
+    // historical fixture. Let their own migrations add them for real.
+    sqlx::raw_sql(
+        "ALTER TABLE operation_receipts ADD COLUMN outcome_present boolean;
+         ALTER TABLE messages ADD COLUMN edited_at timestamptz;",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     let world = World::new(&pool).await;
     let mut rng = Rng(0xb4c7_f111);
     let mut keys = Vec::new();
@@ -571,10 +574,13 @@ async fn a3_migration_backfill_keeps_counts_of_a_populated_database(pool: PgPool
         "fixture needs Topic Unread and Mentions: {before:?}"
     );
     seed_legacy_creates(&pool, world.org, &world.channels).await;
-    sqlx::query("ALTER TABLE operation_receipts DROP COLUMN outcome_present")
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlx::raw_sql(
+        "ALTER TABLE operation_receipts DROP COLUMN outcome_present;
+         ALTER TABLE messages DROP COLUMN edited_at;",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     sqlx::migrate!().run(&pool).await.unwrap();
     assert_check(&pool, world.org, "after backfill").await;
     assert_eq!(

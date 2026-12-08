@@ -270,7 +270,8 @@ pub(super) async fn fetch_hits(
          FROM unnest($2::uuid[], $3::text[]) WITH ORDINALITY AS candidate(id, created_at, ordinal)
          CROSS JOIN LATERAL (
              SELECT m.id, m.channel_id, m.seq, m.version, m.deleted, m.client_message_id, m.sender,
-                 m.body, m.topic_id, m.reply_to_id AS reply_to, m.reply_root_id
+                 m.body, m.topic_id, m.reply_to_id AS reply_to, m.reply_root_id,
+                 to_char(m.edited_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS edited_at
              FROM messages m
              WHERE m.organization_id=$1 AND m.id=candidate.id
                  AND m.created_at=candidate.created_at::timestamptz AND NOT m.deleted

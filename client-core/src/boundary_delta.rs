@@ -32,6 +32,8 @@ struct MessageDelta<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     body: Option<usize>,
     created_at: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    edited_at: Option<&'a str>,
     topic_id: Option<Uuid>,
     reply_to: Option<Uuid>,
     reply_root_id: Option<Uuid>,
@@ -58,6 +60,7 @@ impl<'a> MessageDelta<'a> {
             sender,
             body,
             created_at,
+            edited_at,
             topic_id,
             reply_to,
             reply_root_id,
@@ -77,6 +80,7 @@ impl<'a> MessageDelta<'a> {
             sender: *sender,
             body: body.as_deref().map(|body| bodies.intern(body)),
             created_at,
+            edited_at: edited_at.as_deref(),
             topic_id: *topic_id,
             reply_to: *reply_to,
             reply_root_id: *reply_root_id,

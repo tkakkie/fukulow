@@ -235,6 +235,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/orgs/{org}/channels/{id}/messages/{message_id}/delete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Delete a Message. */
+        post: operations["delete_message"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/orgs/{org}/channels/{id}/messages/{message_id}/edit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Edit a Message. */
+        post: operations["edit_message"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/orgs/{org}/channels/{id}/messages/{message_id}/move": {
         parameters: {
             query?: never;
@@ -998,6 +1032,14 @@ export interface components {
             /** Format: uuid */
             id: string;
         };
+        DeleteMessageRequest: {
+            /** Format: int64 */
+            expected_version: number;
+            /** Format: uuid */
+            history_generation?: string | null;
+            /** Format: uuid */
+            operation_id: string;
+        };
         DisplayIdentity: {
             deactivated: boolean;
             /** Format: uuid */
@@ -1055,6 +1097,16 @@ export interface components {
             /** Format: uuid */
             id: string;
             name: string;
+        };
+        EditMessageRequest: {
+            /** @description 1..=4000 Unicode scalar values; no NUL or whitespace-only body. Stored without trimming. */
+            body: string;
+            /** Format: int64 */
+            expected_version: number;
+            /** Format: uuid */
+            history_generation?: string | null;
+            /** Format: uuid */
+            operation_id: string;
         };
         ErrorBody: {
             error: string;
@@ -1200,6 +1252,11 @@ export interface components {
              */
             created_seq: number;
             deleted: boolean;
+            /**
+             * Format: date-time
+             * @description UTC timestamp of the last Edit. Omitted for unedited Messages and tombstones.
+             */
+            edited_at?: string;
             /** Format: uuid */
             history_generation: string;
             /** Format: uuid */
@@ -1267,6 +1324,19 @@ export interface components {
             type: components["schemas"]["MessageEventType"];
             /** Format: int64 */
             version: number;
+        };
+        MessageMutationResponse: {
+            /** @description Current Message or tombstone, which may be newer than the original outcome. */
+            message: components["schemas"]["Message"];
+            /** Format: uuid */
+            operation_id: string;
+            /** @description Deleted state from this operation's original outcome, including on a retry. */
+            outcome_deleted: boolean;
+            /**
+             * Format: int64
+             * @description Version from this operation's original outcome, including on a retry.
+             */
+            outcome_version: number;
         };
         MessagePage: {
             /**
@@ -1890,6 +1960,7 @@ export type CreateChannelRequest = components['schemas']['CreateChannelRequest']
 export type CreateInviteRequest = components['schemas']['CreateInviteRequest'];
 export type CreateSection = components['schemas']['CreateSection'];
 export type CreatedSection = components['schemas']['CreatedSection'];
+export type DeleteMessageRequest = components['schemas']['DeleteMessageRequest'];
 export type DisplayIdentity = components['schemas']['DisplayIdentity'];
 export type Dm = components['schemas']['Dm'];
 export type DmChanges = components['schemas']['DmChanges'];
@@ -1898,6 +1969,7 @@ export type DmKind = components['schemas']['DmKind'];
 export type DmList = components['schemas']['DmList'];
 export type DmListChanged = components['schemas']['DmListChanged'];
 export type DmPeer = components['schemas']['DmPeer'];
+export type EditMessageRequest = components['schemas']['EditMessageRequest'];
 export type ErrorBody = components['schemas']['ErrorBody'];
 export type ErrorEvent = components['schemas']['ErrorEvent'];
 export type Identity = components['schemas']['Identity'];
@@ -1917,6 +1989,7 @@ export type Message = components['schemas']['Message'];
 export type MessageEvent = components['schemas']['MessageEvent'];
 export type MessageEventType = components['schemas']['MessageEventType'];
 export type MessageMoveEvent = components['schemas']['MessageMoveEvent'];
+export type MessageMutationResponse = components['schemas']['MessageMutationResponse'];
 export type MessagePage = components['schemas']['MessagePage'];
 export type MessageReactionEvent = components['schemas']['MessageReactionEvent'];
 export type MessageStateEvent = components['schemas']['MessageStateEvent'];
@@ -3478,6 +3551,254 @@ export interface operations {
                 };
             };
             /** @description Projection watermark admission unavailable; Retry-After gives retry seconds; alternatively, This instance is stopping: graceful shutdown rejects new requests with error shutting_down; retry after Retry-After, keeping the same client_message_id for sends */
+            503: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    /** @description Jittered retry delay in seconds (1 through 5) */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    delete_message: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                id: string;
+                message_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeleteMessageRequest"];
+            };
+        };
+        responses: {
+            /** @description Original Delete outcome and current tombstone */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MessageMutationResponse"];
+                };
+            };
+            /** @description Invalid input */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Account Session unavailable */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description delete_not_allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description organization_unavailable or channel not found for an inaccessible Channel or Message */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description operation_conflict, channel_archived, message_deleted, version_conflict, or history_generation_changed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Delete request body exceeds the size limit */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Delete requires an application/json content type */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description send_rate_limited */
+            429: {
+                headers: {
+                    /** @description Whole seconds until the next token; at least 1 */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Database or worker failure, including unknown COMMIT outcome; retry with the same operation_id */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description message_writes_disabled before authentication or input processing without Retry-After. send admission unavailable or send limiter unavailable includes Retry-After; alternatively, This instance is stopping: graceful shutdown rejects new requests with error shutting_down; retry after Retry-After, keeping the same client_message_id for sends */
+            503: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    /** @description Jittered retry delay in seconds (1 through 5) */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    edit_message: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                id: string;
+                message_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EditMessageRequest"];
+            };
+        };
+        responses: {
+            /** @description Original Edit outcome and current Message */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MessageMutationResponse"];
+                };
+            };
+            /** @description Invalid input; body must be 1..=4000 scalars, nonblank and NUL-free */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Account Session unavailable */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description edit_not_allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description organization_unavailable or channel not found for an inaccessible Channel or Message */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description operation_conflict, channel_archived, message_deleted, version_conflict, history_generation_changed, dm_peer_deactivated, or dm_peer_access_lapsed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Edit request body exceeds the size limit */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Edit requires an application/json content type */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description send_rate_limited */
+            429: {
+                headers: {
+                    /** @description Whole seconds until the next token; at least 1 */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Database or worker failure, including unknown COMMIT outcome; retry with the same operation_id */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description message_writes_disabled before authentication or input processing without Retry-After. send admission unavailable or send limiter unavailable includes Retry-After; alternatively, This instance is stopping: graceful shutdown rejects new requests with error shutting_down; retry after Retry-After, keeping the same client_message_id for sends */
             503: {
                 headers: {
                     /** @description no-store */

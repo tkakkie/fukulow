@@ -309,9 +309,7 @@ async fn gap_fill_pages_at_the_lookahead_boundary_keep_mentions_in_scope(pool: P
         let events = log::hydrate(rows, after, TIP, limit).unwrap();
         assert_eq!(events.len() as i64, (TIP - after).min(limit));
         for event in events {
-            let log::Payload::Create(message) = event.payload else {
-                panic!("expected Create at position {}", event.seq);
-            };
+            let message = event.message();
             assert_eq!(
                 message.mentions.as_deref(),
                 Some(expected.as_slice()),

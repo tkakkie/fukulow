@@ -87,7 +87,7 @@ pub(super) async fn delivery_snapshot(
         .ok_or(crate::database::InternalError::Invariant)?
         .channel_id;
     if messages.iter().all(|event| match &event.payload {
-        Payload::Create(m) => m.mentions.as_ref().is_none_or(Vec::is_empty),
+        Payload::State(state) => state.message.mentions.as_ref().is_none_or(Vec::is_empty),
         Payload::Move(_) | Payload::Reaction(_) => true,
     }) {
         return Ok((
@@ -103,7 +103,7 @@ pub(super) async fn delivery_snapshot(
             let ids: Vec<_> = messages
                 .iter()
                 .filter_map(|event| match &event.payload {
-                    Payload::Create(m) => m.mentions.as_ref(),
+                    Payload::State(state) => state.message.mentions.as_ref(),
                     Payload::Move(_) | Payload::Reaction(_) => None,
                 })
                 .flatten()
@@ -116,10 +116,10 @@ pub(super) async fn delivery_snapshot(
             let names: std::collections::HashMap<_, _> =
                 identities.into_iter().map(|i| (i.id, i.name)).collect();
             for event in &mut messages {
-                let Payload::Create(message) = &mut event.payload else {
+                let Payload::State(state) = &mut event.payload else {
                     continue;
                 };
-                for mention in message.mentions.iter_mut().flatten() {
+                for mention in state.message.mentions.iter_mut().flatten() {
                     mention.name = names
                         .get(&mention.member_id)
                         .ok_or(crate::database::InternalError::Invariant)?
