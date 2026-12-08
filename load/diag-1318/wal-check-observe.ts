@@ -2,6 +2,12 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { cgroupIo, count } from './counters.ts';
 
+export async function readWalDirectoryBytes(read: (query: string) => Promise<string>) {
+  const raw = await read('SELECT coalesce(sum(size), 0) FROM pg_ls_waldir();');
+  assert.match(raw, /^\d+$/, 'unreadable pg_wal size');
+  return count(Number(raw), 'pg_wal bytes');
+}
+
 export const observationSql = `WITH activity AS MATERIALIZED (
   SELECT backend_type, wait_event_type, wait_event, query
   FROM pg_stat_activity WHERE pid <> pg_backend_pid()

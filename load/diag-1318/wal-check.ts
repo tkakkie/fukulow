@@ -7,13 +7,15 @@ import { cpuFile } from '../diag-621/c3-observer.ts';
 import { clockStepToleranceMs } from '../launcher/launcher.ts';
 import { docker } from '../slice5/stack.ts';
 import { guardWindowDisk } from './disk.ts';
+import type { startHost } from './host.ts';
 import type { Manifest } from './physical-fixture.ts';
 import { drainSeconds, sampleSeconds } from './plan.ts';
 import { prepareTraffic } from './traffic.ts';
 import { markSql, vacuumLog } from './vacuum-log.ts';
 import { withRetainedWal } from './wal.ts';
-import { checkpointLog } from './wal-check-log.ts';
-import { observationDelta, readObservation } from './wal-check-observe.ts';
+import { idleWaitMs, waitForWalIdle } from './wal-check-host.ts';
+import { checkpointLog, openingCheckpointSql } from './wal-check-log.ts';
+import { observationDelta, readObservation, readWalDirectoryBytes } from './wal-check-observe.ts';
 import { duration, order, planned, walPlan, walReport, type WalSize } from './wal-check-report.ts';
 import { walSettings } from './wal-check-settings.ts';
 import { parseWalTraffic } from './wal-check-traffic.ts';
@@ -22,7 +24,7 @@ import { lsnBytes, onClone } from './window.ts';
 type Clone = Parameters<typeof onClone>[0];
 type Common = Pick<Clone, 'stack' | 'walBudget' | 'signal'> & {
   manifest: Manifest; resources: Parameters<typeof prepareTraffic>[0]; verify: Parameters<typeof prepareTraffic>[5];
-  checkHost: (ids: string[], idle?: boolean) => void; out: string; bodies: string;
+  checkHost: ReturnType<typeof startHost>['check']; out: string; bodies: string;
 };
 
 function record(dir: string, name: string, value: unknown) {
@@ -31,6 +33,7 @@ function record(dir: string, name: string, value: unknown) {
 
 async function measureCell(opt: Common, dir: string, gb: WalSize, settings: ReturnType<typeof walSettings>) {
   const {stack, manifest, resources, verify, bodies, checkHost, walBudget} = opt;
+  const marker = randomUUID().replaceAll('-', '');
   return onClone({...opt, dir, arm: walPlan.arm, fixture: {...manifest, kind: 'measurement'}},
     (app, sql, database, token, channels) => guardWindowDisk(stack.diskFree, dir, opt.signal, async signal => {
     const trafficSignal = AbortSignal.any([signal, AbortSignal.timeout((duration + 150) * 1000)]);
@@ -44,12 +47,14 @@ async function measureCell(opt: Common, dir: string, gb: WalSize, settings: Retu
       assert.match(appPid, /^[1-9]\d*$/, 'app exited before WAL check window');
       const ioFile = cpuFile(dbPid).replace(/cpu\.stat$/, 'io.stat');
       const step = sampleSeconds * 1000;
-      const marker = randomUUID().replaceAll('-', '');
-      checkHost([stack.db, app, client.id]);
+      checkHost([stack.db, app, client.id], false, true);
       return await withRetainedWal(stack, async () => {
         sql(markSql('BEGIN', marker));
+        const readSql = (query: string) => stack.read(database, query, trafficSignal);
+        const pgWalStartBytes = await readWalDirectoryBytes(readSql);
+        record(dir, 'pg-wal-start', {bytes: pgWalStartBytes});
         const wall = Date.now(), mono = performance.now();
-        const read = (target: number) => readObservation(query => stack.read(database, query, trafficSignal), ioFile, target);
+        const read = (target: number) => readObservation(readSql, ioFile, target);
         const before = await read(wall);
         const checkBudget = (lsn: string) => {
           const growth = lsnBytes(lsn) - lsnBytes(before.lsn);
@@ -98,11 +103,11 @@ async function measureCell(opt: Common, dir: string, gb: WalSize, settings: Retu
         const log = stack.log();
         writeFileSync(join(dir, 'postgres.log'), log);
         const maintenance = vacuumLog(log, marker, database, start, end, {start: before.at, end: last.at});
-        const checkpoints = checkpointLog(log, start, end, last.at);
+        const checkpoints = checkpointLog(log, marker, start, end, last.at);
         assert.equal(pid(stack.db), dbPid, 'PostgreSQL container restarted or stopped');
         assert.equal(pid(app), appPid, 'app container restarted or stopped');
         checkHost([stack.db, app, client.id], false);
-        return {maxWalSizeGB: gb, start, end, traffic, window, checkpoints, retainedWalBytes, samples: {missing, late,
+        return {maxWalSizeGB: gb, start, end, traffic, window, checkpoints, pgWalStartBytes, retainedWalBytes, samples: {missing, late,
           openedMs: before.at - start, closedMs: last.at - end}, maintenance: {
             ...maintenance, runningAtEnd: last.vacuumWorkers, logMinusStats: maintenance.completed - window.autovacuums,
           }};
@@ -110,26 +115,35 @@ async function measureCell(opt: Common, dir: string, gb: WalSize, settings: Retu
     } finally {
       resources.removeContainer(client.id);
     }
-  }), (database, phase) => record(dir, 'settings-' + phase, settings.check(query => stack.sql(database, query), gb)));
+  }), (database, phase) => {
+    record(dir, 'settings-' + phase, settings.check(query => stack.sql(database, query), gb));
+    if (phase === 'before') stack.admin(openingCheckpointSql(marker));
+  });
 }
 
 export async function runWalCheck(opt: Common) {
   const {stack, resources, out, signal, checkHost, walBudget} = opt;
   const settings = walSettings(stack.admin);
+  const check = () => checkHost([stack.db], false, true);
   const cells = [];
   for (const [i, gb] of order.entries()) {
     signal.throwIfAborted();
-    checkHost([stack.db]);
-    stack.checkDisk(walBudget);
-    resources.assertOwned('container', stack.db);
     const directory = `wal-${i + 1}-${gb === 1 ? 'A' : 'B'}`;
     const dir = join(out, directory);
     mkdirSync(dir, {mode: 0o700});
+    let remainingWait = idleWaitMs;
+    const wait = (phase: string) => waitForWalIdle(check, signal, remainingWait, result => {
+      remainingWait = Math.max(0, remainingWait - result.waitedMs);
+      record(dir, 'host-idle-' + phase, result);
+    });
+    await wait('before-settings');
+    stack.checkDisk(walBudget);
+    resources.assertOwned('container', stack.db);
     record(dir, 'settings-applied', await settings.apply(gb, signal));
+    await wait('before-clone');
     const cell = await measureCell(opt, dir, gb, settings);
-    const beforeNext = i + 1 < order.length;
-    if (beforeNext) clearCellWal(stack.admin);
     assert.equal(stack.admin('SELECT NOT EXISTS (SELECT FROM pg_replication_slots);'), 't', 'WAL retention slot remains after cell');
+    if (i + 1 < order.length) await clearCellWal(stack.admin, settings.apply, signal);
     stack.checkDisk();
     record(dir, 'diagnostic-cell', {label: walPlan.label, evidence: false, ...cell});
     cells.push({...cell, directory});
@@ -138,8 +152,9 @@ export async function runWalCheck(opt: Common) {
   return walReport(cells);
 }
 
-export function clearCellWal(admin: (query: string) => string) {
+export async function clearCellWal(admin: (query: string) => string, apply: ReturnType<typeof walSettings>['apply'], signal: AbortSignal) {
   // The app and clone are gone, so no queued Sends can write after this checkpoint.
+  await apply(1, signal);
   const previous = admin('SELECT pg_current_wal_insert_lsn();');
   lsnBytes(previous);
   admin('CHECKPOINT;');

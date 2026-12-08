@@ -34,12 +34,15 @@ export function startHost(output: string) {
     record() {
       writeFileSync(join(output, 'host.json'), JSON.stringify({launch, info, before, boot, record}, null, 2));
     },
-    check(allowed: string[], idle = true) {
+    check(allowed: string[], idle = true, requireRunning = false) {
       checkClaim();
       assert.deepEqual(ubuntuHostProblems(localHost(output)), []);
       assert.equal(hostPlacement().problem, undefined);
       const containerPids = allowed.length ? docker('inspect', '--format', '{{.State.Pid}}', ...allowed).split('\n') : [];
-      checkIdle(allowed, idle, loadavg()[2], command('ps', ['-Ao', 'pid=,command=']), docker('ps', '--no-trunc', '-q'), process.pid, containerPids);
+      const load15 = loadavg()[2], ps = command('ps', ['-Ao', 'pid=,command=']);
+      const containers = docker('ps', '--no-trunc', '-q');
+      if (requireRunning) assert.ok(allowed.every(id => containers.split('\n').includes(id)), 'required container stopped');
+      checkIdle(allowed, idle, load15, ps, containers, process.pid, containerPids);
     },
     verify(id: string, role: 'server' | 'client') {
       verifyContainer(id, role, placement => writeFileSync(join(output, `placement-${id}.json`), JSON.stringify(placement)));

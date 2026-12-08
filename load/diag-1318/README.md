@@ -120,19 +120,36 @@ node load/diag-1318/run.ts --wal-check --fixture "$artifact" \
 Allow about 136 GB free on the Docker filesystem plus `$wal_gb` GB. The
 output filesystem needs the archive size plus 40 GiB. Add the two budgets
 when the filesystems are shared. `--wal-budget-gb` still caps retained WAL
-per cell in decimal GB. The window guard checks free space on both filesystems
-every second and stops at the 50 GB database or 1 GiB output reserve. Budget
-roughly 30–60 minutes for the diagnostic after the roughly 25-minute fixture
-rebuild. The run includes 20 minutes of exposure, up to 40 seconds of k6 grace,
-one restore, four clone verifications and copies, and checkpoint cleanup.
-The failed preflight implies up to about 180 GB of disk writes per cell.
+per cell in decimal GB. The window guard requires both filesystems to pass its
+first check, then polls one second after each check. It aborts on an observed
+breach of the 50 GB database or 1 GiB output reserve, on a fourth consecutive
+3-second database `df` timeout, or on any other observer error. Each timeout
+is logged in `disk-timeouts.ndjson`. The database can go roughly 16 seconds
+between a good reading and the next reading or abort. At the failed preflight's
+estimated 180 GB of writes per 300-second cell, that is about 9.6 GB of writes.
+If writes consumed free space at that rate from the reserve, it would fall to
+about 40.4 GB. Actual space consumption can burst, so the reserve is a sampled
+threshold and free space could fall as far as zero.
+
+Budget 30–60 minutes plus up to 80 minutes of host idle waits after the roughly
+25-minute fixture rebuild. Before settings and again before cloning, each cell
+checks the claim, containers, workers and host conditions while waiting for the
+15-minute load average to fall below 3. The two waits share a 20-minute budget
+per cell and are recorded in `host-idle-*.json`. A failed check or exhausted
+wait invalidates the run. The pre-window check still verifies the other host
+conditions after cloning. The run includes 20 minutes of exposure, up to 40
+seconds of k6 grace, one restore, four clone verifications and copies, and
+checkpoint cleanup.
 
 On the restored cluster, the diagnostic runs A, B, B, A at 250 Sends/s for
 300 seconds each using D0. Each fresh clone uses the reloaded and verified
 `max_wal_size` before its opening checkpoint. When a cell ends, the harness
 releases its retention slot, removes the app and drops the clone. Between
-cells it waits for a forced checkpoint and verifies that redo has advanced
-past the previous cell's WAL. PostgreSQL can recycle the allocated WAL files.
+cells it reloads `max_wal_size` at 1 GB before the forced cleanup checkpoint
+and verifies that redo has advanced past the previous cell's WAL. It then
+applies the next cell's size. PostgreSQL can retain recycled files, so each
+cell records `pg_ls_waldir()` bytes at window start. The cumulative log must
+show the forced opening checkpoint after that cell's own marker.
 
 Each cell reconciles 75,000 scheduled Sends to HTTP 201 ACKs, HTTP 429/500/503
 refusals, k6 drops and unfinished Sends (HTTP timeouts or interrupted

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, statSync, statfsSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { appendFileSync, mkdirSync, statSync, statfsSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { preflightDiskMinimum } from '../slice5/ubuntu-host.ts';
 import type { Manifest } from './physical-fixture.ts';
@@ -36,20 +36,36 @@ export function createOutput(out: string, dockerRoot: string, bytes: {docker: nu
 }
 
 export async function guardWindowDisk<T>(diskFree: (signal: AbortSignal) => Promise<number>, dir: string, parent: AbortSignal,
-  run: (signal: AbortSignal) => Promise<T>) {
+  run: (signal: AbortSignal) => Promise<T>,
+  pause: (signal: AbortSignal) => Promise<void> = signal => sleep(1000, undefined, {signal})) {
   const stop = new AbortController(), fault = new AbortController();
   const signal = AbortSignal.any([parent, fault.signal]);
   const guard = AbortSignal.any([signal, stop.signal]);
-  const check = async () => {
-    assert.ok(await diskFree(guard) >= guardBytes, 'database filesystem below WAL check disk reserve');
+  let consecutive = 0;
+  const check = async (initial: boolean) => {
+    const free = await diskFree(guard).catch((error: unknown) => {
+      guard.throwIfAborted();
+      // execFile sets killed on its own timeout, even though an external SIGTERM also sets signal.
+      const failure = error as {code?: unknown; killed?: boolean; signal?: string} | null;
+      if (failure?.signal !== 'SIGTERM' || failure.killed !== true || failure.code !== null) throw error;
+      appendFileSync(join(dir, 'disk-timeouts.ndjson'), JSON.stringify({at: Date.now(), initial, consecutive: ++consecutive}) + '\n');
+      if (initial) throw error;
+      if (consecutive > 3) throw new Error('WAL check disk observer timed out four times in a row', {cause: error});
+      return null;
+    });
+    if (free !== null) {
+      assert.ok(free >= guardBytes, 'database filesystem below WAL check disk reserve');
+      consecutive = 0;
+    }
     const {bavail, bsize} = statfsSync(dir);
     assert.ok(bavail * bsize >= 2 ** 30, 'output filesystem below WAL check disk reserve');
   };
-  await check();
+  await check(true);
   const watch = (async () => {
     while (!guard.aborted) {
-      await sleep(1000, undefined, {signal: guard});
-      await check();
+      await pause(guard);
+      guard.throwIfAborted();
+      await check(false);
     }
   })().catch(error => { if (!guard.aborted) fault.abort(error); });
   try {
