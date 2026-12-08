@@ -25,15 +25,19 @@ Host-side examples: [nginx](../../deploy/external-nginx.conf), [Traefik](../../d
 - Startup checks the app role, migration history, `statement_timeout=10s` and `jit=off` before serving. Connection parameters override URL/role/database defaults. Use HTTP readiness. Migrations disable statement/transaction timeouts and bound lock waits at 5 s.
 - `fukulow_app` is LOGIN without superuser, CREATEDB, CREATEROLE, INHERIT, REPLICATION or BYPASSRLS. It owns nothing and has no memberships. It gets CONNECT, schema USAGE, table DML and sequence USAGE. Exceptions are SELECT/INSERT on the mutation log, SELECT/INSERT and mutable-column UPDATE on Messages, SELECT on migration history and no Organization epoch writes. No CREATE, TEMP, TRUNCATE or trigger changes. Other databases keep PUBLIC privileges. The app executes `fukulow_setup_required()` with PUBLIC denied. RLS scopes runtime to the current Organization or read-only Account Membership lookup. Owner access covers migrations, backup and generation rotation.
 - Bundled initdb runs `deploy/init-db-roles.sh` on new volumes only. Set distinct passwords with a URL-safe `POSTGRES_APP_PASSWORD`. With writers stopped, `docker compose run --rm migrate roles` needs a superuser and sets password and grants idempotently with diagnostic suppression. Pull the [release](#releases-808) and use `docker compose up -d` for ordinary upgrades. Recreate app on password rotation. Preserve the volume. A missing runtime role makes `migrate` fail before schema changes.
-- The [populated-volume check](../../scripts/check-db-upgrade.ts) uses an isolated base volume and candidate image. Restore with `--no-owner --no-acl`, then reapply current grants. See [recovery](#production-recovery-maintainer-operated).
+- [Check upgrades on a populated volume](../../scripts/check-db-upgrade.ts). Follow [recovery](#production-recovery-maintainer-operated) for restore grants.
+
+### Search term maintenance
+
+Run `fukulow-server search-terms verify|repair <organization UUID>` with the `fukulow_app` URL in `DATABASE_URL` or via `docker compose exec -T app`. Verify is read-only. Exit 0 means clean, 1 mismatch, 2 incomplete/error. Repair re-verifies. Rerun if interrupted. Traffic may continue. Each snapshot can spill keys to disk.
 
 ### Create replay cutover (#620)
 
-Close ingress and stop all writers. Take and [drill](#disposable-restore-drill) a pre-upgrade backup. For standalone preflight, pipe `node scripts/replay-cutover.ts validate-sql` to owner `psql -X -v ON_ERROR_STOP=1` with shell pipefail. On Compose use `docker compose exec -T db psql -U fukulow -d fukulow -X -v ON_ERROR_STOP=1`. The read-only preflight can run before the outage.
+Before cutover, [drill a backup](#disposable-restore-drill). Pipe `node scripts/replay-cutover.ts validate-sql` to owner `psql -X -v ON_ERROR_STOP=1` with pipefail. Then close ingress and stop all writers.
 
-With writers still stopped, use the matching release’s `docker compose run --rm --no-deps migrate`. Validation and swap commit atomically. A mismatch aborts. The lock-wait cap does not bound the validation or copy. Pipe `verify-sql` from the same tool to owner psql, rotate all generations via recovery step 6, then start the matching app and verify before reopening. To roll back after commit, restore the pre-upgrade backup with the matching old release via [production recovery](#production-recovery-maintainer-operated), including C8 rotation.
+With writers stopped, use the matching release’s `docker compose run --rm --no-deps migrate`. Validation and swap commit atomically. The lock-wait cap excludes validation and copy time. Pipe `verify-sql` to owner psql, rotate generations via recovery step 6, then start and verify before reopening. For rollback, restore the pre-upgrade backup via [production recovery](#production-recovery-maintainer-operated).
 
-`node scripts/replay-cutover.ts rehearse [channels [messages-per-channel [members]]]` uses disposable PostgreSQL and reports phase timings. Full scale requires maintainer go.
+`node scripts/replay-cutover.ts rehearse` uses disposable PostgreSQL. Full scale needs approval.
 
 ### External PostgreSQL (#810)
 

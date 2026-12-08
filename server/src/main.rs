@@ -11,13 +11,20 @@ use sqlx::postgres::PgPoolOptions;
 mod init;
 mod measurement_listener;
 mod probe;
+mod search_terms_cli;
 
-const USAGE: &str = "Usage: fukulow-server [init --version TAG@sha256:DIGEST [--domain HOST] [--proxy caddy|nginx|none] | probe | migrate [roles] | rotate-history-generation <organization UUID | --all>]";
+const USAGE: &str = "Usage: fukulow-server [init --version TAG@sha256:DIGEST [--domain HOST] [--proxy caddy|nginx|none] | probe | migrate [roles] | rotate-history-generation <organization UUID | --all> | search-terms verify|repair <organization UUID>]";
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     fukulow_server::observability::init()?;
-    let command = std::env::args_os()
-        .skip(1)
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if let [command, args @ ..] = args.as_slice()
+        && command == "search-terms"
+    {
+        std::process::exit(search_terms_cli::execute(args));
+    }
+    let command = args
+        .into_iter()
         .map(|arg| arg.into_string().map_err(|_| USAGE))
         .collect::<Result<Vec<_>, _>>()?;
     if let [command, args @ ..] = command.as_slice()

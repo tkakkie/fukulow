@@ -61,6 +61,7 @@ pub use replies::{ReplyChainPage, ReplyChainQuery, reply_chain};
 mod row;
 use row::message_from_row;
 pub mod search;
+pub mod search_terms;
 pub(crate) mod send;
 pub use send::send_message;
 pub mod startup;
