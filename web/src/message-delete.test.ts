@@ -319,7 +319,7 @@ describe('createMessageDelete (#287)', () => {
     ctrl.open('c1', makeMessage({ version: 1, body: 'v1', created_seq: 1 }), 'Alice')
 
     expect(await ctrl.confirm()).toEqual({ ok: false })
-    expect(fetchMessage).toHaveBeenCalledWith('c1', 'm1', 1, 'gen-1')
+    expect(fetchMessage).toHaveBeenCalledWith('c1', 'm1', 1, 'gen-1', expect.any(Function))
     expect(ctrl.get()?.body).toBe('updated v2')
     expect(ctrl.get()?.expectedVersion).toBe(2)
 
@@ -400,5 +400,72 @@ describe('createMessageDelete (#287)', () => {
     channelListeners.forEach(l => l())
     expect(await ctrl.confirm()).toEqual({ ok: false })
     expect(api).not.toHaveBeenCalled()
+  })
+
+  it('never lets a late conflict read overwrite a newer conflict or Delete or re-enable Confirm', async () => {
+    // Case 1: newer Edit (v4) arrives while conflict read (v2) is in flight
+    const { sync, emitMessage } = makeSync([makeMessage({ id: 'm1', version: 1, body: 'v1', created_seq: 1 })])
+    let resolveFetch!: (r: Result<Message>) => void
+    const fetchMessage = vi.fn(() => new Promise<Result<Message>>(r => { resolveFetch = r }))
+    const api = vi.fn<MessageDeleteApi>()
+      .mockResolvedValueOnce({ ok: false, kind: 'http', status: 409, error: 'version_conflict' })
+    const ctrl = createMessageDelete(sync, { api, fetchMessage, writesEnabled: true })
+    ctrl.open('c1', makeMessage({ id: 'm1', version: 1, body: 'v1', created_seq: 1 }), 'Alice')
+
+    const pending = ctrl.confirm()
+    await vi.waitFor(() => expect(fetchMessage).toHaveBeenCalledTimes(1))
+    emitMessage(makeMessage({ id: 'm1', version: 4, body: 'newer v4', created_seq: 1 }))
+    expect(ctrl.get()?.expectedVersion).toBe(4)
+    expect(ctrl.get()?.body).toBe('newer v4')
+
+    resolveFetch({ ok: true, data: makeMessage({ id: 'm1', version: 2, body: 'stale v2', created_seq: 1 }) })
+    expect(await pending).toEqual({ ok: false })
+    expect(ctrl.get()?.expectedVersion).toBe(4)
+    expect(ctrl.get()?.body).toBe('newer v4')
+    expect(ctrl.get()?.conflictUnresolved).toBe(false)
+
+    // Case 2: Delete (v5) arrives while conflict read (v2) is in flight -> deleted is final, body stays cleared
+    const { sync: sync2, emitMessage: emit2 } = makeSync([makeMessage({ id: 'm1', version: 1, body: 'v1', created_seq: 1 })])
+    let resolveFetch2!: (r: Result<Message>) => void
+    const fetchMessage2 = vi.fn(() => new Promise<Result<Message>>(r => { resolveFetch2 = r }))
+    const api2 = vi.fn<MessageDeleteApi>()
+      .mockResolvedValueOnce({ ok: false, kind: 'http', status: 409, error: 'version_conflict' })
+    const ctrl2 = createMessageDelete(sync2, { api: api2, fetchMessage: fetchMessage2, writesEnabled: true })
+    ctrl2.open('c1', makeMessage({ id: 'm1', version: 1, body: 'v1', created_seq: 1 }), 'Alice')
+
+    const pending2 = ctrl2.confirm()
+    await vi.waitFor(() => expect(fetchMessage2).toHaveBeenCalledTimes(1))
+    emit2(makeMessage({ id: 'm1', version: 5, deleted: true, body: undefined, created_seq: 1 }))
+    expect(ctrl2.get()?.alreadyDeleted).toBe(true)
+    expect(ctrl2.get()?.body).toBe('')
+
+    resolveFetch2({ ok: true, data: makeMessage({ id: 'm1', version: 2, body: 'stale v2', created_seq: 1 }) })
+    expect(await pending2).toEqual({ ok: false })
+    expect(ctrl2.get()?.alreadyDeleted).toBe(true)
+    expect(ctrl2.get()?.body).toBe('')
+    expect(await ctrl2.confirm()).toEqual({ ok: false })
+    expect(api2).toHaveBeenCalledTimes(1)
+  })
+
+  it('processes a Delete tombstone and clears the preview body even after the Channel is archived', () => {
+    let archived = false
+    const channelListeners = new Set<() => void>()
+    const { sync, emitMessage } = makeSync([makeMessage({ id: 'm1', version: 1, body: 'secret body' })])
+    const ctrl = createMessageDelete(sync, {
+      api: vi.fn<MessageDeleteApi>(),
+      writesEnabled: true,
+      isChannelArchived: () => archived,
+      subscribeChannels: (l) => { channelListeners.add(l); return () => channelListeners.delete(l) },
+    })
+
+    ctrl.open('c1', makeMessage({ id: 'm1', version: 1, body: 'secret body' }), 'Alice')
+    archived = true
+    channelListeners.forEach(l => l())
+    expect(ctrl.get()?.archived).toBe(true)
+
+    emitMessage(makeMessage({ id: 'm1', version: 2, deleted: true, body: undefined }))
+    expect(ctrl.get()?.alreadyDeleted).toBe(true)
+    expect(ctrl.get()?.body).toBe('')
+    expect(ctrl.get()?.senderName).toBe('')
   })
 })

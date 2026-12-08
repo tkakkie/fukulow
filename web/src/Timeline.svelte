@@ -711,7 +711,7 @@
               ? () => messageEdit.start(currentChannelId, line.message, 'timeline')
               : undefined}
             oneditinput={rowEditing && messageEdit ? (v) => messageEdit.setDraft(v) : undefined}
-            oneditsave={rowEditing && messageEdit && !archived ? () => void messageEdit.save().catch(console.error) : undefined}
+            oneditsave={rowEditing && messageEdit ? () => { if (!archived) void messageEdit.save().catch(console.error) } : undefined}
             oneditcancel={rowEditing && messageEdit ? () => { messageEdit.cancel() } : undefined}
             ondelete={rowCanDelete && onrequestdelete
               ? (opener) => {

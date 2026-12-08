@@ -20,12 +20,14 @@ export const repliesApi = (organizationId: string): RepliesApi => ({
 })
 // Half a default page leaves context on both sides of a descendant in one read.
 const ANCHOR_CONTEXT = 25
+const MAX_EXPIRY_RESTARTS = 2
 const beforeAnchor = (anchor: Message) => anchor.reply_root_id ? Math.max(0, anchor.created_seq - ANCHOR_CONTEXT) : 0
 const observedThrough = (c: ChannelState | undefined) => Math.max(c?.cursor ?? 0, c?.heldThrough ?? 0)
 const chain = (anchor: Message, channel: ChannelState | undefined) => ({ anchor, requestedAnchorId: anchor.id, anchorCurrent: true, openedThrough: channel?.cursor ?? 0, rootId: anchor.reply_root_id ?? anchor.id,
   messages: new Map<string, Message>([[anchor.id, anchor]]),
   deletedTargetIds: new Set<string>(anchor.deleted ? [anchor.id] : []),
   recoveryInFlight: false,
+  expiryRestarts: 0,
   asOfSeq: undefined as number | undefined,
   moveBaseline: undefined as Pick<ReplyChainPage, 'chain_version' | 'history_generation'> | undefined,
   after: beforeAnchor(anchor),
@@ -153,8 +155,10 @@ export function createReplies(sync: Sync, options: { api: RepliesApi; requestTim
     }
     return added
   }
-  const resolveAnchor = (w: Chain, messages: readonly Message[], c: ChannelState | undefined, requestedId = w.requestedAnchorId) => {
-    const syncKnownDeleted = c?.messages.find(m => m.id === requestedId)?.deleted === true
+  const resolveAnchor = (channel: string, w: Chain, messages: readonly Message[], c: ChannelState | undefined, requestedId = w.requestedAnchorId) => {
+    const syncKnownDeleted =
+      sync.messageKnownDeleted?.(channel, requestedId) === true ||
+      c?.messages.find(m => m.id === requestedId)?.deleted === true
     const deletedTargetIds = syncKnownDeleted && !w.deletedTargetIds.has(requestedId)
       ? new Set([...w.deletedTargetIds, requestedId])
       : w.deletedTargetIds
@@ -176,7 +180,7 @@ export function createReplies(sync: Sync, options: { api: RepliesApi; requestTim
     queueMicrotask(() => {
       if (!current(channel, w) || w.loading || w.error || w.moveInvalidated || w.recoveryInFlight) return
       const messages = [...w.messages.values()].sort((a, b) => a.created_seq - b.created_seq)
-      const resolution = resolveAnchor(w, messages, sync.get().channels[channel])
+      const resolution = resolveAnchor(channel, w, messages, sync.get().channels[channel])
       if (resolution.status !== 'loading') return
       if (resolution.action === 'load_latest') {
         w.recoveryInFlight = true
@@ -319,7 +323,8 @@ export function createReplies(sync: Sync, options: { api: RepliesApi; requestTim
         notify(new Set([channel]))
         return
       }
-      if (!result.ok && result.kind === 'http' && result.error === 'snapshot_expired' && !restarted) {
+      if (!result.ok && result.kind === 'http' && result.error === 'snapshot_expired' && !restarted && w.expiryRestarts < MAX_EXPIRY_RESTARTS) {
+        w.expiryRestarts++
         const mutationSeq = state?.mutationSeq ?? 0
         const root = w.messages.get(w.rootId)
         w.messages.clear(); w.asOfSeq = undefined; w.moveBaseline = undefined; w.after = 0; w.hasMore = true
@@ -370,7 +375,8 @@ export function createReplies(sync: Sync, options: { api: RepliesApi; requestTim
         }
         if (trimMessages(w.messages, REPLY_MESSAGE_LIMIT)) w.hasOlder = true
         mergeStream(channel, w)
-        if (!w.hasMore) { w.hasNewer = false; w.newerCount = 0 }
+        if (!w.hasMore) { w.hasNewer = false; w.newerCount = 0; w.expiryRestarts = 0 }
+        else if (requestedW !== undefined) { w.expiryRestarts = 0 }
         advanceMoveBaseline(w, sync.get().channels[channel])
       }
       notify(new Set([channel]))
@@ -451,7 +457,7 @@ export function createReplies(sync: Sync, options: { api: RepliesApi; requestTim
         driveAnchorRecovery(channel, w)
       }
       const sorted = [...w.messages.values()].sort((a, b) => a.created_seq - b.created_seq)
-      const res = resolveAnchor(w, sorted, c, requestedAnchorId ?? w.requestedAnchorId)
+      const res = resolveAnchor(channel, w, sorted, c, requestedAnchorId ?? w.requestedAnchorId)
       return {
         sendTargetId: res.status === 'ready' ? res.targetId : null,
         noLiveReplyReason: res.status === 'none_live' ? res.reason : null,
@@ -483,7 +489,11 @@ export function createReplies(sync: Sync, options: { api: RepliesApi; requestTim
       chains.set(channel, w); mergeStream(channel, w); notify(changed)
       await loadMore(channel)
     },
-    loadMore,
+    loadMore(channel: string, place?: () => boolean) {
+      const w = chains.get(channel)
+      if (w?.error) w.expiryRestarts = 0
+      return loadMore(channel, place)
+    },
     moveTarget(channel: string, anchor: string) {
       const w = chains.get(channel)
       if (!w || !current(channel, w) ||
@@ -501,20 +511,29 @@ export function createReplies(sync: Sync, options: { api: RepliesApi; requestTim
       return () => { if (pins.get(channel) === binding) pins.delete(channel) }
     },
     setPinned(channel: string, pinned: boolean) { const w = chains.get(channel); if (w) w.following = pinned },
-    loadLatest,
-    loadOlder,
-    dismiss(channel: string) { const w = chains.get(channel); if (w) release(w); chains.delete(channel); notify(new Set([channel])) },
+    loadLatest(channel: string, place?: () => boolean) {
+      const w = chains.get(channel)
+      if (w?.error) w.expiryRestarts = 0
+      return loadLatest(channel, place)
+    },
+    loadOlder(channel: string) {
+      const w = chains.get(channel)
+      if (w?.error) w.expiryRestarts = 0
+      return loadOlder(channel)
+    },
+    dismiss(channel: string) { const w = chains.get(channel); if (w) release(w); chains.delete(channel); deadlines.cancel(channel); notify(new Set([channel])) },
     async send(channel: string, body: string, parentId?: string) {
       const w = chains.get(channel)
       if (!w || !current(channel, w)) return false
       const sorted = [...w.messages.values()].sort((a, b) => a.created_seq - b.created_seq)
       const c = sync.get().channels[channel]
-      const resolution = resolveAnchor(w, sorted, c)
+      const resolution = resolveAnchor(channel, w, sorted, c)
       const parent = parentId ?? (resolution.status === 'ready' ? resolution.targetId : undefined)
-      if (!parent || (!w.messages.has(parent) && parent !== w.anchor.id && parent !== w.rootId)) return false
+      if (!parent || (!w.messages.has(parent) && parent !== w.anchor.id && parent !== w.rootId && parent !== w.requestedAnchorId)) return false
       if (
         w.deletedTargetIds.has(parent) ||
         w.messages.get(parent)?.deleted === true ||
+        sync.messageKnownDeleted?.(channel, parent) === true ||
         c?.messages.find(m => m.id === parent)?.deleted === true ||
         (w.anchorCurrent && w.anchor.id === parent && w.anchor.deleted === true)
       ) {

@@ -47,14 +47,14 @@ export function resolveReplySendTarget(input: ReplyAnchorInput): ReplyAnchorReso
     return { status: 'ready', targetId: anchorRecord.id, recovered: false }
   }
 
-  if (input.error) return { status: 'error' }
-  if (input.loading) return { status: 'loading', action: 'none' }
-
   // A cold unpaged descendant anchor that is not known deleted remains the send target until
-  // paged in or refused with 409 message_deleted (preserves manual paging for live cold links).
+  // paged in or refused with 409 message_deleted (preserves manual paging and error resilience for live cold links).
   if (!anchorKnownDeleted && !anchorRecord && (input.hasMore || input.hasNewer || input.hasOlder)) {
     return { status: 'ready', targetId: input.anchorMessageId, recovered: false }
   }
+
+  if (input.error) return { status: 'error' }
+  if (input.loading) return { status: 'loading', action: 'none' }
 
   // Do not guess "newest live" while newer pages or trimmed live messages remain unloaded.
   if (input.hasMore || input.hasNewer) {

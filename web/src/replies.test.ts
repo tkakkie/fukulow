@@ -670,3 +670,94 @@ it('accepts an in-flight same-version Reply page, then keeps only a body-free de
     expect(c.replies.get('A').messages).toEqual([only])
   } finally { await c.sync.close() }
 })
+
+it('treats an unheld Wasm known-deleted descendant ID as deleted in sendTarget and recovers to the newest live Reply', async () => {
+  const c = replyClient(); await c.boot()
+  try {
+    // Deliver an unheld Delete event for id3: Wasm stores version evidence (deleted=true),
+    // but id3 is NOT inserted into sync.get().channels.A.messages.
+    const deletedDesc = { ...reply(3), version: 4, deleted: true, body: undefined, mentions: undefined }
+    c.handlers[0].onEvent({ type: 'message', kind: 'delete', seq: 4, message: deletedDesc })
+    expect(c.sync.get().channels.A.messages.some(m => m.id === 'id3')).toBe(false)
+
+    const gen = root().history_generation
+    const liveReply = { ...reply(2), body: 'live r2' }
+    c.listReplyChain
+      .mockResolvedValueOnce(ok(replyPage({
+        history_generation: gen, as_of_seq: 4, observed_seq: 4,
+        root_id: root().id, messages: [root()], has_more: true,
+      })))
+      .mockResolvedValueOnce(ok(replyPage({
+        history_generation: gen, as_of_seq: 4, observed_seq: 4,
+        root_id: root().id, messages: [liveReply], has_more: false,
+      })))
+
+    await c.replies.open('A', root())
+    // Cold URL requests deleted descendant id3 while page 2 is still unloaded (hasMore: true).
+    const beforeRecovery = c.replies.sendTarget('A', 'id3')
+    expect(beforeRecovery.sendTargetId).toBeNull()
+
+    await flush()
+    await flush()
+    expect(c.replies.sendTarget('A', 'id3')).toEqual({ sendTargetId: 'id2', noLiveReplyReason: null })
+  } finally { await c.sync.close() }
+})
+
+it('bounds automatic recovery restarts when every continuation expires while fresh first pages succeed', async () => {
+  const c = replyClient(); await c.boot()
+  try {
+    const gen = root().history_generation
+    const deletedRoot = { ...root(), version: 2, deleted: true, body: undefined, mentions: undefined }
+    let calls = 0
+    let alwaysExpire = true
+    c.listReplyChain.mockImplementation(async (...args: unknown[]) => {
+      const query = args[2] as { as_of_seq?: number } | undefined
+      calls++
+      if (calls > 20) return { ok: false, kind: 'network' }
+      if (query?.as_of_seq !== undefined && alwaysExpire) {
+        return { ok: false, kind: 'http', status: 409, error: 'snapshot_expired' }
+      }
+      if (query?.as_of_seq !== undefined) {
+        return ok(replyPage({
+          history_generation: gen, as_of_seq: 5, observed_seq: 5,
+          root_id: deletedRoot.id, messages: [{ ...reply(3), body: 'recovered live' }], has_more: false,
+        }))
+      }
+      return ok(replyPage({
+        history_generation: gen, as_of_seq: 5, observed_seq: 5,
+        root_id: deletedRoot.id, messages: [deletedRoot], has_more: true,
+      }))
+    })
+
+    await c.replies.open('A', deletedRoot)
+    for (let i = 0; i < 10; i++) await flush()
+
+    // Must stop at a small bounded restart count and surface the existing manual retry error
+    expect(calls).toBeLessThanOrEqual(8)
+    expect(c.replies.get('A').error).toBe(true)
+
+    // Manual retry recovers once continuations stop expiring
+    alwaysExpire = false
+    await c.replies.loadMore('A')
+    await flush()
+    expect(c.replies.get('A').error).toBe(false)
+    expect(c.replies.sendTarget('A', deletedRoot.id)).toEqual({ sendTargetId: 'id3', noLiveReplyReason: null })
+  } finally { await c.sync.close() }
+})
+
+it('cancels an armed read deadline when dismiss closes the Reply panel', async () => {
+  vi.useFakeTimers()
+  try {
+    const c = replyClient(1000)
+    await c.boot()
+    c.listReplyChain.mockImplementation(() => new Promise(() => {}))
+    const opening = c.replies.open('A', root())
+    await Promise.resolve()
+    c.replies.dismiss('A')
+    expect(vi.getTimerCount()).toBe(0)
+    await opening
+    await c.sync.close()
+  } finally {
+    vi.useRealTimers()
+  }
+})

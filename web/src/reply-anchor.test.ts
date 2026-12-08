@@ -165,6 +165,22 @@ describe('resolveReplySendTarget (#287)', () => {
     expect(absentWhenComplete).toEqual({ status: 'ready', targetId: 'desc-1', recovered: true })
   })
 
+  it('keeps a live cold descendant link sendable when its first chain page fails after URL lookup succeeded', () => {
+    const res = resolveReplySendTarget({
+      anchorMessageId: 'desc-2',
+      anchor: live('root'),
+      messages: [live('root')],
+      isCurrentAnchor: true,
+      loading: false,
+      hasMore: true,
+      hasNewer: false,
+      hasOlder: false,
+      moveInvalidated: false,
+      error: true,
+    })
+    expect(res).toEqual({ status: 'ready', targetId: 'desc-2', recovered: false })
+  })
+
   it('gives tombstone anchor precedence over a stale live copy in messages', () => {
     const res = resolveReplySendTarget({
       anchorMessageId: 'r1',

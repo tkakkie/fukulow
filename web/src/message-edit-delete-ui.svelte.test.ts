@@ -1,6 +1,7 @@
 import { flushSync, mount, tick, unmount } from 'svelte'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { channel, fakeNetwork, ok, record, settle } from './adapter-test-helpers.svelte'
+import type { MessagePage, ReplyChainPage, Result } from './api'
 import { initialAnnouncementState, stepAnnouncements } from './announcements'
 import { getShortcutGroups } from './keymap-format'
 import { matchMessageRowShortcut } from './keymap-match'
@@ -427,6 +428,8 @@ describe('Edit and Delete UI components (#287)', () => {
       })
 
       let chainCall = 0
+      let resolvePage2!: (r: Result<ReplyChainPage>) => void
+      const page2Promise = new Promise<Result<ReplyChainPage>>(r => { resolvePage2 = r })
       const rawSession = createSession({
         ...net.options('me'),
         selfId: 'me',
@@ -458,15 +461,7 @@ describe('Edit and Delete UI components (#287)', () => {
                 messages: [deletedRoot, reply1],
               })
             }
-            return ok({
-              as_of_seq: 3,
-              observed_seq: 3,
-              has_more: false,
-              root_id: 'root-del',
-              chain_version: 3,
-              history_generation: HISTORY_GENERATION,
-              messages: [reply2],
-            })
+            return page2Promise
           },
         },
       })
@@ -504,19 +499,14 @@ describe('Edit and Delete UI components (#287)', () => {
       await settle()
       flushSync()
 
-      // Open panel on the deleted root
+      // Open panel on the deleted root; page 1 returns has_more: true and recovery starts page 2
       navigation.navigate({ type: 'reply', messageId: 'root-del' })
       flushSync()
       await settle()
       flushSync()
-      await settle()
-
-      // Deleted root placeholder is shown and both chain pages were drained (never guessed from page 1)
       expect(chainCall).toBeGreaterThanOrEqual(2)
-      expect(host.textContent).toContain('このメッセージは削除されました')
-      expect(host.textContent).toContain('newest reply')
 
-      // Verify draft is preserved and Send targets the newest live Message (reply-2), never the deleted root
+      // Type the draft BEFORE recovery page 2 resolves to prove recovery preserves typed text
       const replyComposer = queryAll(host, 'textarea').find(el => el.getAttribute('placeholder') === '返信を入力') as unknown as {
         value: string
         dispatchEvent: (e: unknown) => void
@@ -525,6 +515,25 @@ describe('Edit and Delete UI components (#287)', () => {
       replyComposer.value = 'recovered reply body'
       replyComposer.dispatchEvent(new MiniDomEvent('input', { bubbles: true }))
       flushSync()
+      expect(replyComposer.value).toBe('recovered reply body')
+
+      // Now resolve recovery page 2
+      resolvePage2(ok({
+        as_of_seq: 3,
+        observed_seq: 3,
+        has_more: false,
+        root_id: 'root-del',
+        chain_version: 3,
+        history_generation: HISTORY_GENERATION,
+        messages: [reply2],
+      }))
+      await settle()
+      flushSync()
+      await settle()
+
+      // Deleted root placeholder is shown, recovery finished, and typed draft survived intact
+      expect(host.textContent).toContain('このメッセージは削除されました')
+      expect(host.textContent).toContain('newest reply')
       expect(replyComposer.value).toBe('recovered reply body')
 
       replyComposer.dispatchEvent(new MiniDomEvent('keydown', { key: 'Enter', bubbles: true }))
@@ -835,6 +844,103 @@ describe('Edit and Delete UI components (#287)', () => {
     // Cache was cleared on deletion, so tokenizing the same string produces a fresh array reference
     const after = tokenizeMessageBody('cached secret text', [])
     expect(after).not.toBe(before)
+
+    // Evicting a held Message leaves unrelated live Messages cached, and replaying an already-known tombstone does not clear the cache
+    const unrelated = tokenizeMessageBody('unrelated live body', [])
+    const heldLive = { ...record(3, 'a'), id: 'm3', sender: 'me', body: 'held secret body', version: 3 }
+    net.event({ type: 'message', kind: 'create', seq: 3, message: heldLive })
+    await settle()
+    const heldBefore = tokenizeMessageBody('held secret body', [])
+    net.event({
+      type: 'message',
+      kind: 'delete',
+      seq: 4,
+      message: { ...heldLive, version: 4, deleted: true, body: undefined, mentions: undefined },
+    })
+    await settle()
+    expect(tokenizeMessageBody('held secret body', [])).not.toBe(heldBefore)
+    expect(tokenizeMessageBody('unrelated live body', [])).toBe(unrelated)
+
+    // Receiving the already-known tombstone again via settleHistory must not clear unrelated live cache entries
+    await rawSession.sync.settleHistory('a', [{ ...heldLive, version: 4, deleted: true, body: undefined, mentions: undefined }])
+    expect(tokenizeMessageBody('unrelated live body', [])).toBe(unrelated)
+    rawSession.close()
+  })
+
+  it('drops a pre-revocation conflict GET across Channel revoke and regrant before settleHistory', async () => {
+    const net = fakeNetwork()
+    const initial = { ...record(1, 'a'), id: 'm1', sender: 'me', body: 'initial v1', version: 1 }
+    const preRevokeStale = { ...initial, version: 2, body: 'pre-revoke secret v2' }
+    net.timelines.a = ok({
+      authors: { identities: [] },
+      as_of_seq: 0,
+      observed_seq: 0,
+      has_more: false,
+      history_generation: HISTORY_GENERATION,
+      items: [],
+    })
+    let resolveConflictRead!: (r: Result<MessagePage>) => void
+    let listCalls = 0
+
+    const netOpts = net.options('me')
+    const baseApi = netOpts.sync!.api!
+    const rawSession = createSession({
+      ...netOpts,
+      selfId: 'me',
+      organizationId: 'org-1',
+      messageWritesEnabled: true,
+      onEnded: () => {},
+      sync: {
+        ...netOpts.sync,
+        api: {
+          ...baseApi,
+          listMessages: async (ch, query) => {
+            listCalls++
+            if (query?.limit === 1 && query.after_seq === 0) {
+              return new Promise<Result<MessagePage>>(r => { resolveConflictRead = r })
+            }
+            return ok({ messages: [initial], has_more: false, as_of_seq: 1, observed_seq: 1, history_generation: HISTORY_GENERATION })
+          },
+        },
+      },
+      editMessageApi: async () => ({ ok: false, kind: 'http', status: 409, error: 'version_conflict' }),
+    })
+
+    net.socket.onReady()
+    net.lists[0].resolve(ok({ channels: [channel('a', 'General')], history_generation: HISTORY_GENERATION }))
+    await settle()
+    await rawSession.sync.watch('a')
+    await settle()
+    net.subscribed('a', 1)
+    await settle()
+
+    rawSession.messageEdit.start('a', initial, 'timeline')
+    rawSession.messageEdit.setDraft('my edit')
+    const savePromise = rawSession.messageEdit.save()
+    await vi.waitFor(() => expect(listCalls).toBe(1))
+
+    // Revoke then regrant while the conflict GET is still in flight
+    net.event({ type: 'channel_access_revoked', channel_id: 'a' })
+    await settle()
+    net.event({ type: 'channel_access_gained', channel_id: 'a' })
+    await settle()
+
+    const settledInputs: string[] = []
+    const unsub = rawSession.sync.onInput(input => {
+      if (input.type === 'settle_history' && input.channel === 'a') {
+        for (const m of input.messages) {
+          if (m.body) settledInputs.push(m.body)
+        }
+      }
+    })
+
+    // Now the pre-revocation conflict GET resolves with stale v2: it must NOT reach settleHistory
+    resolveConflictRead(ok({ messages: [preRevokeStale], has_more: false, as_of_seq: 2, observed_seq: 2, history_generation: HISTORY_GENERATION }))
+    expect(await savePromise).toBe(false)
+    await settle()
+
+    unsub()
+    expect(settledInputs).not.toContain('pre-revoke secret v2')
     rawSession.close()
   })
 })

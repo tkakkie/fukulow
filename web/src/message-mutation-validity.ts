@@ -22,6 +22,7 @@ export type FetchCurrentMessageApi = (
   messageId: string,
   createdSeq: number,
   historyGeneration?: string,
+  isCurrent?: () => boolean,
 ) => Promise<Result<Message>>
 
 export type MutationInvalidReason =

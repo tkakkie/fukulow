@@ -753,3 +753,58 @@ it('gain after C9 without reselection does not reopen or restart reads for a Sea
     session.close()
   }
 })
+
+it('recovers a Search Reply target deleted while its anchor loads instead of marking it unavailable', async () => {
+  const root = { ...record(1), id: 'r1' }
+  const hit = { ...record(2), id: 'r2', reply_to: 'r1', reply_root_id: 'r1' }
+  const nextLive = { ...record(3), id: 'r3', reply_to: 'r1', reply_root_id: 'r1' }
+  const pendingRead = deferred<Result<import('./api').ReplyChainPage>>()
+  const net = fakeNetwork()
+  const options = net.options()
+  net.pages.A = page([root, hit, nextLive], 3)
+  const session = createSession({
+    ...options,
+    selfId: 'me',
+    onEnded: vi.fn(),
+    repliesApi: {
+      listReplyChain: () => pendingRead.promise,
+    },
+  })
+  const anchor = session.searchAnchor
+  try {
+    net.socket.onReady()
+    net.lists[0].resolve(ok({ channels: [channel('A')], history_generation: generation }))
+    await flush()
+    net.subscribed('A', 3)
+    await flush()
+
+    anchor.open({ channelId: 'A', replyRootId: root.id, messageId: hit.id, createdSeq: hit.created_seq })
+    await flush()
+
+    // Target Reply is deleted while the limit=1 anchor lookup is still in flight
+    net.event({
+      type: 'message',
+      kind: 'delete',
+      seq: 4,
+      message: { ...hit, version: 4, deleted: true, body: undefined, mentions: undefined },
+    })
+    await flush()
+
+    // Server skips the tombstone pre-LIMIT and returns the next live Reply in the same chain
+    pendingRead.resolve(ok({
+      history_generation: generation,
+      as_of_seq: 4,
+      observed_seq: 4,
+      root_id: root.id,
+      chain_version: 4,
+      messages: [nextLive],
+      has_more: false,
+    }))
+    await flushSearch()
+
+    expect(anchor.get()?.status).toBe('ready')
+    expect(anchor.get()?.reply).toMatchObject({ id: hit.id, deleted: true })
+  } finally {
+    session.close()
+  }
+})

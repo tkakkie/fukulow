@@ -13,8 +13,8 @@ export function messageEditAdapter(controller: MessageEditController) {
       subscribe()
       return controller.getPendingSwitch()
     },
-    start: (channelId: string, message: MessageEditTarget, origin: EditOrigin = 'timeline') =>
-      controller.start(channelId, message, origin),
+    start: (channelId: string, message: MessageEditTarget, origin: EditOrigin = 'timeline', originScopeId?: string | null) =>
+      controller.start(channelId, message, origin, originScopeId),
     confirmSwitch: () => controller.confirmSwitch(),
     cancelSwitch: () => controller.cancelSwitch(),
     setDraft: (text: string) => controller.setDraft(text),

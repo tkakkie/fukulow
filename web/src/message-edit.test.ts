@@ -426,7 +426,7 @@ describe('createMessageEdit (#287)', () => {
     ctrl.setDraft('my edit')
 
     expect(await ctrl.save()).toBe(false)
-    expect(fetchMessage).toHaveBeenCalledWith('c1', 'm1', 1, 'gen-1')
+    expect(fetchMessage).toHaveBeenCalledWith('c1', 'm1', 1, 'gen-1', expect.any(Function))
     expect(ctrl.get()?.conflict).toEqual({ kind: 'updated', currentBody: 'server v2', currentVersion: 2 })
 
     // Retry uses the fetched version 2
@@ -544,5 +544,83 @@ describe('createMessageEdit (#287)', () => {
     emitMessage(makeMessage({ id: 'm1', version: 2, deleted: true, body: undefined }))
     expect(ctrl.get()?.conflict?.kind).toBe('deleted')
     expect(ctrl.start('c1', makeMessage({ id: 'm2', version: 1, body: 'other' }))).toBe('confirm')
+  })
+
+  it('never lets a late conflict read overwrite a newer conflict or Delete or re-enable Save', async () => {
+    // Case 1: newer Edit (v4) arrives while conflict read (v2) is in flight
+    const { sync, emitMessage } = makeSync([makeMessage({ id: 'm1', version: 1, body: 'v1', created_seq: 1 })])
+    let resolveFetch!: (r: Result<Message>) => void
+    const fetchMessage = vi.fn(() => new Promise<Result<Message>>(r => { resolveFetch = r }))
+    const api = vi.fn<MessageEditApi>()
+      .mockResolvedValueOnce({ ok: false, kind: 'http', status: 409, error: 'version_conflict' })
+    const ctrl = createMessageEdit(sync, { api, fetchMessage, writesEnabled: true })
+    ctrl.start('c1', makeMessage({ id: 'm1', version: 1, body: 'v1', created_seq: 1 }))
+    ctrl.setDraft('my edit')
+
+    const pending = ctrl.save()
+    await vi.waitFor(() => expect(fetchMessage).toHaveBeenCalledTimes(1))
+    emitMessage(makeMessage({ id: 'm1', version: 4, body: 'newer v4', created_seq: 1 }))
+    expect(ctrl.get()?.conflict).toEqual({ kind: 'updated', currentBody: 'newer v4', currentVersion: 4 })
+
+    resolveFetch({ ok: true, data: makeMessage({ id: 'm1', version: 2, body: 'stale v2', created_seq: 1 }) })
+    expect(await pending).toBe(false)
+    expect(ctrl.get()?.conflict).toEqual({ kind: 'updated', currentBody: 'newer v4', currentVersion: 4 })
+    expect(ctrl.get()?.conflictUnresolved).toBe(false)
+
+    // Case 2: Delete (v5) arrives while conflict read (v2) is in flight -> deleted is final, Save stays blocked
+    const { sync: sync2, emitMessage: emit2 } = makeSync([makeMessage({ id: 'm1', version: 1, body: 'v1', created_seq: 1 })])
+    let resolveFetch2!: (r: Result<Message>) => void
+    const fetchMessage2 = vi.fn(() => new Promise<Result<Message>>(r => { resolveFetch2 = r }))
+    const api2 = vi.fn<MessageEditApi>()
+      .mockResolvedValueOnce({ ok: false, kind: 'http', status: 409, error: 'version_conflict' })
+    const ctrl2 = createMessageEdit(sync2, { api: api2, fetchMessage: fetchMessage2, writesEnabled: true })
+    ctrl2.start('c1', makeMessage({ id: 'm1', version: 1, body: 'v1', created_seq: 1 }))
+    ctrl2.setDraft('my edit')
+
+    const pending2 = ctrl2.save()
+    await vi.waitFor(() => expect(fetchMessage2).toHaveBeenCalledTimes(1))
+    emit2(makeMessage({ id: 'm1', version: 5, deleted: true, body: undefined, created_seq: 1 }))
+    expect(ctrl2.get()?.conflict?.kind).toBe('deleted')
+
+    resolveFetch2({ ok: true, data: makeMessage({ id: 'm1', version: 2, body: 'stale v2', created_seq: 1 }) })
+    expect(await pending2).toBe(false)
+    expect(ctrl2.get()?.conflict?.kind).toBe('deleted')
+    expect(await ctrl2.save()).toBe(false)
+    expect(api2).toHaveBeenCalledTimes(1)
+  })
+
+  it('fences a queued edit switch across a history reset so confirmSwitch never adopts the stale target', () => {
+    const { sync, bumpEpoch } = makeSync([
+      makeMessage({ id: 'm1', version: 1, body: 'first' }),
+      makeMessage({ id: 'm2', version: 1, body: 'second' }),
+    ])
+    const ctrl = createMessageEdit(sync, { api: vi.fn<MessageEditApi>(), writesEnabled: true })
+    ctrl.start('c1', makeMessage({ id: 'm1', version: 1, body: 'first' }))
+    ctrl.setDraft('dirty first')
+
+    expect(ctrl.start('c1', makeMessage({ id: 'm2', version: 1, body: 'second' }))).toBe('confirm')
+    expect(ctrl.getPendingSwitch()?.message.id).toBe('m2')
+
+    bumpEpoch()
+    expect(ctrl.get()?.generationReset).toBe(true)
+    expect(ctrl.getPendingSwitch()).toBeNull()
+    expect(ctrl.confirmSwitch()).toBe(false)
+    expect(ctrl.get()?.messageId).toBe('m1')
+    expect(ctrl.get()?.generationReset).toBe(true)
+  })
+
+  it('tracks originScopeId so detached editors stay scoped to their Topic or Reply chain', () => {
+    const { sync } = makeSync([
+      makeMessage({ id: 'm1', version: 1, body: 'first' }),
+      makeMessage({ id: 'm2', version: 1, body: 'second' }),
+    ])
+    const ctrl = createMessageEdit(sync, { api: vi.fn<MessageEditApi>(), writesEnabled: true })
+    ctrl.start('c1', makeMessage({ id: 'm1', version: 1, body: 'first' }), 'topic', 't1')
+    expect(ctrl.get()?.originScopeId).toBe('t1')
+    ctrl.setDraft('dirty')
+    expect(ctrl.start('c1', makeMessage({ id: 'm2', version: 1, body: 'second' }), 'reply', 'r1')).toBe('confirm')
+    expect(ctrl.confirmSwitch()).toBe(true)
+    expect(ctrl.get()?.origin).toBe('reply')
+    expect(ctrl.get()?.originScopeId).toBe('r1')
   })
 })

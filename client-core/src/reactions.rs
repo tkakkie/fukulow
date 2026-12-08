@@ -102,6 +102,16 @@ impl Core {
             .and_then(|channel| channel.stream_base)
             .is_some_and(|start| observed_seq.is_none_or(|observed| observed < start))
     }
+
+    pub fn message_known_deleted(&self, channel: Uuid, message: Uuid) -> bool {
+        self.channel(channel).is_some_and(|channel| {
+            known_deleted(channel, message)
+                || channel
+                    .messages
+                    .iter()
+                    .any(|m| m.id == message && m.deleted)
+        })
+    }
 }
 
 impl Step<'_> {

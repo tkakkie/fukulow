@@ -151,6 +151,7 @@ export function createMessageDelete(sync: MessageMutationSync, options: MessageD
     if (current.deleted) {
       return markAlreadyDeleted(active)
     }
+    if (active.alreadyDeleted) return false
     if (current.version > active.expectedVersion) {
       active.expectedVersion = current.version
       active.body = current.body ?? ''
@@ -178,9 +179,11 @@ export function createMessageDelete(sync: MessageMutationSync, options: MessageD
         clearOperation(active)
         if (!active.archived) {
           active.archived = true
-          active.error = CHANNEL_ARCHIVED_DELETE_ERROR
+          if (!active.alreadyDeleted) active.error = CHANNEL_ARCHIVED_DELETE_ERROR
           changed = true
         }
+        const current = resolveCurrentMessage(active.channelId, active.messageId)
+        if (current?.deleted && markAlreadyDeleted(active)) changed = true
         if (changed) notify()
         return
       }
@@ -414,21 +417,28 @@ export function createMessageDelete(sync: MessageMutationSync, options: MessageD
       active.conflictUnresolved = true
       if (options.fetchMessage && createdSeq > 0) {
         notify()
+        const isCurrentRequest = () =>
+          !closed &&
+          getLifetime() === 'current' &&
+          token === requestSeq &&
+          active?.channelId === channelId &&
+          active?.messageId === messageId
         const fetched = await deadlines.wait(
           Promise.resolve()
-            .then(() => options.fetchMessage!(channelId, messageId, createdSeq, sync.get().historyGeneration))
+            .then(() =>
+              options.fetchMessage!(
+                channelId,
+                messageId,
+                createdSeq,
+                sync.get().historyGeneration,
+                isCurrentRequest,
+              ),
+            )
             .catch((): Result<Message> => ({ ok: false, kind: 'network' })),
           { ok: false, kind: 'network' } as Result<Message>,
           { timeoutMs: requestTimeoutMs },
         )
-        if (
-          closed ||
-          getLifetime() !== 'current' ||
-          token !== requestSeq ||
-          !active ||
-          active.channelId !== channelId ||
-          active.messageId !== messageId
-        ) {
+        if (!isCurrentRequest() || !active) {
           return { ok: false }
         }
         active.busy = false
@@ -437,20 +447,23 @@ export function createMessageDelete(sync: MessageMutationSync, options: MessageD
           notify()
           return { ok: false }
         }
-        if (fetched.ok) {
-          if (fetched.data.deleted) {
-            markAlreadyDeleted(active)
-          } else if (fetched.data.version > expectedVersion) {
-            active.expectedVersion = fetched.data.version
-            active.body = fetched.data.body ?? ''
-            active.versionConflict = true
-            active.conflictUnresolved = false
-            active.error = deleteErrorMessage(result)
-          } else {
+        if (!active.alreadyDeleted) {
+          if (fetched.ok) {
+            if (fetched.data.deleted) {
+              markAlreadyDeleted(active)
+            } else if (fetched.data.version > active.expectedVersion) {
+              active.expectedVersion = fetched.data.version
+              active.body = fetched.data.body ?? ''
+              active.versionConflict = true
+              active.conflictUnresolved = false
+              active.error = deleteErrorMessage(result)
+              clearOperation(active)
+            } else if (active.conflictUnresolved) {
+              active.error = MESSAGE_CONFLICT_FETCH_FAILED
+            }
+          } else if (active.conflictUnresolved) {
             active.error = MESSAGE_CONFLICT_FETCH_FAILED
           }
-        } else {
-          active.error = MESSAGE_CONFLICT_FETCH_FAILED
         }
         notify()
         return { ok: false }

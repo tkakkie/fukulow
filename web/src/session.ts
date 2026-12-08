@@ -388,7 +388,13 @@ export function createSession(options: SessionOptions) {
     messageId: string,
     createdSeq: number,
     historyGeneration?: string,
+    isCurrent?: () => boolean,
   ): Promise<api.Result<api.Message>> => {
+    const accessGen = channelAccess.generation(channelId)
+    const startHistoryEpoch = sync.get().historyEpoch
+    if (channelAccess.isRevoked(channelId) || (isCurrent && !isCurrent())) {
+      return { ok: false, kind: 'network' }
+    }
     const result = await observe(() =>
       timeline.listMessages(channelId, {
         after_seq: Math.max(0, createdSeq - 1),
@@ -396,6 +402,13 @@ export function createSession(options: SessionOptions) {
         ...(historyGeneration ? { history_generation: historyGeneration } : {}),
       }),
     )
+    if (
+      !channelAccess.isCurrent(channelId, accessGen) ||
+      sync.get().historyEpoch !== startHistoryEpoch ||
+      (isCurrent && !isCurrent())
+    ) {
+      return { ok: false, kind: 'network' }
+    }
     if (!result.ok) return result
     const found = result.data.messages.find(m => m.id === messageId)
     if (!found) return { ok: false, kind: 'network' }

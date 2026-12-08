@@ -125,6 +125,12 @@ impl WasmCore {
             .core
             .reaction_baseline_stale(channel, observed_seq.map(|seq| seq as i64)))
     }
+    #[wasm_bindgen(js_name = messageKnownDeleted)]
+    pub fn message_known_deleted(&self, channel: &str, message: &str) -> Result<bool, JsValue> {
+        let channel = Uuid::parse_str(channel).map_err(error)?;
+        let message = Uuid::parse_str(message).map_err(error)?;
+        Ok(self.0.core.message_known_deleted(channel, message))
+    }
     pub fn step(&mut self, input: &str) -> Result<String, JsValue> {
         // The web bridge passes opaque references in confirmed Message bodies. The
         // core carries the canonical version's reference and JS resolves its text.

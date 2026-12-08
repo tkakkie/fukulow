@@ -655,10 +655,10 @@
               ? (opener) => onopenreactionpicker(channelId, m, opener)
               : undefined}
             onedit={rowCanEdit && messageEdit
-              ? () => messageEdit.start(channelId, m, 'reply')
+              ? () => messageEdit.start(channelId, m, 'reply', effectiveRootId)
               : undefined}
             oneditinput={rowEditing && messageEdit ? (v) => messageEdit.setDraft(v) : undefined}
-            oneditsave={rowEditing && messageEdit && !archived ? () => void messageEdit.save().catch(console.error) : undefined}
+            oneditsave={rowEditing && messageEdit ? () => { if (!archived) void messageEdit.save().catch(console.error) } : undefined}
             oneditcancel={rowEditing && messageEdit ? () => { messageEdit.cancel() } : undefined}
             ondelete={rowCanDelete && onrequestdelete
               ? (opener) => {
@@ -707,7 +707,7 @@
   {/if}
 
   {#snippet composer()}
-    {#if editState && messageEdit && editState.origin === 'reply' && editState.channelId === channelId && (editState.conflict?.kind === 'deleted' || editState.generationReset || !visibleMessages.some(m => !m.deleted && m.id === editState.messageId))}
+    {#if editState && messageEdit && editState.origin === 'reply' && editState.channelId === channelId && editState.originScopeId === effectiveRootId && (editState.conflict?.kind === 'deleted' || editState.generationReset || !visibleMessages.some(m => !m.deleted && m.id === editState.messageId))}
       <MessageEditForm
         value={editState.draft}
         busy={editState.busy}
