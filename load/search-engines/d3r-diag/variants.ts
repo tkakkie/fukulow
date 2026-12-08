@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
@@ -25,18 +24,11 @@ const reviewedRevisions = [
   '1dc80b73f5cc328c9fbc0b6e5a027f28e6dca264',
 ];
 
-// Edit changes the writer and hit hydration. The diagnostic runs only the candidate page SQL.
-const candidatePageSources = new Map<string, string>([
-  [sources.engine, '5d21095f7a6c594eee88f0aae1bae980589cb54b0e878f9f626218a261319684'],
-  [sources.search, '165291fc174b648baaa96da8bbba92694607ed00c6ac01a4178a2f97234dde68'],
-]);
-
 export function assertSourceDriftFree(readCheckout = (path: string) => readFileSync(new URL(path, root))) {
   for (const path of [sources.page, sources.engine, sources.search]) {
     const actual = readCheckout(path);
     const revisions = path === sources.page ? [sourcePin] : [sourcePin, ...reviewedRevisions];
-    assert.ok(revisions.some(revision => actual.equals(pinnedBytes(path, revision))) ||
-      candidatePageSources.get(path) === createHash('sha256').update(actual).digest('hex'),
+    assert.ok(revisions.some(revision => actual.equals(pinnedBytes(path, revision))),
       `Source drift at ${path}; the plans require a new pin or a reviewed revision`);
   }
 }

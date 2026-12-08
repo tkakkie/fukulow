@@ -14,10 +14,6 @@ test('the source guard accepts the pin and the reviewed Edit revision', () => {
     ? pinned(path) : pinned(path, '1dc80b73f5cc328c9fbc0b6e5a027f28e6dca264')));
 });
 
-test('the source guard accepts the current candidate page sources', () => {
-  assertSourceDriftFree();
-});
-
 for (const source of ['engine', 'page', 'search'] as const) {
   test(`the source guard rejects drift in ${source}`, () => {
     const readCheckout = (path: string) => Buffer.from(pinned(path) + (path === sources[source] ? '\n' : ''));
