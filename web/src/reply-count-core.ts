@@ -3,6 +3,7 @@ export type CountTicket = { root: string; generation: number }
 export type CountInput =
   | { type: 'track'; roots: string[] }
   | { type: 'reset' }
+  | { type: 'reset_roots'; roots: string[] }
   | { type: 'begin'; tickets: CountTicket[] }
   | { type: 'failed'; tickets: CountTicket[] }
   | { type: 'install'; ticket: CountTicket; watermark: number; count: number }

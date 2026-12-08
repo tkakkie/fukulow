@@ -172,3 +172,21 @@ it('forwards dm_list_changed with only the type key and rejects extra fields', (
   expect(onEvent).toHaveBeenCalledExactlyOnceWith(event)
   connection.close()
 })
+
+it('forwards Edit and Delete state for protocol position validation', () => {
+  const socket: SocketLike = { send: vi.fn(), close: vi.fn(), onopen: null, onmessage: null, onclose: null }
+  const onEvent = vi.fn()
+  connectRealtime({ onReady: vi.fn(), onEvent, onClose: vi.fn() }, () => socket)
+  const message = record(1)
+  const { body: _body, mentions: _mentions, ...identity } = message
+  const edited = { ...message, version: 2, body: 'new', edited_at: '2026-01-02T00:00:00Z' }
+  const deleted = { ...identity, version: 3, deleted: true }
+  const events = [
+    { type: 'message', kind: 'edit', seq: 2, message: edited },
+    { type: 'message', kind: 'edit', seq: 3, message: edited },
+    { type: 'message', kind: 'delete', seq: 3, message: deleted },
+    { type: 'message', kind: 'delete', seq: 2, message: edited },
+  ]
+  for (const event of events) socket.onmessage?.({ data: JSON.stringify(event) })
+  expect(onEvent.mock.calls).toEqual(events.map(event => [event]))
+})

@@ -437,8 +437,10 @@ impl Step<'_> {
                     return;
                 }
                 if Self::envelope_consistent(kind, seq, &message) {
-                    self.merge_event(id, vec![message], Source::Stream, Some(seq));
+                    self.merge_message_position(kind, seq, message, Source::Stream);
                     self.reconcile(id, false);
+                } else if !matches!(kind, fukulow_api::MessageStateKind::Create) {
+                    self.restart_channel_history(id);
                 }
             }
             ServerEvent::Move(event) => {

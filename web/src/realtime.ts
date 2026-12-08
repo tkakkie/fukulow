@@ -41,6 +41,7 @@ function isMessage(value: unknown): value is Message {
   return isObject(value) && typeof value.history_generation === 'string' && !('seq' in value) && typeof value.channel_id === 'string' && isSequence(value.created_seq, 1) && isSequence(value.version, 1) && value.version >= value.created_seq && typeof value.deleted === 'boolean' &&
     typeof value.id === 'string' && typeof value.sender === 'string' &&
     typeof value.client_message_id === 'string' &&
+    (value.edited_at == null || typeof value.edited_at === 'string') &&
     typeof value.created_at === 'string' && (value.topic_id === null || typeof value.topic_id === 'string') &&
     (value.reply_to === null || typeof value.reply_to === 'string') &&
     (value.reply_root_id === null || typeof value.reply_root_id === 'string') &&
@@ -78,7 +79,10 @@ function isServerEvent(value: unknown): value is ServerEvent {
           (value.deleted ? !('reactions' in value) : Array.isArray(value.reactions) && value.reactions.length <= 20 &&
             value.reactions.every(entry => isObject(entry) && typeof entry.emoji === 'string' && isSequence(entry.count, 1)))
       }
-      return value.kind === 'create' && isMessage(value.message) && value.message.created_seq === value.seq
+      if (!isMessage(value.message)) return false
+      // The core handles mutation position failures with a fresh Channel bootstrap.
+      return value.kind === 'edit' || value.kind === 'delete' ||
+        (value.kind === 'create' && value.message.created_seq === value.seq)
     case 'channel_access_lost': return typeof value.channel_id === 'string' && Object.keys(value).every(k => k === 'type' || k === 'channel_id')
     case 'subscribed': return typeof value.history_generation === 'string' && typeof value.channel_id === 'string' && isSequence(value.caught_up_seq, 0)
     case 'error': return typeof value.code === 'string' &&

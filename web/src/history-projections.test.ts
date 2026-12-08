@@ -344,3 +344,37 @@ it('still refreshes held summaries on Move when a page-loader promise rejects', 
   expect(c.topics.get('A').topics.find(t => t.topicId === 'aux')).toMatchObject({ messageCount: 2 })
   await c.sync.close()
 })
+
+it('accepts an in-flight same-version Topic page, updates its excerpt and drops the last deleted Message', async () => {
+  const c = topicClient()
+  const latest = msg(10, 'T')
+  const history_generation = latest.history_generation
+  const base = summary('T', 10, 1)
+  c.topicsApi.listTimeline.mockResolvedValueOnce(ok({ history_generation, as_of_seq: 10, observed_seq: 10, has_more: false,
+    authors: { identities: [] }, items: [{ kind: 'topic', topic: base }] }))
+  await c.boot()
+  try {
+    const page = deferred<Awaited<ReturnType<typeof c.topicsApi.listTopicMessages>>>()
+    const summaryRead = deferred<Awaited<ReturnType<typeof c.topicsApi.getTopicSummary>>>()
+    c.topicsApi.listTopicMessages.mockReturnValueOnce(page.promise)
+    c.topicsApi.getTopicSummary.mockReturnValueOnce(summaryRead.promise)
+    const loading = c.topics.loadTopic('A', 'T')
+    await flush()
+    const edited = { ...latest, version: 11, body: 'edited excerpt', edited_at: '2026-01-02T00:00:00Z' }
+    c.handlers[0].onEvent({ type: 'message', kind: 'edit', seq: 11, message: edited })
+    expect(c.topics.get('A').topic('T').messages).toEqual([edited])
+    expect(c.topics.get('A').topics[0]).toMatchObject({ latestMessage: edited, messageCount: null, position: 10 })
+    page.resolve(ok({ history_generation, as_of_seq: 11, observed_seq: 11, messages: [edited], has_more: false }))
+    summaryRead.resolve(ok({ history_generation, as_of_seq: 11, observed_seq: 11, topic: { ...base, latest_message: edited } }))
+    await loading; await flush()
+    expect(c.topics.get('A').topic('T')).toMatchObject({ messages: [edited], initialized: true, hasMore: false })
+    expect(c.topics.get('A').topics[0].messageCount).toBe(1)
+
+    c.topicsApi.getTopicSummary.mockResolvedValueOnce({ ok: false, kind: 'http', status: 404, error: 'topic_not_found' })
+    c.handlers[0].onEvent({ type: 'message', kind: 'delete', seq: 12, message: { ...edited, version: 12, deleted: true } })
+    expect(c.topics.get('A').topic('T').messages).toEqual([])
+    expect(c.topics.get('A').lines).toEqual([])
+    await flush()
+    expect(c.topics.get('A').topic('T').notFound).toBe(true)
+  } finally { await c.sync.close() }
+})

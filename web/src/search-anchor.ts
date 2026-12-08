@@ -178,6 +178,7 @@ export function createSearchAnchor(sync: ReturnType<typeof createSync>, reads: R
       const result = await request.run(signal => reads.reply(target, { ...query, after_seq: target.createdSeq - 1, limit: 1 }, signal))
       if (!request.isCurrent()) return
       if (!result.ok) return fail(result)
+      if (overtaken(result.data.as_of_seq)) return fail(expired)
       const message = result.data.messages.find(m => contains(target, m))
       const reply = message && knownMessageState(channelFor(target), view?.reply, message)
       if (result.data.root_id === target.replyRootId && reply && contains(target, reply)) {
@@ -338,7 +339,8 @@ export function createSearchAnchor(sync: ReturnType<typeof createSync>, reads: R
     }
     let detached = w.detached || (channel.streamBase ?? 0) > forwardWatermark
     if (!w.hasNewer && !detached) {
-      const suffix = incoming.filter(m => !heldIds.has(m.id) && m.created_seq > forwardWatermark)
+      const suffix = incoming.filter(m => !heldIds.has(m.id) && m.created_seq > forwardWatermark &&
+        (m.version === m.created_seq || channel.messages.some(row => row.id === m.id)))
       if (suffix.length) {
         const combined = merge(w, suffix, messages)
         if (combined.length > SEARCH_WINDOW_LIMIT) detached = true

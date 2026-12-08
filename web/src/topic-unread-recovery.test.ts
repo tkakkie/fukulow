@@ -223,9 +223,12 @@ it('a later Topic invalidation restarts an uncached ordinary summary failure', a
 it('covering Topic evidence restores both badges and permits a fresh presentation', async () => {
   const c = await localVisit()
   try {
+    // This fixture runs without the activity controller's shared summary target.
+    c.topicsApi.getTopicSummary = vi.fn(async () => http(503))
+    const covering = deferred<Result<TopicSummaryResponse>>()
     c.unreadApi.markRead.mockResolvedValue(ok({ history_generation, read_seq: 3 }))
     c.unreadApi.getTopicSummary.mockResolvedValueOnce(http(503)).mockResolvedValueOnce(ok(read(3, 2, 1)))
-      .mockResolvedValueOnce(ok(read(4, 1, 2))).mockResolvedValueOnce(ok(read(4, 2, 1)))
+      .mockResolvedValueOnce(ok(read(4, 1, 2))).mockReturnValueOnce(covering.promise)
     c.handlers[0].onEvent({ type: 'message', kind: 'delete', seq: 4, message: { ...msg(1, 'T'), version: 4, deleted: true } })
     await flush()
     c.unread.activityRead('A', 'T', 2)
@@ -234,6 +237,7 @@ it('covering Topic evidence restores both badges and permits a fresh presentatio
     expect(c.counts()).toMatchObject(hidden)
     await vi.advanceTimersByTimeAsync(1000)
     expect(c.counts()).toMatchObject(hidden)
+    covering.resolve(ok(read(4, 2, 1)))
     await vi.advanceTimersByTimeAsync(2000)
     expect(c.counts()).toMatchObject({ position: 2, unreadCount: 1, mentionUnreadCount: 1 })
     c.unread.presented(c.visit, [3])

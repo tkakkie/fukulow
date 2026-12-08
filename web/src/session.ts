@@ -279,7 +279,7 @@ export function createSession(options: SessionOptions) {
     topic: (channel, topic) => observe(() => topicSource.getTopicSummary(channel, topic)),
     reply: (channel, message) => observe(() => replySource.listReplyChain(channel, message, { limit: 1 })),
     channelUnavailable: channel => { void sync.channelUnavailable(channel) },
-  }, channelAccess)
+  }, channelAccess, sync)
   const searchAnchor = createSearchAnchor(sync, {
     timeline: ({ channelId }, query, signal) => observe(() => topicSource.listTimeline(channelId, query, signal)),
     messages: ({ channelId, topicId }, query, signal) => observe(() => topicId
@@ -575,6 +575,7 @@ export function createSession(options: SessionOptions) {
   const searchSource = createDefaultSearchSource(organizationId, {
     onEnded: notifyEnded,
     onUnavailable: terminate,
+    sync,
   })
   if (options.staged?.observeDenials) {
     const startupAccess = channelAccess.capture()

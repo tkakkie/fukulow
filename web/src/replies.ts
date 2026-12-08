@@ -8,7 +8,7 @@ import { isBelowMutationFloor, observeReadAccess } from './projection-read-fence
 import type { Message, ReplyChainPage, ReplyChainQuery, Result } from './api'
 import type { createSync } from './sync'
 import { REPLY_MESSAGE_LIMIT, type ChannelState } from './protocol-types'
-import { countSequencesAfter, rememberSequence, trimMessages, EVIDENCE_LIMIT } from './message-window'
+import { countSequencesAfter, forgetSequence, rememberSequence, trimMessages, EVIDENCE_LIMIT } from './message-window'
 
 type Sync = ReturnType<typeof createSync>
 export type RepliesApi = {
@@ -91,13 +91,34 @@ export function createReplies(sync: Sync, options: { api: RepliesApi; requestTim
   const mergeStream = (channel: string, w: Chain, incoming?: Message[]) => {
     if (w.restart && !w.anchorCurrent) return false
     applyPin(channel, w)
+    const channelState = sync.get().channels[channel]
     let changed = false
-    for (const m of incoming ?? sync.get().channels[channel]?.messages ?? []) {
+    for (const m of incoming ?? channelState?.messages ?? []) {
       if (w.anchor.id === m.id) {
         const anchor = canonical(channel, w.anchorCurrent ? w.anchor : undefined, m)
-        if (anchor) { w.anchor = anchor; w.anchorCurrent = true }
+        if (anchor && (!w.anchorCurrent || w.anchor !== anchor)) {
+          w.anchor = anchor; w.anchorCurrent = true; changed = true
+        }
       }
-      if (belongs(w, m) && (!w.hasOlder || m.created_seq > w.after) && w.messages.get(m.id) !== m) {
+      if (!belongs(w, m)) continue
+      if (m.deleted && m.reply_root_id && forgetSequence(w.liveSequences, m.created_seq) && m.created_seq > w.after) {
+        w.newerCount = Math.max(0, w.newerCount - 1)
+        changed = true
+      }
+      const held = w.messages.get(m.id)
+      if (held) {
+        const state = canonical(channel, held, m)
+        if (state && state !== held) {
+          if (state.deleted && state.id !== w.rootId) w.messages.delete(m.id)
+          else w.messages.set(m.id, state)
+          changed = true
+        }
+        if (held !== m && m.version === m.created_seq) changed = true
+        continue
+      }
+      if (m.deleted || (m.version > m.created_seq &&
+          (m.created_seq <= Math.max(w.openedThrough, w.asOfSeq ?? 0) || !channelState?.messages.some(row => row.id === m.id)))) continue
+      if (!w.hasOlder || m.created_seq > w.after) {
         const isNew = m.created_seq > w.liveFloor && countSequencesAfter(w.liveSequences, m.created_seq - 1) === countSequencesAfter(w.liveSequences, m.created_seq)
         if (m.created_seq > w.liveFloor) rememberSequence(w.liveSequences, m.created_seq)
         while (w.liveSequences.length > EVIDENCE_LIMIT) w.liveFloor = Math.max(w.liveFloor, w.liveSequences.shift()!.end)
@@ -106,7 +127,7 @@ export function createReplies(sync: Sync, options: { api: RepliesApi; requestTim
           continue
         }
         const state = canonical(channel, w.messages.get(m.id), m)
-        if (state) w.messages.set(m.id, state)
+        if (state && !state.deleted) w.messages.set(m.id, state)
         changed = true
       }
     }
@@ -242,11 +263,13 @@ export function createReplies(sync: Sync, options: { api: RepliesApi; requestTim
       }
       if (!result.ok && result.kind === 'http' && result.error === 'snapshot_expired' && !restarted) {
         const mutationSeq = state?.mutationSeq ?? 0
+        const root = w.messages.get(w.rootId)
         w.messages.clear(); w.asOfSeq = undefined; w.moveBaseline = undefined; w.after = 0; w.hasMore = true
+        if (root?.deleted) w.messages.set(root.id, root)
         if (!w.restart) { w.restart = true; w.restartAfter = 0 }
         // Edit/Delete can leave complete current stream records. A Move restart keeps the chain hidden until its page arrives.
         if (w.anchorCurrent) for (const m of state?.messages ?? []) {
-          if (belongs(w, m) && (m.version >= mutationSeq || m.id === w.rootId)) w.messages.set(m.id, m)
+          if (belongs(w, m) && (m.id === w.rootId || (!m.deleted && m.version >= mutationSeq))) w.messages.set(m.id, m)
         }
         return readMore(channel, true, place)
       }
@@ -269,7 +292,8 @@ export function createReplies(sync: Sync, options: { api: RepliesApi; requestTim
         for (const m of messages) {
           const current = canonical(channel, w.messages.get(m.id), refreshMessageReactions(m, reactions))
           if (current) {
-            w.messages.set(m.id, current)
+            if (current.deleted && current.id !== w.rootId) w.messages.delete(m.id)
+            else w.messages.set(m.id, current)
             if (w.anchor.id === current.id) { w.anchor = current; w.anchorCurrent = true }
           }
         }
@@ -349,8 +373,11 @@ export function createReplies(sync: Sync, options: { api: RepliesApi; requestTim
         notify(new Set([channel]))
         return
       }
-      const w = chain(anchor, sync.get().channels[channel])
+      const currentAnchor = canonical(channel, undefined, anchor)
+      const w = chain(currentAnchor ?? anchor, sync.get().channels[channel])
+      if (currentAnchor?.deleted && currentAnchor.id !== w.rootId) w.messages.delete(currentAnchor.id)
       if (anchor.version < (sync.get().channels[channel]?.moveSeq ?? 0)) invalidateForMove(w)
+      else if (!currentAnchor) invalidate(w, beforeAnchor(anchor))
       const changed = new Set([...chains.keys(), channel])
       for (const old of chains.values()) release(old)
       chains.clear(); snapshots.clear()

@@ -11,7 +11,7 @@ import { coversTopicCounts, stampTopicEvidence, topicBaselineStarts } from './to
 import { createTopicSummaries, type ProjectionActivityEntry, type SummaryRetry } from './topic-summaries'
 import { completeCountFields } from './unread-counts'
 import type { createSync } from './sync'
-import { selectMainTimeline, selectTopicMessages, type TopicBaseline } from './topic-selectors'
+import { selectMainTimeline, selectTopicMessages, type TopicBaseline, type TopicLine } from './topic-selectors'
 import { countSequencesAfter, rememberTopicMessages, trimMessages, topicEvidence, boundTopicEvidence } from './message-window'
 import { INACTIVE_CHANNEL_LIMIT, MAIN_MESSAGE_LIMIT, TOPIC_MESSAGE_LIMIT, type ChannelState, type ReactionUpdates } from './protocol-types'
 import { latestMessageCopy, knownMessageState } from './identity-order'
@@ -198,18 +198,36 @@ export function createTopics(sync: Sync, options: {
           w.topicLatestCreate.set(m.topic_id, Math.max(w.topicLatestCreate.get(m.topic_id) ?? 0, m.created_seq))
         }
       }
+      const held = w.messages.get(m.created_seq)
       const baseline = m.topic_id && w.baselines.get(m.topic_id)
+      if (m.topic_id && m.version > m.created_seq &&
+        (baseline || w.topics.has(m.topic_id) || held?.id === m.id || w.mainTopics.has(m.topic_id)) &&
+        m.version > Math.max(w.evidence.mutations.get(m.topic_id) ?? 0, baseline ? baseline.asOfSeq : 0)) {
+        const topic = m.topic_id
+        w.evidence.mutations.set(topic, m.version)
+        if (held?.id === m.id) w.mainTopics.add(topic)
+        clearSummaryRetry(w, topic)
+        if (!w.awaitingConfirmation) queueMicrotask(() => {
+          if (!current(id, w) || !needsSummary(w, topic)) return
+          const target = holdSummary(w, topic)
+          if (target) target.invalidate('notice', 0)
+          else void ensureSummaryForWindow(w, topic)
+        })
+      }
       if (w.awaitingConfirmation && m.topic_id && baseline && (m.created_seq > baseline.asOfSeq || m.version > baseline.asOfSeq)) {
         w.staleSummaries.add(m.topic_id)
       }
       if (baseline && baseline.summary.latest_message.id === m.id) {
         baseline.summary = { ...baseline.summary, latest_message: latestMessageCopy(baseline.summary.latest_message, m) }
       }
-      const arrived = m.created_seq > (before?.cursor ?? Infinity) && !before?.messages.some(old => old.created_seq === m.created_seq)
+      const isCreation = !m.deleted && (m.version === m.created_seq ||
+        (m.created_seq > (before?.cursor ?? Infinity) && after.messages.some(row => row.id === m.id)))
+      const arrived = isCreation && m.created_seq > (before?.cursor ?? Infinity) && !before?.messages.some(old => old.created_seq === m.created_seq)
       if (arrived && w.main.hasNewer) w.main.newerCount++
-      if (w.messages.get(m.created_seq)?.id === m.id || (!m.deleted && m.version === m.created_seq && m.created_seq > (w.main.asOfSeq ?? 0) && (!w.main.hasNewer || (m.topic_id && w.baselines.has(m.topic_id))))) {
-        const state = canonical(id, w.messages.get(m.created_seq), m)
-        if (state) w.messages.set(m.created_seq, state)
+      if (held?.id === m.id || (isCreation && m.created_seq > (w.main.asOfSeq ?? 0) && (!w.main.hasNewer || (m.topic_id && w.baselines.has(m.topic_id))))) {
+        const state = canonical(id, held, m)
+        if (state?.deleted) w.messages.delete(m.created_seq)
+        else if (state) w.messages.set(m.created_seq, state)
       }
       for (const [topicId, t] of w.topics) {
         if (m.topic_id !== topicId) {
@@ -219,9 +237,10 @@ export function createTopics(sync: Sync, options: {
         }
         if (!t.following && t.messages.size >= topicLimit) t.hasNewer = true
         if (arrived && t.hasNewer) t.newerCount++
-        if (!t.hasNewer || t.messages.has(m.created_seq)) {
+        if (t.messages.has(m.created_seq) || (isCreation && !t.hasNewer)) {
           const state = canonical(id, t.messages.get(m.created_seq), m)
-          if (state) t.messages.set(m.created_seq, state)
+          if (state?.deleted) t.messages.delete(m.created_seq)
+          else if (state) t.messages.set(m.created_seq, state)
         }
       }
     }
@@ -460,6 +479,7 @@ export function createTopics(sync: Sync, options: {
       let t = w.topics.get(topic)
       if (!t) w.topics.set(topic, t = topicWindow())
       t.notFound = true
+      t.messages.clear()
       w.baselines.delete(topic)
       w.mainTopics.delete(topic)
       w.listTopics.delete(topic)
@@ -469,6 +489,7 @@ export function createTopics(sync: Sync, options: {
       w.topicActivitySeq.delete(topic)
       w.topicLatestCreate.delete(topic)
       w.evidence.sequences.delete(topic)
+      w.evidence.mutations.delete(topic)
       for (const [seq, m] of w.messages) if (m.topic_id === topic) w.messages.delete(seq)
       pruneActivity(w)
     },
@@ -583,6 +604,7 @@ export function createTopics(sync: Sync, options: {
     const { channel } = w
     if (windows.get(channel) !== w) return
     for (const summary of response.topics) {
+      if (response.as_of_seq < (w.evidence.mutations.get(summary.id) ?? 0)) continue
       holdSummary(w, summary.id)
       const old = w.baselines.get(summary.id)
       const held = old?.summary.latest_message
@@ -593,17 +615,17 @@ export function createTopics(sync: Sync, options: {
       const latestMessage = held
         ? (held.deleted && !state.deleted && newer && response.as_of_seq >= held.version ? state : latestMessageCopy(held, state))
         : state
-      const equal = old && response.as_of_seq === old.asOfSeq && summary.read_seq === old.summary.read_seq
+      const sameWatermark = old && response.as_of_seq === old.asOfSeq
+      const equal = sameWatermark && summary.read_seq === old.summary.read_seq
       if (newer) {
-        const baseline = { asOfSeq: response.as_of_seq, summary: equal
-          ? { ...summary, latest_message: latestMessage, unread_count: Math.min(summary.unread_count, old.summary.unread_count),
-            mention_unread_count: Math.min(summary.mention_unread_count, old.summary.mention_unread_count) }
-          : { ...summary, latest_message: latestMessage } }
+        const baseline = { asOfSeq: response.as_of_seq, summary: {
+          ...summary, latest_message: latestMessage, message_count: sameWatermark ? old.summary.message_count : summary.message_count,
+          ...(equal ? { unread_count: Math.min(summary.unread_count, old.summary.unread_count),
+            mention_unread_count: Math.min(summary.mention_unread_count, old.summary.mention_unread_count) } : {}),
+        } }
         topicBaselineStarts.set(baseline, startedAt)
         w.baselines.set(summary.id, baseline)
-        for (const [seq, m] of w.messages) {
-          if (m.topic_id === summary.id && m.deleted && m.version <= response.as_of_seq) w.messages.delete(seq)
-        }
+        w.evidence.mutations.delete(summary.id)
       } else if (old) {
         old.summary = { ...old.summary, latest_message: latestMessage }
       }
@@ -680,7 +702,7 @@ export function createTopics(sync: Sync, options: {
     const seqs = new Set(kept.filter(l => l.kind === 'message').map(l => l.message.created_seq))
     for (const [seq, m] of w.messages) if (m.topic_id ? !ids.has(m.topic_id) : !seqs.has(seq)) w.messages.delete(seq)
     for (const id of w.baselines.keys()) if (!ids.has(id)) {
-      w.baselines.delete(id); w.mainTopics.delete(id); w.listTopics.delete(id); w.mainPositions.delete(id); w.summaryThrough.delete(id); w.topicActivitySeq.delete(id); w.topicLatestCreate.delete(id)
+      w.baselines.delete(id); w.mainTopics.delete(id); w.listTopics.delete(id); w.mainPositions.delete(id); w.summaryThrough.delete(id); w.topicActivitySeq.delete(id); w.topicLatestCreate.delete(id); w.evidence.mutations.delete(id)
       if (!w.topics.has(id)) { w.reads.delete(`summary:${id}`); w.summaries.delete(id); clearSummaryRetry(w, id) }
     }
     // Only the latest body of each Topic is needed; its count evidence has a separate lifetime.
@@ -737,7 +759,7 @@ export function createTopics(sync: Sync, options: {
       if (item.kind === 'message') {
         const message = refreshMessageReactions(item.message, reactions)
         const state = canonical(channel, w.messages.get(message.created_seq), message)
-        if (state) w.messages.set(message.created_seq, state)
+        if (state && !state.deleted) w.messages.set(message.created_seq, state)
       } else {
         w.mainTopics.add(item.topic.id)
         w.mainPositions.set(item.topic.id, item.topic.last_seq)
@@ -761,7 +783,7 @@ export function createTopics(sync: Sync, options: {
       const w = getWindow(channel)
       w.main = paging(); w.messages.clear(); w.mainTopics.clear()
       if (!purgedChannels.has(channel)) {
-        for (const m of sync.get().channels[channel]?.messages ?? []) { const state = canonical(channel, w.messages.get(m.created_seq), m); if (state) w.messages.set(m.created_seq, state) }
+        for (const m of sync.get().channels[channel]?.messages ?? []) { const state = canonical(channel, w.messages.get(m.created_seq), m); if (state && !state.deleted) w.messages.set(m.created_seq, state) }
       }
       trimMain(w, 'newer')
     }
@@ -818,7 +840,7 @@ export function createTopics(sync: Sync, options: {
           rememberTopicMessages(w.evidence, wasPurged ? suffix : messages)
           const missing = cursor > result.data.as_of_seq && (sync.get().channels[channel]?.streamBase ?? Infinity) > result.data.as_of_seq
           if (missing) w.main.hasNewer = true
-          else for (const m of suffix) { const state = canonical(channel, w.messages.get(m.created_seq), m); if (state) w.messages.set(m.created_seq, state) }
+          else for (const m of suffix) { const state = canonical(channel, w.messages.get(m.created_seq), m); if (state && !state.deleted) w.messages.set(m.created_seq, state) }
           trimMain(w, 'newer')
         }
       }
@@ -902,7 +924,7 @@ export function createTopics(sync: Sync, options: {
     }
     // List/summary baselines supply counts, while main pages and sync records supply main membership.
     const visibleTopics = new Set([...w.mainTopics, ...[...w.messages.values(), ...messages].flatMap(m => m.topic_id ? [m.topic_id] : [])])
-    const lines = merged.filter(l => l.kind === 'message' || visibleTopics.has(l.topicId))
+    const lines = merged.filter(l => l.kind === 'message' || (!l.latestMessage.deleted && visibleTopics.has(l.topicId)))
     const topicSnapshots = new Map<string, ReturnType<typeof topic>>()
     function topic(topicId: string) {
       const t = w.topics.get(topicId)
@@ -912,7 +934,7 @@ export function createTopics(sync: Sync, options: {
         loading: t?.loading ?? false, hasMore: t?.hasMore ?? true, hasNewer: t?.hasNewer ?? false, newerCount: t?.newerCount ?? 0, error: t?.error ?? false,
         notFound: t?.notFound ?? false, summaryError: summaryErrorFor(w, topicId) }
     }
-    return { generation: w.generation, lines, topics: merged.filter(l => l.kind === 'topic'),
+    return { generation: w.generation, lines, topics: merged.filter((l): l is TopicLine => l.kind === 'topic' && !l.latestMessage.deleted),
       main: { ...w.main }, list: { ...w.list },
       unavailable, awaitingConfirmation: false,
       topic(topicId: string) {
@@ -1137,7 +1159,7 @@ export function createTopics(sync: Sync, options: {
         w.topics.set(topicId, t = topicWindow())
         applyPins(w)
         if (!purgedChannels.has(channel)) {
-          for (const m of sync.get().channels[channel]?.messages ?? []) if (m.topic_id === topicId) { const state = canonical(channel, t.messages.get(m.created_seq), m); if (state) t.messages.set(m.created_seq, state) }
+          for (const m of sync.get().channels[channel]?.messages ?? []) if (m.topic_id === topicId) { const state = canonical(channel, t.messages.get(m.created_seq), m); if (state && !state.deleted) t.messages.set(m.created_seq, state) }
         }
         trimMessages(t.messages, topicLimit)
       }
@@ -1185,7 +1207,7 @@ export function createTopics(sync: Sync, options: {
           t.messages.clear(); t.asOfSeq = undefined; t.before = undefined; t.initialized = false; t.hasMore = true
           const state = sync.get().channels[channel]
           if (!purgedChannels.has(channel)) {
-            for (const m of state?.messages ?? []) if (m.topic_id === topicId && m.version >= state!.mutationSeq) t.messages.set(m.created_seq, m)
+            for (const m of state?.messages ?? []) if (!m.deleted && m.topic_id === topicId && m.version >= state!.mutationSeq) t.messages.set(m.created_seq, m)
           }
           return this.loadTopic(channel, topicId, true, true, place)
         }
@@ -1202,12 +1224,12 @@ export function createTopics(sync: Sync, options: {
           for (const incoming of result.data.messages) {
             const message = refreshMessageReactions(incoming, reactions)
             const state = canonical(channel, t.messages.get(message.created_seq), message)
-            if (state) t.messages.set(message.created_seq, state)
+            if (state && !state.deleted) t.messages.set(message.created_seq, state)
           }
           if (!older && !purgedChannels.has(channel)) {
-            const suffix = (sync.get().channels[channel]?.messages ?? []).filter(m => m.topic_id === topicId && m.created_seq > (t!.through ?? 0))
+            const suffix = (sync.get().channels[channel]?.messages ?? []).filter(m => !m.deleted && m.topic_id === topicId && m.created_seq > (t!.through ?? 0))
             if (w.evidence.floor > (t.through ?? 0) || countSequencesAfter(w.evidence.sequences.get(topicId) ?? [], t.through ?? 0) > suffix.length) t.hasNewer = true
-            else for (const m of suffix) { const state = canonical(channel, t.messages.get(m.created_seq), m); if (state) t.messages.set(m.created_seq, state) }
+            else for (const m of suffix) { const state = canonical(channel, t.messages.get(m.created_seq), m); if (state && !state.deleted) t.messages.set(m.created_seq, state) }
           }
           t.before = result.data.messages[0]?.created_seq; t.hasMore = result.data.has_more
           applyPins(w)

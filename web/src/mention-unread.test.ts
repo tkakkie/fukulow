@@ -241,7 +241,14 @@ it('Unread replaces Mention evidence by version for edits and tombstones of the 
   expect(c.unread.get('A').main.mentionUnreadCount).toBe(1)
   c.event({ ...mentioned(4), version: 6 }); await flush()
   expect(c.unread.get('A').main.mentionUnreadCount).toBe(2)
+  const covering = deferred<Result<ChannelList>>()
+  c.unreadApi.listChannels.mockReturnValueOnce(covering.promise)
   c.event({ ...mentioned(4), version: 7, deleted: true }); await flush()
+  expect(c.unread.get('A').main).toMatchObject({ unreadCount: null, mentionUnreadCount: null })
+  covering.resolve(ok({ history_generation: mentioned(4).history_generation, channels: [
+    row({ as_of_seq: 7, main_mention_unread_count: 1, mention_unread_count: 3 }),
+  ] }))
+  await flush()
   expect(c.unread.get('A').main).toMatchObject({ unreadCount: 1, mentionUnreadCount: 1 })
   await c.sync.close()
 })

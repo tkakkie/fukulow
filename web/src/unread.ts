@@ -123,14 +123,14 @@ export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Top
     for (const [topic, s] of c.topics) if (needsRecovery(c, s) &&
       !c.summaryReads.has(topic) && !c.summaryTimers.has(topic)) void refreshTopic(id, topic)
   }
-  function collectRecord(c: Channel, m: Message): boolean {
+  function collectRecord(c: Channel, m: Message, mutationEvent = false): boolean {
     let invalidated = false
     if (m.deleted || m.version > m.created_seq) {
       const baselines = [c.main.baseline?.asOfSeq, c.aggregate?.as_of_seq, ...[...c.topics.values()].map(s => s.baseline?.asOfSeq)]
-      if (m.version > c.requiredBase && baselines.some(w => w !== undefined && m.created_seq <= w && m.version > w)) {
+      if (m.version > c.requiredBase && (mutationEvent || baselines.some(w => w !== undefined && m.created_seq <= w && m.version > w))) {
         c.requiredBase = m.version
         invalidated = true
-        if (!list && listTimer === undefined) void refresh()
+        if (!list && listTimer === undefined && (!c.main.baseline || !c.aggregate || listNeedsRecovery(c))) void refresh()
         for (const [topic, s] of c.topics) if (needsRecovery(c, s) &&
           !c.summaryReads.has(topic) && !c.summaryTimers.has(topic)) void refreshTopic(m.channel_id, topic)
       }
@@ -567,7 +567,7 @@ export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Top
     }
     return baselineChanged || recordAdded
   }
-  function reconcile(syncChanged?: ReadonlySet<string>, records?: ReadonlyMap<string, Message[]>) {
+  function reconcile(syncChanged?: ReadonlySet<string>, records?: ReadonlyMap<string, Message[]>, mutations?: ReadonlySet<string>) {
     if (closed) return
     const next = sync.get(), before = previous
     previous = next
@@ -709,7 +709,7 @@ export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Top
         }
         moveRefresh = channelChanged = true
       }
-      for (const m of records?.get(id) ?? []) if (collectRecord(c, m)) channelChanged = true
+      for (const m of records?.get(id) ?? []) if (collectRecord(c, m, mutations?.has(m.id))) channelChanged = true
       if (collect(id, c)) channelChanged = true
       if (now?.subscription?.confirmed && !old?.subscription?.confirmed) {
         for (const [topic, scope] of c.topics) if (scope.recovery && !c.summaryReads.has(topic)) void refreshTopic(id, topic)
@@ -750,7 +750,7 @@ export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Top
       notify(change.channelId)
     }
   })
-  const unsubscribe = sync.subscribe(reconcile)
+  const unsubscribe = sync.subscribe((changed, records, _moves, _reactions, mutations) => reconcile(changed, records, mutations))
   const unsubscribeTopics = options.topics?.subscribe(topicChannels => {
     if (!active()) return
     const changed = new Set<string>()

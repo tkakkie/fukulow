@@ -628,3 +628,45 @@ it('a canceled Reply Latest read settles a send without installing its page', as
   expect(c.replies.get('A')).toMatchObject({ messages: [root()], hasMore: true, loading: false })
   await c.sync.close()
 })
+
+it('accepts an in-flight same-version Reply page, then keeps only a body-free deleted root', async () => {
+  const c = replyClient(); await c.boot()
+  try {
+    const pending = deferred<Awaited<ReturnType<typeof c.listReplyChain>>>()
+    c.listReplyChain.mockReturnValueOnce(pending.promise)
+    const opening = c.replies.open('A', root())
+    await flush()
+    const edited = { ...reply(3), version: 4, body: 'edited reply', edited_at: '2026-01-02T00:00:00Z' }
+    c.handlers[0].onEvent({ type: 'message', kind: 'edit', seq: 4, message: edited })
+    expect(c.replies.get('A').messages).toEqual([root()])
+    expect(c.sync.get().channels.A.messages).toEqual([root()])
+    pending.resolve(ok(replyPage({ history_generation: edited.history_generation, as_of_seq: 4, observed_seq: 4,
+      root_id: root().id, messages: [root(), edited], has_more: true })))
+    await opening
+    expect(c.replies.get('A').messages).toEqual([root(), edited])
+
+    const stale = deferred<Awaited<ReturnType<typeof c.listReplyChain>>>()
+    const covering = deferred<Awaited<ReturnType<typeof c.listReplyChain>>>()
+    c.listReplyChain.mockReturnValueOnce(stale.promise).mockReturnValueOnce(covering.promise)
+    const paging = c.replies.loadMore('A')
+    await flush()
+    const tombstone = { ...root(), version: 5, deleted: true }
+    c.handlers[0].onEvent({ type: 'message', kind: 'delete', seq: 5, message: tombstone })
+    c.handlers[0].onEvent({ type: 'message', kind: 'delete', seq: 6, message: { ...edited, version: 6, deleted: true } })
+    const [only] = c.replies.get('A').messages
+    expect(c.replies.get('A').messages).toHaveLength(1)
+    expect(only).toMatchObject({ id: root().id, version: 5, deleted: true })
+    expect(only).not.toHaveProperty('body')
+    expect(only).not.toHaveProperty('mentions')
+    expect(c.sync.getTimeline('A').get().messages).toEqual([])
+
+    stale.resolve(ok(replyPage({ history_generation: edited.history_generation, as_of_seq: 4, observed_seq: 4,
+      root_id: root().id, messages: [edited], has_more: false })))
+    await flush()
+    expect(c.replies.get('A').messages).toEqual([only])
+    covering.resolve(ok(replyPage({ history_generation: edited.history_generation, as_of_seq: 6, observed_seq: 6,
+      root_id: root().id, messages: [only], has_more: false })))
+    await paging
+    expect(c.replies.get('A').messages).toEqual([only])
+  } finally { await c.sync.close() }
+})

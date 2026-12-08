@@ -77,7 +77,7 @@ export type TimelineState = {
 }
 
 type SyncListener = (changedChannels: ReadonlySet<string>, records?: ReadonlyMap<string, Message[]>,
-  moves?: readonly MoveVersion[], reactionUpdates?: ReactionUpdates) => void
+  moves?: readonly MoveVersion[], reactionUpdates?: ReactionUpdates, mutations?: ReadonlySet<string>) => void
 
 /** One controller per signed-in session; subscribers only observe, never control its lifetime. */
 export function createSync(options: SyncOptions) {
@@ -237,7 +237,20 @@ export function createSync(options: SyncOptions) {
       }
     }
     if (result.sendTransitions) sendObservers.publish(result.sendTransitions, channelAccess.isBlocked)
-    if (result.stateChanged) listeners.forEach(l => l(result.changedChannels, result.records, result.moves, result.reactionUpdates))
+    if (result.stateChanged) {
+      let mutations: Set<string> | undefined
+      if (input.type === 'history_result' || input.type === 'settle_history') {
+        for (const records of result.records.values()) for (const message of records) if (message.deleted) {
+          (mutations ??= new Set()).add(message.id)
+        }
+      } else {
+        const events = input.type === 'event' ? [input.event] : input.type === 'events_result' ? input.page.events : []
+        for (const event of events) if (event.type === 'message' && 'message' in event && (event.kind !== 'create' || event.message.deleted)) {
+          (mutations ??= new Set()).add(event.message.id)
+        }
+      }
+      listeners.forEach(l => l(result.changedChannels, result.records, result.moves, result.reactionUpdates, mutations))
+    }
     for (const channel of result.changedChannels) {
       channelListeners.get(channel)?.forEach(l => l())
     }
@@ -547,7 +560,7 @@ export function createSync(options: SyncOptions) {
         snapshot = {
           // Content visibility depends on the base; subscription confirmation drives the separate live indicator.
           status: c?.state === 'unavailable' ? 'unavailable' : c?.historyError ? 'error' : c && c.cursor !== null ? 'ready' : 'loading',
-          messages: revoked ? [] : c?.messages ?? [],
+          messages: revoked ? [] : (c?.messages ?? []).filter(message => !message.deleted),
           pending: (c?.pending ?? []).map(p => ({
             clientMessageId: p.clientMessageId,
             body: p.body,
