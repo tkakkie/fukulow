@@ -1,6 +1,6 @@
 use super::super::super::{
     Action, ApiError, Auth, Role,
-    entropy::{fill_random, generate_token, hash_token},
+    entropy::{generate_token, hash_token},
     input::email,
     member_access, organizations,
 };
@@ -25,7 +25,7 @@ pub(super) async fn issue(
         organizations::lock_organization(&mut *tx, org).await?;
         member_access::current_actor(&mut *tx, auth, Action::Invite(role)).await?;
         check_invite_quota(tx, org, role).await?;
-        let token = generate_token(fill_random)?;
+        let token = generate_token(&state.entropy)?;
         let id = Uuid::new_v4();
         let expires_at = queries::insert_invite(
             tx,

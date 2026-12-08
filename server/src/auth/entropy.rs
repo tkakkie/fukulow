@@ -5,17 +5,39 @@ use sha2::{Digest, Sha256};
 
 use super::ApiError;
 
-pub(super) fn fill_random(bytes: &mut [u8]) -> Result<(), ApiError> {
-    SysRng
-        .try_fill_bytes(bytes)
-        .map_err(|_| ApiError::internal())
+#[cfg(test)]
+type Fill = dyn Fn(&mut [u8]) -> Result<(), ApiError> + Send + Sync;
+
+#[derive(Clone, Default)]
+pub(crate) struct Entropy {
+    #[cfg(test)]
+    fill: Option<std::sync::Arc<Fill>>,
 }
 
-pub(super) fn generate_token(
-    entropy: impl FnOnce(&mut [u8]) -> Result<(), ApiError>,
-) -> Result<String, ApiError> {
+impl Entropy {
+    #[cfg(test)]
+    pub(super) fn new(
+        fill: impl Fn(&mut [u8]) -> Result<(), ApiError> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            fill: Some(std::sync::Arc::new(fill)),
+        }
+    }
+
+    pub(super) fn fill(&self, bytes: &mut [u8]) -> Result<(), ApiError> {
+        #[cfg(test)]
+        if let Some(fill) = &self.fill {
+            return fill(bytes);
+        }
+        SysRng
+            .try_fill_bytes(bytes)
+            .map_err(|_| ApiError::internal())
+    }
+}
+
+pub(super) fn generate_token(entropy: &Entropy) -> Result<String, ApiError> {
     let mut random = [0u8; 32];
-    entropy(&mut random)?;
+    entropy.fill(&mut random)?;
     Ok(random.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 

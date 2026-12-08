@@ -28,13 +28,9 @@ fn router(app_pool: &PgPool) -> Router {
 }
 
 fn router_with_cookie_security(app_pool: &PgPool, cookie_secure: bool) -> Router {
-    app(
-        AppState {
-            cookie_secure,
-            ..app_state(app_pool.clone())
-        },
-        Default::default(),
-    )
+    let mut state = app_state(app_pool.clone());
+    state.cookie_secure = cookie_secure;
+    app(state, Default::default())
 }
 
 async fn request(
@@ -277,13 +273,9 @@ async fn assert_setup_status(app_pool: &PgPool, setup_required: bool) {
         "setup-status-test-only".into(),
         "another-status-test-only".into(),
     ] {
-        let app = app(
-            AppState {
-                setup_token,
-                ..app_state(app_pool.clone())
-            },
-            Default::default(),
-        );
+        let mut state = app_state(app_pool.clone());
+        state.setup_token = setup_token;
+        let app = app(state, Default::default());
         let response = app
             .oneshot(Request::get("/api/v1/setup").body(Body::empty()).unwrap())
             .await
@@ -469,13 +461,9 @@ async fn json_rejections_use_error_body_on_setup_and_sign_in() {
 async fn setup_token_is_required_and_does_not_reveal_bootstrap_state(admin: PgPool) {
     let pools = TestPools::new(admin).await;
     let setup_token = "setup-token-test-only";
-    let app = app(
-        AppState {
-            setup_token: setup_token.into(),
-            ..app_state(pools.app.clone())
-        },
-        Default::default(),
-    );
+    let mut state = app_state(pools.app.clone());
+    state.setup_token = setup_token.into();
+    let app = app(state, Default::default());
     let expected = json!({"error": "invalid credentials"});
     for completed in [false, true] {
         for token in [
@@ -1261,17 +1249,13 @@ async fn trusted_proxy_uses_rightmost_client_ip_and_omitted_organization_shares_
     let app_pool = TestPools::new(admin).await.app;
     let first = setup(&router(&app_pool)).await;
     for peers in ["192.0.2.1", "192.0.2.0/24", "2001:db8::/32, 192.0.2.0/24"] {
-        let app = app(
-            AppState {
-                sign_in_throttle: fukulow_server::auth::SignInThrottle::with_proxy_config(
-                    Some(peers),
-                    Some("x-forwarded-for"),
-                )
-                .unwrap(),
-                ..app_state(app_pool.clone())
-            },
-            Default::default(),
-        );
+        let mut state = app_state(app_pool.clone());
+        state.sign_in_throttle = fukulow_server::auth::SignInThrottle::with_proxy_config(
+            Some(peers),
+            Some("x-forwarded-for"),
+        )
+        .unwrap();
+        let app = app(state, Default::default());
         let organization: Uuid = first["organization"]["organization_id"]
             .as_str()
             .unwrap()

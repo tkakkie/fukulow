@@ -149,7 +149,7 @@ async fn measure_invite_expiry_scan(pool: sqlx::PgPool) {
         axum::extract::ConnectInfo("127.0.0.1:3030".parse::<std::net::SocketAddr>().unwrap()),
     ));
     let password = "measurement password long enough";
-    let hash = password::hash_password(password.into(), &PASSWORD_WORKERS)
+    let hash = password::hash_password(password.into(), &PASSWORD_WORKERS, Entropy::default())
         .await
         .unwrap();
     sqlx::query("UPDATE accounts SET password_hash=$1 WHERE id=$2")
