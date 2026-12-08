@@ -123,4 +123,8 @@ impl Auth {
     pub(crate) fn session_scope(&self) -> &[u8] {
         &self.token_hash
     }
+
+    pub(crate) fn session_hash(&self) -> Vec<u8> {
+        self.token_hash.clone()
+    }
 }

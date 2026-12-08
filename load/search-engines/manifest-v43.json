@@ -1,5 +1,5 @@
 {
-  "sha256": "5f1bd1e7870ad31e0ccec3199cf08be45996a42856fad413d385fc020547ce87",
+  "sha256": "3f7b1c99b5a51797f97bebf33df8482eb5897aff17fbb4916c69fbc5874b93f5",
   "frozen": {
     "version": 43,
     "date": "2026-12-08",
@@ -416,7 +416,7 @@
       },
       {
         "path": "server/src/auth.rs",
-        "sha256": "beef90fba9a1f69ee63309a98ec039aa5532b279cfdef827022b1057f404c635"
+        "sha256": "ab72e8188ab6f05ffdd3afa0a1c8612525cbea7761f313720a57594595ce47dd"
       },
       {
         "path": "server/src/auth/authorization.rs",
@@ -436,7 +436,7 @@
       },
       {
         "path": "server/src/auth/organization_auth.rs",
-        "sha256": "74ca8cb0b6599cdb68bd39af8d457e7156155888cd434d3779561ddc6dfd4049"
+        "sha256": "bb048c0cbb55819fe34a1bc28312ed9868da9bc48c49d7535da1f8fef416e4ce"
       },
       {
         "path": "server/src/channels.rs",
