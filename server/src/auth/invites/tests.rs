@@ -7,6 +7,7 @@ use axum::{Router, body::Body, http::Request};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
+mod acceptance;
 mod management;
 mod stale_session;
 mod text_input;
