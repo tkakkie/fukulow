@@ -8,6 +8,7 @@ mod plans;
 mod projections;
 mod races;
 mod retry;
+mod topic_snapshots;
 
 struct Fixture {
     pool: PgPool,

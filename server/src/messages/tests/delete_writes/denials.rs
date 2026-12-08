@@ -1,4 +1,17 @@
 use super::*;
+use crate::channels::activity::{Notice, Registration};
+use futures_util::FutureExt;
+
+fn expect_activity(observer: &Registration, channel_id: Uuid, seq: i64) {
+    assert_eq!(
+        observer
+            .next()
+            .now_or_never()
+            .flatten()
+            .map(|frame| frame.event),
+        Some(Notice::ChannelActivity { channel_id, seq })
+    );
+}
 
 async fn role(f: &Fixture, actor: Uuid, role: &str) {
     sqlx::query("UPDATE users SET role=$3 WHERE organization_id=$1 AND id=$2")
@@ -71,6 +84,10 @@ async fn scoped_denial(
         _ = observer.next() => panic!("denied Delete produced activity"),
         _ = std::future::ready(()) => {}
     }
+    // Exercise the same publisher without changing the fixture's Messages.
+    activity.message_mutated(f.state.pool.clone(), f.org, channel, 1);
+    activity.drained().await;
+    expect_activity(&observer, channel, 1);
     limit.advance(std::time::Duration::from_secs(30));
 }
 
@@ -417,6 +434,14 @@ async fn delete_rechecks_membership_revision_and_deactivation_after_preflight(po
         let op = intent(&target);
         let id = uuid(&target["id"]);
         let gate = history::pause_delete_preflight(uuid(&op["operation_id"]));
+        let delivery = &f.state.message_delivery;
+        delivery.flush().await;
+        let mut reader = delivery.queue(f.org, (f.actor, 0), 16);
+        reader.subscribe(f.channel);
+        let activity = &delivery.channel_access.activity;
+        activity.drained().await;
+        let observer = activity
+            .register(&crate::channels::tests::extract_auth(f.state.clone(), &f.token).await);
         let writer = {
             let (app, token, channel, op) = (f.app.clone(), token.clone(), f.channel, op.clone());
             tokio::spawn(async move { delete(&app, &token, channel, id, op).await })
@@ -435,6 +460,20 @@ async fn delete_rechecks_membership_revision_and_deactivation_after_preflight(po
         )
         .await;
         assert_eq!(f.snapshot().await, before);
+        delivery.flush().await;
+        assert!(
+            matches!(
+                reader.events.try_recv(),
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+            ),
+            "expected a quiet live queue after denied Delete"
+        );
+        activity.drained().await;
+        tokio::select! {
+            biased;
+            _ = observer.next() => panic!("denied Delete produced activity"),
+            _ = std::future::ready(()) => {}
+        }
         if deactivate {
             scoped_denial(
                 &f,
@@ -448,7 +487,14 @@ async fn delete_rechecks_membership_revision_and_deactivation_after_preflight(po
             .await;
             set_deactivated(&f, actor, false).await;
         }
-        deleted(delete(&f.app, &token, f.channel, id, op).await).await;
+        let accepted = deleted(delete(&f.app, &token, f.channel, id, op).await).await;
+        delivery.flush().await;
+        assert_eq!(
+            reader.events.try_recv().unwrap().seq,
+            accepted.outcome_version
+        );
+        activity.drained().await;
+        expect_activity(&observer, f.channel, accepted.outcome_version);
     }
 }
 
