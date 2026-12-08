@@ -14,6 +14,12 @@ test('host refuses other containers, workers and high or unreadable idle load', 
   assert.throws(() => checkIdle(['db'], true, NaN, '', 'db', 2), /load average/);
 });
 
+test('host permits the placed k6 container process and rejects a separate k6 worker', () => {
+  const ps = '2 node load/diag-1318/run.ts\n3 k6 run --paused';
+  assert.doesNotThrow(() => checkIdle(['db', 'client'], true, 1.5, ps, 'db\nclient', 2, ['1', '3']));
+  assert.throws(() => checkIdle(['db', 'client'], true, 1.5, ps + '\n4 k6 run other.ts', 'db\nclient', 2, ['1', '3']), /workers/);
+});
+
 test('Stage W requires a local Docker endpoint and readable disk headroom', t => {
   assert.doesNotThrow(() => localDocker({}, () => 'unix:///var/run/docker.sock'));
   assert.throws(() => localDocker({DOCKER_HOST: 'ssh://example.invalid'}), /local Docker/);
