@@ -13,9 +13,9 @@ const { readers, blockOrder, timedRequestsPerBlock: count, discardedWarmupsPerRe
 const perLane = count / readers;
 
 function fixture(arm: Arm, { hostName = 'Ubuntu', surface = 'websocket', crossHalf = 0, missNext = false,
-  noNextTick = false, shortHalf = false, abortBetween = false }: {
+  noNextTick = false, shortHalf = false, abortBetween = false, pooledCpuOverLimit = false, hostFailureHalf = 0 }: {
   hostName?: 'Ubuntu' | 'Mac'; surface?: Surface; crossHalf?: number; missNext?: boolean;
-  noNextTick?: boolean; shortHalf?: boolean; abortBetween?: boolean;
+  noNextTick?: boolean; shortHalf?: boolean; abortBetween?: boolean; pooledCpuOverLimit?: boolean; hostFailureHalf?: number;
 } = {}) {
   let now = 0;
   const clock = { now: () => now, delay: async (ms: number) => { now += ms; } };
@@ -34,9 +34,12 @@ function fixture(arm: Arm, { hostName = 'Ubuntu', surface = 'websocket', crossHa
     captureStart: () => { scanStart = now; },
     async captureEnd(_budget, _startedAt, split) {
       if (!split) return sample();
-      // 30% for the first half, 0% for the second. The original block gate sees 15%.
-      return { ...sample(half !== 1), splitCpu: { intervalMs: now - scanStart, clockTicksPerSecond: 100,
-        foreign: [{ pid: 10, start: 1, command: 'worker', ticks: half === 1 ? 270 : 0 }], kernel: [] } };
+      // By default the first half uses 30% CPU and the second uses 0%, pooling to 15%.
+      const dockerPinned = half !== hostFailureHalf;
+      const firstHalfTicks = pooledCpuOverLimit ? 540 : 270;
+      return { ...sample(dockerPinned && half !== 1), dockerPinned,
+        splitCpu: { intervalMs: now - scanStart, clockTicksPerSecond: 100,
+          foreign: [{ pid: 10, start: 1, command: 'worker', ticks: half === 1 ? firstHalfTicks : 0 }], kernel: [] } };
     },
   };
   const snapshot = (scan?: () => void) => {
@@ -141,6 +144,28 @@ for (const half of [1, 2]) {
     assert.equal((split.records.get('results') as { status: string }).status, 'INVALID');
     assert.equal(split.records.has('samples'), false);
     assert.equal(split.statementsJudged(), 0);
+  });
+}
+
+for (const [cause, options, halves, pooledCpuQuiet] of [
+  ['pooled CPU exceeds the limit', { pooledCpuOverLimit: true }, 2, false],
+  ['host conditions fail at the first half close', { hostFailureHalf: 1 }, 1, undefined],
+  ['host conditions fail at the second half close', { hostFailureHalf: 2 }, 2, undefined],
+] as const) {
+  test(`split WebSocket replay stops as INVALID when ${cause}`, async () => {
+    const split = fixture('B', options);
+    await assert.rejects(split.runSuite(), { message: 'Ubuntu was outside preregistered limits at block end' });
+    assert.deepEqual(split.trafficCalls, [
+      [warmups, 0, 0], [perLane / 2, warmups, 1], [perLane / 2, warmups + perLane / 2, 1],
+    ].slice(0, 1 + halves));
+    assert.equal(split.hosts.size, halves);
+    assert.equal((split.records.get('cpu') as { quiet: boolean } | undefined)?.quiet, pooledCpuQuiet);
+    assert.equal(split.records.has('samples'), false);
+    assert.equal(split.records.has('bracket'), false);
+    assert.equal(split.statementsJudged(), 0);
+    const result = split.records.get('results') as { status: string; completed: unknown[] };
+    assert.equal(result.status, 'INVALID');
+    assert.deepEqual(result.completed, []);
   });
 }
 
