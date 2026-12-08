@@ -53,6 +53,7 @@ mod shutdown;
 mod socket_client;
 mod socket_server;
 mod startup;
+mod subscribe_access;
 mod topics;
 mod watermark;
 

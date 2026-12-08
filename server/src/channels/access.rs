@@ -6,6 +6,9 @@ use std::{
 };
 use tokio::sync::watch;
 
+#[cfg(test)]
+mod test_hooks;
+
 type Registry = Arc<Mutex<Entries>>;
 #[derive(Default)]
 struct Entries {
@@ -64,6 +67,8 @@ impl Entries {
 pub struct AccessChanges {
     entries: Registry,
     pub(crate) activity: super::activity::Activity,
+    #[cfg(test)]
+    pub(crate) subscribe_hooks: Arc<test_hooks::SubscribeHooks>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,8 +83,35 @@ struct Entry {
     organization: Uuid,
     member: (Uuid, i64),
     channel: Uuid,
-    grant: Mutex<Option<Uuid>>,
+    grant: Mutex<CapturedGrant>,
     status: watch::Sender<AccessStatus>,
+    #[cfg(test)]
+    subscribe_hooks: Option<Arc<test_hooks::SubscribeHooks>>,
+}
+
+#[derive(Default)]
+struct CapturedGrant {
+    id: Option<Uuid>,
+    pending: bool,
+}
+
+impl CapturedGrant {
+    fn replaced_by(&self, grant: Option<Uuid>) -> bool {
+        self.id.is_some() && grant.is_some() && self.id != grant
+    }
+}
+
+impl Entry {
+    fn latch_channel_loss(&self) {
+        self.status.send_if_modified(|status| {
+            if *status == AccessStatus::Active {
+                *status = AccessStatus::ChannelLost;
+                true
+            } else {
+                false
+            }
+        });
+    }
 }
 
 pub(crate) struct AccessWatch {
@@ -136,23 +168,17 @@ impl AccessChanges {
         member: (Uuid, i64),
         channel: Uuid,
     ) -> Result<Option<AccessWatch>, sqlx::Error> {
-        let initial = Arc::new(Entry {
-            organization,
-            member,
-            channel,
-            grant: Mutex::new(None),
-            status: watch::channel(AccessStatus::Active).0,
-        });
-        let rows = access_rows(pool, std::slice::from_ref(&initial)).await?;
-        let Some((true, grant, _)) = rows.into_iter().next() else {
-            return Ok(None);
-        };
         let entry = Arc::new(Entry {
-            grant: Mutex::new(grant),
             organization,
             member,
             channel,
+            grant: Mutex::new(CapturedGrant {
+                id: None,
+                pending: true,
+            }),
             status: watch::channel(AccessStatus::Active).0,
+            #[cfg(test)]
+            subscribe_hooks: Some(self.subscribe_hooks.clone()),
         });
         let id = Uuid::new_v4();
         let changed = entry.status.subscribe();
@@ -164,9 +190,23 @@ impl AccessChanges {
             activity: self.activity.clone(),
             changed,
         };
-        // Register, then check the captured lifetime again: removal on either
-        // side of registration cannot escape both the fast signal and this read.
-        result.refresh(pool).await?;
+        #[cfg(test)]
+        self.subscribe_hooks.before_read.pause(channel).await;
+        let rows = access_rows(pool, std::slice::from_ref(&result.entry)).await?;
+        #[cfg(test)]
+        self.subscribe_hooks.after_read.pause(channel).await;
+        let Some((true, grant, _)) = rows.into_iter().next() else {
+            return Ok(None);
+        };
+        {
+            let mut captured = lock_ignoring_poison(&result.entry.grant);
+            if captured.replaced_by(grant) {
+                result.entry.latch_channel_loss();
+            } else {
+                captured.id = grant;
+            }
+            captured.pending = false;
+        }
         Ok(Some(result))
     }
     pub(crate) fn observe_loss(&self, organization: Uuid, channel: Uuid, member: (Uuid, i64)) {
@@ -178,14 +218,7 @@ impl AccessChanges {
                 && entry.channel == channel
                 && entry.member == member
             {
-                entry.status.send_if_modified(|status| {
-                    if *status == AccessStatus::Active {
-                        *status = AccessStatus::ChannelLost;
-                        true
-                    } else {
-                        false
-                    }
-                });
+                entry.latch_channel_loss();
             }
         }
     }
@@ -231,10 +264,10 @@ async fn check_entries(
         // A public shortcut is continuous without its redundant grant. A
         // subscription originally dependent on a grant retains its lifetime.
         let mut captured = lock_ignoring_poison(&entry.grant);
-        let lost = !visible || (captured.is_some() && grant.is_some() && *captured != grant);
+        let lost = !visible || captured.replaced_by(grant);
         if !current {
             activity.retire_membership(entry.organization, entry.member);
-        } else if lost {
+        } else if lost && !captured.pending {
             activity.retire(entry.organization, entry.member.0);
         }
         if !current {
@@ -249,16 +282,11 @@ async fn check_entries(
                 }
             });
         } else if lost {
-            entry.status.send_if_modified(|status| {
-                if *status == AccessStatus::Active {
-                    *status = AccessStatus::ChannelLost;
-                    true
-                } else {
-                    false
-                }
-            });
-        } else {
-            *captured = grant;
+            entry.latch_channel_loss();
+        } else if !captured.pending || grant.is_some() {
+            // A public shortcut cannot erase evidence needed to compare a
+            // still-pending subscribe snapshot with an observed grant lifetime.
+            captured.id = grant;
         }
     }
     Ok(())
@@ -267,6 +295,8 @@ async fn access_rows(
     pool: &sqlx::PgPool,
     entries: &[Arc<Entry>],
 ) -> Result<Vec<(bool, Option<Uuid>, bool)>, sqlx::Error> {
+    #[cfg(test)]
+    test_hooks::record_read(entries);
     let mut groups = std::collections::BTreeMap::<_, Vec<_>>::new();
     for (index, entry) in entries.iter().enumerate() {
         groups
@@ -359,8 +389,9 @@ pub(crate) async fn access_row_for_test(
         organization,
         member,
         channel,
-        grant: Mutex::new(None),
+        grant: Mutex::default(),
         status: watch::channel(AccessStatus::Active).0,
+        subscribe_hooks: None,
     });
     access_rows(pool, &[entry])
         .await?
@@ -370,6 +401,8 @@ pub(crate) async fn access_row_for_test(
 
 #[cfg(test)]
 mod regression;
+#[cfg(test)]
+mod subscribe_tests;
 
 #[cfg(test)]
 mod tests {
@@ -424,8 +457,9 @@ mod tests {
             organization: Uuid::new_v4(),
             member: (Uuid::new_v4(), 0),
             channel: Uuid::new_v4(),
-            grant: Mutex::new(None),
+            grant: Mutex::default(),
             status: watch::channel(AccessStatus::Active).0,
+            subscribe_hooks: None,
         });
         let watch = Arc::new(AccessWatch {
             id: Uuid::new_v4(),
@@ -500,8 +534,9 @@ mod tests {
                 organization,
                 member: (member, revision),
                 channel,
-                grant: Mutex::new(None),
+                grant: Mutex::default(),
                 status: watch::channel(AccessStatus::Active).0,
+                subscribe_hooks: None,
             })
         };
         // Both Organizations span several query chunks, interleaved in reverse

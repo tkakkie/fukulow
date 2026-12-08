@@ -79,8 +79,9 @@ impl Fixture {
             organization: self.organizations[tenant],
             member: (self.members[member], revision),
             channel: self.channels[channel],
-            grant: Mutex::new(None),
+            grant: Mutex::default(),
             status: watch::channel(AccessStatus::Active).0,
+            subscribe_hooks: None,
         })
     }
 
@@ -275,7 +276,7 @@ async fn bounded_fanout_rechecks_channel_dm_guest_deactivation_and_grant_lifetim
             .unwrap();
         assert_access(&app, &fixture, 1, 0, 0, (true, None, true)).await;
         let captured = fixture.entry(0, 1, 0, 1);
-        *captured.grant.lock().unwrap() = Some(private_grant);
+        captured.grant.lock().unwrap().id = Some(private_grant);
         sqlx::query("DELETE FROM channel_members WHERE organization_id=$1 AND channel_id=$2 AND member_id=$3")
             .bind(org).bind(private).bind(member).execute(&pools.admin).await.unwrap();
         assert_access(&app, &fixture, 1, 0, 1, (false, None, true)).await;

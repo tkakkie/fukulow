@@ -1,6 +1,6 @@
 use super::{hooks::Phase, *};
 use crate::auth::SessionChanges;
-async fn grant(pool: &PgPool, org: Uuid, channel: Uuid, member: Uuid) {
+pub(super) async fn grant(pool: &PgPool, org: Uuid, channel: Uuid, member: Uuid) {
     sqlx::query(
         "INSERT INTO channel_members (organization_id,channel_id,member_id) VALUES ($1,$2,$3)",
     )
@@ -38,7 +38,7 @@ async fn loss(f: &Fixture, pool: &PgPool, reader: Uuid, channel: Uuid, role: boo
         );
     }
 }
-async fn owner(pool: &PgPool, f: &Fixture) {
+pub(super) async fn owner(pool: &PgPool, f: &Fixture) {
     sqlx::query("UPDATE users SET role='owner' WHERE organization_id=$1 AND id=$2")
         .bind(f.organization)
         .bind(f.member)
