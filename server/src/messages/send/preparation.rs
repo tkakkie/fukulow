@@ -29,12 +29,13 @@ const WORKERS: usize = 2;
 // A compact set is at most 288,000 UTF-8 bytes + 575,988 bytes of packed offsets.
 // Charge 2 MiB per retained set. Mapping, decomposition, stable sort scratch,
 // composition and UTF-8 output each take <=288,000 bytes, then window emission
-// needs only the output plus offsets. Eight tickets bound this stage to 16 MiB.
+// needs only the output plus offsets. Eight tickets bound this stage to 16 MiB. An Edit takes two tickets.
 // A global permit accounts for each of up to W admitted sets (four by default). Allow
 // 10 MiB each through INSERT for the compact set, transient array borrows (up
 // to 2,303,952 bytes on 64-bit) and SQLx's argument/write buffers (array data
-// <=2,303,972 bytes, before capacity rounding). The default active budget is 56 MiB,
-// excluding original request buffers, allocator overhead and idle driver caches.
+// <=2,303,972 bytes, before capacity rounding). An admitted Edit uses up to
+// two sets per writer permit. These bounds exclude original request buffers,
+// allocator overhead and idle driver caches.
 const RETAINED: usize = 8;
 
 #[derive(Clone)]
@@ -85,7 +86,7 @@ impl Preparation {
         input: SendMessageRequest,
         work: &Work,
     ) -> Result<Prepared<PreparedSend>, MessageError> {
-        self.prepare_with(lane, work, move |stopped| {
+        self.prepare_with(lane, work, 1, move |stopped| {
             #[cfg(test)]
             tests::before_extract(input.client_message_id);
             let terms = extract(&input.body, stopped)?;
@@ -111,10 +112,30 @@ impl Preparation {
         body: String,
         #[cfg(test)] key: Uuid,
     ) -> Result<Prepared<Terms>, MessageError> {
-        self.prepare_with(lane, work, move |stopped| {
+        self.prepare_with(lane, work, 1, move |stopped| {
             #[cfg(test)]
             tests::before_extract(key);
             extract(&body, stopped)
+        })
+        .await
+    }
+
+    pub(in crate::messages) async fn prepare_edit(
+        &self,
+        lane: SendLane,
+        work: &Work,
+        old: String,
+        new: String,
+        #[cfg(test)] key: Uuid,
+    ) -> Result<Prepared<(Terms, Terms)>, MessageError> {
+        // Each Edit reserves two sets from the same preparation budget.
+        self.prepare_with(lane, work, 2, move |stopped| {
+            #[cfg(test)]
+            tests::before_extract(key);
+            let terms = (extract(&old, stopped)?, extract(&new, stopped)?);
+            #[cfg(test)]
+            tests::after_extract(key);
+            Some(terms)
         })
         .await
     }
@@ -123,10 +144,11 @@ impl Preparation {
         &self,
         lane: SendLane,
         work: &Work,
+        sets: u32,
         prepare: impl FnOnce(&AtomicBool) -> Option<T> + Send + 'static,
     ) -> Result<Prepared<T>, MessageError> {
         let deadline = lane.deadline();
-        let result = timeout_at(deadline, self.run(lane, work, prepare)).await;
+        let result = timeout_at(deadline, self.run(lane, work, sets, prepare)).await;
         match result {
             Ok(result) if Instant::now() < deadline => result,
             _ => {
@@ -140,12 +162,13 @@ impl Preparation {
         &self,
         lane: SendLane,
         work: &Work,
+        sets: u32,
         prepare: impl FnOnce(&AtomicBool) -> Option<T> + Send + 'static,
     ) -> Result<Prepared<T>, MessageError> {
         let retained = self
             .retained
             .clone()
-            .acquire_owned()
+            .acquire_many_owned(sets)
             .await
             .map_err(|_| MessageError::PreparationFailed)?;
         let worker = self

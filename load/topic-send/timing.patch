@@ -337,7 +337,7 @@ index 29ae4ea1..e16ee141 100644
          work: &Work,
      ) -> Result<Prepared<PreparedSend>, MessageError> {
 +        let timing = crate::topic_send_timing::SEND.try_with(Arc::clone).ok();
-         self.prepare_with(lane, work, move |stopped| {
+         self.prepare_with(lane, work, 1, move |stopped| {
              #[cfg(test)]
              tests::before_extract(input.client_message_id);
 +            let phase = timing.as_ref().and_then(|send| send.phase("search_terms"));
@@ -351,7 +351,7 @@ index 29ae4ea1..e16ee141 100644
      ) -> Result<Prepared<T>, MessageError> {
          let deadline = lane.deadline();
 +        let phase = crate::topic_send_timing::phase("preparation_wait");
-         let result = timeout_at(deadline, self.run(lane, work, prepare)).await;
+         let result = timeout_at(deadline, self.run(lane, work, sets, prepare)).await;
 +        drop(phase);
          match result {
              Ok(result) if Instant::now() < deadline => result,

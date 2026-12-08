@@ -20,6 +20,7 @@ mod dms_pool;
 mod edit_delete_reads;
 mod edit_delete_replay;
 mod edit_delete_schema;
+mod edit_writes;
 pub(super) mod history;
 mod mentions;
 mod move_topic;

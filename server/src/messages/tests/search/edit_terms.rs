@@ -78,7 +78,7 @@ async fn remove_terms(tx: &mut PgConnection, org: Uuid, message: Uuid) {
 }
 
 async fn tombstone(tx: commit::Transaction, org: Uuid, message: Uuid) -> commit::Transaction {
-    let (mut tx, _) = SearchEngine::index_edit(tx, org, message, "")
+    let (mut tx, _) = SearchEngine::index_fixture_edit(tx, org, message, "")
         .await
         .unwrap();
     let result = sqlx::query("UPDATE messages SET deleted=true WHERE organization_id=$1 AND id=$2")
@@ -134,9 +134,10 @@ async fn edit_term_diff_matches_full_regeneration_and_preserves_retained_rows(po
     ] {
         let message = post(&f, old).await;
         let before = terms(&f, f.org, message.id).await;
-        let (tx, counts) = SearchEngine::index_edit(begin(&f).await, f.org, message.id, new)
-            .await
-            .unwrap();
+        let (tx, counts) =
+            SearchEngine::index_fixture_edit(begin(&f).await, f.org, message.id, new)
+                .await
+                .unwrap();
         tx.commit().await.unwrap();
         assert_eq!(
             counts,
@@ -163,9 +164,10 @@ async fn edit_term_diff_rolls_back_with_message_body_and_version(pool: PgPool) {
     let f = Fixture::new(pool).await;
     let message = post(&f, "abc").await;
     let before = terms(&f, f.org, message.id).await;
-    let (mut tx, counts) = SearchEngine::index_edit(begin(&f).await, f.org, message.id, "bcd")
-        .await
-        .unwrap();
+    let (mut tx, counts) =
+        SearchEngine::index_fixture_edit(begin(&f).await, f.org, message.id, "bcd")
+            .await
+            .unwrap();
     assert_eq!(
         counts,
         EditTermCounts {
@@ -208,7 +210,7 @@ async fn edit_term_diff_aborts_the_transaction_when_a_removed_term_is_missing(po
     let state = message_state(&f, message.id).await;
 
     assert!(matches!(
-        SearchEngine::index_edit(begin(&f).await, f.org, message.id, "def").await,
+        SearchEngine::index_fixture_edit(begin(&f).await, f.org, message.id, "def").await,
         Err(InternalError::Invariant)
     ));
     assert_eq!(message_state(&f, message.id).await, state);
@@ -283,13 +285,13 @@ async fn concurrent_edits_diff_against_the_preceding_committed_terms(pool: PgPoo
     let mut first = begin(&f).await;
     let second = begin(&f).await;
     let holder = lock_holder_pid(first.connection().unwrap()).await;
-    let (first, _) = SearchEngine::index_edit(first, f.org, id, "abc")
+    let (first, _) = SearchEngine::index_fixture_edit(first, f.org, id, "abc")
         .await
         .unwrap();
 
     let org = f.org;
     let edit = tokio::spawn(async move {
-        let (second, counts) = SearchEngine::index_edit(second, org, id, "bcd")
+        let (second, counts) = SearchEngine::index_fixture_edit(second, org, id, "bcd")
             .await
             .unwrap();
         second.commit().await.unwrap();
@@ -322,7 +324,7 @@ async fn delete_waiting_for_edit_removes_all_terms_and_search_hits(pool: PgPool)
     let mut edit = begin(&f).await;
     let delete = begin(&f).await;
     let holder = lock_holder_pid(edit.connection().unwrap()).await;
-    let (edit, _) = SearchEngine::index_edit(edit, org, id, "needle edited")
+    let (edit, _) = SearchEngine::index_fixture_edit(edit, org, id, "needle edited")
         .await
         .unwrap();
     let deletion = tokio::spawn(async move {
@@ -349,7 +351,12 @@ async fn edit_waiting_for_delete_does_not_recreate_terms(pool: PgPool) {
     let edit = begin(&f).await;
     let holder = lock_holder_pid(delete.connection().unwrap()).await;
     let delete = tombstone(delete, org, id).await;
-    let edit_lock = tokio::spawn(SearchEngine::index_edit(edit, org, id, "needle edited"));
+    let edit_lock = tokio::spawn(SearchEngine::index_fixture_edit(
+        edit,
+        org,
+        id,
+        "needle edited",
+    ));
     wait_message_lock(&f, holder).await;
     delete.commit().await.unwrap();
     assert!(matches!(
@@ -400,7 +407,7 @@ async fn edit_term_diff_denies_foreign_writes_under_forced_rls(pool: PgPool) {
     .await
     .unwrap();
     assert!(forced);
-    let (tx, counts) = SearchEngine::index_edit(tx, f.org, message.id, "abc")
+    let (tx, counts) = SearchEngine::index_fixture_edit(tx, f.org, message.id, "abc")
         .await
         .unwrap();
     assert_eq!(
@@ -417,7 +424,7 @@ async fn edit_term_diff_denies_foreign_writes_under_forced_rls(pool: PgPool) {
     assert_eq!(terms(&f, foreign, message.id).await, foreign_before);
 
     assert!(matches!(
-        SearchEngine::index_edit(begin(&f).await, foreign, message.id, "abc").await,
+        SearchEngine::index_fixture_edit(begin(&f).await, foreign, message.id, "abc").await,
         Err(InternalError::Db(sqlx::Error::RowNotFound))
     ));
     let mut denied = begin(&f).await;

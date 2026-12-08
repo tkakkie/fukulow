@@ -151,5 +151,5 @@ pub(crate) use visibility::{
 use visibility::{member_access_in_sql, member_access_sql, visible_members_sql};
 pub(crate) use write_access::{
     ChannelLock, LockedAccess, authorize_send_targets, channel_access_in_snapshot,
-    is_visible_for_write, lock_channel_access, lock_reaction_access,
+    is_visible_for_write, lock_channel_access, lock_message_access_with_peer_check,
 };

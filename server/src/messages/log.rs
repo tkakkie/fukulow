@@ -142,28 +142,26 @@ pub(super) async fn record_move(
     advance_mutation(tx, organization, event.channel_id, event.seq).await
 }
 
-pub(super) async fn record_delete(
+pub(super) const RECORD_BODY_MUTATION_SQL: &str = "INSERT INTO channel_log (organization_id, channel_id, event_seq, kind, message_id, sender, operation_id) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7)";
+
+pub(super) async fn record_body_mutation(
     tx: &mut PgConnection,
     organization: Uuid,
-    channel: Uuid,
-    actor: Uuid,
-    operation: Uuid,
-    message: Uuid,
+    operation: &super::receipts::Operation,
     seq: i64,
 ) -> Result<(), crate::database::InternalError> {
-    sqlx::query(
-        "INSERT INTO channel_log (organization_id, channel_id, event_seq, kind, message_id, sender, operation_id) \
-         VALUES ($1, $2, $3, 'delete', $4, $5, $6)",
-    )
-    .bind(organization)
-    .bind(channel)
-    .bind(seq)
-    .bind(message)
-    .bind(actor)
-    .bind(operation)
-    .execute(&mut *tx)
-    .await?;
-    advance_mutation(tx, organization, channel, seq).await
+    sqlx::query(RECORD_BODY_MUTATION_SQL)
+        .bind(organization)
+        .bind(operation.channel)
+        .bind(seq)
+        .bind(operation.kind.as_str())
+        .bind(operation.target)
+        .bind(operation.actor)
+        .bind(operation.operation_id)
+        .execute(&mut *tx)
+        .await?;
+    advance_mutation(tx, organization, operation.channel, seq).await
 }
 
 async fn advance_mutation(

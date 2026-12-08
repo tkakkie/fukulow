@@ -5,7 +5,7 @@ use axum::{
 use fukulow_api::{DeleteMessageRequest, EditMessageRequest, MessageMutationResponse};
 use uuid::Uuid;
 
-use super::{MessageError, delete, no_store_json};
+use super::{MessageError, delete, edit, no_store_json, send::valid_body};
 use crate::{
     AppState,
     auth::{ApiJson, ErrorBody, SessionFirstOrganizationAuth},
@@ -32,8 +32,25 @@ pub(crate) async fn writes_disabled() -> MessageError {
         (status = 500, description = "Database or worker failure, including unknown COMMIT outcome; retry with the same operation_id", body = ErrorBody),
         (status = 503, description = "message_writes_disabled before authentication or input processing without Retry-After. send admission unavailable or send limiter unavailable includes Retry-After",
             body = ErrorBody, headers(("Retry-After" = inline(crate::auth::RetryAfterSeconds), description = "Delay in whole seconds (1 through 5) for temporary refusals")))))]
-pub async fn edit_message() -> MessageError {
-    writes_disabled().await
+pub async fn edit_message(
+    State(state): State<AppState>,
+    SessionFirstOrganizationAuth(auth): SessionFirstOrganizationAuth,
+    path: Result<Path<(Uuid, Uuid, Uuid)>, PathRejection>,
+    ApiJson(input): ApiJson<EditMessageRequest>,
+) -> Result<Response, MessageError> {
+    let Path((_, channel, message)) = path.map_err(|_| MessageError::InvalidInput)?;
+    if input.expected_version < 1 || !valid_body(&input.body) {
+        return Err(MessageError::InvalidInput);
+    }
+    let auth = auth.ok_or(MessageError::OrganizationUnavailable)?;
+    let request = edit::Edit {
+        organization: auth.identity.organization.organization_id,
+        member: (auth.identity.member.id, auth.membership_revision),
+        channel,
+        message,
+        input,
+    };
+    Ok(no_store_json(edit::execute(state, request).await?))
 }
 
 /// Delete a Message.

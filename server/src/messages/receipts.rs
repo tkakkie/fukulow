@@ -18,7 +18,6 @@ pub(super) const LIFETIME: &str = "7 days";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
-    #[cfg(test)]
     Edit,
     Move,
     Reaction,
@@ -28,7 +27,6 @@ pub(crate) enum Kind {
 impl Kind {
     pub(super) fn as_str(self) -> &'static str {
         match self {
-            #[cfg(test)]
             Self::Edit => "edit",
             Self::Move => "move",
             Self::Reaction => "reaction",

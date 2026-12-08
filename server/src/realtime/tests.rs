@@ -27,6 +27,8 @@ mod activity;
 mod commit;
 mod contract;
 mod dms;
+mod edit;
+
 mod edit_delete;
 mod fanout;
 mod history;

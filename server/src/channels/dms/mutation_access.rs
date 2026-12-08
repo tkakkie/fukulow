@@ -8,7 +8,7 @@ use super::{
 
 /// The Channel row is already locked. Keep peer eligibility separate from actor
 /// authorization so canonical retries can resolve before the peer verdict.
-pub(crate) async fn lock_reaction_peers(
+pub(crate) async fn lock_mutation_peers(
     connection: &mut PgConnection,
     org: Uuid,
     sender: (Uuid, i64),

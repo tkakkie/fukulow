@@ -181,9 +181,7 @@ impl ValidateSendMessage for SendMessageRequest {
         if self.reply_to.is_some() && self.topic_name.is_some() {
             return Err(MessageError::ReplyTopicNotAllowed);
         }
-        if self.body.contains('\0')
-            || self.body.trim().is_empty()
-            || self.body.chars().count() > 4000
+        if !valid_body(&self.body)
             || self
                 .topic_name
                 .as_ref()
@@ -193,4 +191,8 @@ impl ValidateSendMessage for SendMessageRequest {
         }
         Ok(())
     }
+}
+
+pub(super) fn valid_body(body: &str) -> bool {
+    !body.contains('\0') && !body.trim().is_empty() && body.chars().count() <= 4000
 }
