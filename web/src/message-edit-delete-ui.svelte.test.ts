@@ -1,7 +1,7 @@
 import { flushSync, mount, tick, unmount } from 'svelte'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { channel, fakeNetwork, ok, record, settle } from './adapter-test-helpers.svelte'
-import type { MessagePage, ReplyChainPage, Result } from './api'
+import type { Message, MessagePage, ReplyChainPage, Result } from './api'
 import { initialAnnouncementState, stepAnnouncements } from './announcements'
 import { getShortcutGroups } from './keymap-format'
 import { matchMessageRowShortcut } from './keymap-match'
@@ -871,7 +871,10 @@ describe('Edit and Delete UI components (#287)', () => {
   it('clears the formatting cache on deletion first learned through a Reaction ACK or replay', async () => {
     for (const source of ['ack', 'replay'] as const) {
       const net = fakeNetwork()
-      const message = { ...record(1, 'a'), body: 'cached before Reaction tombstone' }
+      const message = {
+        ...record(1, 'a'), body: 'cached before Reaction tombstone',
+        reactions_version: 1, reactions: [{ emoji: '👍', count: 1 }], my_reactions: [],
+      } satisfies Message
       net.pages.a = ok({
         as_of_seq: 1, observed_seq: 1, has_more: false,
         history_generation: HISTORY_GENERATION, messages: [message],
@@ -884,7 +887,7 @@ describe('Edit and Delete UI components (#287)', () => {
         net.lists[0].resolve(ok({ channels: [channel('a')], history_generation: HISTORY_GENERATION }))
         await session.sync.watch('a')
         await settle()
-        const cached = tokenizeMessageBody(message.body, [])
+        const cached = tokenizeMessageBody(message.body, message.mentions)
         const reaction = {
           history_generation: HISTORY_GENERATION, message_id: message.id,
           operation_id: 'reaction-op', emoji: '👍', present: true, reactions_version: 2, deleted: true,
@@ -904,11 +907,19 @@ describe('Edit and Delete UI components (#287)', () => {
           await settle()
         }
         expect(session.sync.messageKnownDeleted('a', message.id), source).toBe(true)
-        expect.soft(tokenizeMessageBody(message.body, []), source).not.toBe(cached)
+        expect(session.sync.get().channels.a.messages.find(m => m.id === message.id), source)
+          .toMatchObject({ body: message.body, deleted: false })
+        const recached = tokenizeMessageBody(message.body, message.mentions)
+        expect.soft(recached, source).not.toBe(cached)
+        expect(tokenizeMessageBody(message.body, message.mentions), source).toBe(recached)
 
         const unrelated = tokenizeMessageBody('unrelated after Reaction tombstone', [])
-        await session.sync.settleHistory('a', [{ ...message, version: 3, deleted: true, body: undefined }])
-        expect(tokenizeMessageBody('unrelated after Reaction tombstone', []), source).toBe(unrelated)
+        await session.sync.settleHistory('a', [{ ...record(1, 'a'), version: 3, deleted: true, body: undefined, mentions: undefined }])
+        const removed = session.sync.get().channels.a.messages.find(m => m.id === message.id)
+        expect(removed?.deleted, source).toBe(true)
+        expect(removed?.body, source).toBeUndefined()
+        expect.soft(tokenizeMessageBody(message.body, message.mentions), source).not.toBe(recached)
+        expect.soft(tokenizeMessageBody('unrelated after Reaction tombstone', []), source).not.toBe(unrelated)
       } finally {
         session.close()
       }
