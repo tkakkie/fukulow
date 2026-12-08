@@ -1,8 +1,7 @@
 import { completeCountFields } from './unread-counts'
 import { createActivityTarget, type Activity, type ActivityTarget, type Invalidation } from './activity'
 import * as api from './api'
-import { createDmList, type DmInput, type DmRequest } from './dm-list'
-import { DmFenceDecision as Decision } from './dm-fence-wasm'
+import { createDmList, DmFenceDecision as Decision, type DmInput, type DmRequest } from './dm-list'
 
 export type DmsApi = {
   list(query: api.DmListQuery, signal: AbortSignal): Promise<api.Result<api.DmList>>
@@ -16,13 +15,19 @@ export const dmsApi = (org: string): DmsApi => ({
 })
 const terminal = (r: api.Result<unknown>) => !r.ok && r.kind === 'http' && (api.isSessionEnded(r) || api.isOrganizationUnavailable(r))
 const retryable = (r: Exclude<api.Result<unknown>, { ok: true }>) => r.kind === 'network' || r.status === 429 || r.status >= 500
+// Fake clocks can fire fractional timer delays without rounding Date.now() to milliseconds.
+const nowMs = () => Math.floor(Date.now())
 const hasDmIdentity = (dm: api.DmDiscovery) =>
   typeof dm?.id === 'string' && typeof dm.peer?.id === 'string' && typeof dm.peer.active === 'boolean'
 const hasDmBaseline = (dm: Partial<api.Dm>) =>
   [dm.as_of_seq, dm.read_seq, dm.unread_count, dm.main_unread_count, dm.mention_unread_count]
     .every(value => value !== undefined && Number.isSafeInteger(value) && value >= 0)
 const validDmPage = (page: api.DmList | api.DmChanges, baselines: boolean) =>
-  Array.isArray(page?.dms) && page.dms.length <= 50 && page.dms.every(dm =>
+  Array.isArray(page?.dms) &&
+  (baselines
+    ? page.next_cursor === null || typeof page.next_cursor === 'string'
+    : typeof page.next_cursor === 'string' && 'caught_up' in page && typeof page.caught_up === 'boolean') &&
+  page.dms.length <= 50 && page.dms.every(dm =>
     hasDmIdentity(dm) && ((!baselines && !('as_of_seq' in dm)) || hasDmBaseline(dm))) && completeCountFields(page)
 export function dmError(r: Exclude<api.Result<unknown>, { ok: true }>): string {
   if (r.kind === 'http' && r.error === 'member_not_found') return 'このメンバーとのダイレクトメッセージは開けません。'
@@ -68,13 +73,14 @@ export function createDms(options: {
     return decision
   }
   function plan(delay = 200) {
-    const next = list.nextWake(Date.now())
-    if (next !== undefined) target.invalidate('notice', Math.max(delay, next - Date.now()))
+    const now = nowMs()
+    const next = list.nextWake(now)
+    if (next !== undefined) target.invalidate('notice', Math.max(delay, next - now))
   }
   const target = createActivityTarget<{ request: DmRequest; data: api.DmList | api.DmChanges } | null>({
     manualRetry: true, random, timeoutMs: options.timeoutMs,
     async load(signal) {
-      const [effect] = dispatch({ type: 'wake', now: Date.now() }).effects
+      const [effect] = dispatch({ type: 'wake', now: nowMs() }).effects
       active = effect?.type === 'request' ? effect.request : undefined
       if (!active) return { ok: true, data: null }
       const request = active
@@ -88,9 +94,12 @@ export function createDms(options: {
     accept(value) { if (value) dispatch({ type: 'result', ...value }) },
     error(result) {
       if (!active) return
-      const attempt = list.get().lanes[active.lane].attempt
-      const cap = Math.min(30_000, 1000 * 2 ** Math.min(attempt, 5))
-      dispatch({ type: 'failure', request: active, retryAt: Date.now() + Math.max(result.retryAfterMs ?? 0, cap / 2 + random() * cap / 2), terminal: !retryable(result), stop: terminal(result) })
+      const now = nowMs()
+      // Round retry hints up to the bridge's millisecond unit, and bound the resulting deadline.
+      const hint = Math.ceil(result.retryAfterMs ?? 0)
+      const after = Math.min(Math.max(0, hint || 0), Number.MAX_SAFE_INTEGER - now)
+      dispatch({ type: 'failure', request: active, now, after, draw: random(),
+        terminal: !retryable(result), stop: terminal(result) })
     },
     settled() { active = undefined; plan() },
   })
