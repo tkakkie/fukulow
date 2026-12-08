@@ -22,11 +22,17 @@ pub async fn validate_writer_metadata(pool: &PgPool) -> Result<(), &'static str>
     let mut connection = crate::database::acquire(pool)
         .await
         .map_err(|_| INCOMPATIBLE)?;
+    check_metadata(&mut connection).await
+}
+
+pub(in crate::messages) async fn check_metadata(
+    connection: &mut PgConnection,
+) -> Result<(), &'static str> {
     let (encoding, unicode, version): (String, String, i32) = sqlx::query_as(
         "SELECT pg_catalog.current_setting('server_encoding'), pg_catalog.unicode_version(),
                 pg_catalog.current_setting('server_version_num')::int",
     )
-    .fetch_one(&mut *connection)
+    .fetch_one(connection)
     .await
     .map_err(|_| INCOMPATIBLE)?;
     if !compatible(&encoding, &unicode, version) {

@@ -154,13 +154,13 @@ Check access before admission and again in the fresh read-only snapshot after th
 - **Past bodies are not kept.** No API, event, replay, Search or receipt returns one. After an Edit or Delete, the old text or its trace remains only in:
   - the SHA-256 of the original send, as long as the Message row, which is never removed. A database reader can test guesses of a short body against it;
   - the Mention set accepted at send, which readers of an edited Message still see;
-  - Search terms missed by the update, until the repair job;
+  - stale Search terms until operator repair;
   - the SHA-256 in an Edit receipt, until the purge after 7 days;
   - PostgreSQL dead rows and indexes until vacuumed and reused, and planner statistics until the next ANALYZE;
   - WAL until recycled, and any WAL archive or replica the operator keeps;
   - [backups](deployment.md#operations-backup-and-restore-198-c) taken before the change, until pruned. Restoring one brings the old text back, because later Edits and Deletes are not replayed;
   - copies clients already received.
-- **Before writes are enabled:** the Search-term verifier and repair job, measurement under pre-approved thresholds, and a separate approval.
+- **Before writes are enabled:** [verify and repair Search terms](deployment.md#search-term-maintenance), measure against pre-approved thresholds and obtain separate approval.
 
 #### Reactions (#629)
 
