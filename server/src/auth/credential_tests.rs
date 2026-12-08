@@ -52,11 +52,7 @@ fn app_with_entropy(
                                 }
                             }
                             if fail {
-                                Err(ApiError(
-                                    StatusCode::INTERNAL_SERVER_ERROR,
-                                    "internal error",
-                                    None,
-                                ))
+                                Err(ApiError::internal())
                             } else {
                                 Ok(())
                             }

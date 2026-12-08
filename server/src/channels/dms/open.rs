@@ -79,7 +79,7 @@ pub(crate) async fn open(
     members
         .iter()
         .find(|m| m.id == input.member_id && m.active)
-        .ok_or(ApiError(StatusCode::NOT_FOUND, "member_not_found", None))?;
+        .ok_or_else(ApiError::member_not_found)?;
     let channel = existing.unwrap_or_else(Uuid::new_v4);
     let lifetimes: Vec<_> = members
         .iter()

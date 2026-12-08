@@ -40,6 +40,10 @@ impl ApiError {
         )
     }
 
+    pub(crate) fn is_organization_unavailable(&self) -> bool {
+        self.2 == Some(ApiErrorDetail::OrganizationUnavailable)
+    }
+
     pub(crate) fn channel_not_found() -> Self {
         Self(
             StatusCode::NOT_FOUND,
@@ -78,6 +82,10 @@ impl ApiError {
 
     pub(crate) fn member_not_found() -> Self {
         Self(StatusCode::NOT_FOUND, "member_not_found", None)
+    }
+
+    pub(crate) fn internal() -> Self {
+        Self(StatusCode::INTERNAL_SERVER_ERROR, "internal error", None)
     }
 
     pub(crate) fn lock_contention() -> Self {
@@ -157,7 +165,7 @@ impl From<crate::database::InternalError> for ApiError {
             return Self::from(error);
         }
         crate::report_internal_failure(&error);
-        Self(StatusCode::INTERNAL_SERVER_ERROR, "internal error", None)
+        Self::internal()
     }
 }
 

@@ -114,19 +114,9 @@ pub async fn native_sign_in(
     headers: HeaderMap,
     ApiJson(input): ApiJson<SignInRequest>,
 ) -> Result<Response, ApiError> {
-    sign_in_with_workers(state, peer, headers, input, &PASSWORD_WORKERS)
+    sign_in_with_entropy(state, peer, headers, input, &PASSWORD_WORKERS, fill_random)
         .await
         .map(IntoResponse::into_response)
-}
-
-async fn sign_in_with_workers(
-    state: AppState,
-    peer: ConnectInfo<std::net::SocketAddr>,
-    headers: HeaderMap,
-    input: SignInRequest,
-    workers: &'static PasswordWorkers,
-) -> Result<NativeSessionResponse, ApiError> {
-    sign_in_with_entropy(state, peer, headers, input, workers, fill_random).await
 }
 
 pub(super) async fn sign_in_with_entropy(

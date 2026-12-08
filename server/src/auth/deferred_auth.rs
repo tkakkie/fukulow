@@ -5,7 +5,7 @@ use axum::{
 
 use crate::AppState;
 
-use super::{AccountAuth, ApiError, ApiErrorDetail, Auth, organization_auth::AuthPool};
+use super::{AccountAuth, ApiError, Auth, organization_auth::AuthPool};
 
 /// Authenticate before reading the body, deferring only Organization loss so
 /// handlers can give input validation precedence over that authorization denial.
@@ -37,9 +37,7 @@ impl DeferredOrganizationAuth {
     pub(super) fn from_auth_result(result: Result<Auth, ApiError>) -> Result<Self, ApiError> {
         match result {
             Ok(auth) => Ok(Self(Some(auth))),
-            Err(error) if error.2 == Some(ApiErrorDetail::OrganizationUnavailable) => {
-                Ok(Self(None))
-            }
+            Err(error) if error.is_organization_unavailable() => Ok(Self(None)),
             Err(error) => Err(error),
         }
     }

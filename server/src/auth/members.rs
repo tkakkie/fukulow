@@ -162,7 +162,7 @@ pub async fn change_role<G: RoleChangeGuard + Send + 'static>(
         let notice = if previous != input.role { state.session_changes.capture_activity(tx, org, id, ChangeScope::Role).await? } else { None };
         let row = sqlx::query_as::<_,(Uuid,String,Role)>("UPDATE users SET role=$3 WHERE organization_id=$1 AND id=$2 AND deactivated_at IS NULL RETURNING id,name,role")
             .bind(org).bind(id).bind(input.role).fetch_optional(&mut *tx).await.map_err(member_write_error)?
-            .ok_or(ApiError(StatusCode::NOT_FOUND,"member_not_found",None))?;
+            .ok_or_else(ApiError::member_not_found)?;
         Ok::<_, ApiError>((row, notice))
     }).await?;
     if let Some(notice) = notice.as_mut() { notice.retire(); }
