@@ -17,7 +17,7 @@ async fn missing_and_foreign_section_deletes_leave_other_writes_unblocked(pool: 
         let token = member(&f.pools.admin, f.owner.org, actor, role).await;
         for (id, next_role) in [(Uuid::new_v4(), "guest"), (foreign, "member")] {
             let mut blocker = f.pools.admin.begin().await.unwrap();
-            auth::members::active_target(&mut blocker, f.owner.org, actor)
+            auth::member_queries::active_target(&mut blocker, f.owner.org, actor)
                 .await
                 .unwrap()
                 .unwrap();

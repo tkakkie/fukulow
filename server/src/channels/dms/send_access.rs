@@ -70,8 +70,8 @@ pub(super) async fn lock_members_and_grants(
     sender: (Uuid, i64),
     channel: Uuid,
     ids: &[Uuid],
-) -> Result<(Vec<auth::members::Participant>, Vec<Grant>), SendError> {
-    let members = auth::members::participants(connection, org, ids, true).await?;
+) -> Result<(Vec<auth::member_queries::Participant>, Vec<Grant>), SendError> {
+    let members = auth::member_queries::participants(connection, org, ids, true).await?;
     let actor = members
         .iter()
         .find(|m| m.id == sender.0 && m.active && m.membership_revision == sender.1)
@@ -88,7 +88,7 @@ pub(super) async fn lock_members_and_grants(
 }
 
 pub(super) fn require_peer(
-    peer: Option<&auth::members::Participant>,
+    peer: Option<&auth::member_queries::Participant>,
     grants: &[Grant],
 ) -> Result<(), ApiError> {
     let peer = peer.ok_or_else(ApiError::dm_peer_deactivated)?;
@@ -113,7 +113,7 @@ pub(crate) async fn eligible_peer(
         .map(|g| g.0)
         .filter(|id| *id != sender)
         .collect::<Vec<_>>();
-    let peers = auth::members::participants(connection, org, &ids, false).await?;
+    let peers = auth::member_queries::participants(connection, org, &ids, false).await?;
     require_peer(peers.first().filter(|p| p.active), grants)?;
     Ok(())
 }

@@ -31,7 +31,7 @@ pub(crate) async fn search_scopes(
     let sql = format!(
         "SELECT c.id, c.kind FROM ({}) u LEFT JOIN channels c ON c.organization_id=$1 \
          AND {filter_sql}({})",
-        auth::current_member_sql(false),
+        auth::member_queries::current_member_sql(false),
         visible_channel_sql(),
     );
     let query = sqlx::query_as(&sql)
@@ -102,7 +102,7 @@ pub(crate) fn visible_archive_sql() -> String {
         "SELECT (SELECT c.archived_at IS NOT NULL FROM channels c \
          WHERE c.organization_id=$1 AND c.id=$4 AND ({})) AS archived FROM ({}) u",
         visible_channel_sql(),
-        auth::current_member_sql(false),
+        auth::member_queries::current_member_sql(false),
     )
 }
 
@@ -175,7 +175,7 @@ async fn member_visibility<'e, E: sqlx::PgExecutor<'e>>(
 pub(crate) fn member_visibility_sql(lock: bool) -> String {
     format!(
         "SELECT visible FROM ({}) visibility",
-        visibility_sql(&auth::current_member_sql(lock), "$4")
+        visibility_sql(&auth::member_queries::current_member_sql(lock), "$4")
     )
 }
 
@@ -185,7 +185,7 @@ pub(super) fn visible_members_sql() -> String {
         "SELECT v.id, v.membership_revision FROM ({}) v \
          JOIN UNNEST($3::uuid[], $4::bigint[]) candidate(id, revision) \
          ON v.id = candidate.id AND v.membership_revision = candidate.revision WHERE v.visible",
-        visibility_sql(&auth::candidate_members_sql(), "$2")
+        visibility_sql(&auth::member_queries::candidate_members_sql(), "$2")
     )
 }
 
@@ -253,7 +253,7 @@ pub(super) fn member_access_sql() -> String {
         "SELECT v.id,v.membership_revision,v.visible FROM UNNEST($3::uuid[], $4::bigint[]) candidate(id,revision) \
          CROSS JOIN LATERAL ({} OFFSET 0) v",
         visibility_sql(
-            &auth::candidate_member_sql("candidate.id", "candidate.revision"),
+            &auth::member_queries::candidate_member_sql("candidate.id", "candidate.revision"),
             "$2"
         )
     )
@@ -264,6 +264,6 @@ pub(super) fn member_access_sql() -> String {
 pub(super) fn member_access_in_sql() -> String {
     format!(
         "SELECT v.id,v.membership_revision,v.visible FROM ({}) v JOIN UNNEST($3::uuid[], $4::bigint[]) candidate(id,revision) ON v.id=candidate.id AND v.membership_revision=candidate.revision",
-        visibility_sql(&auth::candidate_members_sql(), "$2")
+        visibility_sql(&auth::member_queries::candidate_members_sql(), "$2")
     )
 }

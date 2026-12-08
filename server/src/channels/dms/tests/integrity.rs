@@ -155,7 +155,7 @@ async fn lost_caller_revision_never_borrows_reactivated_authority_or_canonical_b
                 &f.pools.app,
                 f.org,
                 async |tx: &mut PgConnection| {
-                    auth::members::require_current(tx, &captured).await?;
+                    auth::member_queries::require_current(tx, &captured).await?;
                     discovery::page(tx, &captured, &f.state.setup_token, lane, Cursor::default())
                         .await
                 },

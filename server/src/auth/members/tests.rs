@@ -6,7 +6,7 @@ use uuid::Uuid;
 async fn receipt_maintenance_enumerator_is_bounded_ids_only_and_restricted(pool: PgPool) {
     let pools = TestPools::new(pool).await;
     let list = async |after| {
-        super::receipt_discovery_organizations(&pools.app, after)
+        super::organizations::receipt_discovery_organizations(&pools.app, after)
             .await
             .unwrap()
     };
@@ -63,7 +63,7 @@ async fn receipt_maintenance_enumerator_is_bounded_ids_only_and_restricted(pool:
         .unwrap();
     let error = tokio::time::timeout(
         std::time::Duration::from_secs(5),
-        super::receipt_discovery_organizations(&pools.app, None),
+        super::organizations::receipt_discovery_organizations(&pools.app, None),
     )
     .await
     .unwrap()

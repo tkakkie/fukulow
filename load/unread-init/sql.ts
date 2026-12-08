@@ -44,11 +44,19 @@ export const countSource = 'messages/unread/counts.rs';
 // Use current production count SQL verbatim: this also measures Mention counts.
 export function countSql(source = serverSource){const sql=/const LIST_COUNTS_SQL: &str = r#"([\s\S]*?)"#;/.exec(source(countSource))?.[1];if(!sql)throw new Error('counts source drift');return sql;}
 
+// Paired measurements read the paths in their pinned commits.
 export const projectionSources = [
   'messages/topics/projection.rs',
   'messages/mentions.rs',
   'auth/members.rs',
   'auth/history.rs',
+] as const;
+
+export const liveProjectionSources = [
+  projectionSources[0],
+  projectionSources[1],
+  'auth/member_queries.rs',
+  'auth/organizations.rs',
 ] as const;
 
 function interpolateSql(template: string, source: string, substitutions: [string, string[]][]): string {
@@ -64,16 +72,19 @@ function interpolateSql(template: string, source: string, substitutions: [string
   return template;
 }
 
-function wrapMentionPage(page: string, order: string, source: typeof serverSource): string {
-  const [, mentionsFile, membersFile, historyFile] = projectionSources;
-  const template = /^pub\(super\) fn page_sql\(page: &str, order: &str\) -> String \{\s*format!\(\s*"((?:[^"\\]|\\[\s\S])*)",\s*crate::auth::history::GENERATION_SQL,\s*crate::auth::members::RETAINED_IDENTITIES_SQL\s*\)\s*\}/m.exec(source(mentionsFile))?.[1];
-  if (!template) throw new Error(`${mentionsFile} source drift: expected mentions::page_sql format and arguments`);
+function wrapMentionPage(page: string, order: string, source: typeof serverSource,
+                         sources: typeof projectionSources | typeof liveProjectionSources): string {
+  const [, mentionsFile, membersFile, historyFile] = sources;
+  const template = /^pub\(super\) fn page_sql\(page: &str, order: &str\) -> String \{\s*format!\(\s*"((?:[^"\\]|\\[\s\S])*)",\s*crate::auth::(history|organizations)::GENERATION_SQL,\s*crate::auth::(members|member_queries)::RETAINED_IDENTITIES_SQL\s*\)\s*\}/m.exec(source(mentionsFile));
+  if (!template || `auth/${template[2]}.rs` !== historyFile || `auth/${template[3]}.rs` !== membersFile) {
+    throw new Error(`${mentionsFile} source drift: expected mentions::page_sql format and arguments`);
+  }
   const identities = /const RETAINED_IDENTITIES_SQL: &str =\s*"([^"\\]+)";/.exec(source(membersFile))?.[1];
   if (!identities) throw new Error(`${membersFile} source drift: expected RETAINED_IDENTITIES_SQL literal`);
   const generation = /const GENERATION_SQL: &str =\s*"([^"\\]+)";/.exec(source(historyFile))?.[1];
   if (!generation) throw new Error(`${historyFile} source drift: expected GENERATION_SQL literal`);
   // Rust removes the newline and leading whitespace after each continuation.
-  const sql = JSON.parse('"' + template.replace(/\\\r?\n\s*/g, '') + '"') as string;
+  const sql = JSON.parse('"' + template[1].replace(/\\\r?\n\s*/g, '') + '"') as string;
   return interpolateSql(sql, mentionsFile, [
     ['{}', [generation, identities]],
     ['{page}', [page]],
@@ -81,8 +92,10 @@ function wrapMentionPage(page: string, order: string, source: typeof serverSourc
   ]);
 }
 
-export function projectionSql(readSource = serverSource): string {
-  const [file] = projectionSources;
+export function projectionSql(readPinnedSource?: typeof serverSource): string {
+  const sources = readPinnedSource ? projectionSources : liveProjectionSources;
+  const [file] = sources;
+  const readSource = readPinnedSource ?? serverSource;
   const source = readSource(file);
   const projection = /^pub\(in crate::messages\) fn page_sql\(\) -> String \{\s*page_sql_in_direction\(false\)\s*\}\s*pub\(in crate::messages\) fn page_sql_in_direction\(newer: bool\) -> String \{\n([\s\S]*?)\n\}/m.exec(source)?.[1];
   const format = /^([\s\S]*?)    let sql = format!\(\s*r#"([\s\S]*?)"#,([\s\S]*)$/.exec(projection ?? '');
@@ -122,7 +135,7 @@ export function projectionSql(readSource = serverSource): string {
     ['{positioned_range}', [range('last_seq')]],
     ['{order}', [order, order, order, order]],
   ]);
-  return wrapMentionPage(page, `p.last_seq ${order}`, readSource);
+  return wrapMentionPage(page, `p.last_seq ${order}`, readSource, sources);
 }
 function inheritTopicOrdinals(sql: string, topic: string, position: string, anchor: string) {
   const ordinals = 'COALESCE(tr.read_ordinal, 0) AS read_ordinal,\n        COALESCE(tr.read_own_ordinal, 0) AS read_own_ordinal';

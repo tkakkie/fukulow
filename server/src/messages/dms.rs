@@ -50,7 +50,7 @@ async fn baselines(
     identities: Vec<DmDiscovery>,
 ) -> Result<Vec<Dm>, ApiError> {
     let history_generation =
-        auth::history::generation(tx, auth.identity.organization.organization_id).await?;
+        auth::organizations::generation(tx, auth.identity.organization.organization_id).await?;
     let ids = identities.iter().map(|d| d.id).collect::<Vec<_>>();
     let mut counts =
         unread::list_counts(tx, auth, &ids, unread::MissingPositionLog::Suppress).await?;
@@ -155,7 +155,7 @@ pub async fn list(
         &state.pool,
         auth.identity.organization.organization_id,
         async |tx: &mut PgConnection| {
-            auth::members::require_current(tx, &auth).await?;
+            auth::member_queries::require_current(tx, &auth).await?;
             let Query(query) = query.map_err(|_| ApiError::bad_request())?;
             let mut token = None;
             let mut generation = None;

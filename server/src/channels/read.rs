@@ -85,7 +85,7 @@ pub(super) async fn visible_channel_rows<'e, E: sqlx::PgExecutor<'e>>(
          {ARCHIVED} AS archived FROM ({}) u \
          LEFT JOIN channels c ON c.organization_id = $1 AND ({filter}) AND ({visible}) \
          WHERE u.id = $2 AND u.membership_revision = $3 {order}",
-        auth::ACTIVE_MEMBERS_SQL
+        auth::member_queries::ACTIVE_MEMBERS_SQL
     );
     let query = sqlx::query_as(&sql)
         .bind(auth.identity.organization.organization_id)
@@ -178,7 +178,7 @@ fn timeline_channel_sql(columns: &str, by_id: bool) -> String {
     format!(
         "SELECT {columns} FROM ({}) u LEFT JOIN channels c ON c.organization_id=$1 \
          AND ({filter}) AND ({}) {order} LIMIT 1",
-        auth::current_member_sql(false),
+        auth::member_queries::current_member_sql(false),
         visible_channel_sql(),
     )
 }

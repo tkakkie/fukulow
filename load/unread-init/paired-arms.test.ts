@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { grantsFile, readSources, resolveArm, visibilityFile } from './paired-arms.ts';
+import { pairedArmCommits } from './paired-pins.ts';
 import { countSource, projectionSources } from './sql.ts';
 
 function armRepo(t: TestContext) {
@@ -123,7 +124,9 @@ for (const [changed, from, to, query] of changes) {
     write('deploy/db-roles.sql', '-- shared roles\n');
     write('load/compose.yml', readFileSync(new URL('../compose.yml', import.meta.url)));
     mkdirSync(join(repo, 'load/unread-init'), { recursive: true });
-    for (const file of readSources) write(file, readFileSync(new URL(`../../${file}`, import.meta.url)));
+    for (const file of readSources) {
+      write(file, execFileSync('git', ['show', `${pairedArmCommits.eager}:${file}`], { cwd: new URL('../../', import.meta.url) }));
+    }
     const eager = snapshot();
     const source = readFileSync(join(repo, changed), 'utf8');
     assert.ok(source.includes(from), `${changed} no longer contains ${from}`);

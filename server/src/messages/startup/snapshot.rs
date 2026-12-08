@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 use crate::{
     AppState,
-    auth::{self, Auth, members::display_identities},
+    auth::{self, Auth, member_queries::display_identities},
     channels, database,
 };
 

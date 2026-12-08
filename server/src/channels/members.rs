@@ -61,7 +61,7 @@ pub async fn list(
         dms::reject_membership(tx,auth.identity.organization.organization_id,channel).await?;
         let sql = format!(
             "SELECT u.id,u.name,u.role,cm.manager FROM channel_members cm JOIN ({}) u ON u.organization_id=cm.organization_id AND u.id=cm.member_id AND u.membership_revision=cm.membership_revision WHERE cm.organization_id=$1 AND cm.channel_id=$2 ORDER BY u.name,u.id",
-            auth::members::ACTIVE_SCOPED_MEMBERS_SQL
+            auth::member_queries::ACTIVE_SCOPED_MEMBERS_SQL
         );
         let rows: Vec<(Uuid, String, Role, bool)> = sqlx::query_as(&sql)
             .bind(auth.identity.organization.organization_id)
@@ -279,17 +279,18 @@ async fn mutate_body(
     // permit Organization/Channel NO KEY UPDATE, so cannot invert that order.
     // Mark-read releases #135 before Member/grant/position locks; neither path
     // waits back on a mutation's earlier locks.
-    auth::members::lock_organization(&mut *tx, org).await?;
+    auth::organizations::lock_organization(&mut *tx, org).await?;
     let (public, is_dm): (bool, bool) = sqlx::query_as("SELECT COALESCE(visibility='public',false),kind='dm' FROM channels WHERE organization_id=$1 AND id=$2 FOR NO KEY UPDATE")
             .bind(org).bind(channel).fetch_optional(&mut *tx).await?.ok_or_else(ApiError::channel_not_found)?;
-    let actor = auth::members::current_actor(&mut *tx, auth, Action::ReadOrganization).await?;
+    let actor =
+        auth::member_queries::current_actor(&mut *tx, auth, Action::ReadOrganization).await?;
     if is_dm {
         require_visible(tx, auth, channel, true).await?;
         return Err(dms::membership_fixed());
     }
     // Lock every Member before grants. Defer a missing target's error until the
     // actor has passed authorization, so target validation discloses no access.
-    let target_member = auth::members::active_target(&mut *tx, org, target).await?;
+    let target_member = auth::member_queries::active_target(&mut *tx, org, target).await?;
     // A retained stale self grant proves prior access and may be cleaned up. An
     // absent grant is retryable only while visible: otherwise 204 reveals private
     // Channel existence, so it must match a nonexistent Channel (404).

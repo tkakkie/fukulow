@@ -7,8 +7,8 @@ use super::no_store_json;
 use crate::{
     AppState,
     auth::{
-        ApiError, ApiJson, Auth, ErrorBody,
-        members::{DisplayIdentity, display_identities},
+        ApiError, ApiJson, Auth, ErrorBody, member_queries::display_identities,
+        members::DisplayIdentity,
     },
     channels,
 };

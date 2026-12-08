@@ -6,6 +6,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { grantsFile, pinnedReads, readSources, resolveArm } from './paired-arms.ts';
+import { pairedArmCommits } from './paired-pins.ts';
 import { armOrder, channels, fullMembers, fullTopics, decisionAlpha, lookSchedule, oracleDifferences, pairedEstimate } from './paired-rules.ts';
 import { evaluatePoint, evaluateRun, medianBounds, readGate, splitSenderWaits, writeGate, type Trial, type TrialPair } from './paired-gates.ts';
 import { pairedSummary } from './paired-summary.ts';
@@ -18,7 +19,7 @@ import { pointFrontier, trialEvidence } from './fixtures/trial-evidence.ts';
 test('revision arm materializes and hashes all tracked migrations, grants and read sources', () => {
   const repo = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim();
   const git = (...args: string[]) => execFileSync('git', args, { cwd: repo });
-  const commit = git('rev-parse', 'HEAD').toString().trim();
+  const commit = pairedArmCommits.eager;
   const tmp = mkdtempSync(join(tmpdir(), 'unread-arm-test-'));
   try {
     const pin = resolveArm(repo, commit.slice(0, 12), tmp);

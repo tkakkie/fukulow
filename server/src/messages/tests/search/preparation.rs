@@ -85,7 +85,7 @@ async fn search_preparation_rechecks_history_generation_after_rotation(pool: PgP
     let key = Uuid::new_v4();
     let value = input(key, "expiredneedle");
     let before =
-        crate::auth::history::generation(&mut f.pools.admin.acquire().await.unwrap(), f.org)
+        crate::auth::organizations::generation(&mut f.pools.admin.acquire().await.unwrap(), f.org)
             .await
             .unwrap();
     let mut stale = value.clone();

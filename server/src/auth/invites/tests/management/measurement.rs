@@ -94,8 +94,8 @@ async fn scan(
 ) {
     let org = auth.identity.organization.organization_id;
     crate::database::organization(pool, org, async |tx: &mut sqlx::PgConnection| {
-        members::lock_organization(tx, org).await?;
-        members::current_actor(tx, &auth, Action::Invite(Role::Member)).await?;
+        organizations::lock_organization(tx, org).await?;
+        member_queries::current_actor(tx, &auth, Action::Invite(Role::Member)).await?;
         if let Some(started) = started {
             let _ = started.send(());
         }

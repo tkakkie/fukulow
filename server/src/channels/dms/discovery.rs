@@ -49,7 +49,7 @@ pub async fn changes(
         &state.pool,
         auth.identity.organization.organization_id,
         async |tx: &mut PgConnection| {
-            auth::members::require_current(tx, &auth).await?;
+            auth::member_queries::require_current(tx, &auth).await?;
             let Query(query) = query.map_err(|_| ApiError::bad_request())?;
             let mut lane = None;
             let mut token = None;
