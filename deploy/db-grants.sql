@@ -70,5 +70,8 @@ BEGIN
         IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='messages' AND column_name='reactions_version') THEN
             GRANT UPDATE (reactions_version) ON public.messages TO fukulow_app;
         END IF;
+        IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='messages' AND column_name='edited_at') THEN
+            GRANT UPDATE (edited_at) ON public.messages TO fukulow_app;
+        END IF;
     END IF;
 END $$;

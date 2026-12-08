@@ -24,17 +24,29 @@ pub(crate) struct ChannelEvent {
 #[derive(Clone, Debug, serde::Serialize)]
 #[serde(untagged)]
 pub(super) enum Payload {
-    Create(Message),
+    State(MessageState),
     Move(MessageMoveEvent),
     Reaction(MessageReactionEvent),
 }
 
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(transparent)]
+pub(super) struct MessageState {
+    #[serde(skip)]
+    pub kind: MessageStateKind,
+    pub message: Message,
+}
+
 impl ChannelEvent {
     pub fn create(message: Message) -> Self {
+        Self::message_state(message.created_seq, MessageStateKind::Create, message)
+    }
+
+    fn message_state(seq: i64, kind: MessageStateKind, message: Message) -> Self {
         Self {
-            seq: message.created_seq,
+            seq,
             channel_id: message.channel_id,
-            payload: Payload::Create(message),
+            payload: Payload::State(MessageState { kind, message }),
         }
     }
 
@@ -56,9 +68,9 @@ impl ChannelEvent {
 
     pub(crate) fn into_wire(self) -> ServerEvent {
         match self.payload {
-            Payload::Create(message) => ServerEvent::Message {
+            Payload::State(MessageState { kind, message }) => ServerEvent::Message {
                 seq: self.seq,
-                kind: MessageStateKind::Create,
+                kind,
                 message,
             },
             Payload::Move(event) => ServerEvent::Move(event),
@@ -68,7 +80,11 @@ impl ChannelEvent {
 
     #[cfg(test)]
     pub(crate) fn message(&self) -> &Message {
-        let Payload::Create(message) = &self.payload else {
+        let Payload::State(MessageState {
+            kind: MessageStateKind::Create,
+            message,
+        }) = &self.payload
+        else {
             panic!("expected a Create event");
         };
         message
@@ -207,21 +223,25 @@ fn page_sql(channel: usize, authorized: bool) -> String {
         )
         SELECT l.event_seq,l.duplicate,l.kind,l.message_id,l.source_topic_id,l.destination_topic_id,l.operation_id,
             l.actor_member_id,l.emoji,l.present,l.channel_id AS log_channel_id,
-            m.reactions_version AS creation_reactions_version,{message_columns},
+            m.reactions_version AS state_reactions_version,{message_columns},
             s.reactions_version AS current_reactions_version, s.deleted AS reaction_deleted,
             CASE WHEN l.kind='reaction' THEN s.reactions
-                 WHEN m.reactions_version > 0 AND NOT m.deleted THEN COALESCE(s.reactions, {creation_counts})
+                 WHEN m.reactions_version > 0 AND NOT m.deleted THEN COALESCE(s.reactions, {state_counts})
             END AS reactions
         FROM log_page l LEFT JOIN LATERAL (
             SELECT * FROM messages
             WHERE organization_id=l.organization_id AND channel_id=l.channel_id AND seq=l.event_seq AND l.kind='create'
+            UNION ALL
+            SELECT * FROM messages mutation_message
+            WHERE organization_id=l.organization_id AND channel_id=l.channel_id AND id=l.message_id
+                AND l.kind IN ('edit','delete')
             OFFSET 0
         ) m ON true
-        LEFT JOIN reaction_states s ON s.id=CASE l.kind WHEN 'reaction' THEN l.message_id WHEN 'create' THEN m.id END
+        LEFT JOIN reaction_states s ON s.id=CASE WHEN l.kind='reaction' THEN l.message_id ELSE m.id END
         ORDER BY l.event_seq"#,
         message_columns = REPLAY_MESSAGE_COLUMNS.as_str(),
         reaction_counts = super::reactions::read::replay_counts_sql("t.id"),
-        creation_counts = super::reactions::read::replay_counts_sql("m.id"),
+        state_counts = super::reactions::read::replay_counts_sql("m.id"),
     )
 }
 
@@ -247,18 +267,9 @@ pub(super) fn hydrate(
             return Err(crate::database::InternalError::Invariant);
         }
         let event = match row.try_get::<&str, _>("kind")? {
-            "create" if row.try_get::<Option<i64>, _>("seq")? == Some(position) => {
-                let mut message = message_from_row(&row)?;
-                if !message.deleted {
-                    let version = row.try_get("creation_reactions_version")?;
-                    if version > 0 {
-                        message.reactions_version = Some(version);
-                        message.reactions =
-                            Some(row.try_get::<sqlx::types::Json<_>, _>("reactions")?.0);
-                    }
-                }
-                ChannelEvent::create(message)
-            }
+            "create" => hydrate_message(&row, position, MessageStateKind::Create)?,
+            "edit" => hydrate_message(&row, position, MessageStateKind::Edit)?,
+            "delete" => hydrate_message(&row, position, MessageStateKind::Delete)?,
             "move" => ChannelEvent::moved(MessageMoveEvent {
                 event_type: fukulow_api::MessageEventType::Message,
                 kind: fukulow_api::MoveEventKind::Move,
@@ -281,6 +292,35 @@ pub(super) fn hydrate(
         return Err(crate::database::InternalError::Invariant);
     }
     Ok(messages)
+}
+
+fn hydrate_message(
+    row: &PgRow,
+    position: i64,
+    kind: MessageStateKind,
+) -> Result<ChannelEvent, crate::database::InternalError> {
+    let seq: Option<i64> = row.try_get("seq")?;
+    let valid = match kind {
+        MessageStateKind::Create => seq == Some(position),
+        MessageStateKind::Edit | MessageStateKind::Delete => {
+            seq.is_some_and(|seq| seq < position)
+                && row.try_get::<i64, _>("version")? >= position
+                && (!matches!(kind, MessageStateKind::Delete)
+                    || row.try_get::<bool, _>("deleted")?)
+        }
+    };
+    if !valid {
+        return Err(crate::database::InternalError::Invariant);
+    }
+    let mut message = message_from_row(row)?;
+    if !message.deleted {
+        let version = row.try_get("state_reactions_version")?;
+        if version > 0 {
+            message.reactions_version = Some(version);
+            message.reactions = Some(row.try_get::<sqlx::types::Json<_>, _>("reactions")?.0);
+        }
+    }
+    Ok(ChannelEvent::message_state(position, kind, message))
 }
 
 fn hydrate_reaction(

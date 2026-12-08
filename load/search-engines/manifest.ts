@@ -44,7 +44,8 @@ export const smokeLabel = 'SMOKE / NON-EVALUATION';
 // B1 v14 freezes the #620 deploy grants with v13's schema and conditions.
 // B1 v15 records the #1278 grants with the same schema and conditions.
 // B1 v16 records the #629 grants with the same schema and conditions.
-export const manifestFile = 'load/search-engines/manifest-b1-v16.json';
+// B1 v17 records the #287 grants with the same schema and conditions.
+export const manifestFile = 'load/search-engines/manifest-b1-v17.json';
 const migrationPrefix = 'server/migrations/';
 type SourceHash = {path:string;sha256:string};
 const frozenMigrations = (sources: SourceHash[]) => sources.filter(source=>source.path.startsWith(migrationPrefix));
@@ -78,7 +79,7 @@ export function snapshot() {
     ...qualityMigrations(),
     'load/search-engines/Dockerfile','deploy/db-grants.sql','deploy/db-roles.sql','deploy/db-role-settings.sql'].sort();
   const data = corpus();
-  return {version:16,date:'2026-12-05',generator:{version:1,seed,clock:new Date(epoch).toISOString()},
+  return {version:17,date:'2026-12-08',generator:{version:1,seed,clock:new Date(epoch).toISOString()},
     node:readSource('.node-version').trim(),
     sourceHashes:files.map(path=>({path,sha256:hash(readSource(path))})),
     quality:{querySet:qualityQueries.map(({gold,...q})=>({...q,relevantKeys:gold.map(id=>data.find(m=>m.id===id)?.key)})),

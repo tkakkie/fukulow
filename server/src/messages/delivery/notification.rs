@@ -100,7 +100,7 @@ impl Notification {
         let delivery = self.delivery.clone();
         #[cfg(test)]
         let publication_key = match &event.payload {
-            log::Payload::Create(message) => message.client_message_id,
+            log::Payload::State(state) => state.message.client_message_id,
             log::Payload::Move(event) => event.operation_id,
             log::Payload::Reaction(event) => event.operation_id,
         };

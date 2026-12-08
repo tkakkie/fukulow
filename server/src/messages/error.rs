@@ -31,6 +31,7 @@ pub enum MessageError {
     ReactionThrottled(u64),
     ReactionLimiterUnavailable,
     ReactionWritesDisabled,
+    MessageWritesDisabled,
     VersionConflict,
     OperationConflict,
     ChainTooLarge,
@@ -84,6 +85,7 @@ impl MessageError {
             Self::ReactionThrottled(seconds) => Self::ReactionThrottled(*seconds),
             Self::ReactionLimiterUnavailable => Self::ReactionLimiterUnavailable,
             Self::ReactionWritesDisabled => Self::ReactionWritesDisabled,
+            Self::MessageWritesDisabled => Self::MessageWritesDisabled,
             Self::VersionConflict => Self::VersionConflict,
             Self::OperationConflict => Self::OperationConflict,
             Self::ChainTooLarge => Self::ChainTooLarge,
@@ -156,6 +158,9 @@ impl IntoResponse for MessageError {
             }
             Self::ReactionWritesDisabled => {
                 (StatusCode::SERVICE_UNAVAILABLE, "reaction_writes_disabled")
+            }
+            Self::MessageWritesDisabled => {
+                (StatusCode::SERVICE_UNAVAILABLE, "message_writes_disabled")
             }
             Self::OperationConflict => (StatusCode::CONFLICT, "operation_conflict"),
             Self::ChainTooLarge => (StatusCode::CONFLICT, "chain_too_large"),

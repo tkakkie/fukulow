@@ -182,6 +182,7 @@ fn message_delta_matches_populated_message_and_tombstone() -> serde_json::Result
         sender: Uuid::from_u128(6),
         deleted: false,
         body: Some("Message body".into()),
+        edited_at: Some("2026-12-08T03:04:05.123456Z".into()),
         topic_id: Some(Uuid::from_u128(7)),
         reply_to: Some(Uuid::from_u128(8)),
         reply_root_id: Some(Uuid::from_u128(9)),

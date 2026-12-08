@@ -25,6 +25,7 @@ fn committed_message(channel: Uuid) -> Message {
         sender: Uuid::new_v4(),
         body: Some("committed".into()),
         created_at: "now".into(),
+        edited_at: None,
         topic_id: None,
         reply_to: None,
         reply_root_id: None,

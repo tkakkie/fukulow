@@ -32,6 +32,7 @@ fn message(channel: Uuid, seq: i64) -> Message {
         sender: MEMBER,
         body: Some(format!("Message {seq}")),
         created_at: "2026-01-01T00:00:00Z".into(),
+        edited_at: None,
         topic_id: None,
         reply_to: None,
         reply_root_id: None,

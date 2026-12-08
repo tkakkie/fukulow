@@ -88,7 +88,7 @@ Web opens one chain per watched Channel from a confirmed Message, using the same
 
 **Reply counts (#409).** Batch 1–100 ids before deduplication, returning rows sorted by requested id. Visible roots or descendants share a full live descendant total (excluding root), even if the root body is absent. Omit unknown, foreign-Channel and foreign-Organization ids identically. Apply history's public/private/DM/Guest access rules (including no Owner/Admin private or DM bypass). Session auth precedes 400 input errors, then 404 Organization/Channel denials, then watermark admission (503 with Retry-After). Responses are no-store and change no state, positions or cursor.
 
-Check access before admission and again in the fresh read-only snapshot after the #135 barrier captures W. Both anchors and aggregate Replies are bounded by W. Aggregate once per distinct root using the chain index, independent of pages/Topic/root body. A root tombstone keeps its identity/root metadata and live Reply count. Whole-chain Move preserves root and total. #287 owns Delete and its client reconciliation. Formal p95 verification remains open.
+Check access before admission and again in the fresh read-only snapshot after the #135 barrier captures W. Both anchors and aggregate Replies are bounded by W. Aggregate once per distinct root using the chain index, independent of pages/Topic/root body. A root tombstone keeps its identity/root metadata and live Reply count. Whole-chain Move preserves root and total. Formal p95 verification remains open.
 
 - Track a root while any chain body is loaded or its panel is open. Paging does not alter counts. Take the larger W baseline plus unique live creation ids above it, including fill and arrivals during the read. An unmodified root Create or accepted ACK above the established cursor seeds exact `(created_seq, 0)`. Newer baselines win. Mutations require a baseline covering their version. The client consumes Move invalidation. Delete follows in #287.
 - At 400 evidence records per Channel, make oldest roots unresolved, clear evidence, retain their highest forgotten seq as floor, advance the root generation and refetch after the batch. Reject baselines below the floor and replay at/below it. Untracking discards baseline/evidence/floor and fences old work. Gap, reconnect and C8 recovery do the same before refetching tracked roots. C9/C10, unwatch and Session teardown clear/cancel without refetch. Scope each request by Session, Organization, Channel, watch lifetime, recovery and root generations. Late success cannot restore authority. Same-Session 401 follows C6.
@@ -96,8 +96,6 @@ Check access before admission and again in the fresh read-only snapshot after th
 - Recoverable resets preserve Retry-After and accumulated backoff. Individual root invalidation/eviction fences just its ticket. Only whole-Channel recovery or timeout cancels the batch. Batch order is open panel first, then loaded main, Topic and Reply members in encounter order.
 
 ### Message changes (#160, partly implemented)
-
-[Design rationale](../decisions/messages.md#channels-and-messages)
 
 #### Positions, state and convergence
 
@@ -110,30 +108,59 @@ Check access before admission and again in the fresh read-only snapshot after th
 #### Event, Message and operation identity
 
 - Replay, gap fill and `subscribed.caught_up_seq` use event `seq`. History continuations, P2 lines and Unread/Mention eligibility use immutable `created_seq`. Fixed-W, bootstrap and expiry compare committed event W. Create carries current state, including a later version or tombstone on replay.
-- Move uses the Message event envelope with kind `move`: root, source and destination Topics, operation identity and mutation version, without bodies. Proposed Edit/Delete events (#287) are body-free. Delete carries a terminal tombstone.
-- Edit/Move/Delete carry client-generated UUID `operation_id` and `expected_version`. Receipt key `(organization_id, actor_member_id, operation_id)` binds kind, target, intent digest and outcome (version or tombstone), committing with the mutation. Reauthorize and resolve it before stale-precondition checks. Same intent returns outcome plus current version/tombstone and allocates/publishes nothing. Changed kind/target/intent returns 409. Check new keys under serialization. A stale precondition conflicts or is a no-op if intent matches current state. Proposed concurrent Edits at one version yield one success.
-- Receipts are honoured for 7 days from `created_at`. Reclaim is bounded per tick. After expiry a retry is a new request. For Edit/Move/Delete, stale `expected_version` still fences retries. #287 owns Edit/Delete no-op and error policy.
-- Original sends have a durable SHA-256 intent verifier for S5's key, kept as long as the Message and fixed at insert. Compare byte-exact body, Channel, normalized Topic intent and reply target independently of mutable state, without revalidating original Mention acceptance. After reauthorization, resolve matching retries before limiter/admission to the original id/creation position and current state or tombstone. Different intent returns 409. Retention policy below governs verifier representation/erasure, without requiring plaintext.
+- Move uses the Message event envelope with kind `move`: root, source and destination Topics, operation identity and mutation version, without bodies. Edit and Delete events carry the Message's current state, as Create does. Delete always carries a tombstone, without `edited_at`.
+- Edit/Move/Delete carry client-generated UUID `operation_id` and `expected_version`. Receipt key `(organization_id, actor_member_id, operation_id)` binds kind, target, intent digest and outcome (version or tombstone), committing with the mutation. Reauthorize and resolve it before stale-precondition checks. Same intent returns outcome plus current version/tombstone and allocates/publishes nothing. Changed kind/target/intent returns 409. Check new keys under serialization. A stale precondition conflicts.
+- Receipts are honoured for 7 days from `created_at`. Reclaim is bounded per tick. After expiry a retry is a new request. For Edit/Move/Delete, stale `expected_version` still fences retries.
+- Original sends have a durable SHA-256 intent verifier for S5's key, kept as long as the Message and fixed at insert. Compare byte-exact body, Channel, normalized Topic intent and reply target independently of mutable state, without revalidating original Mention acceptance. After reauthorization, resolve matching retries before limiter/admission to the original id/creation position and current state or tombstone. Different intent returns 409.
 
 #### Delete, history generations and request identity
 
-- Delete is terminal for that id. Preserve a body-free tombstone with scoped identity, creation position, deletion version and reference metadata (parent/root/Topic). Edit, Move and original-send retry cannot undelete. Root deletion preserves descendants and the visible chain. Proposed deleted-root placeholder is excluded from Message/Topic counts. Reply-first survives. Delete-first Reply acceptance is open (#287).
+- Delete is terminal for that id. Preserve a body-free tombstone with scoped identity, creation position, deletion version and reference metadata (parent/root/Topic). Edit, Move and original-send retry cannot undelete. Root deletion preserves descendants and the visible chain. The deleted-root placeholder is excluded from Message/Topic counts.
 - Fresh history/snapshots/replay/search suppress deleted body, excerpt and Mentions, including historical Create/Edit positions, while replay covers each position with body-free state or invalidation. Version search indexing, remove deleted content and check current deletion/access before serving stale hits. Remove Unread/Mention contributions and repair projections atomically. After observing Delete, clients discard content and fence older events/pages/ACKs. Earlier in-flight frames and reads may still arrive.
 - Runtime cannot set or change an Organization’s `history_generation`. After restore or destructive/incompatible replacement, run `fukulow-server rotate-history-generation <Organization UUID | --all>` over the owner connection **before traffic**, even if counters have surpassed old cursors. Startup never rotates. Local request/access epochs remain separate. C8 governs the reset.
 - Discover the epoch on initial history/projection, count or Channel/DM-list response, including empty history. Create supplies it through canonical Message state and `subscribed` carries it. Once known, send it with cursor/W or other generation-aware requests. An old generation returns 409 `history_generation_changed`. Subscribe sends an `error` with that code and Channel id, keeping the socket open. The client restarts the socket under C8. Message/Reply history and main/Topic-list pages accept fixed event W. Preserve Session/input/Organization precedence. Check generation after current Channel authorization, before expiry or page data, in one fresh snapshot. Denied Channels disclose neither floor nor generation.
-- `snapshot_expired` uses the messages-owned `channel_message_sequences.mutation_seq` floor M (initially 0, advanced only by Edit/Move/Delete). Client-fixed W<M returns 409 `ErrorBody` `snapshot_expired` with no partial page. Refresh only that window once. Repeated fresh expiry surfaces an error. Preserve other windows, send state, cursor and epoch. After #135, server-selected W, auth, generation/floor and data share one fresh snapshot, so initial pages cannot expire. Mutations supersede affected history/Topic anchors (initially a Channel-wide floor is allowed). Fenced older in-flight responses cannot revive them. Creates preserve fixed-W paging. Indexed current summaries cannot substitute for an older W. Expiry is separate from a gap or generation reset.
+- `snapshot_expired` uses the messages-owned `channel_message_sequences.mutation_seq` floor M (initially 0, advanced only by Edit/Move/Delete). Client-fixed W<M returns 409 `ErrorBody` `snapshot_expired` with no partial page. Refresh only that window once. Repeated fresh expiry surfaces an error. Preserve other windows, send state, cursor and epoch. After #135, server-selected W, auth, generation/floor and data share one fresh snapshot, so initial pages cannot expire. Mutations supersede affected history/Topic anchors. Fenced older in-flight responses cannot revive them. Creates preserve fixed-W paging. Indexed current summaries cannot substitute for an older W.
 
 #### Move, Edit and projections (#141 / #287)
 
-- **Move server implemented (#141 decision 4).** A root or descendant selects its scoped chain, including tombstones. Keep IDs, creation positions, parents, root and deletion markers. One event position becomes every member's version. `expected_version` covers the full chain. A stale version returns 409 `version_conflict`. Chains over 1,000 Messages including tombstones return 409 `chain_too_large`. The destination is exactly one of an existing `topic_id` or a `topic_name` joining or creating that normalized name. A same-Topic Move writes only its receipt.
-- Reply creation, Move and Delete share Channel writer serialization after Member/grant, #142 and #135 locks. Check committed parent existence before the barrier without waiting for uncommitted parents, then reread Topic/root/deletion state under serialization. A Reply committed first moves with the chain under a matching chain version. Move-first makes the Reply inherit the destination. Edit/Delete serialize under version preconditions. Stale requests conflict and Edit after Delete denies. No partial projection/chain reads. Measure large chains.
+- **Move (#141).** A root or descendant selects its scoped chain, including tombstones. Keep IDs, creation positions, parents, root and deletion markers. One event position becomes every member's version. `expected_version` covers the full chain. A stale version returns 409 `version_conflict`. Chains over 1,000 Messages including tombstones return 409 `chain_too_large`. The destination is exactly one of an existing `topic_id` or a `topic_name` joining or creating that normalized name. A same-Topic Move writes only its receipt.
+- Reply creation, Move and Delete share Channel writer serialization after Member/grant, #142 and #135 locks. Check committed parent existence before the barrier without waiting for uncommitted parents, then reread Topic/root/deletion state under serialization. A Reply committed first moves with the chain under a matching chain version. Move-first makes the Reply inherit the destination. Edit/Delete serialize under version preconditions. No partial projection/chain reads.
 - After current Channel authorization, Owner/Admin and usable private-Channel managers may Move any chain. Other Members must have authored every chain Message, including tombstones. Guests and DM participants cannot Move. Recheck on retries and hold through COMMIT. Inaccessible Organization, Channel, Message or destination Topic returns 404. A visible chain without Move rights returns 403 `move_not_allowed`. Conflicts, denials and over-limit requests write nothing.
 - Atomically update source/destination membership (including main-timeline removal), nondeleted count, latest Message/excerpt and derived main position. An empty Topic disappears from lists and counts but keeps its identity and read positions. Move may revive it under its normalized name. Activity is the highest surviving creation position, so Move never raises it. Cover summary/count and Topic absence by event W, independent of latest Message version. Fixed-W pages below the Move position expire (`snapshot_expired`), fencing stale responses against resurrected Topics and reset read positions.
 - Unread and Mention unread reallocate each moved nondeleted other-sender Message using its unchanged creation position and the destination read position. Mention unread also requires accepted identity. Remove source contributions and recompute the Channel aggregate once. A new Topic inherits the access-time baseline, never the Move position. Existing positions remain monotonic/clamped. Move contributes no count and advances no position, but changing scope can raise or lower counts. Unwatched lists reuse #307/O5.
-- Clients consume the Move position live, in replay and in gap fill. Invalidate retained chain state and the affected Channel's held projections, then refetch bounded current-state pages at a covering W. Duplicate/reordered events and stale responses cannot restore moved state. The stage 2 panel action uses the version from the full-chain baseline.
+- Clients consume the Move position live, in replay and in gap fill. Invalidate retained chain state and the affected Channel's held projections, then refetch bounded current-state pages at a covering W. Duplicate/reordered events and stale responses cannot restore moved state.
 - Edit preserves creation position, Topic creation order and both Unread and Mention unread, and can refresh the latest excerpt. Delete removes only actual contributions. Neither advances positions. Mutation invalidates count baselines and requires event-W refetch instead of creation-only suffix arithmetic. Duplicate/reordered events and stale equal-W pages cannot restore removed contributions. Reuse O5 for unwatched targets/lost notices with no added poller.
-- Keep current Channel access and mutation rights through COMMIT and on retries. Owner/Admin need private grants and Guests need public grants. Scope lookups and deny without writes, positions or publication. Readers receive changes under S4. Keep sorted Member/target then grant locks for changes to Mention acceptance. Require authorized controls for each Role/access denial (#515/#141/#287) and each Mention target denial (#152, M6).
-- #515 owns log, generation, receipts and expiry. #141 owns Move. #287 owns Edit/Delete, including rights and Reply acceptance after Delete. Japanese copy follows the [UI rules](../ui.md).
+- Keep current Channel access and mutation rights through COMMIT and on retries. Owner/Admin need private grants and Guests need public grants. Scope lookups and deny without writes, positions or publication. Keep sorted Member/target then grant locks for changes to Mention acceptance. Require authorized controls for each Role/access denial (#515/#141/#287) and each Mention target denial (#152, M6).
+
+#### Edit and Delete (#287, approved, not implemented)
+
+- **Rights.** Every Role may Edit and Delete its own Messages while it can access the Channel, with no time limit. Nobody Edits another Member's Message. Whoever may Move any chain may Delete any Message in that Channel. In a DM only the sender may Delete.
+- **Edit** follows the send body rules, overwrites the body and sets `edited_at`. The accepted Mention set and Reactions stay. Clients show `(編集済み)`, offer no Mention candidates, and on a conflict keep the typed text and show the current Message. An unchanged body writes only a receipt.
+- **Delete** asks for confirmation, has no undo and hides Reactions. Timeline, Topic and chain pages omit deleted Messages before paging, except a deleted chain root in its chain. Clients show that root as a placeholder without sender, time or actions. A panel opened on a deleted Message replies to the newest live one in its chain, or disables sending if none remains.
+- **Reply to a deleted Message** gets 409 `message_deleted`, checked before the barrier and again under the lock, after S5 retry resolution. S6 charges it like a missing parent.
+- **Order:** Session → input → Organization, Channel, Message and generation → rights → receipt → archive → deleted → version → S6 bucket → writer admission → locked recheck. Receipt, deletion and version share one snapshot, and the recheck resolves the receipt first, so a retry never conflicts with its own success. It also includes the DM peer check for Edit (B3.2), even for an unchanged body.
+- **Refusals** write and publish nothing: one 404 `channel not found` for an absent, foreign or inaccessible target, 403 `edit_not_allowed`/`delete_not_allowed`, 409 `channel_archived`, `message_deleted` or `version_conflict`.
+- **Tokens and retries.** A new Edit or Delete, including an unchanged body, takes one token from the Member's S6 send bucket, with the same 429, bucket-cap 503 and no refund. S6's waiters, inherited failures and 120 s credit do not apply, and an Edit or Delete never uses a send's credit. The receipt makes retries safe instead:
+
+| Case | Send (S6) | Edit or Delete |
+|---|---|---|
+| Retry after COMMIT | Free | Free while the receipt is honoured (7 days) |
+| Same request in flight | Waits, free | Runs. It may pay, then return the first one's outcome, or get 429/503 |
+| Unknown COMMIT | One free retry in 120 s | Free if it committed, otherwise pays |
+| Refused before the limiter | Free | Free |
+| Failed or refused after paying, including the locked recheck | No refund, retry pays | Same |
+
+- **Messages the client does not hold.** An Edit or Delete event advances the cursor, mutation floor and version evidence without inserting the Message. The version is a minimum to reach, not proof that the state is held. A read of that Message at the same or a higher version is admitted, whether it started before or after the event arrived. Reject only a lower version, or a live state after a Delete. Reject an event unless `created_seq < seq <= version`, and a Delete unless its state is deleted.
+- **Past bodies are not kept.** No API, event, replay, Search or receipt returns one. After an Edit or Delete, the old text or its trace remains only in:
+  - the SHA-256 of the original send, as long as the Message row, which is never removed. A database reader can test guesses of a short body against it;
+  - the Mention set accepted at send, which readers of an edited Message still see;
+  - Search terms missed by the update, until the repair job;
+  - the SHA-256 in an Edit receipt, until the purge after 7 days;
+  - PostgreSQL dead rows and indexes until vacuumed and reused, and planner statistics until the next ANALYZE;
+  - WAL until recycled, and any WAL archive or replica the operator keeps;
+  - [backups](deployment.md#operations-backup-and-restore-198-c) taken before the change, until pruned. Restoring one brings the old text back, because later Edits and Deletes are not replayed;
+  - copies clients already received.
+- **Before writes are enabled:** the Search-term verifier and repair job, measurement under pre-approved thresholds, and a separate approval.
 
 #### Reactions (#629)
 
@@ -150,25 +177,15 @@ Check access before admission and again in the fresh read-only snapshot after th
 
 #### Measurement status
 
-[#160 evidence](../measurements.md#channel-log-design-evidence-160) is Mac-relative. INVALID replay and migration results remain reference only. Formal evaluation remains open for #515, #141 and #287. Fix thresholds before running and follow #431 for absolute budgets.
+[#160 evidence](../measurements.md#channel-log-design-evidence-160) is Mac-relative. Formal evaluation remains open. Before #515, #141 or #287 runs, fix thresholds (latency, replay, WAL, storage, migration outage) and follow #431 for absolute budgets.
 
 Keep [DM acceptance bounds](dms.md#performance-acceptance-adopted-2026-11-14), #137's recent/deep 50-item timeline p95 ≤100 ms at four readers, S/C/P correctness and #308 bounds. Unevaluated work never passes.
 
-#### Open maintainer decisions
-
-1. Past-body retention/erasure, including edited/deleted bodies, backups, historical payloads or archives and verifier purge on erasure. No past-body archive or purge schedule is specified. Every policy must suppress deleted content in replay, snapshots, search and counts, and prevent resurrection.
-2. #141 stage 2 owns the Move panel action.
-3. #287 Edit/Delete rights/time/moderation policy, expiry code, expected-version/no-op/error shapes, deleted-root placeholder and Delete-first Reply outcome.
-4. Resolve edited Mention rendering/acceptance/count identity before #287. #287 keeps Mention unread unchanged and #152 accepts an immutable set. A count change requires amending #287. Move's destination-read rule and Edit's unchanged Unread/Topic creation order stand.
-5. Mutation latency, replay, WAL, storage and migration-outage thresholds must be fixed before #141/#287 measurement (#431).
-
 ### Mention and Mention unread (#152, implemented)
 
-This section records #152's contract. M1–M5 and the DM part of M6 are implemented (`server/src/messages/mentions.rs`, `server/src/messages/unread.rs`). Tests: [messages](../invariants/messages.md), [unread](../invariants/unread.md), [realtime](../invariants/realtime.md), [web](../invariants/web.md) invariants. Edit (#287) is open. S/C/P still apply. No directory or search expansion, group Mention or separate Mention notification. Expose accepted identity only to readers of that Message.
+S/C/P still apply. No directory or search expansion, group Mention or separate Mention notification. Expose accepted identity only to readers of that Message.
 
 #### M1. Body token and shared Message shape
-
-Status: implemented.
 
 Scan left to right for complete `@{member:<uuid>}` tokens anywhere in the unchanged body. Use the Member id in lowercase ASCII hexadecimal UUID 8-4-4-4-12 form. No word boundaries, escapes or Markdown/code exceptions. Uppercase, malformed/incomplete/whitespace forms, display names, `@all` and `@channel` stay literal. Resolve UUIDs as Member ids only. Keep body validation, scalar limits and byte-exact retries.
 
@@ -178,8 +195,6 @@ Render every exact occurrence of an accepted id and highlight the reader by acce
 
 #### M2. Acceptance, retry and access ordering
 
-Status: implemented.
-
 After sender authorization, accept each distinct active same-Organization target with current Channel access in the send transaction. Use Channels' visibility rule: public non-Guest implicit access qualifies even with a stale redundant grant. Private (including Owner/Admin) and public Guest access require usable current-revision grants. Every DM Role requires pair participation and a current participant grant (D3).
 
 Independently omit private non-members, ungranted Guests, foreign/missing/inactive Members, stale required grants and DM third parties even with forged grants. Emit no identity, row, count or notification for denied ids. Expose no denial reason or metadata. Preserve the accepted subset in mixed bodies. Authorized self-Mention renders and contributes no Mention unread. Later push cannot derive recipients by reparsing.
@@ -188,21 +203,17 @@ Reauthorize sender and resolve an identical canonical retry before target accept
 
 Lock Organization -> Channels sorted by id -> all needed Members sorted by id -> grants sorted by Member id -> #142 serialization -> shared #135 for access changes. Send may skip earlier mutation stages and cannot take them later. Collect sender, same-Organization targets and DM peer before grant locks. Hold Member FOR SHARE and needed grant locks through COMMIT and recheck activity/revision/access under them. Never append target Member locks after sender-only grant authorization or lock a foreign Member. Keep existing Channel visibility protection. Restart if an earlier-order lock is discovered. Use scoped Auth/Channels interfaces. Messages never queries their tables. For DMs preserve B3.4 discovery-counter/index locks after Member/grant and before exclusive #135/Message-counter allocation. No target locks after that barrier.
 
-Revocation/deactivation committed before the locked acceptance check excludes the target. If send holds valid target authority first, revocation/deactivation waits until send COMMIT and the accepted set persists. Subsequent loss removes positions/counts and fences delivery (S4/C9–C10/A8/A12). Re-grant never restores the old contribution. For a new DM send, a lapsed/inactive peer denies the entire send with B3's 409 even if its token could be omitted. Canonical retry precedes peer validation. No implicit renewal or access exception. Verify both COMMIT orders and sorted lock acquisition with reciprocal and reversed-target sends (#152).
+Revocation/deactivation committed before the locked acceptance check excludes the target. If send holds valid target authority first, revocation/deactivation waits until send COMMIT and the accepted set persists. Subsequent loss removes positions/counts and fences delivery (S4/C9–C10/A8/A12). Re-grant never restores the old contribution. For a new DM send, a lapsed/inactive peer denies the entire send with B3's 409 even if its token could be omitted. Canonical retry precedes peer validation. No implicit renewal or access exception.
 
 #### M3. Mention unread and REST counts
-
-Status: implemented.
 
 Count the subset of P8 Unread whose accepted set contains the reader, once per other-sender Message with creation position strictly above scope read position and at or below W. Inherited Topic determines Reply scope. Opening a chain marks neither scope and adds no separate badge. Topic lines are summaries. Channel total is main plus Topics. No separate position, mark endpoint or stored counter.
 
 Require nonnegative integer counts throughout. Channel Unread carries `main_mention_unread_count` and aggregate `mention_unread_count`. Each enclosing-W Topic summary and DM list/open carry `mention_unread_count`. All DM Messages use the Channel position. Batch counts alongside Unread in the same authorized read-only snapshot as positions/W, with no-store and no per-item SQL or literal-token counting. P8's missing-position suppression, 404 mark denial, max/clamp, grant-time initialization, continuous-access preservation and loss/re-grant apply equally. Preexisting Messages contribute zero. No retrospective acceptance/backfill.
 
-Show counts alongside Unread on Channel/DM lists and displayed Topic summaries. Authorized Member directory autocomplete inserts M1 tokens without promising acceptance. Highlight accepted Mentions of the reader.
+Show counts alongside Unread on Channel/DM lists and displayed Topic summaries. Authorized Member directory autocomplete inserts M1 tokens without promising acceptance.
 
 #### M4. Real-time count convergence (P8 and #307)
-
-Status: implemented.
 
 Merge scope REST baselines with the unique eligible other-sender Mention suffix above both W and read position, deduped by (Channel, creation position) across live, ACK/history settlement and replay. Projections leave the cursor alone. Reapply suffix after winning baseline. Unknown/unloaded or evicted scope evidence stays unresolved pending refresh within #308's bounds.
 
@@ -212,19 +223,11 @@ Unwatched targets and cross-device marks use A9–A12/O5 and DM E4–E7. Notices
 
 #### M5. Storage
 
-Status: implemented.
+Messages owns `message_mentions` and its SQL. Database constraints prevent duplicate, dangling and cross-Organization identities. Application acceptance enforces access. Store no name, read state or grant lifetime. Reads scan only unread ranges and skip fully read scopes. Access loss removes positions, preserving stored sets. Message deletion removes Mention rows atomically.
 
-Messages owns `message_mentions` and its SQL. Allocate the version in the append-only #152 migration (`202611140300_message_mentions.sql`). Use non-null UUID Organization/Channel/Message/Member ids, tenant RLS and scoped keys: PK (Organization, Message, Member), FK (Organization, Channel, Message) to `messages(organization_id, channel_id, id)`, and FK (Organization, Member) to retained `users(organization_id, id)`. Reuse scoped unique keys. Database constraints prevent duplicate/dangling/cross-Organization identities. Application acceptance enforces access. Store no name, read state or grant lifetime.
+#### M6. Move, Edit and DM
 
-Use the PK for batch hydration, `message_mentions_member_channel_message` on (Organization, Member, Channel, Message) for reader joins and `message_mentions_channel_message` on (Organization, Channel, Message) for the FK and Channel reads/cleanup. Join scoped Message indexes to scan only unread ranges and skip fully read scopes. Verify plans for Channel lists, DM pages/id batches and W-relative Topic summaries. Access loss removes positions, preserving stored sets. Eventual Message deletion removes Mention rows atomically.
-
-#### M6. Dependencies and open decisions
-
-Status: Move (#141) and DM (#385) integration implemented. Edit (#287) open.
-
-#141 delivers and tests atomic Move/count integration across live/replay/positions. Keep the Message's accepted set and use the destination read position. #152 owns that set/count contract and tests unchanged projections. #160 adopts current-state replay. #141 decision 4 settled Move rights, limits, activity and empty-Topic identity/read lifetime. Edit is outside #152. If the agreed Edit policy changes accepted ids, update them atomically. Resolve edited-body acceptance and count identity before #287 (see #160 open decisions). No Edit/Delete/log rule follows from immutable acceptance alone.
-
-DM integration with #385 applies #151 pair/grant/peer-send rules to the same Message, Reply and count surfaces. Keep discovery and query budgets, renewal and peer-refusal order. DM Mention integration is tested jointly (`server/src/messages/tests/mentions/dms.rs`, `server/src/realtime/tests/dms.rs`). A count field does not establish implemented semantics. See the [authorized-control requirement](#move-edit-and-projections-141--287) for Mention target denials. Invariant rows name these tests.
+Move keeps the accepted set and uses the destination read position. [Edit](#edit-and-delete-287-approved-not-implemented) keeps the set too: adding a Mention notifies nobody, and removing one lowers no count. DMs apply #151's pair, grant and peer-send rules to the same Message, Reply and count surfaces, with its query budgets and refusal order. See the [authorized-control requirement](#move-edit-and-projections-141--287) for Mention target denials.
 
 ### Message body formatting (#628, implemented)
 
@@ -250,6 +253,7 @@ REST remains authoritative for lists and counts. Notices carry only identifiers 
 |---|---|
 | Send, including Reply or first Topic Message | `channel_activity` to Channel readers except the sender Member's sessions. |
 | Move | `channel_activity` to all current Channel readers, including the mover, whose counts can change. |
+| Delete (#287, approved) | As Move: counts can fall. Edit sends none. |
 | Mark-read that raises Channel/Topic position | `read_position_changed` to that Member's current Channel-authorized sessions. No-op max emits nothing. |
 | Channel creation | `channel_access_gained` to active non-Guests for public. For private, it goes only to the creator. No Guest. |
 | Grant add or removal/leave | To target, `channel_access_gained` if newly visible, `channel_access_revoked` if lost, otherwise `channel_list_changed` for continuous public access. To current readers, `channel_members_changed`. |

@@ -38,6 +38,7 @@ mod limiter;
 pub(crate) mod list;
 pub use list::list_messages;
 pub(crate) mod log;
+pub(crate) mod mutation_handlers;
 pub(crate) use log::ChannelEvent;
 pub use log::list_channel_events;
 mod mentions;

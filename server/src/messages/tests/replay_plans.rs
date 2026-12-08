@@ -59,12 +59,26 @@ async fn replay_hydration_work_is_bounded_by_page_positions(pool: PgPool) {
     let authorized = crate::database::organization_statement_sql(&log::authorized_page_sql());
     let gap = crate::database::organization_statement_sql(&log::replay_page_sql());
     let mut failures = Vec::new();
-    for with_reactions in [false, true] {
-        if with_reactions {
+    for kind in ["move", "edit/delete", "reaction"] {
+        if kind == "edit/delete" {
+            sqlx::query("UPDATE channel_log SET kind=CASE WHEN event_seq % 3 = 1 THEN 'delete' ELSE 'edit' END, destination_topic_id=NULL WHERE organization_id=$1")
+                .bind(org).execute(&pool).await.unwrap();
+            sqlx::query(
+                "UPDATE messages SET version=seq+1, deleted=(seq % 3 = 0) WHERE organization_id=$1",
+            )
+            .bind(org)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        if kind == "reaction" {
             sqlx::query("UPDATE channel_log SET kind='reaction', destination_topic_id=NULL, emoji='👍', present=true WHERE organization_id=$1")
                 .bind(org).execute(&pool).await.unwrap();
-            sqlx::query("UPDATE messages SET reactions_version=seq+1, deleted=(seq % 3 = 0) WHERE organization_id=$1")
-                .bind(org).execute(&pool).await.unwrap();
+            sqlx::query("UPDATE messages SET reactions_version=seq+1 WHERE organization_id=$1")
+                .bind(org)
+                .execute(&pool)
+                .await
+                .unwrap();
             sqlx::query("INSERT INTO message_reaction_counts (organization_id,message_id,emoji,count) SELECT $1,id,'👍',20000 FROM messages WHERE organization_id=$1")
                 .bind(org).execute(&pool).await.unwrap();
             sqlx::query("ANALYZE messages, channel_log, message_reaction_counts")
@@ -93,16 +107,8 @@ async fn replay_hydration_work_is_bounded_by_page_positions(pool: PgPool) {
                             &format!("{scope},{after},{tip},{limit}"),
                         )
                         .await;
-                        let case = format!(
-                            "{tip} positions {depth} {mode} {path} Reactions={with_reactions}"
-                        );
-                        check_page_work(
-                            &plan[0]["Plan"],
-                            &case,
-                            limit,
-                            with_reactions,
-                            &mut failures,
-                        );
+                        let case = format!("{tip} positions {depth} {mode} {path} {kind}");
+                        check_page_work(&plan[0]["Plan"], &case, limit, kind, &mut failures);
                     }
                 }
             }
@@ -167,19 +173,36 @@ pub(super) fn relation_nodes<'a>(node: &'a Value, relation: &str, nodes: &mut Ve
     }
 }
 
-fn check_page_work(
-    root: &Value,
-    case: &str,
-    limit: i64,
-    with_reactions: bool,
-    failures: &mut Vec<String>,
-) {
+fn check_page_work(root: &Value, case: &str, limit: i64, kind: &str, failures: &mut Vec<String>) {
     let mut log = Vec::new();
     let mut messages = Vec::new();
     let mut mentions = Vec::new();
     relation_nodes(root, "channel_log", &mut log);
     relation_nodes(root, "messages", &mut messages);
     relation_nodes(root, "message_mentions", &mut mentions);
+    let (mutation, messages): (Vec<_>, Vec<_>) = messages
+        .into_iter()
+        .partition(|node| node["Alias"] == "mutation_message");
+    let [mutation] = mutation.as_slice() else {
+        failures.push(format!(
+            "{case}: missing correlated Edit/Delete lookup: {root}"
+        ));
+        return;
+    };
+    let mutation_loops = mutation["Actual Loops"].as_i64().unwrap();
+    let mutation_key = mutation["Index Cond"].as_str().unwrap_or_default();
+    if !["organization_id = ", "(id = "]
+        .iter()
+        .all(|key| mutation_key.contains(key))
+        || mutation["Rows Removed by Filter"].as_f64().unwrap_or(0.0) != 0.0
+        || mutation["Actual Rows"].as_f64().unwrap() > 1.0
+        || (kind == "edit/delete" && !(1..=(limit + 1) / 2).contains(&mutation_loops))
+        || (kind != "edit/delete" && mutation_loops != 0)
+    {
+        failures.push(format!(
+            "{case}: unexpected Edit/Delete probe work: {mutation}"
+        ));
+    }
     if mentions.is_empty() {
         failures.push(format!("{case}: expected a message_mentions scan: {root}"));
     }
@@ -220,7 +243,7 @@ fn check_page_work(
         .iter()
         .map(|node| node["Actual Loops"].as_i64().unwrap())
         .sum();
-    if ["organization_id = ", "id = "]
+    if ["organization_id = ", "(id = "]
         .iter()
         .any(|key| !index(reaction_state).contains(key))
         || counts.len() != 2
@@ -230,11 +253,11 @@ fn check_page_work(
                 .any(|key| !index(node).contains(key))
                 || node["Actual Rows"].as_f64().unwrap() > 20.0
         })
-        || (with_reactions
+        || (kind == "reaction"
             && !(0 < count_loops
                 && count_loops < state_loops
                 && state_loops <= (limit + 1) / 2 + 1))
-        || (!with_reactions && (state_loops != 0 || count_loops != 0))
+        || (kind != "reaction" && (state_loops != 0 || count_loops != 0))
     {
         failures.push(format!(
             "{case}: unbounded/missing Reaction probes: {reaction_state}, {counts:?}"
