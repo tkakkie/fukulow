@@ -191,9 +191,10 @@ fn check_page_work(root: &Value, case: &str, limit: i64, kind: &str, failures: &
     };
     let mutation_loops = mutation["Actual Loops"].as_i64().unwrap();
     let mutation_key = mutation["Index Cond"].as_str().unwrap_or_default();
-    if !["organization_id = ", "id = "]
+    if !["organization_id = ", "(id = "]
         .iter()
         .all(|key| mutation_key.contains(key))
+        || mutation["Rows Removed by Filter"].as_f64().unwrap_or(0.0) != 0.0
         || mutation["Actual Rows"].as_f64().unwrap() > 1.0
         || (kind == "edit/delete" && !(1..=(limit + 1) / 2).contains(&mutation_loops))
         || (kind != "edit/delete" && mutation_loops != 0)
@@ -242,7 +243,7 @@ fn check_page_work(root: &Value, case: &str, limit: i64, kind: &str, failures: &
         .iter()
         .map(|node| node["Actual Loops"].as_i64().unwrap())
         .sum();
-    if ["organization_id = ", "id = "]
+    if ["organization_id = ", "(id = "]
         .iter()
         .any(|key| !index(reaction_state).contains(key))
         || counts.len() != 2

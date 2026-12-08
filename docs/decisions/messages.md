@@ -48,7 +48,7 @@ Channels, Messages, Topics, Replies and Unread. Writing rules and the other part
 - [#620](https://github.com/tkakkie/fukulow/issues/620) Reuse the scoped Message creation index to save one row and index entry per send. The barrier protects the sole allocator through COMMIT. Each source is unique, so replay rejects cross-source duplicates. Tombstones retain Create identity without archiving past bodies.
 - #160 Event position and Message body, Topic and deletion version are separate so current state converges under replay and reordering.
 - #629 Keep deltas in the #620 log and maintain counts per Message and emoji so shared replay avoids reactor scans. Authorized per-viewer history supplies the own-state baseline.
-- #160/#287 Keep no past bodies, so Edit and Delete need no archive or history permissions. Tombstones prevent resurrection.
+- #160/#287 Keep no past bodies, so Edit and Delete need no archive or history permissions.
 - #287 Edit events carry current state. Body-free ones would make every viewer refetch. `edited_at` marks Edits because Move also raises `version`. Receipts already deduplicate, so S6's waiters are not reused.
 - #515 A creation-time SHA-256 digest of the original send intent, retained for the Message lifetime, keeps retry identity stable across edits without plaintext.
 - #629 Reuse receipts for Reaction taps across Sessions. A version precondition would reject fresh taps on another device’s stale view.
