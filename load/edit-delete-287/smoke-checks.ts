@@ -1,0 +1,50 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { judgeTraffic, type Round } from './judge.ts';
+import { operations } from './plan.ts';
+import { blockSlots, impactLanes, impactSlots, scale, steadySlots } from './workload.ts';
+
+export function verifySmoke(out: string) {
+  const row = JSON.parse(readFileSync(join(out, 'raw.jsonl'), 'utf8').trim()) as Round;
+  const provenance = readFileSync(join(out, 'provenance.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  const profile = scale(true);
+  const restores = provenance.flatMap(entry => entry.restore ? [entry.restore.generation] : []);
+  assert.equal(restores.length, 17);
+  assert.equal(new Set(restores).size, restores.length);
+  assert.ok(provenance.some(entry => entry.interruption?.resources === 'removed' && entry.interruption?.scratch === 'removed'));
+  for (const size of ['typical', 'maximum'] as const) for (const operation of operations) {
+    const traffic = judgeTraffic(row[size]?.[operation]?.requests, blockSlots(profile, size, operation),
+      {[operation]: profile.writes[size].rate});
+    assert.equal(traffic.status, 'PASS', `${size} ${operation} traffic`);
+  }
+  assert.equal(Object.keys(row.checks ?? {}).length, 13);
+  assert.ok(Object.values(row.checks ?? {}).every(check => check.loggedOnce && check.stateMatches && check.searchConsistent),
+    JSON.stringify(row.checks));
+  for (const mixed of [false, true]) {
+    const arm = mixed ? row.impact?.mixed : row.impact?.baseline;
+    assert.equal(judgeTraffic(arm?.requests, impactSlots(profile, mixed),
+      Object.fromEntries(impactLanes(profile, mixed).map(lane => [lane.operation, lane.rate]))).status, 'PASS');
+    assert.ok(arm?.watcherError === false && arm.deliveryMs?.length && arm.appCpu?.length && arm.dbCpu?.length
+      && arm.rss?.length && arm.poolCuts?.length, JSON.stringify({watcherError: arm?.watcherError, appCpu: arm?.appCpu,
+      dbCpu: arm?.dbCpu, poolCuts: arm?.poolCuts?.length, raw: arm?.requests}));
+  }
+  assert.equal(judgeTraffic(row.steady?.requests, steadySlots(profile),
+    Object.fromEntries(profile.steady.lanes.map(lane => [lane.operation, lane.rate]))).status, 'PASS');
+  assert.ok(row.steady?.rss?.length && row.steady.oom === false && row.steady.restarted === false);
+  for (const arms of [row.peak?.maximum, row.peak?.expansion]) {
+    assert.equal(Object.keys(arms ?? {}).length, 3);
+    for (const [operation, arm] of Object.entries(arms ?? {})) {
+      assert.ok(arm.errorCount === 0 && typeof arm.idleAnon === 'number' && arm.oom === false && arm.restarted === false &&
+        arm.ticks?.some(tick => tick.values?.length === 1),
+        JSON.stringify({operation, ...arm}));
+    }
+  }
+  assert.equal(row.replay?.mixed?.latencyMs.length, 2);
+  assert.equal(row.replay?.['send-only']?.latencyMs.length, 2);
+  const diagnostic = provenance.filter(entry => entry.label === 'DIAGNOSTIC');
+  assert.equal(diagnostic.length, 4);
+  assert.ok(diagnostic.every(entry => entry.complete && entry.transactions.times.length === 2 &&
+    typeof entry.fullPageImages?.count === 'number' && Array.isArray(entry.database.autovacuum)),
+  JSON.stringify(diagnostic.map(({block, operation, transactions}) => ({block, operation, transactions}))));
+}
