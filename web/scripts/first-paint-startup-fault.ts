@@ -9,6 +9,7 @@ import type { Socket } from 'node:net'
 import { setTimeout as delay } from 'node:timers/promises'
 import { timelineTag, type TimelineTag } from './first-paint-startup-timeline-evidence.ts'
 import type { components } from '../src/api-schema.d.ts'
+import { fault1487, type Condition1487 } from './first-paint-1487-fault.ts'
 
 export type StartupFaultMode = 'first-only' | 'all-matching-T'
 
@@ -34,6 +35,8 @@ export const isListRequest = (path: string, method: string) =>
   isStartupRequest(path, method) && new URL(path, 'https://localhost').searchParams.get('timeline') === 'false'
 export const isInitialTimelineRequest = (path: string, method: string) =>
   method === 'GET' && /^\/api\/v1\/orgs\/[^/]+\/initial-timeline(?:\?|$)/.test(path)
+export const isChannelsRead = (path: string) =>
+  /^\/api\/v1\/orgs\/[^/]+\/channels(?:\?|$)/.test(path) && new URL(path, 'https://localhost').searchParams.get('archived') !== 'true'
 const faultTargets = { startup: isStartupRequest, list: isListRequest, timeline: isInitialTimelineRequest }
 export type StartupFaultTarget = keyof typeof faultTargets
 export const matchesFaultTarget = (target: StartupFaultTarget, path: string, method: string) => faultTargets[target](path, method)
@@ -67,6 +70,7 @@ export type StartupInjection = {
   outcome: 'pending' | 'applied' | 'released' | 'failed'
   delayEndAt: number | null
   heldMs: number | null
+  bodyOnly?: true
 }
 
 export type ProxyEvidence = {
@@ -182,9 +186,11 @@ export async function startStartupProxy(upstream: URL, fault: StartupFault, faul
   if (!address || typeof address === 'string') throw new Error('Missing startup proxy address')
   const origin = `https://${upstream.hostname}:${address.port}`
 
-  function beginNavigation() {
+  function beginNavigation(condition1487?: Condition1487) {
     if (active) throw new Error('Startup proxy already has an active navigation')
+    if (condition1487 !== undefined && (fault.kind !== 'none' || diagnostic)) throw new Error('#1487 requires a plain startup proxy')
     const navigation = {
+      condition1487,
       proxyRequests: [] as ProxyRequest[],
       injections: [] as StartupInjection[],
       transportErrors: [] as string[],
@@ -263,7 +269,13 @@ export async function startStartupProxy(upstream: URL, fault: StartupFault, faul
     }
     const controller = new AbortController()
     const { signal } = controller
-    const injection: StartupInjection | undefined = record && fault.kind !== 'none' &&
+    const scopedFault = record?.condition1487 === undefined || entry.method !== 'GET' ? undefined :
+      fault1487(record.condition1487, record, isListRequest(entry.path, 'GET') ? 'list' :
+        isInitialTimelineRequest(entry.path, 'GET') ? 'timeline' : isChannelsRead(entry.path) ? 'replacement' : null)
+    const selectedFault = scopedFault?.fault ?? fault
+    const injection: StartupInjection | undefined = scopedFault ? {
+      ...scopedFault, requestIndex: index, outcome: 'pending', delayEndAt: null, heldMs: null,
+    } : record && fault.kind !== 'none' &&
       (faultMode === 'all-matching-T' || !record.injections.length) && matchesFaultTarget(faultTarget, entry.path, entry.method)
       ? { requestIndex: index, fault, outcome: 'pending', delayEndAt: null, heldMs: null }
       : undefined
@@ -274,7 +286,7 @@ export async function startStartupProxy(upstream: URL, fault: StartupFault, faul
     function stop(outcome: 'client-abort' | 'released') {
       if (injection?.outcome === 'pending') {
         // A canceled delayed request was still under treatment, even when its upstream had not replied.
-        injection.outcome = fault.kind === 'hang' ? 'released' : fault.kind === 'delay' ? 'applied' : 'failed'
+        injection.outcome = selectedFault.kind === 'hang' ? 'released' : selectedFault.kind === 'delay' ? 'applied' : 'failed'
         if (holdStart !== undefined) injection.heldMs = startupNow() - holdStart
       }
       finish(outcome)
@@ -321,7 +333,7 @@ export async function startStartupProxy(upstream: URL, fault: StartupFault, faul
     try {
       if (injection) {
         req.resume()
-        switch (fault.kind) {
+        switch (selectedFault.kind) {
           case 'reset': {
             injection.outcome = 'applied'
             finish('reset')
@@ -334,9 +346,9 @@ export async function startStartupProxy(upstream: URL, fault: StartupFault, faul
             return
           case 'status': {
             const body: components['schemas']['ErrorBody'] = {
-              error: fault.status === 500 ? 'internal_error' : 'service_unavailable',
+              error: selectedFault.status === 500 ? 'internal_error' : 'service_unavailable',
             }
-            writeJson(fault.status, body, fault.status === 503 ? { 'Retry-After': '1' } : {})
+            writeJson(selectedFault.status, body, selectedFault.status === 503 ? { 'Retry-After': '1' } : {})
             injection.outcome = 'applied'
             return
           }
@@ -375,17 +387,28 @@ export async function startStartupProxy(upstream: URL, fault: StartupFault, faul
       reply.on('data', (chunk: Buffer) => {
         if (!signal.aborted && !record?.tearingDown) transfer.upstreamBodyBytes += chunk.length
       })
-      if (injection && fault.kind === 'delay') {
+      if (injection && selectedFault.kind === 'delay') {
         const chunks: Buffer[] = []
         reply.on('data', (chunk: Buffer) => chunks.push(chunk))
-        await complete
-        holdStart = startupNow()
-        await delay(fault.ms, undefined, { signal })
+        if (injection.bodyOnly) {
+          writeHeaders(reply.statusCode!, responseHeaders(reply))
+          holdStart = startupNow()
+          await Promise.all([complete, delay(selectedFault.ms, undefined, { signal })])
+        } else {
+          await complete
+          holdStart = startupNow()
+          await delay(selectedFault.ms, undefined, { signal })
+        }
+        if (scopedFault) {
+          // Node's integer timer can wake just before the requested elapsed time.
+          const remaining = Math.ceil(holdStart + selectedFault.ms - startupNow())
+          if (remaining > 0) await delay(remaining, undefined, { signal })
+        }
         if (record?.tearingDown) return
         injection.delayEndAt = startupNow()
         injection.heldMs = injection.delayEndAt - holdStart
         injection.outcome = 'applied'
-        writeHeaders(reply.statusCode!, responseHeaders(reply))
+        if (!injection.bodyOnly) writeHeaders(reply.statusCode!, responseHeaders(reply))
         for (const chunk of chunks) writeBody(chunk)
         res.end()
       } else {

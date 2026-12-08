@@ -3,12 +3,13 @@
 //   node web/scripts/first-paint.ts
 import { execFileSync } from 'node:child_process'
 import { createHash, randomInt, randomUUID, X509Certificate } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { arch, cpus, platform, release, tmpdir, totalmem } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { connect as tlsConnect, type DetailedPeerCertificate } from 'node:tls'
 import { fileURLToPath } from 'node:url'
+import { firstPaintOverride, seedFirstPaint } from './first-paint-stack.ts'
 import { chromium, request as pwRequest } from '@playwright/test'
 import { applyChannelFirstVisitSetup, verifyChannelFirstVisitSetup } from './first-paint-channel-first-visit-setup.ts'
 import { formatFirstVisitBodyBytesMarkdown } from './first-paint-channel-first-visit-sizes.ts'
@@ -309,13 +310,9 @@ async function main(pilot?: PaintPilot): Promise<void> {
   if (accessSwitchBack) validateAccessSwitchBackConfig(accessSwitchBack, sourceSha, networkProfiles)
   if (!external) writeFileSync(
     overridePath,
-    placement ? placement.placedComposeOverride() : `services:
-${(startupCapture?.mode ? STARTUP_SERVICES : ['app', 'migrate', 'caddy']).map((service) => {
-      const labels = startupCapture?.mode ? `    labels: ["${STARTUP_WORKLOAD_LABEL}"]\n` : ''
-      const settings = service === 'caddy' ? '    ports: !override\n      - "127.0.0.1::443"\n' :
-        service === 'app' || service === 'migrate' ? `    image: ${image}\n` : ''
-      return `  ${service}:\n${labels}${settings}${ubuntuStartup?.override(service) ?? ''}`
-    }).join('')}`,
+    placement ? placement.placedComposeOverride() : firstPaintOverride(
+      startupCapture?.mode ? STARTUP_SERVICES : ['app', 'migrate', 'caddy'], image,
+      startupCapture?.mode ? STARTUP_WORKLOAD_LABEL : undefined, ubuntuStartup?.override),
   )
 
   try {
@@ -349,24 +346,9 @@ ${(startupCapture?.mode ? STARTUP_SERVICES : ['app', 'migrate', 'caddy']).map((s
         await delay(1000)
       }
 
-      // Obtain a server-generated Argon2 password hash via /api/v1/setup (same pattern as load/signin.ts),
-      // then run load/hot-plans/seed.sql and copy the hash to m2@a.invalid.
-      const setupRes = await apiContext.post('/api/v1/setup', {
-        data: {
-          organization_name: 'Bootstrap Seed',
-          name: 'Bootstrap Owner',
-          email: 'seed@example.invalid',
-          password: memberPassword,
-          setup_token: env.FUKULOW_SETUP_TOKEN,
-        },
-      })
-      if (setupRes.status() !== 201) {
-        throw new Error(`Initial setup failed with status ${setupRes.status()}`)
-      }
-
-      console.log('Seeding database with load/hot-plans/seed.sql (#325 dataset scale)...')
-      const seedSql = readFileSync(join(root, 'load/hot-plans/seed.sql'), 'utf8')
-      dc(['exec', '-T', 'db', 'psql', '-U', 'fukulow', '-d', 'fukulow', '-v', 'ON_ERROR_STOP=1'], seedSql)
+      await seedFirstPaint(apiContext, root,
+        sql => dc(['exec', '-T', 'db', 'psql', '-U', 'fukulow', '-d', 'fukulow', '-v', 'ON_ERROR_STOP=1'], sql),
+        memberPassword, env.FUKULOW_SETUP_TOKEN)
       const channelFirstVisitSetup = applyChannelFirstVisitSetup(scenario, (sql) => {
         dc(['exec', '-T', 'db', 'psql', '-U', 'fukulow', '-d', 'fukulow', '-v', 'ON_ERROR_STOP=1'], sql)
       })

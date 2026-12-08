@@ -71,6 +71,18 @@ async function fixture(makeEvidence?: (timeOrigin: number) => ProxyEvidence, obs
 afterEach(() => vi.useRealTimers())
 
 describe('first-paint startup capture', () => {
+  it('preserves the default probe script and Timeline result without the #1487 hook', async () => {
+    const { page, paint, sample, result } = await fixture()
+    expect(page.addInitScript).toHaveBeenCalledTimes(1)
+    paint(15)
+    sample(30, 'timeline', 30)
+    await vi.advanceTimersByTimeAsync(5_000)
+    const run = await result
+    expect(run).toMatchObject({ fcpMs: 15, timelineVisibleMs: 30, observationEndMs: 30, reachedTimeline: true })
+    expect(run).not.toHaveProperty('position1487')
+    expect(run).not.toHaveProperty('pageErrors1487')
+  })
+
   it('records screen transitions, timed screenshots and outcomes for startup and fallback requests', async () => {
     const { page, cdp, result, markWasmInit, paint, sample } = await fixture()
     const startup = request('startup')

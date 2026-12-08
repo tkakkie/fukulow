@@ -149,7 +149,7 @@ test('the k6 scripts record.ts runs are covered too', () => {
 test('record.ts hashes the extracted measurement modules with the same SHA-256 as its inline hashing', () => {
   const list = recordList();
   const extracted = [
-    'web/scripts/first-paint-probe.ts', 'web/scripts/first-paint-extract.ts', 'web/scripts/first-paint-scenarios-summary.ts',
+    'web/scripts/first-paint-stack.ts', 'web/scripts/first-paint-probe.ts', 'web/scripts/first-paint-extract.ts', 'web/scripts/first-paint-scenarios-summary.ts',
     'web/scripts/first-paint-summary.ts', 'web/scripts/measure-stats.ts', 'web/scripts/measure-receive-path.ts',
     'web/scripts/mixed-traces.ts', 'web/scripts/receive-cases.ts',
   ];
