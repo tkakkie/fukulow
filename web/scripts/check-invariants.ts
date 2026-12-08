@@ -19,9 +19,10 @@
 //     Reconciled with `cargo nextest list` (CLI only). A reference must (1) sit in a file that is really part of the
 //     module tree and (2) appear as runnable in its test binary under the exact name `<module path>::<inline mods>::name`.
 //     (1) is a small declaration scan, not a Rust parser: `mod x;` is resolved from server/src/lib.rs, main.rs and
-//     top-level server/tests/*.rs through x.rs / x/mod.rs (including inline mods). FAILS CLOSED for module files when
+//     top-level server/tests/*.rs through x.rs / x/mod.rs (including inline mods) or a top-level literal #[path].
+//     FAILS CLOSED for module files when
 //     a file is not reached by any declaration, is reached twice or through a non-test #[cfg] on a `mod`, or when the
-//     tree cannot be trusted (#[path], include!, macro_rules!, unbalanced braces). So an unreferenced
+//     tree cannot be trusted (unresolved #[path], include!, macro_rules!, unbalanced braces). So an unreferenced
 //     server/src/unused_guard.rs is refused even if lib.rs has an inline `mod unused_guard` with a test of the same name.
 //     server/src/bin/** targets cannot be mapped and are refused.
 //     Without cargo or nextest, the CLI fails. The list uses the same build flags as server-tests to reuse its artifacts.

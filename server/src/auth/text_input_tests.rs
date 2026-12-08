@@ -44,21 +44,23 @@ fn shared_text_validator_rejects_nul_and_preserves_other_text() {
 
 #[tokio::test]
 async fn setup_nul_fields_follow_token_gate_and_skip_database_and_hashing() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
     let pool = sqlx::postgres::PgPoolOptions::new()
         .connect_lazy("postgres://unused:unused@127.0.0.1:1/unused")
         .unwrap();
-    let state = AppState::with_test_pool(pool.clone());
+    let mut state = AppState::with_test_pool(pool.clone());
     pool.close().await;
-    let app = axum::Router::new()
-        .route(
-            "/api/v1/setup",
-            axum::routing::post(|State(state), ApiJson(input)| {
-                setup_with_hash(state, input, |_| async {
-                    panic!("invalid text must never invoke password hashing")
-                })
-            }),
-        )
-        .with_state(state);
+    let entropy_used = Arc::new(AtomicBool::new(false));
+    let observed = entropy_used.clone();
+    state.entropy = Entropy::new(move |_| {
+        observed.store(true, Ordering::Relaxed);
+        panic!("invalid text must never invoke password hashing")
+    });
+    let app = crate::app(state, Default::default());
     for field in ["email", "name", "organization_name"] {
         for nul in ["\0value", "val\0ue", "value\0"] {
             for token in [Some("setup-token-test-only"), Some("incorrect"), None] {
@@ -83,6 +85,7 @@ async fn setup_nul_fields_follow_token_gate_and_skip_database_and_hashing() {
             }
         }
     }
+    assert!(!entropy_used.load(Ordering::Relaxed));
 }
 
 #[fukulow_test::test]
@@ -112,14 +115,13 @@ async fn web_and_native_nul_email_precedes_throttle_password_and_database() {
     let pool = sqlx::postgres::PgPoolOptions::new()
         .connect_lazy("postgres://unused:unused@127.0.0.1:1/unused")
         .unwrap();
-    let state = AppState::with_test_pool(pool.clone());
+    let mut state = AppState::with_test_pool(pool.clone());
     pool.close().await;
     static WORKERS: PasswordWorkers = PasswordWorkers::new();
     let _running = WORKERS.running.acquire_many(4).await.unwrap();
     let _waiting = WORKERS.waiting.acquire_many(32).await.unwrap();
-    let app = tests::app_with_workers_and_entropy(state.clone(), &WORKERS, |_| {
-        panic!("invalid text must not consume session-token entropy")
-    });
+    state.entropy = Entropy::new(|_| panic!("invalid text must not consume session-token entropy"));
+    let app = tests::app_with_workers(state.clone(), &WORKERS);
     for path in ["/api/v1/session", "/api/v1/native/session"] {
         // A full IP budget makes even a temporary reservation observable as 429.
         let reservations: Vec<_> = (0..20)

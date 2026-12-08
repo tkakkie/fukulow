@@ -1,22 +1,17 @@
 use crate::AppState;
+use crate::test_support::http::{bearer_json_request, body};
 use axum::{
     Router,
-    body::{Body, to_bytes},
-    http::{Request, StatusCode, header},
+    http::{StatusCode, header},
     response::Response,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
-use tower::ServiceExt;
 use uuid::Uuid;
 
 pub(in crate::messages) async fn router(pool: &PgPool) -> Router {
     crate::app(AppState::for_test(pool.clone()).await, Default::default())
-}
-
-pub(in crate::messages) async fn body(response: Response) -> Value {
-    serde_json::from_slice(&to_bytes(response.into_body(), 256 * 1024).await.unwrap()).unwrap()
 }
 
 pub(in crate::messages) async fn request(
@@ -27,18 +22,7 @@ pub(in crate::messages) async fn request(
     input: Value,
 ) -> Response {
     let path = scoped_path(path, token);
-    app.clone()
-        .oneshot(
-            Request::builder()
-                .method(method)
-                .uri(&path)
-                .header(header::CONTENT_TYPE, "application/json")
-                .header(header::AUTHORIZATION, format!("Bearer {token}"))
-                .body(Body::from(input.to_string()))
-                .unwrap(),
-        )
-        .await
-        .unwrap()
+    bearer_json_request(app, method, &path, token, input).await
 }
 
 // Fixture SQL deliberately allows the same ids in separate Organizations.
@@ -130,11 +114,18 @@ pub(in crate::messages) async fn seed_legacy_creates(pool: &PgPool, org: Uuid, c
 }
 
 pub(in crate::messages) async fn apply_migrations_after(pool: &PgPool, boundary: &str) {
+    apply_migrations_matching(pool, |name| name > boundary).await;
+}
+
+pub(in crate::messages) async fn apply_migrations_matching(
+    pool: &PgPool,
+    matches: impl Fn(&str) -> bool,
+) {
     let mut paths =
         std::fs::read_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations"))
             .unwrap()
             .map(|e| e.unwrap().path())
-            .filter(|p| p.file_name().unwrap().to_str().unwrap() > boundary)
+            .filter(|p| matches(p.file_name().unwrap().to_str().unwrap()))
             .collect::<Vec<_>>();
     paths.sort();
     for path in paths {
@@ -207,6 +198,45 @@ pub(in crate::messages) async fn list(
         .iter_mut()
         .for_each(crate::test_support::strip_empty_reactions);
     page
+}
+
+pub(in crate::messages) fn message_id(message: &Value) -> Uuid {
+    serde_json::from_value(message["id"].clone()).unwrap()
+}
+
+pub(super) async fn assert_error_code(response: Response, status: StatusCode, code: &str) {
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    let actual = response.status();
+    assert_eq!(
+        (actual, body(response).await),
+        (status, json!({"error": code}))
+    );
+}
+
+pub(super) async fn create_dm(app: &Router, token: &str, peer: Uuid) -> Uuid {
+    let response = request(
+        app,
+        "POST",
+        "/api/v1/dms",
+        token,
+        json!({"member_id": peer}),
+    )
+    .await;
+    let status = response.status();
+    let data = body(response).await;
+    assert_eq!(status, StatusCode::CREATED, "{data}");
+    serde_json::from_value(data["id"].clone()).unwrap()
+}
+
+pub(super) fn assert_admission_unavailable(response: &Response) {
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    let retry: u64 = response.headers()[header::RETRY_AFTER]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((1..=5).contains(&retry));
 }
 
 pub(in crate::messages) async fn assert_error(response: Response, status: StatusCode) {

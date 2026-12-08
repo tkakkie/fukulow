@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { schedule, seconds } from './plan.ts';
-import { sessionInput } from './session.ts';
+import { preflightInput, sessionInput } from './session.ts';
+import { order, planned, walReport } from './wal-check-report.ts';
 
 test('a resumed session is hash-bound to the same inputs and its scheduled prefix', () => {
   const dir = mkdtempSync(join(tmpdir(), 'stage-w-test-'));
@@ -23,6 +24,21 @@ test('a resumed session is hash-bound to the same inputs and its scheduled prefi
     assert.throws(() => sessionInput(path, hash, {...binding, fixture: 'changed'}), /inputs differ/);
     assert.throws(() => sessionInput(path, 'wrong hash', binding), /hash mismatch/);
   } finally { rmSync(dir, {recursive: true, force: true}); }
+});
+
+test('a completed WAL diagnostic cannot be loaded as a Stage W receipt or windows', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'wal-check-test-'));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const report = walReport(order.map(maxWalSizeGB => ({
+    maxWalSizeGB, traffic: {planned, accepted: 18_624}, window: {requested: 88, fpi: 8_000_000, messages: 30_000},
+  })));
+  const raw = JSON.stringify(report);
+  const binding = {revision: 'commit', image: 'image', fixture: 'fixture', stageS: 'stageS', walBudget: 300_000_000_000};
+  const path = join(dir, 'wal-check-report.json');
+  writeFileSync(path, raw);
+  writeFileSync(join(dir, 'status.json'), JSON.stringify({label: report.label, status: 'completed'}));
+  assert.throws(() => preflightInput(path, binding), /completed preflight/);
+  assert.throws(() => sessionInput(path, createHash('sha256').update(raw).digest('hex'), binding), /inputs differ/);
 });
 
 test('the completed preflight receipt binds the same artifact without importing timing or window rows', async () => {

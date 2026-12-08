@@ -144,7 +144,7 @@ async fn production_delete_is_disabled_before_database_access() {
         body::{Body, to_bytes},
         http::{Request, StatusCode, header},
     };
-    use fukulow_server::{AppState, ServeOptions, app, database::PoolConfig};
+    use fukulow_server::{ServeOptions, app, database::PoolConfig};
     use tower::ServiceExt;
 
     let pools = PoolConfig::configured(None, None)
@@ -155,10 +155,7 @@ async fn production_delete_is_disabled_before_database_access() {
                 .unwrap(),
             None,
         );
-    let app = app(
-        AppState::new(pools, "setup-token-test-only".into(), Default::default()),
-        ServeOptions::default(),
-    );
+    let app = app(crate::support::app_state(pools), ServeOptions::default());
     let response = app
         .oneshot(
             Request::post(format!(

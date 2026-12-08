@@ -170,16 +170,7 @@ async fn reaction_denies_guest_without_grant_and_accepts_granted_guest(pool: PgP
 }
 
 pub(super) async fn dm(f: &Fixture, peer: Uuid) -> (Uuid, Uuid) {
-    let response = request(
-        &f.app,
-        "POST",
-        "/api/v1/dms",
-        &f.token,
-        json!({"member_id":peer}),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::CREATED);
-    let channel = serde_json::from_value(body(response).await["id"].clone()).unwrap();
+    let channel = create_dm(&f.app, &f.token, peer).await;
     (channel, create(&f.app, &f.token, channel).await)
 }
 

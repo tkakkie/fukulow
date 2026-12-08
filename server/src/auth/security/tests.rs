@@ -1,6 +1,7 @@
 use super::*;
 use crate::auth::{
-    self,
+    self, PasswordWorkers,
+    tests::app_with_workers,
     throttle::{SECURITY_ACCOUNT_LIMIT, SECURITY_SESSION_LIMIT},
 };
 use axum::{
@@ -50,7 +51,7 @@ async fn fixture(pool: &PgPool) -> Fixture {
     };
     let account = Uuid::new_v4();
     let other = Uuid::new_v4();
-    let hash = auth::hash_password(PASSWORD.into(), &auth::PASSWORD_WORKERS)
+    let hash = auth::hash_password(PASSWORD.into(), &auth::PASSWORD_WORKERS, Entropy::default())
         .await
         .unwrap();
     for (id, email) in [(account, "owner@example.com"), (other, "other@example.com")] {
@@ -144,26 +145,6 @@ async fn error(response: Response, status: StatusCode, code: &str) {
 async fn snapshot(pool: &PgPool) -> Value {
     sqlx::query_scalar("SELECT jsonb_build_object('accounts',(SELECT jsonb_agg(a ORDER BY id) FROM accounts a),'sessions',(SELECT jsonb_agg(s ORDER BY token_hash) FROM account_sessions s))")
         .fetch_one(pool).await.unwrap()
-}
-
-fn app_with_workers(state: AppState, workers: &'static PasswordWorkers) -> Router {
-    let routes = Router::new()
-        .route(
-            "/api/v1/me/password",
-            axum::routing::put(move |State(state), auth, ApiJson(input)| {
-                change_password_with_workers(state, auth, input, workers)
-            }),
-        )
-        .route(
-            "/api/v1/me/sessions/revoke-others",
-            axum::routing::post(
-                move |State(state), auth, ApiJson(input): ApiJson<RevokeOtherSessionsRequest>| {
-                    secure_account(state, auth, input.current_password, None, workers)
-                },
-            ),
-        )
-        .with_state(state.clone());
-    auth::tests::app_with_workers(state, workers).merge(routes)
 }
 
 #[fukulow_test::test]

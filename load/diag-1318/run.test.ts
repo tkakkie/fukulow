@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -15,9 +16,15 @@ test('Docker-backed setup modes require the launcher claim before any Docker com
   const offline = run('--check');
   assert.equal(offline.status, 0, offline.stderr);
   assert.equal(JSON.parse(offline.stdout).stage, 'Stage W');
+  assert.equal(createHash('sha256').update(offline.stdout).digest('hex'),
+    'c085f3187ec163e35950dd492fb06f2c8c307c4ad54ac49bc03247eeb8132059');
+  assert.match(run('--wal-check', '--check').stderr, /exactly one/);
+  assert.match(run('--wal-check', '--preflight-receipt', 'preflight.json').stderr, /only for --run/);
+  assert.match(run('--wal-check', '--resume', 'windows.json', '--resume-sha256', '0'.repeat(64)).stderr, /paired --run/);
   for (const flag of ['--preflight-rate', '--preflight-seconds']) assert.match(run('--preflight', flag, '50').stderr, /Unknown option/);
   for (const [i, args] of [
     ['--preflight', '--wal-budget-gb', '1'],
+    ['--wal-check', '--wal-budget-gb', '1'],
     ['--prepare'],
     ['--rehearsal'],
   ].entries()) {

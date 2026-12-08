@@ -54,14 +54,7 @@ pub(in crate::messages::tests) async fn assert_no_send(pool: &PgPool, state: &Ap
 }
 
 pub(in crate::messages::tests) async fn assert_preflight_unavailable(response: Response) {
-    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
-    let delay: u64 = response.headers()[header::RETRY_AFTER]
-        .to_str()
-        .unwrap()
-        .parse()
-        .unwrap();
-    assert!((1..=5).contains(&delay));
+    assert_admission_unavailable(&response);
     assert_eq!(
         body(response).await,
         json!({"error": "send admission unavailable"})

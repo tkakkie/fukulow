@@ -182,6 +182,89 @@ echo 'unexpected stderr' >&2
     expect(checker(r, [{ binary: 'tests/other.rs', name: 'contract::document::real' }])(ref)[0]).toContain(binary)
   })
 
+  it('trusts an integration sibling and resolves children beside a literal path file', () => {
+    const r = makeRoot({
+      'server/tests/x.rs': '#[path = "support/pools.rs"] mod test_support;\nmod sibling;',
+      'server/tests/sibling/mod.rs': t,
+      'server/tests/support/pools.rs': 'mod child;\n' + t,
+      'server/tests/support/child.rs': t,
+      'server/tests/support/pools/child.rs': t,
+    })
+    const binary = 'tests/x.rs'
+    const c = checker(r, [
+      { binary, name: 'sibling::real' },
+      { binary, name: 'test_support::real' },
+      { binary, name: 'test_support::child::real' },
+    ])
+    expect(c('server/tests/sibling/mod.rs::real')).toEqual([])
+    expect(c('server/tests/support/pools.rs::real')).toEqual([])
+    expect(c('server/tests/support/child.rs::real')).toEqual([])
+    expect(c('server/tests/support/pools/child.rs::real')[0]).toContain('not in the Rust module tree')
+  })
+
+  it('refuses a nested integration file reached through an opaque source tree', () => {
+    const r = makeRoot({
+      'server/src/lib.rs': `
+macro_rules! hide { ($($t:tt)*) => {}; }
+hide!(#[path = "../tests/support/shared.rs"] mod shared;);
+mod shared { ${t} }
+`,
+      'server/tests/support/shared.rs': t,
+    })
+    const c = checker(r, [lib('shared::real')])
+    expect(c('server/tests/support/shared.rs::real')).toEqual([
+      expect.stringContaining('module tree cannot be resolved for src/lib.rs (server/src/lib.rs: macro_rules!'),
+    ])
+  })
+
+  it.each([
+    ['missing target', 'support/missing.rs'],
+    ['absolute path', '/support/pools.rs'],
+  ])('refuses a listed integration sibling with an unresolved path (%s)', (_label, path) => {
+    const r = makeRoot({
+      'server/tests/x.rs': `#[path = "${path}"] mod test_support;\nmod sibling;`,
+      'server/tests/sibling/mod.rs': t,
+      'server/tests/support/pools.rs': t,
+    })
+    const c = checker(r, [{ binary: 'tests/x.rs', name: 'sibling::real' }])
+    expect(c('server/tests/sibling/mod.rs::real')).toEqual([
+      expect.stringContaining('#[path] on a mod declaration is not resolved'),
+    ])
+  })
+
+  it('refuses a listed file reached through both a path attribute and a normal declaration', () => {
+    const r = makeRoot({
+      'server/tests/x.rs': '#[path = "support/pools.rs"] mod test_support;\nmod support { mod pools; }',
+      'server/tests/support/pools.rs': t,
+    })
+    const binary = 'tests/x.rs'
+    const c = checker(r, [{ binary, name: 'test_support::real' }, { binary, name: 'support::pools::real' }])
+    expect(c('server/tests/support/pools.rs::real')).toEqual([expect.stringContaining('declared by more than one `mod`')])
+  })
+
+  it('refuses listed tests in both files of a path cycle', () => {
+    const r = makeRoot({
+      'server/tests/x.rs': '#[path = "support/pools.rs"] mod test_support;\n' + t,
+      'server/tests/support/pools.rs': '#[path = "../x.rs"] mod back;\n' + t,
+    })
+    const binary = 'tests/x.rs'
+    const c = checker(r, [{ binary, name: 'real' }, { binary, name: 'test_support::real' }])
+    for (const file of ['server/tests/x.rs', 'server/tests/support/pools.rs'])
+      expect(c(`${file}::real`)).toEqual([expect.stringContaining('module declarations form a cycle')])
+  })
+
+  it('refuses a listed literal path module under a non-test cfg', () => {
+    const r = makeRoot({
+      'server/tests/x.rs': '#[cfg(feature = "extra")] #[path = "support/pools.rs"] mod test_support;',
+      'server/tests/support/pools.rs': 'mod child;\n' + t,
+      'server/tests/support/child.rs': t,
+    })
+    const binary = 'tests/x.rs'
+    const c = checker(r, [{ binary, name: 'test_support::real' }, { binary, name: 'test_support::child::real' }])
+    for (const file of ['server/tests/support/pools.rs', 'server/tests/support/child.rs'])
+      expect(c(`${file}::real`)).toEqual([expect.stringContaining('conditional #[cfg(...)]')])
+  })
+
   it('fails an unmappable path', () => {
     expect(check('server/tests/helpers/mod.rs::real')[0]).toContain('not in the Rust module tree')
   })

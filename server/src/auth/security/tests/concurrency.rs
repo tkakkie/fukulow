@@ -237,9 +237,13 @@ async fn security_rechecks_password_after_account_lock(pool: PgPool) {
             })
         };
         waiting_for_account(&pool).await;
-        let hash = auth::hash_password(NEW_PASSWORD.into(), &auth::PASSWORD_WORKERS)
-            .await
-            .unwrap();
+        let hash = auth::hash_password(
+            NEW_PASSWORD.into(),
+            &auth::PASSWORD_WORKERS,
+            Entropy::default(),
+        )
+        .await
+        .unwrap();
         sqlx::query("UPDATE accounts SET password_hash=$2 WHERE id=$1")
             .bind(f.account)
             .bind(hash)

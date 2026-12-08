@@ -1,7 +1,7 @@
 use super::queries;
 use crate::auth::{
-    AccountAuth, Action, Actor, ApiError, Digest, PASSWORD_WORKERS, Resource, Role, Sha256,
-    activity, authorization, hash_password,
+    AccountAuth, Action, Actor, ApiError, Digest, Resource, Role, Sha256, activity, authorization,
+    hash_password,
     input::{email, valid_new_password, validate_name_length, validate_text},
     members, organizations,
 };
@@ -23,7 +23,7 @@ pub(super) async fn accept(
     let invited_email =
         check_invite_before_hashing(&state.pool, org, &hash, &supplied_email).await?;
     let password_hash =
-        prepare_password(&state.pool, account.is_some(), &invited_email, password).await?;
+        prepare_password(&state, account.is_some(), &invited_email, password).await?;
     let name = name.to_owned();
 
     // Request cancellation must leave the transaction and its post-commit signal running.
@@ -73,7 +73,7 @@ async fn check_invite_before_hashing(
 }
 
 async fn prepare_password(
-    pool: &PgPool,
+    state: &AppState,
     signed_in: bool,
     invited_email: &str,
     password: Option<String>,
@@ -84,14 +84,16 @@ async fn prepare_password(
         }
         return Ok(None);
     }
-    if queries::account_exists(pool, invited_email).await? {
+    if queries::account_exists(&state.pool, invited_email).await? {
         return Err(sign_in_required());
     }
     let password = password.ok_or_else(ApiError::bad_request)?;
     if !valid_new_password(&password) {
         return Err(ApiError::bad_request());
     }
-    Ok(Some(hash_password(password, &PASSWORD_WORKERS).await?))
+    Ok(Some(
+        hash_password(password, state.password_workers, state.entropy.clone()).await?,
+    ))
 }
 
 async fn commit_acceptance(

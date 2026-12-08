@@ -1,4 +1,4 @@
-use super::{ApiError, ApiErrorDetail, fill_random, throttle};
+use super::{ApiError, ApiErrorDetail, Entropy, throttle};
 use argon2::{Algorithm, Argon2, Params, PasswordHash, PasswordHasher, PasswordVerifier, Version};
 use axum::http::StatusCode;
 use std::time::Duration;
@@ -8,7 +8,7 @@ const PASSWORD_CONCURRENCY: usize = 4;
 const PASSWORD_QUEUE_CAP: usize = 32;
 const PASSWORD_WAIT: Duration = Duration::from_secs(1);
 
-pub(super) struct PasswordWorkers {
+pub(crate) struct PasswordWorkers {
     pub(super) running: Semaphore,
     pub(super) waiting: Semaphore,
     #[cfg(test)]
@@ -74,19 +74,12 @@ fn unavailable() -> ApiError {
 pub(super) async fn hash_password(
     password: String,
     workers: &'static PasswordWorkers,
-) -> Result<String, ApiError> {
-    hash_password_with_entropy(password, workers, fill_random).await
-}
-
-pub(super) async fn hash_password_with_entropy(
-    password: String,
-    workers: &'static PasswordWorkers,
-    entropy: impl FnOnce(&mut [u8]) -> Result<(), ApiError> + Send + 'static,
+    entropy: Entropy,
 ) -> Result<String, ApiError> {
     let permit = workers.acquire().await?;
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        hash_password_sync_with_entropy(password.as_bytes(), entropy)
+        hash_password_sync_with_entropy(password.as_bytes(), |bytes| entropy.fill(bytes))
     })
     .await
     .map_err(|_| ApiError::internal())?
@@ -98,16 +91,7 @@ pub(super) async fn check_password(
     stored: Option<String>,
     attempt: throttle::Attempt,
     permit: PasswordPermit,
-) -> Result<bool, ApiError> {
-    check_password_with_hash(password, stored, attempt, permit, hash_password_sync).await
-}
-
-async fn check_password_with_hash(
-    password: String,
-    stored: Option<String>,
-    attempt: throttle::Attempt,
-    permit: PasswordPermit,
-    dummy_hash: impl FnOnce(&[u8]) -> Result<String, ApiError> + Send + 'static,
+    entropy: Entropy,
 ) -> Result<bool, ApiError> {
     verify_and_hash(
         password,
@@ -115,7 +99,7 @@ async fn check_password_with_hash(
         move || attempt.failed(),
         permit,
         None,
-        dummy_hash,
+        entropy,
     )
     .await
     .map(|(valid, _)| valid)
@@ -127,6 +111,7 @@ pub(super) async fn check_and_hash_password(
     attempt: throttle::SecurityAttempt,
     permit: PasswordPermit,
     new_password: Option<String>,
+    entropy: Entropy,
 ) -> Result<(bool, Option<String>), ApiError> {
     verify_and_hash(
         password,
@@ -134,7 +119,7 @@ pub(super) async fn check_and_hash_password(
         move || attempt.failed(),
         permit,
         new_password,
-        hash_password_sync,
+        entropy,
     )
     .await
 }
@@ -145,7 +130,7 @@ async fn verify_and_hash(
     record_failure: impl FnOnce() + Send + 'static,
     permit: PasswordPermit,
     new_password: Option<String>,
-    dummy_hash: impl FnOnce(&[u8]) -> Result<String, ApiError> + Send + 'static,
+    entropy: Entropy,
 ) -> Result<(bool, Option<String>), ApiError> {
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
@@ -161,7 +146,7 @@ async fn verify_and_hash(
             }
             None => {
                 // Unknown organization/email spends the same password work.
-                dummy_hash(password.as_bytes())?;
+                hash_password_sync(password.as_bytes(), &entropy)?;
                 false
             }
         };
@@ -173,7 +158,7 @@ async fn verify_and_hash(
         }
         let hash = if valid {
             new_password
-                .map(|password| hash_password_sync(password.as_bytes()))
+                .map(|password| hash_password_sync(password.as_bytes(), &entropy))
                 .transpose()?
         } else {
             None
@@ -184,10 +169,10 @@ async fn verify_and_hash(
     .map_err(|_| ApiError::internal())?
 }
 
-fn hash_password_sync(password: &[u8]) -> Result<String, ApiError> {
+fn hash_password_sync(password: &[u8], entropy: &Entropy) -> Result<String, ApiError> {
     #[cfg(test)]
     tests::record_hash(password);
-    hash_password_sync_with_entropy(password, fill_random)
+    hash_password_sync_with_entropy(password, |bytes| entropy.fill(bytes))
 }
 
 fn hash_password_sync_with_entropy(
@@ -292,6 +277,7 @@ mod tests {
                 None,
                 attempt,
                 super::super::PASSWORD_WORKERS.acquire().await.unwrap(),
+                Entropy::default(),
             )
             .await
             .unwrap()
@@ -305,12 +291,20 @@ mod tests {
     #[tokio::test]
     async fn production_password_hash_salts_vary_per_call() {
         let password = "correct horse battery staple";
-        let first = hash_password(password.into(), &super::super::PASSWORD_WORKERS)
-            .await
-            .unwrap();
-        let second = hash_password(password.into(), &super::super::PASSWORD_WORKERS)
-            .await
-            .unwrap();
+        let first = hash_password(
+            password.into(),
+            &super::super::PASSWORD_WORKERS,
+            Entropy::default(),
+        )
+        .await
+        .unwrap();
+        let second = hash_password(
+            password.into(),
+            &super::super::PASSWORD_WORKERS,
+            Entropy::default(),
+        )
+        .await
+        .unwrap();
         let first = PasswordHash::new(&first).unwrap();
         let second = PasswordHash::new(&second).unwrap();
         assert_ne!(first.salt.unwrap(), second.salt.unwrap());
@@ -327,21 +321,19 @@ mod tests {
             let ip = "192.0.2.1".parse().unwrap();
             let mut attempt = throttle.begin(ip).unwrap();
             attempt.account("unknown@example.com".into()).unwrap();
-            let error = check_password_with_hash(
+            let error = check_password(
                 "correct horse battery staple".into(),
                 None,
                 attempt,
                 WORKERS.acquire().await.unwrap(),
-                move |password| {
-                    hash_password_sync_with_entropy(password, |bytes| {
-                        observed.fetch_add(1, Ordering::SeqCst);
-                        assert_eq!(bytes.len(), 16);
-                        if partial {
-                            bytes[..8].fill(0xab);
-                        }
-                        Err(ApiError::internal())
-                    })
-                },
+                Entropy::new(move |bytes| {
+                    observed.fetch_add(1, Ordering::SeqCst);
+                    assert_eq!(bytes.len(), 16);
+                    if partial {
+                        bytes[..8].fill(0xab);
+                    }
+                    Err(ApiError::internal())
+                }),
             )
             .await
             .unwrap_err();
@@ -368,6 +360,7 @@ mod tests {
                         None,
                         attempt,
                         WORKERS.acquire().await.unwrap(),
+                        Entropy::default(),
                     )
                     .await
                     .unwrap()
@@ -387,6 +380,7 @@ mod tests {
                         None,
                         attempt,
                         WORKERS.acquire().await.unwrap(),
+                        Entropy::default(),
                     )
                     .await
                     .unwrap()

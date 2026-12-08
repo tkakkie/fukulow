@@ -1,4 +1,5 @@
 mod gates;
+pub(crate) mod http;
 mod polling;
 mod pools;
 

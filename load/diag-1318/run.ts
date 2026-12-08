@@ -21,20 +21,23 @@ import { capture, physicalInput, publish, readGeometry, restoreData, verifyResto
 import { prepareData } from './prepare.ts';
 import { qualify } from './qualify.ts';
 import { createStack, dbImage, k6Image, template } from './stack.ts';
+import { runWalCheck } from './wal-check.ts';
+import { walLabel, walPlan } from './wal-check-report.ts';
 import { measure } from './window.ts';
 
-const modes = ['check', 'prepare', 'preflight', 'rehearsal', 'run'] as const;
+const modes = ['check', 'prepare', 'preflight', 'rehearsal', 'run', 'wal-check'] as const;
 const appPin = /^sha256:[a-f0-9]{64}$/;
 
 export function options(args: string[]) {
   const {values} = parseArgs({args, options: {
     check: {type: 'boolean'}, prepare: {type: 'boolean'}, preflight: {type: 'boolean'}, rehearsal: {type: 'boolean'}, run: {type: 'boolean'},
+    'wal-check': {type: 'boolean'},
     out: {type: 'string'}, fixture: {type: 'string'}, 'fixture-sha256': {type: 'string'}, 'app-image': {type: 'string'},
     'stage-s': {type: 'string'}, 'wal-budget-gb': {type: 'string'}, 'preflight-receipt': {type: 'string'},
     rate: {type: 'string'}, resume: {type: 'string'}, 'resume-sha256': {type: 'string'},
   }});
   const selected = modes.filter(mode => values[mode]);
-  assert.equal(selected.length, 1, 'specify exactly one of --check, --prepare, --preflight, --rehearsal, --run');
+  assert.equal(selected.length, 1, 'specify exactly one of --check, --prepare, --preflight, --rehearsal, --run, --wal-check');
   return {mode: selected[0], ...values};
 }
 
@@ -50,8 +53,9 @@ export function checkPlan() {
 
 async function main(args: string[]) {
   const opt = options(args);
-  const stageS = opt['stage-s'] ? loadStageS(opt['stage-s']) : undefined;
   const {mode} = opt;
+  assert.ok(mode !== 'wal-check' || !opt['stage-s'], '--wal-check does not take --stage-s');
+  const stageS = opt['stage-s'] ? loadStageS(opt['stage-s']) : undefined;
   if (mode === 'check') {
     console.log(JSON.stringify({...checkPlan(), stageSVerified: !!stageS}, null, 2));
     return;
@@ -65,14 +69,14 @@ async function main(args: string[]) {
   assert.ok(opt.out && opt.fixture && opt['fixture-sha256'] && opt['app-image'], 'missing --out, --fixture, --fixture-sha256 or --app-image');
   assert.match(opt['app-image'], appPin, 'use an immutable app image ID');
   let walBudget = 0;
-  if (mode === 'run' || mode === 'preflight') {
+  if (mode === 'run' || mode === 'preflight' || mode === 'wal-check') {
     walBudget = 1_000_000_000 * Number(opt['wal-budget-gb']);
     assert.ok(Number.isSafeInteger(walBudget) && walBudget > 0, 'timed modes need a positive --wal-budget-gb');
   }
 
   const out = resolve(opt.out);
   const save = (name: string, data: unknown) => writeFileSync(join(out, name), JSON.stringify(data, null, 2) + '\n');
-  const label = mode === 'run' ? 'DIAGNOSTIC' : 'NOT EVIDENCE';
+  const label = mode === 'wal-check' ? walLabel : mode === 'run' ? 'DIAGNOSTIC' : 'NOT EVIDENCE';
   const controller = new AbortController();
   const interrupt = (signal: NodeJS.Signals) => controller.abort(new Error(`interrupted by ${signal}`));
   process.on('SIGTERM', interrupt);
@@ -96,7 +100,7 @@ async function main(args: string[]) {
     };
     createOutput(out, host.dockerRoot, disk);
     hasOutput = true;
-    save('plan.json', {...checkPlan(), label});
+    save('plan.json', mode === 'wal-check' ? walPlan : {...checkPlan(), label});
     host.record();
     host.check([]);
     if (input.kind === 'logical') {
@@ -155,6 +159,7 @@ async function main(args: string[]) {
       signal: controller.signal, walBudget, verify, resources, requireIdle: (ids: string[]) => host.check(ids)};
     let summary: unknown;
     let report: unknown;
+    let walReport: Awaited<ReturnType<typeof runWalCheck>> | undefined;
     let checkpoint: {binding: typeof binding; windows: Result[]} | undefined;
     docker('image', 'inspect', k6Image);
     const bodies = await writeBodies(out);
@@ -167,6 +172,9 @@ async function main(args: string[]) {
     };
     if (mode === 'preflight') {
       await runPreflight(execute);
+    } else if (mode === 'wal-check') {
+      walReport = await runWalCheck({...common, out, bodies: bodies.file, checkHost: host.check});
+      summary = {label, status: 'completed'};
     } else {
       assert.ok(stageS);
       for (const window of selectRate(pending(windows).left, rate)) windows.push(await execute(window, seconds[window.rate]));
@@ -193,6 +201,10 @@ async function main(args: string[]) {
       summary = {label, status: 'timed preflight completed', receiptSha256: createHash('sha256').update(receipt).digest('hex')};
     }
     if (report) save('report.json', report);
+    if (walReport) {
+      controller.signal.throwIfAborted();
+      save('wal-check-report.json', walReport);
+    }
     if (checkpoint) save('windows.json', checkpoint);
     save('status.json', summary);
   } catch (error) {
@@ -210,7 +222,8 @@ async function main(args: string[]) {
 if (import.meta.main) {
   try { await main(process.argv.slice(2)); }
   catch (error) {
-    console.error(error instanceof Error ? error.message : String(error));
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(process.argv.slice(2).includes('--wal-check') ? `${walLabel} / INVALID\n${message}` : message);
     process.exitCode = 1;
   }
 }

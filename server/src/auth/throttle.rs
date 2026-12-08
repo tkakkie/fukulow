@@ -482,7 +482,7 @@ mod tests {
         static WORKERS: PasswordWorkers = PasswordWorkers::new();
 
         let password = "correct horse battery staple";
-        let stored = crate::auth::hash_password(password.into(), &WORKERS)
+        let stored = crate::auth::hash_password(password.into(), &WORKERS, Default::default())
             .await
             .unwrap();
         let throttle = SignInThrottle::default();
@@ -508,6 +508,7 @@ mod tests {
                 Some(stored),
                 attempt,
                 WORKERS.acquire().await.unwrap(),
+                Default::default(),
             )
             .await
             .unwrap()

@@ -11,12 +11,11 @@ use uuid::Uuid;
 use crate::AppState;
 
 use super::{
-    AccountIdentity, Action, Actor, ApiError, ApiJson, ErrorBody, PASSWORD_WORKERS,
-    PasswordWorkers, Resource, RetryAfterSeconds, authorization,
+    AccountIdentity, Action, Actor, ApiError, ApiJson, ErrorBody, Resource, RetryAfterSeconds,
+    authorization,
     credential::{clear_legacy_cookie, cookie},
     email,
     entropy::{generate_token, hash_token},
-    fill_random,
     identity::account_identity,
     input::validate_current_password,
     password::check_password,
@@ -67,19 +66,7 @@ pub async fn sign_in(
     headers: HeaderMap,
     ApiJson(input): ApiJson<SignInRequest>,
 ) -> Result<Response, ApiError> {
-    web_sign_in_with_entropy(state, peer, headers, input, &PASSWORD_WORKERS, fill_random).await
-}
-
-pub(super) async fn web_sign_in_with_entropy(
-    state: AppState,
-    peer: ConnectInfo<std::net::SocketAddr>,
-    headers: HeaderMap,
-    input: SignInRequest,
-    workers: &'static PasswordWorkers,
-    entropy: impl FnOnce(&mut [u8]) -> Result<(), ApiError>,
-) -> Result<Response, ApiError> {
-    let session =
-        sign_in_with_entropy(state.clone(), peer, headers, input, workers, entropy).await?;
+    let session = create_session(&state, peer, headers, input).await?;
     let mut response = (
         [
             (
@@ -114,18 +101,16 @@ pub async fn native_sign_in(
     headers: HeaderMap,
     ApiJson(input): ApiJson<SignInRequest>,
 ) -> Result<Response, ApiError> {
-    sign_in_with_entropy(state, peer, headers, input, &PASSWORD_WORKERS, fill_random)
+    create_session(&state, peer, headers, input)
         .await
         .map(IntoResponse::into_response)
 }
 
-pub(super) async fn sign_in_with_entropy(
-    state: AppState,
+async fn create_session(
+    state: &AppState,
     peer: ConnectInfo<std::net::SocketAddr>,
     headers: HeaderMap,
     input: SignInRequest,
-    workers: &'static PasswordWorkers,
-    entropy: impl FnOnce(&mut [u8]) -> Result<(), ApiError>,
 ) -> Result<NativeSessionResponse, ApiError> {
     authorization::require(Actor::Anonymous, Action::Public, Resource::Global)?;
     let email = email(&input.email)?;
@@ -139,7 +124,7 @@ pub(super) async fn sign_in_with_entropy(
         .account(email.clone())
         .map_err(ApiError::throttled)?;
     // Admission covers lookup too, so overload does not turn into a DB flood.
-    let permit = workers.acquire().await?;
+    let permit = state.password_workers.acquire().await?;
     let (user_id, token) = {
         let mut checkout = crate::database::acquire(&state.pool).await?;
         let mut tx = sqlx::Connection::begin(&mut *checkout).await?;
@@ -150,11 +135,19 @@ pub(super) async fn sign_in_with_entropy(
         .fetch_optional(&mut *tx)
         .await?;
         let (user_id, password_hash) = stored.unzip();
-        if !check_password(input.password, password_hash, attempt, permit).await? {
+        if !check_password(
+            input.password,
+            password_hash,
+            attempt,
+            permit,
+            state.entropy.clone(),
+        )
+        .await?
+        {
             return Err(ApiError::unauthorized());
         }
         let user_id = user_id.ok_or_else(ApiError::unauthorized)?;
-        let token = generate_token(entropy)?;
+        let token = generate_token(&state.entropy)?;
         let token_hash = hash_token(&token);
         sqlx::query("INSERT INTO account_sessions (token_hash, account_id) VALUES ($1, $2)")
             .bind(&token_hash)

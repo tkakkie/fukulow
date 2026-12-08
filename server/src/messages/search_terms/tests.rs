@@ -3,7 +3,7 @@ use crate::{
     AppState, ServeOptions,
     messages::{
         search::SearchEngine,
-        tests::{body, channel, input, member, organization, request, sent},
+        tests::{body, channel, input, member, message_id as id, organization, request, sent},
     },
     test_support::{Gates, TestPools},
 };
@@ -131,10 +131,6 @@ impl Fixture {
     async fn rows(&self) -> Vec<(Uuid, Uuid, String, String, String)> {
         rows(&self.pools.admin, self.org).await
     }
-}
-
-fn id(msg: &Value) -> Uuid {
-    serde_json::from_value(msg["id"].clone()).unwrap()
 }
 
 async fn extra(pool: &PgPool, org: Uuid, id: Uuid, term: &str) {

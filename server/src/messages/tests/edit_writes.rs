@@ -1,3 +1,4 @@
+use super::support::assert_error_code as error;
 use super::*;
 use axum::response::Response;
 use fukulow_api::MessageMutationResponse;
@@ -99,18 +100,7 @@ impl Fixture {
     }
 
     async fn dm(&self, peer: Uuid) -> Uuid {
-        let response = request(
-            &self.app,
-            "POST",
-            "/api/v1/dms",
-            &self.token,
-            json!({"member_id":peer}),
-        )
-        .await;
-        let status = response.status();
-        let data = body(response).await;
-        assert_eq!(status, StatusCode::CREATED, "{data}");
-        uuid(&data["id"])
+        create_dm(&self.app, &self.token, peer).await
     }
 
     async fn snapshot(&self) -> Value {
@@ -172,15 +162,6 @@ async fn edited(response: Response) -> MessageMutationResponse {
     let outcome: MessageMutationResponse = serde_json::from_value(payload).unwrap();
     assert!(!outcome.outcome_deleted);
     outcome
-}
-
-async fn error(response: Response, status: StatusCode, code: &str) {
-    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
-    let actual = response.status();
-    assert_eq!(
-        (actual, body(response).await),
-        (status, json!({"error":code}))
-    );
 }
 
 async fn snapshot(pool: &PgPool, org: Uuid) -> Value {

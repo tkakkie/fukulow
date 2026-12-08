@@ -29,7 +29,7 @@ export function parseTraffic(stdout: string, offered: number) {
 }
 
 export async function prepareTraffic(resources: ReturnType<typeof ownership>, network: string, dir: string, bodies: string,
-  input: {organization: string; channels: string[]; token: string; rate: number; seconds: number},
+  input: {organization: string; channels: string[]; token: string; rate: number; seconds: number; walArrivalMs?: number},
   verify: (id: string, role: 'client') => void, signal: AbortSignal) {
   const root = fileURLToPath(new URL('../../', import.meta.url));
   const {token, ...spec} = input;

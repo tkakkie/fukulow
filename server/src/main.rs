@@ -147,13 +147,11 @@ async fn server_main(command: Vec<String>) -> Result<(), Box<dyn std::error::Err
         shutdown.clone(),
     ));
     let revocation_holds_sampler = fukulow_server::spawn_revocation_holds_sampler();
-    let mut state = AppState {
-        shutdown,
-        cookie_secure: config.cookie_secure,
-        sign_in_throttle: config.sign_in_throttle,
-        ws_allowed_origins: config.ws_allowed_origins,
-        ..AppState::new(pools, config.setup_token, config.send_limit)
-    };
+    let mut state = AppState::new(pools, config.setup_token, config.send_limit);
+    state.shutdown = shutdown;
+    state.cookie_secure = config.cookie_secure;
+    state.sign_in_throttle = config.sign_in_throttle;
+    state.ws_allowed_origins = config.ws_allowed_origins;
     state
         .message_delivery
         .set_reaction_limit(config.reaction_limit);

@@ -1,17 +1,6 @@
 use super::*;
 use std::time::Duration;
 
-fn assert_unavailable(response: &Response) {
-    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-    let retry: u64 = response.headers()[header::RETRY_AFTER]
-        .to_str()
-        .unwrap()
-        .parse()
-        .unwrap();
-    assert!((1..=5).contains(&retry));
-    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
-}
-
 #[fukulow_test::test]
 async fn send_queue_cap_returns_503_and_same_key_retry_is_idempotent(pool: PgPool) {
     let (_, organization, _, channel, token) = fixture(&pool).await;
@@ -29,7 +18,7 @@ async fn send_queue_cap_returns_503_and_same_key_retry_is_idempotent(pool: PgPoo
     }
     let key = Uuid::new_v4();
     let response = send(&app, &token, channel, input(key, "retry after saturation")).await;
-    assert_unavailable(&response);
+    assert_admission_unavailable(&response);
     assert_eq!(
         body(response).await,
         json!({"error": "send admission unavailable"})
@@ -82,7 +71,7 @@ async fn saturated_send_queue_preserves_organization_and_private_channel_denials
     for _ in 0..super::super::admission::CHANNEL_QUEUE_CAP {
         queued.push(admission.reserve_send(organization_a, channel_id).unwrap());
     }
-    assert_unavailable(
+    assert_admission_unavailable(
         &send(
             &app,
             &creator_token,
@@ -168,7 +157,7 @@ async fn send_admission_expiry_returns_503_without_persisting_and_releases_slot(
     .unwrap_err()
     .into_response();
     tokio::time::resume();
-    assert_unavailable(&response);
+    assert_admission_unavailable(&response);
     assert_eq!(delivery.admission().queued_sends(), 0);
     assert!(
         existing(&pool, organization, sender, key)

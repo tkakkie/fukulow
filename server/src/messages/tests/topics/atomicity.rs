@@ -328,19 +328,10 @@ async fn topic_database_constraints_bind_organization_channel_and_preserve_null_
 
 #[fukulow_test::test(migrations = false)]
 async fn topic_migration_preserves_existing_messages_as_null(pool: PgPool) {
-    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
-    let mut paths = std::fs::read_dir(directory)
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .filter(|p| p.file_name().unwrap().to_str().unwrap() < "202611110001_topics.sql")
-        .collect::<Vec<_>>();
-    paths.sort();
-    for path in paths {
-        sqlx::raw_sql(&std::fs::read_to_string(path).unwrap())
-            .execute(&pool)
-            .await
-            .unwrap();
-    }
+    use crate::messages::tests::support::apply_migrations_matching;
+
+    const TOPICS: &str = "202611110001_topics.sql";
+    apply_migrations_matching(&pool, |name| name < TOPICS).await;
     let (_, org, sender, channel, token) = fixture(&pool).await;
     let id = Uuid::new_v4();
     sqlx::query("INSERT INTO messages (organization_id,id,channel_id,seq,sender,client_message_id,body) VALUES ($1,$2,$3,1,$4,$5,'before Topics')")
@@ -351,19 +342,12 @@ async fn topic_migration_preserves_existing_messages_as_null(pool: PgPool) {
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::raw_sql(include_str!(
-        "../../../../migrations/202611110001_topics.sql"
-    ))
-    .execute(&pool)
-    .await
-    .unwrap();
-    sqlx::raw_sql(include_str!(
-        "../../../../migrations/202611110198_replies.sql"
-    ))
-    .execute(&pool)
-    .await
-    .unwrap();
-    apply_migrations_after(&pool, "202611110198_replies.sql").await;
+    apply_migrations_matching(&pool, |name| {
+        // #208 revokes the fixture's Session, which the #202 Topic assertions
+        // still use over HTTP. The cookie-only migration has its own test.
+        name >= TOPICS && name != "202611110197_revoke_exposed_sessions.sql"
+    })
+    .await;
     let app = router(&pool).await;
     let history = list(&app, &token, channel, "").await;
     assert_eq!(history["messages"][0]["id"], id.to_string());

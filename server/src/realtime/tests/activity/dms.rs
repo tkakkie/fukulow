@@ -1,5 +1,6 @@
 use super::*;
 use crate::channels::{activity::Notice, tests::extract_auth};
+use crate::test_support::http::body;
 
 async fn open_dm(f: &Fixture, token: &str, peer: Uuid, renew: bool) -> Response {
     request(
@@ -276,10 +277,6 @@ async fn dm_notice_denies_stale_revision_with_participant_control(pool: PgPool) 
 #[fukulow_test::test]
 async fn dm_notice_denies_ended_session_with_participant_control(pool: PgPool) {
     denied_recipient(pool, "session").await;
-}
-
-async fn body(response: Response) -> Value {
-    serde_json::from_slice(&to_bytes(response.into_body(), 256 * 1024).await.unwrap()).unwrap()
 }
 
 #[fukulow_test::test]
