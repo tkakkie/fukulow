@@ -41,12 +41,6 @@ impl Terms {
         })
     }
 
-    pub(in crate::messages) fn find(&self, term: &str) -> Option<usize> {
-        self.windows
-            .binary_search_by(|&window| slice(&self.normalized, window).cmp(term))
-            .ok()
-    }
-
     pub(in crate::messages) fn iter(&self) -> impl ExactSizeIterator<Item = &str> {
         self.windows
             .iter()

@@ -110,7 +110,7 @@ async fn search_terms_cli_reports_consistent_mismatch_and_error_without_payloads
         .bind(org).bind(message).execute(owner).await.unwrap();
 
     let mismatch = run(url.as_str(), "verify", org, 1);
-    assert!(mismatch.contains("status=mismatch messages_scanned=1 messages_affected=1 extra=1"));
+    assert!(mismatch.contains("status=mismatch messages_scanned=1 extra=1"));
     assert!(run(url.as_str(), "verify", Uuid::new_v4(), 2).contains("reason=unknown_organization"));
 
     sqlx::raw_sql(
@@ -122,19 +122,27 @@ async fn search_terms_cli_reports_consistent_mismatch_and_error_without_payloads
     .execute(owner)
     .await
     .unwrap();
-    assert!(
-        run(url.as_str(), "repair", org, 2).contains("status=incomplete reason=database_error")
-    );
+    let incomplete = run(url.as_str(), "repair", org, 2);
+    assert!(incomplete.contains("pass=repair failure_total=1"));
+    assert!(incomplete.contains(&format!("message={message} reason=database_error")));
+    assert!(incomplete.contains("status=incomplete"));
+    assert!(!incomplete.contains("injected repair insert error"));
     sqlx::raw_sql("DROP TRIGGER test_fail_insert ON message_search_terms")
         .execute(owner)
         .await
         .unwrap();
 
     let repaired = run(url.as_str(), "repair", org, 0);
-    assert!(repaired.contains("messages_changed=1 removed=1"));
-    assert!(repaired.contains("status=consistent messages_scanned=1 messages_affected=0"));
+    assert!(repaired.contains("batches_changed=1 removed=0"));
+    assert!(repaired.contains("status=consistent messages_scanned=1"));
     assert!(run(url.as_str(), "verify", org, 0).contains("status=consistent"));
-    assert!(
-        run(url.as_str(), "repair", org, 0).contains("messages_changed=0 removed=0 inserted=0")
-    );
+    assert!(run(url.as_str(), "repair", org, 0).contains("batches_changed=0 removed=0 inserted=0"));
+
+    sqlx::query("INSERT INTO messages(organization_id,id,channel_id,sender,client_message_id,body,seq)
+        SELECT organization_id,gen_random_uuid(),channel_id,sender,gen_random_uuid(),repeat('x',4001),n
+        FROM messages CROSS JOIN generate_series(2,24) n WHERE organization_id=$1 AND id=$2")
+        .bind(org).bind(message).execute(owner).await.unwrap();
+    let incomplete = run(url.as_str(), "verify", org, 2);
+    assert!(incomplete.contains("pass=verification failure_total=23"));
+    assert_eq!(incomplete.matches("reason=invalid_body").count(), 20);
 }

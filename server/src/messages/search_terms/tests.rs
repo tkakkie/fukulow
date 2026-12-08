@@ -11,10 +11,14 @@ use axum::{Router, http::StatusCode};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
+mod failures;
 mod races;
 mod repair_cases;
 
 pub(super) static AFTER_SNAPSHOT: Gates<Uuid> = Gates::new();
+pub(super) static AFTER_EXTRAS_PAGE: Gates<Uuid> = Gates::new();
+pub(super) static AFTER_MISSING_MESSAGE: Gates<Uuid> = Gates::new();
+pub(super) static AFTER_INSERT_BATCH: Gates<Uuid> = Gates::new();
 pub(super) static BEFORE_LOCK: Gates<Uuid> = Gates::new();
 pub(super) static AFTER_LOCK: Gates<Uuid> = Gates::new();
 pub(super) static AFTER_DELETE: Gates<Uuid> = Gates::new();
@@ -25,6 +29,7 @@ struct Fixture {
     pools: TestPools,
     org: Uuid,
     channel: Uuid,
+    actor: Uuid,
     token: String,
     app: Router,
 }
@@ -42,6 +47,7 @@ impl Fixture {
             AppState::with_test_pool(pools.app.clone()),
             ServeOptions {
                 delete_writes: true,
+                reaction_writes: true,
                 search_engine: SearchEngine::with_test_burst(100).unwrap(),
                 ..Default::default()
             },
@@ -50,6 +56,7 @@ impl Fixture {
             pools,
             org,
             channel: public,
+            actor,
             token,
             app,
         }
@@ -156,9 +163,15 @@ async fn rows(pool: &PgPool, org: Uuid) -> Vec<(Uuid, Uuid, String, String, Stri
 }
 
 async fn fixed(pool: &PgPool, org: Uuid) -> Changes {
-    let RepairOutcome::Verified { changes, report } = repair(pool, org).await.unwrap() else {
+    let RepairOutcome::Verified {
+        changes,
+        failures,
+        report,
+    } = repair(pool, org).await.unwrap()
+    else {
         panic!("expected verified repair");
     };
+    assert_eq!(failures, Failures::default());
     assert!(report.consistent(), "{report:?}");
     changes
 }

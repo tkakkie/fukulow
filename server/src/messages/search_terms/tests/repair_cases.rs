@@ -12,7 +12,7 @@ async fn repair_counts_each_kind_and_preserves_unchanged_rows(pool: PgPool) {
         verify(&f.pools.app, f.org).await,
         Ok(Report {
             messages_scanned: 1,
-            messages_affected: 1,
+
             extra: 1,
             missing: 1,
             ..Default::default()
@@ -22,7 +22,7 @@ async fn repair_counts_each_kind_and_preserves_unchanged_rows(pool: PgPool) {
     assert_eq!(
         fixed(&f.pools.app, f.org).await,
         Changes {
-            messages: 1,
+            batches: 2,
             removed: 1,
             inserted: 1
         }
@@ -74,11 +74,12 @@ async fn repair_each_independent_kind_and_mixed_damage(pool: PgPool) {
             verify(&f.pools.app, f.org).await,
             Ok(Report {
                 messages_scanned: 2,
-                messages_affected: u64::from(extra_count != 0 || missing != 0) + deleted,
+
                 extra: extra_count,
                 missing,
                 wrong_created_at: wrong,
                 left_after_delete: deleted,
+                ..Default::default()
             })
         );
         assert_eq!(f.rows().await, damaged);
@@ -205,13 +206,15 @@ async fn repair_keeps_organizations_byte_identical_under_rls_and_bypass(pool: Pg
                 verify(pool, target).await,
                 Ok(Report {
                     messages_scanned: 1,
-                    messages_affected: 1,
+
                     extra: 1,
                     missing: 1,
                     ..Default::default()
                 })
             );
+            let unchanged = other_tables(&a.pools.admin).await;
             fixed(pool, target).await;
+            assert_eq!(other_tables(&a.pools.admin).await, unchanged);
             assert_eq!(rows(&a.pools.admin, other).await, before);
         }
         assert_eq!(
@@ -313,34 +316,93 @@ async fn search_term_walk_uses_lookup_key_for_all_ranges(pool: PgPool) {
     .await
     .unwrap();
     let mut tx = storage::snapshot(&f.pools.app, f.org).await.unwrap();
-    let plan: Vec<String> = sqlx::query_scalar(&format!(
-        "EXPLAIN (ANALYZE, VERBOSE, COSTS OFF, TIMING OFF, SUMMARY OFF) {}",
-        storage::WALK
-    ))
-    .bind(f.org)
-    .bind(storage::TERM_PAGE)
-    .fetch_all(&mut *tx)
-    .await
-    .unwrap();
-    let plan = plan.join("\n");
-    assert_eq!(
-        plan.matches("using message_search_terms_lookup").count(),
-        4,
-        "{plan}"
-    );
-    for bound in [
-        "channel_id =",
-        "term >",
-        "channel_id >",
-        ".message_id) < ROW",
+    for (range, bounds) in [
+        (storage::WALK_FIRST, &[][..]),
+        (
+            storage::WALK_TIE,
+            &["channel_id =", "term =", ".message_id) < ROW"][..],
+        ),
+        (storage::WALK_TERM, &["channel_id =", "term >"][..]),
+        (storage::WALK_CHANNEL, &["channel_id >"][..]),
     ] {
+        let date: String = sqlx::query_scalar(
+            "SELECT created_at::text FROM messages WHERE organization_id=$1 AND id=$2",
+        )
+        .bind(f.org)
+        .bind(id(&seed))
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        let explain = format!(
+            "EXPLAIN (ANALYZE, VERBOSE, COSTS OFF, TIMING OFF, SUMMARY OFF) {}",
+            storage::walk_sql(range)
+        );
+        let mut query = sqlx::query_scalar::<_, String>(&explain)
+            .bind(f.org)
+            .bind(storage::TERM_PAGE as i64);
+        if range != storage::WALK_FIRST {
+            query = query.bind(f.channel);
+        }
+        if range == storage::WALK_TERM || range == storage::WALK_TIE {
+            query = query.bind("ab");
+        }
+        if range == storage::WALK_TIE {
+            query = query.bind(date).bind(id(&seed));
+        }
+        let plan = query.fetch_all(&mut *tx).await.unwrap().join("\n");
         assert!(
-            plan.lines()
-                .any(|line| line.contains("Index Cond:") && line.contains(bound)),
+            plan.contains("Index Only Scan using message_search_terms_lookup"),
             "{plan}"
         );
+        assert!(
+            !plan.contains("Sort") && !plan.contains("Seq Scan"),
+            "{plan}"
+        );
+        for bound in std::iter::once(&"organization_id =").chain(bounds) {
+            assert!(
+                plan.lines()
+                    .any(|line| line.contains("Index Cond:") && line.contains(bound)),
+                "{plan}"
+            );
+        }
     }
-    assert!(!plan.contains("Seq Scan"), "{plan}");
+    let plan =
+        sqlx::query_scalar::<_, String>(&format!("EXPLAIN (COSTS OFF) {}", storage::bodies_sql()))
+            .bind(f.org)
+            .bind(&[id(&seed), Uuid::new_v4()][..])
+            .fetch_all(&mut *tx)
+            .await
+            .unwrap()
+            .join("\n");
+    assert!(plan.contains("Index Scan using messages_pkey"), "{plan}");
+    assert!(
+        plan.lines().any(|line| line.contains("Index Cond:")
+            && line.contains("organization_id =")
+            && line.contains("id = key.id")),
+        "{plan}"
+    );
+    let plan = sqlx::query_scalar::<_, String>(&format!(
+        "EXPLAIN (COSTS OFF) {}",
+        storage::message_ids_sql(true)
+    ))
+    .bind(f.org)
+    .bind(storage::MESSAGE_PAGE)
+    .bind(id(&seed))
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap()
+    .join("\n");
+    assert!(
+        plan.contains("Index Only Scan using messages_pkey"),
+        "{plan}"
+    );
+    assert!(!plan.contains("Sort"), "{plan}");
+    assert!(
+        plan.lines().any(|line| line.contains("Index Cond:")
+            && line.contains("organization_id =")
+            && line.contains("id >")),
+        "{plan}"
+    );
     tx.rollback().await.unwrap();
 
     let m = f.post(f.channel, "xy").await;
@@ -383,21 +445,38 @@ async fn search_term_walk_uses_lookup_key_for_all_ranges(pool: PgPool) {
         .execute(&mut *tx)
         .await
         .unwrap();
-    let plan: Vec<String> =
-        sqlx::query_scalar(&format!("EXPLAIN (COSTS OFF) {}", storage::INSERT_MISSING))
-            .bind(f.org)
-            .bind(f.channel)
-            .bind(message.id)
-            .bind(&message.created_at)
-            .bind(&["xy"][..])
-            .fetch_all(&mut *tx)
-            .await
+    for insert in [false, true] {
+        let plan = sqlx::query_scalar::<_, String>(&format!(
+            "EXPLAIN (COSTS OFF) {}",
+            storage::probe_sql(insert)
+        ))
+        .bind(f.org)
+        .bind(f.channel)
+        .bind(message.id)
+        .bind(&message.created_at)
+        .bind(&["xy"][..])
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap()
+        .join("\n");
+        assert!(
+            plan.contains("Index Only Scan using message_search_terms_lookup"),
+            "{plan}"
+        );
+        let cond = plan
+            .lines()
+            .find(|line| line.contains("Index Cond:"))
             .unwrap();
-    assert!(
-        plan.iter()
-            .any(|line| line.contains("using message_search_terms_lookup")),
-        "{plan:?}"
-    );
+        for col in [
+            "organization_id",
+            "channel_id",
+            "term",
+            "created_at",
+            "message_id",
+        ] {
+            assert!(cond.contains(&format!("{col} =")), "{plan}");
+        }
+    }
 }
 
 #[fukulow_test::test]
@@ -449,16 +528,51 @@ async fn search_term_keyset_covers_tied_keys_at_exact_page_boundaries(pool: PgPo
             verify(&f.pools.app, f.org).await.unwrap(),
             Report {
                 messages_scanned: 514,
-                messages_affected: 513 - limit as u64,
+
                 missing: 513 - limit as u64,
                 ..Default::default()
             }
         );
     }
+
+    // Mark two adjacent keys on either side of the extras position obsolete.
+    // Independently, omit a full key on each side of the first Message page.
+    sqlx::query(
+        "UPDATE messages SET body='x' WHERE organization_id=$1 AND id IN (
+                 SELECT id FROM messages WHERE organization_id=$1 AND id<>$2
+                 ORDER BY id DESC LIMIT 513 OFFSET 511)",
+    )
+    .bind(f.org)
+    .bind(id(&m))
+    .execute(&f.pools.admin)
+    .await
+    .unwrap();
+    let extras = verify(&f.pools.app, f.org).await.unwrap();
+    assert_eq!((extras.extra, extras.missing), (2, 0));
+    sqlx::query(
+        "WITH ranked AS (
+                   SELECT id, body, row_number() OVER (ORDER BY id) AS pos
+                   FROM messages WHERE organization_id=$1
+                 ), boundary AS (
+                   (SELECT id FROM ranked WHERE pos<=128 AND body='ab' ORDER BY pos DESC LIMIT 1)
+                   UNION ALL
+                   (SELECT id FROM ranked WHERE pos>128 AND body='ab' ORDER BY pos LIMIT 1)
+                 )
+                 DELETE FROM message_search_terms WHERE organization_id=$1 AND term='ab'
+                   AND message_id IN (SELECT id FROM boundary)",
+    )
+    .bind(f.org)
+    .execute(&f.pools.admin)
+    .await
+    .unwrap();
+    let report = verify(&f.pools.app, f.org).await.unwrap();
+    assert_eq!((report.extra, report.missing), (2, 2));
+    let changes = fixed(&f.pools.app, f.org).await;
+    assert_eq!((changes.removed, changes.inserted), (2, 2));
 }
 
 #[fukulow_test::test]
-async fn search_term_verify_fails_closed_on_out_of_bounds_body(pool: PgPool) {
+async fn search_term_verify_reports_an_out_of_bounds_body(pool: PgPool) {
     let f = Fixture::new(pool).await;
     let m = f.post(f.channel, "界").await;
     sqlx::query("UPDATE messages SET body=repeat('abcd', 4001) WHERE organization_id=$1 AND id=$2")
@@ -467,14 +581,19 @@ async fn search_term_verify_fails_closed_on_out_of_bounds_body(pool: PgPool) {
         .execute(&f.pools.admin)
         .await
         .unwrap();
-    assert_eq!(
-        verify(&f.pools.app, f.org).await,
-        Err(Failure::InconsistentStorage)
-    );
-    assert_eq!(
-        repair(&f.pools.app, f.org).await,
-        Err(Failure::InconsistentStorage)
-    );
+    let report = verify(&f.pools.app, f.org).await.unwrap();
+    assert!(!report.consistent());
+    assert_eq!(report.failures.total, 1);
+    assert_eq!(report.failures.samples, [(id(&m), Failure::InvalidBody)]);
+
+    let RepairOutcome::Verified {
+        failures, report, ..
+    } = repair(&f.pools.app, f.org).await.unwrap()
+    else {
+        panic!("expected incomplete repair with final verification");
+    };
+    assert_eq!(failures.samples, [(id(&m), Failure::InvalidBody)]);
+    assert_eq!(report.failures, failures);
 }
 
 #[fukulow_test::test]
@@ -487,7 +606,7 @@ async fn search_term_repair_handles_a_maximum_expansion_body(pool: PgPool) {
     assert_eq!(
         fixed(&f.pools.app, f.org).await,
         Changes {
-            messages: 1,
+            batches: 1,
             removed: 1,
             inserted: 0
         }

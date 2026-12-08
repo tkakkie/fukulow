@@ -1,107 +1,125 @@
-//! Reconcile one Message under the same Channel barrier as Message writers.
+//! Reconcile bounded batches under the Message writers' Channel barrier.
+//!
+//! A committed batch only removes keys invalid for the locked body or inserts
+//! its absent canonical keys. Releasing the barrier between batches preserves
+//! progress without removing any term a concurrent writer still expects.
 
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use super::{
     Changes, Failure, Terms, expected,
-    storage::{self, MessageRow, TermRow, WRITE_PAGE},
+    membership::Membership,
+    normalize,
+    storage::{self, MessageRow, PROBE_BATCH, TermRow},
 };
 
-pub(super) struct MessageRepair {
-    tx: Transaction<'static, Postgres>,
+async fn lock_message(
+    pool: &PgPool,
     org: Uuid,
-    current: MessageRow,
-    expected: Option<Terms>,
-    obsolete: Vec<TermRow>,
-    removed: u64,
+    observed: &MessageRow,
+) -> Result<(Transaction<'static, Postgres>, MessageRow), Failure> {
+    #[cfg(test)]
+    super::tests::BEFORE_LOCK.pause(observed.id).await;
+
+    // The repair needs no Member/grant or Channel-row lock. Acquire #135
+    // before reading current Message state or using any candidate keys.
+    let mut tx = storage::lock(pool, org, observed.channel_id).await?;
+    let current = storage::locked_message(&mut tx, org, observed.channel_id, observed.id).await?;
+    #[cfg(test)]
+    super::tests::AFTER_LOCK.pause(observed.id).await;
+    Ok((tx, current))
 }
 
-impl MessageRepair {
-    pub(super) async fn open(
-        pool: &PgPool,
-        org: Uuid,
-        observed: &MessageRow,
-    ) -> Result<Self, Failure> {
-        #[cfg(test)]
-        super::tests::BEFORE_LOCK.pause(observed.id).await;
+pub(super) async fn remove(
+    pool: &PgPool,
+    org: Uuid,
+    observed: &MessageRow,
+    mut obsolete: Vec<TermRow>,
+    changes: &mut Changes,
+) -> Result<(), Failure> {
+    let (mut tx, current) = lock_message(pool, org, observed).await?;
+    let mut membership = Membership::default();
+    let body = membership.body(&current)?;
+    obsolete.retain(|row| row.created_at != current.created_at || !body.contains(&row.term));
+    let removed = storage::remove(&mut tx, org, &current, &obsolete).await?;
+    #[cfg(test)]
+    super::tests::AFTER_DELETE.pause(current.id).await;
 
-        // No Member/grant or Channel row state is needed. #135 must precede
-        // the fresh Message read and every Search term write.
-        let mut tx = storage::lock(pool, org, observed.channel_id).await?;
-        let current =
-            storage::locked_message(&mut tx, org, observed.channel_id, observed.id).await?;
-        let expected = expected(&current)?;
+    commit(tx, current.id).await?;
+    changes.removed += removed;
+    changes.batches += u64::from(removed != 0);
+    Ok(())
+}
+
+pub(super) async fn insert(
+    pool: &PgPool,
+    org: Uuid,
+    observed: &MessageRow,
+    changes: &mut Changes,
+) -> Result<(), Failure> {
+    let mut plan = InsertPlan::default();
+    loop {
+        let (mut tx, current) = lock_message(pool, org, observed).await?;
+        let Some(body) = current.live_body()? else {
+            return Ok(());
+        };
+        plan.refresh(body)?;
+        let Some(terms) = plan.terms.as_ref() else {
+            return Err(Failure::InvalidBody);
+        };
+        let keys: Vec<_> = terms.iter().skip(plan.offset).take(PROBE_BATCH).collect();
+        let inserted = storage::insert_missing(&mut tx, org, &current, &keys).await?;
+        commit(tx, current.id).await?;
+        changes.inserted += inserted;
+        changes.batches += u64::from(inserted != 0);
+        plan.offset += keys.len();
+        if plan.offset == terms.iter().len() {
+            return Ok(());
+        }
+
         #[cfg(test)]
-        super::tests::AFTER_LOCK.pause(observed.id).await;
-        Ok(Self {
-            tx,
-            org,
-            current,
-            expected,
-            obsolete: Vec::new(),
-            removed: 0,
-        })
+        super::tests::AFTER_INSERT_BATCH.pause(current.id).await;
     }
+}
 
-    pub(super) async fn remove(&mut self, candidate: TermRow) -> Result<(), Failure> {
-        // The snapshot supplies candidate keys; only the locked body authorizes removal.
-        if candidate.created_at != self.current.created_at
-            || !self
-                .expected
-                .as_ref()
-                .is_some_and(|terms| terms.find(&candidate.term).is_some())
-        {
-            self.obsolete.push(candidate);
-            if self.obsolete.len() == WRITE_PAGE {
-                self.flush().await?;
+#[derive(Default)]
+struct InsertPlan {
+    body: Option<String>,
+    terms: Option<Terms>,
+    offset: usize,
+    versions: usize,
+}
+
+impl InsertPlan {
+    fn refresh(&mut self, locked_body: &str) -> Result<(), Failure> {
+        if self.body.as_deref() != Some(locked_body) {
+            // A changed set invalidates offsets. Bound retries under sustained
+            // edits while keeping every already committed batch.
+            if self.versions == 4 {
+                return Err(Failure::BodyKeepsChanging);
             }
+            let normalized = normalize(locked_body, || false).ok_or(Failure::InvalidBody)?;
+            self.terms = Some(expected(normalized)?);
+            self.body = Some(locked_body.to_owned());
+            self.offset = 0;
+            self.versions += 1;
         }
         Ok(())
     }
+}
 
-    async fn flush(&mut self) -> Result<(), Failure> {
-        if !self.obsolete.is_empty() {
-            self.removed +=
-                storage::remove(&mut self.tx, self.org, &self.current, &self.obsolete).await?;
-            self.obsolete.clear();
-        }
-        Ok(())
+async fn commit(tx: Transaction<'static, Postgres>, _id: Uuid) -> Result<(), Failure> {
+    tx.commit()
+        .await
+        .map_err(|error| match Failure::from(error) {
+            Failure::Connection => Failure::UnconfirmedConnection,
+            Failure::Timeout => Failure::CommitUnconfirmed,
+            failure => failure,
+        })?;
+    #[cfg(test)]
+    if super::tests::UNCONFIRMED_COMMIT.take(&_id).is_some() {
+        return Err(Failure::CommitUnconfirmed);
     }
-
-    pub(super) async fn finish(mut self) -> Result<Changes, Failure> {
-        self.flush().await?;
-        #[cfg(test)]
-        super::tests::AFTER_DELETE.pause(self.current.id).await;
-
-        let mut expected = self.expected.iter().flat_map(|terms| terms.iter());
-        let mut inserted = 0;
-        loop {
-            let batch: Vec<_> = expected.by_ref().take(WRITE_PAGE).collect();
-            if batch.is_empty() {
-                break;
-            }
-            inserted +=
-                storage::insert_missing(&mut self.tx, self.org, &self.current, &batch).await?;
-        }
-
-        #[cfg(test)]
-        let unconfirmed = super::tests::UNCONFIRMED_COMMIT
-            .take(&self.current.id)
-            .is_some();
-        self.tx
-            .commit()
-            .await
-            .map_err(|_| Failure::CommitUnconfirmed)?;
-        #[cfg(test)]
-        if unconfirmed {
-            return Err(Failure::CommitUnconfirmed);
-        }
-
-        Ok(Changes {
-            messages: u64::from(self.removed != 0 || inserted != 0),
-            removed: self.removed,
-            inserted,
-        })
-    }
+    Ok(())
 }
