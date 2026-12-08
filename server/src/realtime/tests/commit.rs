@@ -400,6 +400,29 @@ async fn send_deadline_during_commit_signals_and_reconnect_waits_for_final_messa
 
 #[fukulow_test::test]
 async fn send_deadline_during_sleeping_commit_ends_backend_and_releases_locks(pool: PgPool) {
+    // In this test database, only a contended shared barrier drops its
+    // transaction timer. The sender still expires at PostgreSQL's real 8 s deadline.
+    sqlx::raw_sql(
+        "CREATE SCHEMA commit_waiter;
+         GRANT USAGE ON SCHEMA commit_waiter TO PUBLIC;
+         CREATE FUNCTION commit_waiter.pg_advisory_xact_lock_shared(bigint)
+         RETURNS void LANGUAGE plpgsql AS $$
+         BEGIN
+             IF NOT pg_catalog.pg_try_advisory_xact_lock_shared($1) THEN
+                 PERFORM pg_catalog.set_config('transaction_timeout', '0', true);
+                 PERFORM pg_catalog.pg_advisory_xact_lock_shared($1);
+             END IF;
+         END $$;
+         DO $$ BEGIN
+             EXECUTE format(
+                 'ALTER DATABASE %I SET search_path TO commit_waiter, pg_catalog, public',
+                 current_database()
+             );
+         END $$;",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     let f = fixture(&pool).await;
     let mut before = f.server.connect(&f.token).await;
     subscribe(&mut before, f.channel, 0).await;
@@ -457,38 +480,57 @@ async fn send_deadline_during_sleeping_commit_ends_backend_and_releases_locks(po
         locks > 0,
         "socket abandonment alone must leave the injected COMMIT unresolved"
     );
-    // Both transactions have an 8 s PostgreSQL timeout. Leave time after the sender's
-    // rollback for the watermark's counter read and COMMIT, not just lock acquisition.
-    tokio::time::sleep(Duration::from_millis(100)).await;
     let mut between = f.server.connect(&f.token).await;
     subscribe(&mut between, channel, 0).await;
-    tokio::select! {
-        _ = waiting_for_commit(&pool, pid) => {},
-        stale = event(&mut between) => panic!("handoff before COMMIT resolved: {stale}"),
-    }
-    tokio::time::timeout(Duration::from_secs(9), async {
-        loop {
-            let residue: i64 = sqlx::query_scalar(
-                "SELECT (SELECT count(*) FROM pg_stat_activity WHERE pid = $1) + \
-                 (SELECT count(*) FROM pg_locks WHERE pid = $1)",
-            )
-            .bind(pid)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-            if residue == 0 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+    let subscribed = {
+        let mut handoff = std::pin::pin!(read_event(&mut between));
+        tokio::select! {
+            biased;
+            stale = &mut handoff => panic!("handoff before COMMIT resolved: {stale}"),
+            () = waiting_for_commit(&pool, pid) => {},
         }
-    })
-    .await
-    .expect("PostgreSQL must end the disconnected backend and release every lock");
-    eprintln!(
-        "abandoned_commit pid={pid} initial_locks={locks} backend_and_locks_gone_ms={}",
-        started.elapsed().as_millis()
-    );
-    ready(&mut between, channel, 0).await;
+        let mut cleanup = std::pin::pin!(async {
+            let mut residue = (1_i64, locks);
+            let gone = poll_until(Duration::from_secs(9), async || {
+                residue = sqlx::query_as(
+                    "SELECT (SELECT count(*) FROM pg_stat_activity WHERE pid = $1), \
+                            (SELECT count(*) FROM pg_locks WHERE pid = $1)",
+                )
+                .bind(pid)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                (residue == (0, 0)).then_some(())
+            })
+            .await;
+            assert!(
+                gone.is_ok(),
+                "PostgreSQL must end the disconnected backend and release every lock, \
+                 remaining backends and locks: {residue:?}"
+            );
+            eprintln!(
+                "abandoned_commit pid={pid} initial_locks={locks} backend_and_locks_gone_ms={}",
+                started.elapsed().as_millis()
+            );
+        });
+        tokio::select! {
+            () = &mut cleanup => {
+                tokio::time::timeout(Duration::from_secs(5), handoff)
+                    .await
+                    .expect("waiting socket must recover after COMMIT resolved")
+            }
+            subscribed = &mut handoff => {
+                assert_eq!(
+                    Blocked::PidEvent(pid, "PgSleep").count(&pool).await,
+                    0,
+                    "handoff before COMMIT resolved: {subscribed}"
+                );
+                cleanup.await;
+                subscribed
+            }
+        }
+    };
+    socket_client::assert_ready(subscribed, channel, 0);
     assert!(matches!(
         messages::replay_page(&pool, f.organization, channel, 0, 1).await,
         Err(crate::database::InternalError::Invariant)
