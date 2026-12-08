@@ -1,8 +1,6 @@
 use uuid::Uuid;
 
-use super::{
-    Action, Actor, ApiError, Auth, Member, Resource, Role, authorization, members::DisplayIdentity,
-};
+use super::{Member, Role, members::DisplayIdentity};
 
 // Owned here so Channel authorization can compose one query without owning Member SQL.
 // $1 is always the Organization. Reads never take Member row locks.
@@ -45,30 +43,6 @@ pub(crate) async fn display_identities(
 ) -> Result<Vec<DisplayIdentity>, sqlx::Error> {
     sqlx::query_as("SELECT id,name,deactivated_at IS NOT NULL AS deactivated FROM users WHERE organization_id=$1 AND id=ANY($2) ORDER BY id")
         .bind(organization).bind(authors).fetch_all(connection).await
-}
-
-pub(crate) async fn current_actor(
-    connection: &mut sqlx::PgConnection,
-    auth: &Auth,
-    action: Action,
-) -> Result<Actor, ApiError> {
-    let sql = format!("SELECT role FROM ({}) u", current_member_sql(true));
-    let organization = auth.identity.organization.organization_id;
-    let role: Role = sqlx::query_scalar(&sql)
-        .bind(organization)
-        .bind(auth.identity.member.id)
-        .bind(auth.membership_revision)
-        .fetch_optional(connection)
-        .await?
-        .ok_or_else(ApiError::organization_unavailable)?;
-    let actor = Actor::Member {
-        organization,
-        role,
-        channel_member: false,
-        channel_manager: false,
-    };
-    authorization::require(actor, action, Resource::Organization(organization))?;
-    Ok(actor)
 }
 
 // Batched Channel fallback composes this projection; auth retains table ownership.
@@ -118,27 +92,6 @@ pub(crate) async fn participants(
         .bind(ids)
         .fetch_all(connection)
         .await
-}
-
-pub(crate) async fn require_current(
-    connection: &mut sqlx::PgConnection,
-    auth: &Auth,
-) -> Result<(), ApiError> {
-    let sql = format!(
-        "SELECT EXISTS (SELECT 1 FROM ({} ) u)",
-        current_member_sql(false)
-    );
-    let current: bool = sqlx::query_scalar(&sql)
-        .bind(auth.identity.organization.organization_id)
-        .bind(auth.identity.member.id)
-        .bind(auth.membership_revision)
-        .fetch_one(connection)
-        .await?;
-    if current {
-        Ok(())
-    } else {
-        Err(ApiError::organization_unavailable())
-    }
 }
 
 // Channel-owned fan-out composes this auth-owned live Session/Member projection.

@@ -283,7 +283,7 @@ async fn mutate_body(
     let (public, is_dm): (bool, bool) = sqlx::query_as("SELECT COALESCE(visibility='public',false),kind='dm' FROM channels WHERE organization_id=$1 AND id=$2 FOR NO KEY UPDATE")
             .bind(org).bind(channel).fetch_optional(&mut *tx).await?.ok_or_else(ApiError::channel_not_found)?;
     let actor =
-        auth::member_queries::current_actor(&mut *tx, auth, Action::ReadOrganization).await?;
+        auth::member_access::current_actor(&mut *tx, auth, Action::ReadOrganization).await?;
     if is_dm {
         require_visible(tx, auth, channel, true).await?;
         return Err(dms::membership_fixed());

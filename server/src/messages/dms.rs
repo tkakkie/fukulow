@@ -155,7 +155,7 @@ pub async fn list(
         &state.pool,
         auth.identity.organization.organization_id,
         async |tx: &mut PgConnection| {
-            auth::member_queries::require_current(tx, &auth).await?;
+            auth::member_access::require_current(tx, &auth).await?;
             let Query(query) = query.map_err(|_| ApiError::bad_request())?;
             let mut token = None;
             let mut generation = None;

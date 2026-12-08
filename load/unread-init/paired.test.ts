@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { grantsFile, pinnedReads, readSources, resolveArm } from './paired-arms.ts';
+import { grantsFile, pinnedReads, readSources, resolveArm, sha256 } from './paired-arms.ts';
 import { pairedArmCommits } from './paired-pins.ts';
 import { armOrder, channels, fullMembers, fullTopics, decisionAlpha, lookSchedule, oracleDifferences, pairedEstimate } from './paired-rules.ts';
 import { evaluatePoint, evaluateRun, medianBounds, readGate, splitSenderWaits, writeGate, type Trial, type TrialPair } from './paired-gates.ts';
@@ -19,7 +19,7 @@ import { pointFrontier, trialEvidence } from './fixtures/trial-evidence.ts';
 test('revision arm materializes and hashes all tracked migrations, grants and read sources', () => {
   const repo = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim();
   const git = (...args: string[]) => execFileSync('git', args, { cwd: repo });
-  const commit = pairedArmCommits.eager;
+  const commit = git('rev-parse', 'HEAD').toString().trim();
   const tmp = mkdtempSync(join(tmpdir(), 'unread-arm-test-'));
   try {
     const pin = resolveArm(repo, commit.slice(0, 12), tmp);
@@ -27,7 +27,8 @@ test('revision arm materializes and hashes all tracked migrations, grants and re
     const migrations = git('ls-tree', '-r', '--name-only', commit, 'server/migrations').toString()
       .trim().split('\n').filter(f => f.endsWith('.sql'));
     assert.ok(migrations.length > 0);
-    assert.deepEqual(Object.keys(pin.files).sort(), [...migrations, grantsFile, ...readSources].sort());
+    const sources = readSources(file => git('show', `${commit}:server/src/${file}`).toString('utf8'));
+    assert.deepEqual(Object.keys(pin.files).sort(), [...migrations, grantsFile, ...sources].sort());
     for (const [file, hash] of Object.entries(pin.files)) {
       const blob = git('show', `${commit}:${file}`);
       assert.deepEqual(readFileSync(join(tmp, file)), blob);
@@ -37,6 +38,22 @@ test('revision arm materializes and hashes all tracked migrations, grants and re
     assert.match(pinnedReads(tmp).projection, /mention_page/);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('the registered eager arm materializes the historical Member sources and preserves its read SQL', () => {
+  const repo = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim();
+  const tree = mkdtempSync(join(tmpdir(), 'unread-arm-registered-'));
+  try {
+    // Arm d exists only on the branch of a closed PR, so this must not need it.
+    const pin = resolveArm(repo, pairedArmCommits.eager, tree);
+    assert.ok(Object.hasOwn(pin.files, 'server/src/auth/members.rs'));
+    assert.ok(Object.hasOwn(pin.files, 'server/src/auth/history.rs'));
+    const { counts, projection } = pinnedReads(tree);
+    assert.equal(sha256(counts), '114482bc33313f94c2f239314319b8b340fa998ea0ec7c113c47bf112ce1d2d4');
+    assert.equal(sha256(projection), 'bdd6fbf2323ad991e2e7c7d78c53f2a422ac22240230cf72d9b22c5e08ff506a');
+  } finally {
+    rmSync(tree, { recursive: true, force: true });
   }
 });
 

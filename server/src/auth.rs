@@ -35,6 +35,7 @@ mod input;
 mod internal_error_tests;
 pub mod invites;
 mod me;
+pub(crate) mod member_access;
 pub(crate) mod member_queries;
 pub mod members;
 mod organization_auth;

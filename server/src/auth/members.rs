@@ -1,6 +1,7 @@
 use super::{
     activity::{ActivityChange, ChangeScope},
-    member_queries::{active_target, current_actor, current_member_sql},
+    member_access::current_actor,
+    member_queries::{active_target, current_member_sql},
     organizations::lock_organization,
     *,
 };

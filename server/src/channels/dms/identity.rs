@@ -34,7 +34,7 @@ pub(crate) async fn select(
     boundary: Option<(&str, Uuid)>,
     ids: Option<&[Uuid]>,
 ) -> Result<Vec<SelectedDm>, ApiError> {
-    auth::member_queries::require_current(connection, auth).await?;
+    auth::member_access::require_current(connection, auth).await?;
     // Separate shapes keep generic prepared plans from filtering the entire
     // grant order for optional predicates. Bound candidates before pair lookups.
     let filter = if ids.is_some() {

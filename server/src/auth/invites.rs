@@ -87,7 +87,7 @@ pub async fn create_invite(
     let org = auth.identity.organization.organization_id;
     let (id, token, expires_at) = crate::database::organization(&state.pool, org, async |tx: &mut sqlx::PgConnection| {
         organizations::lock_organization(&mut *tx, org).await?;
-        member_queries::current_actor(&mut *tx, &auth, Action::Invite(input.role)).await?;
+        member_access::current_actor(&mut *tx, &auth, Action::Invite(input.role)).await?;
         check_invite_quota(tx, org, input.role).await?;
         let mut random = [0; 32];
         fill_random(&mut random)?;

@@ -77,7 +77,7 @@ pub async fn list_invites(
         crate::database::organization(&state.pool, org, async |tx: &mut sqlx::PgConnection| {
             organizations::lock_organization(tx, org).await?;
             let actor =
-                member_queries::current_actor(tx, &auth, Action::Invite(Role::Member)).await?;
+                member_access::current_actor(tx, &auth, Action::Invite(Role::Member)).await?;
             let owner = authorize(
                 actor,
                 Action::Invite(Role::Owner),
@@ -148,7 +148,7 @@ pub async fn revoke_invite(
     let Path((org, id)) = path.map_err(|_| ApiError::bad_request())?;
     crate::database::organization(&state.pool, org, async |tx: &mut sqlx::PgConnection| {
         organizations::lock_organization(tx, org).await?;
-        let actor = member_queries::current_actor(tx, &auth, Action::Invite(Role::Member)).await?;
+        let actor = member_access::current_actor(tx, &auth, Action::Invite(Role::Member)).await?;
         let role: Role = sqlx::query_scalar("SELECT role FROM invites WHERE organization_id=$1 AND id=$2 AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at>clock_timestamp() FOR UPDATE")
             .bind(org).bind(id).fetch_optional(&mut *tx).await?.ok_or_else(invalid_invite)?;
         authorization::require(actor, Action::Invite(role), Resource::Organization(org)).map_err(|_| invalid_invite())?;

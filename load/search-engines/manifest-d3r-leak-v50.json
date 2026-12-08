@@ -1,5 +1,5 @@
 {
-  "sha256": "8b98f95ec73e9c67d4d709c548f9daaa05fab054245ba1db51706be4afdd0590",
+  "sha256": "656a0f71972f116567e145d3d7f56bb525b586db669f99b3974e87ca01a00d6d",
   "frozen": {
     "version": 50,
     "schemaCommit": "66e6e266477b1a860358b1d735ad271e7d4f6489",
@@ -587,7 +587,7 @@
       },
       {
         "path": "server/src/auth.rs",
-        "sha256": "c6d998ffd1b07d3f1468e16f71958d76a326fafcba029e9720c91d84c1cea1e0"
+        "sha256": "8442b258a88729ce07280bae86d2c760b3c736cf0b21f7238a8fc7cb9d3a2b7a"
       },
       {
         "path": "server/src/auth/authorization.rs",
@@ -607,7 +607,7 @@
       },
       {
         "path": "server/src/auth/member_queries.rs",
-        "sha256": "95f92985a76c577779ff7f0b1ae41e41e291050cc0be20390a7a352808225bd3"
+        "sha256": "4a72c9397a72ff0d34334843e0910cda990a96a0d8cc329d53a82dbd3c4bbea2"
       },
       {
         "path": "server/src/auth/organization_auth.rs",
