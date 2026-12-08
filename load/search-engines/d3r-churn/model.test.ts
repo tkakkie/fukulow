@@ -40,7 +40,8 @@ test('MODEL Edit keeps the Message update and uses the product SQL verbatim apar
     "'organization'", ":'model_channel'::uuid", ":'model_created_at'", "'message'", ":'model_old_terms'", ":'model_new_terms'",
   ]);
   const sql = modelSql(edit, "hi 'there'");
-  assert.ok(sql.includes(bound));
+  assert.ok(sql.includes(`${bound.replace(/;\s*$/, '')}\n\\gset edit_\n`),
+    'psql must execute the Edit term SQL only once, through gset');
   assert.match(sql, /fukulow_search_terms\(body\).*AS old_terms.*AS new_terms/);
   assert.match(sql, /NOT deleted FOR UPDATE/);
   assert.match(sql, /UPDATE messages SET body=:'model_new_body', edited_at=clock_timestamp\(\), version=/);

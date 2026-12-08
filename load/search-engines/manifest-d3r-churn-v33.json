@@ -1,5 +1,5 @@
 {
-  "sha256": "981884ac06dcdfae48b8a04d2e98299f938404ed211541bf91488847cbf18dc9",
+  "sha256": "2f2d006c6a26af393927c5cbb8501faacdae372099c04ff370fe9c9cd0616053",
   "frozen": {
     "version": 33,
     "experiment": "#689 item 4c Phase A",
@@ -167,7 +167,7 @@
       "requestMs": 750,
       "connectSeconds": 2,
       "idleMs": 3000,
-      "maxRowBytes": 8192
+      "maxRowBytes": 16384
     },
     "migrations": [
       "server/migrations/202611080001_auth.sql",
@@ -562,7 +562,7 @@
       },
       {
         "path": "load/search-engines/d3r-churn/model-sql.ts",
-        "sha256": "50a92bbfd7c3588810b87e239391818dca010422c67900db7c05672229e10069"
+        "sha256": "d2cee16faee425d29a57d120fce6adc8a0a62ad467c64b1326240303b0136c4f"
       },
       {
         "path": "load/search-engines/d3r-churn/model-timing.ts",
@@ -578,7 +578,7 @@
       },
       {
         "path": "load/search-engines/d3r-churn/pg-diagnostics.ts",
-        "sha256": "d469ca980f4f8f0560d5849aab2704dc420a9724b37f4a7e3445f07e756ed61a"
+        "sha256": "545d3caafe8984e37f56bef75aa108cbcfb704c0cd7599743f1f6febcb5c2bf6"
       },
       {
         "path": "load/search-engines/d3r-churn/postgres-settings.ts",

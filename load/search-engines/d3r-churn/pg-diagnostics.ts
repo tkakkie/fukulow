@@ -4,7 +4,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { db, full } from './design.ts';
 
 export const pgDiagnostics = {
-  intervalMs: 1000, statementMs: 50, requestMs: 750, connectSeconds: 2, idleMs: 3000, maxRowBytes: 8192,
+  // PostgreSQL 18.6 emits more than 8 KiB with the full pg_stat_io matrix.
+  intervalMs: 1000, statementMs: 50, requestMs: 750, connectSeconds: 2, idleMs: 3000, maxRowBytes: 16 * 1024,
 } as const;
 
 const statsSql = `WITH sample AS (

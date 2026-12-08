@@ -17,7 +17,8 @@ function statement(path: string, pattern: RegExp) {
   return sql.replace(/\\\n\s*/g, ' ');
 }
 
-const editTermsSql = pinnedSource(editTermsPath);
+// \gset terminates the statement and captures its counts. A semicolon would run it twice.
+const editTermsSql = pinnedSource(editTermsPath).replace(/;\s*$/, '');
 const editMessageSql = statement(editStorage, /const UPDATE_SQL: &str =\s*"([^"]+)"/);
 const deleteMessageSql = statement(deleteStorage, /"(UPDATE messages SET deleted=true[^"]+?) RETURNING \{\},/);
 const deleteTermsSql = statement(deleteTerms, /const SQL: &str =\s*"([^"]+)"/);

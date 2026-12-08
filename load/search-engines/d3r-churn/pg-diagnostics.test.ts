@@ -41,6 +41,15 @@ test('PostgreSQL diagnostics skip missed seconds without issuing a burst', async
   assert.deepEqual(run.rows.map(row => JSON.parse(row).second), [0, 2, 3]);
 });
 
+test('PostgreSQL diagnostics retain samples larger than 8 KiB within the SQL and client bound', async () => {
+  assert.ok(diagnosticSql.includes(`octet_length(body) <= ${pgDiagnostics.maxRowBytes}`));
+  const sample = JSON.stringify({io: Array(79).fill('x'.repeat(140))});
+  assert.ok(Buffer.byteLength(sample) > 8 * 1024);
+  const run = setup(() => sample);
+  assert.deepEqual(await run.run(), {status: 'complete', recorded: 4, skipped: 0});
+  assert.equal(JSON.stringify(JSON.parse(run.rows[0]).sample), sample);
+});
+
 test('PostgreSQL diagnostic query failure and oversized output stop sampling and close the connection', async () => {
   for (const [reply, status] of [
     [undefined, 'connection or query failed'],
