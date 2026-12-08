@@ -2,6 +2,10 @@ use crate::test_support::TestPools;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+mod last_owner;
+mod reauthorization;
+mod role_change;
+
 #[fukulow_test::test]
 async fn receipt_maintenance_enumerator_is_bounded_ids_only_and_restricted(pool: PgPool) {
     let pools = TestPools::new(pool).await;

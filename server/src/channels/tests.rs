@@ -25,6 +25,7 @@ mod name_length;
 mod name_nonempty;
 mod name_whitespace;
 mod names;
+mod rest_access;
 mod role_changes;
 mod visibility;
 
