@@ -199,6 +199,12 @@ pub fn app(
     };
     #[cfg(not(test))]
     let delete_writes = false;
+    let edits = if delete_writes {
+        axum::routing::post(messages::mutation_handlers::edit_message)
+            .layer(axum::extract::DefaultBodyLimit::max(32 * 1024))
+    } else {
+        axum::routing::post(messages::mutation_handlers::writes_disabled)
+    };
     let deletes = if delete_writes {
         axum::routing::post(messages::mutation_handlers::delete_message)
     } else {
@@ -327,7 +333,7 @@ pub fn app(
         )
         .route(
             "/api/v1/orgs/{org}/channels/{id}/messages/{message_id}/edit",
-            axum::routing::post(messages::mutation_handlers::edit_message),
+            edits,
         )
         .route(
             "/api/v1/orgs/{org}/channels/{id}/messages/{message_id}/delete",

@@ -2,7 +2,6 @@ use super::*;
 use ring::aead::LessSafeKey;
 
 const PAGE_SQL: &str = include_str!("page.sql");
-#[cfg(test)]
 pub(in crate::messages) const EDIT_TERMS_SQL: &str = include_str!("edit_terms.sql");
 const DRIVING_CANDIDATE_LIMIT: usize = 8;
 
@@ -170,8 +169,35 @@ impl D3rEngine {
         // Move changes Topic and version in the same Channel. Neither is indexed.
     }
 
-    #[cfg(test)]
     pub(super) async fn index_edit(
+        tx: &mut PgConnection,
+        organization: Uuid,
+        (channel, created_at, message): (Uuid, &str, Uuid),
+        old_terms: &extractor::Terms,
+        new_terms: &extractor::Terms,
+    ) -> Result<EditTermCounts, crate::database::InternalError> {
+        let (deleted, inserted, unchanged, expected_deleted) =
+            sqlx::query_as::<_, (i64, i64, i64, i64)>(EDIT_TERMS_SQL)
+                .bind(organization)
+                .bind(channel)
+                .bind(created_at)
+                .bind(message)
+                .bind(old_terms.iter().collect::<Vec<_>>())
+                .bind(new_terms.iter().collect::<Vec<_>>())
+                .fetch_one(tx)
+                .await?;
+        if deleted != expected_deleted {
+            return Err(crate::database::InternalError::Invariant);
+        }
+        Ok(EditTermCounts {
+            deleted,
+            inserted,
+            unchanged,
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) async fn index_fixture_edit(
         mut tx: commit::Transaction,
         organization: Uuid,
         message: Uuid,
@@ -204,28 +230,22 @@ impl D3rEngine {
         .execute(tx.connection_mut()?)
         .await?;
 
-        let (deleted, inserted, unchanged, expected_deleted) =
-            sqlx::query_as::<_, (i64, i64, i64, i64)>(EDIT_TERMS_SQL)
-                .bind(organization)
-                .bind(channel)
-                .bind(created_at)
-                .bind(message)
-                .bind(old_terms.iter().collect::<Vec<_>>())
-                .bind(new_terms.iter().collect::<Vec<_>>())
-                .fetch_one(tx.connection_mut()?)
-                .await?;
-        if deleted != expected_deleted {
-            tx.rollback().await?;
-            return Err(InternalError::Invariant);
-        }
-        Ok((
-            tx,
-            EditTermCounts {
-                deleted,
-                inserted,
-                unchanged,
-            },
-        ))
+        let counts = match Self::index_edit(
+            tx.connection_mut()?,
+            organization,
+            (channel, &created_at, message),
+            &old_terms,
+            &new_terms,
+        )
+        .await
+        {
+            Ok(counts) => counts,
+            Err(error) => {
+                tx.rollback().await?;
+                return Err(error);
+            }
+        };
+        Ok((tx, counts))
     }
 
     #[cfg(test)]

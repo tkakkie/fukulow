@@ -14,6 +14,10 @@ pub(super) fn pause_delete_preflight(key: Uuid) -> Arc<Gate> {
     GATES.register((key, "delete_preflight"))
 }
 
+pub(super) fn pause_edit_preflight(key: Uuid) -> Arc<Gate> {
+    GATES.register((key, "edit_preflight"))
+}
+
 pub(super) fn pause_page_snapshot(channel: Uuid) -> Arc<Gate> {
     GATES.register((channel, "snapshot"))
 }

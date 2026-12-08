@@ -4,6 +4,7 @@ Server platform: database, startup, config, shutdown, schema guard, OpenAPI cont
 
 | Rule | Test |
 |---|---|
+| Production Edit refuses before auth/input and writes nothing. | `server/tests/edit_writes.rs::production_edit_is_disabled` |
 | Message wire state has created_seq, version and deleted. No seq alias. Tombstones omit body, excerpts and Mentions. | `server/tests/api_contract/realtime.rs::message_state_wire_has_creation_version_and_body_free_tombstones` |
 | Manifest assets are immutable. Wasm has `application/wasm`. HTML and unhashed assets revalidate. | `server/src/static_assets.rs::wasm_and_glue_are_manifest_assets_with_immutable_cache_and_wasm_mime`, `server/src/static_assets.rs::html_and_unhashed_files_revalidate_and_hashed_assets_are_immutable` |
 | Negotiate Brotli or identity (refusals win), varying by `Accept-Encoding` with equal MIME/cache. `.br` and `.vite` URLs 404. | `server/src/static_assets.rs::all_public_assets_negotiate_brotli_without_changing_mime_or_cache` |

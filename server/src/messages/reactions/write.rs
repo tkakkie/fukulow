@@ -186,9 +186,14 @@ async fn prepare(
 ) -> Result<Prepared, MessageError> {
     let org = request.organization;
     let channel = request.channel;
-    let (archived, peer) =
-        channels::lock_reaction_access(tx, org, request.member, channel, request.input.present)
-            .await?;
+    let (archived, peer) = channels::lock_message_access_with_peer_check(
+        tx,
+        org,
+        request.member,
+        channel,
+        request.input.present,
+    )
+    .await?;
     commit::lock(tx, org, channel, false).await?;
     let snapshot = Snapshot::read(tx, request, true).await?;
     match request.resolve(tx, operation, snapshot, archived).await? {

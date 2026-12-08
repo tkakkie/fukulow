@@ -26,6 +26,7 @@ mod commit;
 mod delete;
 mod delivery;
 pub mod dms;
+mod edit;
 mod error;
 pub use error::MessageError;
 #[cfg(test)]
@@ -40,6 +41,7 @@ pub(crate) mod list;
 pub use list::list_messages;
 pub(crate) mod log;
 pub(crate) mod mutation_handlers;
+mod mutation_target;
 pub(crate) use log::ChannelEvent;
 pub use log::list_channel_events;
 mod mentions;

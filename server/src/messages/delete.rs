@@ -6,7 +6,7 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 use super::{
-    ChannelEvent, Message, MessageError, admission, commit, log, receipts,
+    ChannelEvent, Message, MessageError, admission, commit, log, mutation_target, receipts,
     search::{delete_terms, extractor},
     topics,
 };
@@ -43,15 +43,16 @@ impl Delete {
 
 enum Resolved {
     Canonical(MessageMutationResponse),
-    New(storage::Snapshot),
+    New(mutation_target::Snapshot),
 }
 
 async fn resolve(
     tx: &mut PgConnection,
     request: &Delete,
+    operation: &receipts::Operation,
     (actor, resource, archived): (Actor, Resource, bool),
 ) -> Result<Resolved, MessageError> {
-    let snapshot = storage::snapshot(tx, request.organization, &request.operation()).await?;
+    let snapshot = mutation_target::snapshot(tx, request.organization, operation).await?;
     if request
         .input
         .history_generation
@@ -73,7 +74,7 @@ async fn resolve(
             return Ok(Resolved::Canonical(response(
                 request,
                 outcome.version,
-                snapshot.tombstone()?,
+                snapshot.message()?,
             )));
         }
         receipts::Resolution::New => {}
@@ -112,7 +113,7 @@ pub(super) async fn execute(
     let channel = request.channel;
     let preflight = database::organization_read_only(&state.pool, org, async |tx| {
         let access = channels::channel_access_in_snapshot(tx, org, request.member, channel).await?;
-        resolve(tx, &request, visible(access)?).await
+        resolve(tx, &request, &request.operation(), visible(access)?).await
     })
     .await?;
     let body = match preflight {
@@ -206,7 +207,8 @@ async fn prepare(
         .await?,
     )?;
     commit::lock(tx, org, channel, false).await?;
-    let snapshot = match resolve(tx, request, access).await? {
+    let operation = request.operation();
+    let snapshot = match resolve(tx, request, &operation, access).await? {
         Resolved::Canonical(outcome) => return Ok(ResolvedWrite::Canonical(outcome)),
         Resolved::New(snapshot) => snapshot,
     };
@@ -215,7 +217,7 @@ async fn prepare(
     if !receipts::record(
         tx,
         org,
-        &request.operation(),
+        &operation,
         receipts::Outcome {
             version: seq,
             deleted: true,
@@ -231,16 +233,7 @@ async fn prepare(
     if tombstone.topic_id.is_some() {
         topics::repair_membership(tx, org, channel, tombstone.topic_id, None, 1).await?;
     }
-    log::record_delete(
-        tx,
-        org,
-        channel,
-        request.member.0,
-        request.input.operation_id,
-        request.message,
-        seq,
-    )
-    .await?;
+    log::record_body_mutation(tx, org, &operation, seq).await?;
     delete_terms::remove(tx, org, &tombstone, terms).await?;
     Ok(ResolvedWrite::New(response(request, seq, tombstone)))
 }

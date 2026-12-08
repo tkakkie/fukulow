@@ -120,12 +120,12 @@ pub(crate) async fn channel_access_in_snapshot(
     member_access(tx, organization, member, channel, row, false).await
 }
 
-pub(crate) async fn lock_reaction_access(
+pub(crate) async fn lock_message_access_with_peer_check(
     tx: &mut sqlx::PgConnection,
     organization: Uuid,
     member: (Uuid, i64),
     channel: Uuid,
-    add: bool,
+    require_dm_peer: bool,
 ) -> Result<(bool, Result<(), ApiError>), dms::SendError> {
     let row = channel_row(
         tx,
@@ -135,8 +135,8 @@ pub(crate) async fn lock_reaction_access(
         Some(ChannelLock::Share),
     )
     .await?;
-    if add && let Some((None, archived, Some(a), Some(b))) = row {
-        let peer = dms::lock_reaction_peers(tx, organization, member, channel, [a, b]).await?;
+    if require_dm_peer && let Some((None, archived, Some(a), Some(b))) = row {
+        let peer = dms::lock_mutation_peers(tx, organization, member, channel, [a, b]).await?;
         return Ok((archived, peer));
     }
     match member_access(tx, organization, member, channel, row, true).await? {

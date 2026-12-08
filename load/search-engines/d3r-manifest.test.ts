@@ -205,8 +205,27 @@ function pinnedV45(): ReturnType<typeof loadManifest>['frozen'] {
   return doc.frozen;
 }
 
-test('v46 pins the Delete Search writer with v45 schema and run conditions', () => {
+function pinnedV46(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('./manifest-v46.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '061f7f9e1f95d231e1c0d86c162b99e84d8b684df340932337270fbe733c440d');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+test('v47 pins the Edit Search writer with v46 schema and conditions', () => {
   const {version, sourceHashes, ...conditions} = loadManifest().frozen;
+  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV46();
+  assert.deepEqual([previousVersion, version], [46, 47]);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path), previousSources.map(source => source.path));
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r/manifest.ts', sources.channels, sources.engine, sources.search].sort());
+});
+
+test('v46 pins the Delete Search writer with v45 schema and run conditions', () => {
+  const {version, sourceHashes, ...conditions} = pinnedV46();
   const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV45();
   assert.deepEqual([previousVersion, version], [45, 46]);
   assert.deepEqual(conditions, previousConditions);

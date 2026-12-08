@@ -76,15 +76,33 @@ impl SearchEngine {
         D3rEngine::index_send(tx, organization, message, terms).await
     }
 
-    /// Own the transaction so a failed Edit cannot leave a partial diff available to commit.
-    #[cfg(test)] // The Edit caller lands separately.
     pub(super) async fn index_edit(
+        tx: &mut PgConnection,
+        organization: Uuid,
+        message: &Message,
+        old_terms: &extractor::Terms,
+        new_terms: &extractor::Terms,
+    ) -> Result<(), crate::database::InternalError> {
+        D3rEngine::index_edit(
+            tx,
+            organization,
+            (message.channel_id, &message.created_at, message.id),
+            old_terms,
+            new_terms,
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Own the transaction so a failed Edit cannot leave a partial diff available to commit.
+    #[cfg(test)]
+    pub(super) async fn index_fixture_edit(
         tx: commit::Transaction,
         organization: Uuid,
         message: Uuid,
         new_body: &str,
     ) -> Result<(commit::Transaction, EditTermCounts), crate::database::InternalError> {
-        D3rEngine::index_edit(tx, organization, message, new_body).await
+        D3rEngine::index_fixture_edit(tx, organization, message, new_body).await
     }
 
     pub(super) fn index_move(tx: &mut commit::Transaction, event: &MessageMoveEvent) {
@@ -92,7 +110,6 @@ impl SearchEngine {
     }
 }
 
-#[cfg(test)]
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct EditTermCounts {
     pub(super) deleted: i64,
