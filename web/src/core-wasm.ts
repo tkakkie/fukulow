@@ -218,6 +218,7 @@ export function createCore(selfId: string): SyncCore {
       }
       const effects = out.effects.map(e => e.type === 'send' ? expandBody<Send>(e, bodies) : e)
       return { effects, changedChannels: new Set(out.changedChannels), records,
+        ...(out.learnedDeletion ? { learnedDeletion: out.learnedDeletion } : {}),
         ...(out.reactionUpdates ? { reactionUpdates: out.reactionUpdates } : {}),
         ...(out.moves ? { moves: out.moves } : {}),
         ...(out.sendTransitions ? { sendTransitions: out.sendTransitions } : {}),

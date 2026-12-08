@@ -548,6 +548,9 @@ pub struct StepResult {
     pub effects: Vec<Effect>,
     pub changed_channels: Vec<Uuid>,
     pub records: Vec<(Uuid, Vec<Message>)>,
+    /// First deletion knowledge or a new Message tombstone invalidates body caches.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub learned_deletion: bool,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub reaction_updates: BTreeMap<Uuid, BTreeMap<Uuid, ReactionUpdate>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]

@@ -113,6 +113,8 @@
   const rState = $derived(replies.state)
   const tState = $derived(topics ? topics.state : null)
   const editState = $derived(messageEdit?.writesEnabled ? messageEdit.state : null)
+  const editSaveBlocked = $derived(archived || Boolean(editState &&
+    (editState.archived || editState.archiveStatePending || editState.conflictUnresolved || editState.generationReset)))
 
   let moveButtonRef = $state<HTMLButtonElement | null>(null)
   let moveDialog = $state<{ open: () => boolean } | null>(null)
@@ -629,7 +631,7 @@
             editBusy={rowEditing ? editState!.busy : false}
             editError={rowEditing ? editState!.error : null}
             editConflict={rowEditing ? editState!.conflict : null}
-            editSaveBlocked={rowEditing ? (archived || editState!.archived || editState!.conflictUnresolved || editState!.generationReset) : false}
+            editSaveBlocked={rowEditing && editSaveBlocked}
             replyCount={m.deleted ? null : (replyCounts[m.reply_root_id ?? m.id] ?? null)}
             reactions={rowReactions}
             reactionWritesEnabled={!m.deleted && Boolean(reactions?.writesEnabled)}
@@ -713,7 +715,7 @@
         busy={editState.busy}
         error={editState.error}
         conflict={editState.conflict}
-        saveBlocked={archived || editState.archived || editState.conflictUnresolved || editState.generationReset}
+        saveBlocked={editSaveBlocked}
         oninput={(v) => messageEdit.setDraft(v)}
         onsave={() => { if (!archived) void messageEdit.save().catch(console.error) }}
         oncancel={() => { messageEdit.cancel(); focusTarget(composerRef) }}

@@ -849,4 +849,28 @@ describe('createMessageEdit (#287)', () => {
     expect(ctrl.get()?.baseBody).toBe('second v2')
     expect(ctrl.get()?.draft).toBe('second v2')
   })
+
+  it('refuses to switch to an older Edit body after eviction or Session replacement', () => {
+    const first = makeMessage({ id: 'm1', body: 'first' })
+    const target = makeMessage({ id: 'm2', body: 'second v1' })
+    for (const scenario of ['evicted', 'older view reappears', 'Session replaced']) {
+      const { sync, emitMessage } = makeSync([first, target])
+      const ctrl = createMessageEdit(sync, { api: vi.fn<MessageEditApi>(), writesEnabled: true })
+      ctrl.start('c1', first)
+      ctrl.setDraft('keep this draft')
+      expect(ctrl.start('c1', target)).toBe('confirm')
+
+      if (scenario === 'Session replaced') {
+        sync.historyIssue = () => 2
+      } else {
+        emitMessage({ ...target, version: 2, body: 'second v2' })
+        sync.get().channels.c1.messages = [first]
+        if (scenario === 'older view reappears') emitMessage(target)
+      }
+
+      expect.soft(ctrl.confirmSwitch(), scenario).toBe(false)
+      expect.soft(ctrl.get(), scenario).toMatchObject({ messageId: first.id, draft: 'keep this draft' })
+      ctrl.close()
+    }
+  })
 })

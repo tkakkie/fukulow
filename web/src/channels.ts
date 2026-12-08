@@ -333,6 +333,9 @@ export function createChannels(api: ChannelsApi, onReselect?: (id: string) => vo
     },
     get: () => state,
     isOrdinary,
+    isArchiveStatePending(id: string) {
+      return state.openChannelPending === true && state.openChannel?.id === id
+    },
     isArchived(id: string) {
       if (state.channels.some(c => c.id === id)) return false
       if (state.openChannel?.id === id && !state.openChannelPending) return state.openChannel.archived

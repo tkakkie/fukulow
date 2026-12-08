@@ -11,7 +11,7 @@ export const DEFAULT_MUTATION_TIMEOUT_MS = 30_000
 
 export type MessageMutationSync = {
   get(): Pick<SyncView, 'running' | 'organization' | 'historyGeneration' | 'historyEpoch' | 'channels'>
-  subscribe(listener: () => void): () => void
+  subscribe(listener: (changed?: ReadonlySet<string>, records?: ReadonlyMap<string, Message[]>) => void): () => void
   historyIssue(): number | undefined
   observeHistoryResult(result: HistoryObservation, issue: number | undefined, lifetime: AccessLifetime): HistoryObservationResult | undefined
   settleHistory(channel: string, messages: Message[]): Promise<unknown>

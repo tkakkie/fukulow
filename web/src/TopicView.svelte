@@ -118,6 +118,8 @@
   const currentChannelId = $derived(channelId)
   const currentTopicId = $derived(topicId)
   const editState = $derived(messageEdit?.writesEnabled ? messageEdit.state : null)
+  const editSaveBlocked = $derived(archived || Boolean(editState &&
+    (editState.archived || editState.archiveStatePending || editState.conflictUnresolved || editState.generationReset)))
   const s = $derived(channel.timeline)
   const tc = $derived(channel.topic(currentTopicId))
   const composerState = $derived(tc.composer)
@@ -689,7 +691,7 @@
             editBusy={rowEditing ? editState!.busy : false}
             editError={rowEditing ? editState!.error : null}
             editConflict={rowEditing ? editState!.conflict : null}
-            editSaveBlocked={rowEditing ? (archived || editState!.archived || editState!.conflictUnresolved || editState!.generationReset) : false}
+            editSaveBlocked={rowEditing && editSaveBlocked}
             replyCount={replyCounts[m.reply_root_id ?? m.id] ?? null}
             reactions={rowReactions}
             reactionWritesEnabled={Boolean(reactions?.writesEnabled)}
@@ -773,7 +775,7 @@
         busy={editState.busy}
         error={editState.error}
         conflict={editState.conflict}
-        saveBlocked={archived || editState.archived || editState.conflictUnresolved || editState.generationReset}
+        saveBlocked={editSaveBlocked}
         oninput={(v) => messageEdit.setDraft(v)}
         onsave={() => { if (!archived) void messageEdit.save().catch(console.error) }}
         oncancel={() => { messageEdit.cancel(); focusTarget(composerRef) }}

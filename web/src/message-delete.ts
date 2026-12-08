@@ -46,6 +46,7 @@ export type MessageDeleteState = {
   conflictUnresolved: boolean
   alreadyDeleted: boolean
   archived: boolean
+  archiveStatePending: boolean
 }
 
 export type DeleteConfirmResult =
@@ -60,6 +61,7 @@ export type MessageDeleteOptions = {
   newId?: () => string
   accessLifetime?: () => AccessLifetime
   isChannelArchived?: (channelId: string) => boolean
+  isChannelArchivePending?: (channelId: string) => boolean
   isChannelRevoked?: (channelId: string) => boolean
   subscribeChannels?: (listener: () => void) => () => void
   resolveMessage?: (
@@ -107,6 +109,7 @@ export function createMessageDelete(sync: MessageMutationSync, options: MessageD
       conflictUnresolved: active.conflictUnresolved,
       alreadyDeleted: active.alreadyDeleted,
       archived: active.archived,
+      archiveStatePending: active.archiveStatePending,
     }
   }
 
@@ -167,10 +170,12 @@ export function createMessageDelete(sync: MessageMutationSync, options: MessageD
 
   function reconcileState(): void {
     if (closed || !active) return
+    const archiveStatePending = options.isChannelArchivePending?.(active.channelId) ?? false
+    let changed = archiveStatePending !== active.archiveStatePending
+    active.archiveStatePending = archiveStatePending
     const invalid = checkActiveValidity()
     if (invalid !== null) {
       if (invalid === 'channel_archived') {
-        let changed = false
         if (active.busy) {
           requestSeq++
           deadlines.cancel()
@@ -196,7 +201,6 @@ export function createMessageDelete(sync: MessageMutationSync, options: MessageD
       notify()
       return
     }
-    let changed = false
     if (active.archived) {
       active.archived = false
       if (active.error === CHANNEL_ARCHIVED_DELETE_ERROR) active.error = null
@@ -237,6 +241,7 @@ export function createMessageDelete(sync: MessageMutationSync, options: MessageD
       conflictUnresolved: false,
       alreadyDeleted: false,
       archived: false,
+      archiveStatePending: options.isChannelArchivePending?.(channelId) ?? false,
       operationId: null,
       operationExpectedVersion: null,
       historyEpoch: sync.get().historyEpoch,
@@ -278,7 +283,8 @@ export function createMessageDelete(sync: MessageMutationSync, options: MessageD
       active.busy ||
       active.alreadyDeleted ||
       active.conflictUnresolved ||
-      active.archived
+      active.archived ||
+      options.isChannelArchivePending?.(active.channelId)
     ) {
       return { ok: false }
     }
