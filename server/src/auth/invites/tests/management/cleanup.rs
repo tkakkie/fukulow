@@ -2,6 +2,7 @@ use super::*;
 use crate::auth::invites::cleanup::{
     BATCH_SIZE, BATCH_SQL, batch, delete_batch, lock_batch, run_with_interval,
 };
+use crate::auth::organizations;
 use crate::observability::tests::Capture;
 use tracing::instrument::WithSubscriber;
 
@@ -211,7 +212,9 @@ async fn cleanup_racing_acceptance_keeps_member_changes_atomic(pool: sqlx::PgPoo
     crate::database::set_organization(&mut cleanup, org)
         .await
         .unwrap();
-    lock_batch(&mut cleanup, org).await.unwrap();
+    organizations::lock_organization(&mut cleanup, org)
+        .await
+        .unwrap();
     let accept = start_acceptance(&expired);
     waiting(
         &pool,
@@ -248,9 +251,22 @@ async fn cleanup_racing_acceptance_keeps_member_changes_atomic(pool: sqlx::PgPoo
         "SELECT email,role,created_by FROM invites%FOR UPDATE",
     )
     .await;
+    // The production batch must wait for acceptance's Organization lock, not pass it.
+    assert!(batch(&state.pool, org).await.is_err());
     let cleanup = tokio::spawn({
         let pool = state.pool.clone();
-        async move { batch(&pool, org).await }
+        // Exercise the cleanup lock order without the worker's deadline on the held lock.
+        async move {
+            crate::database::organization_detached(
+                &pool,
+                org,
+                async |tx: &mut sqlx::PgConnection| {
+                    organizations::lock_organization(tx, org).await?;
+                    Ok::<_, crate::auth::ApiError>(delete_batch(tx, org).await?)
+                },
+            )
+            .await
+        }
     });
     waiting(
         &pool,
