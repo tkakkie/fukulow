@@ -181,9 +181,17 @@ function pinnedV42(): ReturnType<typeof loadManifest>['frozen'] {
   return doc.frozen;
 }
 
-test('v43 records the Session extractor split with v42 run conditions', () => {
+function pinnedV43(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('./manifest-v43.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), 'e07d74bbe6f50d30048be89f500318172eda4612f92395b8210c1e99dcb28732');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+test('v44 records the Session extractor split with v43 run conditions', () => {
   const {version, date, sourceHashes, ...conditions} = loadManifest().frozen;
-  const {version: previousVersion, date: previousDate, sourceHashes: previousSources, ...previousConditions} = pinnedV42();
+  const {version: previousVersion, date: previousDate, sourceHashes: previousSources, ...previousConditions} = pinnedV43();
   assert.equal(version, previousVersion + 1);
   assert.equal(date, previousDate);
   assert.deepEqual(conditions, previousConditions);
@@ -192,6 +200,22 @@ test('v43 records the Session extractor split with v42 run conditions', () => {
   const before = new Map(previousSources.map(source => [source.path, source.sha256]));
   assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
     ['load/search-engines/d3r/manifest.ts', 'load/search-engines/d3r/path.ts', sources.auth, sources.organizationAuth]);
+});
+
+test('v43 pins the Message Edit and Delete migration with the same run conditions', () => {
+  const {version, date, migrations, sourceHashes, ...conditions} = pinnedV43();
+  const {date: previousDate, migrations: previousMigrations, sourceHashes: previousSources,
+    version: previousVersion, ...previousConditions} = pinnedV42();
+  assert.deepEqual([previousVersion, version], [42, 43]);
+  assert.deepEqual([previousDate, date], ['2026-12-08', '2026-12-08']);
+  assert.deepEqual(conditions, previousConditions);
+  const migration = 'server/migrations/202612080001_message_edit_delete.sql';
+  assert.deepEqual(migrations, [...previousMigrations, migration].sort());
+  assert.deepEqual(sourceHashes.map(source => source.path), [...previousSources.map(source => source.path), migration].sort());
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['.gitattributes', 'deploy/db-grants.sql', 'load/search-engines/d3r/manifest.ts',
+      'load/search-engines/manifest.ts', 'load/search-engines/summarize.ts', migration, sources.search]);
 });
 
 test('v42 records the auth handler split with v41 run conditions', () => {

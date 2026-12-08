@@ -18,7 +18,7 @@ impl Delivery {
     ) -> Result<(), InternalError> {
         #[cfg(test)]
         publication_gate(match &event.payload {
-            messages::log::Payload::Create(message) => message.client_message_id,
+            messages::log::Payload::State(state) => state.message.client_message_id,
             messages::log::Payload::Move(event) => event.operation_id,
             messages::log::Payload::Reaction(event) => event.operation_id,
         })

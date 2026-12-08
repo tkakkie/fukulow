@@ -124,7 +124,8 @@ SELECT access.visible, $5 AS as_of_seq, p.first_seq, p.last_seq,
     uc.unread_count < 0 AS count_drift, mc.mention_unread_count, p.name,
     m.id, m.channel_id, m.seq, m.version, m.deleted, m.client_message_id, m.reactions_version,
     m.sender, m.body, m.topic_id, m.reply_to_id AS reply_to, m.reply_root_id,
-    to_char(m.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at
+    to_char(m.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at,
+    to_char(m.edited_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS edited_at
 FROM access LEFT JOIN page_positions p ON true
 CROSS JOIN LATERAL (
     SELECT count(*) AS message_count, count(*) FILTER (WHERE m.sender <> $2) AS unread_count

@@ -13,7 +13,7 @@ import { bootstrap } from './samples.ts';
 
 export const root = fileURLToPath(new URL('../../../', import.meta.url));
 export const schemaCommit = '66e6e266477b1a860358b1d735ad271e7d4f6489';
-export const manifestFile = 'load/search-engines/manifest-d3r-leak-v48.json';
+export const manifestFile = 'load/search-engines/manifest-d3r-leak-v49.json';
 const d3rManifest = 'load/search-engines/manifest-v18.json';
 const harness = 'load/search-engines/d3r-leak';
 const smokeCandidates = [32, 128, 512, 1_024, 2_048];
@@ -33,6 +33,7 @@ export function snapshot(positiveK: number | null) {
     d3rManifest, 'load/search-engines/d3r/manifest.ts',
     'server/migrations/202612050002_reactor_pages.sql',
     'server/migrations/202612070001_drop_search_maintenance_index.sql',
+    'server/migrations/202612080001_message_edit_delete.sql',
     'load/launcher/launcher.ts', 'load/launcher/host-busy.ts', 'load/harness-core/frequency-container-args.ts',
     'load/harness-core/frequency-layout.ts', 'load/harness-core/cpusets.ts',
     'load/sql-probes/519-unread-counts/frequency-containers.ts',
@@ -40,7 +41,7 @@ export function snapshot(positiveK: number | null) {
     ...readdirSync(new URL('.', import.meta.url)).filter(file => file.endsWith('.ts') && !file.endsWith('.test.ts'))
       .map(file => `${harness}/${file}`),
   ];
-  return {version: 48, schemaCommit, postgres: {image: base.image, settings, removedSettings}, freeze,
+  return {version: 49, schemaCommit, postgres: {image: base.image, settings, removedSettings}, freeze,
     reviewedAssignments, positiveK,
     migrations: base.migrations, node: base.node,
     sourceHashes: [...new Set(inputs)].sort().map(path => ({path, sha256: hash(readSource(path))}))};

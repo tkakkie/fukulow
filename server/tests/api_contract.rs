@@ -15,6 +15,7 @@ mod api_contract {
     mod auth;
     mod channels;
     mod document;
+    mod message_mutations;
     mod messages;
     mod realtime;
     mod shutdown;

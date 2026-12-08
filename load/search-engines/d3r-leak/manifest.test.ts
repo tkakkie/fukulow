@@ -189,9 +189,17 @@ function pinnedV47(): ReturnType<typeof loadManifest>['frozen'] {
   return doc.frozen;
 }
 
-test('leak v48 records the Session extractor split with v47 schema and conditions', () => {
+function pinnedV48(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('../manifest-d3r-leak-v48.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '9897b91f40ed590c3a629e1b533dc743a3f6a7d3ffb1273a81741bdf40fb4882');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+test('leak v49 records the Session extractor split with v48 schema and conditions', () => {
   const {version, sourceHashes, ...conditions} = loadManifest().frozen;
-  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV47();
+  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV48();
   assert.equal(version, previousVersion + 1);
   assert.deepEqual(conditions, previousConditions);
   assert.deepEqual(sourceHashes.map(source => source.path),
@@ -200,6 +208,19 @@ test('leak v48 records the Session extractor split with v47 schema and condition
   assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
     ['load/search-engines/d3r-leak/manifest.ts', 'load/search-engines/d3r/manifest.ts', 'load/search-engines/d3r/path.ts',
       sources.auth, sources.organizationAuth]);
+});
+
+test('leak v48 pins the live Message Edit and Delete migration with the same schema and conditions', () => {
+  const {version, sourceHashes, ...conditions} = pinnedV48();
+  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV47();
+  assert.deepEqual([previousVersion, version], [47, 48]);
+  assert.deepEqual(conditions, previousConditions);
+  const migration = 'server/migrations/202612080001_message_edit_delete.sql';
+  assert.deepEqual(sourceHashes.map(source => source.path), [...previousSources.map(source => source.path), migration].sort());
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['.gitattributes', 'deploy/db-grants.sql', 'load/search-engines/d3r-leak/manifest.ts', 'load/search-engines/d3r/manifest.ts',
+      'load/search-engines/manifest.ts', 'load/search-engines/summarize.ts', migration, sources.search]);
 });
 
 test('leak v47 records the auth handler split with v46 schema and conditions', () => {

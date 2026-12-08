@@ -40,6 +40,10 @@ pub struct Message {
     pub body: Option<String>,
     #[cfg_attr(feature = "openapi", schema(format = DateTime))]
     pub created_at: String,
+    /// UTC timestamp of the last Edit. Omitted for unedited Messages and tombstones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(format = DateTime, nullable = false))]
+    pub edited_at: Option<String>,
     #[cfg_attr(feature = "openapi", schema(required = true))]
     pub topic_id: Option<Uuid>,
     /// Confirmed parent Message; null for a non-Reply.
@@ -110,6 +114,42 @@ pub struct SendMessageRequest {
     /// Confirmed parent in this Organization/Channel. Omitted/null is a non-Reply.
     /// A Reply inherits its parent's Topic; topic_name must be omitted/null.
     pub reply_to: Option<Uuid>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+#[serde(deny_unknown_fields)]
+pub struct EditMessageRequest {
+    pub history_generation: Option<Uuid>,
+    pub operation_id: Uuid,
+    #[cfg_attr(feature = "openapi", schema(minimum = 1))]
+    pub expected_version: i64,
+    /// 1..=4000 Unicode scalar values; no NUL or whitespace-only body. Stored without trimming.
+    #[cfg_attr(feature = "openapi", schema(min_length = 1, max_length = 4000))]
+    pub body: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+#[serde(deny_unknown_fields)]
+pub struct DeleteMessageRequest {
+    pub history_generation: Option<Uuid>,
+    pub operation_id: Uuid,
+    #[cfg_attr(feature = "openapi", schema(minimum = 1))]
+    pub expected_version: i64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct MessageMutationResponse {
+    pub operation_id: Uuid,
+    /// Version from this operation's original outcome, including on a retry.
+    #[cfg_attr(feature = "openapi", schema(minimum = 1))]
+    pub outcome_version: i64,
+    /// Deleted state from this operation's original outcome, including on a retry.
+    pub outcome_deleted: bool,
+    /// Current Message or tombstone, which may be newer than the original outcome.
+    pub message: Message,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

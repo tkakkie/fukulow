@@ -315,6 +315,14 @@ pub fn app(
             reactions,
         )
         .route(
+            "/api/v1/orgs/{org}/channels/{id}/messages/{message_id}/edit",
+            axum::routing::post(messages::mutation_handlers::edit_message),
+        )
+        .route(
+            "/api/v1/orgs/{org}/channels/{id}/messages/{message_id}/delete",
+            axum::routing::post(messages::mutation_handlers::delete_message),
+        )
+        .route(
             messages::reactions::member_handlers::PATH,
             get(messages::reactions::member_handlers::list_reactors),
         )
