@@ -1,14 +1,13 @@
 import { mkdtempSync, lstatSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { claim, refuseBusy } from '../startup-1367-diag/host.ts'
+import { busy, claim, refuseBusy } from '../startup-1367-diag/host.ts'
 import { arms, source } from './plan.ts'
 import { runRounds } from './rounds.ts'
 import { docker } from './stack.ts'
 import { checkInterruptedCleanup } from './interruption.ts'
 
 if (process.platform !== 'darwin') throw new Error('Functional smoke requires macOS')
-const busy = '/Users/tomoya/dev/fukulow/runs/HOST-BUSY'
 refuseBusy(busy)
 const output = mkdtempSync(join(tmpdir(), 'fp1487-smoke-'))
 const ownership = claim(output, busy)
