@@ -120,8 +120,8 @@ describe('resolveReplySendTarget (#287)', () => {
     expect(res).toEqual({ status: 'ready', targetId: 'r1', recovered: true })
   })
 
-  it('keeps an unpaged cold descendant as send target until known deleted, and recovers when absent from a fully loaded chain', () => {
-    const unpaged = resolveReplySendTarget({
+  it('keeps an unpaged unknown cold descendant as send target until known deleted, recovers when known deleted or absent from a fully loaded chain', () => {
+    const unpagedUnknown = resolveReplySendTarget({
       anchorMessageId: 'desc-2',
       anchor: null,
       messages: [live('root'), live('desc-1')],
@@ -133,7 +133,22 @@ describe('resolveReplySendTarget (#287)', () => {
       moveInvalidated: false,
       error: false,
     })
-    expect(unpaged).toEqual({ status: 'ready', targetId: 'desc-2', recovered: false })
+    expect(unpagedUnknown).toEqual({ status: 'ready', targetId: 'desc-2', recovered: false })
+
+    const unpagedKnownDeleted = resolveReplySendTarget({
+      anchorMessageId: 'desc-2',
+      anchor: null,
+      messages: [live('root'), live('desc-1')],
+      deletedTargetIds: new Set(['desc-2']),
+      isCurrentAnchor: true,
+      loading: false,
+      hasMore: true,
+      hasNewer: false,
+      hasOlder: false,
+      moveInvalidated: false,
+      error: false,
+    })
+    expect(unpagedKnownDeleted).toEqual({ status: 'loading', action: 'load_latest' })
 
     const absentWhenComplete = resolveReplySendTarget({
       anchorMessageId: 'deleted-reply',
@@ -148,6 +163,22 @@ describe('resolveReplySendTarget (#287)', () => {
       error: false,
     })
     expect(absentWhenComplete).toEqual({ status: 'ready', targetId: 'desc-1', recovered: true })
+  })
+
+  it('gives tombstone anchor precedence over a stale live copy in messages', () => {
+    const res = resolveReplySendTarget({
+      anchorMessageId: 'r1',
+      anchor: del('r1'),
+      messages: [live('r1')],
+      isCurrentAnchor: true,
+      loading: false,
+      hasMore: false,
+      hasNewer: false,
+      hasOlder: false,
+      moveInvalidated: false,
+      error: false,
+    })
+    expect(res).toEqual({ status: 'none_live', reason: REPLY_NO_LIVE_MESSAGE_REASON })
   })
 })
 

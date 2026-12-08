@@ -55,6 +55,7 @@
     editBusy = false,
     editError = null,
     editConflict = null,
+    editSaveBlocked = false,
     pendingStatus,
     retryable = false,
     targetUnavailable = false,
@@ -98,6 +99,7 @@
     editBusy?: boolean
     editError?: string | null
     editConflict?: EditConflictState | null
+    editSaveBlocked?: boolean
     pendingStatus?: 'sending' | 'throttled' | 'failed'
     retryable?: boolean
     targetUnavailable?: boolean
@@ -173,12 +175,12 @@
       onopenreplies(rowRef)
       return
     }
-    if (onedit && shouldEditFromRowKey(e)) {
+    if (onedit && shouldEditFromRowKey(e, true)) {
       e.preventDefault()
       onedit()
       return
     }
-    if (ondelete && shouldDeleteFromRowKey(e)) {
+    if (ondelete && shouldDeleteFromRowKey(e, true)) {
       e.preventDefault()
       ondelete(rowRef)
       return
@@ -235,6 +237,7 @@
           busy={editBusy}
           error={editError}
           conflict={editConflict}
+          saveBlocked={editSaveBlocked}
           oninput={oneditinput}
           onsave={oneditsave}
           oncancel={handleEditCancel}

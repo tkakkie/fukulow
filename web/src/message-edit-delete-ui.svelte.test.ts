@@ -2,9 +2,13 @@ import { flushSync, mount, tick, unmount } from 'svelte'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { channel, fakeNetwork, ok, record, settle } from './adapter-test-helpers.svelte'
 import { initialAnnouncementState, stepAnnouncements } from './announcements'
+import { getShortcutGroups } from './keymap-format'
+import { matchMessageRowShortcut } from './keymap-match'
 import { messageDeleteAdapter } from './message-delete.svelte'
 import { messageEditAdapter } from './message-edit.svelte'
+import { tokenizeMessageBody } from './message-format'
 import { repliesAdapter, type RepliesAdapter } from './replies.svelte'
+import { searchAnchorAdapter } from './search-anchor.svelte'
 import { createSession } from './session'
 import { buttonsByText, installMiniDom, MiniDomEvent, queryAll, type MiniDomOptions } from './svelte-dom-test-helpers'
 import {
@@ -338,6 +342,7 @@ describe('Edit and Delete UI components (#287)', () => {
       const replyAdapters = new Map<string, RepliesAdapter>()
       const session = {
         ...createTopicWorkspaceSession(rawSession),
+        searchAnchor: searchAnchorAdapter(rawSession.searchAnchor),
         replies(channelId: string) {
           let a = replyAdapters.get(channelId)
           if (!a) {
@@ -469,6 +474,7 @@ describe('Edit and Delete UI components (#287)', () => {
       const replyAdapters = new Map<string, RepliesAdapter>()
       const session = {
         ...createTopicWorkspaceSession(rawSession),
+        searchAnchor: searchAnchorAdapter(rawSession.searchAnchor),
         replies(channelId: string) {
           let a = replyAdapters.get(channelId)
           if (!a) {
@@ -510,8 +516,325 @@ describe('Edit and Delete UI components (#287)', () => {
       expect(host.textContent).toContain('このメッセージは削除されました')
       expect(host.textContent).toContain('newest reply')
 
+      // Verify draft is preserved and Send targets the newest live Message (reply-2), never the deleted root
+      const replyComposer = queryAll(host, 'textarea').find(el => el.getAttribute('placeholder') === '返信を入力') as unknown as {
+        value: string
+        dispatchEvent: (e: unknown) => void
+      }
+      expect(replyComposer).toBeDefined()
+      replyComposer.value = 'recovered reply body'
+      replyComposer.dispatchEvent(new MiniDomEvent('input', { bubbles: true }))
+      flushSync()
+      expect(replyComposer.value).toBe('recovered reply body')
+
+      replyComposer.dispatchEvent(new MiniDomEvent('keydown', { key: 'Enter', bubbles: true }))
+      flushSync()
+      await settle()
+      expect(net.sends).toHaveLength(1)
+      expect(net.sends[0].body).toMatchObject({ body: 'recovered reply body', reply_to: 'r2' })
+
       unmount(inst)
       rawSession.close()
     })
+  })
+
+  it('DeleteMessageDialog hides deleted body when alreadyDeleted and keeps Cancel/Esc working while busy', async () => {
+    await withDom(async (doc) => {
+      const host = doc.createElement('div')
+      doc.body.appendChild(host)
+      const onconfirm = vi.fn()
+      const oncancel = vi.fn()
+
+      const inst = mount(DeleteMessageDialog, {
+        target: host as unknown as HTMLElement,
+        props: {
+          open: true,
+          busy: true,
+          senderName: 'Alice',
+          body: 'secret body',
+          onconfirm,
+          oncancel,
+        },
+      })
+      flushSync()
+      await tick()
+
+      // While busy, Cancel button and Escape still exit
+      const dialog = host.querySelector('dialog')!
+      const cancelBtn = buttonsByText(dialog, 'キャンセル')[0] as unknown as { disabled: boolean; click(): void }
+      expect(cancelBtn.disabled).toBe(false)
+      dialog.dispatchEvent(new MiniDomEvent('keydown', { key: 'Escape', bubbles: true }))
+      expect(oncancel).toHaveBeenCalledTimes(1)
+      unmount(inst)
+
+      // When alreadyDeleted is true, neither body nor senderName is rendered anywhere in the dialog
+      const inst2 = mount(DeleteMessageDialog, {
+        target: host as unknown as HTMLElement,
+        props: {
+          open: true,
+          alreadyDeleted: true,
+          senderName: 'Alice',
+          body: 'secret body',
+          error: 'このメッセージはすでに削除されています。',
+          onconfirm,
+          oncancel,
+        },
+      })
+      flushSync()
+      await tick()
+      expect(host.textContent).not.toContain('secret body')
+      expect(host.textContent).not.toContain('Alice')
+      expect(host.querySelector('blockquote')).toBeNull()
+      unmount(inst2)
+    })
+  })
+
+  it('mounts only one editor in the invoking view and keeps typed draft copyable when deleted during editing', async () => {
+    await withDom(async (doc) => {
+      const host = doc.createElement('div')
+      doc.body.appendChild(host)
+      const net = fakeNetwork()
+      const rootMsg = { ...record(1, 'a'), id: 'root-1', sender: 'me', body: 'original root' }
+      const reply1 = { ...record(2, 'a'), id: 'r1', sender: 'other', body: 'child reply', reply_to: 'root-1', reply_root_id: 'root-1' }
+
+      net.timelines.a = ok({
+        authors: { identities: [] },
+        as_of_seq: 2,
+        observed_seq: 2,
+        has_more: false,
+        history_generation: HISTORY_GENERATION,
+        items: [{ kind: 'message', message: rootMsg }],
+      })
+
+      const rawSession = createSession({
+        ...net.options('me'),
+        selfId: 'me',
+        organizationId: 'org-1',
+        onEnded: () => {},
+        messageWritesEnabled: true,
+        repliesApi: {
+          listReplyChain: async () => ok({
+            as_of_seq: 2,
+            observed_seq: 2,
+            has_more: false,
+            root_id: 'root-1',
+            chain_version: 2,
+            history_generation: HISTORY_GENERATION,
+            messages: [rootMsg, reply1],
+          }),
+        },
+      })
+      const replyAdapters = new Map<string, RepliesAdapter>()
+      const session = {
+        ...createTopicWorkspaceSession(rawSession),
+        searchAnchor: searchAnchorAdapter(rawSession.searchAnchor),
+        replies(channelId: string) {
+          let a = replyAdapters.get(channelId)
+          if (!a) {
+            a = repliesAdapter(rawSession.replies, channelId, rawSession.replyCounts, rawSession.moveChain)
+            replyAdapters.set(channelId, a)
+          }
+          return a
+        },
+        messageEdit: messageEditAdapter(rawSession.messageEdit),
+        messageDelete: messageDeleteAdapter(rawSession.messageDelete),
+      }
+      net.socket.onReady()
+      net.lists[0].resolve(ok({ channels: [channel('a', 'General')], history_generation: HISTORY_GENERATION }))
+      await settle()
+      const { navigation } = createTopicWorkspaceNavigation('/o/org-1/c/a', () => 1280)
+
+      const inst = mount(Workspace, {
+        target: host as unknown as HTMLElement,
+        props: {
+          session,
+          organization: topicWorkspaceOrganization(),
+          selectedOrganizationId: 'org-1',
+          navigation,
+        },
+      })
+      flushSync()
+      await settle()
+      net.subscribed('a', 2)
+      await settle()
+
+      // Open ReplyPanel on root-1 so root-1 is visible in BOTH Timeline and ReplyPanel
+      navigation.navigate({ type: 'reply', messageId: 'root-1' })
+      flushSync()
+      await settle()
+      flushSync()
+
+      // Start editing root-1 from the ReplyPanel
+      rawSession.messageEdit.start('a', rootMsg, 'reply')
+      flushSync()
+      const editTextareas = queryAll(host, 'textarea').filter(el => el.getAttribute('name') === 'edit-body')
+      expect(editTextareas).toHaveLength(1)
+
+      // Type draft, then delete root-1 live -> draft stays visible & copyable in detached edit form
+      rawSession.messageEdit.setDraft('my precious draft')
+      flushSync()
+      net.event({
+        type: 'message',
+        kind: 'delete',
+        seq: 3,
+        message: { ...rootMsg, version: 3, deleted: true, body: undefined, mentions: undefined },
+      })
+      await settle()
+      flushSync()
+
+      const afterDeleteEdit = queryAll(host, 'textarea').filter(el => el.getAttribute('name') === 'edit-body') as unknown as Array<{ value: string }>
+      expect(afterDeleteEdit).toHaveLength(1)
+      expect(afterDeleteEdit[0].value).toBe('my precious draft')
+      expect(host.textContent).toContain('このメッセージは削除されました')
+
+      unmount(inst)
+      rawSession.close()
+    })
+  })
+
+  it('purges deleted sole Reply body in ReplyPanel and keeps Search-opened Reply chain open with retargeted send', async () => {
+    await withDom(async (doc) => {
+      const host = doc.createElement('div')
+      doc.body.appendChild(host)
+      const net = fakeNetwork()
+      const rootMsg = { ...record(1, 'a'), id: 'root-1', sender: 'other', body: 'live root' }
+      const soleReply = { ...record(2, 'a'), id: 'r1', sender: 'me', body: 'sole reply body', reply_to: 'root-1', reply_root_id: 'root-1' }
+
+      net.timelines.a = ok({
+        authors: { identities: [] },
+        as_of_seq: 2,
+        observed_seq: 2,
+        has_more: false,
+        history_generation: HISTORY_GENERATION,
+        items: [{ kind: 'message', message: rootMsg }],
+      })
+
+      const rawSession = createSession({
+        ...net.options('me'),
+        selfId: 'me',
+        organizationId: 'org-1',
+        onEnded: () => {},
+        repliesApi: {
+          listReplyChain: async () => ok({
+            as_of_seq: 2,
+            observed_seq: 2,
+            has_more: false,
+            root_id: 'root-1',
+            chain_version: 2,
+            history_generation: HISTORY_GENERATION,
+            messages: [rootMsg, soleReply],
+          }),
+        },
+      })
+      const replyAdapters = new Map<string, RepliesAdapter>()
+      const session = {
+        ...createTopicWorkspaceSession(rawSession),
+        searchAnchor: searchAnchorAdapter(rawSession.searchAnchor),
+        replies(channelId: string) {
+          let a = replyAdapters.get(channelId)
+          if (!a) {
+            a = repliesAdapter(rawSession.replies, channelId, rawSession.replyCounts, rawSession.moveChain)
+            replyAdapters.set(channelId, a)
+          }
+          return a
+        },
+      }
+      net.socket.onReady()
+      net.lists[0].resolve(ok({ channels: [channel('a', 'General')], history_generation: HISTORY_GENERATION }))
+      await settle()
+      const { navigation } = createTopicWorkspaceNavigation('/o/org-1/c/a', () => 1280)
+
+      const inst = mount(Workspace, {
+        target: host as unknown as HTMLElement,
+        props: {
+          session,
+          organization: topicWorkspaceOrganization(),
+          selectedOrganizationId: 'org-1',
+          navigation,
+        },
+      })
+      flushSync()
+      await settle()
+      net.subscribed('a', 2)
+      await settle()
+
+      // Open r1 via Search target
+      navigation.openSearchResult('org-1', {
+        channelId: 'a',
+        topicId: null,
+        replyRootId: 'root-1',
+        messageId: 'r1',
+        createdSeq: 2,
+      })
+      flushSync()
+      await settle()
+      flushSync()
+      expect(host.textContent).toContain('sole reply body')
+
+      // Delete r1 live -> body is completely gone, panel does NOT become unavailable, Composer retargets to root-1
+      net.event({
+        type: 'message',
+        kind: 'delete',
+        seq: 3,
+        message: { ...soleReply, version: 3, deleted: true, body: undefined, mentions: undefined },
+      })
+      await settle()
+      flushSync()
+
+      expect(host.textContent).not.toContain('sole reply body')
+      expect(host.textContent).not.toContain('このメッセージは表示できません')
+      expect(rawSession.replies.sendTarget('a', 'r1').sendTargetId).toBe('root-1')
+
+      unmount(inst)
+      rawSession.close()
+    })
+  })
+
+  it('registers E and Delete in the shared keymap and shortcut list only when messageWritesEnabled is true', () => {
+    const offIds = getShortcutGroups('other', { messageWritesEnabled: false }).flatMap(g => g.items.map(i => i.id))
+    expect(offIds).not.toContain('message-edit')
+    expect(offIds).not.toContain('message-delete')
+    expect(matchMessageRowShortcut({ key: 'e' }, { messageWritesEnabled: false })).toBeNull()
+    expect(matchMessageRowShortcut({ key: 'Delete' }, { messageWritesEnabled: false })).toBeNull()
+
+    const onIds = getShortcutGroups('other', { messageWritesEnabled: true }).flatMap(g => g.items.map(i => i.id))
+    expect(onIds).toContain('message-edit')
+    expect(onIds).toContain('message-delete')
+    expect(matchMessageRowShortcut({ key: 'e' }, { messageWritesEnabled: true })).toBe('message-edit')
+    expect(matchMessageRowShortcut({ key: 'Delete' }, { messageWritesEnabled: true })).toBe('message-delete')
+  })
+
+  it('clears the message formatting cache when sync observes a deleted Message', async () => {
+    const net = fakeNetwork()
+    const msg = { ...record(1, 'a'), id: 'm1', sender: 'me', body: 'cached secret text' }
+    const before = tokenizeMessageBody('cached secret text', [])
+    expect(tokenizeMessageBody('cached secret text', [])).toBe(before)
+
+    const rawSession = createSession({
+      ...net.options('me'),
+      selfId: 'me',
+      organizationId: 'org-1',
+      onEnded: () => {},
+    })
+    net.socket.onReady()
+    net.lists[0].resolve(ok({ channels: [channel('a', 'General')], history_generation: HISTORY_GENERATION }))
+    await settle()
+    await rawSession.sync.watch('a')
+    await settle()
+    net.subscribed('a', 1)
+    await settle()
+
+    net.event({
+      type: 'message',
+      kind: 'delete',
+      seq: 2,
+      message: { ...msg, version: 2, deleted: true, body: undefined, mentions: undefined },
+    })
+    await settle()
+
+    // Cache was cleared on deletion, so tokenizing the same string produces a fresh array reference
+    const after = tokenizeMessageBody('cached secret text', [])
+    expect(after).not.toBe(before)
+    rawSession.close()
   })
 })

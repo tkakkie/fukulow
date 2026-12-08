@@ -16,6 +16,7 @@ export function repliesAdapter(
   return {
     get counts() { subscribeCounts(); return counts?.get(channel) ?? {} },
     get state() { subscribe(); return replies.get(channel) },
+    sendTarget: (requestedAnchorId?: string) => { subscribe(); return replies.sendTarget(channel, requestedAnchorId) },
     open: (anchor: Message) => replies.open(channel, anchor),
     loadMore: () => replies.loadMore(channel),
     loadOlder: () => replies.loadOlder(channel),

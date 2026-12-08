@@ -303,7 +303,19 @@ export function createSearchAnchor(sync: ReturnType<typeof createSync>, reads: R
     const heldHit = w.reply ?? w.messages.find(m => m.id === w.target.messageId)
     const hitUpdate = incoming.find(m => m.id === w.target.messageId)
     const canonicalHit = hitUpdate && knownMessageState(channel, heldHit, hitUpdate)
-    if (canonicalHit && !contains(w.target, canonicalHit)) { missing(w); return }
+    if (canonicalHit && !contains(w.target, canonicalHit)) {
+      if (
+        w.target.replyRootId &&
+        canonicalHit.deleted &&
+        canonicalHit.channel_id === w.target.channelId &&
+        (canonicalHit.reply_root_id ?? canonicalHit.id) === w.target.replyRootId
+      ) {
+        if (canonicalHit !== w.reply) publish({ ...w, reply: canonicalHit })
+        return
+      }
+      missing(w)
+      return
+    }
     const watermark = w.asOfSeq
     // A continuation's new W only covers that page, so it cannot supersede a Move elsewhere in the window.
     const topicMove = w.target.topicId && !w.target.replyRootId && moves?.some(move =>

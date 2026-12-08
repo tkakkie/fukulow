@@ -3,9 +3,9 @@
  * platform keycap labels (`⌘` on macOS, `Ctrl` elsewhere), `aria-label` hints, and shortcut-list groups.
  */
 import {
-  SHORTCUTS,
   detectPlatform,
   getShortcutDefinition,
+  getShortcuts,
   type KeyChord,
   type KeymapPlatform,
   type ShortcutCategory,
@@ -87,15 +87,21 @@ export type ShortcutListGroup = {
 }
 
 /** Returns grouped shortcut-list entries derived directly from `SHORTCUTS` (`docs/ui.md` §9). */
-export function getShortcutGroups(platform: KeymapPlatform = detectPlatform()): readonly ShortcutListGroup[] {
+export function getShortcutGroups(
+  platform: KeymapPlatform = detectPlatform(),
+  options: { readonly messageWritesEnabled?: boolean } = {},
+): readonly ShortcutListGroup[] {
+  const active = getShortcuts(options)
   return CATEGORY_ORDER.map((category) => ({
     category,
     title: CATEGORY_TITLES[category],
-    items: SHORTCUTS.filter((def) => def.category === category).map((def) => ({
-      id: def.id,
-      keys: formatShortcut(def.id, platform),
-      label: def.label,
-      where: def.where,
-    })),
+    items: active
+      .filter((def) => def.category === category)
+      .map((def) => ({
+        id: def.id,
+        keys: formatShortcut(def.id, platform),
+        label: def.label,
+        where: def.where,
+      })),
   }))
 }

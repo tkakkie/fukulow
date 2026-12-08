@@ -1,6 +1,5 @@
 import { createSubscriber } from 'svelte/reactivity'
-import type { Message } from './api'
-import type { MessageDeleteController } from './message-delete'
+import type { MessageDeleteController, MessageDeleteTarget } from './message-delete'
 
 export function messageDeleteAdapter(controller: MessageDeleteController) {
   const subscribe = createSubscriber(update => controller.subscribe(update))
@@ -10,11 +9,11 @@ export function messageDeleteAdapter(controller: MessageDeleteController) {
       subscribe()
       return controller.get()
     },
-    open: (channelId: string, message: Pick<Message, 'id' | 'version' | 'body' | 'deleted'>, senderName: string) =>
+    open: (channelId: string, message: MessageDeleteTarget, senderName: string) =>
       controller.open(channelId, message, senderName),
     confirm: () => controller.confirm(),
     cancel: () => controller.cancel(),
-    observeMessage: (channelId: string, message: Pick<Message, 'id' | 'version' | 'body' | 'deleted'>) =>
+    observeMessage: (channelId: string, message: MessageDeleteTarget) =>
       controller.observeMessage(channelId, message),
     onNavigate: (channelId: string | undefined) => controller.onNavigate(channelId),
   }

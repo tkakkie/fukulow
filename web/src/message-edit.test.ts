@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { Message, MessageMutationResponse, Result } from './api'
 import { createMessageEdit, type MessageEditApi, type MessageMutationSync } from './message-edit'
+import { createSync } from './sync'
 import {
   MESSAGE_DELETED_WHILE_EDITING,
   MESSAGE_UPDATED_WHILE_EDITING,
@@ -297,7 +298,10 @@ describe('createMessageEdit (#287)', () => {
     expect(await p1).toBe(false)
     expect(settled).toHaveLength(0)
 
-    // Teardown during request
+    // Teardown during request (reopen in the new epoch first)
+    ctrl.cancel()
+    ctrl.start('c1', makeMessage({ version: 1, body: 'v1' }))
+    ctrl.setDraft('v2')
     const p2 = ctrl.save()
     lifetime = 'replaced_session'
     ctrl.close()
@@ -348,5 +352,197 @@ describe('createMessageEdit (#287)', () => {
     ctrl.setDraft('unsaved')
     ctrl.onNavigate('c2')
     expect(ctrl.get()?.draft).toBe('unsaved')
+  })
+
+  it('drives Edit success and ordinary failure through the real Wasm sync core', async () => {
+    const GEN = '00000000-0000-4000-8000-000000000001'
+    const initial = makeMessage({ id: 'm1', created_seq: 1, version: 1, body: 'v1', history_generation: GEN })
+    const sync = createSync({
+      selfId: 'me',
+      api: {
+        listMessages: async () => ({
+          ok: true,
+          data: { messages: [initial], has_more: false, as_of_seq: 1, observed_seq: 1, history_generation: GEN },
+        }),
+        listChannelEvents: async () => ({
+          ok: true,
+          data: { events: [], has_more: false, as_of_seq: 1, history_generation: GEN },
+        }),
+        sendMessage: async () => ({ ok: false, kind: 'network' }),
+      },
+      connect: () => ({ send() {}, close() {} }),
+    })
+    await sync.start()
+    await sync.watch('c1')
+
+    const api = vi.fn<MessageEditApi>()
+      .mockResolvedValueOnce({ ok: false, kind: 'http', status: 403, error: 'edit_not_allowed' })
+      .mockResolvedValueOnce({
+        ok: true,
+        data: {
+          operation_id: 'op-2',
+          outcome_version: 2,
+          outcome_deleted: false,
+          message: makeMessage({ id: 'm1', created_seq: 1, version: 2, body: 'v2', edited_at: '2026-01-02T00:00:00Z', history_generation: GEN }),
+        },
+      })
+
+    const ctrl = createMessageEdit(sync, { api, writesEnabled: true })
+    ctrl.start('c1', initial)
+    ctrl.setDraft('v2')
+
+    // Ordinary failure must not be swallowed by Wasm returning `ignored`
+    expect(await ctrl.save()).toBe(false)
+    expect(ctrl.get()?.busy).toBe(false)
+    expect(ctrl.get()?.error).toContain('権限がありません')
+
+    // Success must read history_generation from result.data.message and settle into sync
+    expect(await ctrl.save()).toBe(true)
+    expect(ctrl.get()).toBeNull()
+    expect(sync.get().channels.c1?.messages.find(m => m.id === 'm1')?.body).toBe('v2')
+
+    ctrl.close()
+    await sync.close()
+  })
+
+  it('fetches the current Message on version_conflict before allowing retry and blocks resending unseen versions', async () => {
+    const { sync } = makeSync([makeMessage({ version: 1, body: 'v1', created_seq: 1 })])
+    const fetchedV2 = makeMessage({ version: 2, body: 'server v2', created_seq: 1, edited_at: '2026-01-02T00:00:00Z' })
+    const fetchMessage = vi.fn().mockResolvedValueOnce({ ok: true, data: fetchedV2 })
+    const api = vi.fn<MessageEditApi>()
+      .mockResolvedValueOnce({ ok: false, kind: 'http', status: 409, error: 'version_conflict' })
+      .mockResolvedValueOnce({
+        ok: true,
+        data: {
+          operation_id: 'op-2',
+          outcome_version: 3,
+          outcome_deleted: false,
+          message: makeMessage({ version: 3, body: 'my edit', created_seq: 1 }),
+        },
+      })
+
+    const ctrl = createMessageEdit(sync, { api, fetchMessage, writesEnabled: true })
+    ctrl.start('c1', makeMessage({ version: 1, body: 'v1', created_seq: 1 }))
+    ctrl.setDraft('my edit')
+
+    expect(await ctrl.save()).toBe(false)
+    expect(fetchMessage).toHaveBeenCalledWith('c1', 'm1', 1, 'gen-1')
+    expect(ctrl.get()?.conflict).toEqual({ kind: 'updated', currentBody: 'server v2', currentVersion: 2 })
+
+    // Retry uses the fetched version 2
+    expect(await ctrl.save()).toBe(true)
+    expect(api.mock.calls[1][2].expected_version).toBe(2)
+
+    // If fetch fails, cannot resend stale version 1
+    const { sync: sync2 } = makeSync([makeMessage({ version: 1, body: 'v1', created_seq: 1 })])
+    const api2 = vi.fn<MessageEditApi>()
+      .mockResolvedValueOnce({ ok: false, kind: 'http', status: 409, error: 'version_conflict' })
+    const ctrl2 = createMessageEdit(sync2, {
+      api: api2,
+      fetchMessage: vi.fn().mockResolvedValueOnce({ ok: false, kind: 'network' }),
+      writesEnabled: true,
+    })
+    ctrl2.start('c1', makeMessage({ version: 1, body: 'v1', created_seq: 1 }))
+    ctrl2.setDraft('my edit')
+    expect(await ctrl2.save()).toBe(false)
+    expect(ctrl2.get()?.conflict?.currentBody).toBeNull()
+    expect(await ctrl2.save()).toBe(false)
+    expect(api2).toHaveBeenCalledTimes(1)
+  })
+
+  it('bounds stalled edit requests with a timeout keeping operation_id and allows cancel while busy', async () => {
+    vi.useFakeTimers()
+    try {
+      const { sync } = makeSync()
+      let idSeq = 0
+      const api = vi.fn<MessageEditApi>(() => new Promise(() => {}))
+      const ctrl = createMessageEdit(sync, {
+        api,
+        writesEnabled: true,
+        requestTimeoutMs: 1000,
+        newId: () => `op-${++idSeq}`,
+      })
+      ctrl.start('c1', makeMessage({ version: 1, body: 'v1' }))
+      ctrl.setDraft('v2')
+
+      const p1 = ctrl.save()
+      expect(ctrl.get()?.busy).toBe(true)
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(await p1).toBe(false)
+      expect(ctrl.get()?.busy).toBe(false)
+      expect(ctrl.get()?.error).toContain('通信状況')
+
+      // Retrying keeps the same operation_id
+      const p2 = ctrl.save()
+      expect(api.mock.calls[1][2].operation_id).toBe('op-1')
+
+      // Cancel gets the user out even while busy
+      expect(ctrl.cancel()).toBe(true)
+      expect(ctrl.get()).toBeNull()
+      expect(await p2).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('blocks saving a dirty draft across a generation reset even if restored history has the same version', async () => {
+    const { sync, bumpEpoch } = makeSync([makeMessage({ id: 'm1', version: 1, body: 'old v1' })])
+    const api = vi.fn<MessageEditApi>()
+    const ctrl = createMessageEdit(sync, { api, writesEnabled: true })
+
+    ctrl.start('c1', makeMessage({ id: 'm1', version: 1, body: 'old v1' }))
+    ctrl.setDraft('my dirty draft')
+    bumpEpoch()
+
+    // Draft stays reachable/copyable, but Save must never overwrite restored history
+    expect(ctrl.get()?.draft).toBe('my dirty draft')
+    expect(await ctrl.save()).toBe(false)
+    expect(api).not.toHaveBeenCalled()
+  })
+
+  it('blocks saving when Channel becomes archived after the editor opened', async () => {
+    let archived = false
+    const channelListeners = new Set<() => void>()
+    const { sync } = makeSync()
+    const api = vi.fn<MessageEditApi>()
+    const ctrl = createMessageEdit(sync, {
+      api,
+      writesEnabled: true,
+      isChannelArchived: () => archived,
+      subscribeChannels: (l) => { channelListeners.add(l); return () => channelListeners.delete(l) },
+    })
+
+    ctrl.start('c1', makeMessage({ version: 1, body: 'v1' }))
+    ctrl.setDraft('v2')
+    archived = true
+    channelListeners.forEach(l => l())
+
+    expect(ctrl.get()?.error).toContain('アーカイブ')
+    expect(await ctrl.save()).toBe(false)
+    expect(api).not.toHaveBeenCalled()
+  })
+
+  it('invalidates an in-flight edit on channel switch and asks confirmation before discarding a deleted-message draft', async () => {
+    const { sync, emitMessage } = makeSync()
+    let resolveApi!: (r: Result<MessageMutationResponse>) => void
+    const api = vi.fn<MessageEditApi>(() => new Promise(r => { resolveApi = r }))
+    const ctrl = createMessageEdit(sync, { api, writesEnabled: true })
+
+    ctrl.start('c1', makeMessage({ id: 'm1', version: 1, body: 'v1' }))
+    ctrl.setDraft('v2')
+    const pending = ctrl.save()
+    ctrl.onNavigate('c2')
+    expect(ctrl.get()?.busy).toBe(false)
+    resolveApi({
+      ok: true,
+      data: { operation_id: 'op-1', outcome_version: 2, outcome_deleted: false, message: makeMessage({ version: 2, body: 'v2' }) },
+    })
+    expect(await pending).toBe(false)
+
+    // Back to c1, message deleted while editing -> starting another edit must ask confirmation
+    ctrl.onNavigate('c1')
+    emitMessage(makeMessage({ id: 'm1', version: 2, deleted: true, body: undefined }))
+    expect(ctrl.get()?.conflict?.kind).toBe('deleted')
+    expect(ctrl.start('c1', makeMessage({ id: 'm2', version: 1, body: 'other' }))).toBe('confirm')
   })
 })

@@ -14,6 +14,7 @@ import type { ListMessagesQuery, Message, MessagePage, ReactionResponse, Result,
 import { connectRealtime, type Connection, type RealtimeHandlers } from './realtime'
 import { createCore, inputMessages } from '#sync-core'
 import { accessOutcome, syncDelay } from './core-wasm'
+import { clearMessageFormatCache } from './message-format'
 import { messageBodyError, topicNameError } from './message-rules'
 import { createSendObservers, type SendObserver, type SubmitReceipt } from './send-observers'
 import type { SyncCore } from './protocol-types'
@@ -197,6 +198,7 @@ export function createSync(options: SyncOptions) {
     const extraChanged = new Set<string>()
     let notifyChangedComposers: (() => void) | undefined
     if (input.type === 'session_start' || input.type === 'session_replaced' || input.type === 'stop') {
+      clearMessageFormatCache()
       for (const channel of olderErrors) extraChanged.add(channel)
       olderErrors.clear()
       pendingTopics.clear()
@@ -239,16 +241,20 @@ export function createSync(options: SyncOptions) {
     if (result.sendTransitions) sendObservers.publish(result.sendTransitions, channelAccess.isBlocked)
     if (result.stateChanged) {
       let mutations: Set<string> | undefined
+      let observedDeletion = false
       if (input.type === 'history_result' || input.type === 'settle_history') {
         for (const records of result.records.values()) for (const message of records) if (message.deleted) {
-          (mutations ??= new Set()).add(message.id)
+          observedDeletion = true
+          ;(mutations ??= new Set()).add(message.id)
         }
       } else {
         const events = input.type === 'event' ? [input.event] : input.type === 'events_result' ? input.page.events : []
         for (const event of events) if (event.type === 'message' && 'message' in event && (event.kind !== 'create' || event.message.deleted)) {
-          (mutations ??= new Set()).add(event.message.id)
+          if (event.message.deleted) observedDeletion = true
+          ;(mutations ??= new Set()).add(event.message.id)
         }
       }
+      if (observedDeletion) clearMessageFormatCache()
       listeners.forEach(l => l(result.changedChannels, result.records, result.moves, result.reactionUpdates, mutations))
     }
     for (const channel of result.changedChannels) {

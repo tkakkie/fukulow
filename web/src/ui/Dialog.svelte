@@ -57,6 +57,8 @@
   let {
     open = false,
     busy = false,
+    allowCancelWhileBusy = false,
+    confirmDisabled = false,
     form = false,
     title,
     description,
@@ -70,6 +72,8 @@
   }: {
     open?: boolean
     busy?: boolean
+    allowCancelWhileBusy?: boolean
+    confirmDisabled?: boolean
     form?: boolean
     title: string
     description?: string
@@ -191,7 +195,7 @@
     if (shouldCloseOnEscape(e)) {
       e.preventDefault()
       e.stopPropagation()
-      if (!busy) oncancel?.()
+      if (!busy || allowCancelWhileBusy) oncancel?.()
       return
     }
     if (e.key === 'Tab' && !isImeComposing(e) && !e.altKey && !e.ctrlKey && !e.metaKey) {
@@ -216,7 +220,7 @@
 
   function handleFormSubmit(e: SubmitEvent) {
     e.preventDefault()
-    if (!open || busy) return
+    if (!open || busy || confirmDisabled) return
     onconfirm?.()
   }
 </script>
@@ -243,13 +247,13 @@
   {#if onconfirm || oncancel}
     <footer class="ui-dialog__actions">
       {#if oncancel}
-        <Button variant="secondary" disabled={busy} onclick={oncancel}>{cancelLabel}</Button>
+        <Button variant="secondary" disabled={busy && !allowCancelWhileBusy} onclick={oncancel}>{cancelLabel}</Button>
       {/if}
       {#if onconfirm && confirmLabel}
         {#if form}
-          <Button variant="primary" type="submit" disabled={busy}>{confirmLabel}</Button>
+          <Button variant="primary" type="submit" disabled={busy || confirmDisabled}>{confirmLabel}</Button>
         {:else}
-          <Button variant="primary" disabled={busy} onclick={onconfirm}>{confirmLabel}</Button>
+          <Button variant="primary" disabled={busy || confirmDisabled} onclick={onconfirm}>{confirmLabel}</Button>
         {/if}
       {/if}
     </footer>

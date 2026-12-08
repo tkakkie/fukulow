@@ -275,24 +275,6 @@ export function createSession(options: SessionOptions) {
     api: (channel, messageId, body) =>
       options.reactionsApi?.(channel, messageId, body) ?? api.setReaction(organizationId, channel, messageId, body),
   })
-  const messageEdit = createMessageEdit(sync, {
-    writesEnabled: options.messageWritesEnabled,
-    newId: options.sync?.newId,
-    accessLifetime,
-    onAccess: reportAccess,
-    resolveMessage,
-    api: (channel, messageId, body) =>
-      options.editMessageApi?.(channel, messageId, body) ?? api.editMessage(organizationId, channel, messageId, body),
-  })
-  const messageDelete = createMessageDelete(sync, {
-    writesEnabled: options.messageWritesEnabled,
-    newId: options.sync?.newId,
-    accessLifetime,
-    onAccess: reportAccess,
-    resolveMessage,
-    api: (channel, messageId, body) =>
-      options.deleteMessageApi?.(channel, messageId, body) ?? api.deleteMessage(organizationId, channel, messageId, body),
-  })
   const reactorList = createReactorList({
     onAccess: reportAccess,
     api: (channel, messageId, emoji, cursor, signal) =>
@@ -401,6 +383,58 @@ export function createSession(options: SessionOptions) {
       coversUnread: rows => rows.every(row => !hasUnread(row) || unread.activityCoversListBaseline(row)),
     },
   )
+  const fetchCurrentMessage = async (
+    channelId: string,
+    messageId: string,
+    createdSeq: number,
+    historyGeneration?: string,
+  ): Promise<api.Result<api.Message>> => {
+    const result = await observe(() =>
+      timeline.listMessages(channelId, {
+        after_seq: Math.max(0, createdSeq - 1),
+        limit: 1,
+        ...(historyGeneration ? { history_generation: historyGeneration } : {}),
+      }),
+    )
+    if (!result.ok) return result
+    const found = result.data.messages.find(m => m.id === messageId)
+    if (!found) return { ok: false, kind: 'network' }
+    await sync.settleHistory(channelId, [found])
+    return { ok: true, data: found }
+  }
+  const subscribeChannelsAndAccess = (listener: () => void) => {
+    const stopChannels = channels.subscribe(listener)
+    const stopAccess = channelAccess.subscribe(listener)
+    return () => { stopChannels(); stopAccess() }
+  }
+  const messageEdit = createMessageEdit(sync, {
+    writesEnabled: options.messageWritesEnabled,
+    requestTimeoutMs: options.sync?.requestTimeoutMs,
+    newId: options.sync?.newId,
+    accessLifetime,
+    isChannelArchived: id => channels.isArchived(id),
+    isChannelRevoked: id => channelAccess.isRevoked(id),
+    subscribeChannels: subscribeChannelsAndAccess,
+    onAccess: reportAccess,
+    resolveMessage,
+    fetchMessage: fetchCurrentMessage,
+    api: (channel, messageId, body) =>
+      options.editMessageApi?.(channel, messageId, body) ?? api.editMessage(organizationId, channel, messageId, body),
+  })
+  const messageDelete = createMessageDelete(sync, {
+    writesEnabled: options.messageWritesEnabled,
+    requestTimeoutMs: options.sync?.requestTimeoutMs,
+    newId: options.sync?.newId,
+    accessLifetime,
+    isChannelArchived: id => channels.isArchived(id),
+    isChannelRevoked: id => channelAccess.isRevoked(id),
+    subscribeChannels: subscribeChannelsAndAccess,
+    onAccess: reportAccess,
+    resolveMessage,
+    fetchMessage: fetchCurrentMessage,
+    api: (channel, messageId, body) =>
+      options.deleteMessageApi?.(channel, messageId, body) ?? api.deleteMessage(organizationId, channel, messageId, body),
+  })
   let listAccess: MemberListAccess = options.initialRole ?? 'guest'
   let roleFreshVersion = 0
   let listFreshVersion = 0

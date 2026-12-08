@@ -1,17 +1,31 @@
-import {
-  historyObservation,
-  type EditMessageRequest,
-  type Message,
-  type MessageMutationResponse,
-  type Result,
+import type {
+  EditMessageRequest,
+  Message,
+  MessageMutationResponse,
+  Result,
 } from './api'
 import { messageBodyError } from './message-rules'
 import {
+  CHANNEL_ARCHIVED_EDIT_ERROR,
   editErrorMessage,
+  MESSAGE_CONFLICT_FETCH_FAILED,
   MESSAGE_DELETED_WHILE_EDITING,
+  MESSAGE_HISTORY_RESET_WHILE_EDITING,
+  MESSAGE_UPDATED_WHILE_EDITING,
 } from './message-mutation-errors'
+import {
+  checkMutationValidity,
+  DEFAULT_MUTATION_TIMEOUT_MS,
+  isStaleMutationResponse,
+  mutationHistoryObservation,
+  type FetchCurrentMessageApi,
+  type MessageMutationSync,
+} from './message-mutation-validity'
 import { messageWritesEnabled as defaultWritesEnabled } from './message-writes'
-import type { AccessLifetime, HistoryObservation, HistoryObservationResult, SyncView } from './protocol-types'
+import type { AccessLifetime } from './protocol-types'
+import { createRequestDeadlines } from './request-deadlines'
+
+export type { FetchCurrentMessageApi, MessageMutationSync }
 
 export type MessageEditApi = (
   channelId: string,
@@ -19,12 +33,10 @@ export type MessageEditApi = (
   body: EditMessageRequest,
 ) => Promise<Result<MessageMutationResponse>>
 
-export type MessageMutationSync = {
-  get(): Pick<SyncView, 'running' | 'organization' | 'historyGeneration' | 'historyEpoch' | 'channels'>
-  subscribe(listener: () => void): () => void
-  historyIssue(): number | undefined
-  observeHistoryResult(result: HistoryObservation, issue: number | undefined, lifetime: AccessLifetime): HistoryObservationResult | undefined
-  settleHistory(channel: string, messages: Message[]): Promise<unknown>
+export type EditOrigin = 'timeline' | 'topic' | 'reply'
+
+export type MessageEditTarget = Pick<Message, 'id' | 'version' | 'body' | 'deleted'> & {
+  created_seq?: number
 }
 
 export type EditConflictState = {
@@ -36,32 +48,43 @@ export type EditConflictState = {
 export type MessageEditState = {
   channelId: string
   messageId: string
+  origin: EditOrigin
   baseVersion: number
   baseBody: string
   draft: string
   busy: boolean
   error: string | null
   conflict: EditConflictState | null
+  conflictUnresolved: boolean
+  generationReset: boolean
+  archived: boolean
 }
 
 export type PendingEditSwitch = {
   channelId: string
-  message: Pick<Message, 'id' | 'version' | 'body' | 'deleted'>
+  message: MessageEditTarget
+  origin: EditOrigin
 }
 
 export type MessageEditOptions = {
   api: MessageEditApi
+  fetchMessage?: FetchCurrentMessageApi
   writesEnabled?: boolean
+  requestTimeoutMs?: number
   newId?: () => string
   accessLifetime?: () => AccessLifetime
+  isChannelArchived?: (channelId: string) => boolean
+  isChannelRevoked?: (channelId: string) => boolean
+  subscribeChannels?: (listener: () => void) => () => void
   resolveMessage?: (
     channelId: string,
     messageId: string,
-  ) => Pick<Message, 'id' | 'version' | 'body' | 'deleted'> | undefined
+  ) => MessageEditTarget | undefined
   onAccess?: (result: Result<unknown>) => void
 }
 
 type ActiveEdit = MessageEditState & {
+  createdSeq: number
   operationId: string | null
   operationBody: string | null
   operationExpectedVersion: number | null
@@ -72,11 +95,14 @@ export type StartEditOutcome = 'started' | 'active' | 'confirm' | 'busy' | 'bloc
 
 export function createMessageEdit(sync: MessageMutationSync, options: MessageEditOptions) {
   const writesEnabled = options.writesEnabled ?? defaultWritesEnabled
+  const requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_MUTATION_TIMEOUT_MS
   const newId = options.newId ?? (() => crypto.randomUUID())
   const getLifetime = options.accessLifetime ?? (() => (closed ? 'retired_organization' : 'current'))
+  const deadlines = createRequestDeadlines()
 
   let active: ActiveEdit | null = null
   let pendingSwitch: PendingEditSwitch | null = null
+  let selectedChannelId: string | null | undefined = undefined
   let requestSeq = 0
   let closed = false
   const listeners = new Set<() => void>()
@@ -90,12 +116,16 @@ export function createMessageEdit(sync: MessageMutationSync, options: MessageEdi
     return {
       channelId: active.channelId,
       messageId: active.messageId,
+      origin: active.origin,
       baseVersion: active.baseVersion,
       baseBody: active.baseBody,
       draft: active.draft,
       busy: active.busy,
       error: active.error,
       conflict: active.conflict ? { ...active.conflict } : null,
+      conflictUnresolved: active.conflictUnresolved,
+      generationReset: active.generationReset,
+      archived: active.archived,
     }
   }
 
@@ -106,89 +136,167 @@ export function createMessageEdit(sync: MessageMutationSync, options: MessageEdi
   }
 
   function isDirty(edit: ActiveEdit): boolean {
-    if (edit.conflict?.kind === 'deleted') return false
+    if (edit.conflict?.kind === 'deleted') return edit.draft.length > 0
+    if (edit.generationReset) return edit.draft.length > 0
     const reference = edit.conflict?.kind === 'updated' && edit.conflict.currentBody !== null
       ? edit.conflict.currentBody
       : edit.baseBody
     return edit.draft !== reference
   }
 
-  function applyLiveMessageUpdate(current: Pick<Message, 'id' | 'version' | 'body' | 'deleted'>): boolean {
-    if (!active || active.messageId !== current.id) return false
-    const observedVersion = active.conflict ? Math.max(active.baseVersion, active.conflict.currentVersion) : active.baseVersion
-    if (current.deleted) {
-      if (active.conflict?.kind === 'deleted' && active.conflict.currentVersion >= current.version) return false
-      active.conflict = { kind: 'deleted', currentBody: null, currentVersion: current.version }
-      active.error = MESSAGE_DELETED_WHILE_EDITING
-      active.operationId = null
-      active.operationBody = null
-      active.operationExpectedVersion = null
+  function clearOperation(edit: ActiveEdit): void {
+    edit.operationId = null
+    edit.operationBody = null
+    edit.operationExpectedVersion = null
+  }
+
+  function checkActiveValidity() {
+    if (!active) return 'closed' as const
+    return checkMutationValidity({
+      closed,
+      lifetime: getLifetime(),
+      syncState: sync.get(),
+      channelId: active.channelId,
+      historyEpoch: active.historyEpoch,
+      selectedChannelId,
+      isChannelRevoked: options.isChannelRevoked,
+      isChannelArchived: options.isChannelArchived,
+    })
+  }
+
+  function markDeleted(edit: ActiveEdit, version: number): boolean {
+    if (edit.conflict?.kind === 'deleted' && edit.conflict.currentVersion >= version) return false
+    clearOperation(edit)
+    // If the user never changed the text, discard cleanly so no deleted body remains visible.
+    if (edit.draft === edit.baseBody) {
+      requestSeq++
+      deadlines.cancel()
+      active = null
+      pendingSwitch = null
       return true
+    }
+    edit.baseBody = ''
+    edit.conflict = { kind: 'deleted', currentBody: null, currentVersion: version }
+    edit.conflictUnresolved = false
+    edit.error = MESSAGE_DELETED_WHILE_EDITING
+    return true
+  }
+
+  function applyLiveMessageUpdate(current: MessageEditTarget): boolean {
+    if (!active || active.messageId !== current.id || active.generationReset) return false
+    const observedVersion = active.conflict
+      ? Math.max(active.baseVersion, active.conflict.currentVersion)
+      : active.baseVersion
+    if (current.deleted) {
+      return markDeleted(active, current.version)
     }
     if (current.version > observedVersion) {
       active.conflict = { kind: 'updated', currentBody: current.body ?? '', currentVersion: current.version }
+      active.conflictUnresolved = false
+      if (active.error === MESSAGE_CONFLICT_FETCH_FAILED) {
+        active.error = MESSAGE_UPDATED_WHILE_EDITING
+      }
       if (active.operationExpectedVersion !== current.version) {
-        active.operationId = null
-        active.operationBody = null
-        active.operationExpectedVersion = null
+        clearOperation(active)
       }
       return true
     }
     return false
   }
 
-  const unsubscribeSync = sync.subscribe(() => {
+  function reconcileState(): void {
     if (closed || !active) return
-    const syncState = sync.get()
     let changed = false
-    if (!syncState.running || syncState.organization === 'unavailable' || syncState.historyEpoch !== active.historyEpoch) {
-      requestSeq++
+    const invalid = checkActiveValidity()
+    if (invalid !== null) {
       if (active.busy) {
+        requestSeq++
+        deadlines.cancel()
         active.busy = false
         changed = true
       }
-      active.operationId = null
-      active.operationBody = null
-      active.operationExpectedVersion = null
-      active.historyEpoch = syncState.historyEpoch
-      if (!isDirty(active)) {
-        active = null
-        pendingSwitch = null
-        notify()
+      if (invalid === 'history_reset') {
+        clearOperation(active)
+        if (!isDirty(active)) {
+          requestSeq++
+          deadlines.cancel()
+          active = null
+          pendingSwitch = null
+          notify()
+          return
+        }
+        if (!active.generationReset) {
+          active.generationReset = true
+          active.error = MESSAGE_HISTORY_RESET_WHILE_EDITING
+          changed = true
+        }
+        if (changed) notify()
         return
       }
+      if (invalid === 'channel_archived') {
+        clearOperation(active)
+        if (!isDirty(active)) {
+          requestSeq++
+          deadlines.cancel()
+          active = null
+          pendingSwitch = null
+          notify()
+          return
+        }
+        if (!active.archived) {
+          active.archived = true
+          active.error = CHANNEL_ARCHIVED_EDIT_ERROR
+          changed = true
+        }
+        if (changed) notify()
+        return
+      }
+      if (invalid !== 'channel_changed') {
+        clearOperation(active)
+        if (!isDirty(active)) {
+          requestSeq++
+          deadlines.cancel()
+          active = null
+          pendingSwitch = null
+          notify()
+          return
+        }
+      }
+      if (changed) notify()
+      return
     }
-    const channel = syncState.channels[active.channelId]
-    if (channel?.state === 'unavailable') {
-      requestSeq++
-      if (active.busy) {
-        active.busy = false
-        changed = true
-      }
-      if (!isDirty(active)) {
-        active = null
-        pendingSwitch = null
-        notify()
-        return
-      }
+
+    if (active.archived) {
+      active.archived = false
+      if (active.error === CHANNEL_ARCHIVED_EDIT_ERROR) active.error = null
+      changed = true
     }
     const current = resolveCurrentMessage(active.channelId, active.messageId)
     if (current && applyLiveMessageUpdate(current)) changed = true
     if (changed) notify()
-  })
+  }
 
-  function openNew(channelId: string, message: Pick<Message, 'id' | 'version' | 'body' | 'deleted'>) {
+  const unsubscribeSync = sync.subscribe(reconcileState)
+  const unsubscribeChannels = options.subscribeChannels?.(reconcileState)
+
+  function openNew(channelId: string, message: MessageEditTarget, origin: EditOrigin) {
     requestSeq++
+    deadlines.cancel()
     pendingSwitch = null
     active = {
       channelId,
       messageId: message.id,
+      origin,
+      createdSeq: message.created_seq ?? 0,
       baseVersion: message.version,
       baseBody: message.body ?? '',
       draft: message.body ?? '',
       busy: false,
       error: null,
       conflict: null,
+      conflictUnresolved: false,
+      generationReset: false,
+      archived: false,
       operationId: null,
       operationBody: null,
       operationExpectedVersion: null,
@@ -197,30 +305,41 @@ export function createMessageEdit(sync: MessageMutationSync, options: MessageEdi
     notify()
   }
 
-  function start(channelId: string, message: Pick<Message, 'id' | 'version' | 'body' | 'deleted'>): StartEditOutcome {
+  function start(
+    channelId: string,
+    message: MessageEditTarget,
+    origin: EditOrigin = 'timeline',
+  ): StartEditOutcome {
     if (!writesEnabled || closed || message.deleted) return 'blocked'
-    if (active && active.channelId === channelId && active.messageId === message.id) return 'active'
+    if (options.isChannelArchived?.(channelId) || options.isChannelRevoked?.(channelId)) return 'blocked'
+    if (active && active.channelId === channelId && active.messageId === message.id) {
+      if (active.origin !== origin) {
+        active.origin = origin
+        notify()
+      }
+      return 'active'
+    }
     if (active) {
       if (active.busy) return 'busy'
       if (isDirty(active)) {
-        pendingSwitch = { channelId, message }
+        pendingSwitch = { channelId, message, origin }
         notify()
         return 'confirm'
       }
     }
-    openNew(channelId, message)
+    openNew(channelId, message, origin)
     return 'started'
   }
 
   function confirmSwitch(): boolean {
     if (!writesEnabled || closed || !pendingSwitch || active?.busy) return false
     const next = pendingSwitch
-    if (next.message.deleted) {
+    if (next.message.deleted || options.isChannelArchived?.(next.channelId) || options.isChannelRevoked?.(next.channelId)) {
       pendingSwitch = null
       notify()
       return false
     }
-    openNew(next.channelId, next.message)
+    openNew(next.channelId, next.message, next.origin)
     return true
   }
 
@@ -234,42 +353,71 @@ export function createMessageEdit(sync: MessageMutationSync, options: MessageEdi
     if (!active || active.busy) return
     if (active.draft === text) return
     active.draft = text
-    if (active.conflict?.kind !== 'deleted') active.error = null
+    if (active.conflict?.kind !== 'deleted' && !active.generationReset && !active.archived) {
+      active.error = null
+    }
     if (text !== active.operationBody) {
-      active.operationId = null
-      active.operationBody = null
-      active.operationExpectedVersion = null
+      clearOperation(active)
     }
     notify()
   }
 
   function cancel(): boolean {
-    if (!active || active.busy) return false
+    if (!active) return false
     requestSeq++
+    deadlines.cancel()
     active = null
     pendingSwitch = null
     notify()
     return true
   }
 
-  function observeMessage(channelId: string, message: Pick<Message, 'id' | 'version' | 'body' | 'deleted'>): void {
+  function observeMessage(channelId: string, message: MessageEditTarget): void {
     if (!active || active.channelId !== channelId || active.messageId !== message.id) return
     if (applyLiveMessageUpdate(message)) notify()
   }
 
   function onNavigate(channelId: string | undefined): void {
-    if (!active || active.busy) return
-    if (active.channelId !== channelId && !isDirty(active)) {
-      requestSeq++
-      active = null
-      pendingSwitch = null
-      notify()
+    selectedChannelId = channelId ?? null
+    if (!active) return
+    if (active.channelId !== channelId) {
+      let changed = false
+      if (active.busy) {
+        requestSeq++
+        deadlines.cancel()
+        active.busy = false
+        changed = true
+      }
+      if (!isDirty(active)) {
+        requestSeq++
+        deadlines.cancel()
+        active = null
+        pendingSwitch = null
+        notify()
+        return
+      }
+      if (changed) notify()
     }
   }
 
   async function save(): Promise<boolean> {
     if (!writesEnabled || closed || !active || active.busy) return false
-    if (active.conflict?.kind === 'deleted') return false
+    if (active.conflict?.kind === 'deleted' || active.generationReset || active.conflictUnresolved) return false
+    if (active.conflict?.kind === 'updated' && active.conflict.currentBody === null) return false
+
+    const preInvalid = checkActiveValidity()
+    if (preInvalid !== null) {
+      if (preInvalid === 'channel_archived') {
+        active.archived = true
+        active.error = CHANNEL_ARCHIVED_EDIT_ERROR
+        notify()
+      } else if (preInvalid === 'history_reset') {
+        active.generationReset = true
+        active.error = MESSAGE_HISTORY_RESET_WHILE_EDITING
+        notify()
+      }
+      return false
+    }
 
     const draft = active.draft
     if (!draft.trim()) {
@@ -315,6 +463,7 @@ export function createMessageEdit(sync: MessageMutationSync, options: MessageEdi
     const issue = sync.historyIssue()
     const channelId = active.channelId
     const messageId = active.messageId
+    const createdSeq = active.createdSeq
     const token = ++requestSeq
     const body: EditMessageRequest = {
       operation_id: operationId,
@@ -327,16 +476,27 @@ export function createMessageEdit(sync: MessageMutationSync, options: MessageEdi
     active.error = null
     notify()
 
-    let result: Result<MessageMutationResponse>
+    let rawPromise: Promise<Result<MessageMutationResponse>>
     try {
-      result = await options.api(channelId, messageId, body)
+      rawPromise = options.api(channelId, messageId, body)
     } catch {
-      result = { ok: false, kind: 'network' }
+      rawPromise = Promise.resolve({ ok: false, kind: 'network' })
     }
+    const apiPromise = rawPromise
+      .catch((): Result<MessageMutationResponse> => ({ ok: false, kind: 'network' }))
+      .then(res => {
+        if (!res.ok) options.onAccess?.(res)
+        return res
+      })
 
-    if (!result.ok) options.onAccess?.(result)
+    const result = await deadlines.wait(
+      apiPromise,
+      { ok: false, kind: 'network' } as Result<MessageMutationResponse>,
+      { timeoutMs: requestTimeoutMs },
+    )
+
     const lifetime = getLifetime()
-    const decision = sync.observeHistoryResult(historyObservation(result), issue, lifetime)
+    const decision = sync.observeHistoryResult(mutationHistoryObservation(result), issue, lifetime)
 
     if (
       closed ||
@@ -351,23 +511,20 @@ export function createMessageEdit(sync: MessageMutationSync, options: MessageEdi
 
     if (decision === 'reset') {
       active.busy = false
-      active.operationId = null
-      active.operationBody = null
-      active.operationExpectedVersion = null
-      active.historyEpoch = sync.get().historyEpoch
-      if (!result.ok && result.kind === 'http' && result.status === 409 && result.error === 'history_generation_changed') {
-        active.error = editErrorMessage(result)
-      }
+      clearOperation(active)
+      active.generationReset = true
+      active.error = MESSAGE_HISTORY_RESET_WHILE_EDITING
       notify()
       return false
     }
 
-    if (decision === 'stale' || decision === 'ignored' || sync.get().historyEpoch !== startEpoch) {
+    if (isStaleMutationResponse(decision, sync, issue, startEpoch)) {
       active.busy = false
       notify()
       return false
     }
 
+    const postInvalid = checkActiveValidity()
     if (result.ok) {
       await sync.settleHistory(channelId, [result.data.message])
       if (closed || token !== requestSeq) return true
@@ -377,42 +534,103 @@ export function createMessageEdit(sync: MessageMutationSync, options: MessageEdi
       return true
     }
 
-    active.busy = false
+    if (postInvalid !== null) {
+      active.busy = false
+      if (postInvalid === 'channel_archived') {
+        active.archived = true
+        active.error = CHANNEL_ARCHIVED_EDIT_ERROR
+      } else if (postInvalid === 'history_reset') {
+        active.generationReset = true
+        active.error = MESSAGE_HISTORY_RESET_WHILE_EDITING
+      }
+      notify()
+      return false
+    }
+
     const isRetryable =
       (result.kind === 'network' && result.error !== 'message_writes_disabled') ||
       (result.kind === 'http' && (result.status === 429 || result.status >= 500 || result.status === 408))
     if (!isRetryable) {
-      active.operationId = null
-      active.operationBody = null
-      active.operationExpectedVersion = null
+      clearOperation(active)
     }
 
     if (result.kind === 'http' && result.status === 409 && result.error === 'message_deleted') {
-      active.conflict = {
-        kind: 'deleted',
-        currentBody: null,
-        currentVersion: Math.max(expectedVersion, active.baseVersion),
-      }
-      active.error = MESSAGE_DELETED_WHILE_EDITING
-    } else if (result.kind === 'http' && result.status === 409 && result.error === 'version_conflict') {
-      const latest = resolveCurrentMessage(channelId, messageId)
-      if (latest?.deleted) {
-        active.conflict = { kind: 'deleted', currentBody: null, currentVersion: latest.version }
-        active.error = MESSAGE_DELETED_WHILE_EDITING
-      } else {
-        const currentVersion = latest && latest.version > expectedVersion
-          ? latest.version
-          : (active.conflict?.currentVersion ?? expectedVersion)
-        const currentBody = latest && latest.version > expectedVersion
-          ? (latest.body ?? '')
-          : (active.conflict?.currentBody ?? null)
-        active.conflict = { kind: 'updated', currentBody, currentVersion }
-        active.error = editErrorMessage(result)
-      }
-    } else {
-      active.error = editErrorMessage(result)
+      active.busy = false
+      markDeleted(active, Math.max(expectedVersion, active.baseVersion))
+      notify()
+      return false
     }
 
+    if (result.kind === 'http' && result.status === 409 && result.error === 'version_conflict') {
+      const latest = resolveCurrentMessage(channelId, messageId)
+      if (latest?.deleted) {
+        active.busy = false
+        markDeleted(active, latest.version)
+        notify()
+        return false
+      }
+      if (latest && latest.version > expectedVersion) {
+        active.busy = false
+        active.conflict = { kind: 'updated', currentBody: latest.body ?? '', currentVersion: latest.version }
+        active.conflictUnresolved = false
+        active.error = editErrorMessage(result)
+        notify()
+        return false
+      }
+      active.conflict = { kind: 'updated', currentBody: null, currentVersion: expectedVersion }
+      active.conflictUnresolved = true
+      if (options.fetchMessage && createdSeq > 0) {
+        notify()
+        const fetched = await deadlines.wait(
+          Promise.resolve()
+            .then(() => options.fetchMessage!(channelId, messageId, createdSeq, sync.get().historyGeneration))
+            .catch((): Result<Message> => ({ ok: false, kind: 'network' })),
+          { ok: false, kind: 'network' } as Result<Message>,
+          { timeoutMs: requestTimeoutMs },
+        )
+        if (
+          closed ||
+          getLifetime() !== 'current' ||
+          token !== requestSeq ||
+          !active ||
+          active.channelId !== channelId ||
+          active.messageId !== messageId
+        ) {
+          return false
+        }
+        active.busy = false
+        if (checkActiveValidity() !== null) {
+          notify()
+          return false
+        }
+        if (fetched.ok) {
+          if (fetched.data.deleted) {
+            markDeleted(active, fetched.data.version)
+          } else if (fetched.data.version > expectedVersion) {
+            active.conflict = {
+              kind: 'updated',
+              currentBody: fetched.data.body ?? '',
+              currentVersion: fetched.data.version,
+            }
+            active.conflictUnresolved = false
+            active.error = editErrorMessage(result)
+          } else {
+            active.error = MESSAGE_CONFLICT_FETCH_FAILED
+          }
+        } else {
+          active.error = MESSAGE_CONFLICT_FETCH_FAILED
+        }
+        notify()
+        return false
+      }
+      active.busy = false
+      active.error = editErrorMessage(result)
+      notify()
+      return false
+    }
+
+    active.busy = false
+    active.error = editErrorMessage(result)
     notify()
     return false
   }
@@ -420,7 +638,9 @@ export function createMessageEdit(sync: MessageMutationSync, options: MessageEdi
   function close(): void {
     closed = true
     requestSeq++
+    deadlines.cancel()
     unsubscribeSync()
+    unsubscribeChannels?.()
     active = null
     pendingSwitch = null
     listeners.clear()

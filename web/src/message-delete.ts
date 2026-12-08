@@ -1,24 +1,37 @@
-import {
-  historyObservation,
-  type DeleteMessageRequest,
-  type Message,
-  type MessageMutationResponse,
-  type Result,
+import type {
+  DeleteMessageRequest,
+  Message,
+  MessageMutationResponse,
+  Result,
 } from './api'
-import type { MessageMutationSync } from './message-edit'
 import {
+  CHANNEL_ARCHIVED_DELETE_ERROR,
   deleteErrorMessage,
   MESSAGE_ALREADY_DELETED,
+  MESSAGE_CONFLICT_FETCH_FAILED,
   MESSAGE_UPDATED_WHILE_DELETING,
 } from './message-mutation-errors'
+import {
+  checkMutationValidity,
+  DEFAULT_MUTATION_TIMEOUT_MS,
+  isStaleMutationResponse,
+  mutationHistoryObservation,
+  type FetchCurrentMessageApi,
+  type MessageMutationSync,
+} from './message-mutation-validity'
 import { messageWritesEnabled as defaultWritesEnabled } from './message-writes'
 import type { AccessLifetime } from './protocol-types'
+import { createRequestDeadlines } from './request-deadlines'
 
 export type MessageDeleteApi = (
   channelId: string,
   messageId: string,
   body: DeleteMessageRequest,
 ) => Promise<Result<MessageMutationResponse>>
+
+export type MessageDeleteTarget = Pick<Message, 'id' | 'version' | 'body' | 'deleted'> & {
+  created_seq?: number
+}
 
 export type MessageDeleteState = {
   channelId: string
@@ -29,7 +42,9 @@ export type MessageDeleteState = {
   busy: boolean
   error: string | null
   versionConflict: boolean
+  conflictUnresolved: boolean
   alreadyDeleted: boolean
+  archived: boolean
 }
 
 export type DeleteConfirmResult =
@@ -38,17 +53,23 @@ export type DeleteConfirmResult =
 
 export type MessageDeleteOptions = {
   api: MessageDeleteApi
+  fetchMessage?: FetchCurrentMessageApi
   writesEnabled?: boolean
+  requestTimeoutMs?: number
   newId?: () => string
   accessLifetime?: () => AccessLifetime
+  isChannelArchived?: (channelId: string) => boolean
+  isChannelRevoked?: (channelId: string) => boolean
+  subscribeChannels?: (listener: () => void) => () => void
   resolveMessage?: (
     channelId: string,
     messageId: string,
-  ) => Pick<Message, 'id' | 'version' | 'body' | 'deleted'> | undefined
+  ) => MessageDeleteTarget | undefined
   onAccess?: (result: Result<unknown>) => void
 }
 
 type ActiveDelete = MessageDeleteState & {
+  createdSeq: number
   operationId: string | null
   operationExpectedVersion: number | null
   historyEpoch: number
@@ -56,10 +77,13 @@ type ActiveDelete = MessageDeleteState & {
 
 export function createMessageDelete(sync: MessageMutationSync, options: MessageDeleteOptions) {
   const writesEnabled = options.writesEnabled ?? defaultWritesEnabled
+  const requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_MUTATION_TIMEOUT_MS
   const newId = options.newId ?? (() => crypto.randomUUID())
   const getLifetime = options.accessLifetime ?? (() => (closed ? 'retired_organization' : 'current'))
+  const deadlines = createRequestDeadlines()
 
   let active: ActiveDelete | null = null
+  let selectedChannelId: string | null | undefined = undefined
   let requestSeq = 0
   let closed = false
   const listeners = new Set<() => void>()
@@ -79,7 +103,9 @@ export function createMessageDelete(sync: MessageMutationSync, options: MessageD
       busy: active.busy,
       error: active.error,
       versionConflict: active.versionConflict,
+      conflictUnresolved: active.conflictUnresolved,
       alreadyDeleted: active.alreadyDeleted,
+      archived: active.archived,
     }
   }
 
@@ -89,65 +115,118 @@ export function createMessageDelete(sync: MessageMutationSync, options: MessageD
     return options.resolveMessage?.(channelId, messageId)
   }
 
-  function applyLiveMessageUpdate(current: Pick<Message, 'id' | 'version' | 'body' | 'deleted'>): boolean {
+  function clearOperation(del: ActiveDelete): void {
+    del.operationId = null
+    del.operationExpectedVersion = null
+  }
+
+  function markAlreadyDeleted(del: ActiveDelete): boolean {
+    if (del.alreadyDeleted && del.body === '' && del.senderName === '') return false
+    del.alreadyDeleted = true
+    del.versionConflict = false
+    del.conflictUnresolved = false
+    del.body = ''
+    del.senderName = ''
+    del.error = MESSAGE_ALREADY_DELETED
+    clearOperation(del)
+    return true
+  }
+
+  function checkActiveValidity() {
+    if (!active) return 'closed' as const
+    return checkMutationValidity({
+      closed,
+      lifetime: getLifetime(),
+      syncState: sync.get(),
+      channelId: active.channelId,
+      historyEpoch: active.historyEpoch,
+      selectedChannelId,
+      isChannelRevoked: options.isChannelRevoked,
+      isChannelArchived: options.isChannelArchived,
+    })
+  }
+
+  function applyLiveMessageUpdate(current: MessageDeleteTarget): boolean {
     if (!active || active.messageId !== current.id) return false
     if (current.deleted) {
-      if (active.alreadyDeleted) return false
-      active.alreadyDeleted = true
-      active.versionConflict = false
-      active.error = MESSAGE_ALREADY_DELETED
-      active.operationId = null
-      active.operationExpectedVersion = null
-      return true
+      return markAlreadyDeleted(active)
     }
     if (current.version > active.expectedVersion) {
       active.expectedVersion = current.version
       active.body = current.body ?? ''
       active.versionConflict = true
+      active.conflictUnresolved = false
       active.error = MESSAGE_UPDATED_WHILE_DELETING
-      active.operationId = null
-      active.operationExpectedVersion = null
+      clearOperation(active)
       return true
     }
     return false
   }
 
-  const unsubscribeSync = sync.subscribe(() => {
+  function reconcileState(): void {
     if (closed || !active) return
-    const syncState = sync.get()
-    if (
-      !syncState.running ||
-      syncState.organization === 'unavailable' ||
-      syncState.historyEpoch !== active.historyEpoch ||
-      syncState.channels[active.channelId]?.state === 'unavailable'
-    ) {
+    const invalid = checkActiveValidity()
+    if (invalid !== null) {
+      if (invalid === 'channel_archived') {
+        let changed = false
+        if (active.busy) {
+          requestSeq++
+          deadlines.cancel()
+          active.busy = false
+          changed = true
+        }
+        clearOperation(active)
+        if (!active.archived) {
+          active.archived = true
+          active.error = CHANNEL_ARCHIVED_DELETE_ERROR
+          changed = true
+        }
+        if (changed) notify()
+        return
+      }
       requestSeq++
+      deadlines.cancel()
       active = null
       notify()
       return
     }
+    let changed = false
+    if (active.archived) {
+      active.archived = false
+      if (active.error === CHANNEL_ARCHIVED_DELETE_ERROR) active.error = null
+      changed = true
+    }
     const current = resolveCurrentMessage(active.channelId, active.messageId)
-    if (current && applyLiveMessageUpdate(current)) notify()
-  })
+    if (current && applyLiveMessageUpdate(current)) changed = true
+    if (changed) notify()
+  }
+
+  const unsubscribeSync = sync.subscribe(reconcileState)
+  const unsubscribeChannels = options.subscribeChannels?.(reconcileState)
 
   function open(
     channelId: string,
-    message: Pick<Message, 'id' | 'version' | 'body' | 'deleted'>,
+    message: MessageDeleteTarget,
     senderName: string,
   ): boolean {
     if (!writesEnabled || closed || message.deleted) return false
+    if (options.isChannelArchived?.(channelId) || options.isChannelRevoked?.(channelId)) return false
     if (active?.busy) return false
     requestSeq++
+    deadlines.cancel()
     active = {
       channelId,
       messageId: message.id,
+      createdSeq: message.created_seq ?? 0,
       expectedVersion: message.version,
       body: message.body ?? '',
       senderName,
       busy: false,
       error: null,
       versionConflict: false,
+      conflictUnresolved: false,
       alreadyDeleted: false,
+      archived: false,
       operationId: null,
       operationExpectedVersion: null,
       historyEpoch: sync.get().historyEpoch,
@@ -157,29 +236,57 @@ export function createMessageDelete(sync: MessageMutationSync, options: MessageD
   }
 
   function cancel(): boolean {
-    if (!active || active.busy) return false
+    if (!active) return false
     requestSeq++
+    deadlines.cancel()
     active = null
     notify()
     return true
   }
 
-  function observeMessage(channelId: string, message: Pick<Message, 'id' | 'version' | 'body' | 'deleted'>): void {
+  function observeMessage(channelId: string, message: MessageDeleteTarget): void {
     if (!active || active.channelId !== channelId || active.messageId !== message.id) return
     if (applyLiveMessageUpdate(message)) notify()
   }
 
   function onNavigate(channelId: string | undefined): void {
-    if (!active || active.busy) return
+    selectedChannelId = channelId ?? null
+    if (!active) return
     if (active.channelId !== channelId) {
       requestSeq++
+      deadlines.cancel()
       active = null
       notify()
     }
   }
 
   async function confirm(): Promise<DeleteConfirmResult> {
-    if (!writesEnabled || closed || !active || active.busy || active.alreadyDeleted) return { ok: false }
+    if (
+      !writesEnabled ||
+      closed ||
+      !active ||
+      active.busy ||
+      active.alreadyDeleted ||
+      active.conflictUnresolved ||
+      active.archived
+    ) {
+      return { ok: false }
+    }
+
+    const preInvalid = checkActiveValidity()
+    if (preInvalid !== null) {
+      if (preInvalid === 'channel_archived') {
+        active.archived = true
+        active.error = CHANNEL_ARCHIVED_DELETE_ERROR
+        notify()
+      } else {
+        requestSeq++
+        deadlines.cancel()
+        active = null
+        notify()
+      }
+      return { ok: false }
+    }
 
     const expectedVersion = active.expectedVersion
     const reuseId = active.operationId !== null && active.operationExpectedVersion === expectedVersion
@@ -192,6 +299,7 @@ export function createMessageDelete(sync: MessageMutationSync, options: MessageD
     const issue = sync.historyIssue()
     const channelId = active.channelId
     const messageId = active.messageId
+    const createdSeq = active.createdSeq
     const token = ++requestSeq
     const body: DeleteMessageRequest = {
       operation_id: operationId,
@@ -203,16 +311,27 @@ export function createMessageDelete(sync: MessageMutationSync, options: MessageD
     active.error = null
     notify()
 
-    let result: Result<MessageMutationResponse>
+    let rawPromise: Promise<Result<MessageMutationResponse>>
     try {
-      result = await options.api(channelId, messageId, body)
+      rawPromise = options.api(channelId, messageId, body)
     } catch {
-      result = { ok: false, kind: 'network' }
+      rawPromise = Promise.resolve({ ok: false, kind: 'network' })
     }
+    const apiPromise = rawPromise
+      .catch((): Result<MessageMutationResponse> => ({ ok: false, kind: 'network' }))
+      .then(res => {
+        if (!res.ok) options.onAccess?.(res)
+        return res
+      })
 
-    if (!result.ok) options.onAccess?.(result)
+    const result = await deadlines.wait(
+      apiPromise,
+      { ok: false, kind: 'network' } as Result<MessageMutationResponse>,
+      { timeoutMs: requestTimeoutMs },
+    )
+
     const lifetime = getLifetime()
-    const decision = sync.observeHistoryResult(historyObservation(result), issue, lifetime)
+    const decision = sync.observeHistoryResult(mutationHistoryObservation(result), issue, lifetime)
 
     if (
       closed ||
@@ -226,23 +345,19 @@ export function createMessageDelete(sync: MessageMutationSync, options: MessageD
     }
 
     if (decision === 'reset') {
-      active.busy = false
-      active.operationId = null
-      active.operationExpectedVersion = null
-      active.historyEpoch = sync.get().historyEpoch
-      if (!result.ok && result.kind === 'http' && result.status === 409 && result.error === 'history_generation_changed') {
-        active.error = deleteErrorMessage(result)
-      }
+      requestSeq++
+      active = null
       notify()
       return { ok: false }
     }
 
-    if (decision === 'stale' || decision === 'ignored' || sync.get().historyEpoch !== startEpoch) {
+    if (isStaleMutationResponse(decision, sync, issue, startEpoch)) {
       active.busy = false
       notify()
       return { ok: false }
     }
 
+    const postInvalid = checkActiveValidity()
     if (result.ok) {
       await sync.settleHistory(channelId, [result.data.message])
       if (closed || token !== requestSeq) return { ok: true, channelId, messageId }
@@ -251,37 +366,103 @@ export function createMessageDelete(sync: MessageMutationSync, options: MessageD
       return { ok: true, channelId, messageId }
     }
 
-    active.busy = false
+    if (postInvalid !== null) {
+      if (postInvalid === 'channel_archived') {
+        active.busy = false
+        active.archived = true
+        active.error = CHANNEL_ARCHIVED_DELETE_ERROR
+      } else {
+        active = null
+      }
+      notify()
+      return { ok: false }
+    }
+
     const isRetryable =
       (result.kind === 'network' && result.error !== 'message_writes_disabled') ||
       (result.kind === 'http' && (result.status === 429 || result.status >= 500 || result.status === 408))
     if (!isRetryable) {
-      active.operationId = null
-      active.operationExpectedVersion = null
+      clearOperation(active)
     }
 
     if (result.kind === 'http' && result.status === 409 && result.error === 'message_deleted') {
-      active.alreadyDeleted = true
-      active.versionConflict = false
-      active.error = MESSAGE_ALREADY_DELETED
-    } else if (result.kind === 'http' && result.status === 409 && result.error === 'version_conflict') {
-      const latest = resolveCurrentMessage(channelId, messageId)
-      if (latest?.deleted) {
-        active.alreadyDeleted = true
-        active.versionConflict = false
-        active.error = MESSAGE_ALREADY_DELETED
-      } else {
-        if (latest && latest.version > expectedVersion) {
-          active.expectedVersion = latest.version
-          active.body = latest.body ?? ''
-        }
-        active.versionConflict = true
-        active.error = deleteErrorMessage(result)
-      }
-    } else {
-      active.error = deleteErrorMessage(result)
+      active.busy = false
+      markAlreadyDeleted(active)
+      notify()
+      return { ok: false }
     }
 
+    if (result.kind === 'http' && result.status === 409 && result.error === 'version_conflict') {
+      const latest = resolveCurrentMessage(channelId, messageId)
+      if (latest?.deleted) {
+        active.busy = false
+        markAlreadyDeleted(active)
+        notify()
+        return { ok: false }
+      }
+      if (latest && latest.version > expectedVersion) {
+        active.busy = false
+        active.expectedVersion = latest.version
+        active.body = latest.body ?? ''
+        active.versionConflict = true
+        active.conflictUnresolved = false
+        active.error = deleteErrorMessage(result)
+        notify()
+        return { ok: false }
+      }
+      active.versionConflict = true
+      active.conflictUnresolved = true
+      if (options.fetchMessage && createdSeq > 0) {
+        notify()
+        const fetched = await deadlines.wait(
+          Promise.resolve()
+            .then(() => options.fetchMessage!(channelId, messageId, createdSeq, sync.get().historyGeneration))
+            .catch((): Result<Message> => ({ ok: false, kind: 'network' })),
+          { ok: false, kind: 'network' } as Result<Message>,
+          { timeoutMs: requestTimeoutMs },
+        )
+        if (
+          closed ||
+          getLifetime() !== 'current' ||
+          token !== requestSeq ||
+          !active ||
+          active.channelId !== channelId ||
+          active.messageId !== messageId
+        ) {
+          return { ok: false }
+        }
+        active.busy = false
+        if (checkActiveValidity() !== null) {
+          active = null
+          notify()
+          return { ok: false }
+        }
+        if (fetched.ok) {
+          if (fetched.data.deleted) {
+            markAlreadyDeleted(active)
+          } else if (fetched.data.version > expectedVersion) {
+            active.expectedVersion = fetched.data.version
+            active.body = fetched.data.body ?? ''
+            active.versionConflict = true
+            active.conflictUnresolved = false
+            active.error = deleteErrorMessage(result)
+          } else {
+            active.error = MESSAGE_CONFLICT_FETCH_FAILED
+          }
+        } else {
+          active.error = MESSAGE_CONFLICT_FETCH_FAILED
+        }
+        notify()
+        return { ok: false }
+      }
+      active.busy = false
+      active.error = deleteErrorMessage(result)
+      notify()
+      return { ok: false }
+    }
+
+    active.busy = false
+    active.error = deleteErrorMessage(result)
     notify()
     return { ok: false }
   }
@@ -289,7 +470,9 @@ export function createMessageDelete(sync: MessageMutationSync, options: MessageD
   function close(): void {
     closed = true
     requestSeq++
+    deadlines.cancel()
     unsubscribeSync()
+    unsubscribeChannels?.()
     active = null
     listeners.clear()
   }

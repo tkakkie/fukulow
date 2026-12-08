@@ -11,6 +11,7 @@
     busy = false,
     error = null,
     conflict = null,
+    saveBlocked = false,
     oninput,
     onsave,
     oncancel,
@@ -19,6 +20,7 @@
     busy?: boolean
     error?: string | null
     conflict?: EditConflictState | null
+    saveBlocked?: boolean
     oninput: (value: string) => void
     onsave: () => void
     oncancel: () => void
@@ -41,10 +43,15 @@
 
   const deletedConflict = $derived(conflict?.kind === 'deleted')
   const updatedConflict = $derived(conflict?.kind === 'updated')
+  const cannotSave = $derived(
+    deletedConflict ||
+      saveBlocked ||
+      (updatedConflict && (conflict?.currentBody === null || conflict?.currentBody === undefined)),
+  )
 
   function handleSubmit(e: Event) {
     e.preventDefault()
-    if (busy || deletedConflict) return
+    if (busy || cannotSave) return
     onsave()
   }
 
@@ -53,10 +60,10 @@
     if (shouldCloseOnEscape(e)) {
       e.preventDefault()
       e.stopPropagation()
-      if (!busy) oncancel()
+      oncancel()
       return
     }
-    if (!deletedConflict && shouldSubmitOnEnter(e)) {
+    if (!cannotSave && shouldSubmitOnEnter(e)) {
       e.preventDefault()
       if (!busy) onsave()
     }
@@ -90,11 +97,11 @@
   {/if}
 
   <div class="ui-message-edit__actions">
-    <Button variant="secondary" disabled={busy} onclick={oncancel}>
-      {deletedConflict ? '閉じる' : 'キャンセル'}
+    <Button variant="secondary" onclick={oncancel}>
+      {deletedConflict || saveBlocked ? '閉じる' : 'キャンセル'}
     </Button>
     {#if !deletedConflict}
-      <Button variant="primary" type="submit" disabled={busy || !value.trim()}>
+      <Button variant="primary" type="submit" disabled={busy || cannotSave || !value.trim()}>
         {updatedConflict ? '上書きして保存' : '保存'}
       </Button>
     {/if}

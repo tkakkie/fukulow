@@ -6,6 +6,7 @@ import {
   matchesShortcut,
   type KeyEventLike,
 } from './keymap-match'
+import { messageWritesEnabled as defaultMessageWritesEnabled } from './message-writes'
 
 export { IME_COMPOSING_KEY_CODE, isImeComposing, type KeyEventLike }
 
@@ -83,17 +84,19 @@ export function shouldOpenRepliesFromRowKey(event: KeyEventLike): boolean {
 }
 
 /** Plain `E` on a focused Message row starts inline Edit when edit writes are enabled and allowed. */
-export function shouldEditFromRowKey(event: KeyEventLike): boolean {
-  if (event.defaultPrevented || isImeComposing(event)) return false
-  if (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return false
-  return event.key === 'e' || event.key === 'E'
+export function shouldEditFromRowKey(
+  event: KeyEventLike,
+  writesEnabled = defaultMessageWritesEnabled,
+): boolean {
+  return matchMessageRowShortcut(event, { messageWritesEnabled: writesEnabled }) === 'message-edit'
 }
 
 /** Plain `Delete` on a focused Message row opens Delete confirmation when delete writes are enabled and allowed. */
-export function shouldDeleteFromRowKey(event: KeyEventLike): boolean {
-  if (event.defaultPrevented || isImeComposing(event)) return false
-  if (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return false
-  return event.key === 'Delete'
+export function shouldDeleteFromRowKey(
+  event: KeyEventLike,
+  writesEnabled = defaultMessageWritesEnabled,
+): boolean {
+  return matchMessageRowShortcut(event, { messageWritesEnabled: writesEnabled }) === 'message-delete'
 }
 
 /**

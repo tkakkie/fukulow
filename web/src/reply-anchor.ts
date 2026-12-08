@@ -36,8 +36,12 @@ export function resolveReplySendTarget(input: ReplyAnchorInput): ReplyAnchorReso
 
   const deletedIds = input.deletedTargetIds
   const anchorInList = input.messages.find(m => m.id === input.anchorMessageId)
-  const anchorRecord = anchorInList ?? (input.anchor?.id === input.anchorMessageId ? input.anchor : null)
-  const anchorKnownDeleted = Boolean(deletedIds?.has(input.anchorMessageId)) || anchorRecord?.deleted === true
+  const matchingAnchor = input.anchor?.id === input.anchorMessageId ? input.anchor : null
+  const anchorKnownDeleted =
+    Boolean(deletedIds?.has(input.anchorMessageId)) ||
+    anchorInList?.deleted === true ||
+    matchingAnchor?.deleted === true
+  const anchorRecord = anchorInList ?? matchingAnchor
 
   if (!anchorKnownDeleted && anchorRecord) {
     return { status: 'ready', targetId: anchorRecord.id, recovered: false }
@@ -47,7 +51,7 @@ export function resolveReplySendTarget(input: ReplyAnchorInput): ReplyAnchorReso
   if (input.loading) return { status: 'loading', action: 'none' }
 
   // A cold unpaged descendant anchor that is not known deleted remains the send target until
-  // paged in or refused with 409 message_deleted (do not auto-drain unrelated pages).
+  // paged in or refused with 409 message_deleted (preserves manual paging for live cold links).
   if (!anchorKnownDeleted && !anchorRecord && (input.hasMore || input.hasNewer || input.hasOlder)) {
     return { status: 'ready', targetId: input.anchorMessageId, recovered: false }
   }
@@ -60,7 +64,7 @@ export function resolveReplySendTarget(input: ReplyAnchorInput): ReplyAnchorReso
   // Tail is completely loaded; pick the newest live Message (messages are ascending by created_seq).
   for (let i = input.messages.length - 1; i >= 0; i--) {
     const m = input.messages[i]
-    if (!m.deleted && !deletedIds?.has(m.id)) {
+    if (!m.deleted && !deletedIds?.has(m.id) && !(anchorKnownDeleted && m.id === input.anchorMessageId)) {
       return { status: 'ready', targetId: m.id, recovered: true }
     }
   }

@@ -10,7 +10,9 @@
     body = '',
     error = null,
     versionConflict = false,
+    conflictUnresolved = false,
     alreadyDeleted = false,
+    archived = false,
     returnFocusFallback = null,
     onconfirm,
     oncancel,
@@ -21,7 +23,9 @@
     body?: string
     error?: string | null
     versionConflict?: boolean
+    conflictUnresolved?: boolean
     alreadyDeleted?: boolean
+    archived?: boolean
     returnFocusFallback?: FocusableTarget | null
     onconfirm: () => void
     oncancel: () => void
@@ -31,6 +35,8 @@
 <Dialog
   {open}
   {busy}
+  allowCancelWhileBusy
+  confirmDisabled={conflictUnresolved || archived}
   title="メッセージを削除"
   description="このメッセージを削除しますか？この操作は取り消せません。"
   cancelLabel={alreadyDeleted ? '閉じる' : 'キャンセル'}
@@ -40,12 +46,14 @@
   {oncancel}
 >
   <div class="delete-message-dialog">
-    <blockquote class="delete-message-dialog__preview">
-      {#if senderName}
-        <p class="delete-message-dialog__sender">{senderName}</p>
-      {/if}
-      <p class="delete-message-dialog__body">{body}</p>
-    </blockquote>
+    {#if !alreadyDeleted}
+      <blockquote class="delete-message-dialog__preview">
+        {#if senderName}
+          <p class="delete-message-dialog__sender">{senderName}</p>
+        {/if}
+        <p class="delete-message-dialog__body">{body}</p>
+      </blockquote>
+    {/if}
     {#if error}
       <StatusBanner tone="danger" role="alert" message={error} />
     {/if}

@@ -301,7 +301,7 @@
   }
 
   async function handleConfirmDelete() {
-    if (!session.messageDelete?.writesEnabled) return
+    if (!session.messageDelete?.writesEnabled || selectedArchived) return
     const after = pendingDeleteAfter
     const res = await session.messageDelete.confirm()
     if (res.ok) {
@@ -1310,6 +1310,7 @@
   <ShortcutListDialog
     open={shortcutListOpen}
     platform={keymapPlatform}
+    messageWritesEnabled={Boolean(session.messageEdit?.writesEnabled || session.messageDelete?.writesEnabled)}
     returnFocusFallback={mainComposerRef}
     onclose={() => { shortcutListOpen = false }}
   />
@@ -1353,7 +1354,9 @@
       body={deleteDialogState?.body ?? ''}
       error={deleteDialogState?.error ?? null}
       versionConflict={deleteDialogState?.versionConflict ?? false}
+      conflictUnresolved={deleteDialogState?.conflictUnresolved ?? false}
       alreadyDeleted={deleteDialogState?.alreadyDeleted ?? false}
+      archived={Boolean(deleteDialogState?.archived) || selectedArchived}
       returnFocusFallback={mainComposerRef}
       onconfirm={() => void handleConfirmDelete().catch(console.error)}
       oncancel={handleCancelDelete}

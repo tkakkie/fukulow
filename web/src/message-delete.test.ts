@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { Message, MessageMutationResponse, Result } from './api'
 import { createMessageDelete, type MessageDeleteApi } from './message-delete'
+import { createSync } from './sync'
 import type { MessageMutationSync } from './message-edit'
 import {
   MESSAGE_ALREADY_DELETED,
@@ -257,5 +258,147 @@ describe('createMessageDelete (#287)', () => {
     expect(ctrl2.get()).toBeNull()
     expect(settled2).toHaveLength(1)
     ctrl2.close()
+  })
+
+  it('drives Delete success and ordinary failure through the real Wasm sync core', async () => {
+    const GEN = '00000000-0000-4000-8000-000000000001'
+    const initial = makeMessage({ id: 'm1', created_seq: 1, version: 1, body: 'v1', history_generation: GEN })
+    const tombstone = makeMessage({ id: 'm1', created_seq: 1, version: 2, deleted: true, body: undefined, mentions: undefined, history_generation: GEN })
+    const sync = createSync({
+      selfId: 'me',
+      api: {
+        listMessages: async () => ({
+          ok: true,
+          data: { messages: [initial], has_more: false, as_of_seq: 1, observed_seq: 1, history_generation: GEN },
+        }),
+        listChannelEvents: async () => ({
+          ok: true,
+          data: { events: [], has_more: false, as_of_seq: 1, history_generation: GEN },
+        }),
+        sendMessage: async () => ({ ok: false, kind: 'network' }),
+      },
+      connect: () => ({ send() {}, close() {} }),
+    })
+    await sync.start()
+    await sync.watch('c1')
+
+    const api = vi.fn<MessageDeleteApi>()
+      .mockResolvedValueOnce({ ok: false, kind: 'http', status: 403, error: 'delete_not_allowed' })
+      .mockResolvedValueOnce({
+        ok: true,
+        data: { operation_id: 'op-2', outcome_version: 2, outcome_deleted: true, message: tombstone },
+      })
+
+    const ctrl = createMessageDelete(sync, { api, writesEnabled: true })
+    ctrl.open('c1', initial, 'Alice')
+
+    expect(await ctrl.confirm()).toEqual({ ok: false })
+    expect(ctrl.get()?.busy).toBe(false)
+    expect(ctrl.get()?.error).toContain('権限がありません')
+
+    expect(await ctrl.confirm()).toEqual({ ok: true, channelId: 'c1', messageId: 'm1' })
+    expect(ctrl.get()).toBeNull()
+    expect(sync.get().channels.c1?.messages.find(m => m.id === 'm1')?.deleted).toBe(true)
+
+    ctrl.close()
+    await sync.close()
+  })
+
+  it('fetches the current Message on version_conflict before allowing delete retry and blocks resending unseen versions', async () => {
+    const { sync } = makeSync([makeMessage({ version: 1, body: 'v1', created_seq: 1 })])
+    const fetchedV2 = makeMessage({ version: 2, body: 'updated v2', created_seq: 1 })
+    const fetchMessage = vi.fn().mockResolvedValueOnce({ ok: true, data: fetchedV2 })
+    const api = vi.fn<MessageDeleteApi>()
+      .mockResolvedValueOnce({ ok: false, kind: 'http', status: 409, error: 'version_conflict' })
+      .mockResolvedValueOnce({
+        ok: true,
+        data: { operation_id: 'op-2', outcome_version: 3, outcome_deleted: true, message: makeMessage({ version: 3, deleted: true, body: undefined }) },
+      })
+
+    const ctrl = createMessageDelete(sync, { api, fetchMessage, writesEnabled: true })
+    ctrl.open('c1', makeMessage({ version: 1, body: 'v1', created_seq: 1 }), 'Alice')
+
+    expect(await ctrl.confirm()).toEqual({ ok: false })
+    expect(fetchMessage).toHaveBeenCalledWith('c1', 'm1', 1, 'gen-1')
+    expect(ctrl.get()?.body).toBe('updated v2')
+    expect(ctrl.get()?.expectedVersion).toBe(2)
+
+    expect(await ctrl.confirm()).toEqual({ ok: true, channelId: 'c1', messageId: 'm1' })
+    expect(api.mock.calls[1][2].expected_version).toBe(2)
+
+    // If fetch fails, cannot resend stale version 1
+    const api2 = vi.fn<MessageDeleteApi>()
+      .mockResolvedValueOnce({ ok: false, kind: 'http', status: 409, error: 'version_conflict' })
+    const ctrl2 = createMessageDelete(sync, {
+      api: api2,
+      fetchMessage: vi.fn().mockResolvedValueOnce({ ok: false, kind: 'network' }),
+      writesEnabled: true,
+    })
+    ctrl2.open('c1', makeMessage({ version: 1, body: 'v1', created_seq: 1 }), 'Alice')
+    expect(await ctrl2.confirm()).toEqual({ ok: false })
+    expect(await ctrl2.confirm()).toEqual({ ok: false })
+    expect(api2).toHaveBeenCalledTimes(1)
+  })
+
+  it('bounds stalled delete requests keeping operation_id, allows cancel while busy, and closes on channel switch during request', async () => {
+    vi.useFakeTimers()
+    try {
+      const { sync } = makeSync()
+      let idSeq = 0
+      const api = vi.fn<MessageDeleteApi>(() => new Promise(() => {}))
+      const ctrl = createMessageDelete(sync, {
+        api,
+        writesEnabled: true,
+        requestTimeoutMs: 1000,
+        newId: () => `op-${++idSeq}`,
+      })
+      ctrl.open('c1', makeMessage({ version: 1, body: 'v1' }), 'Alice')
+      const p1 = ctrl.confirm()
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(await p1).toEqual({ ok: false })
+      expect(ctrl.get()?.busy).toBe(false)
+
+      // Retry keeps same operation_id, and cancel works while busy
+      const p2 = ctrl.confirm()
+      expect(api.mock.calls[1][2].operation_id).toBe('op-1')
+      expect(ctrl.cancel()).toBe(true)
+      expect(ctrl.get()).toBeNull()
+      expect(await p2).toEqual({ ok: false })
+
+      // Switching channel during an in-flight delete closes the dialog and fences the request
+      ctrl.open('c1', makeMessage({ version: 1, body: 'v1' }), 'Alice')
+      const p3 = ctrl.confirm()
+      ctrl.onNavigate('c2')
+      expect(ctrl.get()).toBeNull()
+      expect(await p3).toEqual({ ok: false })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('clears the deleted body from state on delete event and blocks confirm when channel becomes archived', async () => {
+    let archived = false
+    const channelListeners = new Set<() => void>()
+    const { sync, emitMessage } = makeSync()
+    const api = vi.fn<MessageDeleteApi>()
+    const ctrl = createMessageDelete(sync, {
+      api,
+      writesEnabled: true,
+      isChannelArchived: () => archived,
+      subscribeChannels: (l) => { channelListeners.add(l); return () => channelListeners.delete(l) },
+    })
+
+    ctrl.open('c1', makeMessage({ id: 'm1', version: 1, body: 'secret body' }), 'Alice')
+    emitMessage(makeMessage({ id: 'm1', version: 2, deleted: true, body: undefined }))
+    expect(ctrl.get()?.alreadyDeleted).toBe(true)
+    expect(ctrl.get()?.body).toBe('')
+    expect(ctrl.get()?.senderName).toBe('')
+    ctrl.cancel()
+
+    ctrl.open('c1', makeMessage({ id: 'm2', version: 1, body: 'live body' }), 'Alice')
+    archived = true
+    channelListeners.forEach(l => l())
+    expect(await ctrl.confirm()).toEqual({ ok: false })
+    expect(api).not.toHaveBeenCalled()
   })
 })

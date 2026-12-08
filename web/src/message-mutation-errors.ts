@@ -6,6 +6,10 @@ export const MESSAGE_DELETED_WHILE_EDITING = 'このメッセージは削除さ�
 export const MESSAGE_ALREADY_DELETED = 'このメッセージはすでに削除されています。'
 export const MESSAGE_UPDATED_WHILE_EDITING = 'このメッセージは別の場所で更新されました。現在の内容を確認してから、もう一度保存してください。'
 export const MESSAGE_UPDATED_WHILE_DELETING = 'このメッセージは更新されました。最新の内容を確認してから、もう一度削除してください。'
+export const MESSAGE_HISTORY_RESET_WHILE_EDITING = '履歴が更新されたため、この編集は保存できません。入力中のテキストはコピーできます。'
+export const MESSAGE_CONFLICT_FETCH_FAILED = '最新のメッセージ内容を取得できませんでした。しばらくしてから、もう一度お試しください。'
+export const CHANNEL_ARCHIVED_EDIT_ERROR = 'このチャンネルはアーカイブされているため、編集できません。'
+export const CHANNEL_ARCHIVED_DELETE_ERROR = 'このチャンネルはアーカイブされているため、削除できません。'
 
 export function editErrorMessage(result: MutationFailure): string {
   if (result.kind === 'network') {
