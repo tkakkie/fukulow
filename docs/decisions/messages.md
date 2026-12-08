@@ -48,15 +48,14 @@ Channels, Messages, Topics, Replies and Unread. Writing rules and the other part
 - [#620](https://github.com/tkakkie/fukulow/issues/620) Reuse the scoped Message creation index to save one row and index entry per send. The barrier protects the sole allocator through COMMIT. Each source is unique, so replay rejects cross-source duplicates. Tombstones retain Create identity without archiving past bodies.
 - #160 Event position and Message body, Topic and deletion version are separate so current state converges under replay and reordering.
 - #629 Keep deltas in the #620 log and maintain counts per Message and emoji so shared replay avoids reactor scans. Authorized per-viewer history supplies the own-state baseline.
-- #160 Past-body retention/erasure across edits, deletes, receipts and backups remains open. Archive no past bodies and expose no deleted content via replay, snapshots, search or counts. Tombstones prevent resurrection.
-- #515 A creation-time SHA-256 digest of the original send intent, retained for the Message lifetime, keeps retry identity stable across edits without keeping plaintext in the receipt while retention remains open.
+- #160/#287 Keep no past bodies, so Edit and Delete need no archive or history permissions. Accepted: [what remains](../spec/realtime.md#edit-and-delete-287-approved-not-implemented). Tombstones prevent resurrection.
+- #287 Edit events carry current state. Body-free ones would make every viewer refetch. `edited_at` marks Edits because Move also raises `version`. Receipts already deduplicate, so S6's waiters are not reused.
+- #515 A creation-time SHA-256 digest of the original send intent, retained for the Message lifetime, keeps retry identity stable across edits without plaintext.
 - #629 Reuse receipts for Reaction taps across Sessions. A version precondition would reject fresh taps on another device’s stale view.
 - #883 The definer returns only Organization IDs. Receipt probes/deletes use scoped RLS. A 1 s tick allows 32 IDs/100 ms and ten 1,000-row batches/250 ms total. A batch timeout yields until the next tick. Round robin caps one worker at 10,000 rows/s total and 10,000/K for each of K full queues. Reach for N fixed Organizations is ≤⌈N/32⌉+⌈N/10⌉ full ticks or ≤2N ticks at one completed slot per phase per tick.
-- #141 One release renames Message.seq to created_seq and adds version/deleted and event seq/kind without aliases or a compatibility path. Nothing is deployed yet, the binary embeds web and Kotlin starts with the new shape.
 - #515 uses Organization UUID epochs for restore detection beyond old cursors. Explicit as_of_seq bootstrap and the Channel mutation floor expire unreconstructable pages. Rotation needs DB ownership.
 - #160 Required before any mutation ships are history_generation, snapshot_expired, explicit bootstrap cursors and idempotency via receipts and expected_version. Mutable history invalidates fixed-W pages, cursors and blind retries.
 - #160 Mutation thresholds are fixed before #141/#287 measurements. Unevaluated work cannot pass #431.
-- #160 The INVALID 2026-11-16 replay/migration results remain reference only. No `--settle-fixture` rerun gates this choice, which rests on deterministic buffer counts and settled WAL.
 - #151 DM is a Channel kind for one immutable Organization-scoped Member pair. Omit name, visibility, Topics and manager rights to reuse seq, Replies, sync and Unread without applying private management. [Contract](../spec/dms.md)
 - #151 POST /dms opens or renews the pair and GET lists authorized peer identity and Unread/Mention baselines. Exclude DMs from ordinary Channel lists/sections because they have no name or Topic navigation.
 - #151 new sends hold peer eligibility through COMMIT (409 `dm_peer_deactivated` or `dm_peer_access_lapsed`). Authorized canonical retries resolve first so sending never renews access or undoes an accepted send.
@@ -68,7 +67,7 @@ Channels, Messages, Topics, Replies and Unread. Writing rules and the other part
 - [#141](https://github.com/tkakkie/fukulow/issues/141) gives ordinary Members Move rights over chains they authored in full, with broader rights for usable management. This preserves ownership across Replies and prevents Organization Role from widening private access.
 - [#141](https://github.com/tkakkie/fukulow/issues/141) uses one position per chain and preserves emptied Topic identity/read positions. Per-Message positions would multiply replay and write cost, and removing the Topic would reset Unread on revival.
 - [#141](https://github.com/tkakkie/fukulow/issues/141) records a same-Topic receipt without a position. The key remains bound to the original request even if the chain moves later. Canonical retries return the original outcome alongside the current chain version and Topic.
-- #141 rebuilds the main Unread index and adds `messages` indexes in the atomic migration. The nonconcurrent builds scan `messages` while migration locks can block reads and writes until COMMIT. The outage threshold remains open under [realtime decision 5](../spec/realtime.md#open-maintainer-decisions).
+- #141 rebuilds the main Unread index and adds `messages` indexes in the atomic migration. The nonconcurrent builds scan `messages` while migration locks can block reads and writes until COMMIT. The outage threshold remains open under [measurement status](../spec/realtime.md#measurement-status).
 
 ## Mentions (#152, specification for approval)
 

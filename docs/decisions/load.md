@@ -21,5 +21,5 @@ Entries that also govern this area, listed by the start of the entry in that par
 - [process](process.md): `#401: deployment/load app and migrate use`
 - [process](process.md): `k6 bumps are manual (Dependabot does`
 - [process](process.md): `#442 Feature work comes first`, `#442 Once per milestone`
-- [messages](messages.md): `#160 Mutation thresholds are fixed`, `#160 The INVALID 2026-11-16`
+- [messages](messages.md): `#160 Mutation thresholds are fixed`
 - [realtime](realtime.md): `#212 follows up handshake admission, listen`, `#151 DM list base limits`, `#151 B4 adopts`, `#151 coalesces discovery`
