@@ -726,4 +726,127 @@ describe('createMessageEdit (#287)', () => {
     expect(ctrl.get()?.messageId).toBe('m2')
     expect(ctrl.get()?.generationReset).toBe(false)
   })
+
+  it('drops a queued edit switch and preserves the active draft when the target is deleted after queueing', () => {
+    // (a) Same Channel
+    {
+      const { sync, emitMessage } = makeSync([
+        makeMessage({ id: 'm1', version: 1, body: 'first' }),
+        makeMessage({ id: 'm2', version: 1, body: 'second' }),
+      ])
+      const ctrl = createMessageEdit(sync, { api: vi.fn<MessageEditApi>(), writesEnabled: true })
+      ctrl.start('c1', makeMessage({ id: 'm1', version: 1, body: 'first' }))
+      ctrl.setDraft('retained draft a')
+      expect(ctrl.start('c1', makeMessage({ id: 'm2', version: 1, body: 'second' }))).toBe('confirm')
+      expect(ctrl.getPendingSwitch()?.message.id).toBe('m2')
+
+      emitMessage(makeMessage({ id: 'm2', version: 2, deleted: true, body: undefined }))
+      expect(ctrl.getPendingSwitch()).toBeNull()
+      expect(ctrl.confirmSwitch()).toBe(false)
+      expect(ctrl.get()?.messageId).toBe('m1')
+      expect(ctrl.get()?.draft).toBe('retained draft a')
+    }
+
+    // (b) Other Channel (including when active channel differs from selected channel)
+    {
+      const { sync, emitMessage } = makeSync([
+        makeMessage({ id: 'm1', channel_id: 'c1', version: 1, body: 'first' }),
+      ])
+      sync.get().channels['c2'] = {
+        ...sync.get().channels['c1'],
+        messages: [makeMessage({ id: 'm2', channel_id: 'c2', version: 1, body: 'second in c2' })],
+      }
+      const ctrl = createMessageEdit(sync, { api: vi.fn<MessageEditApi>(), writesEnabled: true })
+      ctrl.onNavigate('c1')
+      ctrl.start('c1', makeMessage({ id: 'm1', channel_id: 'c1', version: 1, body: 'first' }))
+      ctrl.setDraft('retained draft b')
+      ctrl.onNavigate('c2')
+      expect(ctrl.start('c2', makeMessage({ id: 'm2', channel_id: 'c2', version: 1, body: 'second in c2' }))).toBe('confirm')
+      expect(ctrl.getPendingSwitch()?.message.id).toBe('m2')
+
+      emitMessage(makeMessage({ id: 'm2', channel_id: 'c2', version: 2, deleted: true, body: undefined }))
+      expect(ctrl.getPendingSwitch()).toBeNull()
+      expect(ctrl.confirmSwitch()).toBe(false)
+      expect(ctrl.get()?.messageId).toBe('m1')
+      expect(ctrl.get()?.draft).toBe('retained draft b')
+    }
+
+    // (c) While the active draft is in history_reset
+    {
+      const { sync, bumpEpoch, emitMessage } = makeSync([
+        makeMessage({ id: 'm1', version: 1, body: 'first' }),
+        makeMessage({ id: 'm2', version: 1, body: 'second' }),
+      ])
+      const ctrl = createMessageEdit(sync, { api: vi.fn<MessageEditApi>(), writesEnabled: true })
+      ctrl.start('c1', makeMessage({ id: 'm1', version: 1, body: 'first' }))
+      ctrl.setDraft('retained draft c')
+      bumpEpoch()
+      expect(ctrl.get()?.generationReset).toBe(true)
+
+      expect(ctrl.start('c1', makeMessage({ id: 'm2', version: 1, body: 'second' }))).toBe('confirm')
+      expect(ctrl.getPendingSwitch()?.message.id).toBe('m2')
+
+      emitMessage(makeMessage({ id: 'm2', version: 2, deleted: true, body: undefined }))
+      expect(ctrl.getPendingSwitch()).toBeNull()
+      expect(ctrl.confirmSwitch()).toBe(false)
+      expect(ctrl.get()?.messageId).toBe('m1')
+      expect(ctrl.get()?.draft).toBe('retained draft c')
+      expect(ctrl.get()?.generationReset).toBe(true)
+    }
+
+    // (d) Projection-only Reply (known deleted only via sync.messageKnownDeleted, both via confirmSwitch directly and via reconcileState)
+    {
+      let replyDeleted = false
+      const replyMsg = makeMessage({ id: 'r2', version: 1, body: 'reply body', created_seq: 10, reply_to: 'root1', reply_root_id: 'root1' })
+      const { sync, emitMessage } = makeSync([
+        makeMessage({ id: 'm1', version: 1, body: 'first' }),
+      ])
+      sync.messageKnownDeleted = (_ch, id) => id === 'r2' && replyDeleted
+      const ctrl = createMessageEdit(sync, {
+        api: vi.fn<MessageEditApi>(),
+        writesEnabled: true,
+        resolveMessage: (_ch, id) => (id === 'r2' && !replyDeleted ? replyMsg : undefined),
+      })
+      ctrl.start('c1', makeMessage({ id: 'm1', version: 1, body: 'first' }))
+      ctrl.setDraft('retained draft d')
+      expect(ctrl.start('c1', replyMsg, 'reply', 'root1')).toBe('confirm')
+      expect(ctrl.getPendingSwitch()?.message.id).toBe('r2')
+
+      // Even before any sync notification fires, confirmSwitch checks current state
+      replyDeleted = true
+      expect(ctrl.confirmSwitch()).toBe(false)
+      expect(ctrl.getPendingSwitch()).toBeNull()
+      expect(ctrl.get()?.messageId).toBe('m1')
+      expect(ctrl.get()?.draft).toBe('retained draft d')
+
+      // And when reconcileState runs while a projection-only Reply becomes deleted, pendingSwitch is dropped immediately
+      replyDeleted = false
+      expect(ctrl.start('c1', replyMsg, 'reply', 'root1')).toBe('confirm')
+      replyDeleted = true
+      emitMessage(makeMessage({ id: 'unrelated', version: 1 }))
+      expect(ctrl.getPendingSwitch()).toBeNull()
+      expect(ctrl.confirmSwitch()).toBe(false)
+      expect(ctrl.get()?.messageId).toBe('m1')
+      expect(ctrl.get()?.draft).toBe('retained draft d')
+    }
+  })
+
+  it('opens the latest body and version when a queued edit switch target was edited before confirmSwitch', () => {
+    const { sync, emitMessage } = makeSync([
+      makeMessage({ id: 'm1', version: 1, body: 'first' }),
+      makeMessage({ id: 'm2', version: 1, body: 'second v1' }),
+    ])
+    const ctrl = createMessageEdit(sync, { api: vi.fn<MessageEditApi>(), writesEnabled: true })
+    ctrl.start('c1', makeMessage({ id: 'm1', version: 1, body: 'first' }))
+    ctrl.setDraft('dirty first')
+    expect(ctrl.start('c1', makeMessage({ id: 'm2', version: 1, body: 'second v1' }))).toBe('confirm')
+
+    emitMessage(makeMessage({ id: 'm2', version: 2, body: 'second v2' }))
+    expect(ctrl.getPendingSwitch()?.message.id).toBe('m2')
+    expect(ctrl.confirmSwitch()).toBe(true)
+    expect(ctrl.get()?.messageId).toBe('m2')
+    expect(ctrl.get()?.baseVersion).toBe(2)
+    expect(ctrl.get()?.baseBody).toBe('second v2')
+    expect(ctrl.get()?.draft).toBe('second v2')
+  })
 })

@@ -215,6 +215,16 @@ export function createMessageEdit(sync: MessageMutationSync, options: MessageEdi
   function reconcileState(): void {
     if (closed || !active) return
     let changed = false
+    if (pendingSwitch !== null) {
+      const pendingCurrent = resolveCurrentMessage(pendingSwitch.channelId, pendingSwitch.message.id)
+      if (
+        pendingSwitch.message.deleted ||
+        isMutationTargetDeleted(sync, pendingSwitch.channelId, pendingSwitch.message.id, pendingCurrent)
+      ) {
+        pendingSwitch = null
+        changed = true
+      }
+    }
     const invalid = checkActiveValidity()
     if (invalid !== null) {
       if (active.busy) {
@@ -372,9 +382,11 @@ export function createMessageEdit(sync: MessageMutationSync, options: MessageEdi
   function confirmSwitch(): boolean {
     if (!writesEnabled || closed || !pendingSwitch || active?.busy) return false
     const next = pendingSwitch
+    const current = resolveCurrentMessage(next.channelId, next.message.id)
     if (
       next.historyEpoch !== sync.get().historyEpoch ||
       next.message.deleted ||
+      isMutationTargetDeleted(sync, next.channelId, next.message.id, current) ||
       options.isChannelArchived?.(next.channelId) ||
       options.isChannelRevoked?.(next.channelId)
     ) {
@@ -382,7 +394,8 @@ export function createMessageEdit(sync: MessageMutationSync, options: MessageEdi
       notify()
       return false
     }
-    openNew(next.channelId, next.message, next.origin, next.originScopeId)
+    const target = current && !current.deleted && current.version > next.message.version ? current : next.message
+    openNew(next.channelId, target, next.origin, next.originScopeId)
     return true
   }
 
@@ -416,8 +429,20 @@ export function createMessageEdit(sync: MessageMutationSync, options: MessageEdi
   }
 
   function observeMessage(channelId: string, message: MessageEditTarget): void {
-    if (!active || active.channelId !== channelId || active.messageId !== message.id) return
-    if (applyLiveMessageUpdate(message)) notify()
+    let changed = false
+    if (
+      pendingSwitch &&
+      pendingSwitch.channelId === channelId &&
+      pendingSwitch.message.id === message.id &&
+      message.deleted
+    ) {
+      pendingSwitch = null
+      changed = true
+    }
+    if (active && active.channelId === channelId && active.messageId === message.id && applyLiveMessageUpdate(message)) {
+      changed = true
+    }
+    if (changed) notify()
   }
 
   function onNavigate(channelId: string | undefined): void {

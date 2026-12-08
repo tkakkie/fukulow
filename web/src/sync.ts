@@ -164,15 +164,17 @@ export function createSync(options: SyncOptions) {
       })
     }
     const previousRequest = input.type === 'history_failed' ? core.request(input.request) : undefined
-    let previouslyKnownDeleted: Set<string> | undefined
+    let learnsDeletion = false
     const incomingForDeletion = input.type === 'settle_history' ? input.messages : inputMessages(input)
     for (const m of incomingForDeletion) {
-      if (m.deleted && core.messageKnownDeleted(m.channel_id, m.id)) {
-        ;(previouslyKnownDeleted ??= new Set()).add(m.id)
+      if (m.deleted && !core.messageKnownDeleted(m.channel_id, m.id)) {
+        learnsDeletion = true
+        break
       }
     }
     const result = core.step(input)
     state = core.get()
+    if (learnsDeletion) clearMessageFormatCache()
     if (input.type === 'session_start' || input.type === 'session_replaced' || input.type === 'stop') {
       for (const channel of Object.keys(previous.channels)) channelAccess.setUnavailable(channel, false)
     }
@@ -248,23 +250,16 @@ export function createSync(options: SyncOptions) {
     if (result.sendTransitions) sendObservers.publish(result.sendTransitions, channelAccess.isBlocked)
     if (result.stateChanged) {
       let mutations: Set<string> | undefined
-      let clearWholeCache = false
-      const handleDeletion = (messageId: string) => {
-        if (!previouslyKnownDeleted?.has(messageId)) clearWholeCache = true
-      }
       if (input.type === 'history_result' || input.type === 'settle_history') {
         for (const records of result.records.values()) for (const message of records) if (message.deleted) {
-          handleDeletion(message.id)
           ;(mutations ??= new Set()).add(message.id)
         }
       } else {
         const events = input.type === 'event' ? [input.event] : input.type === 'events_result' ? input.page.events : []
         for (const event of events) if (event.type === 'message' && 'message' in event && (event.kind !== 'create' || event.message.deleted)) {
-          if (event.message.deleted) handleDeletion(event.message.id)
           ;(mutations ??= new Set()).add(event.message.id)
         }
       }
-      if (clearWholeCache) clearMessageFormatCache()
       listeners.forEach(l => l(result.changedChannels, result.records, result.moves, result.reactionUpdates, mutations))
     }
     for (const channel of result.changedChannels) {

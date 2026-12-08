@@ -344,3 +344,40 @@ it('clears the whole formatting cache including older versions on newly learned 
   await client.sync.close()
   expect(vi.getTimerCount()).toBe(0)
 })
+
+it('clears the formatting cache when a send retry ack delivers the first tombstone, and does not clear again on the later Delete event (C1)', async () => {
+  const client = controllerClient()
+  await ready(client)
+  clearMessageFormatCache()
+
+  const cached = tokenizeMessageBody('secret retry body')
+  expect(tokenizeMessageBody('secret retry body')).toBe(cached)
+
+  const sendEffect = (await client.feed({
+    type: 'user_send',
+    channel: 'A',
+    client_message_id: 'cm-retry-tombstone',
+    body: 'secret retry body',
+  })).find(e => e.type === 'send')!
+
+  const tombstone = {
+    ...record(101),
+    sender: 'me',
+    client_message_id: 'cm-retry-tombstone',
+    version: 102,
+    deleted: true,
+    body: undefined,
+    mentions: undefined,
+  }
+  await client.feed({ type: 'ack', respond_to: sendEffect, channel: 'A', message: tombstone })
+  expect(tokenizeMessageBody('secret retry body')).not.toBe(cached)
+
+  // Later Delete event for the same already-known tombstone must NOT clear the cache again
+  const surviving = tokenizeMessageBody('surviving after ack tombstone')
+  expect(tokenizeMessageBody('surviving after ack tombstone')).toBe(surviving)
+  await client.feed({ type: 'message', kind: 'delete', seq: 102, channel: 'A', message: tombstone })
+  expect(tokenizeMessageBody('surviving after ack tombstone')).toBe(surviving)
+
+  await client.sync.close()
+  expect(vi.getTimerCount()).toBe(0)
+})
