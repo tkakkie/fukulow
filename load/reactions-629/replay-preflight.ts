@@ -6,7 +6,7 @@ import { verifyMixedPages, type MixedChannel, type MixedPage, type MixedPosition
 import { assertStatementLoggingOff } from './protocol-logging.ts';
 import { replayDatabase } from './replay-database.ts';
 import { bindBackground, bindStatements, sessionRecheckCalls } from './statement-bindings.ts';
-import { judgeStatementBracket } from './statement-bracket.ts';
+import { judgeStatementIntervals } from './statement-bracket.ts';
 import { readStatementObservation, readStatementSnapshot, type SnapshotRead } from './statement-observer.ts';
 
 type Fixture = Readonly<Record<string, string>> & { readonly base: string };
@@ -69,6 +69,27 @@ export async function prepareReplayBlock(input: Input, record: (evidence: Eviden
   const missingAtStart = (surface: Surface, read: SnapshotRead) =>
     Object.values(statements.surfaces[surface].bindings).some(key => !read.snapshot.entries.some(entry =>
       entry.dbid === key.dbid && entry.userid === key.userid && entry.toplevel === key.toplevel && entry.queryid === key.queryid));
+  const judgeIntervals = (surface: Surface, pages: number,
+    intervals: readonly { before: SnapshotRead; after: SnapshotRead }[]) => {
+    try {
+      checkArm();
+    } catch {
+      return { status: 'INVALID' as const, reason: 'replay arm failed verification after timing' };
+    }
+    if (intervals.some(({ before, after }) => !sameDatabase(before) || !sameDatabase(after))) {
+      return { status: 'INVALID' as const, reason: 'observer instance or database changed' };
+    }
+    if (intervals.some(({ before }) => missingAtStart(surface, before))) {
+      return { status: 'INVALID' as const, reason: 'preregistered statement missing at block start' };
+    }
+    try {
+      const background = bindBackground(arm, statements, intervals.at(-1)?.after.snapshot.entries ?? []);
+      return judgeStatementIntervals(surface, arm, pages, statements.surfaces[surface].bindings,
+        intervals.map(({ before, after }) => ({ before: before.snapshot, after: after.snapshot })), background);
+    } catch (error) {
+      return { status: 'INVALID' as const, reason: error instanceof Error ? error.message : 'Background statement binding failed' };
+    }
+  };
   return {
     assertLoggingOff: () => assertStatementLoggingOff(database.sql),
     sessionRecheckCalls: async (budget: CommandBudget) => {
@@ -93,24 +114,8 @@ export async function prepareReplayBlock(input: Input, record: (evidence: Eviden
       assertStatementLoggingOff(database.sql);
       return read;
     },
-    judge(surface: Surface, pages: number, before: SnapshotRead, after: SnapshotRead) {
-      try {
-        checkArm();
-      } catch {
-        return { status: 'INVALID' as const, reason: 'replay arm failed verification after timing' };
-      }
-      if (!sameDatabase(before) || !sameDatabase(after)) {
-        return { status: 'INVALID' as const, reason: 'observer instance or database changed' };
-      }
-      if (missingAtStart(surface, before)) {
-        return { status: 'INVALID' as const, reason: 'preregistered statement missing at block start' };
-      }
-      try {
-        const background = bindBackground(arm, statements, after.snapshot.entries);
-        return judgeStatementBracket(surface, arm, pages, statements.surfaces[surface].bindings, before.snapshot, after.snapshot, background);
-      } catch (error) {
-        return { status: 'INVALID' as const, reason: error instanceof Error ? error.message : 'Background statement binding failed' };
-      }
-    },
+    judge: (surface: Surface, pages: number, before: SnapshotRead, after: SnapshotRead) =>
+      judgeIntervals(surface, pages, [{ before, after }]),
+    judgeIntervals,
   };
 }

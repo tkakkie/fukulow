@@ -257,6 +257,7 @@ test('a hung end-of-block capture leaves the timed samples and bracket in INVALI
     before: () => before,
     after: () => { bracketClosed = true; return after; },
     judge: () => assert.fail('Post-capture failure should stop bracket judging'),
+    judgeIntervals: () => assert.fail('REST has one timed bracket'),
   };
   const input: ReplayArm = { arm: 'B', cell: 'a', reactors: 0, candidate, build: buildReplayArm('B', candidate),
     stack: stack as ReplayArm['stack'], fixture: { organization: 'org', subscribers: [['member', '1']], tokens: [],

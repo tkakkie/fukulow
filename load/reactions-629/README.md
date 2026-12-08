@@ -122,7 +122,7 @@ cell INVALID.
 
 Use the qualified x86-64 Ubuntu host with the #796 boot setup, rootful Docker on a
 local Unix socket, systemd cgroup v2, and the repository's pinned Node. The
-same P-R6 cells, schedule, warm-ups, settle and cool-down, 120 s preparation
+same P-R6 cells, block order, warm-ups, settle and cool-down, 120 s preparation
 bound, Session windows, thresholds and INVALID rules apply. Use a separate go
 for each calibration or formal launch and the issue-comment permalink for P-R6.
 
@@ -167,13 +167,27 @@ for each calibration or formal launch and the issue-comment permalink for P-R6.
   subside. For WebSocket, the first attempt settles for 2 s after observing the
   Session recheck. The target for host checks is under 100 ms per sample.
   The three samples must finish before the window opens at 5 s. The quiet
-  wait can retry within its original bound.
+  wait can retry within its original bound. Each WebSocket block takes two
+  timed halves of 200 requests per lane. Each half qualifies in a fresh
+  Session window using the same preparation bound. Both arms keep the block's
+  sockets, Accounts and cursor order, with the 20 warm-up pages per lane
+  before the first half only. The idle gap can change cache warmth, GC and
+  connection state. Both arms use the same wait and reuse policy. A half
+  that crosses its window stops the run as INVALID. Half files are diagnostic
+  and only the complete block enters the judge. Wait diagnostics identify
+  each half separately.
 - For replay and timeline, the end verdict averages user plus system CPU tick
   deltas over a fresh monotonic interval. The replay scans bracket the opening
   SQL observation, timed requests and closing SQL observation. The timeline
   scans bracket the requests themselves. Session alignment, refill script
   staging, host checks, log reads and cool-down are outside the interval. The
   evidence records both scans, the lead-in duration and `hostChecksMs`.
+  For split WebSocket blocks, exclude the gap by summing timed durations,
+  SQL counter deltas and CPU scan intervals. Sum CPU ticks by process
+  identity before dividing by the combined scan duration. Check maintenance
+  against each timed SQL bracket and reset continuity across the gap. Pool
+  raw samples in the original lane order before computing block p95 and
+  normalise total statement counters by all 1,600 pages.
 - The preregistered own-CPU classification includes the launcher tree, app, DB
   and refill client cgroups, and Docker infrastructure. This includes descendants
   of `dockerd`, `containerd` and `containerd-shim` (the 15-byte `/proc` `comm`
@@ -193,10 +207,10 @@ for each calibration or formal launch and the issue-comment permalink for P-R6.
   samples use the same #796 recorder, which reads procfs and sysfs without
   spawning commands. They have no additional block threshold.
 
-Reserve five hours for the full-size P-R6 rehearsal or formal run. This is the
-Mac-based estimate (about four hours and 15 minutes of work) and remains
-unmeasured on Ubuntu. Allow for host cooling before launch. A full-size
-rehearsal is **REHEARSAL / NOT EVIDENCE** and takes a separate go.
+The Mac-based estimate is about four hours and 15 minutes of work. With
+consecutive 30 s windows and 9.45 s per half, the 144 split blocks add about
+49 minutes before any extra realignment. Allow for host cooling before launch.
+A full-size rehearsal is **REHEARSAL / NOT EVIDENCE** and takes a separate go.
 
 ### Read-only preflight
 

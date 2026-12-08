@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { config, type Surface } from './config.ts';
-import { judgeStatementBracket, observedStatementsPerPage, poolStatementBuffers,
+import { judgeStatementBracket, judgeStatementIntervals, observedStatementsPerPage, poolStatementBuffers,
   type ObserverSnapshot, type StatementKey } from './statement-bracket.ts';
 
 type Entry = ObserverSnapshot['entries'][number];
@@ -64,6 +64,22 @@ test('pooled buffers divide total target buffers by total pages', () => {
   });
   assert.equal(poolStatementBuffers(blocks), 4);
   assert.equal(poolStatementBuffers(blocks.slice(1)), null);
+});
+
+test('split SQL deltas equal the full block rule and exclude gap activity', () => {
+  const { before, after, bindings } = evidence('websocket', 1600, 4);
+  const firstEnd = evidence('websocket', 800, 1).after;
+  // Call count drift in either half still uses the preregistered gate on the block total.
+  const first = { before, after: { ...firstEnd, entries: firstEnd.entries.map(row => ({ ...row, calls: row.calls - 1 })) } };
+  const idleOnly = { ...before.entries[0], queryid: '123', calls: 1, sharedHit: 123 };
+  const idle = (rows: readonly Entry[]) => [...rows.map(row => ({ ...row, calls: row.calls + 100, sharedHit: row.sharedHit + 1000 })), idleOnly];
+  const second = { before: { ...before, entries: idle(first.after.entries) }, after: { ...after, entries: idle(after.entries) } };
+  assert.deepEqual(judgeStatementIntervals('websocket', 'A', 1600, bindings, [first, second]),
+    judgeStatementBracket('websocket', 'A', 1600, bindings, before, after));
+  for (const intervals of [
+    [first, { before: { ...second.before, dealloc: 1 }, after: { ...second.after, dealloc: 1 } }],
+    [first, { ...second, after: { ...second.after, entries: [...second.after.entries.slice(0, -1), { ...idleOnly, sharedHit: 124 }] } }],
+  ]) assert.equal(judgeStatementIntervals('websocket', 'A', 1600, bindings, intervals).status, 'INVALID');
 });
 
 test('rejects target and support call-count differences', () => {

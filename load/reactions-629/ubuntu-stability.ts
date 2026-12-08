@@ -6,7 +6,7 @@ import { ubuntuHostProblems } from '../slice5/ubuntu-host.ts';
 import { boundedExec, checkBudget, type CommandBudget } from './bounded-exec.ts';
 import { config } from './config.ts';
 import type { HostSample, HostStack } from './host-profile.ts';
-import { processCpu, readProcesses, type ProcessSnapshot } from './linux-process-cpu.ts';
+import { poolCpuIntervals, processCpu, readProcesses, type ProcessSnapshot } from './linux-process-cpu.ts';
 import { containerDifferences, dockerPinnedUbuntu, readDockerBoundary, runningContainers, verifyDockerSocket } from './ubuntu-docker.ts';
 import { readArmPlacement, readHostPlacement, readPinnedArmPlacement } from './ubuntu-placement.ts';
 import { linuxPowerSettings, linuxPowerViolations } from './ubuntu-power.ts';
@@ -14,12 +14,32 @@ import { linuxPowerSettings, linuxPowerViolations } from './ubuntu-power.ts';
 const limits = config.replay.ubuntu;
 const recordUrl = new URL('../harness-core/host-record.ts', import.meta.url).href;
 
-export function judgeQuietUbuntu(sample: Pick<HostSample, 'loadPerCpu' | 'maxForeignProcessCpu' |
-  'totalForeignCpu' | 'dockerPinned' | 'foreignContainers' | 'missingContainers'> & { hostProblems: string[] }) {
-  const within = (value: number, limit: number) => Number.isFinite(value) && value >= 0 && value <= limit;
-  return within(sample.loadPerCpu, limits.maxLoadPerCpu) && within(sample.maxForeignProcessCpu, limits.maxForeignProcessCpu) &&
-    within(sample.totalForeignCpu, limits.maxTotalForeignCpu) && sample.dockerPinned &&
-    !sample.foreignContainers.length && !sample.missingContainers.length && !sample.hostProblems.length;
+const within = (value: number, limit: number) => Number.isFinite(value) && value >= 0 && value <= limit;
+export function quietUbuntuHost(sample: Pick<HostSample, 'loadPerCpu' | 'dockerPinned' |
+  'foreignContainers' | 'missingContainers' | 'hostProblems'>) {
+  return within(sample.loadPerCpu, limits.maxLoadPerCpu) && sample.dockerPinned &&
+    !sample.foreignContainers.length && !sample.missingContainers.length && sample.hostProblems?.length === 0;
+}
+
+type ForeignCpu = Pick<HostSample, 'maxForeignProcessCpu' | 'totalForeignCpu'>;
+function quietUbuntuCpu(sample: ForeignCpu) {
+  return within(sample.maxForeignProcessCpu, limits.maxForeignProcessCpu) && within(sample.totalForeignCpu, limits.maxTotalForeignCpu);
+}
+
+export function judgeQuietUbuntu(sample: Parameters<typeof quietUbuntuHost>[0] & ForeignCpu) {
+  return quietUbuntuHost(sample) && quietUbuntuCpu(sample);
+}
+
+export function poolUbuntuBlockCpu(first: HostSample, second: HostSample) {
+  if (!first.splitCpu || !second.splitCpu) throw new Error('INVALID Ubuntu CPU interval: missing WebSocket half');
+  const { foreign, kernel, ...interval } = poolCpuIntervals([first.splitCpu, second.splitCpu]);
+  const cpu = {
+    maxForeignProcessCpu: foreign[0]?.cpu ?? 0, totalForeignCpu: foreign.reduce((sum, row) => sum + row.cpu, 0),
+    busiestForeignProcesses: foreign.slice(0, 5),
+    totalKernelCpu: kernel.reduce((sum, row) => sum + row.cpu, 0), busiestKernelThreads: kernel.slice(0, 5),
+  };
+  const quiet = quietUbuntuCpu(cpu);
+  return { ...interval, ...cpu, quiet };
 }
 
 type HostChecks = Omit<HostSample, 'at' | 'quiet' | 'maxForeignProcessCpu' | 'totalForeignCpu' | 'busiestForeignProcesses'> & {
@@ -35,7 +55,7 @@ export function ubuntuSampler<T extends HostChecks>(hz: number, ownPids: readonl
   let lastQuiet: HostSample | undefined;
   let opening: ProcessSnapshot | undefined;
 
-  const finish = async (budget: CommandBudget, before: ProcessSnapshot, after: ProcessSnapshot, window: CpuWindow) => {
+  const finish = async (budget: CommandBudget, before: ProcessSnapshot, after: ProcessSnapshot, window: CpuWindow, split = false) => {
     const roots = new Map(ownPids.map(pid => {
       const row = before.rows.get(pid);
       if (!row || after.rows.get(pid)?.start !== row.start)
@@ -46,12 +66,13 @@ export function ubuntuSampler<T extends HostChecks>(hz: number, ownPids: readonl
     const checksStartedAt = budget.now();
     const { state, cgroups } = await observe(at, budget);
     const hostChecksMs = budget.now() - checksStartedAt;
-    const { foreign, kernel, ...cpuEvidence } = processCpu(before, after, hz, roots, cgroups);
+    const { foreign, kernel, ticks, ...cpuEvidence } = processCpu(before, after, hz, roots, cgroups, split);
     const sample = { ...state, at,
       maxForeignProcessCpu: foreign[0]?.cpu ?? 0, totalForeignCpu: foreign.reduce((sum, row) => sum + row.cpu, 0),
       busiestForeignProcesses: foreign.slice(0, 5),
       totalKernelCpu: kernel.reduce((sum, row) => sum + row.cpu, 0), busiestKernelThreads: kernel.slice(0, 5), hostChecksMs,
       processCpu: { ...cpuEvidence, ...window, clockTicksPerSecond: hz, from: scanTime(before), to: scanTime(after) },
+      ...(ticks && { splitCpu: ticks }),
     };
     checkBudget(budget, 'Ubuntu host capture');
     return { ...sample, quiet: judgeQuietUbuntu(sample) };
@@ -82,7 +103,7 @@ export function ubuntuSampler<T extends HostChecks>(hz: number, ownPids: readonl
       lastQuiet = undefined;
       opening = io.scan(hz, budget);
     },
-    async captureEnd(budget: CommandBudget, startedAt: number) {
+    async captureEnd(budget: CommandBudget, startedAt: number, split?: boolean) {
       const before = opening;
       opening = undefined;
       if (!before) throw new Error('INVALID Ubuntu CPU interval: missing block opening scan');
@@ -93,7 +114,7 @@ export function ubuntuSampler<T extends HostChecks>(hz: number, ownPids: readonl
       await Promise.resolve();
       return finish(budget, before, after, {
         kind: 'block', startedAt, leadInMs: startedAt - before.monoMs,
-      });
+      }, split);
     },
   };
 }

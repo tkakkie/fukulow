@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { isOwnProcess, parseProcessStat, processCpu, unifiedCgroup, type ProcessSnapshot } from './linux-process-cpu.ts';
+import { isOwnProcess, parseProcessStat, poolCpuIntervals, processCpu, unifiedCgroup, type ProcessSnapshot } from './linux-process-cpu.ts';
 
 test('parses Linux stat field offsets, including embedded closing parentheses in comm', () => {
   const fields = Array(26).fill('0');
@@ -85,4 +85,17 @@ test('keeps ticks visible when a process changes from own to foreign', () => {
   const before = snap(0, 500, row(9, 120, 10, { cgroup: arm }));
   const after = snap(1000, 600, row(9, 120, 25));
   assert.equal(processCpu(before, after, 100, new Map(), [arm]).foreign[0].cpu, 15);
+});
+
+test('pools ticks over both scan intervals, excluding idle time and distinguishing reused PIDs', () => {
+  const cpu = (a: ProcessSnapshot, b: ProcessSnapshot) => processCpu(a, b, 100, new Map(), [], true);
+  const before = snap(0, 500, row(10, 5, 100), row(11, 5, 10));
+  const first = cpu(before, snap(1000, 600, row(10, 5, 130), row(11, 5, 25)));
+  const second = cpu(snap(5000, 1000, row(10, 5, 430), row(11, 900, 10)),
+    snap(8000, 1300, row(10, 5, 450), row(11, 900, 65)));
+  const pooled = poolCpuIntervals([first.ticks!, second.ticks!]);
+  const unsplit = cpu(before, snap(4000, 900, row(10, 5, 150), row(11, 5, 25), row(12, 700, 55)));
+  assert.equal(pooled.intervalMs, unsplit.intervalMs);
+  assert.deepEqual(pooled.foreign.map(({ cpu }) => cpu), unsplit.foreign.map(({ cpu }) => cpu));
+  assert.deepEqual(pooled.foreign.map(({ pid }) => pid), [11, 10, 11]);
 });
