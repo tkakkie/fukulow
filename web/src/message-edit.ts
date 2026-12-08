@@ -62,14 +62,17 @@ export type MessageEditState = {
   conflictUnresolved: boolean
   generationReset: boolean
   archived: boolean
+  archiveStatePending: boolean
 }
 
 export type PendingEditSwitch = {
   channelId: string
-  message: MessageEditTarget
+  message: Pick<MessageEditTarget, 'id'>
   origin: EditOrigin
   originScopeId: string | null
   historyEpoch: number
+  historyIssue: number | undefined
+  observedVersion: number
 }
 
 export type MessageEditOptions = {
@@ -80,6 +83,7 @@ export type MessageEditOptions = {
   newId?: () => string
   accessLifetime?: () => AccessLifetime
   isChannelArchived?: (channelId: string) => boolean
+  isChannelArchivePending?: (channelId: string) => boolean
   isChannelRevoked?: (channelId: string) => boolean
   subscribeChannels?: (listener: () => void) => () => void
   resolveMessage?: (
@@ -133,6 +137,7 @@ export function createMessageEdit(sync: MessageMutationSync, options: MessageEdi
       conflictUnresolved: active.conflictUnresolved,
       generationReset: active.generationReset,
       archived: active.archived,
+      archiveStatePending: active.archiveStatePending,
     }
   }
 
@@ -212,17 +217,34 @@ export function createMessageEdit(sync: MessageMutationSync, options: MessageEdi
     return false
   }
 
-  function reconcileState(): void {
+  function observeSwitchMessage(channelId: string, message: MessageEditTarget): boolean {
+    if (pendingSwitch?.channelId !== channelId || pendingSwitch.message.id !== message.id) return false
+    if (message.deleted) {
+      pendingSwitch = null
+      return true
+    }
+    pendingSwitch.observedVersion = Math.max(pendingSwitch.observedVersion, message.version)
+    return false
+  }
+
+  function reconcileState(records?: ReadonlyMap<string, Message[]>): void {
     if (closed || !active) return
-    let changed = false
+    const archiveStatePending = options.isChannelArchivePending?.(active.channelId) ?? false
+    let changed = archiveStatePending !== active.archiveStatePending
+    active.archiveStatePending = archiveStatePending
     if (pendingSwitch !== null) {
-      const pendingCurrent = resolveCurrentMessage(pendingSwitch.channelId, pendingSwitch.message.id)
+      const { channelId, message, historyEpoch, historyIssue } = pendingSwitch
+      const pendingCurrent = resolveCurrentMessage(channelId, message.id)
       if (
-        pendingSwitch.message.deleted ||
-        isMutationTargetDeleted(sync, pendingSwitch.channelId, pendingSwitch.message.id, pendingCurrent)
+        historyEpoch !== sync.get().historyEpoch || historyIssue !== sync.historyIssue() ||
+        getLifetime() !== 'current' || isMutationTargetDeleted(sync, channelId, message.id, pendingCurrent)
       ) {
         pendingSwitch = null
         changed = true
+      } else {
+        const observed = records?.get(channelId)?.find(record => record.id === message.id)
+        if (observed && observeSwitchMessage(channelId, observed)) changed = true
+        if (pendingCurrent && observeSwitchMessage(channelId, pendingCurrent)) changed = true
       }
     }
     const invalid = checkActiveValidity()
@@ -235,10 +257,6 @@ export function createMessageEdit(sync: MessageMutationSync, options: MessageEdi
       }
       if (invalid === 'history_reset') {
         clearOperation(active)
-        if (pendingSwitch !== null && pendingSwitch.historyEpoch !== sync.get().historyEpoch) {
-          pendingSwitch = null
-          changed = true
-        }
         if (!isDirty(active)) {
           requestSeq++
           deadlines.cancel()
@@ -308,8 +326,8 @@ export function createMessageEdit(sync: MessageMutationSync, options: MessageEdi
     if (changed) notify()
   }
 
-  const unsubscribeSync = sync.subscribe(reconcileState)
-  const unsubscribeChannels = options.subscribeChannels?.(reconcileState)
+  const unsubscribeSync = sync.subscribe((_changed, records) => reconcileState(records))
+  const unsubscribeChannels = options.subscribeChannels?.(() => reconcileState())
 
   function openNew(
     channelId: string,
@@ -335,6 +353,7 @@ export function createMessageEdit(sync: MessageMutationSync, options: MessageEdi
       conflictUnresolved: false,
       generationReset: false,
       archived: false,
+      archiveStatePending: options.isChannelArchivePending?.(channelId) ?? false,
       operationId: null,
       operationBody: null,
       operationExpectedVersion: null,
@@ -370,7 +389,12 @@ export function createMessageEdit(sync: MessageMutationSync, options: MessageEdi
     if (active) {
       if (active.busy) return 'busy'
       if (isDirty(active)) {
-        pendingSwitch = { channelId, message, origin, originScopeId: resolvedScopeId, historyEpoch: sync.get().historyEpoch }
+        const current = resolveCurrentMessage(channelId, message.id)
+        pendingSwitch = {
+          channelId, message: { id: message.id }, origin, originScopeId: resolvedScopeId,
+          historyEpoch: sync.get().historyEpoch, historyIssue: sync.historyIssue(),
+          observedVersion: Math.max(message.version, current?.version ?? 0),
+        }
         notify()
         return 'confirm'
       }
@@ -382,20 +406,22 @@ export function createMessageEdit(sync: MessageMutationSync, options: MessageEdi
   function confirmSwitch(): boolean {
     if (!writesEnabled || closed || !pendingSwitch || active?.busy) return false
     const next = pendingSwitch
-    const current = resolveCurrentMessage(next.channelId, next.message.id)
+    const { channelId, message, historyEpoch } = next
+    const current = resolveCurrentMessage(channelId, message.id)
     if (
-      next.historyEpoch !== sync.get().historyEpoch ||
-      next.message.deleted ||
-      isMutationTargetDeleted(sync, next.channelId, next.message.id, current) ||
-      options.isChannelArchived?.(next.channelId) ||
-      options.isChannelRevoked?.(next.channelId)
+      !current || current.version < next.observedVersion || next.historyIssue !== sync.historyIssue() ||
+      isMutationTargetDeleted(sync, channelId, message.id, current) ||
+      options.isChannelArchivePending?.(channelId) ||
+      checkMutationValidity({
+        closed, lifetime: getLifetime(), syncState: sync.get(), channelId, historyEpoch, selectedChannelId,
+        isChannelArchived: options.isChannelArchived, isChannelRevoked: options.isChannelRevoked,
+      }) !== null
     ) {
       pendingSwitch = null
       notify()
       return false
     }
-    const target = current && !current.deleted && current.version > next.message.version ? current : next.message
-    openNew(next.channelId, target, next.origin, next.originScopeId)
+    openNew(channelId, current, next.origin, next.originScopeId)
     return true
   }
 
@@ -429,16 +455,7 @@ export function createMessageEdit(sync: MessageMutationSync, options: MessageEdi
   }
 
   function observeMessage(channelId: string, message: MessageEditTarget): void {
-    let changed = false
-    if (
-      pendingSwitch &&
-      pendingSwitch.channelId === channelId &&
-      pendingSwitch.message.id === message.id &&
-      message.deleted
-    ) {
-      pendingSwitch = null
-      changed = true
-    }
+    let changed = observeSwitchMessage(channelId, message)
     if (active && active.channelId === channelId && active.messageId === message.id && applyLiveMessageUpdate(message)) {
       changed = true
     }
@@ -470,6 +487,7 @@ export function createMessageEdit(sync: MessageMutationSync, options: MessageEdi
 
   async function save(): Promise<boolean> {
     if (!writesEnabled || closed || !active || active.busy) return false
+    if (options.isChannelArchivePending?.(active.channelId)) return false
     if (active.conflict?.kind === 'deleted' || active.generationReset || active.conflictUnresolved) return false
     if (active.conflict?.kind === 'updated' && active.conflict.currentBody === null) return false
 

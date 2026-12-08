@@ -1357,6 +1357,7 @@
       conflictUnresolved={deleteDialogState?.conflictUnresolved ?? false}
       alreadyDeleted={deleteDialogState?.alreadyDeleted ?? false}
       archived={Boolean(deleteDialogState?.archived) || selectedArchived}
+      archiveStatePending={deleteDialogState?.archiveStatePending ?? false}
       returnFocusFallback={mainComposerRef}
       onconfirm={() => void handleConfirmDelete().catch(console.error)}
       oncancel={handleCancelDelete}

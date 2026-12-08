@@ -164,17 +164,9 @@ export function createSync(options: SyncOptions) {
       })
     }
     const previousRequest = input.type === 'history_failed' ? core.request(input.request) : undefined
-    let learnsDeletion = false
-    const incomingForDeletion = input.type === 'settle_history' ? input.messages : inputMessages(input)
-    for (const m of incomingForDeletion) {
-      if (m.deleted && !core.messageKnownDeleted(m.channel_id, m.id)) {
-        learnsDeletion = true
-        break
-      }
-    }
     const result = core.step(input)
     state = core.get()
-    if (learnsDeletion) clearMessageFormatCache()
+    if (result.learnedDeletion) clearMessageFormatCache()
     if (input.type === 'session_start' || input.type === 'session_replaced' || input.type === 'stop') {
       for (const channel of Object.keys(previous.channels)) channelAccess.setUnavailable(channel, false)
     }

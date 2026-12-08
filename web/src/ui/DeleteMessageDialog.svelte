@@ -13,6 +13,7 @@
     conflictUnresolved = false,
     alreadyDeleted = false,
     archived = false,
+    archiveStatePending = false,
     returnFocusFallback = null,
     onconfirm,
     oncancel,
@@ -26,6 +27,7 @@
     conflictUnresolved?: boolean
     alreadyDeleted?: boolean
     archived?: boolean
+    archiveStatePending?: boolean
     returnFocusFallback?: FocusableTarget | null
     onconfirm: () => void
     oncancel: () => void
@@ -36,7 +38,7 @@
   {open}
   {busy}
   allowCancelWhileBusy
-  confirmDisabled={conflictUnresolved || archived}
+  confirmDisabled={conflictUnresolved || archived || archiveStatePending}
   title="メッセージを削除"
   description="このメッセージを削除しますか？この操作は取り消せません。"
   cancelLabel={alreadyDeleted ? '閉じる' : 'キャンセル'}
