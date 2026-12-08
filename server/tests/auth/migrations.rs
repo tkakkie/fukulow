@@ -1,6 +1,9 @@
+use super::session_credentials::{
+    assert_session_ended, bearer_value, cookie_pair, cookie_token, session_token, set_cookie,
+};
 use super::support::{PASSWORD, body, request, router_with_cookie_security, setup};
 use crate::test_support::TestPools;
-use axum::http::{StatusCode, header};
+use axum::http::StatusCode;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
@@ -30,17 +33,11 @@ async fn cookie_only_migration_revokes_preexisting_web_and_native_sessions(admin
     let input = json!({"email":"owner@example.com", "password":PASSWORD});
     let web = request(&app, "POST", "/api/v1/session", input.clone(), &[]).await;
     assert_eq!(web.status(), StatusCode::OK);
-    let cookie = web.headers()[header::SET_COOKIE]
-        .to_str()
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap()
-        .to_owned();
-    let web_bearer = format!("Bearer {}", cookie.split_once('=').unwrap().1);
+    let cookie = cookie_pair(set_cookie(&web)).to_owned();
+    let web_bearer = bearer_value(cookie_token(&cookie));
     let native = request(&app, "POST", "/api/v1/native/session", input.clone(), &[]).await;
     assert_eq!(native.status(), StatusCode::OK);
-    let native_bearer = format!("Bearer {}", body(native).await["token"].as_str().unwrap());
+    let native_bearer = bearer_value(session_token(&body(native).await));
     let credentials = [
         ("cookie", cookie.as_str()),
         ("authorization", web_bearer.as_str()),
@@ -60,14 +57,9 @@ async fn cookie_only_migration_revokes_preexisting_web_and_native_sessions(admin
     .execute(&pools.admin)
     .await
     .unwrap();
-    for credential in credentials {
-        assert_eq!(
-            request(&app, "GET", "/api/v1/me", Value::Null, &[credential])
-                .await
-                .status(),
-            StatusCode::UNAUTHORIZED
-        );
-    }
+    assert_session_ended(&app, ("cookie", &cookie)).await;
+    assert_session_ended(&app, ("authorization", &web_bearer)).await;
+    assert_session_ended(&app, ("authorization", &native_bearer)).await;
     let sessions: i64 = sqlx::query_scalar("SELECT count(*) FROM account_sessions")
         .fetch_one(&pools.admin)
         .await
@@ -75,7 +67,7 @@ async fn cookie_only_migration_revokes_preexisting_web_and_native_sessions(admin
     assert_eq!(sessions, 0);
     let fresh = request(&app, "POST", "/api/v1/native/session", input, &[]).await;
     assert_eq!(fresh.status(), StatusCode::OK);
-    let fresh_bearer = format!("Bearer {}", body(fresh).await["token"].as_str().unwrap());
+    let fresh_bearer = bearer_value(session_token(&body(fresh).await));
     assert_eq!(
         request(
             &app,

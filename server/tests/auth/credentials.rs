@@ -1,6 +1,9 @@
+use super::session_credentials::{
+    bearer_value, cookie_pair, cookie_token, session_token, set_cookie,
+};
 use super::support::{PASSWORD, body, request, router, setup, sign_in};
 use crate::test_support::TestPools;
-use axum::http::{StatusCode, header};
+use axum::http::StatusCode;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -19,13 +22,7 @@ async fn sign_in_without_organization_uses_the_only_organization(admin: PgPool) 
     )
     .await;
     assert_eq!(response.status(), StatusCode::OK);
-    let cookie = response.headers()[header::SET_COOKIE]
-        .to_str()
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap()
-        .to_owned();
+    let cookie = cookie_pair(set_cookie(&response)).to_owned();
     let session = body(response).await;
     assert_eq!(session["identity"]["account"]["email"], "owner@example.com");
     assert_eq!(
@@ -33,7 +30,7 @@ async fn sign_in_without_organization_uses_the_only_organization(admin: PgPool) 
         json!([identity["organization"]])
     );
     assert!(session.get("token").is_none());
-    let bearer = format!("Bearer {}", cookie.split_once('=').unwrap().1);
+    let bearer = bearer_value(cookie_token(&cookie));
     for headers in [
         [("cookie", cookie.as_str())],
         [("authorization", bearer.as_str())],
@@ -91,11 +88,8 @@ async fn argon2_053_fixture_signs_in_and_rejects_wrong_password(admin: PgPool) {
         .execute(&pools.admin)
         .await
         .unwrap();
-    assert_eq!(
-        sign_in(&app, organization, PASSWORD).await.status(),
-        StatusCode::OK
-    );
-    let response = sign_in(&app, organization, "incorrect password").await;
+    assert_eq!(sign_in(&app, PASSWORD).await.status(), StatusCode::OK);
+    let response = sign_in(&app, "incorrect password").await;
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(
         body(response).await,
@@ -193,10 +187,10 @@ async fn issued_session_uses_32_random_bytes_and_hashes_full_credential(admin: P
         .unwrap();
     let mut tokens = Vec::new();
     for _ in 0..2 {
-        let response = sign_in(&app, organization, PASSWORD).await;
+        let response = sign_in(&app, PASSWORD).await;
         assert_eq!(response.status(), StatusCode::OK);
         let session = body(response).await;
-        let token = session["token"].as_str().unwrap();
+        let token = session_token(&session);
         let secret = token;
         assert_eq!(secret.len(), 64);
         assert!(

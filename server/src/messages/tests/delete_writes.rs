@@ -1,3 +1,4 @@
+use super::support::assert_error_code as error;
 use super::*;
 use axum::response::Response;
 use fukulow_api::MessageMutationResponse;
@@ -120,15 +121,6 @@ async fn deleted(response: Response) -> MessageMutationResponse {
         assert!(payload["message"].get(field).is_none(), "{payload}");
     }
     outcome
-}
-
-async fn error(response: Response, status: StatusCode, code: &str) {
-    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
-    let actual = response.status();
-    assert_eq!(
-        (actual, body(response).await),
-        (status, json!({"error":code}))
-    );
 }
 
 async fn snapshot(pool: &PgPool, org: Uuid) -> Value {

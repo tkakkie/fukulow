@@ -34,12 +34,23 @@ pub(super) async fn request(
     body: Value,
     headers: &[(&str, &str)],
 ) -> Response {
+    request_from(app, method, path, body, headers, "192.0.2.1:1234").await
+}
+
+async fn request_from(
+    app: &Router,
+    method: &str,
+    path: &str,
+    body: Value,
+    headers: &[(&str, &str)],
+    peer: &str,
+) -> Response {
     let mut request = Request::builder()
         .method(method)
         .uri(path)
         .header(header::CONTENT_TYPE, "application/json")
         .extension(axum::extract::ConnectInfo(
-            "192.0.2.1:1234".parse::<std::net::SocketAddr>().unwrap(),
+            peer.parse::<std::net::SocketAddr>().unwrap(),
         ));
     for (name, value) in headers {
         request = request.header(*name, *value);
@@ -64,7 +75,7 @@ pub(super) async fn setup(app: &Router) -> Value {
     body(response).await
 }
 
-pub(super) async fn sign_in(app: &Router, _organization_id: &str, password: &str) -> Response {
+pub(super) async fn sign_in(app: &Router, password: &str) -> Response {
     request(
         app,
         "POST",
@@ -100,30 +111,18 @@ pub(super) async fn two_organizations(admin: &PgPool, app: &Router) -> (Value, U
 pub(super) async fn sign_in_from(
     app: &Router,
     peer: &str,
-    _organization_id: Option<Uuid>,
     email: &str,
     password: &str,
     forwarded: Option<&str>,
 ) -> Response {
-    let mut request = Request::post("/api/v1/session")
-        .extension(axum::extract::ConnectInfo(
-            peer.parse::<std::net::SocketAddr>().unwrap(),
-        ))
-        .header(header::CONTENT_TYPE, "application/json");
-    if let Some(forwarded) = forwarded {
-        request = request.header("x-forwarded-for", forwarded);
-    }
-    app.clone()
-        .oneshot(
-            request
-                .body(Body::from(
-                    json!({
-                        "email": email, "password": password
-                    })
-                    .to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap()
+    let forwarded = forwarded.map(|value| ("x-forwarded-for", value));
+    request_from(
+        app,
+        "POST",
+        "/api/v1/session",
+        json!({"email": email, "password": password}),
+        forwarded.as_slice(),
+        peer,
+    )
+    .await
 }

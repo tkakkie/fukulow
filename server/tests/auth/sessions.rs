@@ -1,3 +1,6 @@
+use super::session_credentials::{
+    assert_session_ended, bearer_value, cookie_pair, cookie_token, session_token, set_cookie,
+};
 use super::support::{
     PASSWORD, body, request, router, router_with_cookie_security, setup, sign_in, two_organizations,
 };
@@ -16,9 +19,7 @@ async fn sign_in_cookie_bearer_and_sign_out(admin: PgPool) {
         .as_str()
         .unwrap();
     assert_eq!(
-        sign_in(&app, organization_id, "incorrect password")
-            .await
-            .status(),
+        sign_in(&app, "incorrect password").await.status(),
         StatusCode::UNAUTHORIZED
     );
     let unknown = request(
@@ -40,10 +41,7 @@ async fn sign_in_cookie_bearer_and_sign_out(admin: PgPool) {
     .await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
-    let cookie = response.headers()[header::SET_COOKIE]
-        .to_str()
-        .unwrap()
-        .to_owned();
+    let cookie = set_cookie(&response).to_owned();
     for flag in [
         "HttpOnly",
         "Secure",
@@ -53,12 +51,12 @@ async fn sign_in_cookie_bearer_and_sign_out(admin: PgPool) {
     ] {
         assert!(cookie.contains(flag));
     }
-    let cookie = cookie.split(';').next().unwrap();
+    let cookie = cookie_pair(&cookie);
     let session = body(response).await;
     assert_eq!(session.as_object().unwrap().len(), 2);
     assert!(session.get("token").is_none());
-    let token = cookie.split_once('=').unwrap().1;
-    let bearer = format!("Bearer {token}");
+    let token = cookie_token(cookie);
+    let bearer = bearer_value(token);
     for headers in [[("cookie", cookie)], [("authorization", bearer.as_str())]] {
         let response = request(&app, "GET", "/api/v1/me", Value::Null, &headers).await;
         assert_eq!(response.status(), StatusCode::OK);
@@ -75,8 +73,8 @@ async fn sign_in_cookie_bearer_and_sign_out(admin: PgPool) {
     assert_eq!(hashes.len(), 1);
     assert_eq!(hashes[0].len(), 32);
     assert_ne!(hashes[0], token.as_bytes());
-    let other = body(sign_in(&app, organization_id, PASSWORD).await).await;
-    let other_bearer = format!("Bearer {}", other["token"].as_str().unwrap());
+    let other = body(sign_in(&app, PASSWORD).await).await;
+    let other_bearer = bearer_value(session_token(&other));
     let response = request(
         &app,
         "DELETE",
@@ -92,14 +90,8 @@ async fn sign_in_cookie_bearer_and_sign_out(admin: PgPool) {
             .unwrap()
             .contains("Max-Age=0")
     );
-    for headers in [[("cookie", cookie)], [("authorization", bearer.as_str())]] {
-        assert_eq!(
-            request(&app, "GET", "/api/v1/me", Value::Null, &headers)
-                .await
-                .status(),
-            StatusCode::UNAUTHORIZED
-        );
-    }
+    assert_session_ended(&app, ("cookie", cookie)).await;
+    assert_session_ended(&app, ("authorization", &bearer)).await;
     assert_eq!(
         request(
             &app,
@@ -124,18 +116,7 @@ async fn sign_in_cookie_bearer_and_sign_out(admin: PgPool) {
         .status(),
         StatusCode::NO_CONTENT
     );
-    assert_eq!(
-        request(
-            &app,
-            "GET",
-            "/api/v1/me",
-            Value::Null,
-            &[("authorization", &other_bearer)]
-        )
-        .await
-        .status(),
-        StatusCode::UNAUTHORIZED
-    );
+    assert_session_ended(&app, ("authorization", &other_bearer)).await;
 }
 
 #[fukulow_test::test]
@@ -168,13 +149,7 @@ async fn offline_restore_ends_every_account_session_and_preserves_members(admin:
         )
         .await;
         assert_eq!(response.status(), StatusCode::OK);
-        let cookie = response.headers()[header::SET_COOKIE]
-            .to_str()
-            .unwrap()
-            .split(';')
-            .next()
-            .unwrap()
-            .to_owned();
+        let cookie = cookie_pair(set_cookie(&response)).to_owned();
         let response = request(
             &app,
             "POST",
@@ -185,10 +160,7 @@ async fn offline_restore_ends_every_account_session_and_preserves_members(admin:
         .await;
         assert_eq!(response.status(), StatusCode::OK);
         let session = body(response).await;
-        credentials.push((
-            cookie,
-            format!("Bearer {}", session["token"].as_str().unwrap()),
-        ));
+        credentials.push((cookie, bearer_value(session_token(&session))));
     }
     for (cookie, bearer) in &credentials {
         for headers in [
@@ -213,17 +185,8 @@ async fn offline_restore_ends_every_account_session_and_preserves_members(admin:
         .unwrap();
     assert_eq!(remaining, 0);
     for (cookie, bearer) in &credentials {
-        for headers in [
-            [("cookie", cookie.as_str())],
-            [("authorization", bearer.as_str())],
-        ] {
-            assert_eq!(
-                request(&app, "GET", "/api/v1/me", Value::Null, &headers)
-                    .await
-                    .status(),
-                StatusCode::UNAUTHORIZED
-            );
-        }
+        assert_session_ended(&app, ("cookie", cookie)).await;
+        assert_session_ended(&app, ("authorization", bearer)).await;
     }
     let after: String = sqlx::query_scalar(
         "SELECT jsonb_agg(to_jsonb(u) ORDER BY organization_id, id)::text FROM users u",
@@ -232,7 +195,7 @@ async fn offline_restore_ends_every_account_session_and_preserves_members(admin:
     .await
     .unwrap();
     assert_eq!(members, after);
-    assert_eq!(sign_in(&app, "", PASSWORD).await.status(), StatusCode::OK);
+    assert_eq!(sign_in(&app, PASSWORD).await.status(), StatusCode::OK);
 }
 
 #[fukulow_test::test]
@@ -243,10 +206,10 @@ async fn invalid_expired_and_ambiguous_credentials_are_refused(admin: PgPool) {
     let id = identity["organization"]["organization_id"]
         .as_str()
         .unwrap();
-    let session = body(sign_in(&app, id, PASSWORD).await).await;
-    let token = session["token"].as_str().unwrap();
+    let session = body(sign_in(&app, PASSWORD).await).await;
+    let token = session_token(&session);
     let cookie = format!("__Host-fukulow_session={token}");
-    let bearer = format!("Bearer {token}");
+    let bearer = bearer_value(token);
     let duplicate_cookie = format!("{cookie}; {cookie}");
     let forged = format!("Bearer {id}.{}", "0".repeat(64));
     for headers in [
@@ -311,7 +274,7 @@ async fn legacy_cookie_cannot_shadow_secure_identity_and_host_cookie_is_ignored_
     let secure = router(&pools.app);
     let victim = setup(&secure).await;
     let organization = victim["organization"]["organization_id"].as_str().unwrap();
-    let victim_session = body(sign_in(&secure, organization, PASSWORD).await).await;
+    let victim_session = body(sign_in(&secure, PASSWORD).await).await;
     let victim_account = victim_session["identity"]["account"]["id"]
         .as_str()
         .unwrap();
@@ -330,14 +293,8 @@ async fn legacy_cookie_cannot_shadow_secure_identity_and_host_cookie_is_ignored_
         .await,
     )
     .await;
-    let victim_cookie = format!(
-        "__Host-fukulow_session={}",
-        victim_session["token"].as_str().unwrap()
-    );
-    let planted_cookie = format!(
-        "fukulow_session={}",
-        attacker_session["token"].as_str().unwrap()
-    );
+    let victim_cookie = format!("__Host-fukulow_session={}", session_token(&victim_session));
+    let planted_cookie = format!("fukulow_session={}", session_token(&attacker_session));
     let paths = [
         "/api/v1/me".to_owned(),
         format!("/api/v1/orgs/{organization}/me"),
@@ -391,19 +348,9 @@ async fn legacy_cookie_cannot_shadow_secure_identity_and_host_cookie_is_ignored_
 async fn secure_sign_out_expires_legacy_cookie_without_accessing_sessions(admin: PgPool) {
     let pools = TestPools::new(admin).await;
     let app = router(&pools.app);
-    let identity = setup(&app).await;
-    let session = body(
-        sign_in(
-            &app,
-            identity["organization"]["organization_id"]
-                .as_str()
-                .unwrap(),
-            PASSWORD,
-        )
-        .await,
-    )
-    .await;
-    let legacy = format!("fukulow_session={}", session["token"].as_str().unwrap());
+    setup(&app).await;
+    let session = body(sign_in(&app, PASSWORD).await).await;
+    let legacy = format!("fukulow_session={}", session_token(&session));
     let before: Value =
         sqlx::query_scalar("SELECT json_agg(s ORDER BY token_hash) FROM account_sessions s")
             .fetch_one(&pools.admin)
@@ -505,9 +452,9 @@ async fn web_and_native_contracts_cookie_migration_and_revocation(admin: PgPool)
         assert_eq!(web_body.as_object().unwrap().len(), 2);
         assert_eq!(web_body["expires_in"], 2592000);
         assert!(web_body.get("token").is_none());
-        let cookie = cookie.split(';').next().unwrap();
-        let token = cookie.split_once('=').unwrap().1;
-        let bearer = format!("Bearer {token}");
+        let cookie = cookie_pair(cookie);
+        let token = cookie_token(cookie);
+        let bearer = bearer_value(token);
         assert_eq!(
             request(
                 &app,
@@ -554,7 +501,7 @@ async fn web_and_native_contracts_cookie_migration_and_revocation(admin: PgPool)
         let native = body(native).await;
         assert_eq!(native.as_object().unwrap().len(), 3);
         assert_eq!(native["identity"], web_body["identity"]);
-        let native_bearer = format!("Bearer {}", native["token"].as_str().unwrap());
+        let native_bearer = bearer_value(session_token(&native));
         assert_eq!(
             request(
                 &app,
@@ -589,14 +536,8 @@ async fn web_and_native_contracts_cookie_migration_and_revocation(admin: PgPool)
                 .all(|c| c.contains("Max-Age=0") && !c.contains("Domain"))
         );
         assert_eq!(expired.len(), if secure { 2 } else { 1 });
-        for credential in [("cookie", cookie), ("authorization", bearer.as_str())] {
-            assert_eq!(
-                request(&app, "GET", "/api/v1/me", Value::Null, &[credential])
-                    .await
-                    .status(),
-                401
-            );
-        }
+        assert_session_ended(&app, ("cookie", cookie)).await;
+        assert_session_ended(&app, ("authorization", &bearer)).await;
         assert_eq!(
             request(
                 &app,
@@ -621,18 +562,7 @@ async fn web_and_native_contracts_cookie_migration_and_revocation(admin: PgPool)
             .status(),
             204
         );
-        assert_eq!(
-            request(
-                &app,
-                "GET",
-                "/api/v1/me",
-                Value::Null,
-                &[("authorization", &native_bearer)]
-            )
-            .await
-            .status(),
-            401
-        );
+        assert_session_ended(&app, ("authorization", &native_bearer)).await;
         for path in ["/api/v1/session", "/api/v1/native/session"] {
             let mut flagged = input.clone();
             flagged["native"] = json!(true);

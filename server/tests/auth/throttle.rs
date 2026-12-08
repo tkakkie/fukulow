@@ -40,7 +40,6 @@ async fn failed_sign_ins_throttle_account_across_ips_but_not_other_accounts(admi
             sign_in_from(
                 &app,
                 &format!("192.0.2.{n}:1234"),
-                None,
                 " Owner@Example.com ",
                 "incorrect password",
                 None
@@ -51,42 +50,20 @@ async fn failed_sign_ins_throttle_account_across_ips_but_not_other_accounts(admi
         );
     }
     assert_throttled(
-        sign_in_from(
-            &app,
-            "192.0.2.6:1234",
-            None,
-            "owner@example.com",
-            PASSWORD,
-            None,
-        )
-        .await,
+        sign_in_from(&app, "192.0.2.6:1234", "owner@example.com", PASSWORD, None).await,
     )
     .await;
     assert_eq!(
-        sign_in_from(
-            &app,
-            "192.0.2.1:1234",
-            None,
-            "other@example.com",
-            PASSWORD,
-            None
-        )
-        .await
-        .status(),
+        sign_in_from(&app, "192.0.2.1:1234", "other@example.com", PASSWORD, None)
+            .await
+            .status(),
         StatusCode::OK
     );
     advance_cleanup_interval_and_expire_throttle_window().await;
     assert_eq!(
-        sign_in_from(
-            &app,
-            "192.0.2.1:1234",
-            None,
-            "owner@example.com",
-            PASSWORD,
-            None
-        )
-        .await
-        .status(),
+        sign_in_from(&app, "192.0.2.1:1234", "owner@example.com", PASSWORD, None)
+            .await
+            .status(),
         StatusCode::OK
     );
 }
@@ -95,18 +72,12 @@ async fn failed_sign_ins_throttle_account_across_ips_but_not_other_accounts(admi
 async fn failed_sign_ins_throttle_ip_and_ignore_spoofed_forwarded_header_by_default(admin: PgPool) {
     let app_pool = TestPools::new(admin).await.app;
     let app = router(&app_pool);
-    let first = setup(&app).await;
-    let organization: Uuid = first["organization"]["organization_id"]
-        .as_str()
-        .unwrap()
-        .parse()
-        .unwrap();
+    setup(&app).await;
     for n in 1..=20 {
         // Unknown accounts count too; changing an untrusted header cannot split the IP budget.
         let response = sign_in_from(
             &app,
             "192.0.2.1:1234",
-            Some(organization),
             &format!("unknown{n}@example.com"),
             "incorrect password",
             Some(&format!("198.51.100.{n}")),
@@ -118,7 +89,6 @@ async fn failed_sign_ins_throttle_ip_and_ignore_spoofed_forwarded_header_by_defa
         sign_in_from(
             &app,
             "192.0.2.1:1234",
-            None,
             "owner@example.com",
             PASSWORD,
             Some("203.0.113.99"),
@@ -130,7 +100,6 @@ async fn failed_sign_ins_throttle_ip_and_ignore_spoofed_forwarded_header_by_defa
         sign_in_from(
             &app,
             "192.0.2.2:1234",
-            Some(organization),
             "owner@example.com",
             PASSWORD,
             Some("203.0.113.99")
@@ -143,16 +112,9 @@ async fn failed_sign_ins_throttle_ip_and_ignore_spoofed_forwarded_header_by_defa
     tokio::time::advance(std::time::Duration::from_secs(61)).await;
     tokio::time::resume();
     assert_eq!(
-        sign_in_from(
-            &app,
-            "192.0.2.1:1234",
-            None,
-            "owner@example.com",
-            PASSWORD,
-            None
-        )
-        .await
-        .status(),
+        sign_in_from(&app, "192.0.2.1:1234", "owner@example.com", PASSWORD, None)
+            .await
+            .status(),
         StatusCode::OK
     );
 }
@@ -162,7 +124,7 @@ async fn trusted_proxy_uses_rightmost_client_ip_and_omitted_organization_shares_
     admin: PgPool,
 ) {
     let app_pool = TestPools::new(admin).await.app;
-    let first = setup(&router(&app_pool)).await;
+    setup(&router(&app_pool)).await;
     for peers in ["192.0.2.1", "192.0.2.0/24", "2001:db8::/32, 192.0.2.0/24"] {
         let mut state = app_state(app_pool.clone());
         state.sign_in_throttle = fukulow_server::auth::SignInThrottle::with_proxy_config(
@@ -171,17 +133,11 @@ async fn trusted_proxy_uses_rightmost_client_ip_and_omitted_organization_shares_
         )
         .unwrap();
         let app = app(state, Default::default());
-        let organization: Uuid = first["organization"]["organization_id"]
-            .as_str()
-            .unwrap()
-            .parse()
-            .unwrap();
         for n in 1..=20 {
             assert_eq!(
                 sign_in_from(
                     &app,
                     "192.0.2.1:1234",
-                    Some(organization),
                     &format!("unknown{n}@example.com"),
                     "incorrect password",
                     Some("spoofed, 198.51.100.1")
@@ -195,7 +151,6 @@ async fn trusted_proxy_uses_rightmost_client_ip_and_omitted_organization_shares_
             sign_in_from(
                 &app,
                 "192.0.2.1:1234",
-                None,
                 "owner@example.com",
                 PASSWORD,
                 Some("198.51.100.99, 198.51.100.1"),
@@ -209,7 +164,6 @@ async fn trusted_proxy_uses_rightmost_client_ip_and_omitted_organization_shares_
                 sign_in_from(
                     &app,
                     "192.0.2.1:1234",
-                    None,
                     "owner@example.com",
                     PASSWORD,
                     Some("198.51.100.2")
@@ -219,12 +173,11 @@ async fn trusted_proxy_uses_rightmost_client_ip_and_omitted_organization_shares_
                 StatusCode::OK
             );
         }
-        for n in 1..=5 {
+        for _ in 0..5 {
             assert_eq!(
                 sign_in_from(
                     &app,
                     "192.0.2.1:1234",
-                    if n % 2 == 0 { Some(organization) } else { None },
                     " Owner@Example.com ",
                     "incorrect password",
                     Some("198.51.100.2")
@@ -238,7 +191,6 @@ async fn trusted_proxy_uses_rightmost_client_ip_and_omitted_organization_shares_
             sign_in_from(
                 &app,
                 "192.0.2.1:1234",
-                Some(organization),
                 "owner@example.com",
                 PASSWORD,
                 Some("198.51.100.3"),

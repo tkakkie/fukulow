@@ -30,17 +30,7 @@ fn start_get(app: &Router, path: String, token: &str) -> JoinHandle<axum::respon
 }
 
 async fn assert_refusal(response: axum::response::Response, error: &str) {
-    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
-    assert!(
-        (1..=5).contains(
-            &response.headers()[header::RETRY_AFTER]
-                .to_str()
-                .unwrap()
-                .parse::<u64>()
-                .unwrap()
-        )
-    );
+    assert_admission_unavailable(&response);
     assert_eq!(body(response).await, json!({"error": error}));
 }
 

@@ -1,3 +1,5 @@
+use super::support::assert_error_code as error;
+use super::support::message_id as id;
 use super::*;
 use crate::messages::move_topic::MoveChainResponse;
 use std::time::Duration;
@@ -43,10 +45,6 @@ impl Fixture {
     }
 }
 
-fn id(message: &Value) -> Uuid {
-    serde_json::from_value(message["id"].clone()).unwrap()
-}
-
 fn named(version: i64, name: &str) -> Value {
     json!({"operation_id": Uuid::new_v4(), "expected_version": version, "topic_name": name})
 }
@@ -77,13 +75,6 @@ async fn moved(response: Response) -> MoveChainResponse {
     let payload = body(response).await;
     assert_eq!(status, StatusCode::OK, "{payload}");
     serde_json::from_value(payload).unwrap()
-}
-
-async fn error(response: Response, status: StatusCode, code: &str) {
-    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
-    let actual = response.status();
-    let payload = body(response).await;
-    assert_eq!((actual, payload), (status, json!({"error":code})));
 }
 
 async fn state(pool: &PgPool, org: Uuid, channel: Uuid) -> Value {
