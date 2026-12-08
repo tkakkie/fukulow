@@ -3,6 +3,11 @@ pub(crate) mod http;
 mod polling;
 mod pools;
 
+tokio::task_local! {
+    // Scope the injected OS RNG failure to the request being polled.
+    pub(crate) static FAIL_CURSOR_NONCE: ();
+}
+
 use crate::database::{AppPools, PoolConfig};
 
 pub(crate) use gates::{Gate, Gates};

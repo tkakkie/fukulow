@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 
 pub(crate) mod concurrency;
+mod cursor_failure;
 mod filtered_paging;
 mod integrity;
 mod paging;

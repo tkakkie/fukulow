@@ -27,9 +27,12 @@ impl Scope {
 
     pub fn encode(&self, key: &LessSafeKey, position: &Position) -> Result<String, ApiError> {
         let mut nonce = [0; NONCE_LEN];
-        SystemRandom::new()
-            .fill(&mut nonce)
-            .map_err(|_| ApiError::internal())?;
+        let filled = SystemRandom::new().fill(&mut nonce);
+        #[cfg(test)]
+        let filled = crate::test_support::FAIL_CURSOR_NONCE
+            .try_with(|()| Err(ring::error::Unspecified))
+            .unwrap_or(filled);
+        filled.map_err(|_| ApiError::internal())?;
         let mut bytes = serde_json::to_vec(position).map_err(|_| ApiError::internal())?;
         key.seal_in_place_append_tag(
             Nonce::assume_unique_for_key(nonce),
