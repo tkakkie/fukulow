@@ -165,18 +165,6 @@ async fn persist_admitted(
     crate::messages::tests::removal::pause(input.client_message_id).await;
     // Read before waiting for the Channel barrier: an uncommitted parent is absent,
     // never a foreign-key wait or an implicitly accepted optimistic client id.
-    replies::parent_location(
-        tx.connection_mut()?,
-        organization_id,
-        channel_id,
-        input.reply_to,
-    )
-    .await?;
-    #[cfg(test)]
-    crate::messages::tests::history::pause(input.client_message_id, "reply_parent").await;
-    // Bound every subsequent lock wait, including the counter and idempotency key.
-    commit::lock(tx.connection_mut()?, organization_id, channel_id, false).await?;
-    // A committed parent may have moved while this Reply waited for the writer.
     let parent = replies::parent_location(
         tx.connection_mut()?,
         organization_id,
@@ -184,9 +172,42 @@ async fn persist_admitted(
         input.reply_to,
     )
     .await?;
+    let parent = if parent.is_some_and(|parent| parent.deleted) {
+        parent
+    } else {
+        #[cfg(test)]
+        crate::messages::tests::history::pause(input.client_message_id, "reply_parent").await;
+        // A committed parent may have moved or been deleted while this Reply waited.
+        commit::lock(tx.connection_mut()?, organization_id, channel_id, false).await?;
+        replies::parent_location(
+            tx.connection_mut()?,
+            organization_id,
+            channel_id,
+            input.reply_to,
+        )
+        .await?
+    };
+    if parent.is_some_and(|parent| parent.deleted) {
+        // A Reply may have committed after our first receipt check but before its
+        // parent was deleted. Both observations now see that committed Reply.
+        let canonical = receipt(
+            tx.connection_mut()?,
+            organization_id,
+            sender,
+            channel_id,
+            &input,
+        )
+        .await?;
+        tx.rollback().await?;
+        return match canonical {
+            Some((message, true)) => Ok(message),
+            Some((_, false)) => Err(MessageError::Conflict),
+            None => Err(MessageError::MessageDeleted),
+        };
+    }
     let seq = log::allocate(tx.connection_mut()?, organization_id, channel_id).await?;
-    let topic_id = if let Some((topic, _)) = parent {
-        topic
+    let topic_id = if let Some(parent) = parent {
+        parent.topic_id
     } else {
         topics::join(
             tx.connection_mut()?,
@@ -197,7 +218,7 @@ async fn persist_admitted(
         )
         .await?
     };
-    let reply_root_id = parent.map(|(_, root)| root);
+    let reply_root_id = parent.map(|parent| parent.root);
     static INSERT_SQL: LazyLock<String> = LazyLock::new(|| {
         format!(
             "INSERT INTO messages (organization_id, id, channel_id, seq, sender, client_message_id, body, topic_id, reply_to_id, reply_root_id) \

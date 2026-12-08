@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 import { hash, settings, snapshot as baseSnapshot } from './manifest.ts';
-import { argumentsForPostgres, editTermsSource, loadManifest, removedSettings } from './d3r/manifest.ts';
+import { argumentsForPostgres, deleteTermsSource, editTermsSource, loadManifest, removedSettings } from './d3r/manifest.ts';
 import { productionPath, sources } from './d3r/path.ts';
 import { searchTables } from './d3r/rls.ts';
 
@@ -181,8 +181,27 @@ function pinnedV42(): ReturnType<typeof loadManifest>['frozen'] {
   return doc.frozen;
 }
 
+function pinnedV43(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('./manifest-v43.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), 'e07d74bbe6f50d30048be89f500318172eda4612f92395b8210c1e99dcb28732');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+test('v44 pins the Delete Search writer with v43 schema and run conditions', () => {
+  const {version, sourceHashes, ...conditions} = loadManifest().frozen;
+  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV43();
+  assert.deepEqual([previousVersion, version], [43, 44]);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path), [...previousSources.map(source => source.path), deleteTermsSource].sort());
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r/manifest.ts', sources.channels, sources.search, deleteTermsSource].sort());
+});
+
 test('v43 pins the Message Edit and Delete migration with the same run conditions', () => {
-  const {version, date, migrations, sourceHashes, ...conditions} = loadManifest().frozen;
+  const {version, date, migrations, sourceHashes, ...conditions} = pinnedV43();
   const {date: previousDate, migrations: previousMigrations, sourceHashes: previousSources,
     version: previousVersion, ...previousConditions} = pinnedV42();
   assert.deepEqual([previousVersion, version], [42, 43]);

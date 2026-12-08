@@ -159,6 +159,8 @@ pub struct ServeOptions {
     // Production writes stay off until clients can converge on Reaction positions.
     #[cfg(test)]
     pub(crate) reaction_writes: bool,
+    #[cfg(test)]
+    pub(crate) delete_writes: bool,
     pub search_engine: messages::search::SearchEngine,
     pub allowed_host: AllowedHost,
 }
@@ -168,6 +170,8 @@ pub fn app(
     ServeOptions {
         #[cfg(test)]
         reaction_writes,
+        #[cfg(test)]
+        delete_writes,
         search_engine,
         allowed_host,
     }: ServeOptions,
@@ -192,6 +196,13 @@ pub fn app(
         axum::routing::post(messages::reactions::handlers::set_reaction)
     } else {
         axum::routing::post(messages::reactions::handlers::writes_disabled)
+    };
+    #[cfg(not(test))]
+    let delete_writes = false;
+    let deletes = if delete_writes {
+        axum::routing::post(messages::mutation_handlers::delete_message)
+    } else {
+        axum::routing::post(messages::mutation_handlers::writes_disabled)
     };
     Router::new()
         .route("/api/v1/health", get(health::health))
@@ -320,7 +331,7 @@ pub fn app(
         )
         .route(
             "/api/v1/orgs/{org}/channels/{id}/messages/{message_id}/delete",
-            axum::routing::post(messages::mutation_handlers::delete_message),
+            deletes,
         )
         .route(
             messages::reactions::member_handlers::PATH,

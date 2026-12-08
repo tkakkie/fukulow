@@ -23,6 +23,7 @@ mod admission;
 pub(crate) use admission::probe as admission_probe;
 pub mod authors;
 mod commit;
+mod delete;
 mod delivery;
 pub mod dms;
 mod error;

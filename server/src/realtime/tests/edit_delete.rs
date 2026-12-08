@@ -70,3 +70,108 @@ async fn edit_and_delete_gap_fill_and_replay_respect_private_and_foreign_channel
     assert_eq!(event(&mut replay).await["message"], next);
     ready(&mut replay, private, 4).await;
 }
+
+#[fukulow_test::test]
+async fn delete_delivers_tombstones_and_unwatched_activity_only_with_current_access(pool: PgPool) {
+    let f = fixture(&pool).await;
+    sqlx::query("UPDATE users SET role='owner' WHERE organization_id=$1 AND id=$2")
+        .bind(f.organization)
+        .bind(f.member)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let private = channel(&pool, f.organization, f.member, true).await;
+    let (reader, token) = member(&pool, f.organization).await;
+    sqlx::query(
+        "INSERT INTO channel_members (organization_id,channel_id,member_id) VALUES ($1,$2,$3)",
+    )
+    .bind(f.organization)
+    .bind(private)
+    .bind(reader)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let app = crate::app(
+        f.state.clone(),
+        crate::ServeOptions {
+            delete_writes: true,
+            ..Default::default()
+        },
+    );
+    let server = Server::start(app.clone()).await;
+    let mut owner = server.connect(&f.token).await;
+    let mut watched = server.connect(&token).await;
+    let mut unwatched = server.connect(&token).await;
+    subscribe(&mut owner, private, 0).await;
+    subscribe(&mut watched, private, 0).await;
+    ready(&mut owner, private, 0).await;
+    ready(&mut watched, private, 0).await;
+    let delete = |message: &Value| {
+        format!(
+            "/api/v1/channels/{private}/messages/{}/delete",
+            message["id"].as_str().unwrap()
+        )
+    };
+    let activity = &f.state.message_delivery.channel_access.activity;
+    let first = post(&f, private).await;
+    assert_eq!(event(&mut owner).await["message"], first);
+    assert_eq!(event(&mut watched).await["message"], first);
+    let _ = super::activity::collect(activity, &mut unwatched).await;
+    let response = request(
+        &app,
+        "POST",
+        &delete(&first),
+        &f.token,
+        json!({"operation_id":Uuid::new_v4(),"expected_version":1}),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let live = event(&mut watched).await;
+    assert_eq!(live["kind"], "delete");
+    assert_eq!(live["seq"], 2);
+    assert_eq!(live["message"]["deleted"], true);
+    assert!(live["message"].get("body").is_none());
+    assert_eq!(event(&mut owner).await, live);
+    assert_eq!(
+        super::activity::collect(activity, &mut unwatched).await,
+        [json!({"type":"channel_activity","channel_id":private,"seq":2})]
+    );
+
+    let second = post(&f, private).await;
+    event(&mut owner).await;
+    event(&mut watched).await;
+    let _ = super::activity::collect(activity, &mut unwatched).await;
+    let grant = format!("/api/v1/channels/{private}/members/{reader}");
+    assert_eq!(
+        request(&app, "DELETE", &grant, &f.token, Value::Null)
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    super::access_loss::access_lost(&mut watched, private).await;
+    let _ = super::activity::collect(activity, &mut unwatched).await;
+    let response = request(
+        &app,
+        "POST",
+        &delete(&second),
+        &f.token,
+        json!({"operation_id":Uuid::new_v4(),"expected_version":3}),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let live = event(&mut owner).await;
+    assert_eq!(live["seq"], 4);
+    assert_eq!(live["kind"], "delete");
+    f.state.message_delivery.flush().await;
+    assert!(
+        super::activity::collect(activity, &mut unwatched)
+            .await
+            .is_empty()
+    );
+    subscribe(&mut watched, private, 3).await;
+    denied(&mut watched, private).await; // A leaked live frame would appear before denial.
+    let mut replay = server.connect(&f.token).await;
+    subscribe(&mut replay, private, 3).await;
+    assert_eq!(event(&mut replay).await, live);
+    ready(&mut replay, private, 4).await;
+}

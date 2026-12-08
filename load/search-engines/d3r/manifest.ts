@@ -10,8 +10,9 @@ import { forceSearchRls } from './rls.ts';
 const directory = 'load/search-engines/d3r';
 const root = new URL('../../../', import.meta.url);
 const prefix = 'server/migrations';
-export const manifestFile = 'load/search-engines/manifest-v43.json';
+export const manifestFile = 'load/search-engines/manifest-v44.json';
 export const editTermsSource = 'server/src/messages/search/edit_terms.sql';
+export const deleteTermsSource = 'server/src/messages/search/delete_terms.rs';
 export const removedSettings = {
   shared_preload_libraries: 'The v13 value preloads the PGroonga WAL and crash-safety libraries, which are absent in plain PostgreSQL.',
   'pgroonga.enable_wal_resource_manager': 'The PGroonga WAL resource manager is absent.',
@@ -24,14 +25,14 @@ export function snapshot() {
   const base = baseSnapshot();
   const migrations = readdirSync(new URL(prefix, root)).filter(name => name.endsWith('.sql'))
     .sort().map(name => prefix + '/' + name);
-  const files = [...base.sourceHashes.map(source => source.path), ...migrations, ...Object.values(sources), editTermsSource,
+  const files = [...base.sourceHashes.map(source => source.path), ...migrations, ...Object.values(sources), editTermsSource, deleteTermsSource,
     'load/search-engines/manifest-v13.json', 'load/d3r-semantics.ts',
     ...readdirSync(new URL(directory, root)).filter(name => name.endsWith('.ts')).map(name => directory + '/' + name)];
   const {order, writeWarmTransactions, writeTransactions, ...performance} = base.performance;
   const {rangeDays, ...timing} = base.timing;
   const {b1Settings, ...sessionPolicy} = base.sessionPolicy;
   return {
-    version: 43, date: '2026-12-08', engine: 'd3r', generator: base.generator, node: base.node,
+    version: 44, date: '2026-12-08', engine: 'd3r', generator: base.generator, node: base.node,
     image: base.image.base, shmBytes: base.shmBytes,
     settings: Object.fromEntries(Object.entries(base.settings).filter(([name]) => !(name in removedSettings))),
     removedSettings, sessionPolicy,

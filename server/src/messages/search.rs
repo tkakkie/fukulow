@@ -9,6 +9,7 @@ use std::{collections::HashMap, sync::Arc};
 mod admission;
 mod cursor;
 pub(super) mod d3r;
+pub(super) mod delete_terms;
 pub(super) mod extractor;
 pub(super) mod writer_database;
 pub(super) use admission::BURST;

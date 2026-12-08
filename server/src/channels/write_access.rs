@@ -7,8 +7,9 @@ async fn current_role(
     connection: &mut sqlx::PgConnection,
     organization: Uuid,
     member: (Uuid, i64),
+    lock: bool,
 ) -> Result<Option<Role>, sqlx::Error> {
-    let sql = format!("SELECT role FROM ({}) u", auth::current_member_sql(true));
+    let sql = format!("SELECT role FROM ({}) u", auth::current_member_sql(lock));
     sqlx::query_scalar(&sql)
         .bind(organization)
         .bind(member.0)
@@ -26,7 +27,7 @@ pub(crate) async fn is_visible_for_write(
 ) -> Result<Option<bool>, sqlx::Error> {
     // Lock Member first, then the grant through COMMIT. DELETE/renewal cannot
     // pass an admitted send or mark-read; public non-Guests need no grant.
-    let role = current_role(connection, organization_id, member).await?;
+    let role = current_role(connection, organization_id, member, true).await?;
     let Some(role) = role else {
         return Ok(None);
     };
@@ -101,8 +102,19 @@ pub(crate) async fn lock_channel_access(
     channel: Uuid,
     lock: ChannelLock,
 ) -> Result<LockedAccess, sqlx::Error> {
-    let row = lock_channel_row(tx, organization, member.0, channel, lock).await?;
-    lock_member_access(tx, organization, member, channel, row).await
+    let row = channel_row(tx, organization, member.0, channel, Some(lock)).await?;
+    member_access(tx, organization, member, channel, row, true).await
+}
+
+/// Call in a read-only snapshot to check the same authority without row locks.
+pub(crate) async fn channel_access_in_snapshot(
+    tx: &mut sqlx::PgConnection,
+    organization: Uuid,
+    member: (Uuid, i64),
+    channel: Uuid,
+) -> Result<LockedAccess, sqlx::Error> {
+    let row = channel_row(tx, organization, member.0, channel, None).await?;
+    member_access(tx, organization, member, channel, row, false).await
 }
 
 pub(crate) async fn lock_reaction_access(
@@ -112,12 +124,19 @@ pub(crate) async fn lock_reaction_access(
     channel: Uuid,
     add: bool,
 ) -> Result<(bool, Result<(), ApiError>), dms::SendError> {
-    let row = lock_channel_row(tx, organization, member.0, channel, ChannelLock::Share).await?;
+    let row = channel_row(
+        tx,
+        organization,
+        member.0,
+        channel,
+        Some(ChannelLock::Share),
+    )
+    .await?;
     if add && let Some((None, archived, Some(a), Some(b))) = row {
         let peer = dms::lock_reaction_peers(tx, organization, member, channel, [a, b]).await?;
         return Ok((archived, peer));
     }
-    match lock_member_access(tx, organization, member, channel, row).await? {
+    match member_access(tx, organization, member, channel, row, true).await? {
         LockedAccess::OrganizationUnavailable => Err(ApiError::organization_unavailable().into()),
         LockedAccess::ChannelUnavailable => Err(ApiError::channel_not_found().into()),
         LockedAccess::Visible { archived, .. } => Ok((archived, Ok(()))),
@@ -126,16 +145,17 @@ pub(crate) async fn lock_reaction_access(
 
 type ChannelRow = (Option<bool>, bool, Option<Uuid>, Option<Uuid>);
 
-async fn lock_channel_row(
+async fn channel_row(
     tx: &mut sqlx::PgConnection,
     organization: Uuid,
     member: Uuid,
     channel: Uuid,
-    lock: ChannelLock,
+    lock: Option<ChannelLock>,
 ) -> Result<Option<ChannelRow>, sqlx::Error> {
     let locking = match lock {
-        ChannelLock::Share => "FOR SHARE",
-        ChannelLock::NoKeyUpdate => "FOR NO KEY UPDATE",
+        Some(ChannelLock::Share) => "FOR SHARE",
+        Some(ChannelLock::NoKeyUpdate) => "FOR NO KEY UPDATE",
+        None => "",
     };
     let sql = format!(
         "SELECT visibility='public', archived_at IS NOT NULL, lower_member_id, higher_member_id \
@@ -150,14 +170,15 @@ async fn lock_channel_row(
         .await
 }
 
-async fn lock_member_access(
+async fn member_access(
     tx: &mut sqlx::PgConnection,
     organization: Uuid,
     member: (Uuid, i64),
     channel: Uuid,
     channel_state: Option<ChannelRow>,
+    lock: bool,
 ) -> Result<LockedAccess, sqlx::Error> {
-    let role = current_role(tx, organization, member).await?;
+    let role = current_role(tx, organization, member, lock).await?;
     let Some(role) = role else {
         return Ok(LockedAccess::OrganizationUnavailable);
     };
@@ -174,10 +195,11 @@ async fn lock_member_access(
     let manager = if public == Some(true) && role != Role::Guest {
         None
     } else {
-        sqlx::query_scalar::<_, bool>(
+        let locking = if lock { " FOR SHARE" } else { "" };
+        sqlx::query_scalar::<_, bool>(&format!(
             "SELECT manager FROM channel_members WHERE organization_id=$1 AND channel_id=$2 \
-             AND member_id=$3 AND membership_revision=$4 FOR SHARE",
-        )
+             AND member_id=$3 AND membership_revision=$4{locking}"
+        ))
         .bind(organization)
         .bind(channel)
         .bind(member.0)

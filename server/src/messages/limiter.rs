@@ -211,7 +211,7 @@ impl SendLimiter {
         }))
     }
 
-    fn charge(&self, sender: Sender) -> Result<(), Refusal> {
+    pub(super) fn charge(&self, sender: Sender) -> Result<(), Refusal> {
         #[cfg(test)]
         if !self.test.lock().unwrap().enforced {
             return Ok(());

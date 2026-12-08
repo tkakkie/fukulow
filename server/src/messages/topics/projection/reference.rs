@@ -28,7 +28,7 @@ candidates AS (
     SELECT * FROM positions
     UNION ALL
     SELECT topic_id, seq, seq, 1::bigint, 0::bigint, 0::bigint FROM messages, w, access
-    WHERE organization_id = $1 AND channel_id = $4 AND topic_id IS NULL
+    WHERE organization_id = $1 AND channel_id = $4 AND topic_id IS NULL AND NOT deleted
         AND seq <= w.as_of_seq AND access.visible AND NOT $8 AND $9::uuid IS NULL
 ),
 page AS MATERIALIZED (

@@ -8,6 +8,7 @@ async fn message_reads_include_edited_at_and_redact_every_returned_tombstone(poo
     let app = crate::app(
         AppState::for_test(pool.clone()).await,
         crate::ServeOptions {
+            delete_writes: true,
             search_engine: super::super::search::SearchEngine::with_test_burst(100).unwrap(),
             ..Default::default()
         },
@@ -26,12 +27,20 @@ async fn message_reads_include_edited_at_and_redact_every_returned_tombstone(poo
     let search_path = format!("/api/v1/orgs/{org}/search?q=needle&channel_id={channel}");
     for deleted in [false, true] {
         if deleted {
-            sqlx::query("UPDATE messages SET deleted=true WHERE organization_id=$1 AND id=$2")
-                .bind(org)
-                .bind(id)
-                .execute(&pool)
-                .await
-                .unwrap();
+            let response = request(
+                &app,
+                "POST",
+                &format!("{base}/messages/{id}/delete"),
+                &token,
+                json!({"operation_id":Uuid::new_v4(),"expected_version":1}),
+            )
+            .await;
+            assert_eq!(
+                response.status(),
+                StatusCode::OK,
+                "{}",
+                body(response).await
+            );
         }
         let ack = sent(&app, &token, channel, send_input.clone()).await;
         assert_payload(&ack, id, deleted);
@@ -48,8 +57,17 @@ async fn message_reads_include_edited_at_and_redact_every_returned_tombstone(poo
             ),
         ] {
             let response = request(&app, "GET", &path, &token, Value::Null).await;
+            if deleted && path == format!("{base}/topics/{topic}") {
+                assert_eq!(response.status(), StatusCode::NOT_FOUND);
+                assert_eq!(body(response).await, json!({"error":"topic_not_found"}));
+                continue;
+            }
             assert_eq!(response.status(), StatusCode::OK, "{path}");
             let page = body(response).await;
+            if deleted && path != format!("{base}/messages") && !path.ends_with("/chain") {
+                assert!(page.pointer(pointer).is_none(), "{path}: {page}");
+                continue;
+            }
             assert_payload(
                 page.pointer(pointer)
                     .unwrap_or_else(|| panic!("{path}: {page}")),
