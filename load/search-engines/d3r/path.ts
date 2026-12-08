@@ -19,6 +19,7 @@ export const sources = {
   authCredential: 'server/src/auth/credential.rs',
   authError: 'server/src/auth/error.rs',
   authIdentity: 'server/src/auth/identity.rs',
+  organizationAuth: 'server/src/auth/organization_auth.rs',
 } as const;
 const root = new URL('../../../', import.meta.url);
 export const readSource = (path: string) => readFileSync(new URL(path, root), 'utf8');

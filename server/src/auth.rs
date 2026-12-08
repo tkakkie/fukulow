@@ -18,6 +18,7 @@ use crate::AppState;
 pub mod authorization;
 pub mod history;
 pub use authorization::{Action, Actor, Capability, OrganizationCapabilities, Resource, authorize};
+mod account_auth;
 #[cfg(test)]
 mod admission_tests;
 mod api_json;
@@ -25,6 +26,7 @@ mod cleanup;
 mod credential;
 #[cfg(test)]
 mod credential_tests;
+mod deferred_auth;
 mod entropy;
 mod error;
 mod identity;
@@ -34,6 +36,7 @@ mod internal_error_tests;
 pub mod invites;
 mod me;
 pub mod members;
+mod organization_auth;
 mod password;
 pub mod security;
 #[cfg(test)]
@@ -46,11 +49,13 @@ mod setup;
 mod sign_in;
 mod sign_out;
 mod throttle;
+pub use account_auth::AccountAuth;
 pub use api_json::ApiJson;
 pub use cleanup::SessionCleanup;
 #[cfg(test)]
 use credential::cookie_name;
-use credential::{COOKIE, SECURE_COOKIE, credential_hash};
+use credential::{COOKIE, SECURE_COOKIE};
+pub use deferred_auth::{DeferredOrganizationAuth, SendAuth, SessionFirstOrganizationAuth};
 use entropy::fill_random;
 pub use error::{ApiError, ErrorBody};
 pub(crate) use error::{ApiErrorDetail, RetryAfterSeconds};
@@ -60,6 +65,7 @@ use input::email;
 pub(crate) use input::validate_text;
 pub(crate) use me::{__path_me, __path_organization_me};
 pub use me::{me, organization_me};
+pub use organization_auth::Auth;
 pub(crate) use session::report_session_check_failure;
 pub use session::{SessionChanges, SubscriptionRecheck, SubscriptionScope};
 pub(crate) use setup::{__path_setup, __path_setup_status};
@@ -75,220 +81,6 @@ pub use sign_out::sign_out;
 pub use throttle::{AccountSecurityThrottle, SignInThrottle};
 
 static PASSWORD_WORKERS: PasswordWorkers = PasswordWorkers::new();
-
-pub struct AccountAuth {
-    account_id: Uuid,
-    token_hash: Vec<u8>,
-}
-impl AccountAuth {
-    pub(crate) async fn active_membership(
-        &self,
-        pool: &sqlx::PgPool,
-        organization: Uuid,
-    ) -> Result<(Uuid, i64), ApiError> {
-        crate::database::organization_read_only(
-            pool,
-            organization,
-            async |tx: &mut sqlx::PgConnection| {
-                sqlx::query_as(
-                    "SELECT id, membership_revision FROM users
-                 WHERE organization_id=$1 AND account_id=$2 AND deactivated_at IS NULL",
-                )
-                .bind(organization)
-                .bind(self.account_id)
-                .fetch_optional(tx)
-                .await?
-                .ok_or_else(ApiError::organization_unavailable)
-            },
-        )
-        .await
-    }
-}
-
-impl FromRequestParts<AppState> for AccountAuth {
-    type Rejection = ApiError;
-    async fn from_request_parts(
-        parts: &mut Parts,
-        state: &AppState,
-    ) -> Result<Self, Self::Rejection> {
-        let token_hash = credential_hash(&parts.headers, state.cookie_secure)?;
-        let account_id = sqlx::query_scalar(
-            "SELECT account_id FROM account_sessions WHERE token_hash = $1 AND expires_at > now()",
-        )
-        .bind(&token_hash)
-        .fetch_optional(&mut *crate::database::acquire(&state.pool).await?)
-        .await?
-        .ok_or_else(ApiError::unauthorized)?;
-        Ok(Self {
-            account_id,
-            token_hash,
-        })
-    }
-}
-
-/// Resolve authority only from the authenticated Account and Organization URL.
-#[derive(Clone)]
-pub struct Auth {
-    pub identity: Identity,
-    pub(crate) account_id: Uuid,
-    pub(crate) membership_revision: i64,
-    token_hash: Vec<u8>,
-}
-impl FromRequestParts<AppState> for Auth {
-    type Rejection = ApiError;
-    async fn from_request_parts(
-        parts: &mut Parts,
-        state: &AppState,
-    ) -> Result<Self, Self::Rejection> {
-        Self::resolve(parts, state, AuthPool::General).await
-    }
-}
-
-enum AuthPool {
-    General,
-    SendPreflight,
-}
-
-impl Auth {
-    async fn resolve(
-        parts: &mut Parts,
-        state: &AppState,
-        pool: AuthPool,
-    ) -> Result<Self, ApiError> {
-        let token_hash = credential_hash(&parts.headers, state.cookie_secure)?;
-        let Path(params) =
-            Path::<std::collections::HashMap<String, String>>::from_request_parts(parts, state)
-                .await
-                .map_err(|_| ApiError::bad_request())?;
-        let organization: Uuid = params
-            .get("org")
-            .ok_or_else(ApiError::bad_request)?
-            .parse()
-            .map_err(|_| ApiError::bad_request())?;
-        let lookup = async |tx: &mut sqlx::PgConnection| {
-            sqlx::query_as::<
-                _,
-                (
-                    Uuid,
-                    Option<Uuid>,
-                    Option<String>,
-                    Option<Role>,
-                    Option<String>,
-                    Option<i64>,
-                ),
-            >(
-                "SELECT s.account_id, u.id, u.name, u.role, o.name, u.membership_revision \
-             FROM account_sessions s LEFT JOIN users u ON u.account_id = s.account_id \
-             AND u.organization_id = $2 AND u.deactivated_at IS NULL \
-             LEFT JOIN organizations o ON o.organization_id = u.organization_id \
-             WHERE s.token_hash = $1 AND s.expires_at > now()",
-            )
-            .bind(&token_hash)
-            .bind(organization)
-            .fetch_optional(tx)
-            .await
-        };
-        let row = match pool {
-            AuthPool::General => {
-                crate::database::organization_read_only(&state.pool, organization, lookup).await
-            }
-            AuthPool::SendPreflight => {
-                crate::database::ScopedCheckout::acquire_send_preflight(&state.send_preflight_pool)
-                    .await
-                    .map_err(|error| match error {
-                        sqlx::Error::PoolTimedOut => ApiError(
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            "internal error",
-                            Some(ApiErrorDetail::SendPreflightPoolTimedOut),
-                        ),
-                        error => error.into(),
-                    })?
-                    .read_only(organization, lookup)
-                    .await
-            }
-        }?
-        .ok_or_else(ApiError::unauthorized)?;
-        let unavailable = ApiError::organization_unavailable;
-        let auth = Self {
-            identity: Identity {
-                organization: Organization {
-                    organization_id: organization,
-                    name: row.4.ok_or_else(unavailable)?,
-                    capabilities: OrganizationCapabilities::for_member(
-                        organization,
-                        row.3.ok_or_else(unavailable)?,
-                    ),
-                },
-                member: Member {
-                    id: row.1.ok_or_else(unavailable)?,
-                    name: row.2.ok_or_else(unavailable)?,
-                    role: row.3.ok_or_else(unavailable)?,
-                },
-            },
-            account_id: row.0,
-            membership_revision: row.5.ok_or_else(unavailable)?,
-            token_hash,
-        };
-        auth.require(Action::ReadOrganization)?;
-        Ok(auth)
-    }
-}
-
-/// Authenticate before reading the body, deferring only Organization loss so
-/// handlers can give input validation precedence over that authorization denial.
-pub struct DeferredOrganizationAuth(pub(crate) Option<Auth>);
-
-/// The send route uses the same deferred Organization check on its own pool.
-pub struct SendAuth(pub(crate) Option<Auth>);
-
-impl SendAuth {
-    pub(crate) async fn resolve(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
-        DeferredOrganizationAuth::from_auth_result(
-            Auth::resolve(parts, state, AuthPool::SendPreflight).await,
-        )
-        .map(|DeferredOrganizationAuth(auth)| Self(auth))
-    }
-}
-
-impl FromRequestParts<AppState> for DeferredOrganizationAuth {
-    type Rejection = ApiError;
-    async fn from_request_parts(
-        parts: &mut Parts,
-        state: &AppState,
-    ) -> Result<Self, Self::Rejection> {
-        Self::from_auth_result(Auth::from_request_parts(parts, state).await)
-    }
-}
-
-impl DeferredOrganizationAuth {
-    fn from_auth_result(result: Result<Auth, ApiError>) -> Result<Self, ApiError> {
-        match result {
-            Ok(auth) => Ok(Self(Some(auth))),
-            Err(error) if error.2 == Some(ApiErrorDetail::OrganizationUnavailable) => {
-                Ok(Self(None))
-            }
-            Err(error) => Err(error),
-        }
-    }
-}
-
-// Verify the Account Session even when the Organization path cannot be decoded.
-pub struct SessionFirstOrganizationAuth(pub(crate) Option<Auth>);
-
-impl FromRequestParts<AppState> for SessionFirstOrganizationAuth {
-    type Rejection = ApiError;
-
-    async fn from_request_parts(
-        parts: &mut Parts,
-        state: &AppState,
-    ) -> Result<Self, Self::Rejection> {
-        let auth = DeferredOrganizationAuth::from_request_parts(parts, state).await;
-        if matches!(&auth, Err(error) if error.0 == StatusCode::BAD_REQUEST) {
-            AccountAuth::from_request_parts(parts, state).await?;
-        }
-        auth.map(|DeferredOrganizationAuth(auth)| Self(auth))
-    }
-}
 
 // Owned here so Channel authorization can compose one query without owning Member SQL.
 // $1 is always the Organization. Reads never take Member row locks.
@@ -343,12 +135,6 @@ pub(crate) async fn set_member_active_for_test(
 ) {
     sqlx::query("UPDATE users SET deactivated_at=CASE WHEN $3 THEN NULL ELSE now() END WHERE organization_id=$1 AND id=$2")
         .bind(organization).bind(member).bind(active).execute(pool).await.unwrap();
-}
-
-impl Auth {
-    pub(crate) fn session_scope(&self) -> &[u8] {
-        &self.token_hash
-    }
 }
 
 #[cfg(test)]
@@ -755,12 +541,6 @@ mod tests {
                 json!({"error": "setup already completed"})
             );
         }
-    }
-}
-
-impl Auth {
-    pub(crate) fn session_hash(&self) -> Vec<u8> {
-        self.token_hash.clone()
     }
 }
 

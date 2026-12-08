@@ -189,15 +189,36 @@ function pinnedV43(): ReturnType<typeof loadManifest>['frozen'] {
   return doc.frozen;
 }
 
-test('v44 pins the Delete Search writer with v43 schema and run conditions', () => {
+function pinnedV44(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('./manifest-v44.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), 'ba5fc614e6916e41a0662e361274cdb2a6d4d1b026d1f0b4399c4b401a29edf4');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+test('v45 pins the Delete Search writer with v44 schema and run conditions', () => {
   const {version, sourceHashes, ...conditions} = loadManifest().frozen;
-  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV43();
-  assert.deepEqual([previousVersion, version], [43, 44]);
+  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV44();
+  assert.deepEqual([previousVersion, version], [44, 45]);
   assert.deepEqual(conditions, previousConditions);
   assert.deepEqual(sourceHashes.map(source => source.path), [...previousSources.map(source => source.path), deleteTermsSource].sort());
   const before = new Map(previousSources.map(source => [source.path, source.sha256]));
   assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
     ['load/search-engines/d3r/manifest.ts', sources.channels, sources.search, deleteTermsSource].sort());
+});
+
+test('v44 records the Session extractor split with v43 run conditions', () => {
+  const {version, date, sourceHashes, ...conditions} = pinnedV44();
+  const {version: previousVersion, date: previousDate, sourceHashes: previousSources, ...previousConditions} = pinnedV43();
+  assert.equal(version, previousVersion + 1);
+  assert.equal(date, previousDate);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path),
+    [...previousSources.map(source => source.path), sources.organizationAuth].sort());
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r/manifest.ts', 'load/search-engines/d3r/path.ts', sources.auth, sources.organizationAuth]);
 });
 
 test('v43 pins the Message Edit and Delete migration with the same run conditions', () => {
