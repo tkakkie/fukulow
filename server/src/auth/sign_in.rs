@@ -5,7 +5,6 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
@@ -15,8 +14,11 @@ use super::{
     AccountIdentity, Action, Actor, ApiError, ApiJson, ErrorBody, PASSWORD_WORKERS,
     PasswordWorkers, Resource, RetryAfterSeconds, authorization,
     credential::{clear_legacy_cookie, cookie},
-    email, fill_random,
+    email,
+    entropy::{generate_token, hash_token},
+    fill_random,
     identity::account_identity,
+    input::validate_current_password,
     password::check_password,
     session::SESSION_SECONDS,
 };
@@ -137,9 +139,7 @@ pub(super) async fn sign_in_with_entropy(
 ) -> Result<NativeSessionResponse, ApiError> {
     authorization::require(Actor::Anonymous, Action::Public, Resource::Global)?;
     let email = email(&input.email)?;
-    if input.password.is_empty() || input.password.len() > 1024 {
-        return Err(ApiError::bad_request());
-    }
+    validate_current_password(&input.password)?;
     let ip = state.sign_in_throttle.client_ip(peer, &headers);
     let mut attempt = state
         .sign_in_throttle
@@ -164,11 +164,8 @@ pub(super) async fn sign_in_with_entropy(
             return Err(ApiError::unauthorized());
         }
         let user_id = user_id.ok_or_else(ApiError::unauthorized)?;
-        let mut random = [0u8; 32];
-        entropy(&mut random)?;
-        let secret: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
-        let token = secret;
-        let token_hash = Sha256::digest(token.as_bytes()).to_vec();
+        let token = generate_token(entropy)?;
+        let token_hash = hash_token(&token);
         sqlx::query("INSERT INTO account_sessions (token_hash, account_id) VALUES ($1, $2)")
             .bind(&token_hash)
             .bind(user_id)
