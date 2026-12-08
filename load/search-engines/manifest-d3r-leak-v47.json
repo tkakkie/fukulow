@@ -1,5 +1,5 @@
 {
-  "sha256": "c5d19b51eb628021647d60176aa48dabe116fc3a0ac5b81fc156d5750042206b",
+  "sha256": "c3612bd8340a01839ba349001ca7d8c578f55cac88a5b112058f2ef6da8e830a",
   "frozen": {
     "version": 47,
     "schemaCommit": "66e6e266477b1a860358b1d735ad271e7d4f6489",
@@ -303,7 +303,7 @@
       },
       {
         "path": "load/search-engines/d3r/path.ts",
-        "sha256": "30cd59390d5fd05c5c790d80c37959aa48a03a484f0174c8ab22d56f54716518"
+        "sha256": "22d276a7170069f09a3f3bdb41a16e98d7abec126c7ac3327d1c21326b1b8b6f"
       },
       {
         "path": "load/search-engines/d3r/rls.ts",
@@ -587,11 +587,19 @@
       },
       {
         "path": "server/src/auth.rs",
-        "sha256": "ec1bc50ee98bff8852099fcdf09e106e3a3b9a91babc5ec2df9147ec56ad606e"
+        "sha256": "c520e4daa6cc2dcfd7d216af34f685b264ab76cf72bbe6c08e08a13bd87e27a8"
       },
       {
         "path": "server/src/auth/authorization.rs",
         "sha256": "d5538146973a73671e06ffead4cc4a8e1454713d088efa0b6e7cba87c6e54323"
+      },
+      {
+        "path": "server/src/auth/credential.rs",
+        "sha256": "1bccb6a753c516bad7bfb0bdd7796fc0710ee66524b01c0b22cca8f6c706f059"
+      },
+      {
+        "path": "server/src/auth/error.rs",
+        "sha256": "64c02c3adf9f3b8893acf39cbeb6beb658861d5d569dd0aac83164dae29558be"
       },
       {
         "path": "server/src/channels.rs",

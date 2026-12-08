@@ -165,12 +165,20 @@ function pinnedV40(): ReturnType<typeof loadManifest>['frozen'] {
   return doc.frozen;
 }
 
+function pinnedV41(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('./manifest-v41.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '5b8e5f91239ba91802bc68f4b77069812077cf8cfd8f0acbde31f73f636e92a8');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
 test('v42 pins the Message Edit and Delete migration with the same run conditions', () => {
   const {version, date, migrations, sourceHashes, ...conditions} = loadManifest().frozen;
   const {date: previousDate, migrations: previousMigrations, sourceHashes: previousSources,
-    version: previousVersion, ...previousConditions} = pinnedV40();
-  assert.deepEqual([previousVersion, version], [40, 42]);
-  assert.deepEqual([previousDate, date], ['2026-12-07', '2026-12-08']);
+    version: previousVersion, ...previousConditions} = pinnedV41();
+  assert.deepEqual([previousVersion, version], [41, 42]);
+  assert.deepEqual([previousDate, date], ['2026-12-08', '2026-12-08']);
   assert.deepEqual(conditions, previousConditions);
   const migration = 'server/migrations/202612080001_message_edit_delete.sql';
   assert.deepEqual(migrations, [...previousMigrations, migration].sort());
@@ -179,6 +187,20 @@ test('v42 pins the Message Edit and Delete migration with the same run condition
   assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
     ['.gitattributes', 'deploy/db-grants.sql', 'load/search-engines/d3r/manifest.ts',
       'load/search-engines/manifest.ts', 'load/search-engines/summarize.ts', migration, sources.search]);
+});
+
+test('v41 records the auth split with v40 run conditions', () => {
+  const {version, date, sourceHashes, ...conditions} = pinnedV41();
+  const {version: previousVersion, date: previousDate, sourceHashes: previousSources, ...previousConditions} = pinnedV40();
+  assert.equal(version, previousVersion + 1);
+  assert.deepEqual([previousDate, date], ['2026-12-07', '2026-12-08']);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path),
+    [...previousSources.map(source => source.path), sources.authCredential, sources.authError].sort());
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r/manifest.ts', 'load/search-engines/d3r/path.ts', sources.auth,
+      sources.authCredential, sources.authError]);
 });
 
 test('v40 records the index drop and Edit statement with v39 run conditions', () => {
