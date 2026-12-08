@@ -34,3 +34,6 @@ pub async fn organization_me(auth: Auth) -> Result<Response, ApiError> {
     auth.require(Action::ReadOrganization)?;
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(auth.identity)).into_response())
 }
+
+#[cfg(test)]
+mod tests;

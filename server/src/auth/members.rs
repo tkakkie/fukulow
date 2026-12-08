@@ -7,6 +7,8 @@ use super::{
 };
 
 #[cfg(test)]
+pub(crate) mod test_support;
+#[cfg(test)]
 mod tests;
 
 #[derive(Serialize, Deserialize, ToSchema)]
