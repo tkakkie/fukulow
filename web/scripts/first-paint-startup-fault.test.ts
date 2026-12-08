@@ -92,6 +92,41 @@ it('leaves the legacy measurement and report branch selected when unset', () => 
   expect(startupCaptureConfig({ FIRST_PAINT_SCENARIO: 'switch-back' })).toBeUndefined()
 })
 
+it('holds only Timeline body bytes for #1487 and restores identical default proxy treatment', async () => {
+  const test = await fixture('none')
+  try {
+    const timeline = '/api/v1/orgs/a/initial-timeline?channel_id=b'
+    const list = '/api/v1/orgs/a/startup?timeline=false'
+    const untreated = async () => {
+      const nav = test.proxy.beginNavigation()
+      const response = await test.fetch(timeline)
+      const evidence = nav.end()
+      expect(evidence.injections).toEqual([])
+      expect(evidence.transportErrors).toEqual([])
+      return { body: response.text(), status: response.status, requests: evidence.proxyRequests.map(({ path, outcome }) => ({ path, outcome })) }
+    }
+    const before = await untreated()
+    const nav = test.proxy.beginNavigation('list-first')
+    const stream = test.open(timeline)
+    const headers = once(stream, 'response')
+    const body = once(stream, 'data')
+    const ended = once(stream, 'end')
+    stream.end()
+    await headers
+    expect(await (await test.fetch(list)).text()).toBe('upstream')
+    expect((await body)[0].toString()).toBe(before.body)
+    await ended
+    const evidence = nav.end()
+    expect(evidence.injections).toMatchObject([{ fault: { kind: 'delay', ms: 300 }, bodyOnly: true, outcome: 'applied' }])
+    const [t, l] = evidence.proxyRequests
+    expect(t.headersAt!).toBeLessThan(t.bodyEndAt!)
+    expect(l.bodyEndAt!).toBeLessThan(t.bodyEndAt!)
+    expect(await untreated()).toEqual(before)
+  } finally {
+    await test.close()
+  }
+})
+
 it.each(['delay:-5', 'delay:1.2', 'delay:99999999999', 'status:404', 'abort', ''])('rejects %j', (fault) => {
   expect(() => parseStartupFault(fault)).toThrow('FIRST_PAINT_STARTUP_FAULT')
 })

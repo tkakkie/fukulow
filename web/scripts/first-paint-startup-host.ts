@@ -32,13 +32,13 @@ function claimHeld() {
   }
 }
 
-function containerFailures(duringCell: boolean, linux: boolean) {
-  const [key, value] = STARTUP_WORKLOAD_LABEL.split('=')
+function containerFailures(duringCell: boolean, linux: boolean, projects: readonly string[], workloadLabel: string) {
+  const [key, value] = workloadLabel.split('=')
   const rows = command('docker', ['ps', '--format', `{{.ID}} {{.Label "com.docker.compose.project"}} {{.Label "com.docker.compose.service"}} {{.Label "${key}"}}`])
   const own = (row: string) => {
     const [id, project, service, label, ...extra] = row.split(' ')
     if (linux && (!/^[a-f0-9]{12,64}$/.test(id) || extra.length)) return false
-    return Object.values(STARTUP_PROJECTS).includes(project) && STARTUP_SERVICES.includes(service) && label === value
+    return projects.includes(project) && STARTUP_SERVICES.includes(service) && label === value
   }
   return rows.split('\n').some((row) => row && !(duringCell && own(row))) ? ['Foreign container running'] : []
 }
@@ -64,7 +64,7 @@ function linuxChecks(failures: string[]) {
   )
 }
 
-export async function startupHostGuard(path: string) {
+export async function startupHostGuard(path: string, scope?: { projects: () => readonly string[]; workloadLabel: string }) {
   const platform = process.platform
   if (platform !== 'darwin' && platform !== 'linux') throw new Error('The #1367 matrix requires macOS or Linux')
   if ((platform === 'linux') !== (path === 'linux')) throw new Error('Linux requires hostGuard "linux", macOS requires a host guard path')
@@ -79,7 +79,8 @@ export async function startupHostGuard(path: string) {
       const failures = claimHeld() ? [] : [`${launcher} HOST-BUSY claim lost`]
       try {
         checks(failures)
-        failures.push(...containerFailures(duringCell, platform === 'linux'))
+        failures.push(...containerFailures(duringCell, platform === 'linux', scope?.projects() ?? Object.values(STARTUP_PROJECTS),
+          scope?.workloadLabel ?? STARTUP_WORKLOAD_LABEL))
       } catch (error) {
         failures.push(`Host guard check failed: ${String(error)}`)
       }

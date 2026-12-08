@@ -1,4 +1,4 @@
-import { isInitialTimelineRequest, isListRequest } from './first-paint-startup-fault.ts'
+import { isChannelsRead, isInitialTimelineRequest, isListRequest } from './first-paint-startup-fault.ts'
 import { isStagedArm, type StartupArm } from './first-paint-startup-plan.ts'
 import type { TimelineMark, TimelineTag } from './first-paint-startup-timeline-evidence.ts'
 
@@ -26,8 +26,7 @@ export type ObservedRead = {
   failure?: string | null
 }
 
-export const isChannelsRead = (path: string) =>
-  /^\/api\/v1\/orgs\/[^/]+\/channels(?:\?|$)/.test(path) && new URL(path, 'https://localhost').searchParams.get('archived') !== 'true'
+export { isChannelsRead }
 
 export function listAndTimelineRead(path: string, method: string) {
   return method === 'GET' &&
