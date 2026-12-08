@@ -417,6 +417,14 @@ async fn delete_rechecks_membership_revision_and_deactivation_after_preflight(po
         let op = intent(&target);
         let id = uuid(&target["id"]);
         let gate = history::pause_delete_preflight(uuid(&op["operation_id"]));
+        let delivery = &f.state.message_delivery;
+        delivery.flush().await;
+        let mut reader = delivery.queue(f.org, (f.actor, 0), 16);
+        reader.subscribe(f.channel);
+        let activity = &delivery.channel_access.activity;
+        activity.drained().await;
+        let observer = activity
+            .register(&crate::channels::tests::extract_auth(f.state.clone(), &f.token).await);
         let writer = {
             let (app, token, channel, op) = (f.app.clone(), token.clone(), f.channel, op.clone());
             tokio::spawn(async move { delete(&app, &token, channel, id, op).await })
@@ -435,6 +443,20 @@ async fn delete_rechecks_membership_revision_and_deactivation_after_preflight(po
         )
         .await;
         assert_eq!(f.snapshot().await, before);
+        delivery.flush().await;
+        assert!(
+            matches!(
+                reader.events.try_recv(),
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+            ),
+            "expected a quiet live queue after denied Delete"
+        );
+        activity.drained().await;
+        tokio::select! {
+            biased;
+            _ = observer.next() => panic!("denied Delete produced activity"),
+            _ = std::future::ready(()) => {}
+        }
         if deactivate {
             scoped_denial(
                 &f,
@@ -448,7 +470,12 @@ async fn delete_rechecks_membership_revision_and_deactivation_after_preflight(po
             .await;
             set_deactivated(&f, actor, false).await;
         }
-        deleted(delete(&f.app, &token, f.channel, id, op).await).await;
+        let accepted = deleted(delete(&f.app, &token, f.channel, id, op).await).await;
+        delivery.flush().await;
+        assert_eq!(
+            reader.events.try_recv().unwrap().seq,
+            accepted.outcome_version
+        );
     }
 }
 

@@ -5,7 +5,7 @@ mod denials;
 mod open_grants;
 mod races;
 
-async fn open(f: &Fixture, peer: Uuid) -> Uuid {
+pub(super) async fn open(f: &Fixture, peer: Uuid) -> Uuid {
     let r = request(
         &f.app,
         "POST",
