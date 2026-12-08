@@ -12,6 +12,8 @@ use std::{
 };
 use tower::ServiceExt;
 
+mod password_failures;
+
 fn request(path: &str, email: &str, password: &str) -> Request {
     Request::post(path)
         .extension(ConnectInfo(

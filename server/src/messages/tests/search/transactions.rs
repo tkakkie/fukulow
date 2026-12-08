@@ -1,7 +1,7 @@
 use super::*;
 use crate::messages::{commit::pause_commit, tests::history::pause_reply_parent};
 
-async fn creation_counts(f: &Fixture) -> (i64, i64, i64) {
+pub(super) async fn creation_counts(f: &Fixture) -> (i64, i64, i64) {
     sqlx::query_as(
         "SELECT
             (SELECT count(*) FROM messages WHERE organization_id=$1 AND channel_id=$2),

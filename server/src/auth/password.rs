@@ -13,6 +13,8 @@ pub(crate) struct PasswordWorkers {
     pub(super) waiting: Semaphore,
     #[cfg(test)]
     pub(super) on_start: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    #[cfg(test)]
+    pub(super) fail_hash_allocation: std::sync::atomic::AtomicBool,
 }
 
 pub(super) struct PasswordPermit {
@@ -35,6 +37,8 @@ impl PasswordWorkers {
             waiting: Semaphore::const_new(PASSWORD_QUEUE_CAP),
             #[cfg(test)]
             on_start: std::sync::Mutex::new(None),
+            #[cfg(test)]
+            fail_hash_allocation: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -79,7 +83,12 @@ pub(super) async fn hash_password(
     let permit = workers.acquire().await?;
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        hash_password_sync_with_entropy(password.as_bytes(), |bytes| entropy.fill(bytes))
+        hash_password_sync_with_entropy(
+            password.as_bytes(),
+            |bytes| entropy.fill(bytes),
+            #[cfg(test)]
+            workers,
+        )
     })
     .await
     .map_err(|_| ApiError::internal())?
@@ -135,7 +144,9 @@ async fn verify_and_hash(
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
         #[cfg(test)]
-        if let Some(on_start) = _permit.workers.on_start.lock().unwrap().take() {
+        let on_start = _permit.workers.on_start.lock().unwrap().take();
+        #[cfg(test)]
+        if let Some(on_start) = on_start {
             on_start();
         }
         let valid = match stored {
@@ -146,7 +157,12 @@ async fn verify_and_hash(
             }
             None => {
                 // Unknown organization/email spends the same password work.
-                hash_password_sync(password.as_bytes(), &entropy)?;
+                hash_password_sync(
+                    password.as_bytes(),
+                    &entropy,
+                    #[cfg(test)]
+                    _permit.workers,
+                )?;
                 false
             }
         };
@@ -158,7 +174,14 @@ async fn verify_and_hash(
         }
         let hash = if valid {
             new_password
-                .map(|password| hash_password_sync(password.as_bytes(), &entropy))
+                .map(|password| {
+                    hash_password_sync(
+                        password.as_bytes(),
+                        &entropy,
+                        #[cfg(test)]
+                        _permit.workers,
+                    )
+                })
                 .transpose()?
         } else {
             None
@@ -169,21 +192,41 @@ async fn verify_and_hash(
     .map_err(|_| ApiError::internal())?
 }
 
-fn hash_password_sync(password: &[u8], entropy: &Entropy) -> Result<String, ApiError> {
+fn hash_password_sync(
+    password: &[u8],
+    entropy: &Entropy,
+    #[cfg(test)] workers: &PasswordWorkers,
+) -> Result<String, ApiError> {
     #[cfg(test)]
     tests::record_hash(password);
-    hash_password_sync_with_entropy(password, |bytes| entropy.fill(bytes))
+    hash_password_sync_with_entropy(
+        password,
+        |bytes| entropy.fill(bytes),
+        #[cfg(test)]
+        workers,
+    )
 }
 
 fn hash_password_sync_with_entropy(
     password: &[u8],
     entropy: impl FnOnce(&mut [u8]) -> Result<(), ApiError>,
+    #[cfg(test)] workers: &PasswordWorkers,
 ) -> Result<String, ApiError> {
     let mut salt = [0u8; 16];
     entropy(&mut salt)?;
-    password_hasher()
-        .hash_password_with_salt(password, &salt)
-        .map(|hash| hash.to_string())
+    #[cfg(not(test))]
+    let hash = password_hasher().hash_password_with_salt(password, &salt);
+    // Argon2 can return OutOfMemory allocating its blocks even with valid inputs.
+    #[cfg(test)]
+    let hash = if workers
+        .fail_hash_allocation
+        .swap(false, std::sync::atomic::Ordering::Relaxed)
+    {
+        Err(argon2::Error::OutOfMemory.into())
+    } else {
+        password_hasher().hash_password_with_salt(password, &salt)
+    };
+    hash.map(|hash| hash.to_string())
         .map_err(|_| ApiError::internal())
 }
 
@@ -395,12 +438,16 @@ mod tests {
     fn password_salt_entropy_success_encodes_every_byte_once() {
         let mut calls = 0;
         let password = b"correct horse battery staple";
-        let hash = hash_password_sync_with_entropy(password, |bytes| {
-            calls += 1;
-            assert_eq!(bytes.len(), 16);
-            bytes.copy_from_slice(b"0123456789abcdef");
-            Ok(())
-        })
+        let hash = hash_password_sync_with_entropy(
+            password,
+            |bytes| {
+                calls += 1;
+                assert_eq!(bytes.len(), 16);
+                bytes.copy_from_slice(b"0123456789abcdef");
+                Ok(())
+            },
+            &super::super::PASSWORD_WORKERS,
+        )
         .unwrap();
         assert_eq!(calls, 1);
         // Independent pre-migration argon2 0.5.3 fixture, also used by the HTTP test.

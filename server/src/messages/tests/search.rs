@@ -7,6 +7,7 @@ use axum::Extension;
 
 mod bounded_merge;
 mod concurrency;
+mod cursor_failure;
 mod denials;
 mod driving_term;
 mod edit_terms;
