@@ -53,6 +53,8 @@ test('validity requires every window, finite values, D0 throughput and bounded r
   assert.throws(() => compare(windows.toReversed(), false), /out-of-order/);
   assert.doesNotThrow(() => checkWindow({...baseline, acceptedInWindow: offered * 0.99, rowsPerSend: 297 * 1.1}));
   assert.doesNotThrow(() => checkWindow({...baseline, amortizedWal: 99.99}));
+  assert.doesNotThrow(() => checkWindow({...baseline, accepted: offered + 1}));
+  assert.throws(() => checkWindow({...baseline, accepted: offered + 2}), /invalid window metrics/);
   assert.throws(() => checkWindow({...baseline, acceptedInWindow: offered * 0.99 - 1}), /D0/);
   assert.throws(() => checkWindow({...baseline, acceptedInWindow: offered + 1}), /invalid window metrics/);
   assert.throws(() => checkWindow({...baseline, rowsPerSend: 267}), /rows per Send/);

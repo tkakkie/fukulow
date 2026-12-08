@@ -17,8 +17,9 @@ export function checkWindow(row: Result, duration = seconds[row.rate] as number)
     'closingWal', 'io', 'cpu', 'duty', 'tail'] as const)
     assert.ok(Number.isFinite(row[key]) && row[key] >= 0, `unreadable ${key}`);
   const offered = row.rate * duration;
+  // The k6 executor can schedule one extra iteration at the duration boundary.
   assert.ok(Number.isSafeInteger(row.accepted) && Number.isSafeInteger(row.acceptedInWindow) && Number.isSafeInteger(row.dropped) &&
-    row.accepted > 0 && row.acceptedInWindow <= row.accepted && row.accepted + row.dropped <= offered &&
+    row.accepted > 0 && row.acceptedInWindow <= row.accepted && row.accepted + row.dropped <= offered + 1 &&
     row.p50 <= row.p95 && row.p95 <= row.p99 && row.wal > 0 && row.amortizedWal > 0 &&
     row.io > 0 && row.cpu > 0 && row.duty <= 1 && Array.isArray(row.indexScans) &&
     row.indexScans.every(value => Number.isSafeInteger(value) && value >= 0), 'invalid window metrics');

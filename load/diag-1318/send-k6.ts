@@ -5,7 +5,7 @@ import type { Options } from 'k6/options';
 import { httpOutcome, publish, uuid } from '../seed.ts';
 
 const input = JSON.parse(open('/inputs/send.json')) as {organization: string; channels: string[]; rate: number; seconds: number};
-const bodies = new SharedArray<string>('Phase A W1 bodies', () => JSON.parse(open('/inputs/bodies.json')));
+const bodies = new SharedArray<string>('Phase A W1 bodies', () => JSON.parse(open('/bodies.json')));
 const attempts = new Counter('stage_w_attempted'), accepted = new Counter('stage_w_accepted');
 const inWindow = new Counter('stage_w_accepted_in_window');
 const latency = new Trend('stage_w_ack_ms', true);

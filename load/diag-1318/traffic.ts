@@ -18,8 +18,10 @@ export function parseTraffic(stdout: string, offered: number) {
   const attempted = count(row.attempted, 'attempts'), accepted = count(row.accepted, 'ACKs');
   const acceptedInWindow = count(row.acceptedInWindow, 'in-window ACKs');
   assert.equal(count(row.iterations, 'k6 completed iterations'), attempted, 'unsettled Send iterations');
-  const dropped = row.dropped === undefined && attempted === offered ? offered - attempted : count(row.dropped, 'k6 drops');
-  assert.equal(attempted + dropped, offered, 'k6 offered count mismatch');
+  const dropped = row.dropped === undefined ? 0 : count(row.dropped, 'k6 drops');
+  const scheduled = attempted + dropped;
+  // k6 can schedule one more iteration at the duration boundary.
+  assert.ok(scheduled === offered || scheduled === offered + 1, 'k6 attempts and drops do not match offered count');
   assert.ok(accepted > 0 && acceptedInWindow <= accepted && accepted <= attempted && row.ackCount === accepted, 'incomplete ACKs');
   const {p50, p95, p99} = row;
   assert.ok([p50, p95, p99].every(ms => Number.isFinite(ms) && ms >= 0) && p50 <= p95 && p95 <= p99, 'unreadable ACK quantiles');
@@ -37,7 +39,7 @@ export async function prepareTraffic(resources: ReturnType<typeof ownership>, ne
   const port = '6565';
   const id = await resources.create('container', ['--pull', 'never', '--network', network, ...containerCpuArgs('client'),
     '--mount', `type=bind,source=${root},target=/work,readonly`, '--mount', `type=bind,source=${dir},target=/inputs,readonly`,
-    '--mount', `type=bind,source=${bodies},target=/inputs/bodies.json,readonly`,
+    '--mount', `type=bind,source=${bodies},target=/bodies.json,readonly`,
     '--user', `${process.getuid!()}:${process.getgid!()}`, '-e', `STAGE_W_TOKEN=${token}`, '-p', `${address}::${port}`, '--entrypoint', '/bin/sh',
     k6Image, '-c', 'while [ ! -f /inputs/start ]; do sleep 0.05; done; exec k6 "$@"', 'k6',
     'run', '--paused', '--address', `0.0.0.0:${port}`, '--quiet', '--log-format', 'raw', '--log-output', 'stdout',

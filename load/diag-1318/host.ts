@@ -38,7 +38,8 @@ export function startHost(output: string) {
       checkClaim();
       assert.deepEqual(ubuntuHostProblems(localHost(output)), []);
       assert.equal(hostPlacement().problem, undefined);
-      checkIdle(allowed, idle, loadavg()[2], command('ps', ['-Ao', 'pid=,command=']), docker('ps', '--no-trunc', '-q'), process.pid);
+      const containerPids = allowed.length ? docker('inspect', '--format', '{{.State.Pid}}', ...allowed).split('\n') : [];
+      checkIdle(allowed, idle, loadavg()[2], command('ps', ['-Ao', 'pid=,command=']), docker('ps', '--no-trunc', '-q'), process.pid, containerPids);
     },
     verify(id: string, role: 'server' | 'client') {
       verifyContainer(id, role, placement => writeFileSync(join(output, `placement-${id}.json`), JSON.stringify(placement)));
@@ -54,8 +55,8 @@ export function localDocker(env: NodeJS.ProcessEnv = process.env, run = docker) 
   assert.match(endpoint, /^unix:\/\/\//, 'Stage W requires a local Docker socket');
 }
 
-export function checkIdle(allowed: string[], idle: boolean, load15: number, ps: string, containers: string, pid: number) {
+export function checkIdle(allowed: string[], idle: boolean, load15: number, ps: string, containers: string, pid: number, containerPids: string[] = []) {
   assert.ok(!idle || load15 < maxLoad15, 'host load average above launcher limit');
-  assert.deepEqual(workers(ps, pid), [], 'other workers are running');
+  assert.deepEqual(workers(ps, pid).filter(line => !containerPids.includes(line.split(/\s+/, 1)[0])), [], 'other workers are running');
   assert.ok(containers.split('\n').filter(Boolean).every(id => allowed.includes(id)), 'other containers are running');
 }
