@@ -235,6 +235,39 @@ async fn repair_rereads_an_edit_between_insert_batches(pool: PgPool) {
 }
 
 #[fukulow_test::test]
+async fn repair_rechecks_a_shared_term_when_edits_restore_the_body(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    let original: String = "ab"
+        .chars()
+        .chain((0x20000..0x20000 + 2_400).filter_map(char::from_u32))
+        .collect();
+    let mut edited = original.clone();
+    edited.pop().unwrap();
+    edited.push('Ω');
+    let message = f.post(f.channel, &original).await;
+    f.remove(&message, "ab").await;
+
+    let gate = AFTER_INSERT_BATCH.register(id(&message));
+    let task = tokio::spawn({
+        let pool = f.pools.app.clone();
+        let org = f.org;
+        async move { fixed(&pool, org).await }
+    });
+    gate.entered().await;
+    // Damage a key the first batch already repaired. Both Edits leave it missing.
+    f.remove(&message, "ab").await;
+    let response = f.edit_response(&message, &edited).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let edited_message = &body(response).await["message"];
+    assert_eq!(f.edit(edited_message, &original).await, StatusCode::OK);
+    assert!(!f.rows().await.iter().any(|row| row.2 == "ab"));
+    gate.release();
+
+    assert_eq!(task.await.unwrap().inserted, 2);
+    assert!(f.rows().await.iter().any(|row| row.2 == "ab"));
+}
+
+#[fukulow_test::test]
 async fn verify_keeps_damage_behind_lookup_and_message_positions(pool: PgPool) {
     let f = Fixture::new(pool).await;
     let edit = f.post(f.channel, "abcd").await;

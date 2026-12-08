@@ -64,7 +64,7 @@ pub(super) async fn insert(
         let Some(body) = current.live_body()? else {
             return Ok(());
         };
-        plan.refresh(body)?;
+        plan.refresh(current.version, body)?;
         let Some(terms) = plan.terms.as_ref() else {
             return Err(Failure::InvalidBody);
         };
@@ -85,6 +85,7 @@ pub(super) async fn insert(
 
 #[derive(Default)]
 struct InsertPlan {
+    version: Option<i64>,
     body: Option<String>,
     terms: Option<Terms>,
     offset: usize,
@@ -92,15 +93,16 @@ struct InsertPlan {
 }
 
 impl InsertPlan {
-    fn refresh(&mut self, locked_body: &str) -> Result<(), Failure> {
-        if self.body.as_deref() != Some(locked_body) {
-            // A changed set invalidates offsets. Bound retries under sustained
-            // edits while keeping every already committed batch.
+    fn refresh(&mut self, locked_version: i64, locked_body: &str) -> Result<(), Failure> {
+        if self.version != Some(locked_version) || self.body.as_deref() != Some(locked_body) {
+            // Edits can restore the same body between batches. Also check the
+            // body in case damaged data changed without a version increment.
             if self.versions == 4 {
                 return Err(Failure::BodyKeepsChanging);
             }
             let normalized = normalize(locked_body, || false).ok_or(Failure::InvalidBody)?;
             self.terms = Some(expected(normalized)?);
+            self.version = Some(locked_version);
             self.body = Some(locked_body.to_owned());
             self.offset = 0;
             self.versions += 1;

@@ -29,7 +29,14 @@ Host-side examples: [nginx](../../deploy/external-nginx.conf), [Traefik](../../d
 
 ### Search term maintenance
 
-Run `fukulow-server search-terms verify|repair <organization UUID>` with the `fukulow_app` `DATABASE_URL` or via `docker compose exec -T app`. Traffic may continue. Verify is read-only. Repair re-verifies. Rerun if interrupted. Exit 0 clean, 1 mismatch, 2 incomplete/error. Counts cover completed checks. Wrong timestamps are extra. Each pass shows failure totals and ≤20 IDs with reasons. `log_min_duration_statement` can log terms.
+Set `ORG` to the Organization UUID. Both use the app's `fukulow_app` `DATABASE_URL`. For standalone, omit the Compose prefix.
+
+```sh
+docker compose exec -T app fukulow-server search-terms verify "$ORG"
+docker compose exec -T app fukulow-server search-terms repair "$ORG"
+```
+
+Traffic may continue. Verify is read-only. Repair re-verifies. Rerun if interrupted. Exit 0 clean, 1 mismatch, 2 incomplete/error. Counts cover completed checks. Wrong timestamps count as extra. Each pass shows failure totals and ≤20 IDs with reasons. `log_min_duration_statement` can log terms.
 
 ### Create replay cutover (#620)
 
@@ -49,12 +56,7 @@ Keep writers stopped. With the matching release run `docker compose run --rm --n
 To leave bundled: stop writers, back up, restore externally, stop the bundled DB as configured; keep its volume. Upgrade or rotation: back up and drill, pull the release, stop writers, rerun step 3 (rotation: new `POSTGRES_APP_PASSWORD`, matching URL), then step 4's `up`.
 
 ## Deployment (#194 C)
-- `FUKULOW_SEARCH_ENGINE` is the search switch (`disabled` in Compose; `d3r` via `services.app.environment` for dev/test pending #689). Stack the applicable Compose overlays.
-
-| Proxy | Bundled PostgreSQL | External PostgreSQL |
-|---|---|---|
-| `caddy`, `nginx`, `none` | `disabled` or `d3r` | `disabled` or `d3r` |
-
+- All Compose proxy/DB combinations support `FUKULOW_SEARCH_ENGINE=disabled` (default) or `d3r` (dev/test via `services.app.environment` pending #689). Stack applicable overlays.
 - UID/GID 10001 runs the root-owned binary. Pin base and deployment/load images by tag and registry-verified multi-platform SHA-256. Review and check weekly Dockerfile/Compose Dependabot updates.
 - App/migrate use read-only roots, no writable mounts/tmpfs, drop ALL capabilities and forbid new privileges in deployment/load, on fresh installs and upgrades. DB/proxy keep separate state. [Invariants](../invariants/deployment.md)
 - App and bundled proxies send COOP `same-origin` and the same empty `Permissions-Policy` allowlists on successes, 404s and upstream errors. Unlisted features keep browser defaults (no wildcard); editing/paste works. Proxies replace app copies via Caddy’s shared normal/error policy and nginx’s http-scope `add_header ... always` without child overrides.

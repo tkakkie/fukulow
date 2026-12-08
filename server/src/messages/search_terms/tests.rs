@@ -7,7 +7,7 @@ use crate::{
     },
     test_support::{Gates, TestPools},
 };
-use axum::{Router, http::StatusCode};
+use axum::{Router, http::StatusCode, response::Response};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
@@ -68,6 +68,10 @@ impl Fixture {
     }
 
     async fn edit(&self, msg: &Value, text: &str) -> StatusCode {
+        self.edit_response(msg, text).await.status()
+    }
+
+    async fn edit_response(&self, msg: &Value, text: &str) -> Response {
         request(
             &self.app,
             "POST",
@@ -80,7 +84,6 @@ impl Fixture {
             json!({"operation_id":Uuid::new_v4(),"expected_version":msg["version"],"body":text}),
         )
         .await
-        .status()
     }
 
     async fn delete(&self, msg: &Value) -> StatusCode {
