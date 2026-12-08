@@ -253,6 +253,16 @@ impl SendLimiter {
     pub(crate) fn buckets(&self) -> usize {
         self.lock().buckets.len()
     }
+
+    #[cfg(test)]
+    pub(super) fn remaining(&self, sender: Sender) -> u64 {
+        self.lock().buckets.remaining(
+            sender,
+            self.now(),
+            self.limit.burst,
+            self.limit.refill_per_second,
+        )
+    }
 }
 
 /// The request that executes a send for its key.

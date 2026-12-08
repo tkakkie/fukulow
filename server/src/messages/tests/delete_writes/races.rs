@@ -24,6 +24,25 @@ async fn barrier(pool: &PgPool) {
 }
 
 #[fukulow_test::test]
+async fn delete_prepares_terms_before_taking_a_global_writer_permit(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    let target = f.root().await;
+    let work = &f.state.message_delivery;
+    work.flush().await;
+    let admission = work.admission();
+    let all_permits = admission.available_permits();
+    let op = intent(&target);
+    let extraction =
+        crate::messages::send::preparation::pause_preparation(uuid(&op["operation_id"]));
+    let deletion = spawn_delete(&f.app, &f.token, f.channel, &target, op);
+    extraction.entered().await;
+    let available_while_extracting = admission.available_permits();
+    extraction.release();
+    deleted(deletion.await.unwrap()).await;
+    assert_eq!(available_while_extracting, all_permits);
+}
+
+#[fukulow_test::test]
 async fn delete_in_flight_same_operation_returns_committed_outcome_after_receipt_miss(
     pool: PgPool,
 ) {
@@ -32,15 +51,29 @@ async fn delete_in_flight_same_operation_returns_committed_outcome_after_receipt
     let op = intent(&target);
     let key = uuid(&op["operation_id"]);
     let commit = pause_commit(key);
+    let sender = (f.org, f.actor);
+    let limit = f.state.message_delivery.send_limiter.enforce();
+    let initial = limit.remaining(sender);
     let first = spawn_delete(&f.app, &f.token, f.channel, &target, op.clone());
     commit.entered().await;
+    assert_eq!(limit.remaining(sender), initial - 1);
     let before_commit = history::pause_delete_preflight(key);
     // A second process has independent admission, but shares the database gates.
-    let second_app = enabled(AppState::for_test(f.pool.clone()).await);
-    let second = spawn_delete(&second_app, &f.token, f.channel, &target, op);
+    let mut second_state = AppState::for_test(f.pool.clone()).await;
+    second_state.message_delivery.send_limiter = limit.clone();
+    let second_app = enabled(second_state);
+    let second = spawn_delete(&second_app, &f.token, f.channel, &target, op.clone());
     before_commit.entered().await;
     before_commit.release();
     barrier(&f.pool).await;
+    assert_eq!(limit.remaining(sender), initial - 2);
+    while limit.charge(sender).is_ok() {}
+    error(
+        f.delete(&target, &op).await,
+        StatusCode::TOO_MANY_REQUESTS,
+        "send_rate_limited",
+    )
+    .await;
     commit.release();
     let first = deleted(first.await.unwrap()).await;
     let second = deleted(second.await.unwrap()).await;
@@ -174,11 +207,15 @@ async fn reply_to_deleted_parent_pays_before_and_after_barrier_while_prior_reply
         } else {
             key
         });
-        let send_app = if delete_first {
-            router(&f.pool).await
+        let send_state = if delete_first {
+            AppState::for_test(f.pool.clone()).await
         } else {
-            f.app.clone()
+            f.state.clone()
         };
+        let send_app = enabled(send_state.clone());
+        let send_limit = send_state.message_delivery.send_limiter.enforce();
+        let sender = (f.org, f.actor);
+        let initial = send_limit.remaining(sender);
         let delete_app = if delete_first {
             f.app.clone()
         } else {
@@ -207,6 +244,7 @@ async fn reply_to_deleted_parent_pays_before_and_after_barrier_while_prior_reply
         let sending = sending.await.unwrap();
         if delete_first {
             error(sending, StatusCode::CONFLICT, "message_deleted").await;
+            assert_eq!(send_limit.remaining(sender), initial - 1);
             assert_eq!(
                 result.outcome_version,
                 root["version"].as_i64().unwrap() + 1
@@ -248,6 +286,79 @@ async fn reply_to_deleted_parent_pays_before_and_after_barrier_while_prior_reply
         .await;
         assert_eq!(f.snapshot().await, before);
         limit.advance(Duration::from_secs(30));
+    }
+}
+
+#[fukulow_test::test]
+async fn reply_to_deleted_parent_refuses_while_channel_barrier_is_held(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    let root = f.root().await;
+    deleted(f.delete(&root, &intent(&root)).await).await;
+    let before = f.snapshot().await;
+    let mut held = f.pool.begin().await.unwrap();
+    crate::messages::commit::lock(&mut held, f.org, f.channel, false)
+        .await
+        .unwrap();
+    let rejected = tokio::time::timeout(
+        Duration::from_secs(4),
+        send(
+            &f.app,
+            &f.token,
+            f.channel,
+            json!({
+                "client_message_id":Uuid::new_v4(),"body":"no Reply","reply_to":root["id"]
+            }),
+        ),
+    )
+    .await
+    .expect("deleted parent must be refused while the barrier is held");
+    error(rejected, StatusCode::CONFLICT, "message_deleted").await;
+    held.rollback().await.unwrap();
+    assert_eq!(f.snapshot().await, before);
+}
+
+#[fukulow_test::test]
+async fn reply_receipt_missed_at_first_lookup_is_resolved_when_parent_is_deleted(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    let other_process = enabled(AppState::for_test(f.pool.clone()).await);
+    for after_barrier in [false, true] {
+        for same_intent in [false, true] {
+            let root = f.root().await;
+            let key = Uuid::new_v4();
+            let canonical =
+                json!({"client_message_id":key,"body":"original Reply","reply_to":root["id"]});
+            let mut pending = canonical.clone();
+            if !same_intent {
+                pending["body"] = json!("changed Reply");
+            }
+            let gate = if after_barrier {
+                history::pause_reply_parent(key)
+            } else {
+                crate::messages::tests::removal::pause_before_parent(key)
+            };
+            let waiter = {
+                let (app, token, channel) = (other_process.clone(), f.token.clone(), f.channel);
+                tokio::spawn(async move { send(&app, &token, channel, pending).await })
+            };
+            gate.entered().await;
+            let committed = sent(&f.app, &f.token, f.channel, canonical).await;
+            deleted(f.delete(&root, &intent(&root)).await).await;
+            let before = f.snapshot().await;
+            gate.release();
+            let outcome = waiter.await.unwrap();
+            if same_intent {
+                assert_eq!(outcome.status(), StatusCode::CREATED);
+                assert_eq!(body(outcome).await, committed);
+            } else {
+                error(
+                    outcome,
+                    StatusCode::CONFLICT,
+                    "client message id reused with different body, channel, Topic or reply target",
+                )
+                .await;
+            }
+            assert_eq!(f.snapshot().await, before);
+        }
     }
 }
 

@@ -1,4 +1,4 @@
-//! Own the CPU and memory reservations for pre-admission sends.
+//! Own the CPU and memory reservations for pre-admission Message writes.
 
 use std::sync::{
     Arc,
@@ -52,8 +52,8 @@ impl Default for Preparation {
     }
 }
 
-pub(super) struct Prepared {
-    payload: PreparedSend,
+pub(in crate::messages) struct Prepared<T> {
+    payload: T,
     retained: Retained,
 }
 
@@ -69,10 +69,10 @@ pub(super) struct PreparedSend {
     pub(super) targets: Vec<Uuid>,
 }
 
-impl Prepared {
-    pub(super) async fn admit(self) -> Result<(SendPermit, PreparedSend), MessageError> {
+impl<T> Prepared<T> {
+    pub(in crate::messages) async fn admit(self) -> Result<(SendPermit, T), MessageError> {
         let permit = self.retained.lane.admit().await?;
-        // The global send permit now bounds this set until the term INSERT.
+        // The global writer permit now bounds this set through persistence.
         drop(self.retained.memory);
         Ok((permit, self.payload))
     }
@@ -84,9 +84,49 @@ impl Preparation {
         lane: SendLane,
         input: SendMessageRequest,
         work: &Work,
-    ) -> Result<Prepared, MessageError> {
+    ) -> Result<Prepared<PreparedSend>, MessageError> {
+        self.prepare_with(lane, work, move |stopped| {
+            #[cfg(test)]
+            tests::before_extract(input.client_message_id);
+            let terms = extract(&input.body, stopped)?;
+            let targets = mentions::extract(&input.body);
+            #[cfg(test)]
+            {
+                super::super::tests::search::terms_extracted(input.client_message_id);
+                tests::after_extract(input.client_message_id);
+            }
+            Some(PreparedSend {
+                input,
+                terms,
+                targets,
+            })
+        })
+        .await
+    }
+
+    pub(in crate::messages) async fn prepare_delete(
+        &self,
+        lane: SendLane,
+        work: &Work,
+        body: String,
+        #[cfg(test)] key: Uuid,
+    ) -> Result<Prepared<Terms>, MessageError> {
+        self.prepare_with(lane, work, move |stopped| {
+            #[cfg(test)]
+            tests::before_extract(key);
+            extract(&body, stopped)
+        })
+        .await
+    }
+
+    async fn prepare_with<T: Send + 'static>(
+        &self,
+        lane: SendLane,
+        work: &Work,
+        prepare: impl FnOnce(&AtomicBool) -> Option<T> + Send + 'static,
+    ) -> Result<Prepared<T>, MessageError> {
         let deadline = lane.deadline();
-        let result = timeout_at(deadline, self.run(lane, input, work)).await;
+        let result = timeout_at(deadline, self.run(lane, work, prepare)).await;
         match result {
             Ok(result) if Instant::now() < deadline => result,
             _ => {
@@ -96,12 +136,12 @@ impl Preparation {
         }
     }
 
-    async fn run(
+    async fn run<T: Send + 'static>(
         &self,
         lane: SendLane,
-        input: SendMessageRequest,
         work: &Work,
-    ) -> Result<Prepared, MessageError> {
+        prepare: impl FnOnce(&AtomicBool) -> Option<T> + Send + 'static,
+    ) -> Result<Prepared<T>, MessageError> {
         let retained = self
             .retained
             .clone()
@@ -119,7 +159,7 @@ impl Preparation {
         }
         let stopped = Arc::new(AtomicBool::new(false));
         let check = stopped.clone();
-        // Register before dispatch while the outer send is still counted. A
+        // Register before dispatch while the outer write is still counted. A
         // cancelled join leaves the job counted until its reservations drop.
         let scheduled = (
             worker,
@@ -132,25 +172,8 @@ impl Preparation {
         let job = tokio::task::spawn_blocking(move || {
             let (worker, retained) = scheduled;
             let _worker = worker;
-            let stopped = || check.load(Relaxed);
-            #[cfg(test)]
-            tests::before_extract(input.client_message_id);
-            let normalized = normalize(&input.body, stopped)?;
-            let terms = Terms::new(normalized, stopped)?;
-            let targets = mentions::extract(&input.body);
-            #[cfg(test)]
-            {
-                super::super::tests::search::terms_extracted(input.client_message_id);
-                tests::after_extract(input.client_message_id);
-            }
-            (!stopped()).then_some(Prepared {
-                payload: PreparedSend {
-                    input,
-                    terms,
-                    targets,
-                },
-                retained,
-            })
+            let payload = prepare(&check)?;
+            (!check.load(Relaxed)).then_some(Prepared { payload, retained })
         });
         let _cancel = CancelJob {
             stopped,
@@ -160,6 +183,11 @@ impl Preparation {
             .map_err(|_| MessageError::PreparationFailed)?
             .ok_or(MessageError::AdmissionRejected)
     }
+}
+
+fn extract(body: &str, cancelled: &AtomicBool) -> Option<Terms> {
+    let stopped = || cancelled.load(Relaxed);
+    Terms::new(normalize(body, stopped)?, stopped)
 }
 
 struct CancelJob {

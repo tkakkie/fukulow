@@ -29,6 +29,7 @@ async fn revoke(f: &Fixture, channel: Uuid, actor: Uuid) {
 
 async fn scoped_denial(
     f: &Fixture,
+    actor: Uuid,
     token: &str,
     channel: Uuid,
     message: &Value,
@@ -37,7 +38,13 @@ async fn scoped_denial(
 ) {
     let before = f.snapshot().await;
     let limit = f.state.message_delivery.send_limiter.enforce();
-    let buckets = limit.buckets();
+    let sender = (f.org, actor);
+    limit.charge(sender).unwrap();
+    let remaining = limit.remaining(sender);
+    let activity = &f.state.message_delivery.channel_access.activity;
+    activity.drained().await;
+    let observer =
+        activity.register(&crate::channels::tests::extract_auth(f.state.clone(), &f.token).await);
     f.state.message_delivery.flush().await;
     let mut reader = f.state.message_delivery.queue(f.org, (f.actor, 0), 16);
     reader.subscribe(channel);
@@ -54,10 +61,16 @@ async fn scoped_denial(
         code,
     )
     .await;
-    assert_eq!(limit.buckets(), buckets);
+    assert_eq!(limit.remaining(sender), remaining);
     assert_eq!(f.snapshot().await, before);
     f.state.message_delivery.flush().await;
     assert!(reader.events.try_recv().is_err());
+    activity.drained().await;
+    tokio::select! {
+        biased;
+        _ = observer.next() => panic!("denied Delete produced activity"),
+        _ = std::future::ready(()) => {}
+    }
     limit.advance(std::time::Duration::from_secs(30));
 }
 
@@ -94,6 +107,7 @@ async fn delete_public_own_all_roles_and_only_owner_admin_moderate(pool: PgPool)
         } else {
             scoped_denial(
                 &f,
+                actor,
                 &token,
                 f.channel,
                 &other,
@@ -125,6 +139,7 @@ async fn delete_private_nonmembers_including_owner_admin_need_grants_then_role_c
         .await;
         scoped_denial(
             &f,
+            actor,
             &token,
             private,
             &other,
@@ -133,6 +148,21 @@ async fn delete_private_nonmembers_including_owner_admin_need_grants_then_role_c
         )
         .await;
         grant(&f, private, actor, false).await;
+        if name == "guest" {
+            // Exercise authorization against an inconsistent grant that normal writes reject.
+            let mut tx = f.pool.begin().await.unwrap();
+            sqlx::query("ALTER TABLE channel_members DISABLE TRIGGER channel_members_manager")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            sqlx::query("UPDATE channel_members SET manager=true WHERE organization_id=$1 AND channel_id=$2 AND member_id=$3")
+                .bind(f.org).bind(private).bind(actor).execute(&mut *tx).await.unwrap();
+            sqlx::query("ALTER TABLE channel_members ENABLE TRIGGER channel_members_manager")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+        }
         let own = sent(&f.app, &token, private, input(Uuid::new_v4(), "own needle")).await;
         deleted(delete(&f.app, &token, private, uuid(&own["id"]), intent(&own)).await).await;
         if matches!(name, "owner" | "admin") {
@@ -141,6 +171,7 @@ async fn delete_private_nonmembers_including_owner_admin_need_grants_then_role_c
         } else {
             scoped_denial(
                 &f,
+                actor,
                 &token,
                 private,
                 &other,
@@ -180,6 +211,7 @@ async fn delete_guest_without_public_grant_and_foreign_channel_or_organization_h
     role(&f, guest, "guest").await;
     scoped_denial(
         &f,
+        guest,
         &token,
         f.channel,
         &root,
@@ -189,7 +221,40 @@ async fn delete_guest_without_public_grant_and_foreign_channel_or_organization_h
     .await;
 
     let foreign = organization(&f.pool).await;
-    let foreign_token = member(&f.pool, foreign, Uuid::new_v4()).await;
+    let foreign_actor = Uuid::new_v4();
+    let foreign_token = member(&f.pool, foreign, foreign_actor).await;
+    // The same Channel id in both Organizations makes just the Message foreign.
+    channel(&f.pool, foreign, f.channel, foreign_actor, false).await;
+    let foreign_root = sent(
+        &f.app,
+        &foreign_token,
+        f.channel,
+        input(Uuid::new_v4(), "foreign Message"),
+    )
+    .await;
+    let foreign_before = snapshot(&f.pool, foreign).await;
+    scoped_denial(
+        &f,
+        f.actor,
+        &f.token,
+        f.channel,
+        &foreign_root,
+        StatusCode::NOT_FOUND,
+        "channel not found",
+    )
+    .await;
+    assert_eq!(snapshot(&f.pool, foreign).await, foreign_before);
+    deleted(
+        delete(
+            &f.app,
+            &foreign_token,
+            f.channel,
+            uuid(&foreign_root["id"]),
+            intent(&foreign_root),
+        )
+        .await,
+    )
+    .await;
     let foreign_path = format!(
         "/api/v1/orgs/{}/channels/{}/messages/{}/delete",
         f.org,
@@ -207,6 +272,7 @@ async fn delete_guest_without_public_grant_and_foreign_channel_or_organization_h
     channel(&f.pool, f.org, other_channel, f.actor, false).await;
     scoped_denial(
         &f,
+        f.actor,
         &f.token,
         other_channel,
         &root,
@@ -216,6 +282,7 @@ async fn delete_guest_without_public_grant_and_foreign_channel_or_organization_h
     .await;
     scoped_denial(
         &f,
+        f.actor,
         &f.token,
         f.channel,
         &json!({"id":Uuid::new_v4(),"version":1}),
@@ -247,8 +314,21 @@ async fn delete_dm_only_sender_even_for_owner_admin_and_peer_may_be_inactive_or_
         assert_eq!(opened.status(), StatusCode::CREATED);
         let dm = uuid(&body(opened).await["id"]);
         let root = sent(&f.app, &f.token, dm, input(Uuid::new_v4(), "DM root")).await;
+        let (outsider, outsider_token) = f.member().await;
+        role(&f, outsider, name).await;
         scoped_denial(
             &f,
+            outsider,
+            &outsider_token,
+            dm,
+            &root,
+            StatusCode::NOT_FOUND,
+            "channel not found",
+        )
+        .await;
+        scoped_denial(
+            &f,
+            peer,
             &token,
             dm,
             &root,
@@ -274,6 +354,7 @@ async fn delete_dm_only_sender_even_for_owner_admin_and_peer_may_be_inactive_or_
             .unwrap();
         scoped_denial(
             &f,
+            peer,
             &token,
             dm,
             &own,
@@ -357,6 +438,7 @@ async fn delete_rechecks_membership_revision_and_deactivation_after_preflight(po
         if deactivate {
             scoped_denial(
                 &f,
+                actor,
                 &token,
                 f.channel,
                 &target,
@@ -373,4 +455,75 @@ async fn delete_rechecks_membership_revision_and_deactivation_after_preflight(po
 async fn set_deactivated(f: &Fixture, actor: Uuid, deactivated: bool) {
     sqlx::query("UPDATE users SET deactivated_at=CASE WHEN $3 THEN now() END WHERE organization_id=$1 AND id=$2")
         .bind(f.org).bind(actor).bind(deactivated).execute(&f.pool).await.unwrap();
+}
+
+#[fukulow_test::test]
+async fn delete_refusal_order_session_input_organization_generation_rights(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    let target = f.root().await;
+    let target_id = uuid(&target["id"]);
+    let generation = uuid(&target["history_generation"]);
+    let path = format!(
+        "/api/v1/orgs/{}/channels/{}/messages/{target_id}/delete",
+        f.org, f.channel
+    );
+    let bad_path = path.replace(&target_id.to_string(), "invalid");
+    let bad_org = path.replace(&f.org.to_string(), "invalid");
+    let org = organization(&f.pool).await;
+    let outsider = member(&f.pool, org, Uuid::new_v4()).await;
+    let (_, reader) = f.member().await;
+    let before = f.snapshot().await;
+    let op = intent(&target);
+    let mut bad_version = op.clone();
+    bad_version["expected_version"] = json!(0);
+    let unknown_session = "x".repeat(64);
+    error(
+        request(&f.app, "POST", &path, &unknown_session, json!({})).await,
+        StatusCode::UNAUTHORIZED,
+        "invalid credentials",
+    )
+    .await;
+    error(
+        request(&f.app, "POST", &bad_org, &unknown_session, op.clone()).await,
+        StatusCode::UNAUTHORIZED,
+        "invalid credentials",
+    )
+    .await;
+    for (path, input) in [
+        (&bad_path, op.clone()),
+        (&path, json!({})),
+        (&path, bad_version),
+    ] {
+        let response = request(&f.app, "POST", path, &outsider, input).await;
+        assert_eq!(
+            response.status(),
+            StatusCode::BAD_REQUEST,
+            "{path}: {}",
+            body(response).await
+        );
+    }
+    error(
+        request(&f.app, "POST", &path, &outsider, op.clone()).await,
+        StatusCode::NOT_FOUND,
+        "organization_unavailable",
+    )
+    .await;
+    let mut stale = op.clone();
+    stale["history_generation"] = json!(Uuid::new_v4());
+    error(
+        request(&f.app, "POST", &path, &reader, stale).await,
+        StatusCode::CONFLICT,
+        "history_generation_changed",
+    )
+    .await;
+    let mut current = op;
+    current["history_generation"] = json!(generation);
+    error(
+        request(&f.app, "POST", &path, &reader, current.clone()).await,
+        StatusCode::FORBIDDEN,
+        "delete_not_allowed",
+    )
+    .await;
+    assert_eq!(f.snapshot().await, before);
+    deleted(f.delete(&target, &current).await).await;
 }

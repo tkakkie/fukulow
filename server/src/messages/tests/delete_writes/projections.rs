@@ -1,6 +1,59 @@
 use super::*;
 
 #[fukulow_test::test]
+async fn delete_expires_topic_and_chain_continuations_but_fresh_pages_omit_deleted_replies(
+    pool: PgPool,
+) {
+    let f = Fixture::new(pool).await;
+    let root = sent(
+        &f.app,
+        &f.token,
+        f.channel,
+        json!({
+            "client_message_id":Uuid::new_v4(), "body":"Topic root","topic_name":"Deletion"
+        }),
+    )
+    .await;
+    let mut replies = Vec::new();
+    for _ in 0..3 {
+        replies.push(
+            sent(
+                &f.app,
+                &f.token,
+                f.channel,
+                json!({
+                    "client_message_id":Uuid::new_v4(), "body":"Reply","reply_to":root["id"]
+                }),
+            )
+            .await,
+        );
+    }
+    let base = format!("/api/v1/channels/{}", f.channel);
+    let topic = format!("{base}/topics/{}/messages", uuid(&root["topic_id"]));
+    let chain = format!("{base}/messages/{}/chain", uuid(&root["id"]));
+    for base in [&topic, &chain] {
+        let path = format!("{base}?as_of_seq=4&after_seq=1&limit=1");
+        let page = read(&f, &f.token, &path).await;
+        assert_eq!(page["messages"][0]["id"], replies[0]["id"]);
+        assert_eq!(page["has_more"], true);
+    }
+    deleted(f.delete(&replies[0], &intent(&replies[0])).await).await;
+    for base in [&topic, &chain] {
+        let old = format!("{base}?as_of_seq=4&after_seq=1&limit=1");
+        error(
+            request(&f.app, "GET", &old, &f.token, Value::Null).await,
+            StatusCode::CONFLICT,
+            "snapshot_expired",
+        )
+        .await;
+        let fresh = format!("{base}?as_of_seq=5&after_seq=1&limit=1");
+        let page = read(&f, &f.token, &fresh).await;
+        assert_eq!(page["messages"][0]["id"], replies[1]["id"]);
+        assert_eq!(page["has_more"], true);
+    }
+}
+
+#[fukulow_test::test]
 async fn delete_pages_skip_tombstones_but_raw_history_replay_and_chain_root_cover_them(
     pool: PgPool,
 ) {

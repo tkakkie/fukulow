@@ -3,6 +3,52 @@ use crate::messages::{limiter::Begin, receipts};
 use std::time::Duration;
 
 #[fukulow_test::test]
+async fn delete_writer_admission_refusal_keeps_the_charge(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    let target = f.root().await;
+    let op = intent(&target);
+    let delivery = &f.state.message_delivery;
+    let limit = delivery.send_limiter.enforce();
+    let sender = (f.org, f.actor);
+    while limit.remaining(sender) > 1 {
+        limit.charge(sender).unwrap();
+    }
+    let admission = delivery.admission();
+    let queued: Vec<_> = (0..CHANNEL_QUEUE_CAP)
+        .map(|_| admission.reserve_send(f.org, f.channel).unwrap())
+        .collect();
+    let before = f.snapshot().await;
+    let response = f.delete(&target, &op).await;
+    assert!(
+        (1..=5).contains(
+            &response.headers()[header::RETRY_AFTER]
+                .to_str()
+                .unwrap()
+                .parse::<u64>()
+                .unwrap()
+        )
+    );
+    error(
+        response,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "send admission unavailable",
+    )
+    .await;
+    assert_eq!(admission.queued_sends(), queued.len());
+    drop(queued);
+    assert_eq!(limit.remaining(sender), 0);
+    error(
+        f.delete(&target, &op).await,
+        StatusCode::TOO_MANY_REQUESTS,
+        "send_rate_limited",
+    )
+    .await;
+    assert_eq!(f.snapshot().await, before);
+    limit.advance(Duration::from_secs(1));
+    deleted(f.delete(&target, &op).await).await;
+}
+
+#[fukulow_test::test]
 async fn delete_receipt_precedes_archive_tombstone_version_and_limit_but_binds_intent_and_channel(
     pool: PgPool,
 ) {

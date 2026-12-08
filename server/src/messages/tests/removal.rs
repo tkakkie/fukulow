@@ -7,6 +7,10 @@ pub(crate) async fn pause(key: Uuid) {
     GATES.pause(key).await;
 }
 
+pub(super) fn pause_before_parent(key: Uuid) -> std::sync::Arc<crate::test_support::Gate> {
+    GATES.register(key)
+}
+
 #[fukulow_test::test]
 async fn send_grant_and_role_locks_order_removal_after_commit_and_deny_removal_first(pool: PgPool) {
     for case in ["private", "guest", "role"] {

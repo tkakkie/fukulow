@@ -172,7 +172,7 @@ index 392e53bc..47d64888 100644
  }
 
 diff --git a/server/src/messages/send/admitted.rs b/server/src/messages/send/admitted.rs
-index 971706cc..05cd3ae2 100644
+index 5e847c50..14ea64ce 100644
 --- a/server/src/messages/send/admitted.rs
 +++ b/server/src/messages/send/admitted.rs
 @@ -72,13 +72,18 @@ async fn persist_admitted(
@@ -236,41 +236,53 @@ index 971706cc..05cd3ae2 100644
      // Read before waiting for the Channel barrier: an uncommitted parent is absent,
      // never a foreign-key wait or an implicitly accepted optimistic client id.
 +    let phase = crate::topic_send_timing::phase("parent_before_lock");
-     replies::parent_location(
-         tx.connection_mut()?,
-         organization_id,
-@@ -172,11 +182,15 @@ async fn persist_admitted(
-         input.reply_to,
-     )
-     .await?;
-+    drop(phase);
-     #[cfg(test)]
-     crate::messages::tests::history::pause(input.client_message_id, "reply_parent").await;
-     // Bound every subsequent lock wait, including the counter and idempotency key.
-+    let phase = crate::topic_send_timing::phase("lock");
-     commit::lock(tx.connection_mut()?, organization_id, channel_id, false).await?;
-     // A committed parent may have moved while this Reply waited for the writer.
-+    drop(phase);
-+    let phase = crate::topic_send_timing::phase("parent_after_lock");
      let parent = replies::parent_location(
          tx.connection_mut()?,
          organization_id,
-@@ -184,10 +198,14 @@ async fn persist_admitted(
+@@ -172,20 +182,26 @@ async fn persist_admitted(
          input.reply_to,
      )
      .await?;
 +    drop(phase);
+     let parent = if parent.is_some_and(|parent| parent.deleted) {
+         parent
+     } else {
+         #[cfg(test)]
+         crate::messages::tests::history::pause(input.client_message_id, "reply_parent").await;
+         // A committed parent may have moved or been deleted while this Reply waited.
++        let phase = crate::topic_send_timing::phase("lock");
+         commit::lock(tx.connection_mut()?, organization_id, channel_id, false).await?;
+-        replies::parent_location(
++        drop(phase);
++        let phase = crate::topic_send_timing::phase("parent_after_lock");
++        let parent = replies::parent_location(
+             tx.connection_mut()?,
+             organization_id,
+             channel_id,
+             input.reply_to,
+         )
+-        .await?
++        .await?;
++        drop(phase);
++        parent
+     };
+     if parent.is_some_and(|parent| parent.deleted) {
+         // A Reply may have committed after our first receipt check but before its
+@@ -205,10 +221,13 @@ async fn persist_admitted(
+             None => Err(MessageError::MessageDeleted),
+         };
+     }
 +    let phase = crate::topic_send_timing::phase("allocate");
      let seq = log::allocate(tx.connection_mut()?, organization_id, channel_id).await?;
 +    drop(phase);
-     let topic_id = if let Some((topic, _)) = parent {
-         topic
+     let topic_id = if let Some(parent) = parent {
+         parent.topic_id
      } else {
 +        let _phase = crate::topic_send_timing::phase("topic_join");
          topics::join(
              tx.connection_mut()?,
              organization_id,
-@@ -207,6 +225,7 @@ async fn persist_admitted(
+@@ -228,6 +247,7 @@ async fn persist_admitted(
              MESSAGE_COLUMNS.as_str(),
          )
      });
@@ -278,7 +290,7 @@ index 971706cc..05cd3ae2 100644
      let message = sqlx::query(INSERT_SQL.as_str())
          .bind(organization_id)
          .bind(Uuid::new_v4())
-@@ -222,9 +241,13 @@ async fn persist_admitted(
+@@ -243,9 +263,13 @@ async fn persist_admitted(
          .try_map(|row| message_from_row(&row))
          .fetch_optional(tx.connection_mut()?)
          .await?;
@@ -292,7 +304,7 @@ index 971706cc..05cd3ae2 100644
          mentions::store(
              tx.connection_mut()?,
              organization_id,
-@@ -232,7 +255,10 @@ async fn persist_admitted(
+@@ -253,7 +277,10 @@ async fn persist_admitted(
              &accepted,
          )
          .await?;
@@ -303,6 +315,7 @@ index 971706cc..05cd3ae2 100644
          let delivery = &state.message_delivery;
          let notification = delivery
              .commit_for_publication(
+
 diff --git a/server/src/messages/send/preflight.rs b/server/src/messages/send/preflight.rs
 index 34da957f..f064af6e 100644
 --- a/server/src/messages/send/preflight.rs
@@ -316,37 +329,34 @@ index 34da957f..f064af6e 100644
              }
              Ok(canonical)
 diff --git a/server/src/messages/send/preparation.rs b/server/src/messages/send/preparation.rs
-index b5383a0f..a4f510e4 100644
+index 29ae4ea1..e16ee141 100644
 --- a/server/src/messages/send/preparation.rs
 +++ b/server/src/messages/send/preparation.rs
-@@ -86,7 +86,9 @@ impl Preparation {
+@@ -85,10 +85,13 @@ impl Preparation {
+         input: SendMessageRequest,
          work: &Work,
-     ) -> Result<Prepared, MessageError> {
-         let deadline = lane.deadline();
-+        let phase = crate::topic_send_timing::phase("preparation_wait");
-         let result = timeout_at(deadline, self.run(lane, input, work)).await;
-+        drop(phase);
-         match result {
-             Ok(result) if Instant::now() < deadline => result,
-             _ => {
-@@ -129,14 +131,17 @@ impl Preparation {
-                 _work: work.enter(),
-             },
-         );
+     ) -> Result<Prepared<PreparedSend>, MessageError> {
 +        let timing = crate::topic_send_timing::SEND.try_with(Arc::clone).ok();
-         let job = tokio::task::spawn_blocking(move || {
-             let (worker, retained) = scheduled;
-             let _worker = worker;
-             let stopped = || check.load(Relaxed);
+         self.prepare_with(lane, work, move |stopped| {
              #[cfg(test)]
              tests::before_extract(input.client_message_id);
 +            let phase = timing.as_ref().and_then(|send| send.phase("search_terms"));
-             let normalized = normalize(&input.body, stopped)?;
-             let terms = Terms::new(normalized, stopped)?;
+             let terms = extract(&input.body, stopped)?;
 +            drop(phase);
              let targets = mentions::extract(&input.body);
              #[cfg(test)]
              {
+@@ -126,7 +129,9 @@ impl Preparation {
+         prepare: impl FnOnce(&AtomicBool) -> Option<T> + Send + 'static,
+     ) -> Result<Prepared<T>, MessageError> {
+         let deadline = lane.deadline();
++        let phase = crate::topic_send_timing::phase("preparation_wait");
+         let result = timeout_at(deadline, self.run(lane, work, prepare)).await;
++        drop(phase);
+         match result {
+             Ok(result) if Instant::now() < deadline => result,
+             _ => {
+
 diff --git a/server/src/topic_send_timing.rs b/server/src/topic_send_timing.rs
 new file mode 100644
 index 00000000..90061c1d

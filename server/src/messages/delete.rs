@@ -127,23 +127,21 @@ pub(super) async fn execute(
     let work = delivery.work.enter();
     tokio::spawn(async move {
         let _work = work;
-        let permit = waiter.acquire().await?;
-        admission::within_work_deadline(async {
-            // Keep the writer permit and shutdown guard until blocking extraction ends,
-            // even if the async work deadline expires.
-            let extraction = state.message_delivery.work.enter();
-            let (permit, terms) = tokio::task::spawn_blocking(move || {
-                let _extraction = extraction;
-                let normalized =
-                    extractor::normalize(&body, || false).ok_or(InternalError::Invariant)?;
-                let terms =
-                    extractor::Terms::new(normalized, || false).ok_or(InternalError::Invariant)?;
-                Ok::<_, InternalError>((permit, terms))
-            })
-            .await??;
-            persist(&state, &request, permit, &terms).await
-        })
-        .await
+        let delivery = &state.message_delivery;
+        let lane = waiter.enter_channel().await?;
+        let (permit, terms) = delivery
+            .send_preparation
+            .prepare_delete(
+                lane,
+                &delivery.work,
+                body,
+                #[cfg(test)]
+                request.input.operation_id,
+            )
+            .await?
+            .admit()
+            .await?;
+        admission::within_work_deadline(persist(&state, &request, permit, &terms)).await
     })
     .await?
 }
