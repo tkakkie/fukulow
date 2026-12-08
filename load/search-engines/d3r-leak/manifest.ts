@@ -4,7 +4,7 @@ import { readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { command } from '../bench.ts';
 import { hash } from '../manifest.ts';
-import { cursorSource, deleteTermsSource, editTermsSource, removedSettings } from '../d3r/manifest.ts';
+import { deleteTermsSource, editTermsSource, removedSettings } from '../d3r/manifest.ts';
 import { productionPath, queryPathSources, readSource, sources } from '../d3r/path.ts';
 import { timeouts } from '../runtime.ts';
 import { reviewedAssignments } from './arms.ts';
@@ -13,7 +13,7 @@ import { bootstrap } from './samples.ts';
 
 export const root = fileURLToPath(new URL('../../../', import.meta.url));
 export const schemaCommit = '66e6e266477b1a860358b1d735ad271e7d4f6489';
-export const manifestFile = 'load/search-engines/manifest-d3r-leak-v55.json';
+export const manifestFile = 'load/search-engines/manifest-d3r-leak-v54.json';
 const d3rManifest = 'load/search-engines/manifest-v18.json';
 const harness = 'load/search-engines/d3r-leak';
 const smokeCandidates = [32, 128, 512, 1_024, 2_048];
@@ -29,7 +29,7 @@ export const settings = {...base.settings, autovacuum: 'off'};
 export const freeze = {formal, smoke, rehearsal, bootstrap, smokeCandidates, initialSeed};
 
 export function snapshot(positiveK: number | null) {
-  const inputs = [...base.sourceHashes.map(s => s.path), ...Object.values(sources), cursorSource, editTermsSource, deleteTermsSource,
+  const inputs = [...base.sourceHashes.map(s => s.path), ...Object.values(sources), editTermsSource, deleteTermsSource,
     d3rManifest, 'load/search-engines/d3r/manifest.ts',
     'server/migrations/202612050002_reactor_pages.sql',
     'server/migrations/202612070001_drop_search_maintenance_index.sql',
@@ -41,7 +41,7 @@ export function snapshot(positiveK: number | null) {
     ...readdirSync(new URL('.', import.meta.url)).filter(file => file.endsWith('.ts') && !file.endsWith('.test.ts'))
       .map(file => `${harness}/${file}`),
   ];
-  return {version: 55, schemaCommit, postgres: {image: base.image, settings, removedSettings}, freeze,
+  return {version: 54, schemaCommit, postgres: {image: base.image, settings, removedSettings}, freeze,
     reviewedAssignments, positiveK,
     migrations: base.migrations, node: base.node,
     sourceHashes: [...new Set(inputs)].sort().map(path => ({path, sha256: hash(readSource(path))}))};

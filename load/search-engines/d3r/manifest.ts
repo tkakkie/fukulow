@@ -10,8 +10,7 @@ import { forceSearchRls } from './rls.ts';
 const directory = 'load/search-engines/d3r';
 const root = new URL('../../../', import.meta.url);
 const prefix = 'server/migrations';
-export const manifestFile = 'load/search-engines/manifest-v50.json';
-export const cursorSource = 'server/src/messages/search/cursor.rs';
+export const manifestFile = 'load/search-engines/manifest-v49.json';
 export const editTermsSource = 'server/src/messages/search/edit_terms.sql';
 export const deleteTermsSource = 'server/src/messages/search/delete_terms.rs';
 export const removedSettings = {
@@ -26,14 +25,14 @@ export function snapshot() {
   const base = baseSnapshot();
   const migrations = readdirSync(new URL(prefix, root)).filter(name => name.endsWith('.sql'))
     .sort().map(name => prefix + '/' + name);
-  const files = [...base.sourceHashes.map(source => source.path), ...migrations, ...Object.values(sources), cursorSource, editTermsSource, deleteTermsSource,
+  const files = [...base.sourceHashes.map(source => source.path), ...migrations, ...Object.values(sources), editTermsSource, deleteTermsSource,
     'load/search-engines/manifest-v13.json', 'load/d3r-semantics.ts',
     ...readdirSync(new URL(directory, root)).filter(name => name.endsWith('.ts')).map(name => directory + '/' + name)];
   const {order, writeWarmTransactions, writeTransactions, ...performance} = base.performance;
   const {rangeDays, ...timing} = base.timing;
   const {b1Settings, ...sessionPolicy} = base.sessionPolicy;
   return {
-    version: 50, date: '2026-12-08', engine: 'd3r', generator: base.generator, node: base.node,
+    version: 49, date: '2026-12-08', engine: 'd3r', generator: base.generator, node: base.node,
     image: base.image.base, shmBytes: base.shmBytes,
     settings: Object.fromEntries(Object.entries(base.settings).filter(([name]) => !(name in removedSettings))),
     removedSettings, sessionPolicy,

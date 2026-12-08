@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 import { hash, settings, snapshot as baseSnapshot } from './manifest.ts';
-import { argumentsForPostgres, cursorSource, deleteTermsSource, editTermsSource, loadManifest, removedSettings } from './d3r/manifest.ts';
+import { argumentsForPostgres, deleteTermsSource, editTermsSource, loadManifest, removedSettings } from './d3r/manifest.ts';
 import { productionPath, sources } from './d3r/path.ts';
 import { searchTables } from './d3r/rls.ts';
 
@@ -229,28 +229,8 @@ function pinnedV48(): ReturnType<typeof loadManifest>['frozen'] {
   return doc.frozen;
 }
 
-function pinnedV49(): ReturnType<typeof loadManifest>['frozen'] {
-  const text = readFileSync(new URL('./manifest-v49.json', import.meta.url), 'utf8');
-  assert.equal(hash(text), '208f54051395fc876d113b195d6440c70250451ff7d3e62dafd7bf0e0bcb4a65');
-  const doc = JSON.parse(text);
-  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
-  return doc.frozen;
-}
-
-test('v50 pins the Search cursor source with v49 schema and conditions', () => {
-  const {version, sourceHashes, ...conditions} = loadManifest().frozen;
-  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV49();
-  assert.deepEqual([previousVersion, version], [49, 50]);
-  assert.deepEqual(conditions, previousConditions);
-  assert.deepEqual(sourceHashes.map(source => source.path),
-    [...previousSources.map(source => source.path), cursorSource].sort());
-  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
-  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
-    ['load/search-engines/d3r/manifest.ts', cursorSource]);
-});
-
 test('v49 pins the AppState auth wiring with v48 schema and conditions', () => {
-  const {version, sourceHashes, ...conditions} = pinnedV49();
+  const {version, sourceHashes, ...conditions} = loadManifest().frozen;
   const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV48();
   assert.deepEqual([previousVersion, version], [48, 49]);
   assert.deepEqual(conditions, previousConditions);
