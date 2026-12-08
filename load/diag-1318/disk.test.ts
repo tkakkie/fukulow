@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { createOutput, sessionDisk } from './disk.ts';
+import { createOutput, guardBytes, guardWindowDisk, sessionDisk } from './disk.ts';
 
 function paths(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), 'stage-w-disk-'));
@@ -11,6 +11,16 @@ function paths(t: TestContext) {
   return {dir, out: join(dir, 'out'), docker: join(dir, 'docker')};
 }
 const sizes = {docker: 187, output: 52};
+
+test('WAL check disk guard aborts a running cell when PostgreSQL free space reaches the reserve', async t => {
+  const {dir} = paths(t);
+  let polls = 0;
+  await assert.rejects(guardWindowDisk(async () => ++polls === 1 ? guardBytes + 1 : guardBytes - 1,
+    dir, new AbortController().signal,
+    signal => new Promise((_, reject) => signal.addEventListener('abort', () => reject(new Error('interrupted')), {once: true}))),
+  /database filesystem below WAL check disk reserve/);
+  assert.equal(polls, 2);
+});
 
 test('disk preflight refuses a shared filesystem when each write fits alone and creates nothing', t => {
   const {dir, out, docker} = paths(t);

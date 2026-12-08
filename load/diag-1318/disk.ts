@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, statSync, statfsSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { preflightDiskMinimum } from '../slice5/ubuntu-host.ts';
 import type { Manifest } from './physical-fixture.ts';
 
@@ -32,4 +33,34 @@ export function createOutput(out: string, dockerRoot: string, bytes: {docker: nu
       `disk preflight at ${path} requires ${required} bytes, available ${free}`);
   }
   mkdirSync(out, {mode: 0o700});
+}
+
+export async function guardWindowDisk<T>(diskFree: (signal: AbortSignal) => Promise<number>, dir: string, parent: AbortSignal,
+  run: (signal: AbortSignal) => Promise<T>) {
+  const stop = new AbortController(), fault = new AbortController();
+  const signal = AbortSignal.any([parent, fault.signal]);
+  const guard = AbortSignal.any([signal, stop.signal]);
+  const check = async () => {
+    assert.ok(await diskFree(guard) >= guardBytes, 'database filesystem below WAL check disk reserve');
+    const {bavail, bsize} = statfsSync(dir);
+    assert.ok(bavail * bsize >= 2 ** 30, 'output filesystem below WAL check disk reserve');
+  };
+  await check();
+  const watch = (async () => {
+    while (!guard.aborted) {
+      await sleep(1000, undefined, {signal: guard});
+      await check();
+    }
+  })().catch(error => { if (!guard.aborted) fault.abort(error); });
+  try {
+    const value = await run(signal);
+    signal.throwIfAborted();
+    return value;
+  } catch (error) {
+    signal.throwIfAborted();
+    throw error;
+  } finally {
+    stop.abort();
+    await watch;
+  }
 }

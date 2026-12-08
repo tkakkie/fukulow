@@ -18,6 +18,7 @@ export const appPort = 8080;
 export const template = 'stage_w_template';
 const termSlot = 'stage_w_relation_wal';
 export const k6Image = 'grafana/k6:2.4.0@sha256:d41bb79cd8de5a7ad619b53570e3712633e8bff0937010a5c6c57a4747e7a276';
+export const settingsSql = `SELECT json_agg(json_build_object('name',name,'setting',setting,'source',source) ORDER BY name) FROM pg_settings;`;
 
 export function validateSettings(raw: string) {
   const rows: {name: string; setting: string; source: string}[] = JSON.parse(raw);
@@ -70,14 +71,14 @@ export async function createStack(resources: ReturnType<typeof ownership>, snaps
     ...serverArgs, ...(snapshot ? [] : ['--shm-size', '1g']), '-e', 'POSTGRES_USER=fukulow', '-e', 'POSTGRES_DB=postgres',
     '-e', `POSTGRES_PASSWORD=${password}`, ...launch.options, dbImage, ...launch.args, ...databaseSettings.flatMap(setting => ['-c', setting])]);
   docker('start', db);
-  const sql = (database: string, query: string) => command('docker',
-    ['exec', '-i', db, 'psql', '-XqAt', '-v', 'ON_ERROR_STOP=1', '-U', 'fukulow', '-d', database, '-f', '-'], query);
+  const psql = (database: string) => ['exec', '-i', db, 'psql', '-XqAt', '-v', 'ON_ERROR_STOP=1', '-U', 'fukulow', '-d', database];
+  const sql = (database: string, query: string) => command('docker', [...psql(database), '-f', '-'], query);
   const admin = (query: string) => sql('postgres', query);
   await waitForDatabase(db, Boolean(snapshot), signal);
   verify(db, 'server');
-  const free = () => freeBytes(docker('exec', db, 'df', '-Pk', '/var/lib/postgresql'));
+  const diskArgs = ['exec', db, 'df', '-Pk', '/var/lib/postgresql'];
+  const free = () => freeBytes(docker(...diskArgs));
   assert.ok(free() >= remainingBytes, 'database filesystem lacks remaining restore, clone and WAL headroom');
-  const settingsSql = `SELECT json_agg(json_build_object('name',name,'setting',setting,'source',source) ORDER BY name) FROM pg_settings;`;
   const initial = snapshot ? validateSettings(admin(settingsSql)) : undefined;
   if (snapshot) {
     assertRestoredCluster(admin);
@@ -93,6 +94,12 @@ export async function createStack(resources: ReturnType<typeof ownership>, snaps
   };
   return {
     db, network, sql, admin, get bytes() { return templateBytes(); },
+    async read(database: string, query: string, signal: AbortSignal) {
+      return (await exec('docker', [...psql(database), '-c', query], {signal, timeout: 4000})).stdout.trim();
+    },
+    async diskFree(signal: AbortSignal) {
+      return freeBytes((await exec('docker', diskArgs, {signal, timeout: 3000})).stdout);
+    },
     async migrate() {
       assert.ok(!snapshot, 'migration requires the preparation stack');
       resources.assertOwned('container', db);
