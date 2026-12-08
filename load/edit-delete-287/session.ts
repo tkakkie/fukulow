@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { sha256 } from '../first-paint-1487/pins.ts';
+import { sha256 } from '../harness-core/sealed-jsonl.ts';
 import { hostRecord, linuxViolations } from '../harness-core/host-record.ts';
 import { defaultPool, resources, s6, type Mode } from './plan.ts';
 import { checkInterruptedProject } from './interruption.ts';

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { sha256 } from '../first-paint-1487/pins.ts';
+import { sha256 } from '../harness-core/sealed-jsonl.ts';
 import { rehearsalLabel, requireFormalApproval } from './gate.ts';
 import { checkPatch } from './pins.ts';
 

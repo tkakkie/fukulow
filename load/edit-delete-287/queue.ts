@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { join, resolve } from 'node:path';
 import { outsideCheckout } from '../harness-core/checkout.ts';
-import { root } from '../first-paint-1487/stack.ts';
+import { root } from '../first-paint-1487/docker.ts';
 import { parseQueue } from '../launcher/queue.ts';
 import { sets796 } from '../harness-core/frequency-layout.ts';
 import { clientScope } from '../revocation-holds-placement.ts';

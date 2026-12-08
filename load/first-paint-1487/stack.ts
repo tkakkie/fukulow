@@ -1,26 +1,17 @@
-import { execFileSync } from 'node:child_process'
 import { randomInt, randomUUID } from 'node:crypto'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { firstPaintOverride } from '../../web/scripts/first-paint-stack.ts'
 import { STARTUP_SERVICES } from '../../web/scripts/first-paint-startup-plan.ts'
 import { startupComposeImages, ubuntuStartupStack } from '../../web/scripts/first-paint-startup-placement.ts'
 
+import { docker } from './docker.ts'
+
+export { docker, root } from './docker.ts'
+
 export const workloadPrefix = 'io.fukulow.first-paint=1487-'
 export const validWorkload = (label: unknown): label is string =>
   typeof label === 'string' && label.startsWith(workloadPrefix) && /^[a-f0-9-]{36}$/.test(label.slice(workloadPrefix.length))
-export const root = fileURLToPath(new URL('../..', import.meta.url))
-
-export function docker(args: string[], input?: string, timeout = 30_000, env = process.env) {
-  try {
-    return execFileSync('docker', args, { cwd: root, env, input, timeout, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }).trim()
-  } catch (error) {
-    const result = error as { status?: number; code?: string; signal?: string }
-    throw new Error(`Docker ${args.slice(0, 2).join(' ')} failed (${result.status ?? result.code ?? result.signal})`)
-  }
-}
-
 function projectResources(project: string) {
   if (!/^fp1487-[a-f0-9-]+-(parent|fix)$/.test(project)) throw new Error('Invalid owned project')
   const label = ['--filter', `label=com.docker.compose.project=${project}`]

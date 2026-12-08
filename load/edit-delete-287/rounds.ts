@@ -1,5 +1,6 @@
+import { snapshot } from '../slice5/stack.ts';
 import { verifyWrites } from './correctness.ts';
-import { databaseCut, databaseWindow, exactFullPageImages, elapsedWall, logs, transactionTimes } from './diagnostics.ts';
+import { databaseWindow, exactFullPageImages, elapsedWall, logs, transactionTimes, watchedRelations } from './diagnostics.ts';
 import { databaseQuery, searchOutcome, searchVerification } from './database-io.ts';
 import type { Fixture } from './fixture.ts';
 import { cpuChange, impactArm } from './impact.ts';
@@ -54,14 +55,15 @@ export async function runRounds(options: Options) {
     try {
       for (const [block, size] of [['G1', 'typical'], ['G2', 'maximum']] as const) {
         const context = await begin(block);
+        const watched = watchedRelations(stack);
         const send = sender(context);
         const accepted: Accepted[] = [];
         for (const operation of order.writes) {
           const slots = blockSlots(profile, size, operation);
           const rate = profile.writes[size].rate;
-          const before = databaseCut(stack), start = elapsedWall();
+          const before = snapshot(stack, watched), start = elapsedWall();
           const result = await fixed(context, send, slots, size, {[operation]: rate}, slots.length * 1000 / rate);
-          const after = databaseCut(stack);
+          const after = snapshot(stack, watched);
           const database = databaseWindow(stack, before, after, start, elapsedWall());
           row[size]![operation] = {requests: result.requests, walBytes: database.wal.lsnBytes};
           accepted.push(...result.accepted.map(item => item.entry));
@@ -99,11 +101,12 @@ export async function runRounds(options: Options) {
       for (const [block, size] of [['G1', 'typical'], ['G2', 'maximum']] as const) {
         for (const operation of rotate(['edit', 'delete'] as const, row.round - 1)) {
           const context = await begin(block, true);
+          const watched = watchedRelations(stack);
           const slots = blockSlots(profile, size, operation, true);
           const rate = profile.writes[size].rate;
-          const before = databaseCut(stack), start = elapsedWall();
+          const before = snapshot(stack, watched), start = elapsedWall();
           const result = await fixed(context, sender(context), slots, size, {[operation]: rate}, slots.length * 1000 / rate);
-          const after = databaseCut(stack), end = elapsedWall();
+          const after = snapshot(stack, watched), end = elapsedWall();
           const database = databaseWindow(stack, before, after, start, end);
           const transactions = transactionTimes(logs(stack.db, start), operation);
           record({round: row.round, label: 'DIAGNOSTIC', block, operation, requests: result.requests, database,

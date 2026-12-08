@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { setTimeout as delay } from 'node:timers/promises';
 import type { DeleteMessageRequest, EditMessageRequest, Message, MessageMutationResponse, SendMessageRequest } from '../../web/src/api-schema.d.ts';
 import type { Operation, Slot } from './plan.ts';
+import { waitUntil } from './wait-until.ts';
 
 export type RequestSample = {
   operation: Operation; scheduledMs: number; startedMs: number | null; completedMs: number | null;
@@ -62,11 +62,8 @@ export async function openLoop(slots: readonly Slot[], rates: Partial<Record<Ope
   const pending: Promise<void>[] = [];
   try {
     for (const [index, slot] of slots.entries()) {
-      signal.throwIfAborted();
       const {operation, atMs: scheduledMs} = slot;
-      const wait = zero + scheduledMs - performance.now();
-      if (wait > 0) await delay(Math.ceil(wait), undefined, {signal});
-      const startedMs = performance.now() - zero;
+      const startedMs = await waitUntil(scheduledMs, signal, zero);
       const rate = rates[operation];
       if (!rate || rate < 0 || !Number.isFinite(rate)) throw new Error('Invalid arrival rate');
       if (startedMs >= scheduledMs + 1000 / rate) {

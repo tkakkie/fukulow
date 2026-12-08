@@ -75,7 +75,8 @@ const cpuP99 = (p99: number) => [...values(296, 5), ...values(4, p99)];
 
 function impactResources(): ImpactArm {
   return {deliveryMs: [...values(95, 200), ...values(5, 500)], appCpu: cpuP99(8), dbCpu: cpuP99(8),
-    rss: values(300, 2048 * mib), active: [...values(285, 24), ...values(15, 32)], activePeak: 32, poolTimeouts: 0};
+    rss: values(300, 2048 * mib), active: [...values(285, 24), ...values(15, 32)], activePeak: 32, poolTimeouts: 0,
+    oom: false, restarted: false};
 }
 
 test('G3 applies both percentiles, CPU limits, pool activity, and RSS to each arm', () => {
@@ -91,6 +92,10 @@ test('G3 applies both percentiles, CPU limits, pool activity, and RSS to each ar
   assert.deepEqual(around(32).map(v => check({activePeak: v})), verdicts);
   assert.deepEqual([-1, 0, 1].map(v => check({poolTimeouts: v})), ['NOT EVALUATED', 'PASS', 'FAIL']);
   assert.equal(check({appCpu: []}), 'NOT EVALUATED');
+  for (const key of ['oom', 'restarted'] as const) {
+    assert.equal(check({[key]: true}), 'FAIL');
+    assert.equal(check({[key]: undefined}), 'NOT EVALUATED');
+  }
 });
 
 function sendImpact(mixed: boolean, p95: number, p99: number): ImpactArm {

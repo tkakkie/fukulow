@@ -1,6 +1,6 @@
 import { resolve } from 'node:path';
 import { outsideCheckout } from '../harness-core/checkout.ts';
-import { root } from '../first-paint-1487/stack.ts';
+import { root } from '../first-paint-1487/docker.ts';
 import { requireResolvedCriteria } from './decisions.ts';
 import { smoke } from './smoke.ts';
 import { ubuntu } from './ubuntu.ts';

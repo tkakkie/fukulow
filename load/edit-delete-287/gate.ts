@@ -1,8 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { readSealed } from '../first-paint-1487/gate.ts';
-import { imageId, sha256 } from '../first-paint-1487/pins.ts';
+import { readSealed, sha256 } from '../harness-core/sealed-jsonl.ts';
+import { imageId } from '../first-paint-1487/image-environment.ts';
 import { judge, type Round } from './judge.ts';
 
 export type EvidencePins = {harness: string; app: string; db: string};

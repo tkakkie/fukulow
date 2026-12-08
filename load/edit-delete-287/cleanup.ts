@@ -1,4 +1,4 @@
-import { docker } from '../first-paint-1487/stack.ts';
+import { docker } from '../first-paint-1487/docker.ts';
 
 export const projectLabel = 'io.fukulow.edit-delete-287';
 export class CleanupUnconfirmed extends Error {}

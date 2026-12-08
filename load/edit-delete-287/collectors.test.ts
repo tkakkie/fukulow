@@ -2,10 +2,25 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { waitFields } from '../pool-before-after-diagnostic-logs.ts';
 import { enclosingCuts, histogramDelta, poolCuts, poolResources } from './pool.ts';
-import { checkedTicks, counter, cpuIntervals, type Tick } from './process-series.ts';
+import { checkedTicks, collectTicks, counter, cpuIntervals, type Tick } from './process-series.ts';
 import { cpuChange } from './impact.ts';
 import { searchOutcome } from './database-io.ts';
 import { throughput, transactionTimes } from './diagnostics.ts';
+import { openLoop, type RequestSample } from './traffic.ts';
+
+test('early wakeups are retried before starting a request or taking a resource sample', async t => {
+  const signal = new AbortController().signal;
+  let times = [1000, 1001.5, 1001.9, 1002, 1003];
+  t.mock.method(performance, 'now', () => times.shift() ?? 1003);
+  const requests: RequestSample[] = [];
+  await openLoop([{operation: 'send', atMs: 2, member: 0, measured: true}], {send: 1}, signal,
+    async () => ({status: 201, error: null}), sample => requests.push(sample), 1000);
+  assert.equal(requests[0].startedMs, 2);
+
+  times = [1000, 1001.5, 1001.9, 1002, 1003];
+  const ticks = await collectTicks(1002, 100, () => 1002, signal, async () => [42]);
+  assert.deepEqual(checkedTicks(ticks, 1002, 100, 1, 1), [[42]]);
+});
 
 test('parses cgroup bytes, CPU usec and process kB and rejects corrupt fields', () => {
   assert.equal(counter('file 172\nanon 255211\n', 'anon'), 255211);
@@ -35,7 +50,8 @@ test('uses complete cuts of each pool and retains cumulative wait thresholds', (
   const log = pools.flatMap((pool, p) => Array.from({length: 4}, (_, i) => {
     const at = 1000 + i * 1000 + p * 10;
     return `2026-12-09T00:00:00Z ${JSON.stringify({target: 'fukulow', fields: {event: 'pool_stats', version: 3,
-      pool, sample_sequence: i + 1, sample_started_unix_ms: at, in_use: p + 1, checkout_in_use_peak: p + 2,
+      pool, interval_ms: 1000, sample_sequence: i + 1, sample_elapsed_ms: 1000, sample_started_unix_ms: at,
+      in_use: p + 1, checkout_in_use_peak: p + 2,
       peak_counts_valid: true, acquire_timeout: 0, ...Object.fromEntries(waitFields.map((key, edge) => [key, i * (edge + 1)])),
     }})}`;
   })).join('\n');
@@ -46,6 +62,23 @@ test('uses complete cuts of each pool and retains cumulative wait thresholds', (
   assert.deepEqual(poolResources(rows, 1500, 2), {active: [6, 6], activePeak: 9, poolTimeouts: 0});
   assert.equal(histogramDelta(enclosingCuts(rows.filter(row => row.sequence !== 2), 1500, 3500)), undefined);
   assert.deepEqual(poolResources(rows.slice(0, -1), 1500, 2), {});
+});
+
+test('pool occupancy tolerates jitter but requires a full contiguous sequence from every pool', () => {
+  const rows = ['general', 'send_preflight', 'send_admitted'].flatMap(pool =>
+    [-2, 998, 2002, 2998, 4000].map((at, i, times) => ({
+      pool, at: 1000 + at, sequence: i + 1, elapsedMs: i ? at - times[i - 1] : 1000,
+      active: i, peak: i, timeouts: 0, wait: waitFields.map(() => 0),
+    })));
+  assert.deepEqual(poolResources(rows, 1000, 3).active, [3, 6, 9]);
+  const missed = rows.filter(row => row.pool !== 'general' || row.sequence !== 3);
+  assert.deepEqual(poolResources(missed, 1000, 3), {});
+  // Tokio can skip a cut without a sequence gap. Retain enough rows to isolate that failure.
+  const skip = rows.map(row => row.pool === 'general' && row.sequence === 3 ?
+    {...row, at: row.at + 750, elapsedMs: row.elapsedMs + 750} : row);
+  assert.deepEqual(poolResources(skip, 1000, 3), {});
+  const short = rows.map(row => row.sequence === 4 ? {...row, at: 4000} : row);
+  assert.deepEqual(poolResources(short, 1000, 3), {});
 });
 
 test('attributes diagnostic time to write transactions, excluding reads and rollbacks', () => {

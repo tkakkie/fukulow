@@ -1,8 +1,9 @@
 import { parseAppLog, waitFields } from '../pool-before-after-diagnostic-logs.ts';
 
-export type PoolCut = {pool: string; at: number; sequence: number; active: number; peak: number | null;
+export type PoolCut = {pool: string; at: number; sequence: number; elapsedMs: number; active: number; peak: number | null;
   timeouts: number; wait: number[]};
 const names = ['general', 'send_preflight', 'send_admitted'];
+const intervalMs = 1000;
 const valid = (value: number) => Number.isSafeInteger(value) && value >= 0;
 
 export function poolCuts(log: string): PoolCut[] {
@@ -10,14 +11,15 @@ export function poolCuts(log: string): PoolCut[] {
     const row = parseAppLog(line, 'A');
     if (row?.event !== 'pool_stats') return [];
     const f = row.fields;
-    const [at, sequence, active, timeouts, ...wait] =
-      ['sample_started_unix_ms', 'sample_sequence', 'in_use', 'acquire_timeout', ...waitFields].map(key =>
+    const [at, sequence, elapsedMs, active, timeouts, ...wait] =
+      ['sample_started_unix_ms', 'sample_sequence', 'sample_elapsed_ms', 'in_use', 'acquire_timeout', ...waitFields].map(key =>
         typeof f[key] === 'number' ? f[key] as number : NaN);
-    if (![at, sequence, active, timeouts, ...wait].every(valid) ||
+    if (f.interval_ms !== intervalMs || ![at, sequence, elapsedMs, active, timeouts, ...wait].every(valid) ||
+        elapsedMs === 0 ||
         wait.some((edge, i) => i > 0 && edge < wait[i - 1])) return [];
     const peak = f.peak_counts_valid && typeof f.checkout_in_use_peak === 'number' && valid(f.checkout_in_use_peak) ?
       Math.max(f.checkout_in_use_peak, active) : null;
-    return [{pool: String(f.pool), at, sequence, active, peak, timeouts, wait}];
+    return [{pool: String(f.pool), at, sequence, elapsedMs, active, peak, timeouts, wait}];
   });
 }
 
@@ -28,26 +30,26 @@ export function enclosingCuts(rows: readonly PoolCut[], from: number, to: number
     const last = cuts.findIndex(cut => cut.at >= to);
     if (first < 0 || last <= first) return [];
     const window = cuts.slice(first, last + 1);
-    if (window.some((cut, i) => i > 0 && (cut.sequence !== window[i - 1].sequence + 1 ||
-      cut.timeouts < window[i - 1].timeouts || cut.wait.some((count, edge) => count < window[i - 1].wait[edge])))) return [];
+    if (window.some((cut, i) => {
+      if (i === 0) return false;
+      const previous = window[i - 1];
+      const gap = cut.at - previous.at;
+      // A skipped timer tick can leave consecutive sequence numbers. Reject gaps closer to two ticks than one.
+      return cut.sequence !== previous.sequence + 1 || gap <= 0 || gap >= 1.5 * intervalMs ||
+        !(cut.elapsedMs > 0 && cut.elapsedMs < 1.5 * intervalMs) ||
+        cut.timeouts < previous.timeouts || cut.wait.some((count, edge) => count < previous.wait[edge]);
+    })) return [];
     return window;
   });
 }
 
 export function poolResources(rows: readonly PoolCut[], from: number, seconds: number) {
-  const windows = enclosingCuts(rows, from, from + seconds * 1000);
+  const to = from + seconds * intervalMs;
+  const windows = enclosingCuts(rows, from, to);
   if (windows.some(cuts => !cuts.length)) return {};
-  const active: number[] = [];
-  const indices = names.map(() => 0);
-  for (let i = 0; i < seconds; i++) {
-    const end = from + (i + 1) * 1000;
-    const samples = windows.map((rows, pool) => {
-      while (indices[pool] + 1 < rows.length && rows[indices[pool] + 1].at < end) indices[pool]++;
-      const sample = rows[indices[pool]];
-      return sample.at >= end - 1000 ? sample : undefined;
-    });
-    if (samples.every(sample => sample !== undefined)) active.push(samples.reduce((sum, sample) => sum + sample.active, 0));
-  }
+  const inside = windows.map(cuts => cuts.filter(cut => cut.at >= from && cut.at < to));
+  if (inside.some(cuts => cuts.length < seconds)) return {};
+  const active = Array.from({length: seconds}, (_, i) => inside.reduce((sum, cuts) => sum + cuts[i].active, 0));
   // The pool-specific peaks are asynchronous. Their sum bounds any simultaneous occupancy.
   const peak = windows.map(cuts => cuts.slice(1).map(cut => cut.peak));
   const activePeak = peak.every(values => values.every(value => value !== null)) ?

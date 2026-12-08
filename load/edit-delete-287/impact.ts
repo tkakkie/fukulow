@@ -81,6 +81,7 @@ export async function impactArm(context: Context, profile: Scale, mixed: boolean
     const cells = checkedTicks(ticks, start, 1000, measuredSeconds + 1, 3);
     const timestamps = ticks.map(row => (row.started + row.finished) / 2);
     return {accepted: result.accepted.map(row => row.entry), raw: {
+      ...await probe.health(),
       requests: result.requests, ticks, poolCuts: cuts, wallFrom, wallTo, poolHistogramEnclosing, poolCutOverhang,
       ...poolResources(cuts, wallFrom, measuredSeconds), poolTimeouts, deliveryMs,
       watcherError: watcherError || waits.some(row => row.status === 'rejected'),

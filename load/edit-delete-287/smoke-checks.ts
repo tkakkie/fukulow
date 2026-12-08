@@ -25,6 +25,7 @@ export function verifySmoke(out: string) {
     const arm = mixed ? row.impact?.mixed : row.impact?.baseline;
     assert.equal(judgeTraffic(arm?.requests, impactSlots(profile, mixed),
       Object.fromEntries(impactLanes(profile, mixed).map(lane => [lane.operation, lane.rate]))).status, 'PASS');
+    assert.ok(arm?.oom === false && arm.restarted === false);
     assert.ok(arm?.watcherError === false && arm.deliveryMs?.length && arm.appCpu?.length && arm.dbCpu?.length
       && arm.rss?.length && arm.poolCuts?.length, JSON.stringify({watcherError: arm?.watcherError, appCpu: arm?.appCpu,
       dbCpu: arm?.dbCpu, poolCuts: arm?.poolCuts?.length, raw: arm?.requests}));
@@ -47,4 +48,12 @@ export function verifySmoke(out: string) {
   assert.ok(diagnostic.every(entry => entry.complete && entry.transactions.times.length === 2 &&
     typeof entry.fullPageImages?.count === 'number' && Array.isArray(entry.database.autovacuum)),
   JSON.stringify(diagnostic.map(({block, operation, transactions}) => ({block, operation, transactions}))));
+  const windows = provenance.filter(entry => entry.database);
+  assert.equal(windows.length, 10);
+  for (const {database} of windows) for (const cut of [database.before, database.after]) {
+    const names = cut.relations.map((relation: {name: string}) => relation.name);
+    for (const relation of ['messages', 'channel_log', 'message_search_terms']) {
+      assert.ok(names.includes(`public.${relation}`), `Missing diagnostic relation ${relation}`);
+    }
+  }
 }

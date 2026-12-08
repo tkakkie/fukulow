@@ -2,7 +2,7 @@ import { fork } from 'node:child_process';
 import { once } from 'node:events';
 import { readdirSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
-import { docker } from '../first-paint-1487/stack.ts';
+import { docker } from '../first-paint-1487/docker.ts';
 import { containerCpuArgs } from '../harness-core/frequency-container-args.ts';
 import { ownedProject } from './cleanup.ts';
 import { interruptible, withScratch } from './local.ts';

@@ -1,9 +1,9 @@
 import { readFile } from 'node:fs/promises';
-import { setTimeout as delay } from 'node:timers/promises';
 import { boundedExec, commandBudget } from '../reactions-629/bounded-exec.ts';
 import { unifiedCgroup } from '../reactions-629/linux-process-cpu.ts';
-import { docker } from '../first-paint-1487/stack.ts';
+import { docker } from '../first-paint-1487/docker.ts';
 import type { RunStack } from './stack.ts';
+import { waitUntil } from './wait-until.ts';
 
 export type Tick = {scheduled: number; started: number; finished: number; values: number[] | null};
 type Probe = () => Promise<number[]>;
@@ -18,11 +18,8 @@ export function counter(text: string, name: string, unit = '') {
 export async function collectTicks(at: number, every: number, end: () => number, signal: AbortSignal, read: Probe) {
   const rows: Tick[] = [];
   for (let scheduled = at; scheduled <= end(); scheduled += every) {
-    const wait = scheduled - performance.now();
-    if (wait > 0) await delay(Math.ceil(wait), undefined, {signal});
-    signal.throwIfAborted();
+    const started = await waitUntil(scheduled, signal);
     if (scheduled > end()) break;
-    const started = performance.now();
     if (started >= scheduled + every) {
       rows.push({scheduled, started, finished: started, values: null});
       continue;

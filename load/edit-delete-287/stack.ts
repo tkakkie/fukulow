@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { docker } from '../first-paint-1487/stack.ts';
+import { docker } from '../first-paint-1487/docker.ts';
 import { boundedExec } from '../reactions-629/bounded-exec.ts';
 import { archiveRuntime } from '../reactions-629/runner-stack.ts';
 import { verifyStackContainer } from '../reactions-629/ubuntu-placement.ts';
@@ -80,7 +80,8 @@ export async function withStack<T>(options: {scratch: string; app: string; db?: 
     };
     const stop = async () => {
       signal.throwIfAborted();
-      await composeExec('stop', '-t', '75', 'app', 'db');
+      await composeExec('stop', '-t', '30', 'app');
+      await composeExec('stop', '-t', '75', 'db');
       assert.equal(docker(['inspect', '--format', '{{.State.ExitCode}}', stack.db]), '0', 'PostgreSQL must shut down cleanly');
     };
     const start = async (service: 'app' | 'db') => {

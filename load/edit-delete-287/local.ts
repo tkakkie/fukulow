@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { busy, claim, refuseBusy } from '../startup-1367-diag/host.ts';
-import { docker } from '../first-paint-1487/stack.ts';
+import { docker } from '../first-paint-1487/docker.ts';
 import { CleanupUnconfirmed } from './cleanup.ts';
 
 export async function interruptible<T>(action: (signal: AbortSignal) => Promise<T>) {

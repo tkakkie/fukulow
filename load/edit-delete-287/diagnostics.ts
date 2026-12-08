@@ -1,8 +1,17 @@
 import { spawnSync } from 'node:child_process';
-import { snapshot, walWindow, type Stack } from '../slice5/stack.ts';
+import { walWindow, type Snapshot, type Stack } from '../slice5/stack.ts';
 import { nearestRank } from '../harness-core/nearest-rank.ts';
 
-export const databaseCut = (stack: Stack) => snapshot(stack, []);
+export function watchedRelations(stack: Stack): number[] {
+  return JSON.parse(stack.sql(`WITH tables AS (
+    SELECT oid, reltoastrelid FROM pg_class WHERE oid IN
+      ('public.messages'::regclass, 'public.channel_log'::regclass, 'public.message_search_terms'::regclass)
+  ), heaps AS (
+    SELECT oid FROM tables UNION ALL SELECT reltoastrelid FROM tables WHERE reltoastrelid <> 0
+  )
+  SELECT json_agg(oid::bigint ORDER BY oid) FROM heaps`));
+}
+
 export const elapsedWall = () => performance.timeOrigin + performance.now();
 
 export function logs(container: string, since: number) {
@@ -38,7 +47,7 @@ export function transactionTimes(log: string, operation: 'edit' | 'delete') {
   return {operation, source: 'PostgreSQL backend BEGIN start to COMMIT completion', times};
 }
 
-export function databaseWindow(stack: Stack, before: ReturnType<typeof databaseCut>, after: ReturnType<typeof databaseCut>,
+export function databaseWindow(stack: Stack, before: Snapshot, after: Snapshot,
   from: number, to: number, readLogs = logs) {
   const wal = walWindow(stack, before, after);
   const autovacuum = readLogs(stack.db, from).split('\n').flatMap(line => {
@@ -51,7 +60,7 @@ export function databaseWindow(stack: Stack, before: ReturnType<typeof databaseC
     after.wal.fpi - before.wal.fpi : null, autovacuum};
 }
 
-export function exactFullPageImages(stack: Stack, before: ReturnType<typeof databaseCut>, after: ReturnType<typeof databaseCut>) {
+export function exactFullPageImages(stack: Stack, before: Snapshot, after: Snapshot) {
   for (const lsn of [before.lsn, after.lsn]) if (!/^[0-9A-F]+\/[0-9A-F]+$/.test(lsn)) throw new Error('Invalid WAL boundary');
   if (before.lsn === after.lsn) return {count: 0, bytes: 0};
   return JSON.parse(stack.sql(`SELECT json_build_object('count', count(*) FILTER (WHERE block_fpi_length > 0),

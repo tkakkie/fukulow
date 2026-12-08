@@ -68,7 +68,7 @@ export function judgeTraffic(samples: readonly RequestSample[] | undefined, slot
 type WriteArm = {requests?: RequestSample[]; walBytes?: number};
 type WriteArms = Partial<Record<Operation, WriteArm>>;
 export type ImpactArm = {requests?: RequestSample[]; deliveryMs?: number[]; appCpu?: number[]; dbCpu?: number[]; rss?: number[];
-  active?: number[]; activePeak?: number; poolTimeouts?: number; watcherError?: boolean;
+  active?: number[]; activePeak?: number; poolTimeouts?: number; watcherError?: boolean; oom?: boolean; restarted?: boolean;
   poolCuts?: PoolCut[]; wallFrom?: number; wallTo?: number};
 export type PeakArm = {ticks?: import('./process-series.ts').Tick[]; latencyMs?: number[]; errorCount?: number; idleAnon?: number; anonBytes?: number[]; totalMs?: number;
   oom?: boolean; restarted?: boolean};
@@ -104,7 +104,7 @@ export function judgeImpactResources(arm: ImpactArm | undefined, expectedDeliver
   const delivery = series(arm?.deliveryMs, expectedDeliveries) ? arm.deliveryMs : [];
   const cpu = (rows: unknown) => series(rows, g3.measuredSeconds) ?
     combine([bound(mean(rows), 6), bound(percentile(rows, 0.99), 8)]) : missing;
-  return combine([bound(percentile(delivery, 0.95), 200), bound(percentile(delivery, 0.99), 500), cpu(arm?.appCpu), cpu(arm?.dbCpu),
+  return combine([processHealth(arm), bound(percentile(delivery, 0.95), 200), bound(percentile(delivery, 0.99), 500), cpu(arm?.appCpu), cpu(arm?.dbCpu),
     series(arm?.rss, g3.measuredSeconds) ? bound(peak(arm.rss), maxRss) : missing,
     series(arm?.active, g3.measuredSeconds) ? bound(percentile(arm.active, 0.95), 24) : missing,
     bound(arm?.activePeak, 32), bound(arm?.poolTimeouts, 0)]);
