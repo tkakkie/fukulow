@@ -48,14 +48,26 @@ it('keeps wrong parent openings as data but investigates a missing fix marker', 
   expect(judge('formal', pairs).verdict).toBe('investigate-correctness')
 })
 
-it('reports superseded cells without using their misses or latency in the verdict', () => {
-  const pairs = formal(cell => cell.bound === null ? 19_000 : cell.bound)
-  pairs.find(pair => pair.cell === 'channel-2/superseded')!.readings.fix =
-    { firstRowMs: null, correctPositionMs: null, opening: null, order: 'unobserved' }
-  const result = judge('formal', pairs)
+it('reports superseded latency without using it in the verdict', () => {
+  const result = judge('formal', formal(cell => cell.bound === null ? 19_000 : cell.bound))
   expect(result.verdict).toBe('accept-and-record')
-  expect(result.cells.find(cell => cell.id === 'channel-2/superseded')).toMatchObject({ bound: null, correctnessMiss: true })
-  expect(result.cells.find(cell => cell.id === 'channel-3/superseded')).toMatchObject({ bound: null, medianOfRoundMedians: 19_000 })
+  for (const id of ['channel-2/superseded', 'channel-3/superseded']) {
+    expect(result.cells.find(cell => cell.id === id)).toMatchObject({ bound: null, correctnessMiss: false, medianOfRoundMedians: 19_000 })
+  }
+})
+
+const missed = { firstRowMs: null, correctPositionMs: null, opening: null, order: 'unobserved' } as const
+it.each(['channel-2/superseded', 'channel-3/superseded'].flatMap(id => [
+  { id, arm: 'parent' as const, miss: 'first Message', reading: missed },
+  { id, arm: 'fix' as const, miss: 'first Message', reading: missed },
+  { id, arm: 'fix' as const, miss: 'correct position', reading: { firstRowMs: 400, correctPositionMs: null, opening: 'other', order: 'timeline-first' } as const },
+]))('investigates a $arm $miss miss in report-only $id before timing', ({ id, arm, reading }) => {
+  const pairs = formal(cell => (cell.bound ?? 0) + 1)
+  expect(judge('formal', pairs).verdict).toBe('open-follow-up')
+  pairs.find(pair => pair.cell === id)!.readings[arm] = { ...reading }
+  const result = judge('formal', pairs)
+  expect(result.verdict).toBe('investigate-correctness')
+  expect(result.cells.find(cell => cell.id === id)).toMatchObject({ bound: null, correctnessMiss: true })
 })
 
 it('rejects incomplete, duplicate and tampered inputs', () => {

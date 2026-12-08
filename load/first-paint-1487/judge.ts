@@ -67,7 +67,7 @@ export function judge(mode: Mode, pairs: Pair[]) {
   })
   const bounded = report.filter(cell => cell.bound !== null)
   const verdict = mode === 'rehearsal' ? null :
-    bounded.some(cell => cell.correctnessMiss) ? 'investigate-correctness' :
+    report.some(cell => cell.correctnessMiss) ? 'investigate-correctness' :
     bounded.some(cell => cell.interval![0] > cell.bound!) ? 'open-follow-up' :
     bounded.every(cell => cell.interval![1] <= cell.bound!) ? 'accept-and-record' : 'inconclusive'
   return { verdict, cells: report }
