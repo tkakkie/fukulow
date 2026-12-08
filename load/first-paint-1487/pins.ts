@@ -5,10 +5,10 @@ import { arms, source, type Arm } from './plan.ts'
 import { docker, root } from './docker.ts'
 
 import { sha256 } from '../harness-core/sealed-jsonl.ts'
-import { harnessSha, imageId } from './image-environment.ts'
+import { harnessSha, imageId, ubuntuDocker } from './image-environment.ts'
 
 export { sha256 } from '../harness-core/sealed-jsonl.ts'
-export { harnessSha, imageId, ubuntuDocker } from './image-environment.ts'
+export { harnessSha, imageId, ubuntuDocker }
 
 const git = (...args: string[]) => execFileSync('git', args, { cwd: root, maxBuffer: 64 * 1024 ** 2 })
 const revisionLabel = 'org.opencontainers.image.revision'
