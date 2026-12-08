@@ -82,6 +82,20 @@ export function shouldOpenRepliesFromRowKey(event: KeyEventLike): boolean {
   return matchMessageRowShortcut(event) === 'message-open-replies'
 }
 
+/** Plain `E` on a focused Message row starts inline Edit when edit writes are enabled and allowed. */
+export function shouldEditFromRowKey(event: KeyEventLike): boolean {
+  if (event.defaultPrevented || isImeComposing(event)) return false
+  if (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return false
+  return event.key === 'e' || event.key === 'E'
+}
+
+/** Plain `Delete` on a focused Message row opens Delete confirmation when delete writes are enabled and allowed. */
+export function shouldDeleteFromRowKey(event: KeyEventLike): boolean {
+  if (event.defaultPrevented || isImeComposing(event)) return false
+  if (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return false
+  return event.key === 'Delete'
+}
+
 /**
  * Computes the next Message row index for vertical keyboard navigation
  * (`ArrowUp`, `ArrowDown`, `Home`, `End`) on a focused Message row (`docs/ui.md` §9).

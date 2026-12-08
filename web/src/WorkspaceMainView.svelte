@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Channel, DmDiscovery, Member, Message, ReactionEmoji, SearchHit } from './api'
+  import type { MessageEditAdapter } from './message-edit.svelte'
   import type { ReactionsAdapter } from './reactions.svelte'
   import DmSendStatus from './DmSendStatus.svelte'
   import { formatAriaLabelWithShortcut } from './keymap-format'
@@ -36,6 +37,9 @@
     currentReplies = null,
     currentUnread = null,
     reactions = null,
+    messageEdit = null,
+    canDeleteAny = false,
+    dmSendDisabled = false,
     activeTopicId = null,
     resolvedTopicName = '',
     topicStatus = 'idle',
@@ -82,6 +86,7 @@
     onopenreplies,
     onopenreactors,
     onopenreactionpicker,
+    onrequestdelete,
     onretrytopicmeta,
     ongoToChannelList,
     onrecheckmembership,
@@ -102,6 +107,9 @@
     currentReplies?: RepliesAdapter | null
     currentUnread?: UnreadAdapter | null
     reactions?: ReactionsAdapter | null
+    messageEdit?: MessageEditAdapter | null
+    canDeleteAny?: boolean
+    dmSendDisabled?: boolean
     activeTopicId?: string | null
     resolvedTopicName?: string
     topicStatus?: 'idle' | 'loading' | 'ready' | 'unavailable' | 'error'
@@ -148,6 +156,7 @@
     onopenreplies?: (message: Message, opener?: HTMLElement | null) => void
     onopenreactors?: (channelId: string, message: Message, emoji: ReactionEmoji, opener?: HTMLElement | null) => void
     onopenreactionpicker?: (channelId: string, message: Message, opener?: HTMLElement | null) => void
+    onrequestdelete?: (channelId: string, message: Message, senderName: string, afterDelete: () => void, opener?: HTMLElement | null) => void
     onretrytopicmeta?: () => void
     ongoToChannelList?: () => void
     onrecheckmembership?: () => void
@@ -278,6 +287,9 @@
             replies={currentReplies}
             unread={currentUnread}
             {reactions}
+            {messageEdit}
+            {canDeleteAny}
+            archived={selectedArchived}
             channelId={selected.id}
             topicId={activeTopicId}
             topicName={resolvedTopicName}
@@ -299,6 +311,7 @@
             {onopenreplies}
             {onopenreactors}
             {onopenreactionpicker}
+            {onrequestdelete}
             {onretrytopicmeta}
             {ongoToChannelList}
             {onrecheckmembership}
@@ -316,6 +329,9 @@
             replies={currentReplies}
             unread={currentUnread}
             {reactions}
+            {messageEdit}
+            {canDeleteAny}
+            {dmSendDisabled}
             channelId={selected.id}
             archived={selectedArchived}
             {sendDisabled}
@@ -337,6 +353,7 @@
             {onopenreplies}
             {onopenreactors}
             {onopenreactionpicker}
+            {onrequestdelete}
             {ongoToChannelList}
             {onrecheckmembership}
             {onswitchorganization}

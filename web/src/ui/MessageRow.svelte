@@ -23,12 +23,19 @@
 </script>
 
 <script lang="ts">
-  import { shouldOpenRepliesFromRowKey } from '../composer-keys'
+  import { tick } from 'svelte'
+  import {
+    shouldDeleteFromRowKey,
+    shouldEditFromRowKey,
+    shouldOpenRepliesFromRowKey,
+  } from '../composer-keys'
   import Button from './Button.svelte'
   import MessageBody from './MessageBody.svelte'
+  import MessageEditForm from './MessageEditForm.svelte'
   import ReactionBar from './ReactionBar.svelte'
   import SenderName from './SenderName.svelte'
   import type { Message, ReactionEmoji } from '../api'
+  import type { EditConflictState } from '../message-edit'
   import type { MentionName } from '../mentions'
   import type { DisplayReaction } from '../reactions'
 
@@ -38,9 +45,16 @@
     resolveMentionName,
     selfId = '',
     createdAt,
+    editedAt = null,
+    deletedPlaceholder = false,
     senderName,
     mentioned = false,
     searchMatch = false,
+    editing = false,
+    editDraft = '',
+    editBusy = false,
+    editError = null,
+    editConflict = null,
     pendingStatus,
     retryable = false,
     targetUnavailable = false,
@@ -61,6 +75,11 @@
     onopenreactors,
     ontogglereaction,
     onopenreactionpicker,
+    onedit,
+    oneditinput,
+    oneditsave,
+    oneditcancel,
+    ondelete,
     onrowfocus,
     onrowkeydown,
   }: {
@@ -69,9 +88,16 @@
     resolveMentionName?: MentionName
     selfId?: string
     createdAt?: string
+    editedAt?: string | null
+    deletedPlaceholder?: boolean
     senderName?: string
     mentioned?: boolean
     searchMatch?: boolean
+    editing?: boolean
+    editDraft?: string
+    editBusy?: boolean
+    editError?: string | null
+    editConflict?: EditConflictState | null
     pendingStatus?: 'sending' | 'throttled' | 'failed'
     retryable?: boolean
     targetUnavailable?: boolean
@@ -92,6 +118,11 @@
     onopenreactors?: (emoji: ReactionEmoji, opener?: HTMLElement | null) => void
     ontogglereaction?: (emoji: ReactionEmoji) => void
     onopenreactionpicker?: (opener?: HTMLElement | null) => void
+    onedit?: () => void
+    oneditinput?: (value: string) => void
+    oneditsave?: () => void
+    oneditcancel?: () => void
+    ondelete?: (opener?: HTMLElement | null) => void
     onrowfocus?: () => void
     onrowkeydown?: (e: KeyboardEvent) => void
   } = $props()
@@ -101,16 +132,18 @@
       case 'channel_archived': return 'このチャンネルはアーカイブされているため、送信できません。'
       case 'dm_peer_deactivated': return 'このメンバーは無効化されています。履歴は引き続き閲覧できます。'
       case 'dm_peer_access_lapsed': return 'このダイレクトメッセージには現在送信できません。'
+      case 'message_deleted': return '返信先のメッセージは削除されました。'
       default: return '送信できませんでした。内容を確認してください。'
     }
   }
 
   let replyBtnRef = $state<HTMLButtonElement | null>(null)
+  let deleteBtnRef = $state<HTMLButtonElement | null>(null)
   let metaRef = $state<HTMLElement | null>(null)
   let senderRef = $state<{ handleRowFocus(): void; handleRowBlur(): void } | null>(null)
   let rowFocused = $state(false)
 
-  const isRowFocusable = $derived(!pendingStatus && (focusable || Boolean(onopenreplies)))
+  const isRowFocusable = $derived(!pendingStatus && !deletedPlaceholder && (focusable || Boolean(onopenreplies)))
   const linkTabindex = $derived<0 | -1>(
     Boolean(pendingStatus) || (isRowFocusable && rovingTabindex === 0) ? 0 : -1,
   )
@@ -134,12 +167,28 @@
 
   function handleKeydown(e: KeyboardEvent) {
     if (!isRowFocusable || e.target !== e.currentTarget) return
+    if (editing) return
     if (onopenreplies && shouldOpenRepliesFromRowKey(e)) {
       e.preventDefault()
       onopenreplies(rowRef)
       return
     }
+    if (onedit && shouldEditFromRowKey(e)) {
+      e.preventDefault()
+      onedit()
+      return
+    }
+    if (ondelete && shouldDeleteFromRowKey(e)) {
+      e.preventDefault()
+      ondelete(rowRef)
+      return
+    }
     onrowkeydown?.(e)
+  }
+
+  function handleEditCancel() {
+    oneditcancel?.()
+    void tick().then(() => rowRef?.focus())
   }
 </script>
 
@@ -148,8 +197,9 @@
 <article
   bind:this={rowRef}
   class="ui-message-row"
-  class:ui-message-row--mentioned={mentioned || (!pendingStatus && (mentions ?? []).some(target => target.member_id === selfId))}
-  class:ui-message-row--search-match={searchMatch}
+  class:ui-message-row--deleted={deletedPlaceholder}
+  class:ui-message-row--mentioned={!deletedPlaceholder && (mentioned || (!pendingStatus && (mentions ?? []).some(target => target.member_id === selfId)))}
+  class:ui-message-row--search-match={!deletedPlaceholder && searchMatch}
   class:ui-message-row--sending={pendingStatus === 'sending'}
   class:ui-message-row--failed={pendingStatus === 'failed'}
   tabindex={isRowFocusable ? rovingTabindex : -1}
@@ -158,90 +208,128 @@
   onblur={isRowFocusable ? handleBlur : undefined}
   onkeydown={isRowFocusable ? handleKeydown : undefined}
 >
-  {#if senderName || createdAt}
-    <header bind:this={metaRef} class="ui-message-row__meta">
-      {#if senderName}
-        <SenderName bind:this={senderRef} {senderName} anchorEl={metaRef} {rowFocused} />
-      {/if}
-      {#if createdAt}
-        <time class="ui-message-row__time" datetime={createdAt}>{formattedTime}</time>
-      {/if}
-      {#if searchMatch}
-        <span class="ui-message-row__badge">検索結果</span>
-      {/if}
-    </header>
-  {/if}
+  {#if deletedPlaceholder}
+    <p class="ui-message-row__deleted">このメッセージは削除されました</p>
+  {:else}
+    {#if senderName || createdAt}
+      <header bind:this={metaRef} class="ui-message-row__meta">
+        {#if senderName}
+          <SenderName bind:this={senderRef} {senderName} anchorEl={metaRef} {rowFocused} />
+        {/if}
+        {#if createdAt}
+          <time class="ui-message-row__time" datetime={createdAt}>{formattedTime}</time>
+        {/if}
+        {#if !pendingStatus && editedAt}
+          <span class="ui-message-row__edited">(編集済み)</span>
+        {/if}
+        {#if searchMatch}
+          <span class="ui-message-row__badge">検索結果</span>
+        {/if}
+      </header>
+    {/if}
 
-  <div class="ui-message-row__content">
-    <MessageBody {body} {mentions} {resolveMentionName} pending={Boolean(pendingStatus)} {linkTabindex} />
-  </div>
-
-  {#if !pendingStatus}
-    <ReactionBar
-      {reactions}
-      writesEnabled={reactionWritesEnabled}
-      addDisabled={reactionAddDisabled}
-      removeDisabled={reactionRemoveDisabled}
-      tabindex={linkTabindex}
-      error={reactionError}
-      {onopenreactors}
-      ontoggle={ontogglereaction}
-      onopenpicker={onopenreactionpicker}
-    />
-  {/if}
-
-  {#if pendingStatus === 'sending'}
-    <footer class="ui-message-row__footer">
-      <small class="ui-message-row__sending">送信中…</small>
-    </footer>
-  {:else if pendingStatus === 'throttled'}
-    <footer class="ui-message-row__footer">
-      <small class="ui-message-row__sending">送信が混み合っています。しばらくしてから自動で再送します。</small>
-      {#if ondiscard}
-        <Button variant="secondary" onclick={ondiscard}>破棄</Button>
-      {/if}
-    </footer>
-  {:else if pendingStatus === 'failed'}
-    <footer class="ui-message-row__footer ui-message-row__footer--failed">
-      {#if targetUnavailable}
-        <div class="ui-message-row__actions">
-          {#if ondiscard}
-            <Button variant="secondary" onclick={ondiscard}>破棄</Button>
-          {/if}
-        </div>
-      {:else if retryable}
-        <small role="alert" class="ui-message-row__error">送信を確認できませんでした。</small>
-        <div class="ui-message-row__actions">
-          {#if onretry}
-            <Button variant="primary" onclick={onretry}>再送する</Button>
-          {/if}
-          {#if ondiscard}
-            <Button variant="secondary" onclick={ondiscard}>破棄</Button>
-          {/if}
-        </div>
+    <div class="ui-message-row__content">
+      {#if editing && oneditinput && oneditsave && oneditcancel}
+        <MessageEditForm
+          value={editDraft}
+          busy={editBusy}
+          error={editError}
+          conflict={editConflict}
+          oninput={oneditinput}
+          onsave={oneditsave}
+          oncancel={handleEditCancel}
+        />
       {:else}
-        <small role="alert" class="ui-message-row__error">{failureReason(failureCode)}</small>
-        <div class="ui-message-row__actions">
-          {#if onrestore}
-            <Button variant="primary" onclick={onrestore}>編集して送り直す</Button>
-          {/if}
-          {#if ondiscard}
-            <Button variant="secondary" onclick={ondiscard}>破棄</Button>
-          {/if}
-        </div>
+        <MessageBody {body} {mentions} {resolveMentionName} pending={Boolean(pendingStatus)} {linkTabindex} />
       {/if}
-    </footer>
-  {:else if onopenreplies}
-    <footer class="ui-message-row__footer">
-      <Button
-        variant="quiet"
-        tabindex={-1}
-        bind:buttonRef={replyBtnRef}
-        onclick={() => onopenreplies(replyBtnRef)}
-      >
-        {replyCount !== null && replyCount > 0 ? `返信 ${replyCount}件›` : '返信'}
-      </Button>
-    </footer>
+    </div>
+
+    {#if !pendingStatus && !editing}
+      <ReactionBar
+        {reactions}
+        writesEnabled={reactionWritesEnabled}
+        addDisabled={reactionAddDisabled}
+        removeDisabled={reactionRemoveDisabled}
+        tabindex={linkTabindex}
+        error={reactionError}
+        {onopenreactors}
+        ontoggle={ontogglereaction}
+        onopenpicker={onopenreactionpicker}
+      />
+    {/if}
+
+    {#if pendingStatus === 'sending'}
+      <footer class="ui-message-row__footer">
+        <small class="ui-message-row__sending">送信中…</small>
+      </footer>
+    {:else if pendingStatus === 'throttled'}
+      <footer class="ui-message-row__footer">
+        <small class="ui-message-row__sending">送信が混み合っています。しばらくしてから自動で再送します。</small>
+        {#if ondiscard}
+          <Button variant="secondary" onclick={ondiscard}>破棄</Button>
+        {/if}
+      </footer>
+    {:else if pendingStatus === 'failed'}
+      <footer class="ui-message-row__footer ui-message-row__footer--failed">
+        {#if targetUnavailable}
+          <div class="ui-message-row__actions">
+            {#if ondiscard}
+              <Button variant="secondary" onclick={ondiscard}>破棄</Button>
+            {/if}
+          </div>
+        {:else if retryable}
+          <small role="alert" class="ui-message-row__error">送信を確認できませんでした。</small>
+          <div class="ui-message-row__actions">
+            {#if onretry}
+              <Button variant="primary" onclick={onretry}>再送する</Button>
+            {/if}
+            {#if ondiscard}
+              <Button variant="secondary" onclick={ondiscard}>破棄</Button>
+            {/if}
+          </div>
+        {:else}
+          <small role="alert" class="ui-message-row__error">{failureReason(failureCode)}</small>
+          <div class="ui-message-row__actions">
+            {#if onrestore}
+              <Button variant="primary" onclick={onrestore}>編集して送り直す</Button>
+            {/if}
+            {#if ondiscard}
+              <Button variant="secondary" onclick={ondiscard}>破棄</Button>
+            {/if}
+          </div>
+        {/if}
+      </footer>
+    {:else if !editing && (onopenreplies || onedit || ondelete)}
+      <footer class="ui-message-row__footer">
+        {#if onopenreplies}
+          <Button
+            variant="quiet"
+            tabindex={-1}
+            bind:buttonRef={replyBtnRef}
+            onclick={() => onopenreplies(replyBtnRef)}
+          >
+            {replyCount !== null && replyCount > 0 ? `返信 ${replyCount}件›` : '返信'}
+          </Button>
+        {/if}
+        {#if onedit || ondelete}
+          <div class="ui-message-row__actions">
+            {#if onedit}
+              <Button variant="quiet" tabindex={linkTabindex} onclick={onedit}>編集</Button>
+            {/if}
+            {#if ondelete}
+              <Button
+                variant="quiet"
+                tabindex={linkTabindex}
+                bind:buttonRef={deleteBtnRef}
+                onclick={() => ondelete(deleteBtnRef)}
+              >
+                削除
+              </Button>
+            {/if}
+          </div>
+        {/if}
+      </footer>
+    {/if}
   {/if}
 </article>
 
@@ -291,10 +379,21 @@
     min-width: 0;
   }
 
-  .ui-message-row__time {
+  .ui-message-row__time,
+  .ui-message-row__edited {
     flex-shrink: 0;
     white-space: nowrap;
     font-size: var(--font-size-12);
+    color: var(--muted);
+  }
+
+  .ui-message-row--deleted:hover {
+    background-color: transparent;
+  }
+
+  .ui-message-row__deleted {
+    margin: 0;
+    font-size: var(--font-size-14);
     color: var(--muted);
   }
 

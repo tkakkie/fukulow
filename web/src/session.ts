@@ -14,6 +14,8 @@ import { createDms, dmsApi, type Dms, type DmsApi } from './dms'
 import type { InitialTimeline } from './initial-timeline'
 import type { startInitialSelection, StartupChannels } from './startup-read'
 import { createMoveChain, type MoveChainApi } from './move-chain'
+import { createMessageDelete, type MessageDeleteApi } from './message-delete'
+import { createMessageEdit, type MessageEditApi } from './message-edit'
 import { createReactions, type ReactionWriteApi } from './reactions'
 import { createReactorList, type ReactorListApi } from './reactor-list'
 import { repliesApi, type RepliesApi } from './replies'
@@ -71,6 +73,9 @@ export type SessionOptions = {
   reactionsApi?: ReactionWriteApi
   reactorListApi?: ReactorListApi
   reactionWritesEnabled?: boolean
+  editMessageApi?: MessageEditApi
+  deleteMessageApi?: MessageDeleteApi
+  messageWritesEnabled?: boolean
   unreadApi?: UnreadApi
   dmsApi?: DmsApi
   sectionsApi?: SectionsApi
@@ -245,29 +250,48 @@ export function createSession(options: SessionOptions) {
       return result
     },
   })
+  const resolveMessage = (channelId: string, messageId: string) => {
+    const t = topics.get(channelId)
+    for (const line of t.lines) {
+      if (line.kind === 'message' && line.message.id === messageId) return line.message
+    }
+    for (const topic of t.topics) {
+      const found = t.topic(topic.topicId).messages.find(m => m.id === messageId)
+      if (found) return found
+    }
+    const r = replies.get(channelId)
+    const inReply = r.messages.find(m => m.id === messageId)
+    if (inReply) return inReply
+    if (r.anchor?.id === messageId) return r.anchor
+    return undefined
+  }
   const reactions = createReactions(sync, {
     selfId: () => options.selfId,
     writesEnabled: options.reactionWritesEnabled,
     newId: options.sync?.newId,
     accessLifetime,
     onAccess: reportAccess,
-    resolveMessage(channelId, messageId) {
-      const t = topics.get(channelId)
-      for (const line of t.lines) {
-        if (line.kind === 'message' && line.message.id === messageId) return line.message
-      }
-      for (const topic of t.topics) {
-        const found = t.topic(topic.topicId).messages.find(m => m.id === messageId)
-        if (found) return found
-      }
-      const r = replies.get(channelId)
-      const inReply = r.messages.find(m => m.id === messageId)
-      if (inReply) return inReply
-      if (r.anchor?.id === messageId) return r.anchor
-      return undefined
-    },
+    resolveMessage,
     api: (channel, messageId, body) =>
       options.reactionsApi?.(channel, messageId, body) ?? api.setReaction(organizationId, channel, messageId, body),
+  })
+  const messageEdit = createMessageEdit(sync, {
+    writesEnabled: options.messageWritesEnabled,
+    newId: options.sync?.newId,
+    accessLifetime,
+    onAccess: reportAccess,
+    resolveMessage,
+    api: (channel, messageId, body) =>
+      options.editMessageApi?.(channel, messageId, body) ?? api.editMessage(organizationId, channel, messageId, body),
+  })
+  const messageDelete = createMessageDelete(sync, {
+    writesEnabled: options.messageWritesEnabled,
+    newId: options.sync?.newId,
+    accessLifetime,
+    onAccess: reportAccess,
+    resolveMessage,
+    api: (channel, messageId, body) =>
+      options.deleteMessageApi?.(channel, messageId, body) ?? api.deleteMessage(organizationId, channel, messageId, body),
   })
   const reactorList = createReactorList({
     onAccess: reportAccess,
@@ -605,7 +629,7 @@ export function createSession(options: SessionOptions) {
   void channels.ensure()
   sections.hold()
   return {
-    sync, topics, replies, moveChain, reactions, reactorList, replyCounts, unread, channels, channelCreation, sections, dms, navigationTargets, searchAnchor, searchSource,
+    sync, topics, replies, moveChain, reactions, reactorList, messageEdit, messageDelete, replyCounts, unread, channels, channelCreation, sections, dms, navigationTargets, searchAnchor, searchSource,
     memberListAccess,
     onChannelRevoked(listener: (channelId: string) => void) {
       channelRevokeListeners.add(listener)
@@ -645,6 +669,7 @@ export function createSession(options: SessionOptions) {
       stopActivity(); activity.close(); capabilities.close()
       navigationTargets.close(); replyCounts.close()
       reactions.close(); reactorList.destroy()
+      messageEdit.close(); messageDelete.close()
       stopSearchBudget(); searchAnchor.close()
       stopFollowing(); stopSync(); stopAuthorizedList(); stopMemberAccess(); stopMemberChannelAccess()
       for (const { controller } of [...memberControllers.values()]) controller.close()
