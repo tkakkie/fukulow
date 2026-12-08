@@ -1,4 +1,4 @@
-use super::{ApiError, organizations};
+use super::super::{ApiError, organizations};
 use sqlx::{PgConnection, PgPool};
 use std::{future::Future, time::Duration};
 use uuid::Uuid;
