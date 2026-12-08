@@ -5,7 +5,7 @@ import { deferred, flush, http, main, msg, ok, row, summary, unreadClient } from
 beforeEach(() => vi.useFakeTimers())
 afterEach(() => vi.useRealTimers())
 
-it.each(['replayed Create', 'Message history'])('a tombstone from %s fences the first Unread baseline', async source => {
+it.each(['replayed Create', 'Message history', 'a settled Reply chain page'])('a tombstone from %s fences the first Unread baseline', async source => {
   const c = unreadClient()
   c.rows.length = 0
   c.summaries.clear()
@@ -27,6 +27,8 @@ it.each(['replayed Create', 'Message history'])('a tombstone from %s fences the 
       c.event(tombstone)
       c.event(later)
       c.event(tombstone)
+    } else if (source === 'a settled Reply chain page') {
+      await c.sync.settleHistory('A', [tombstone, later])
     } else {
       c.listMessages.mockResolvedValueOnce(ok({ history_generation: tombstone.history_generation,
         as_of_seq: 16, observed_seq: 16, messages: [tombstone, later], has_more: false }))

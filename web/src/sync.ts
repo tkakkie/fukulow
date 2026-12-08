@@ -239,7 +239,7 @@ export function createSync(options: SyncOptions) {
     if (result.sendTransitions) sendObservers.publish(result.sendTransitions, channelAccess.isBlocked)
     if (result.stateChanged) {
       let mutations: Set<string> | undefined
-      if (input.type === 'history_result') {
+      if (input.type === 'history_result' || input.type === 'settle_history') {
         for (const records of result.records.values()) for (const message of records) if (message.deleted) {
           (mutations ??= new Set()).add(message.id)
         }
