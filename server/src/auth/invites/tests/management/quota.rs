@@ -235,7 +235,9 @@ async fn assert_membership_denial(pool: sqlx::PgPool, reactivate: bool) {
     let state = AppState::for_test(pool.clone()).await;
     let auth = captured_auth(org, member_id, account_id, &token, Role::Owner);
     let mut blocker = pool.begin().await.unwrap();
-    members::lock_organization(&mut blocker, org).await.unwrap();
+    organizations::lock_organization(&mut blocker, org)
+        .await
+        .unwrap();
     let pending = tokio::spawn(async move {
         create_invite(
             State(state),
@@ -304,7 +306,9 @@ async fn concurrent_creators_share_the_last_invite_slot_in_each_pool(pool: sqlx:
     for (role, cap, second_issuer) in [(Role::Member, 100, admin), (Role::Owner, 10, other_owner)] {
         seed_role(&pool, org, issuer, role, cap - 1).await;
         let mut blocker = pool.begin().await.unwrap();
-        members::lock_organization(&mut blocker, org).await.unwrap();
+        organizations::lock_organization(&mut blocker, org)
+            .await
+            .unwrap();
         let pending = [&owner, &second_issuer].map(|token| {
             let app = app.clone();
             let token = token.clone();

@@ -35,8 +35,11 @@ mod input;
 mod internal_error_tests;
 pub mod invites;
 mod me;
+pub(crate) mod member_access;
+pub(crate) mod member_queries;
 pub mod members;
 mod organization_auth;
+pub(crate) mod organizations;
 mod password;
 pub mod security;
 #[cfg(test)]
@@ -82,28 +85,9 @@ pub use throttle::{AccountSecurityThrottle, SignInThrottle};
 
 static PASSWORD_WORKERS: PasswordWorkers = PasswordWorkers::new();
 
-// Owned here so Channel authorization can compose one query without owning Member SQL.
-// $1 is always the Organization. Reads never take Member row locks.
-pub(crate) const ACTIVE_MEMBERS_SQL: &str = "SELECT id, membership_revision, role FROM users WHERE organization_id = $1 AND deactivated_at IS NULL";
-
-pub(crate) fn current_member_sql(lock: bool) -> String {
-    let locking = if lock { " FOR SHARE" } else { "" };
-    format!("{ACTIVE_MEMBERS_SQL} AND id = $2 AND membership_revision = $3{locking}")
-}
-
-pub(crate) fn candidate_members_sql() -> String {
-    format!("{ACTIVE_MEMBERS_SQL} AND id = ANY($3)")
-}
-
-// A correlated fan-out candidate keeps the Organization/Member index bound
-// inside the LATERAL read, before RLS and revision filtering.
-pub(crate) fn candidate_member_sql(id: &str, revision: &str) -> String {
-    format!("{ACTIVE_MEMBERS_SQL} AND id = {id} AND membership_revision = {revision}")
-}
-
-/// Internal fixture/maintenance helper taking an Account id; HTTP administration uses
-/// members::deactivate with actor authorization and Channel manager protection.
-pub async fn deactivate_member(
+/// Deactivate a Member by Account id for Invite tests, bypassing HTTP administration guards.
+#[cfg(test)]
+async fn deactivate_member(
     state: &AppState,
     organization: Uuid,
     account: Uuid,
@@ -542,11 +526,6 @@ mod tests {
             );
         }
     }
-}
-
-// Channel-owned fan-out composes this auth-owned live Session/Member projection.
-pub(crate) fn notice_members_sql() -> &'static str {
-    "SELECT u.organization_id,u.id,u.role,u.membership_revision,s.token_hash FROM users u JOIN account_sessions s ON s.account_id=u.account_id WHERE u.deactivated_at IS NULL AND s.expires_at>clock_timestamp()"
 }
 
 pub(crate) mod activity;

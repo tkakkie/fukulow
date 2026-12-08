@@ -171,7 +171,7 @@ impl Owner {
     async fn current_role(self, tx: &mut PgConnection, lock: bool) -> Result<Role, ApiError> {
         sqlx::query_scalar(&format!(
             "SELECT role FROM ({}) u",
-            auth::current_member_sql(lock)
+            auth::member_queries::current_member_sql(lock)
         ))
         .bind(self.org)
         .bind(self.member)

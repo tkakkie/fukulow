@@ -5,7 +5,7 @@ use uuid::Uuid;
 use super::read::replay_counts_sql;
 use super::write::Reaction;
 use crate::{
-    auth::history::GENERATION_SQL, channels, database::InternalError, messages::MessageError,
+    auth::organizations::GENERATION_SQL, channels, database::InternalError, messages::MessageError,
 };
 
 #[derive(sqlx::FromRow)]

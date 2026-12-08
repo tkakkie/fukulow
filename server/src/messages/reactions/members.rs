@@ -5,10 +5,7 @@ use uuid::Uuid;
 
 use super::{ReactionEmojiSet, storage};
 use crate::{
-    auth::{
-        Auth,
-        members::{DisplayIdentity, display_identities},
-    },
+    auth::{Auth, member_queries::display_identities, members::DisplayIdentity},
     database::{self, InternalError},
     messages::{MessageError, require_visible},
 };

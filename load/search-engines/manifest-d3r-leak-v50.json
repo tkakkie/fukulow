@@ -1,5 +1,5 @@
 {
-  "sha256": "28d45383e4b34e6e94c37d78c519140e943560dd0e816ddf7f97cc0a551978bc",
+  "sha256": "656a0f71972f116567e145d3d7f56bb525b586db669f99b3974e87ca01a00d6d",
   "frozen": {
     "version": 50,
     "schemaCommit": "66e6e266477b1a860358b1d735ad271e7d4f6489",
@@ -243,7 +243,7 @@
       },
       {
         "path": "load/search-engines/d3r-leak/manifest.ts",
-        "sha256": "344bc89317cd988b1e472e9a4fd9e121c34a054dc03d83353c48fe3e8904fc57"
+        "sha256": "3da09ca2d069049912fe2124a3c0287c0c4b6f796f5861353af5399854bd5f15"
       },
       {
         "path": "load/search-engines/d3r-leak/options.ts",
@@ -299,11 +299,11 @@
       },
       {
         "path": "load/search-engines/d3r/manifest.ts",
-        "sha256": "843f70b789c0700014fe0f70e118efadaede8bfc6bce15959dc890b5a6b5e619"
+        "sha256": "bcb82eb32267a15e465a15b4c916437ec3fc3a8318dfb730521afa85081343e9"
       },
       {
         "path": "load/search-engines/d3r/path.ts",
-        "sha256": "dd478a3e92293a81800463c1c35493b905fec4c723fc63de35f9b1f12031b36b"
+        "sha256": "9fb976932a2bf67cab013f6b874d2e4d2c0773b90867e78da89b21880450f1c4"
       },
       {
         "path": "load/search-engines/d3r/rls.ts",
@@ -587,7 +587,7 @@
       },
       {
         "path": "server/src/auth.rs",
-        "sha256": "ab72e8188ab6f05ffdd3afa0a1c8612525cbea7761f313720a57594595ce47dd"
+        "sha256": "8442b258a88729ce07280bae86d2c760b3c736cf0b21f7238a8fc7cb9d3a2b7a"
       },
       {
         "path": "server/src/auth/authorization.rs",
@@ -606,16 +606,24 @@
         "sha256": "22f33a422719f9da8c12f9e75099f2a48aefd88422f4477f6af25d1726d1848b"
       },
       {
+        "path": "server/src/auth/member_queries.rs",
+        "sha256": "4a72c9397a72ff0d34334843e0910cda990a96a0d8cc329d53a82dbd3c4bbea2"
+      },
+      {
         "path": "server/src/auth/organization_auth.rs",
         "sha256": "bb048c0cbb55819fe34a1bc28312ed9868da9bc48c49d7535da1f8fef416e4ce"
       },
       {
+        "path": "server/src/auth/organizations.rs",
+        "sha256": "723b7b90f3ff88d55f805867a8a703bf748ab19871cce745d71d82b4cba620f1"
+      },
+      {
         "path": "server/src/channels.rs",
-        "sha256": "006d78afcc58e22df0a7fe2560fdb158e76b86073e9a700ea8968d1db5c16cb9"
+        "sha256": "8ac1fdaafc355da825345fc473d33d695fe02d2ded8416a648ff8affcb0ef907"
       },
       {
         "path": "server/src/channels/visibility.rs",
-        "sha256": "e83cd474d57fb5a1888091a46f7806d31f80de01b375f45054264369c348f8da"
+        "sha256": "094d87f326d7550649a317094e3d68d4780f1654ac5af3aaf980cd8167b47b9f"
       },
       {
         "path": "server/src/database/context.rs",
@@ -623,15 +631,11 @@
       },
       {
         "path": "server/src/messages/search.rs",
-        "sha256": "15cb2383d951f50653a5db3652730ad0b718cd9adb8e0a02f3caf671285d69c3"
+        "sha256": "bda4225e6930497721ac08ceb6ebcc55b6bd13d233d178683dd7db1122460cb4"
       },
       {
         "path": "server/src/messages/search/d3r.rs",
         "sha256": "b96a129466c7cd52af278d03af9b4ae5ff3c9c1a9e69a3b5e90bd18da944e722"
-      },
-      {
-        "path": "server/src/messages/search/delete_terms.rs",
-        "sha256": "54fc084bbc7c3a7590236af794bd89420bdd23025cf112e165210f48007f2b29"
       },
       {
         "path": "server/src/messages/search/edit_terms.sql",

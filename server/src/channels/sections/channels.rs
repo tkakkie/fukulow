@@ -110,7 +110,7 @@ pub(super) async fn visible_layout(
     tx: &mut PgConnection,
     owner: Owner,
 ) -> Result<Vec<(Uuid, Option<Uuid>)>, sqlx::Error> {
-    let member = auth::current_member_sql(false);
+    let member = auth::member_queries::current_member_sql(false);
     let visible = visible_channel_sql();
     // Keep the placement lookup bound to its full primary key even when the
     // planner underestimates a large layout in a newly populated Organization.
@@ -136,7 +136,7 @@ pub(super) async fn visible_placement(
     owner: Owner,
     channel: Uuid,
 ) -> Result<Option<Uuid>, ApiError> {
-    let member = auth::current_member_sql(false);
+    let member = auth::member_queries::current_member_sql(false);
     let visible = visible_channel_sql();
     let (section_id, archived): (Option<Uuid>, bool) = sqlx::query_as(&format!(
         "SELECT p.section_id, c.archived_at IS NOT NULL FROM ({member}) u
@@ -183,7 +183,7 @@ pub(super) async fn group_slots(
 }
 
 pub(super) fn group_slots_sql(custom: bool) -> String {
-    let member = auth::current_member_sql(false);
+    let member = auth::member_queries::current_member_sql(false);
     let visible = visible_channel_sql();
     let (group, tail) = if custom {
         ("p.section_id=$4", String::new())

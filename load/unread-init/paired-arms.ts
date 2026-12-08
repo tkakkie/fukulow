@@ -8,7 +8,8 @@ export const arms = ['eager', 'd'] as const;
 export type Arm = typeof arms[number];
 export const grantsFile = 'deploy/db-grants.sql';
 export const visibilityFile = 'server/src/channels/visibility.rs';
-export const readSources = [countSource, ...projectionSources].map(file => `server/src/${file}`).concat(visibilityFile);
+export const readSources = (source?: Parameters<typeof projectionSources>[0]) =>
+  [countSource, ...projectionSources(source)].map(file => `server/src/${file}`).concat(visibilityFile);
 export const sha256 = (bytes: string | Buffer) => createHash('sha256').update(bytes).digest('hex');
 
 export function resolveArm(repo: string, revision: string, destination: string) {
@@ -18,7 +19,8 @@ export function resolveArm(repo: string, revision: string, destination: string) 
     .toString().split('\0').filter(file => file.endsWith('.sql'));
   if (!migrations.length) throw new Error(`${commit} has no migrations`);
   const files: Record<string, string> = {};
-  for (const file of [...migrations, grantsFile, ...readSources]) {
+  const sources = readSources(file => git('show', `${commit}:server/src/${file}`).toString('utf8'));
+  for (const file of [...migrations, grantsFile, ...sources]) {
     const bytes = git('show', `${commit}:${file}`);
     const path = join(destination, file);
     mkdirSync(dirname(path), { recursive: true });

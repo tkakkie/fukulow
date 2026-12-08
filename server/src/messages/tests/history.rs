@@ -363,9 +363,10 @@ async fn history_generation_rotation_is_explicit_scoped_and_owner_only(pool: PgP
 async fn fresh_send_preflight_reads_generation_only_when_supplied(pool: PgPool) {
     let (_, org, sender, channel, _) = fixture(&pool).await;
     let app_pool = crate::test_app_pool(pool.clone()).await;
-    let generation = crate::auth::history::generation(&mut pool.acquire().await.unwrap(), org)
-        .await
-        .unwrap();
+    let generation =
+        crate::auth::organizations::generation(&mut pool.acquire().await.unwrap(), org)
+            .await
+            .unwrap();
     for requested in [None, Some(generation)] {
         let output = crate::observability::tests::Capture::default();
         let subscriber = tracing_subscriber::fmt()
@@ -395,7 +396,7 @@ async fn fresh_send_preflight_reads_generation_only_when_supplied(pool: PgPool) 
             .filter(|event| {
                 event["fields"]["db.statement"]
                     .as_str()
-                    .is_some_and(|sql| sql.trim() == crate::auth::history::GENERATION_SQL)
+                    .is_some_and(|sql| sql.trim() == crate::auth::organizations::GENERATION_SQL)
             })
             .count();
         assert_eq!(standalone_reads, usize::from(requested.is_some()));
@@ -406,7 +407,7 @@ async fn fresh_send_preflight_reads_generation_only_when_supplied(pool: PgPool) 
 async fn send_checks_generation_again_after_preflight_and_returns_write_generation(pool: PgPool) {
     let (app, org, _, channel, token) = fixture(&pool).await;
     for with_generation in [true, false] {
-        let old = crate::auth::history::generation(&mut pool.acquire().await.unwrap(), org)
+        let old = crate::auth::organizations::generation(&mut pool.acquire().await.unwrap(), org)
             .await
             .unwrap();
         let key = Uuid::new_v4();
@@ -427,9 +428,10 @@ async fn send_checks_generation_again_after_preflight_and_returns_write_generati
                 .unwrap(),
             1
         );
-        let current = crate::auth::history::generation(&mut pool.acquire().await.unwrap(), org)
-            .await
-            .unwrap();
+        let current =
+            crate::auth::organizations::generation(&mut pool.acquire().await.unwrap(), org)
+                .await
+                .unwrap();
         assert_ne!(current, old);
         gate.release();
         let response = pending.await.unwrap();

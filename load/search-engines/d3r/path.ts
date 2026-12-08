@@ -20,6 +20,8 @@ export const sources = {
   authError: 'server/src/auth/error.rs',
   authIdentity: 'server/src/auth/identity.rs',
   organizationAuth: 'server/src/auth/organization_auth.rs',
+  memberQueries: 'server/src/auth/member_queries.rs',
+  organizations: 'server/src/auth/organizations.rs',
 } as const;
 const root = new URL('../../../', import.meta.url);
 export const readSource = (path: string) => readFileSync(new URL(path, root), 'utf8');
@@ -31,7 +33,7 @@ function required(pattern: RegExp, text: string) {
 const engineSource = readSource(sources.engine);
 const searchSource = readSource(sources.search);
 const visibilitySource = readSource(sources.channelVisibility);
-const authSource = readSource(sources.auth);
+const memberSource = readSource(sources.memberQueries);
 export const pageSize = Number(required(/const PAGE_SIZE: usize = (\d+);/, searchSource));
 export const shortError = required(/fn query_too_short\(\)[\s\S]*?ApiError\(StatusCode::BAD_REQUEST, "([^"]+)"/, searchSource);
 const minimumScalars = Number(required(/\.filter\(\|token\| token\.chars\(\)\.count\(\) >= (\d+)\)/, engineSource));
@@ -83,8 +85,8 @@ export const begin = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;";
 export const genericPlan = required(/sqlx::query\("(SET LOCAL plan_cache_mode = [^"]+)"\)/, engineSource) + ';';
 export const searchTimeout = required(/sqlx::query\("(SET LOCAL statement_timeout = [^"]+)"\)/, searchSource) + ';';
 const normalizeSql = required(/sqlx::query_scalar\("(SELECT public\.fukulow_search_normalize\(\$1\))"\)/, engineSource);
-const activeMembers = required(/const ACTIVE_MEMBERS_SQL: &str = "([^"]+)"/, authSource);
-const memberSql = required(/format!\("(\{ACTIVE_MEMBERS_SQL\} AND id = .*?)\{locking\}"\)/, authSource)
+const activeMembers = required(/const ACTIVE_MEMBERS_SQL: &str = "([^"]+)"/, memberSource);
+const memberSql = required(/format!\("(\{ACTIVE_MEMBERS_SQL\} AND id = .*?)\{locking\}"\)/, memberSource)
   .replace('{ACTIVE_MEMBERS_SQL}', activeMembers);
 const visibleSql = required(/fn visible_channel_sql\(\)[\s\S]*?format!\(\s*"([^"]+)"/, visibilitySource)
   .replace(/\\\n\s*/g, ' ')

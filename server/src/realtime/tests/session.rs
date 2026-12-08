@@ -289,7 +289,7 @@ async fn endpoint_membership_loss(pool: PgPool, cancel: bool) {
         .await
         .unwrap();
     let mut blocker = pool.begin().await.unwrap();
-    crate::auth::members::lock_organization(&mut blocker, f.organization)
+    crate::auth::organizations::lock_organization(&mut blocker, f.organization)
         .await
         .unwrap();
     let pending = {

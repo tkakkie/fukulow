@@ -20,7 +20,7 @@ async fn wait_reclaimed(f: &Fixture) {
 
 #[fukulow_test::test]
 async fn maintenance_enumerator_is_bounded_restricted_and_does_not_bypass_tenant_rls(pool: PgPool) {
-    use auth::members::next_maintenance_organization as next;
+    use auth::organizations::next_maintenance_organization as next;
     let pools = TestPools::new(pool).await;
     assert_eq!(next(&pools.app, None).await.unwrap(), None);
     let mut orgs = [
@@ -196,7 +196,7 @@ async fn periodic_reclamation_runs_only_one_bounded_batch_per_tick(pool: PgPool)
 async fn dm_maintenance_enumerator_and_reclamation_checkouts_are_counted(pool: PgPool) {
     let f = Fixture::new(pool, "member").await;
     let (result, count) = crate::database::test_acquisitions(
-        crate::auth::members::next_maintenance_organization(&f.pools.app, None),
+        crate::auth::organizations::next_maintenance_organization(&f.pools.app, None),
     )
     .await;
     assert_eq!(result.unwrap(), Some(f.org));

@@ -18,7 +18,7 @@ async fn deactivation_rereads_actor_role_activity_and_revision_after_waiting(poo
         let (actor, ot) = f.user("owner").await;
         f.user("owner").await;
         let mut blocker = f.pools.admin.begin().await.unwrap();
-        auth::members::lock_organization(&mut blocker, f.org)
+        auth::organizations::lock_organization(&mut blocker, f.org)
             .await
             .unwrap();
         let pending = {
@@ -101,7 +101,7 @@ async fn deactivation_races_with_deactivation_demotion_remove_leave_and_manager_
             let (reader, _) = f.user("guest").await;
             f.add(reader).await;
             let mut blocker = f.pools.admin.begin().await.unwrap();
-            auth::members::lock_organization(&mut blocker, f.org)
+            auth::organizations::lock_organization(&mut blocker, f.org)
                 .await
                 .unwrap();
             let mut tasks = Vec::new();
@@ -186,7 +186,7 @@ async fn deactivation_and_private_creation_serialize_in_both_orders(pool: PgPool
         f.add(backup).await;
         let (_, ot) = f.user("owner").await;
         let mut blocker = f.pools.admin.begin().await.unwrap();
-        auth::members::lock_organization(&mut blocker, f.org)
+        auth::organizations::lock_organization(&mut blocker, f.org)
             .await
             .unwrap();
         let mut tasks = Vec::new();

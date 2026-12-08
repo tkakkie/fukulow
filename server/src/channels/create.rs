@@ -90,9 +90,9 @@ async fn create(
     input: CreateChannelRequest,
 ) -> Result<Channel, ApiError> {
     if matches!(input.visibility, ChannelVisibility::Private) {
-        auth::members::lock_organization(&mut *tx, organization_id).await?;
+        auth::organizations::lock_organization(&mut *tx, organization_id).await?;
     }
-    let actor = auth::members::current_actor(&mut *tx, auth, Action::CreateChannel).await?;
+    let actor = auth::member_access::current_actor(&mut *tx, auth, Action::CreateChannel).await?;
     let role = match actor {
         Actor::Member { role, .. } => role,
         _ => return Err(ApiError::forbidden()),

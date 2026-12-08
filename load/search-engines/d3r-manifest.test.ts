@@ -197,15 +197,37 @@ function pinnedV44(): ReturnType<typeof loadManifest>['frozen'] {
   return doc.frozen;
 }
 
-test('v45 pins the Delete Search writer with v44 schema and run conditions', () => {
+function pinnedV45(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('./manifest-v45.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '24e258c3cc7225d6c1a17596bab293537d5af57653aad397bdc2182e1ad09b7b');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+test('v46 pins the Delete Search writer with v45 schema and run conditions', () => {
   const {version, sourceHashes, ...conditions} = loadManifest().frozen;
-  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV44();
-  assert.deepEqual([previousVersion, version], [44, 45]);
+  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV45();
+  assert.deepEqual([previousVersion, version], [45, 46]);
   assert.deepEqual(conditions, previousConditions);
   assert.deepEqual(sourceHashes.map(source => source.path), [...previousSources.map(source => source.path), deleteTermsSource].sort());
   const before = new Map(previousSources.map(source => [source.path, source.sha256]));
   assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
     ['load/search-engines/d3r/manifest.ts', sources.channels, sources.search, deleteTermsSource].sort());
+});
+
+test('v45 records the Member and Organization query move with v44 run conditions', () => {
+  const {version, date, sourceHashes, ...conditions} = pinnedV45();
+  const {version: previousVersion, date: previousDate, sourceHashes: previousSources, ...previousConditions} = pinnedV44();
+  assert.deepEqual([previousVersion, version], [44, 45]);
+  assert.equal(date, previousDate);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path),
+    [...previousSources.map(source => source.path), sources.memberQueries, sources.organizations].sort());
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r/manifest.ts', 'load/search-engines/d3r/path.ts', sources.auth,
+      sources.memberQueries, sources.organizations, sources.channelVisibility]);
 });
 
 test('v44 records the Session extractor split with v43 run conditions', () => {

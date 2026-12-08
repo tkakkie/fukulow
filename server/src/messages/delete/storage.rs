@@ -3,7 +3,7 @@ use uuid::Uuid;
 
 use super::Delete;
 use crate::{
-    auth::history::GENERATION_SQL,
+    auth::organizations::GENERATION_SQL,
     messages::{Message, MessageError, message_from_row, receipts, row::MESSAGE_COLUMNS},
 };
 

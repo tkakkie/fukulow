@@ -83,7 +83,7 @@ pub(crate) async fn validate(
     requested: Option<Uuid>,
     fixed_w: Option<i64>,
 ) -> Result<Uuid, MessageError> {
-    let generation = crate::auth::history::generation(tx, organization).await?;
+    let generation = crate::auth::organizations::generation(tx, organization).await?;
     if requested.is_some_and(|requested| requested != generation) {
         return Err(MessageError::HistoryGenerationChanged);
     }
@@ -110,7 +110,7 @@ pub(crate) async fn authorized_generation(
     let sql = format!(
         "SELECT ({}) AS visible, ({}) AS history_generation",
         crate::channels::member_visibility_sql(false),
-        crate::auth::history::GENERATION_SQL
+        crate::auth::organizations::GENERATION_SQL
     );
     let (visible, generation): (Option<bool>, Option<Uuid>) =
         crate::database::organization_statement(
