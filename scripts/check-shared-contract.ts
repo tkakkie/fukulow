@@ -48,6 +48,7 @@ export const sharedCodes: Record<string, ('core' | 'web')[]> = {
   member_already_active: ['web'],
   member_not_found: ['web'],
   message_deleted: ['web'],
+  message_writes_disabled: ['web'],
   operation_conflict: ['web'],
   organization_unavailable: ['core', 'web'],
   reaction_limit: ['web'],
