@@ -114,6 +114,8 @@ switch (process.argv[2]) {
   const args = options(['--rehearsal', `--out=${out}`, `--app-image=${image}`]);
   await send(names(), {pg: image, app: image, k6: image}, args, sendIds, () => {}, new AbortController().signal);
   const dockerArgs = JSON.parse(readFileSync(join(out, 'docker-create.json'), 'utf8'));
+  assert.ok(dockerArgs.includes('THROUGHPUT_VUS=100'));
+  assert.ok(dockerArgs.includes('THROUGHPUT_MAX_VUS=100'));
   assert.ok(dockerArgs.includes(`THROUGHPUT_CHANNEL_IDS=${JSON.stringify(sendIds)}`));
   const raw = gunzipSync(readFileSync(join(out, 'w1-k6-metrics', 'points.json.gz'))).toString('utf8');
   assert.deepEqual(raw.split('\n').map(line => JSON.parse(line)), points);
@@ -151,7 +153,7 @@ test('W1 collects paired Docker CPU samples and reports peaks in the Send step a
   const table = {n_tup_ins: 0, n_tup_upd: 0, n_live_tup: 0, n_dead_tup: 0, n_ins_since_vacuum: 0,
     autovacuum_count: 0, autoanalyze_count: 0, last_autovacuum: null, last_autoanalyze: null,
     total_autovacuum_time: 0, total_autoanalyze_time: 0};
-  const pg = {at, lsn: '0/0', dbBytes: 10, dbStatsReset: null, bytes: {heap: 1, lookup: 1, maintenance: 1},
+  const pg = {at, lsn: '0/0', dbBytes: 10, dbStatsReset: null, bytes: {heap: 1, lookup: 1},
     terms: table, messages: table, vacuum: [], checkpointer: {stats_reset: at, num_timed: 0,
       num_requested: 0, num_done: 0, buffers_written: 0, write_time: 0, sync_time: 0}};
   // Compress the scheduled PostgreSQL ticks and advance the wall clock at the final boundary.

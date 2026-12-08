@@ -8,12 +8,13 @@ import { readSource } from '../d3r/path.ts';
 import { hash } from '../manifest.ts';
 import { full } from './design.ts';
 import { git, loadManifest, manifestFile, verifyProduct } from './manifest.ts';
+import { pinnedSource } from './product.ts';
 import { options } from './options.ts';
 import { postgresArgs } from './postgres-settings.ts';
 
 test('the independent Phase A manifest pins sources, settings and registered workloads', () => {
   const {frozen} = loadManifest();
-  assert.equal(frozen.version, 32);
+  assert.equal(frozen.version, 33);
   assert.equal(frozen.postgres.required.autovacuum, 'on');
   assert.deepEqual(frozen.postgres.settings, {max_wal_size: '8GB'});
   assert.deepEqual(postgresArgs, ['-c', 'max_wal_size=8GB']);
@@ -108,11 +109,12 @@ test('v31 preserves the v30 experiment settings and repins only MODEL Edit term 
     'load/search-engines/d3r-churn/model.ts',
     productSql,
   ]);
-  assert.equal(git('hash-object', '--no-filters', '--', productSql), 'f51a9780b316117bd5d3c6253a1500243895b29b');
+  assert.equal(git('rev-parse', `1dc00cbc:${productSql}`), 'f51a9780b316117bd5d3c6253a1500243895b29b');
 });
 
 test('v32 registers 16 MODEL sessions and repins the diagnostic harness changes', () => {
-  const {version, phases, sourceHashes, ...settings} = loadManifest().frozen;
+  const {version, phases, sourceHashes, ...settings}: ReturnType<typeof loadManifest>['frozen'] =
+    JSON.parse(readSource('load/search-engines/manifest-d3r-churn-v32.json')).frozen;
   const prior: ReturnType<typeof loadManifest>['frozen'] =
     JSON.parse(readSource('load/search-engines/manifest-d3r-churn-v31.json')).frozen;
   const {version: priorVersion, phases: priorPhases, sourceHashes: priorHashes, ...priorSettings} = prior;
@@ -139,4 +141,28 @@ test('full-size modes refuse --messages and formal refuses without the launcher'
   const run = spawnSync(process.execPath, ['load/search-engines/d3r-churn/run.ts', ...args], {cwd: fileURLToPath(new URL('../../../', import.meta.url)), env, encoding: 'utf8'});
   assert.equal(run.status, 1);
   assert.match(run.stderr, /Phase A INVALID: Caller must hold runs\/HOST-BUSY/);
+});
+
+test('v33 preserves the registered v32 experiment with the approved pin and scheduling changes', () => {
+  const {version, sourceCommit, migrations, sourceHashes, w1Vus, catchUpRate, pgDiagnostics, ...settings} = loadManifest().frozen;
+  const old: ReturnType<typeof loadManifest>['frozen'] =
+    JSON.parse(readSource('load/search-engines/manifest-d3r-churn-v32.json')).frozen;
+  const {version: oldVersion, sourceCommit: oldCommit, migrations: oldMigrations, sourceHashes: oldHashes, ...oldSettings} = old;
+  assert.equal(version, oldVersion + 1);
+  assert.equal(sourceCommit, '0f599041506b523650a378130c5d6a64858a2cce');
+  assert.deepEqual(settings, oldSettings);
+  assert.equal(w1Vus, 100);
+  assert.equal(catchUpRate, 60);
+  assert.equal(pgDiagnostics.intervalMs, 1000);
+  assert.deepEqual(migrations, [...oldMigrations,
+    'server/migrations/202612050001_reactions.sql',
+    'server/migrations/202612050002_reactor_pages.sql',
+    'server/migrations/202612070001_drop_search_maintenance_index.sql',
+    'server/migrations/202612080001_message_edit_delete.sql',
+  ]);
+  for (const path of [...migrations, 'openapi.json', 'web/src/api-schema.d.ts', 'deploy/db-grants.sql',
+    'server/src/messages/search/edit_terms.sql', 'server/src/messages/search/delete_terms.rs',
+    'server/src/messages/edit/storage.rs', 'server/src/messages/delete/storage.rs']) {
+    assert.equal(sourceHashes.find(source => source.path === path)?.sha256, hash(pinnedSource(path)), path);
+  }
 });

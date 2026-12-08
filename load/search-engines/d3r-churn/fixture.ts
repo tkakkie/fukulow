@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import { createReadStream, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { CommandTimeoutError, docker, save, SqlStatementTimeoutError } from '../bench.ts';
-import { backfill, verifiedBackfill, verifyTerms } from '../d3r/backfill.ts';
-import { readSource, sources } from '../d3r/path.ts';
+import { backfill, verifiedBackfill, verifyTerms } from './backfill.ts';
+import { sources } from './product-search.ts';
+import { pinnedSource } from './product.ts';
 import { directRls, directRlsExpected, forceSearchRls, verifyRls } from '../d3r/rls.ts';
 import { hash, appSessionSettings } from '../manifest.ts';
 import { copySql, finishSql, fixtureSql, generate, literal, member, org } from '../seed.ts';
@@ -12,7 +13,7 @@ import { db, full, sessionOverrides } from './design.ts';
 import { migrationInputs } from './fixture-inputs.ts';
 import { withSession } from './session.ts';
 
-const authFixture = readSource('server/tests/auth.rs');
+const authFixture = pinnedSource('server/tests/auth.rs');
 export const loadEmail = 'synthetic-1-1@example.invalid';
 export const loadPassword = authFixture.match(/^const PASSWORD: &str = "([^"]+)";$/m)![1];
 const fixturePasswordHash = authFixture.match(/^const ARGON2_053_PHC: &str = "([^"]+)";$/m)![1];
@@ -121,7 +122,7 @@ export async function freshFixture(resources: Names, rows: number, out: string, 
   assert.equal(owner(resources, positionViolations), '0', 'Fixture Message positions do not cover each Channel watermark');
   save(`${out}/normalization.json`, normalized);
   const record = await withSession(resources.client, db, false, 'Backfill owner', own =>
-    withSession(resources.client, db, true, 'Backfill app', app => backfill(own, app, readSource(sources.engine), rows)));
+    withSession(resources.client, db, true, 'Backfill app', app => backfill(own, app, pinnedSource(sources.engine), rows)));
   save(`${out}/backfill.json`, record);
   assert.ok(verifiedBackfill(record, rows), 'Backfill verification mismatch');
   return {record, normalized};

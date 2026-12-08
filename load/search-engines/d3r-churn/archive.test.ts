@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { readSource } from '../d3r/path.ts';
 import { receiptFile, snapshotFile, snapshotIdentity } from '../d3r/snapshot.ts';
-import { hash } from '../manifest.ts';
 import { loadArchive } from './archive.ts';
 import { fixtureInputs } from './fixture-inputs.ts';
 import { loadManifest } from './manifest.ts';
@@ -24,7 +24,7 @@ async function archive(t: TestContext) {
     provenance: {fixtureInputs: inputs},
     normalized: {removedEmptyWatermarks: 5, normalizedEmptyTopics: 2},
     record: {durationMs: 1, walBytes: 2, tableBytes: 3, termRows: 4, inserted: 4,
-      indexes: {message_search_terms_lookup: 5, message_search_terms_maintenance: 6},
+      indexes: {message_search_terms_lookup: 5},
       verification: {equal: true, checked: inputs.rows, expectedTermRows: 4, mismatches: 0}},
     snapshot: {file: snapshotFile, systemIdentifier: '567', ...await snapshotIdentity(join(dir, snapshotFile))},
   };
@@ -34,24 +34,28 @@ async function archive(t: TestContext) {
 }
 
 test('a harness-only manifest revision does not invalidate fixture reuse', async t => {
-  const {dir, stage, receipt, write} = await archive(t);
-  const current = loadManifest();
-  const v30 = readSource('load/search-engines/manifest-d3r-churn-v30.json');
-  const previous: ReturnType<typeof loadManifest> = JSON.parse(v30);
-  assert.notEqual(previous.sha256, current.sha256);
-  assert.throws(() => loadManifest(v30), /source hashes differ/);
-  const priorHashes = new Map(previous.frozen.sourceHashes.map(({path, sha256}) => [path, sha256]));
-  assert.deepEqual(inputs.migrations.map(({path}) => path), previous.frozen.migrations);
-  for (const {path} of inputs.migrations) assert.equal(hash(readSource(path)), priorHashes.get(path), path);
-  const rehearsal9 = {...receipt, provenance: {fixtureInputs: {
-    ...inputs, seed: previous.frozen.phases.seed, productCommit: previous.frozen.sourceCommit,
-    postgres: {image, serverVersion: previous.frozen.postgres.serverVersion},
-    generatorHash: priorHashes.get('load/search-engines/seed.ts'),
-    sourceHashes: inputs.sourceHashes.map(({path}) => ({path, sha256: priorHashes.get(path)})),
-  }}};
-  write(rehearsal9);
-  assert.deepEqual(await loadArchive(dir, stage, fixtureInputs(100, image)), rehearsal9);
+  const {dir, stage, receipt} = await archive(t);
+  assert.deepEqual(await loadArchive(dir, stage, fixtureInputs(100, image)), receipt);
   assert.equal(readFileSync(join(stage, snapshotFile), 'utf8'), 'fake snapshot');
+});
+
+test('the v32 product and SQLx history require a fresh v33 backfill', async t => {
+  const {dir, stage, receipt, write} = await archive(t);
+  const prior: ReturnType<typeof loadManifest>['frozen'] =
+    JSON.parse(readSource('load/search-engines/manifest-d3r-churn-v32.json')).frozen;
+  const files = inputs.sourceHashes.filter(({path}) => path !== 'load/search-engines/d3r-churn/backfill.ts');
+  const oldHashes = new Map(prior.sourceHashes.map(({path, sha256}) => [path, sha256]));
+  const previous = {...inputs, productCommit: prior.sourceCommit,
+    migrations: prior.migrations.map(path => ({path, sha384: createHash('sha384').update(readSource(path)).digest('hex')})),
+    sourceHashes: files.map(({path}) => ({path, sha256: oldHashes.get(path)})),
+  };
+  assert.deepEqual(inputs.migrations.slice(0, prior.migrations.length), previous.migrations);
+  assert.equal(inputs.migrations.length - previous.migrations.length, 4);
+  const record = {...receipt.record, indexes: {...receipt.record.indexes, message_search_terms_maintenance: 6}};
+  write({...receipt, provenance: {fixtureInputs: previous}, record});
+  await assert.rejects(loadArchive(dir, stage, inputs), /fixtureInputs mismatch/);
+  write({...receipt, record});
+  await assert.rejects(loadArchive(dir, stage, inputs), /archive verification mismatch/);
 });
 
 test('fixture identity rejects changed generation, product, database, migration and source inputs', async t => {

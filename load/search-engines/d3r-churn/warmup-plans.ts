@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { execute, prepare, transaction, type Sql } from '../d3r/engine.ts';
-import { firstPosition } from '../d3r/path.ts';
+import { execute, prepare, transaction, type Sql } from './search-engine.ts';
+import { firstPosition } from './product-search.ts';
 import { db, queries, sessionOverrides } from './design.ts';
 import { SessionError, withSession } from './session.ts';
 

@@ -5,12 +5,13 @@ import type { CpuSample } from '../../search-m1-results.ts';
 import { save } from '../bench.ts';
 import { sampleContainerCpu } from './container-cpu.ts';
 import { dropContext } from './drop-context.ts';
-import { db, full, sampleSeconds } from './design.ts';
+import { db, full, modelLabel, sampleSeconds } from './design.ts';
 import { interval, lsnBytes, sampleWindow, tick, type Tick, type Window } from './sampler.ts';
 import { rawSendPoints, readSendSeries, removeRawSendPoints, sendSeriesFile } from './send-series.ts';
 import { send, sendEvidence, type SendEvidence } from './send.ts';
 import { lanePlacement, maintenanceSql, type Images, type Names } from './cluster.ts';
 import type { Options } from './options.ts';
+import { sampleDiagnostics } from './pg-diagnostics.ts';
 import { withSession } from './session.ts';
 
 function recorder(dir: string, label: Window) {
@@ -23,7 +24,9 @@ function recorder(dir: string, label: Window) {
   };
   return {record, samples, intervals};
 }
-export type WindowEvidence = Omit<ReturnType<typeof recorder>, 'record'>;
+export type WindowEvidence = Omit<ReturnType<typeof recorder>, 'record'> & {
+  diagnostics?: Awaited<ReturnType<typeof sampleDiagnostics>>;
+};
 
 export async function monitor(container: string, args: Options, label: Window, seconds: number,
   work: (start: number, signal: AbortSignal) => Promise<void>): Promise<WindowEvidence> {
@@ -32,24 +35,29 @@ export async function monitor(container: string, args: Options, label: Window, s
     await work(0, new AbortController().signal);
     return {samples, intervals};
   }
+  let diagnostics: WindowEvidence['diagnostics'];
   await withSession(container, db, false, `${label} sampling`, async sql => {
     record(await tick(sql, 0));
     const start = performance.now();
     const stop = new AbortController();
+    const diagnostic = label === modelLabel ?
+      sampleDiagnostics(container, `${args.out}/w2-pg-diagnostics.jsonl`, seconds, start, stop.signal) : undefined;
     const tasks = [sampleWindow(seconds, start, async second => record(await tick(sql, second)), stop.signal),
       work(start, stop.signal)];
     try { await Promise.all(tasks); }
     finally {
       stop.abort();
       await Promise.allSettled(tasks);
+      diagnostics = await diagnostic;
     }
   });
-  return {samples, intervals};
+  return {samples, intervals, diagnostics};
 }
 
 export async function sends(resources: Names, images: Images, args: Options, bodyHash: string, sendIds: string[],
   place = lanePlacement) {
   const {record, samples, intervals} = recorder(args.out, 'W1');
+  let diagnostics: WindowEvidence['diagnostics'];
   const result = await withSession<SendEvidence>(resources.client, db, false, 'W1 sampling', async sql => {
     const smoke = args.mode === 'smoke';
     const stop = new AbortController();
@@ -58,12 +66,15 @@ export async function sends(resources: Names, images: Images, args: Options, bod
     let start: number | undefined;
     let endMs: number | undefined;
     let sampling: Promise<void> | undefined;
+    const stopDiagnostic = new AbortController();
+    let diagnostic: ReturnType<typeof sampleDiagnostics> | undefined;
     const cpuSamples: CpuSample[] = [];
     let stopCpu: ReturnType<typeof sampleContainerCpu> | undefined;
     let baseline: Promise<Tick> | undefined;
     let end: Promise<Tick> | undefined;
     const log = send(resources, images, args, sendIds, mark => {
       if (mark === 'ended') {
+        stopDiagnostic.abort();
         void stopCpu?.();
         const ended = {wallMs: Date.now(), monotonicMs: performance.now()};
         endMs = ended.wallMs;
@@ -81,6 +92,8 @@ export async function sends(resources: Names, images: Images, args: Options, bod
       } else if (mark === 'started') {
         start = Date.now();
         const clock = performance.now();
+        diagnostic = sampleDiagnostics(resources.client, `${args.out}/w1-pg-diagnostics.jsonl`,
+          full.sendSeconds, clock, stopDiagnostic.signal);
         stopCpu = sampleContainerCpu(resources.app, resources.server, cpuSamples);
         sampling = (async () => {
           assert.ok(baseline, 'W1 preparation marker is missing');
@@ -119,11 +132,13 @@ export async function sends(resources: Names, images: Images, args: Options, bod
       return {...evidence, dropTelemetry: telemetry};
     } finally {
       stop.abort();
+      stopDiagnostic.abort();
+      diagnostics = await diagnostic;
       await Promise.allSettled([baseline, sampling, end, stopCpu?.()]);
       if (!smoke) removeRawSendPoints(args.out);
     }
   });
-  return {result, window: {samples, intervals}};
+  return {result, window: {samples, intervals, diagnostics}};
 }
 
 export async function idle(start: number, signal: AbortSignal) {

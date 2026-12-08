@@ -3,7 +3,7 @@ import { manifestFile as d3rManifest } from '../d3r/manifest.ts';
 import { readSource } from '../d3r/path.ts';
 import { seed } from '../seed.ts';
 
-export const sourceCommit = 'c09cb93ad58d20330635509f0e412ff2915bfa1c';
+export { sourceCommit } from './product.ts';
 export const base = JSON.parse(readSource(d3rManifest)).frozen as ReturnType<typeof import('../d3r/manifest.ts').snapshot>;
 export const queries = base.performance.querySet.filter(([id]) => accepts(id));
 export const db = 'fukulow';
@@ -25,3 +25,4 @@ export const stages = {
   formal: 'FORMAL / REPORT ONLY',
 } as const;
 export type Stage = keyof typeof stages;
+export const w1Vus = 100;

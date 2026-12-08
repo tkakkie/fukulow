@@ -11,7 +11,7 @@ export function sample() {
     autovacuum_count: 2, autoanalyze_count: 1, last_autovacuum: at, last_autoanalyze: null,
     total_autovacuum_time: 100.5, total_autoanalyze_time: 20.3};
   return {at, lsn: '1/FFFFFFFE', dbBytes: 200, dbStatsReset: null,
-    bytes: {heap: 90, lookup: 80, maintenance: 30}, terms: {...table}, messages: {...table},
+    bytes: {heap: 90, lookup: 80}, terms: {...table}, messages: {...table},
     vacuum: [{pid: 81, phase: 'scanning heap', relid: 100, heap_blks_scanned: 6}],
     checkpointer: {num_timed: 2, num_requested: 3, num_done: 5, buffers_written: 12, write_time: 1.25, sync_time: 0,
       stats_reset: at},
@@ -58,7 +58,7 @@ test('the sampler SQL converts the vacuum relation OID from a JSON string to a n
 test('missing or malformed periodic data is rejected while no active vacuum is valid', () => {
   const raw = sample();
   for (const broken of [
-    {...raw, at: null}, {...raw, lsn: 'AA'}, {...raw, bytes: {heap: 1, lookup: 2}},
+    {...raw, at: null}, {...raw, lsn: 'AA'}, {...raw, bytes: {heap: 1}},
     {...raw, terms: {...raw.terms, last_autoanalyze: undefined}}, {...raw, messages: null},
     {...raw, terms: {...raw.terms, total_autoanalyze_time: -1}},
     {...raw, vacuum: null}, {...raw, vacuum: [{pid: 3}]}, {...raw, checkpointer: {...raw.checkpointer, num_requested: null}},
@@ -83,7 +83,6 @@ test('WAL delta handles LSN segment carry and each window uses its own denominat
 test('snapshot visibility and lookup heap fetches preserve zero and no matching node distinctly', () => {
   const raw = {heap: {dead_tuple_percent: 20, free_percent: 22},
     lookup: {avg_leaf_density: 40, leaf_fragmentation: 2},
-    maintenance: {avg_leaf_density: 90, leaf_fragmentation: 0},
     visibility: {all_visible: 8, all_frozen: 5, heap_pages: 10}};
   assert.equal(physical(JSON.stringify(raw)).allVisibleShare, 0.8);
   assert.throws(() => physical(JSON.stringify({...raw, visibility: {...raw.visibility, all_visible: 11}})), /visibility/);

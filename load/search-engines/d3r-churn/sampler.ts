@@ -5,8 +5,7 @@ import { modelLabel, sampleSeconds } from './design.ts';
 
 export const heap = 'public.message_search_terms';
 export const lookup = 'public.message_search_terms_lookup';
-export const maintenance = 'public.message_search_terms_maintenance';
-export const relations = {heap, lookup, maintenance};
+export const relations = {heap, lookup};
 
 const stats = (table: string) =>
   `(SELECT to_jsonb(s) - 'relname' - 'schemaname' || jsonb_build_object('relid', s.relid::bigint)

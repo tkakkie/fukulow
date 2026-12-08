@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { save } from '../bench.ts';
-import { verifiedBackfill, type BackfillRecord } from '../d3r/backfill.ts';
+import { verifiedBackfill, type BackfillRecord } from './backfill.ts';
 import { preserveSnapshot, receiptFile, snapshotFile, stageSnapshot } from '../d3r/snapshot.ts';
 import { owner, type Names } from './cluster.ts';
 import type { FixtureInputs } from './fixture-inputs.ts';

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { allPages } from '../d3r/engine.ts';
-import { productionPath } from '../d3r/path.ts';
+import { allPages } from './search-engine.ts';
+import { pageSql } from './product-search.ts';
 import { appSessionArguments } from '../bench.ts';
 import { queries } from './design.ts';
 import { SessionError } from './session.ts';
@@ -26,7 +26,7 @@ test('diagnostic plan extraction keeps only node types and numeric execution cou
 });
 
 test('the diagnostic uses the timed warm-up first page and a local timeout, with the session default intact', async () => {
-  const {page} = productionPath();
+  const page = pageSql();
   const setup = '[["00000000-0000-0000-0000-000000000001"],true]\n"test"';
   const scored: string[] = [];
   const diagnostic: string[] = [];

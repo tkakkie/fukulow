@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { full, modelLabel, queries, sampleSeconds, stages } from './design.ts';
+import { plannedSlot } from './model-schedule.ts';
 import { modelTiming } from './model-timing.ts';
 import { report, reportText, type Evidence, type Exit } from './report.ts';
 import { runStages, snapshots } from './sequence.ts';
@@ -30,17 +31,19 @@ function evidence(smoke = false): Evidence {
     initial: identity, final: structuredClone(identity), backfillVerified: true,
     send: {accepted, sustained: smoke ? null : true, step: undefined},
     model: {label: modelLabel, seed: full.seed, population, planned: counts, achieved: {...counts},
+      dispatchOriginUs: smoke ? null : 0,
+      dispatchUs: smoke ? [] : Array.from({length: counts.total}, (_, i) => plannedSlot(i, counts.total) * 20_000),
       achievedPerSecond: smoke ? null : counts.total / full.modelSeconds,
       plannedPerSecond: smoke ? null : counts.total / full.modelSeconds},
     checks: {W1: {...termCheck}, [modelLabel]: {...termCheck}},
     snapshots: snapshots.map(id => ({
-      id, sample: {bytes: {heap: 10, lookup: 20, maintenance: 12}}, physical: {allVisibleShare: 0.5},
+      id, sample: {bytes: {heap: 10, lookup: 20}}, physical: {allVisibleShare: 0.5},
       search: smoke ? {untimedQueries: queries.map(([query]) => query)} : {
         latencies: queries.map(([query]) => ({query, n: 100, p95: 800})),
         plans: queries.map(([query]) => ({query, lookupExecuted: true, lookupHeapFetches: [10]})),
         worstP95Ms: 800,
       },
-    })) as Evidence['snapshots'],
+    })) as unknown as Evidence['snapshots'],
     windows: {W1: sampleWindow(full.sendSeconds), [modelLabel]: sampleWindow(full.modelSeconds),
       'W3 IDLE': sampleWindow(full.idleSeconds), 'W3 VACUUM': {...sampleWindow(0), seconds: 20},
       'W3 REINDEX': {...sampleWindow(300), seconds: 350}} as Evidence['windows'],
@@ -112,6 +115,7 @@ test('W2 MODEL timing rolls up as a diagnostic and has no effect on completion o
 
   values.model!.achieved.delete--;
   values.model!.achieved.total--;
+  values.model!.dispatchUs.pop();
   const incomplete = report('rehearsal', full.rows, values, exit);
   assert.equal(incomplete.status, 'INVALID');
   assert.deepEqual(incomplete.invalid, ['Missing or incomplete W2 MODEL workload evidence']);
@@ -172,4 +176,22 @@ test('formal reports every prerequisite failure explicitly', () => {
 test('smoke and rehearsal labels never confer evidence', () => {
   assert.equal(report('smoke', full.rows, evidence(true), {...exit, hostBusy: null, idle: null}).status, stages.smoke);
   assert.equal(report('rehearsal', full.rows, evidence(), exit).status, stages.rehearsal);
+});
+
+test('W2 rate evidence is mandatory and a cap violation invalidates the run', () => {
+  const values = evidence();
+  values.model!.dispatchUs[0] = 4000;
+  const result = report('rehearsal', full.rows, values, exit);
+  assert.equal(result.status, 'INVALID');
+  assert.deepEqual(result.invalid, ['Missing or invalid W2 MODEL dispatch rate evidence']);
+});
+
+test('PostgreSQL diagnostic failures have no effect on rehearsal validity', () => {
+  const values = evidence();
+  values.windows.W1!.diagnostics = {status: 'connection or query failed', recorded: 3, skipped: 0};
+  values.windows[modelLabel]!.diagnostics = {status: 'artifact I/O failed', recorded: 0, skipped: 0};
+  const result = report('rehearsal', full.rows, values, exit);
+  assert.equal(result.status, stages.rehearsal);
+  assert.deepEqual(result.invalid, []);
+  assert.equal(result.windows.W1!.diagnostics!.recorded, 3);
 });

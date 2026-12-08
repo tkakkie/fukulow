@@ -4,12 +4,11 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { benchmark, save, SqlStatementTimeoutError } from '../bench.ts';
 import { fullySampled } from '../d3r/acceptance.ts';
-import { allPages, explainPage, prepare, type Sql } from '../d3r/engine.ts';
-import { productionPath } from '../d3r/path.ts';
+import { allPages, explainPage, prepare, type Sql } from './search-engine.ts';
+import { benchmarkScript, pageSql } from './product-search.ts';
 import type { WarmupError } from '../d3r/run.ts';
-import { timeQuery } from '../d3r/timing.ts';
 import { base, db, full, queries } from './design.ts';
-import { heap, lookup, maintenance, parseSample, sampleSql } from './sampler.ts';
+import { heap, lookup, parseSample, sampleSql } from './sampler.ts';
 import type { SnapshotId } from './sequence.ts';
 import { SessionError, withSession } from './session.ts';
 import { termStorage } from './term-storage.ts';
@@ -18,7 +17,6 @@ import { warmupPlan, withWarmupPlans, type WarmupPlan } from './warmup-plans.ts'
 const physicalSql = `SELECT jsonb_build_object(
   'heap', (SELECT to_jsonb(t) FROM pgstattuple('${heap}') t),
   'lookup', (SELECT to_jsonb(i) FROM pgstatindex('${lookup}') i),
-  'maintenance', (SELECT to_jsonb(i) FROM pgstatindex('${maintenance}') i),
   'visibility', (SELECT to_jsonb(v) || jsonb_build_object('heap_pages',
     pg_relation_size('${heap}') / current_setting('block_size')::bigint)
     FROM pg_visibility_map_summary('${heap}') v));`;
@@ -26,7 +24,6 @@ const physicalSql = `SELECT jsonb_build_object(
 type Physical = {
   heap: {dead_tuple_percent: number; free_percent: number};
   lookup: {avg_leaf_density: number; leaf_fragmentation: number};
-  maintenance: {avg_leaf_density: number; leaf_fragmentation: number};
   visibility: {all_visible: number; all_frozen: number; heap_pages: number};
 };
 type PlanNode = {'Node Type': string; 'Index Name'?: string; 'Heap Fetches'?: number; Plans?: PlanNode[]};
@@ -34,9 +31,8 @@ const percentage = (value: number) => Number.isFinite(value) && value >= 0 && va
 
 export function physical(raw: string) {
   const result: Physical = JSON.parse(raw);
-  const {heap, lookup, maintenance, visibility} = result;
-  assert.ok([heap?.dead_tuple_percent, heap?.free_percent, lookup?.avg_leaf_density, lookup?.leaf_fragmentation,
-    maintenance?.avg_leaf_density, maintenance?.leaf_fragmentation].every(percentage), 'Missing tuple or index statistics');
+  const {heap, lookup, visibility} = result;
+  assert.ok([heap?.dead_tuple_percent, heap?.free_percent, lookup?.avg_leaf_density, lookup?.leaf_fragmentation].every(percentage), 'Missing tuple or index statistics');
   assert.ok(visibility && [visibility.all_visible, visibility.all_frozen, visibility.heap_pages].every(Number.isSafeInteger) &&
     visibility.all_frozen >= 0 && visibility.all_visible >= visibility.all_frozen &&
     visibility.heap_pages >= visibility.all_visible, 'Missing visibility evidence');
@@ -90,7 +86,7 @@ export async function warmSearch(container: string, dir: string, stage: string, 
             try { return await app(statement, group); }
             catch (error) {
               if (error instanceof SessionError) {
-                errors.push({sweep, query, group, sqlstate: error.diagnostic.sqlstate ?? null,
+                errors.push({sweep, query, group: typeof group === 'string' ? group : undefined, sqlstate: error.diagnostic.sqlstate ?? null,
                   elapsedMs: error.elapsedMs, reason: error.diagnostic.reason});
               }
               throw error;
@@ -114,7 +110,8 @@ async function search(container: string, dir: string, stage: string, smoke: bool
   if (smoke) return {untimedQueries: queries.map(([query]) => query)};
   const latencies = [];
   for (const [query, raw] of queries) {
-    const result = await timeQuery(container, db, page, query, raw, false, `${dir}/${query}`, full.transactions, full.clients, measure);
+    const result = {query, ...await measure(container, db, benchmarkScript(page, raw), `${dir}/${query}`,
+      full.transactions, full.clients)};
     assert.ok(fullySampled(result), `${stage}: Incomplete search samples for ${query}`);
     latencies.push(result);
   }
@@ -161,7 +158,7 @@ export async function capture(container: string, destination: string, id: Snapsh
           id === 'W0' ? storage.visibility.heap_pages : w0Blocks);
       } catch { diagnostics.storage = {status: 'error'}; }
     }
-    const {page} = productionPath();
+    const page = pageSql();
     const measure = async () => {
       try { return await search(container, dir, stage, smoke, page); }
       finally { await sampleAfter(); }
