@@ -72,7 +72,8 @@ async function measureReplayPoint(arms: Record<Arm, ReplayArm>, units: Record<Ar
         signal?.throwIfAborted();
         const prefix = [unit.label, unit.surface, block + 1, arm].join('-');
         const result = await timedBlock(arms[arm], units[arm][index], index * config.replay.blockOrder.length + block,
-          preflight[arm], host, (name, value) => save(prefix + '-' + name, value), saveHost('blocks', prefix + '-host'), signal);
+          preflight[arm], host, (name, value) => save(prefix + '-' + name, value),
+          (evidence, half) => saveHost('blocks', prefix + '-host' + (half === undefined ? '' : `-half-${half}`))(evidence), signal);
         blocks[arm].push(result);
         await delay(config.replay.stabilization.cooldownMs, undefined, { signal });
       }

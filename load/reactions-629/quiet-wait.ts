@@ -136,9 +136,9 @@ export function beginCapture(host: HostStability, evidence: HostEvidence | undef
 }
 
 // Linux closes the CPU interval before log reads or serialization.
-export function beginEndCapture(host: HostStability, startedAt: number, signal?: AbortSignal) {
+export function beginEndCapture(host: HostStability, startedAt: number, signal?: AbortSignal, split?: boolean) {
   if (host.name !== 'Ubuntu') return;
-  const observation = host.captureEnd(commandBudget(signal), startedAt);
+  const observation = host.captureEnd(commandBudget(signal), startedAt, split);
   void observation.catch(() => {});
   return observation;
 }

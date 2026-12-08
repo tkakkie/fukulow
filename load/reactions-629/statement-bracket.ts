@@ -39,28 +39,18 @@ const key = ({ dbid, userid, toplevel, queryid }: StatementKey) => JSON.stringif
 const validCount = (value: number) => Number.isSafeInteger(value) && value >= 0;
 const index = (entries: readonly Entry[]) => new Map(entries.map(entry => [key(entry), entry]));
 
-export function judgeStatementBracket(
-  surface: Surface, arm: Arm, pages: number, bindings: Bindings, before: ObserverSnapshot, after: ObserverSnapshot,
-  maintenance: Bindings = {},
-) {
-  const invalid = (reason: string) => ({ status: 'INVALID' as const, reason });
-  if (!validCount(pages) || pages === 0) return invalid('missing or invalid page count');
+const invalid = (reason: string) => ({ status: 'INVALID' as const, reason });
+type StatementInterval = { before: ObserverSnapshot; after: ObserverSnapshot };
+
+function statementDeltas({ before, after }: StatementInterval) {
   if (!validCount(before.dealloc) || before.dealloc !== after.dealloc ||
       before.statementsReset !== after.statementsReset || before.databaseReset !== after.databaseReset ||
-      !isDeepStrictEqual(before.maintenanceResets, after.maintenanceResets)) return invalid('global reset marker changed');
-
-  const { target, support } = config.replay.observer.statements[surface];
-  const purger = config.replay.observer.purgerStatements[arm];
-  const labels = [...target, ...support].map(statement => statement.sql).concat(purger);
-  if (labels.some(label => !Object.hasOwn(bindings, label)) ||
-      new Set(labels.map(label => key(bindings[label]))).size !== labels.length) {
-    return invalid('missing or ambiguous preregistered statement key');
-  }
+      !isDeepStrictEqual(before.maintenanceResets, after.maintenanceResets)) return 'global reset marker changed';
   const from = index(before.entries);
   const to = index(after.entries);
-  if (from.size !== before.entries.length || to.size !== after.entries.length) return invalid('duplicate observer entry');
+  if (from.size !== before.entries.length || to.size !== after.entries.length) return 'duplicate observer entry';
   for (const [id, entry] of from) {
-    if (to.get(id)?.statsSince !== entry.statsSince) return invalid(`entry reset or disappeared: ${id}`);
+    if (to.get(id)?.statsSince !== entry.statsSince) return `entry reset or disappeared: ${id}`;
   }
 
   const deltas = new Map<string, Counters>();
@@ -69,9 +59,49 @@ export function judgeStatementBracket(
     const values = counters.map(counter => [counter, entry[counter] - (earlier?.[counter] ?? 0)] as const);
     if (!entry.statsSince || !values.every(([counter, delta]) => validCount(delta) &&
         validCount(entry[counter]) && (!earlier || validCount(earlier[counter])))) {
-      return invalid(`invalid or decreasing counters: ${id}`);
+      return `invalid or decreasing counters: ${id}`;
     }
     deltas.set(id, Object.fromEntries(values) as Counters);
+  }
+  return deltas;
+}
+
+export function judgeStatementBracket(
+  surface: Surface, arm: Arm, pages: number, bindings: Bindings, before: ObserverSnapshot, after: ObserverSnapshot,
+  maintenance: Bindings = {},
+) {
+  return judgeStatementIntervals(surface, arm, pages, bindings, [{ before, after }], maintenance);
+}
+
+export function judgeStatementIntervals(
+  surface: Surface, arm: Arm, pages: number, bindings: Bindings, intervals: readonly StatementInterval[],
+  maintenance: Bindings = {},
+) {
+  if (!validCount(pages) || pages === 0 || !intervals.length) return invalid('missing or invalid page count');
+  const { target, support } = config.replay.observer.statements[surface];
+  const purger = config.replay.observer.purgerStatements[arm];
+  const labels = [...target, ...support].map(statement => statement.sql).concat(purger);
+  if (labels.some(label => !Object.hasOwn(bindings, label)) ||
+      new Set(labels.map(label => key(bindings[label]))).size !== labels.length) {
+    return invalid('missing or ambiguous preregistered statement key');
+  }
+
+  const deltas = new Map<string, Counters>();
+  let previous: ObserverSnapshot | undefined;
+  for (const interval of intervals) {
+    if (previous) {
+      // Preserve reset detection across the block while excluding all idle deltas.
+      const gap = statementDeltas({ before: previous, after: interval.before });
+      if (typeof gap === 'string') return invalid(gap);
+    }
+    const timed = statementDeltas(interval);
+    if (typeof timed === 'string') return invalid(timed);
+    for (const [id, delta] of timed) {
+      const total = deltas.get(id);
+      deltas.set(id, total ? Object.fromEntries(counters.map(counter =>
+        [counter, total[counter] + delta[counter]])) as Counters : delta);
+    }
+    previous = interval.after;
   }
 
   let statementCalls = 0;

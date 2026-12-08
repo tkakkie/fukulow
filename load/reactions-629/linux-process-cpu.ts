@@ -4,6 +4,33 @@ import { checkBudget, type CommandBudget } from './bounded-exec.ts';
 export type ProcStat = { pid: number; parent: number; command: string; ticks: number; start: number };
 type ProcRow = ProcStat & { cgroup: string };
 type CpuUse = { pid: number; command: string; cpu: number };
+type CpuTicks = Pick<ProcStat, 'pid' | 'start' | 'command' | 'ticks'>;
+export type CpuInterval = {
+  intervalMs: number; clockTicksPerSecond: number; foreign: readonly CpuTicks[]; kernel: readonly CpuTicks[];
+};
+
+function cpuRates(rows: Iterable<CpuTicks>, hz: number, intervalMs: number): CpuUse[] {
+  return Array.from(rows, ({ pid, command, ticks }) => ({ pid, command, cpu: ticks * 100_000 / (hz * intervalMs) }))
+    .sort((a, b) => b.cpu - a.cpu);
+}
+
+export function poolCpuIntervals(intervals: readonly [CpuInterval, CpuInterval]) {
+  const [first, second] = intervals;
+  const hz = first.clockTicksPerSecond;
+  if (second.clockTicksPerSecond !== hz) throw new Error('Linux clock tick rate changed during WebSocket block');
+  const intervalMs = first.intervalMs + second.intervalMs;
+  const pool = (kind: 'foreign' | 'kernel') => {
+    const totals = new Map<string, CpuTicks>();
+    for (const interval of intervals) {
+      for (const row of interval[kind]) {
+        const id = `${row.pid}/${row.start}`;
+        totals.set(id, { ...row, ticks: (totals.get(id)?.ticks ?? 0) + row.ticks });
+      }
+    }
+    return cpuRates(totals.values(), hz, intervalMs);
+  };
+  return { intervalMs, clockTicksPerSecond: hz, foreign: pool('foreign'), kernel: pool('kernel') };
+}
 
 export function parseProcessStat(raw: string): ProcStat {
   // comm is parenthesized and can itself contain spaces, newlines and closing parentheses.
@@ -70,7 +97,7 @@ export function isOwnProcess(row: ProcRow, rows: ReadonlyMap<number, ProcRow>,
 }
 
 export function processCpu(before: ProcessSnapshot, after: ProcessSnapshot, hz: number,
-  roots: ReadonlyMap<number, number>, armCgroups: readonly string[]) {
+  roots: ReadonlyMap<number, number>, armCgroups: readonly string[], recordTicks = false) {
   const intervalMs = after.monoMs - before.monoMs;
   if (!(Number.isFinite(intervalMs) && intervalMs > 0 && Number.isSafeInteger(hz) && hz > 0))
     throw new Error('Invalid /proc CPU sample interval or clock tick rate');
@@ -78,8 +105,8 @@ export function processCpu(before: ProcessSnapshot, after: ProcessSnapshot, hz: 
     if (hasAncestor(row, rows, p => p.pid === 2 && p.parent === 0 && p.command === 'kthreadd')) return 'kernel';
     return isOwnProcess(row, rows, roots, armCgroups) ? 'own' : 'foreign';
   };
-  const foreign: CpuUse[] = [];
-  const kernel: CpuUse[] = [];
+  const foreign: CpuTicks[] = [];
+  const kernel: CpuTicks[] = [];
   let vanishedForeign = 0, unmatchedForeign = 0;
   for (const row of before.rows.values()) {
     if (after.rows.get(row.pid)?.start !== row.start && kind(row, before) === 'foreign') vanishedForeign++;
@@ -97,9 +124,9 @@ export function processCpu(before: ProcessSnapshot, after: ProcessSnapshot, hz: 
     const ticks = row.ticks - (same?.ticks ?? 0);
     if (ticks < 0) throw new Error('Process CPU counters went backwards');
     const target = currentKind === 'kernel' && (!same || previousKind === 'kernel') ? kernel : foreign;
-    target.push({ pid: row.pid, command: row.command, cpu: ticks * 100_000 / (hz * intervalMs) });
+    target.push({ pid: row.pid, start: row.start, command: row.command, ticks });
   }
-  foreign.sort((a, b) => b.cpu - a.cpu);
-  kernel.sort((a, b) => b.cpu - a.cpu);
-  return { foreign, kernel, vanishedForeign, unmatchedForeign, intervalMs };
+  const ticks: CpuInterval | undefined = recordTicks ? { intervalMs, clockTicksPerSecond: hz, foreign, kernel } : undefined;
+  return { foreign: cpuRates(foreign, hz, intervalMs), kernel: cpuRates(kernel, hz, intervalMs),
+    vanishedForeign, unmatchedForeign, intervalMs, ...(ticks && { ticks }) };
 }
