@@ -10,6 +10,7 @@ use uuid::Uuid;
 pub(crate) struct SubscribeHooks {
     pub(crate) before_read: Gates<Uuid>,
     pub(crate) after_read: Gates<Uuid>,
+    pub(crate) after_activity_check: Gates<Uuid>,
     pub(crate) reads: AtomicUsize,
 }
 

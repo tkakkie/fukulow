@@ -102,6 +102,14 @@ impl CapturedGrant {
 }
 
 impl Entry {
+    fn retire_activity(&self, activity: &super::activity::Activity, current: bool, lost: bool) {
+        if !current {
+            activity.retire_membership(self.organization, self.member);
+        } else if lost {
+            activity.retire(self.organization, self.member.0);
+        }
+    }
+
     fn latch_channel_loss(&self) {
         self.status.send_if_modified(|status| {
             if *status == AccessStatus::Active {
@@ -183,7 +191,7 @@ impl AccessChanges {
         let id = Uuid::new_v4();
         let changed = entry.status.subscribe();
         lock_ignoring_poison(&self.entries).insert(id, entry.clone());
-        let result = AccessWatch {
+        let mut result = AccessWatch {
             id,
             registry: Arc::downgrade(&self.entries),
             entry,
@@ -195,17 +203,31 @@ impl AccessChanges {
         let rows = access_rows(pool, std::slice::from_ref(&result.entry)).await?;
         #[cfg(test)]
         self.subscribe_hooks.after_read.pause(channel).await;
-        let Some((true, grant, _)) = rows.into_iter().next() else {
-            return Ok(None);
-        };
+        let (visible, grant, current) = rows.into_iter().next().unwrap_or_default();
         {
             let mut captured = lock_ignoring_poison(&result.entry.grant);
-            if captured.replaced_by(grant) {
-                result.entry.latch_channel_loss();
-            } else {
-                captured.id = grant;
+            let lost = !visible || captured.replaced_by(grant);
+            // The caller already checked visibility before registering this entry.
+            result.entry.retire_activity(&self.activity, current, lost);
+            if visible {
+                if lost {
+                    result.entry.latch_channel_loss();
+                } else {
+                    captured.id = grant;
+                }
             }
             captured.pending = false;
+        }
+        if !visible {
+            let mut entries = lock_ignoring_poison(&self.entries);
+            // Keep the status read guard through removal, including against a
+            // recheck that already took a snapshot of this entry.
+            let status = result.entry.status.borrow();
+            if *status == AccessStatus::Active {
+                entries.remove(&result.id);
+                result.registry = Weak::new();
+                return Ok(None);
+            }
         }
         Ok(Some(result))
     }
@@ -237,6 +259,13 @@ impl auth::SubscriptionRecheck for AccessChanges {
             .collect();
         Box::pin(async move {
             self.activity.check(pool, scope).await;
+            #[cfg(test)]
+            if let auth::SubscriptionScope::Channel(_, channel) = scope {
+                self.subscribe_hooks
+                    .after_activity_check
+                    .pause(channel)
+                    .await;
+            }
             check_entries(pool, &entries, &self.activity).await
         })
     }
@@ -265,11 +294,7 @@ async fn check_entries(
         // subscription originally dependent on a grant retains its lifetime.
         let mut captured = lock_ignoring_poison(&entry.grant);
         let lost = !visible || captured.replaced_by(grant);
-        if !current {
-            activity.retire_membership(entry.organization, entry.member);
-        } else if lost && !captured.pending {
-            activity.retire(entry.organization, entry.member.0);
-        }
+        entry.retire_activity(activity, current, lost);
         if !current {
             entry.status.send_if_modified(|status| {
                 // An in-flight recheck can observe Membership loss after Channel

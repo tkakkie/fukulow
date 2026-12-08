@@ -4,7 +4,7 @@ use super::{
 };
 use crate::{
     auth::{SessionChanges, SubscriptionRecheck, SubscriptionScope},
-    channels::{AccessChanges, AccessWatch, activity::Notice, tests::extract_auth},
+    channels::{AccessChanges, AccessWatch},
 };
 use std::sync::atomic::Ordering;
 
@@ -151,9 +151,9 @@ async fn removed_channel_denies_before_snapshot_and_loses_after_snapshot(pool: P
             let (mut socket, gate) = case.start(snapshot).await;
             case.revoke(&pool, observation).await;
             gate.release();
-            match snapshot {
-                Snapshot::Before => denied(&mut socket, case.channel).await,
-                Snapshot::After => access_lost(&mut socket, case.channel).await,
+            match (snapshot, observation) {
+                (Snapshot::Before, Observation::Missed) => denied(&mut socket, case.channel).await,
+                _ => access_lost(&mut socket, case.channel).await,
             }
             case.assert_no_more_delivery(&mut socket).await;
         }
@@ -334,45 +334,128 @@ async fn pending_subscribe_preserves_recheck_failure(pool: PgPool) {
 }
 
 #[fukulow_test::test]
-async fn invisible_pending_subscribe_does_not_retire_member_activity(pool: PgPool) {
-    let f = fixture(&pool).await;
-    let (reader, token) = member(&pool, f.organization).await;
-    let hidden = channel(&pool, f.organization, f.member, true).await;
-    let access = &f.state.message_delivery.channel_access;
-    let auth = extract_auth(f.state.clone(), &token).await;
-    let activity = access.activity.register(&auth);
-    let notice = Notice::ChannelListChanged;
-    access
-        .activity
-        .publish(
-            &f.state.pool,
-            f.organization,
-            notice.clone(),
-            Some(reader),
-            None,
-            Default::default(),
-        )
-        .await
-        .unwrap();
-    assert!(activity.buffered(&notice));
-    let gate = Snapshot::Before.gate(access, hidden);
-    let subscribing = access.subscribe(&f.state.pool, f.organization, (reader, 0), hidden);
-    let (watch, ()) = tokio::join!(subscribing, async {
-        gate.entered().await;
-        access
-            .check(
-                &f.state.pool,
-                SubscriptionScope::Channel(f.organization, hidden),
-            )
-            .await
-            .unwrap();
-        gate.release();
-    });
-    assert!(watch.unwrap().is_none());
-    assert!(
-        activity.buffered(&notice),
-        "invisible pending subscription retired unrelated activity"
+async fn invisible_subscribe_preserves_recheck_failure(pool: PgPool) {
+    let case = Subscription::new(&pool, false).await;
+    let (mut socket, gate) = case.start(Snapshot::Before).await;
+    case.revoke(&pool, Observation::Missed).await;
+    let closed_db = PgPool::connect_lazy_with(case.f.state.pool.connect_options().as_ref().clone());
+    closed_db.close().await;
+    case.f
+        .state
+        .session_changes
+        .recheck_subscriptions(&closed_db, case.scope())
+        .await;
+    gate.release();
+    closed(&mut socket, 1011).await;
+}
+
+#[fukulow_test::test]
+async fn invisible_subscribe_preserves_channel_loss_latched_by_recheck(pool: PgPool) {
+    let case = Subscription::new(&pool, false).await;
+    let (mut socket, gate) = case.start(Snapshot::Before).await;
+    case.revoke(&pool, Observation::Recheck).await;
+    gate.release();
+    access_lost(&mut socket, case.channel).await;
+    case.assert_no_more_delivery(&mut socket).await;
+}
+
+#[fukulow_test::test]
+async fn invisible_subscribe_preserves_membership_loss_latched_by_recheck(pool: PgPool) {
+    let case = Subscription::new(&pool, false).await;
+    let (mut socket, gate) = case.start(Snapshot::Before).await;
+    case.deactivate(&pool).await;
+    case.recheck().await;
+    gate.release();
+    closed(&mut socket, 4003).await;
+}
+
+async fn pause_authorized_activity(pool: &PgPool, case: &Subscription) -> (Client, Arc<Gate>) {
+    let (control, token) = member(pool, case.f.organization).await;
+    grant(pool, case.f.organization, case.channel, control).await;
+    let mut allowed = case.f.server.connect(&token).await;
+    assert_eq!(
+        activity::collect(&case.access().activity, &mut allowed).await,
+        vec![json!({"type":"activity_ready"})]
     );
+    let publication =
+        crate::channels::activity::pause(case.f.organization, case.channel, "authorized");
+    send(
+        &case.f,
+        &case.f.token,
+        case.channel,
+        Uuid::new_v4(),
+        "activity under the original grant",
+    )
+    .await;
+    publication.entered().await;
+    (allowed, publication)
+}
+
+async fn assert_old_activity_retired(
+    case: &Subscription,
+    target: &mut Client,
+    allowed: &mut Client,
+) {
+    let notices = activity::collect(&case.access().activity, target).await;
+    assert!(
+        notices.is_empty(),
+        "old grant activity reached the socket: {notices:?}"
+    );
+    assert_eq!(
+        activity::collect(&case.access().activity, allowed).await,
+        vec![json!({"type":"channel_activity", "channel_id":case.channel, "seq":2})]
+    );
+}
+
+async fn assert_pending_loss_retires_old_activity(pool: &PgPool, snapshot: Snapshot) {
+    let case = Subscription::new(pool, false).await;
+    let (mut target, reading) = case.start(snapshot).await;
+    let (mut allowed, publication) = pause_authorized_activity(pool, &case).await;
+    let check = case
+        .access()
+        .subscribe_hooks
+        .after_activity_check
+        .register(case.channel);
+    tokio::join!(case.recheck(), async {
+        check.entered().await;
+        // Activity checked the original grant. Only the subscription read in
+        // this recheck can observe the removal or replacement below.
+        case.revoke(pool, Observation::Missed).await;
+        if matches!(snapshot, Snapshot::After) {
+            case.regrant(pool).await;
+        }
+        check.release();
+    });
+    if matches!(snapshot, Snapshot::Before) {
+        case.regrant(pool).await;
+    }
+    reading.release();
+    access_lost(&mut target, case.channel).await;
+    publication.release();
+    assert_old_activity_retired(&case, &mut target, &mut allowed).await;
+}
+
+#[fukulow_test::test]
+async fn subscribe_grant_replaced_since_snapshot_retires_old_activity(pool: PgPool) {
+    assert_pending_loss_retires_old_activity(&pool, Snapshot::After).await;
+}
+
+#[fukulow_test::test]
+async fn pending_recheck_loss_retires_old_activity_before_regrant(pool: PgPool) {
+    assert_pending_loss_retires_old_activity(&pool, Snapshot::Before).await;
+}
+
+#[fukulow_test::test]
+async fn invisible_subscribe_retires_old_activity_even_when_returning_none(pool: PgPool) {
+    let case = Subscription::new(&pool, false).await;
+    let (mut target, reading) = case.start(Snapshot::Before).await;
+    let (mut allowed, publication) = pause_authorized_activity(&pool, &case).await;
+    case.revoke(&pool, Observation::Missed).await;
+    reading.release();
+    denied(&mut target, case.channel).await;
+    case.regrant(&pool).await;
+    publication.release();
+    assert_old_activity_retired(&case, &mut target, &mut allowed).await;
 }
 
 #[fukulow_test::test]
