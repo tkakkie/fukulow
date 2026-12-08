@@ -1,29 +1,43 @@
 use super::*;
+use std::collections::BTreeMap;
 
-// Compare the trigger-maintained rows with the production authorization query,
-// rather than copying its visibility predicate into the test.
+// Compare every Member–Channel pair using the shared Channel visibility predicate.
 pub(super) async fn assert_positions_match_visibility(pool: &PgPool) {
-    let pairs: Vec<(Uuid, Uuid, i64, Uuid)> = sqlx::query_as(
-        "SELECT u.organization_id,u.id,u.membership_revision,c.id FROM users u \
+    let pairs: Vec<(Uuid, Uuid, Uuid, i64)> = sqlx::query_as(
+        "SELECT u.organization_id,c.id,u.id,u.membership_revision FROM users u \
          JOIN channels c ON c.organization_id=u.organization_id",
     )
     .fetch_all(pool)
     .await
     .unwrap();
-    for (org, member, revision, channel) in pairs {
-        let visible = channels::is_visible(pool, org, (member, revision), channel)
+    let mut by_channel: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for (org, channel, member, revision) in pairs {
+        by_channel
+            .entry((org, channel))
+            .or_default()
+            .push((member, revision));
+    }
+
+    let mut expected = Vec::new();
+    for ((org, channel), members) in by_channel {
+        let visible = channels::visible_members(pool, org, channel, &members)
             .await
-            .unwrap()
-            == Some(true);
-        let positions: Vec<i64> = sqlx::query_scalar(
-            "SELECT membership_revision FROM channel_read_positions WHERE organization_id=$1 AND member_id=$2 AND channel_id=$3",
-        ).bind(org).bind(member).bind(channel).fetch_all(pool).await.unwrap();
-        assert_eq!(
-            positions,
-            if visible { vec![revision] } else { vec![] },
-            "org={org} member={member} channel={channel}"
+            .unwrap();
+        expected.extend(
+            visible
+                .into_iter()
+                .map(|(member, revision)| (org, channel, member, revision)),
         );
     }
+    expected.sort_unstable();
+    let positions: Vec<(Uuid, Uuid, Uuid, i64)> = sqlx::query_as(
+        "SELECT organization_id,channel_id,member_id,membership_revision FROM channel_read_positions \
+         ORDER BY organization_id,channel_id,member_id,membership_revision",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    assert_eq!(positions, expected);
 }
 
 #[fukulow_test::test]

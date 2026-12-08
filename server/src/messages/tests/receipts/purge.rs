@@ -428,23 +428,55 @@ async fn purge_rotates_backlogged_organizations_across_ticks(pool: PgPool) {
 async fn purge_resumes_discovery_after_probe_timeout(pool: PgPool) {
     // The next tick can reach Organization 33 only if the blocked probe used its turn.
     let orgs = organizations(&pool, 34).await;
-    let (later, beyond_limit) = (orgs[32], orgs[33]);
-    for org in [later, beyond_limit] {
+    let (first, later, beyond_limit) = (orgs[0], orgs[32], orgs[33]);
+    for org in [first, later, beyond_limit] {
         seed(&pool, org, 1, 0).await;
     }
     let app = crate::test_app_pool(pool.clone()).await;
+    // Arm a database timeout only when the probe reaches the held lock during execution.
+    sqlx::raw_sql(&format!(
+        "CREATE FUNCTION block_receipt_probe() RETURNS boolean LANGUAGE plpgsql AS $$
+         BEGIN
+             IF NOT pg_try_advisory_xact_lock(1278) THEN
+                 SET LOCAL transaction_timeout = {};
+                 PERFORM pg_advisory_xact_lock(1278);
+             END IF;
+             RETURN true;
+         END $$;
+         ALTER POLICY org_isolation ON operation_receipts
+         USING (organization_id = NULLIF(current_setting('fukulow.organization_id', true), '')::uuid
+                AND (SELECT block_receipt_probe()));",
+        receipts::PURGE_TX_TIMEOUT_MS
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
     let mut lock = pool.begin().await.unwrap();
-    sqlx::query("LOCK TABLE operation_receipts IN ACCESS EXCLUSIVE MODE")
+    sqlx::query("SELECT pg_advisory_xact_lock(1278)")
         .execute(&mut *lock)
         .await
         .unwrap();
 
-    let mut purge = Purge::default();
-    tick(&mut purge, &app).await;
+    let mut purge = Purge::without_transaction_timeout();
+    let output = crate::observability::tests::Capture::default();
+    assert_eq!(
+        tick(&mut purge, &app)
+            .with_subscriber(output.receipt_purge_subscriber())
+            .await,
+        ReclaimOutcome::Complete
+    );
+    assert_eq!(
+        output.events()[0]["fields"],
+        serde_json::json!({
+            "event": "receipt_purge_visit", "organization": first, "sweep": 1,
+            "sequence": 1, "phase": "discovery", "outcome": "timed-out"
+        })
+    );
     lock.rollback().await.unwrap();
     assert_eq!(remaining(&pool, later).await, 1);
 
     tick(&mut purge, &app).await;
+    assert_eq!(remaining(&pool, first).await, 1);
     assert_eq!(remaining(&pool, later).await, 0);
     assert_eq!(remaining(&pool, beyond_limit).await, 1);
 }
