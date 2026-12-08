@@ -12,7 +12,7 @@ export function checkReplay(page: ChannelEventPage, after: number, accepted: rea
     const entry = byVersion.get(event.seq);
     assert.ok(entry);
     assert.equal(event.kind, entry.operation === 'send' ? 'create' : entry.operation);
-    for (const field of ['id', 'version', 'created_seq', 'body', 'deleted', 'sender'] as const) {
+    for (const field of ['id', 'history_generation', 'version', 'created_seq', 'body', 'deleted', 'sender'] as const) {
       assert.equal(event.message[field], entry.message[field]);
     }
   }
