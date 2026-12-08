@@ -104,3 +104,75 @@ offline suite is `node --test load/diag-1318/*.test.ts`. For the small local
 PostgreSQL integration test, set `STAGE_W_LOCAL_APP` to an existing release
 image ID whose labeled revision contains the Stage S Search read path and the
 mutations-only Channel log. Run `node --test load/diag-1318/prepare-postgres.test.ts`.
+
+## WAL size diagnostic
+
+Rebuild the physical fixture at the pinned harness commit. With a separate
+Ubuntu launcher go and the same `io.fukulow.stage-w` claim and placement, use
+the following job command with a fresh output directory.
+
+```sh
+node load/diag-1318/run.ts --wal-check --fixture "$artifact" \
+  --fixture-sha256 "$artifact_sha" --app-image "$app_image" \
+  --wal-budget-gb "$wal_gb" --out "$out"
+```
+
+Allow about 136 GB free on the Docker filesystem plus `$wal_gb` GB. The
+output filesystem needs the archive size plus 40 GiB. Add the two budgets
+when the filesystems are shared. `--wal-budget-gb` still caps retained WAL
+per cell in decimal GB. The window guard requires both filesystems to pass its
+first check, then polls one second after each check. It aborts on an observed
+breach of the 50 GB database or 1 GiB output reserve, on a fourth consecutive
+3-second database `df` timeout, or on any other observer error. Each timeout
+is logged in `disk-timeouts.ndjson`. The database can go roughly 16 seconds
+between a good reading and the next reading or abort. At the failed preflight's
+estimated 180 GB of writes per 300-second cell, that is about 9.6 GB of writes.
+If writes consumed free space at that rate from the reserve, it would fall to
+about 40.4 GB. Actual space consumption can burst, so the reserve is a sampled
+threshold and free space could fall as far as zero.
+
+Budget 30–60 minutes plus up to 80 minutes of host idle waits after the roughly
+25-minute fixture rebuild. Before settings and again before cloning, each cell
+checks the claim, containers, workers and host conditions while waiting for the
+15-minute load average to fall below 3. The two waits share a 20-minute budget
+per cell and are recorded in `host-idle-*.json`. A failed check or exhausted
+wait invalidates the run. The pre-window check still verifies the other host
+conditions after cloning. The run includes 20 minutes of exposure, up to 40
+seconds of k6 grace, one restore, four clone verifications and copies, and
+checkpoint cleanup.
+
+On the restored cluster, the diagnostic runs A, B, B, A at 250 Sends/s for
+300 seconds each using D0. Each fresh clone uses the reloaded and verified
+`max_wal_size` before its opening checkpoint. When a cell ends, the harness
+releases its retention slot, removes the app and drops the clone. Between
+cells it reloads `max_wal_size` at 1 GB before the forced cleanup checkpoint
+and verifies that redo has advanced past the previous cell's WAL. It then
+applies the next cell's size. PostgreSQL can retain recycled files, so each
+cell records `pg_ls_waldir()` bytes at window start. The cumulative log must
+show the forced opening checkpoint after that cell's own marker.
+
+Each cell reconciles 75,000 scheduled Sends to HTTP 201 ACKs, HTTP 429/500/503
+refusals, k6 drops and unfinished Sends (HTTP timeouts or interrupted
+iterations). k6's cutoff falls between the last planned arrival and the
+300-second endpoint. Any count mismatch, other HTTP status or non-timeout
+transport failure invalidates the run. PostgreSQL inserts can include Sends
+whose client timed out, and ACKs during k6 grace can arrive after the ending
+counter sample. The report includes both ACK counts and the counter deltas.
+
+The sampler records late or missed interior observations, including observer
+timeouts. It requires opening and ending counters within five seconds and
+checks their statistics epochs and counter order. Startup, collector failure
+at a boundary, process failure and missing summary data remain INVALID.
+The clone's Search and fixture checks still run. Search timings and Stage S
+scoring are outside this load. The WAL retention ceiling still applies.
+The diagnostic skips relation inventory, `pg_waldump`, the closing VACUUM
+and its attribution. It keeps autovacuum logs and activity, including ongoing
+work and log/statistics differences, without waiting for workers to finish.
+Unreadable logs, catalog or anti-wraparound vacuum, and host, placement,
+fixture, settings, disk or cleanup failures stop the run without a rerun.
+
+`wal-check-report.json` is emitted after cleanup and labeled
+**DIAGNOSTIC / NOT EVIDENCE**. Each cell's `samples.ndjson` includes PostgreSQL
+wait groups by backend type, wait type and event every 10 seconds.
+With the pinned PostgreSQL image cached locally, the settings integration
+test is `WAL_CHECK_LOCAL_PG=1 node --test load/diag-1318/wal-check-postgres.test.ts`.

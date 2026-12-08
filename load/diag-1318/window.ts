@@ -25,7 +25,9 @@ type Placement = Parameters<typeof createStack>[3];
 const dump = (dir: string, name: string, data: unknown) => writeFileSync(join(dir, name), JSON.stringify(data, null, 2) + '\n');
 
 export async function onClone<T>(opt: {stack: Stack; arm: Window['arm']; fixture: CloneFixture; dir: string;
-  walBudget: number; signal: AbortSignal}, run: (app: string, sql: (q: string) => string, database: string, token: string, channels: string[]) => Promise<T>) {
+  walBudget: number; signal: AbortSignal},
+  run: (app: string, sql: (q: string) => string, database: string, token: string, channels: string[]) => Promise<T>,
+  checkSettings: (database: string, phase: 'before' | 'after') => void = opt.stack.checkSettings) {
   const {stack, dir, arm, signal, fixture} = opt;
   const database = 'stage_w_' + randomUUID().replaceAll('-', '');
   const cloneStart = performance.now();
@@ -37,7 +39,7 @@ export async function onClone<T>(opt: {stack: Stack; arm: Window['arm']; fixture
     const {channels} = verifyStartingFixture(stack, database, fixture, row => dump(dir, 'initial-visibility.json', row));
     const token = seedMember(sql, fixture.organization);
     if (fixture.kind === 'measurement') await settleCatalogs(database, stack.sql, {signal, report: evidence => dump(dir, 'catalog-settle.json', evidence)});
-    stack.checkSettings(database);
+    checkSettings(database, 'before');
     const inherited = JSON.parse(sql(optionsSql));
     applyReloptions(sql, database, arm);
     dump(dir, 'reloptions-before.json', {inherited, effective: JSON.parse(sql(optionsSql))});
@@ -47,7 +49,7 @@ export async function onClone<T>(opt: {stack: Stack; arm: Window['arm']; fixture
     const after = JSON.parse(sql(optionsSql));
     dump(dir, 'reloptions-after.json', after);
     checkReloptions(arm, after);
-    stack.checkSettings(database);
+    checkSettings(database, 'after');
     return result;
   } finally {
     try { if (app) stack.removeApp(app); }
