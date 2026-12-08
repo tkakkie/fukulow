@@ -152,6 +152,21 @@ async fn send_preparation_limits_running_retained_and_admitted_sets() {
 }
 
 #[tokio::test]
+async fn edit_preparation_retains_two_tickets_until_admitted() {
+    let prep = Preparation::default();
+    let admission = Admission::for_test(4, 8);
+    let work = Work::default();
+    let lane = new_lane(&admission, Uuid::new_v4(), Uuid::new_v4()).await;
+    let prepared = prep
+        .prepare_edit(lane, &work, "old".into(), "new".into(), Uuid::new_v4())
+        .await
+        .unwrap();
+    assert_eq!(prep.retained.available_permits(), RETAINED - 2);
+    let (_permit, _terms) = prepared.admit().await.unwrap();
+    assert_eq!(prep.retained.available_permits(), RETAINED);
+}
+
+#[tokio::test]
 async fn cancelled_preparation_keeps_reservations_until_worker_stops() {
     let prep = Preparation::default();
     let admission = Admission::for_test(4, 8);

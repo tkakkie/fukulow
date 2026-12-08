@@ -122,3 +122,54 @@ async fn edit_reauthorizes_live_and_replay(pool: PgPool) {
     }
     ready(&mut replay, private, 3).await;
 }
+
+#[fukulow_test::test]
+async fn edit_live_and_replay_match_with_reactions(pool: PgPool) {
+    let f = fixture(&pool).await;
+    let app = crate::app(
+        f.state.clone(),
+        crate::ServeOptions {
+            delete_writes: true,
+            reaction_writes: true,
+            ..Default::default()
+        },
+    );
+    let server = Server::start(app.clone()).await;
+    let channel = f.channel;
+    let mut live = server.connect(&f.token).await;
+    subscribe(&mut live, channel, 0).await;
+    ready(&mut live, channel, 0).await;
+    let original = post(&f, channel).await;
+    assert_eq!(event(&mut live).await["kind"], "create");
+
+    let id = original["id"].as_str().unwrap();
+    let response = request(
+        &app,
+        "POST",
+        &format!("/api/v1/channels/{channel}/messages/{id}/reactions"),
+        &f.token,
+        json!({"operation_id":Uuid::new_v4(),"member_id":f.member,"emoji":"👍","present":true}),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let reaction = event(&mut live).await;
+    assert_eq!(reaction["kind"], "reaction");
+    assert_eq!(reaction["seq"], 2);
+
+    let updated = edit(&app, &f.token, channel, &original, "edited with reactions").await;
+    let frame = event(&mut live).await;
+    assert_eq!(frame["kind"], "edit");
+    assert_eq!(frame["seq"], 3);
+    assert_eq!(frame["message"]["body"], updated["message"]["body"]);
+    assert_eq!(
+        frame["message"]["reactions"],
+        json!([{"emoji":"👍","count":1}])
+    );
+    assert_eq!(frame["message"]["reactions_version"], 2);
+    assert!(frame["message"].get("my_reactions").is_none());
+
+    let mut replay = server.connect(&f.token).await;
+    subscribe(&mut replay, channel, 2).await;
+    assert_eq!(event(&mut replay).await, frame);
+    ready(&mut replay, channel, 3).await;
+}

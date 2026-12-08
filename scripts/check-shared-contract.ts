@@ -84,8 +84,8 @@ type Limit = {
 
 const textLimits: Record<string, Limit> = {
   'message body': {
-    server: { file: 'server/src/messages/send.rs', pattern: /self\.body\.chars\(\)\.count\(\) > (\d+)/g },
-    openapi: ['SendMessageRequest/properties/body'],
+    server: { file: 'server/src/messages/send.rs', pattern: /\bbody\.chars\(\)\.count\(\) <= (\d+)/g },
+    openapi: ['SendMessageRequest/properties/body', 'EditMessageRequest/properties/body'],
     web: { file: 'web/src/message-rules.ts', name: 'MESSAGE_BODY_MAX' },
   },
   'Topic name': {

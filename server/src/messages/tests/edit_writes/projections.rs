@@ -282,3 +282,53 @@ async fn edit_missing_removed_search_term_rolls_back_until_repaired(pool: PgPool
     assert_eq!(edited(f.edit(&root, &op).await).await.outcome_version, 2);
     assert_eq!(hits(&f, f.org, &f.token, "newneedle").await.len(), 1);
 }
+
+#[fukulow_test::test]
+async fn edit_leftover_added_search_term_rolls_back_until_removed(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    let root = sent(
+        &f.app,
+        &f.token,
+        f.channel,
+        json!({"client_message_id":Uuid::new_v4(),"topic_name":"Search","body":"oldneedle shared"}),
+    )
+    .await;
+    let id = uuid(&root["id"]);
+    let clean = f.snapshot().await;
+    let inserted = sqlx::query("INSERT INTO message_search_terms (organization_id,channel_id,term,created_at,message_id)
+        SELECT organization_id,channel_id,'new',created_at,id FROM messages WHERE organization_id=$1 AND channel_id=$2 AND id=$3")
+        .bind(f.org).bind(f.channel).bind(id).execute(&f.pool).await.unwrap();
+    assert_eq!(inserted.rows_affected(), 1);
+    let before = f.snapshot().await;
+    let mut queue = f.queue(f.channel).await;
+    let op = intent(&root, "newneedle shared");
+    let limit = f.state.message_delivery.send_limiter.enforce();
+    let sender = (f.org, f.actor);
+    let remaining = limit.remaining(sender);
+
+    error(
+        f.edit(&root, &op).await,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "internal error",
+    )
+    .await;
+    assert_eq!(limit.remaining(sender), remaining - 1);
+    assert_eq!(f.snapshot().await, before);
+    f.assert_quiet(&mut queue).await;
+
+    let removed = sqlx::query("DELETE FROM message_search_terms WHERE organization_id=$1 AND channel_id=$2 AND message_id=$3 AND term='new'")
+        .bind(f.org).bind(f.channel).bind(id).execute(&f.pool).await.unwrap();
+    assert_eq!(removed.rows_affected(), 1);
+    assert_eq!(f.snapshot().await, clean);
+    let updated = edited(f.edit(&root, &op).await).await;
+    assert_eq!(updated.outcome_version, 2);
+    assert_eq!(limit.remaining(sender), remaining - 2);
+    f.state.message_delivery.flush().await;
+    assert_eq!(queue.events.try_recv().unwrap().seq, 2);
+    f.assert_quiet(&mut queue).await;
+    assert!(hits(&f, f.org, &f.token, "oldneedle").await.is_empty());
+    let found = hits(&f, f.org, &f.token, "newneedle").await;
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0]["message"]["id"], root["id"]);
+    assert_eq!(found[0]["message"]["version"], updated.outcome_version);
+}
