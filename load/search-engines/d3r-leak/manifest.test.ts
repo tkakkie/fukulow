@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { editTermsSource } from '../d3r/manifest.ts';
+import { deleteTermsSource, editTermsSource } from '../d3r/manifest.ts';
 import { productionPath, sources } from '../d3r/path.ts';
 import { hash } from '../manifest.ts';
 import { loadManifest, schemaCommit, verifyPinnedSchema } from './manifest.ts';
@@ -205,8 +205,27 @@ function pinnedV49(): ReturnType<typeof loadManifest>['frozen'] {
   return doc.frozen;
 }
 
-test('leak v50 records the Member and Organization query move with v49 schema and conditions', () => {
+function pinnedV50(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('../manifest-d3r-leak-v50.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), 'e0e4b8b4a85a459b7d91c567d3128a15f89e05129337fe93b44fc5ffef7aaf9e');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+test('leak v51 pins the Delete Search writer with v50 schema and conditions', () => {
   const {version, sourceHashes, ...conditions} = loadManifest().frozen;
+  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV50();
+  assert.deepEqual([previousVersion, version], [50, 51]);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path), [...previousSources.map(source => source.path), deleteTermsSource].sort());
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r-leak/manifest.ts', 'load/search-engines/d3r/manifest.ts', sources.channels, sources.search, deleteTermsSource].sort());
+});
+
+test('leak v50 records the Member and Organization query move with v49 schema and conditions', () => {
+  const {version, sourceHashes, ...conditions} = pinnedV50();
   const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV49();
   assert.deepEqual([previousVersion, version], [49, 50]);
   assert.deepEqual(conditions, previousConditions);

@@ -84,4 +84,18 @@ impl Buckets {
     pub(super) fn len(&self) -> usize {
         self.0.len()
     }
+
+    #[cfg(test)]
+    pub(super) fn remaining(&self, sender: Sender, now: Instant, burst: u64, refill: u64) -> u64 {
+        let capacity = burst * MILLIS_PER_TOKEN;
+        let Some(bucket) = self.0.get(&sender) else {
+            return burst;
+        };
+        let mut balance = Bucket {
+            level: bucket.level,
+            at: bucket.at,
+        };
+        balance.refill(now, capacity, refill);
+        balance.level / MILLIS_PER_TOKEN
+    }
 }

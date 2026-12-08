@@ -2388,3 +2388,9 @@ The stage percentiles cannot be added up. Most of the time was spent waiting for
 - The pool peaks come from the server's one-second statistics (#1302) around the burst (84 ms before to 52 ms after), so they are upper bounds for the burst itself.
 
 **Command:** `LOAD_DIRECT_NETWORK=1 make load-subscriptions` (`load/record.ts` with `load/subscriptions.ts`, default inputs). Raw output stayed outside Git: `results.json` SHA-256 `255772a7b936ef9a92e56f2e88f360ec5b2c026047d19f05261d70c04ba6c962`.
+
+## Channel log replay diagnostics (#515, moved 2026-12-08)
+
+Replay SQL (2026-11-22 JST) put A's page statement +0.38–0.53 ms p50 over B. App path (2026-11-23 JST) put A − B HTTP p50 at 0.48–0.58 ms, almost all in the component sum.
+
+INVALID full run, reference only: [record](#channel-log-full-run-reference-160-moved-2026-12-02)

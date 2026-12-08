@@ -1,7 +1,19 @@
+use axum::{
+    extract::{Path, State, rejection::PathRejection},
+    response::Response,
+};
 use fukulow_api::{DeleteMessageRequest, EditMessageRequest, MessageMutationResponse};
+use uuid::Uuid;
 
-use super::MessageError;
-use crate::auth::ErrorBody;
+use super::{MessageError, delete, no_store_json};
+use crate::{
+    AppState,
+    auth::{ApiJson, ErrorBody, SessionFirstOrganizationAuth},
+};
+
+pub(crate) async fn writes_disabled() -> MessageError {
+    MessageError::MessageWritesDisabled
+}
 
 /// Edit a Message.
 #[utoipa::path(post, path = "/api/v1/orgs/{org}/channels/{id}/messages/{message_id}/edit",
@@ -21,7 +33,7 @@ use crate::auth::ErrorBody;
         (status = 503, description = "message_writes_disabled before authentication or input processing without Retry-After. send admission unavailable or send limiter unavailable includes Retry-After",
             body = ErrorBody, headers(("Retry-After" = inline(crate::auth::RetryAfterSeconds), description = "Delay in whole seconds (1 through 5) for temporary refusals")))))]
 pub async fn edit_message() -> MessageError {
-    MessageError::MessageWritesDisabled
+    writes_disabled().await
 }
 
 /// Delete a Message.
@@ -41,6 +53,23 @@ pub async fn edit_message() -> MessageError {
         (status = 500, description = "Database or worker failure, including unknown COMMIT outcome; retry with the same operation_id", body = ErrorBody),
         (status = 503, description = "message_writes_disabled before authentication or input processing without Retry-After. send admission unavailable or send limiter unavailable includes Retry-After",
             body = ErrorBody, headers(("Retry-After" = inline(crate::auth::RetryAfterSeconds), description = "Delay in whole seconds (1 through 5) for temporary refusals")))))]
-pub async fn delete_message() -> MessageError {
-    MessageError::MessageWritesDisabled
+pub async fn delete_message(
+    State(state): State<AppState>,
+    SessionFirstOrganizationAuth(auth): SessionFirstOrganizationAuth,
+    path: Result<Path<(Uuid, Uuid, Uuid)>, PathRejection>,
+    ApiJson(input): ApiJson<DeleteMessageRequest>,
+) -> Result<Response, MessageError> {
+    let Path((_, channel, message)) = path.map_err(|_| MessageError::InvalidInput)?;
+    if input.expected_version < 1 {
+        return Err(MessageError::InvalidInput);
+    }
+    let auth = auth.ok_or(MessageError::OrganizationUnavailable)?;
+    let request = delete::Delete {
+        organization: auth.identity.organization.organization_id,
+        member: (auth.identity.member.id, auth.membership_revision),
+        channel,
+        message,
+        input,
+    };
+    Ok(no_store_json(delete::execute(state, request).await?))
 }

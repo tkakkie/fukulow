@@ -10,6 +10,10 @@ pub(super) fn pause_reply_parent(key: Uuid) -> Arc<Gate> {
     GATES.register((key, "reply_parent"))
 }
 
+pub(super) fn pause_delete_preflight(key: Uuid) -> Arc<Gate> {
+    GATES.register((key, "delete_preflight"))
+}
+
 pub(super) fn pause_page_snapshot(channel: Uuid) -> Arc<Gate> {
     GATES.register((channel, "snapshot"))
 }

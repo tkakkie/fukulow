@@ -137,3 +137,49 @@ fn edit_and_delete_request_types_reject_unknown_fields() {
     edit["unknown"] = Value::Null;
     assert!(serde_json::from_value::<EditMessageRequest>(edit).is_err());
 }
+
+#[tokio::test]
+async fn production_delete_is_disabled_before_database_access() {
+    use axum::{
+        body::{Body, to_bytes},
+        http::{Request, StatusCode, header},
+    };
+    use fukulow_server::{AppState, ServeOptions, app, database::PoolConfig};
+    use tower::ServiceExt;
+
+    let pools = PoolConfig::configured(None, None)
+        .unwrap()
+        .connect_lazy_split(
+            "postgres://unused:unused@127.0.0.1:1/unused"
+                .parse()
+                .unwrap(),
+            None,
+        );
+    let app = app(
+        AppState::new(pools, "setup-token-test-only".into(), Default::default()),
+        ServeOptions::default(),
+    );
+    let response = app
+        .oneshot(
+            Request::post(format!(
+                "/api/v1/orgs/{0}/channels/{0}/messages/{0}/delete",
+                Uuid::nil()
+            ))
+            .header(header::AUTHORIZATION, format!("Bearer {}", "d".repeat(64)))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({"operation_id":Uuid::new_v4(),"expected_version":1}).to_string(),
+            ))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    assert!(!response.headers().contains_key(header::RETRY_AFTER));
+    let payload = to_bytes(response.into_body(), 1024).await.unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&payload).unwrap(),
+        json!({"error":"message_writes_disabled"})
+    );
+}

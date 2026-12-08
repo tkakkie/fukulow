@@ -133,7 +133,8 @@ async fn move_from_descendant_rewrites_whole_chain_including_tombstones_and_keep
     let root_input =
         json!({"client_message_id":Uuid::new_v4(), "body":"original", "topic_name":"Source"});
     let root = f.post(&f.token, root_input.clone()).await;
-    let child = f.post(&f.token, reply(Uuid::new_v4(), &root)).await;
+    let child_input = reply(Uuid::new_v4(), &root);
+    let child = f.post(&f.token, child_input.clone()).await;
     let leaf = f.post(&f.token, reply(Uuid::new_v4(), &child)).await;
     mark_tombstone(&pool, &f, &child).await;
     let chain_path = format!(
@@ -174,17 +175,22 @@ async fn move_from_descendant_rewrites_whole_chain_including_tombstones_and_keep
     let all = body(request(&f.app, "GET", &chain_path, &f.token, Value::Null).await).await;
     assert_eq!(all["chain_version"], 4);
     let messages = all["messages"].as_array().unwrap();
-    assert_eq!(messages.len(), 3);
-    for (new, old) in messages.iter().zip([&root, &child, &leaf]) {
+    assert_eq!(messages.len(), 2);
+    let tombstone = f.post(&f.token, child_input).await;
+    for (new, old) in [
+        (&messages[0], &root),
+        (&tombstone, &child),
+        (&messages[1], &leaf),
+    ] {
         for field in ["id", "reply_to", "reply_root_id", "created_seq"] {
             assert_eq!(new[field], old[field]);
         }
         assert_eq!(new["topic_id"], json!(outcome.destination_topic_id));
         assert_eq!(new["version"], 4);
     }
-    assert_eq!(messages[1]["deleted"], true);
-    assert!(messages[1].get("body").is_none());
-    assert!(messages[1].get("mentions").is_none());
+    assert_eq!(tombstone["deleted"], true);
+    assert!(tombstone.get("body").is_none());
+    assert!(tombstone.get("mentions").is_none());
     assert_eq!(
         crate::test_support::with_empty_reactions(f.post(&f.token, root_input).await),
         messages[0]

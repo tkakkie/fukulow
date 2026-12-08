@@ -211,7 +211,7 @@ impl SendLimiter {
         }))
     }
 
-    fn charge(&self, sender: Sender) -> Result<(), Refusal> {
+    pub(super) fn charge(&self, sender: Sender) -> Result<(), Refusal> {
         #[cfg(test)]
         if !self.test.lock().unwrap().enforced {
             return Ok(());
@@ -252,6 +252,16 @@ impl SendLimiter {
     #[cfg(test)]
     pub(crate) fn buckets(&self) -> usize {
         self.lock().buckets.len()
+    }
+
+    #[cfg(test)]
+    pub(super) fn remaining(&self, sender: Sender) -> u64 {
+        self.lock().buckets.remaining(
+            sender,
+            self.now(),
+            self.limit.burst,
+            self.limit.refill_per_second,
+        )
     }
 }
 

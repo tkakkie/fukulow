@@ -42,7 +42,7 @@ impl ChannelEvent {
         Self::message_state(message.created_seq, MessageStateKind::Create, message)
     }
 
-    fn message_state(seq: i64, kind: MessageStateKind, message: Message) -> Self {
+    pub(super) fn message_state(seq: i64, kind: MessageStateKind, message: Message) -> Self {
         Self {
             seq,
             channel_id: message.channel_id,
@@ -109,9 +109,9 @@ pub(super) async fn allocate(
     ).bind(organization).bind(channel).fetch_one(tx).await
 }
 
-// The exclusive Channel barrier makes this candidate stable until the Move
+// The exclusive Channel barrier makes this candidate stable until the mutation
 // commits. Claim the operation key before writing the counter.
-pub(super) async fn next_move_position(
+pub(super) async fn next_mutation_position(
     tx: &mut PgConnection,
     organization: Uuid,
     channel: Uuid,
@@ -139,13 +139,46 @@ pub(super) async fn record_move(
     .bind(event.root_id).bind(actor).bind(event.operation_id)
     .bind(event.source_topic_id).bind(event.destination_topic_id)
     .execute(&mut *tx).await?;
+    advance_mutation(tx, organization, event.channel_id, event.seq).await
+}
+
+pub(super) async fn record_delete(
+    tx: &mut PgConnection,
+    organization: Uuid,
+    channel: Uuid,
+    actor: Uuid,
+    operation: Uuid,
+    message: Uuid,
+    seq: i64,
+) -> Result<(), crate::database::InternalError> {
+    sqlx::query(
+        "INSERT INTO channel_log (organization_id, channel_id, event_seq, kind, message_id, sender, operation_id) \
+         VALUES ($1, $2, $3, 'delete', $4, $5, $6)",
+    )
+    .bind(organization)
+    .bind(channel)
+    .bind(seq)
+    .bind(message)
+    .bind(actor)
+    .bind(operation)
+    .execute(&mut *tx)
+    .await?;
+    advance_mutation(tx, organization, channel, seq).await
+}
+
+async fn advance_mutation(
+    tx: &mut PgConnection,
+    organization: Uuid,
+    channel: Uuid,
+    seq: i64,
+) -> Result<(), crate::database::InternalError> {
     let advanced = sqlx::query(
         "UPDATE channel_message_sequences SET seq=$3, mutation_seq=$3 \
          WHERE organization_id=$1 AND channel_id=$2 AND seq=$3-1",
     )
     .bind(organization)
-    .bind(event.channel_id)
-    .bind(event.seq)
+    .bind(channel)
+    .bind(seq)
     .execute(tx)
     .await?
     .rows_affected();

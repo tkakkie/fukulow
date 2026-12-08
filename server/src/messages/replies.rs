@@ -54,24 +54,31 @@ pub struct ReplyChainPage {
     pub has_more: bool,
 }
 
+pub(super) const PARENT_LOCATION_SQL: &str = "SELECT topic_id, COALESCE(reply_root_id, id) AS root, deleted FROM messages \
+     WHERE organization_id=$1 AND channel_id=$2 AND id=$3";
+
+#[derive(Clone, Copy, sqlx::FromRow)]
+pub(super) struct ParentLocation {
+    pub(super) topic_id: Option<Uuid>,
+    pub(super) root: Uuid,
+    pub(super) deleted: bool,
+}
+
 pub(super) async fn parent_location(
     connection: &mut sqlx::PgConnection,
     organization: Uuid,
     channel: Uuid,
     id: Option<Uuid>,
-) -> Result<Option<(Option<Uuid>, Uuid)>, MessageError> {
+) -> Result<Option<ParentLocation>, MessageError> {
     let Some(id) = id else { return Ok(None) };
-    sqlx::query_as(
-        "SELECT topic_id, COALESCE(reply_root_id, id) FROM messages \
-         WHERE organization_id=$1 AND channel_id=$2 AND id=$3",
-    )
-    .bind(organization)
-    .bind(channel)
-    .bind(id)
-    .fetch_optional(connection)
-    .await?
-    .map(Some)
-    .ok_or(MessageError::ReplyParentNotFound)
+    sqlx::query_as(PARENT_LOCATION_SQL)
+        .bind(organization)
+        .bind(channel)
+        .bind(id)
+        .fetch_optional(connection)
+        .await?
+        .map(Some)
+        .ok_or(MessageError::ReplyParentNotFound)
 }
 
 // The fixed-W reader already checked W >= the mutation floor. A version
@@ -100,7 +107,7 @@ pub(super) static PAGE_SQL: LazyLock<String> = LazyLock::new(|| {
         "SELECT * FROM ((SELECT {columns}, reactions_version FROM messages WHERE organization_id=$1 AND channel_id=$2 \
          AND id=$3 AND seq>$4 AND seq<=$6) \
          UNION ALL (SELECT {columns}, reactions_version FROM messages WHERE organization_id=$1 AND channel_id=$2 \
-         AND reply_root_id=$3 AND seq>$4 AND seq<=$6 ORDER BY seq LIMIT $5)) chain ORDER BY seq LIMIT $5"
+         AND reply_root_id=$3 AND NOT deleted AND seq>$4 AND seq<=$6 ORDER BY seq LIMIT $5)) chain ORDER BY seq LIMIT $5"
     )
 });
 

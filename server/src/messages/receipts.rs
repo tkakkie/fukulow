@@ -22,18 +22,16 @@ pub(crate) enum Kind {
     Edit,
     Move,
     Reaction,
-    #[cfg(test)]
     Delete,
 }
 
 impl Kind {
-    fn as_str(self) -> &'static str {
+    pub(super) fn as_str(self) -> &'static str {
         match self {
             #[cfg(test)]
             Self::Edit => "edit",
             Self::Move => "move",
             Self::Reaction => "reaction",
-            #[cfg(test)]
             Self::Delete => "delete",
         }
     }
@@ -72,7 +70,9 @@ pub(crate) enum Resolution {
     Conflict,
 }
 
-const WITHIN_LIFETIME: &str = "created_at > now() - $4::interval";
+pub(super) const RESOLVE_SQL: &str = "SELECT kind = $5 AND channel_id = $6 AND target_id = $7 AND intent_digest = $8 AS same, \
+     outcome_version, outcome_deleted, outcome_event_seq, outcome_present FROM operation_receipts \
+     WHERE organization_id = $1 AND actor = $2 AND operation_id = $3 AND created_at > now() - $4::interval";
 
 /// Reads the receipt for this key in the caller's transaction.
 pub(crate) async fn resolve(
@@ -80,26 +80,28 @@ pub(crate) async fn resolve(
     organization: Uuid,
     operation: &Operation,
 ) -> Result<Resolution, sqlx::Error> {
-    let row = sqlx::query(&format!(
-        "SELECT kind = $5 AND channel_id = $6 AND target_id = $7 AND intent_digest = $8 AS same, \
-         outcome_version, outcome_deleted, outcome_event_seq, outcome_present FROM operation_receipts \
-         WHERE organization_id = $1 AND actor = $2 AND operation_id = $3 AND {WITHIN_LIFETIME}"
-    ))
-    .bind(organization)
-    .bind(operation.actor)
-    .bind(operation.operation_id)
-    .bind(LIFETIME)
-    .bind(operation.kind.as_str())
-    .bind(operation.channel)
-    .bind(operation.target)
-    .bind(operation.intent.as_slice())
-    .fetch_optional(tx)
-    .await?;
+    let row = sqlx::query(RESOLVE_SQL)
+        .bind(organization)
+        .bind(operation.actor)
+        .bind(operation.operation_id)
+        .bind(LIFETIME)
+        .bind(operation.kind.as_str())
+        .bind(operation.channel)
+        .bind(operation.target)
+        .bind(operation.intent.as_slice())
+        .fetch_optional(tx)
+        .await?;
     let Some(row) = row else {
         return Ok(Resolution::New);
     };
-    if !row.try_get::<bool, _>("same")? {
-        return Ok(Resolution::Conflict);
+    read_resolution(&row)
+}
+
+pub(super) fn read_resolution(row: &sqlx::postgres::PgRow) -> Result<Resolution, sqlx::Error> {
+    match row.try_get::<Option<bool>, _>("same")? {
+        None => return Ok(Resolution::New),
+        Some(false) => return Ok(Resolution::Conflict),
+        Some(true) => {}
     }
     Ok(Resolution::Committed(Outcome {
         version: row.try_get("outcome_version")?,

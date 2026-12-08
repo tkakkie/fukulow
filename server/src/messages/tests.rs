@@ -15,6 +15,7 @@ mod admission;
 pub(super) mod authors;
 mod channel_log;
 mod create_cutover;
+mod delete_writes;
 mod dms_pool;
 mod edit_delete_reads;
 mod edit_delete_replay;

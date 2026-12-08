@@ -86,7 +86,7 @@ impl Activity {
         self.channel_activity(pool, organization, channel, Some(sender), seq);
     }
 
-    pub(crate) fn message_moved(
+    pub(crate) fn message_mutated(
         &self,
         pool: sqlx::PgPool,
         organization: Uuid,

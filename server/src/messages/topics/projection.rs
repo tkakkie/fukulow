@@ -31,7 +31,7 @@ pub(in crate::messages) mod reference;
 // therefore be rewound by removing their live suffix. Find each Topic's last
 // position at W before applying the exclusive page boundary.
 // Bound both ends of the active Topic range so a Generic plan can index it.
-// The main range uses the NULL Topic key, which includes tombstones.
+// The main range uses the partial index for live Messages without a Topic.
 pub(in crate::messages) fn page_sql() -> String {
     page_sql_in_direction(false)
 }
@@ -88,7 +88,7 @@ main_messages AS (
     SELECT m.topic_id, m.seq AS first_seq, m.seq AS last_seq,
         m.seq AS current_last_seq, 1::bigint AS message_count, NULL::text AS name
     FROM messages m
-    WHERE m.organization_id = $1 AND m.channel_id = $4 AND m.topic_id IS NULL
+    WHERE m.organization_id = $1 AND m.channel_id = $4 AND m.topic_id IS NULL AND NOT m.deleted
         AND {main_range}
         AND NOT $8 AND $9 IS NULL AND (SELECT visible FROM access)
     ORDER BY m.seq {order} LIMIT $7

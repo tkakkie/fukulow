@@ -216,12 +216,12 @@ pub(super) async fn record(
     Ok(())
 }
 
-pub(super) async fn repair_after_move(
+pub(super) async fn repair_membership(
     tx: &mut sqlx::PgConnection,
     organization: Uuid,
     channel: Uuid,
     source: Option<Uuid>,
-    destination: Uuid,
+    destination: Option<Uuid>,
     count: i64,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
@@ -240,6 +240,21 @@ pub(super) async fn repair_after_move(
     .execute(tx)
     .await?;
     Ok(())
+}
+
+pub(super) fn history_page_sql(ascending: bool) -> String {
+    let (comparison, order) = if ascending {
+        (">", "ASC")
+    } else {
+        ("<=", "DESC")
+    };
+    let sql = format!(
+        "SELECT {columns}, reactions_version \
+         FROM messages WHERE organization_id = $1 AND channel_id = $2 AND topic_id = $3 AND NOT deleted AND seq {comparison} $4 AND seq <= $6 \
+         ORDER BY seq {order} LIMIT $5",
+        columns = MESSAGE_COLUMNS.as_str(),
+    );
+    mentions::page_sql(&sql, &format!("p.seq {order}"))
 }
 
 /// Topic-filtered history is cursor-neutral; use unfiltered GET /messages for gap fill.
@@ -278,18 +293,7 @@ pub async fn topic_history(
                 return Err(MessageError::TopicNotFound);
             }
             let page = DirectionalPage::new(&query, limit);
-            let (comparison, order) = if page.ascending {
-                (">", "ASC")
-            } else {
-                ("<=", "DESC")
-            };
-            let sql = format!(
-                "SELECT {columns}, reactions_version \
-                FROM messages WHERE organization_id = $1 AND channel_id = $2 AND topic_id = $3 AND seq {comparison} $4 AND seq <= $6 \
-                ORDER BY seq {order} LIMIT $5",
-                columns = MESSAGE_COLUMNS.as_str(),
-            );
-            let sql = mentions::page_sql(&sql, &format!("p.seq {order}"));
+            let sql = history_page_sql(page.ascending);
             let messages = sqlx::query(&sql)
                 .bind(organization)
                 .bind(channel)

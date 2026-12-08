@@ -103,15 +103,13 @@ At the pinned source, run `node load/search-engines/d3r/run.ts --from-backfill=<
 
 2026-11-17 JST (PR #499). Settled Mac WAL at 250 ops/s, baseline/events-ids/log-ids: 5,190/5,197/5,434 B/op for create-1-17, 42,511/42,703/43,051 B/op for mixed90-200-4000. Run `load/log-compare/run.ts --diagnose --settle-fixture`. Both workloads at 50/250 ops/s include host-to-psql transport.
 
-INVALID full run, reference only: [record](../load/measurements-archive.md#channel-log-full-run-reference-160-moved-2026-12-02)
-
 ## Channel log send and replay (#515 slice 5)
 
 Mac-relative, B `b975ffa` vs A `f7fe08a`, harness `df695bc`, separate from #431. Night 1 (2026-11-19 JST) Part A FAIL 4/4. Night 2 (2026-11-20) Part B max accepted/s (≥ 0.90) FAIL hot-17 0.878, many-17 0.885, hot-16000 0.865. PASS many-16000 0.923. Part C REST replay INVALID in all cells. A mostly completed 8–28/1,000 at p95 2.9–4.9 s vs B 1.5–2.0 ms (A regression under investigation). Part D (#137 timeline) `boundary=Some(190000)` PASS at 49.0 ms. `boundary=None` INVALID (B spread 10.8 %). [Record](../load/measurements-archive.md#channel-log-send-and-replay-515-slice-5-2026-11-19-to-2026-11-20-jst-mac)
 
 Build, then run each night: `node load/slice5/run.ts --help`.
 
-Mac diagnostics only. Night 3 stands (3 FAIL, 1 INVALID). Replay SQL (2026-11-22 JST) put A's page statement +0.38–0.53 ms p50 over B. App path (2026-11-23 JST) put A − B HTTP p50 at 0.48–0.58 ms, almost all in the component sum. [515-replay steps](../load/sql-probes/515-replay/README.md#run) · [515-app steps](../load/sql-probes/515-app/README.md#run) · [§14 record](https://github.com/tkakkie/fukulow/issues/515#issuecomment-7196020425) · [F1 archive](../load/measurements-archive.md#replay-page-generic-plan-515-f1-2026-11-23-jst-mac-diagnostic)
+Mac diagnostics only. Night 3 stands (3 FAIL, 1 INVALID). [515-replay steps](../load/sql-probes/515-replay/README.md#run) · [515-app steps](../load/sql-probes/515-app/README.md#run) · [§14 record](https://github.com/tkakkie/fukulow/issues/515#issuecomment-7196020425) · [F1 archive](../load/measurements-archive.md#replay-page-generic-plan-515-f1-2026-11-23-jst-mac-diagnostic)
 
 [#621 diagnostic WAL attribution and index-cost reproduction](../load/sql-probes/515-send/README.md#diagnostic-relation-wal-621).
 
