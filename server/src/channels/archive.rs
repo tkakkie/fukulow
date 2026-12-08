@@ -126,7 +126,7 @@ async fn update(
     sqlx::query(crate::database::LOCK_TIMEOUT_SQL)
         .execute(&mut *tx)
         .await?;
-    auth::members::lock_organization(tx, org).await?;
+    auth::organizations::lock_organization(tx, org).await?;
     let (actor, resource, archived) = match lock_channel_access(
         tx,
         org,

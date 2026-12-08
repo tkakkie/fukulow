@@ -86,8 +86,8 @@ pub async fn create_invite(
     let email = email(&input.email)?;
     let org = auth.identity.organization.organization_id;
     let (id, token, expires_at) = crate::database::organization(&state.pool, org, async |tx: &mut sqlx::PgConnection| {
-        members::lock_organization(&mut *tx, org).await?;
-        members::current_actor(&mut *tx, &auth, Action::Invite(input.role)).await?;
+        organizations::lock_organization(&mut *tx, org).await?;
+        member_access::current_actor(&mut *tx, &auth, Action::Invite(input.role)).await?;
         check_invite_quota(tx, org, input.role).await?;
         let mut random = [0; 32];
         fill_random(&mut random)?;
@@ -234,7 +234,7 @@ pub async fn accept_invite(
     let result = tokio::spawn(async move {
     let (id, name, role, organization_name, notice) = crate::database::organization(&state.pool, org, async |tx: &mut sqlx::PgConnection| {
         // Order matches Role changes; concurrent acceptances and Owner transitions serialize.
-        members::lock_organization(&mut *tx, org).await?;
+        organizations::lock_organization(&mut *tx, org).await?;
         let (invited_email, role, created_by) = valid_invite(&mut *tx, org, &hash, true).await?;
         // The Organization lock fences Role/deactivation writes, including their DB trigger.
         let issuer_role = sqlx::query_scalar::<_, Role>(

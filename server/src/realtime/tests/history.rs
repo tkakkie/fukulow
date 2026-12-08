@@ -238,7 +238,7 @@ async fn generation_subscribe_denial_hides_private_channels_and_reconnect_uses_r
         &pool,
         f.organization,
         async |tx: &mut sqlx::PgConnection| {
-            crate::auth::history::generation(tx, f.organization).await
+            crate::auth::organizations::generation(tx, f.organization).await
         },
     )
     .await

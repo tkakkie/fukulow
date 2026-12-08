@@ -389,7 +389,7 @@ async fn section_write_survives_request_cancellation_and_rollback_is_silent(pool
     let mut caller = connect(&f, &f.token).await;
     let mut idle = connect(&f, &second).await;
     let mut blocker = pool.begin().await.unwrap();
-    crate::auth::members::lock_organization(&mut blocker, f.organization)
+    crate::auth::organizations::lock_organization(&mut blocker, f.organization)
         .await
         .unwrap();
     let blocker_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")

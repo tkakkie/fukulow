@@ -8,7 +8,10 @@ async fn current_role(
     organization: Uuid,
     member: (Uuid, i64),
 ) -> Result<Option<Role>, sqlx::Error> {
-    let sql = format!("SELECT role FROM ({}) u", auth::current_member_sql(true));
+    let sql = format!(
+        "SELECT role FROM ({}) u",
+        auth::member_queries::current_member_sql(true)
+    );
     sqlx::query_scalar(&sql)
         .bind(organization)
         .bind(member.0)
@@ -228,7 +231,7 @@ pub(crate) async fn authorize_send_targets(
     ids.push(sender.0);
     ids.sort_unstable();
     ids.dedup();
-    let members = auth::members::lock_send_members(connection, organization, &ids).await?;
+    let members = auth::member_queries::lock_send_members(connection, organization, &ids).await?;
     if !members
         .iter()
         .any(|&(id, revision, _)| (id, revision) == sender)

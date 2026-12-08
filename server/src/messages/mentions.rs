@@ -47,8 +47,8 @@ pub(super) fn page_sql(page: &str, order: &str) -> String {
              SELECT name FROM ({}) identity \
              WHERE identity.organization_id=mm.organization_id AND identity.id=mm.member_id OFFSET 0\
          ) u) ms ON true ORDER BY {order}",
-        crate::auth::history::GENERATION_SQL,
-        crate::auth::members::RETAINED_IDENTITIES_SQL
+        crate::auth::organizations::GENERATION_SQL,
+        crate::auth::member_queries::RETAINED_IDENTITIES_SQL
     )
 }
 
@@ -61,7 +61,8 @@ pub(super) async fn store(
     sqlx::query("INSERT INTO message_mentions (organization_id,channel_id,message_id,member_id) SELECT $1,$2,$3,unnest($4::uuid[])")
         .bind(organization).bind(message.channel_id).bind(message.id).bind(targets)
         .execute(&mut *tx).await?;
-    let identities = crate::auth::members::display_identities(tx, organization, targets).await?;
+    let identities =
+        crate::auth::member_queries::display_identities(tx, organization, targets).await?;
     message.mentions = Some(
         identities
             .into_iter()
@@ -112,7 +113,7 @@ pub(super) async fn delivery_snapshot(
                 .into_iter()
                 .collect();
             let identities =
-                crate::auth::members::display_identities(tx, organization, &ids).await?;
+                crate::auth::member_queries::display_identities(tx, organization, &ids).await?;
             let names: std::collections::HashMap<_, _> =
                 identities.into_iter().map(|i| (i.id, i.name)).collect();
             for event in &mut messages {

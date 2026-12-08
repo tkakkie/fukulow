@@ -9,6 +9,10 @@ import { fileURLToPath } from 'node:url';
 import { grantsFile, readSources, resolveArm, visibilityFile } from './paired-arms.ts';
 import { countSource, projectionSources } from './sql.ts';
 
+const [projection, mentions, members, history] = projectionSources();
+const mentionsPath = `server/src/${mentions}`;
+const workingSource = (file: string) => readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8');
+
 function armRepo(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), 'unread-arm-fixture-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -40,7 +44,8 @@ test('resolveArm uses the chosen commit for migration and grant bytes and hashes
   const eagerFiles = {
     [initial]: 'SELECT 1;\n',
     [grantsFile]: 'GRANT SELECT ON eager TO app;\n',
-    ...Object.fromEntries(readSources.map(file => [file, `// ${file}\n`])),
+    ...Object.fromEntries(readSources().map(file => [file, `// ${file}\n`])),
+    [mentionsPath]: workingSource(mentionsPath),
   };
   for (const [file, bytes] of Object.entries(eagerFiles)) write(file, bytes);
   const eager = snapshot();
@@ -73,7 +78,7 @@ test('resolveArm rejects an invalid revision before materializing files', t => {
   const { root, repo, write, snapshot } = armRepo(t);
   write('server/migrations/0001_initial.sql', 'SELECT 1;\n');
   write(grantsFile, 'GRANT SELECT ON fixture TO app;\n');
-  for (const file of readSources) write(file, '// read source\n');
+  for (const file of readSources()) write(file, file === mentionsPath ? workingSource(file) : '// read source\n');
   snapshot();
   const dest = join(root, 'invalid');
   assert.throws(() => resolveArm(repo, 'missing-arm', dest), /rev-parse --verify.*missing-arm/);
@@ -91,7 +96,7 @@ test('rehearsal and formal runs refuse unregistered arm commits before PostgreSQ
   const { root, repo, write, snapshot } = armRepo(t);
   write('server/migrations/0001_initial.sql', 'SELECT 1;\n');
   write(grantsFile, '-- fixture\n');
-  for (const file of readSources) write(file, '// fixture\n');
+  for (const file of readSources()) write(file, file === mentionsPath ? workingSource(file) : '// fixture\n');
   const eager = snapshot();
   write('server/migrations/0002_added.sql', 'SELECT 2;\n');
   const candidate = snapshot(eager);
@@ -105,7 +110,6 @@ test('rehearsal and formal runs refuse unregistered arm commits before PostgreSQ
   }
 });
 
-const [projection, mentions, members, history] = projectionSources;
 const changes = [
   [`server/src/${countSource}`, 'WITH unread_topics', 'WITH /* drift */ unread_topics', 'counts'],
   [`server/src/${projection}`, 'WITH access', 'WITH /* drift */ access', 'projection'],
@@ -123,7 +127,7 @@ for (const [changed, from, to, query] of changes) {
     write('deploy/db-roles.sql', '-- shared roles\n');
     write('load/compose.yml', readFileSync(new URL('../compose.yml', import.meta.url)));
     mkdirSync(join(repo, 'load/unread-init'), { recursive: true });
-    for (const file of readSources) write(file, readFileSync(new URL(`../../${file}`, import.meta.url)));
+    for (const file of readSources()) write(file, workingSource(file));
     const eager = snapshot();
     const source = readFileSync(join(repo, changed), 'utf8');
     assert.ok(source.includes(from), `${changed} no longer contains ${from}`);

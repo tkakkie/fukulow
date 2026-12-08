@@ -2,7 +2,7 @@ mod visit;
 
 use super::{BATCH_ROWS, PURGE_TX_TIMEOUT_MS, has_expired_with_timeout, purge_with_timeout};
 use crate::{
-    auth::members::receipt_discovery_organizations,
+    auth::organizations::receipt_discovery_organizations,
     observability::RECEIPT_PURGE_MEASUREMENT_TARGET, shutdown::Shutdown,
 };
 use sqlx::PgPool;

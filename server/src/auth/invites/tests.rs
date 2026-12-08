@@ -250,7 +250,9 @@ async fn invite_acceptance_rechecks_issuer_after_waiting_for_organization_lock(p
             Some("23503")
         );
         let mut tx = pool.begin().await.unwrap();
-        members::lock_organization(&mut tx, org).await.unwrap();
+        organizations::lock_organization(&mut tx, org)
+            .await
+            .unwrap();
         sqlx::query("UPDATE users SET role='member',deactivated_at=CASE WHEN $3 THEN clock_timestamp() ELSE NULL END WHERE organization_id=$1 AND id=$2")
             .bind(org).bind(issuer).bind(deactivate).execute(&mut *tx).await.unwrap();
         let task = tokio::spawn({
@@ -873,7 +875,9 @@ async fn queued_invite_expiry_and_new_account_uniqueness_race_never_attach_by_em
         .fetch_one(&mut *tx)
         .await
         .unwrap();
-    members::lock_organization(&mut tx, org).await.unwrap();
+    organizations::lock_organization(&mut tx, org)
+        .await
+        .unwrap();
     let task = tokio::spawn({
         let app = app.clone();
         async move {

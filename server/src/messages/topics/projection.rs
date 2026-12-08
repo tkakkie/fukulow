@@ -14,7 +14,7 @@ use super::{
 };
 use crate::{
     AppState,
-    auth::{Auth, ErrorBody, members::display_identities},
+    auth::{Auth, ErrorBody, member_queries::display_identities},
     channels,
     messages::{
         MessageError, admission, authors::AuthorIdentities, check_visibility, history, mentions,

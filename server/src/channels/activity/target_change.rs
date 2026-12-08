@@ -30,8 +30,8 @@ async fn target_state(
     organization: Uuid,
     target: Uuid,
 ) -> Result<TargetState, sqlx::Error> {
-    let identity = auth::activity::notice_target(tx, organization, target).await?;
-    let peer_identity = auth::members::participants(tx, organization, &[target], false)
+    let identity = auth::member_queries::notice_target(tx, organization, target).await?;
+    let peer_identity = auth::member_queries::participants(tx, organization, &[target], false)
         .await?
         .into_iter()
         .next()

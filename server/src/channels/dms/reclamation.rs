@@ -28,7 +28,7 @@ pub(super) async fn reclaim(tx: &mut PgConnection, org: Uuid) -> Result<(u64, u6
              JOIN ({}) u ON u.organization_id=c.organization_id AND u.id=c.member_id \
              WHERE c.organization_id=$1 AND c.membership_revision<u.membership_revision \
              ORDER BY c.member_id,c.membership_revision LIMIT 1 FOR UPDATE OF c SKIP LOCKED",
-        crate::auth::members::MEMBER_REVISIONS_SQL
+        crate::auth::member_queries::MEMBER_REVISIONS_SQL
     );
     let revision: Option<(Uuid, i64)> = sqlx::query_as(&sql)
         .bind(org)
@@ -87,7 +87,7 @@ pub(super) async fn run_with_interval(
         }
         let work = async {
             if let Some(org) =
-                crate::auth::members::next_maintenance_organization(&pool, after).await?
+                crate::auth::organizations::next_maintenance_organization(&pool, after).await?
             {
                 // Even a failed Organization must not starve the others.
                 after = Some(org);
