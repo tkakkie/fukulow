@@ -108,6 +108,7 @@ impl Step<'_> {
                     }
                     fukulow_api::ServerEvent::Message { seq, kind, message } => {
                         message.channel_id == id
+                            && message.history_generation == result.history_generation
                             && !matches!(kind, fukulow_api::MessageStateKind::Create)
                             && !Self::envelope_consistent(*kind, *seq, message)
                     }

@@ -212,6 +212,7 @@ impl Step<'_> {
         };
         let mut accepted = Vec::new();
         let mut recovery = false;
+        let mut recover_retired_edit = false;
         let mut incoming: BTreeMap<Uuid, Message> = BTreeMap::new();
         for m in &valid {
             if incoming.get(&m.id).is_none_or(|held| {
@@ -261,12 +262,12 @@ impl Step<'_> {
             if m.version > m.created_seq || m.deleted {
                 c.mutation_seq = c.mutation_seq.max(m.version);
             }
-            if let Some((version, deleted, _)) = c.versions.get(&m.id)
+            let version_evidence = c.versions.get(&m.id);
+            if let Some((version, deleted, _)) = version_evidence
                 && (*version > m.version || (*deleted && !m.deleted))
             {
                 continue;
             }
-            // A mutation may renew version evidence without re-entering a retired window.
             if held.is_none()
                 && (c
                     .retired_through
@@ -274,14 +275,20 @@ impl Step<'_> {
                     || c.retired_versions
                         .iter()
                         .any(|r| r.start <= m.created_seq && m.created_seq <= r.end))
-                && matches!(source, Source::Stream | Source::Ack)
             {
-                recovery = true;
-                continue;
+                if matches!(source, Source::Stream | Source::Ack) {
+                    recovery = true;
+                    continue;
+                }
+                if source == Source::MutationStream && !m.deleted && version_evidence.is_none() {
+                    // A retired identity may have been deleted. Leave authoritative reads in flight.
+                    recover_retired_edit |= c.snapshot_seq.is_none_or(|w| w < m.version);
+                    continue;
+                }
             }
             // Creation-only state needs no retained floor once its body is evicted.
             if (m.deleted || m.version > m.created_seq)
-                && c.versions.get(&m.id) != Some(&(m.version, m.deleted, m.created_seq))
+                && version_evidence != Some(&(m.version, m.deleted, m.created_seq))
             {
                 Rc::make_mut(&mut c.versions).insert(m.id, (m.version, m.deleted, m.created_seq));
             }
@@ -343,9 +350,11 @@ impl Step<'_> {
             c.has_older = true;
         }
         self.cap_versions(id, TOTAL_MESSAGE_LIMIT);
-        if recovery && self.channel(id).watched {
-            // A snapshot started before this rejected state cannot satisfy its recovery.
-            self.invalidate(id, false);
+        if (recovery || recover_retired_edit) && self.channel(id).watched {
+            if recovery {
+                // A snapshot started before this rejected state cannot satisfy its recovery.
+                self.invalidate(id, false);
+            }
             self.history(id, Page::Latest, None);
         }
         self.settle(id, &valid);

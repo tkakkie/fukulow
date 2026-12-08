@@ -124,10 +124,15 @@ impl Step<'_> {
                     .versions
                     .get(&id)
                     .is_some_and(|(version, _, _)| *version > message.version)
-                    || channel
-                        .messages
-                        .iter()
-                        .any(|held| held.id == id && held.version > message.version)
+                    || {
+                        let position = channel
+                            .messages
+                            .partition_point(|held| held.created_seq < message.created_seq);
+                        channel
+                            .messages
+                            .get(position)
+                            .is_some_and(|held| held.id == id && held.version > message.version)
+                    }
                 {
                     continue;
                 }

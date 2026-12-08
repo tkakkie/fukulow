@@ -80,9 +80,10 @@ export function createTopicSummaries<W extends SummaryWindow>(options: SummaryOp
     }
     w.summaryRetries.clear()
   }
+  const summaryFloor = (w: W, topicId: string) => Math.max(w.evidence.floor, w.evidence.mutations.get(topicId) ?? 0)
   const needsSummary = (w: W, topicId: string) => {
     const baseline = w.baselines.get(topicId)
-    if (!baseline || baseline.asOfSeq < Math.max(w.evidence.floor, w.evidence.mutations.get(topicId) ?? 0)) return true
+    if (!baseline || baseline.asOfSeq < summaryFloor(w, topicId)) return true
     const known = w.evidence.sequences.get(topicId)?.at(-1)?.end ?? 0
     return known > baseline.summary.latest_message.created_seq && w.messages.get(known)?.topic_id !== topicId &&
       known > (w.summaryThrough.get(topicId) ?? 0)
@@ -140,7 +141,7 @@ export function createTopicSummaries<W extends SummaryWindow>(options: SummaryOp
         const baseline = w.baselines.get(topic)
         if (needsSummary(w, topic) && (baseline || w.topics.has(topic))) {
           const attempt = w.summaryRetries.get(topic)?.attempt ?? 0
-          if (!baseline || baseline.asOfSeq >= w.evidence.floor) w.summaryRetries.set(topic, { attempt, terminal: 'non_retryable' })
+          if ((baseline?.asOfSeq ?? response.as_of_seq) >= summaryFloor(w, topic)) w.summaryRetries.set(topic, { attempt, terminal: 'non_retryable' })
           else if (attempt >= MAX_SUMMARY_RETRIES) w.summaryRetries.set(topic, { attempt, terminal: 'retryable' })
           else {
             const timer = setTimeout(() => {
@@ -279,7 +280,8 @@ export function createTopicSummaries<W extends SummaryWindow>(options: SummaryOp
       const baseline = w.baselines.get(topicId)
       if (result.ok && !baseline && !w.topics.has(topicId)) return
       // An evicted baseline cannot be restored by repeatedly fetching the same old Topic.
-      if ((result.ok && (!baseline || baseline.asOfSeq >= w.evidence.floor)) || (!result.ok && !isRetryableSummaryFailure(result))) {
+      if ((result.ok && (baseline?.asOfSeq ?? result.data.as_of_seq) >= summaryFloor(w, topicId)) ||
+        (!result.ok && !isRetryableSummaryFailure(result))) {
         w.summaryRetries.set(topicId, { attempt, terminal: 'non_retryable' })
         return
       }

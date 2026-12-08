@@ -130,7 +130,7 @@ export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Top
       if (m.version > c.requiredBase && (mutationEvent || baselines.some(w => w !== undefined && m.created_seq <= w && m.version > w))) {
         c.requiredBase = m.version
         invalidated = true
-        if (!list && listTimer === undefined) void refresh()
+        if (!list && listTimer === undefined && (!c.main.baseline || !c.aggregate || listNeedsRecovery(c))) void refresh()
         for (const [topic, s] of c.topics) if (needsRecovery(c, s) &&
           !c.summaryReads.has(topic) && !c.summaryTimers.has(topic)) void refreshTopic(m.channel_id, topic)
       }

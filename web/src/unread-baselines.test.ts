@@ -1,9 +1,65 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import type { Result, TopicSummaryResponse } from './api'
-import { deferred, flush, http, main, msg, ok, summary, unreadClient } from './unread-test-helpers'
+import type { ChannelList, Result, TopicSummaryResponse } from './api'
+import { deferred, flush, http, main, msg, ok, row, summary, unreadClient } from './unread-test-helpers'
 
 beforeEach(() => vi.useFakeTimers())
 afterEach(() => vi.useRealTimers())
+
+it.each(['replayed Create', 'Message history'])('a tombstone from %s fences the first Unread baseline', async source => {
+  const c = unreadClient()
+  c.rows.length = 0
+  c.summaries.clear()
+  const baseline = (as_of_seq: number, count: number) => ok({
+    history_generation: row().history_generation,
+    channels: [row({ as_of_seq, unread_count: count, main_unread_count: 0,
+      mention_unread_count: count, main_mention_unread_count: 0 })],
+  })
+  const pending = deferred<Result<ChannelList>>()
+  try {
+    await c.boot()
+    const list = c.unreadApi.listChannels
+    list.mockClear().mockReturnValueOnce(pending.promise).mockResolvedValue(baseline(16, 0))
+    const first = c.unread.refresh()
+    const tombstone = { ...msg(12, 'X'), version: 15, deleted: true }
+    const later = { ...msg(13, 'X'), version: 16, deleted: true }
+    if (source === 'replayed Create') {
+      for (let seq = 4; seq < 12; seq++) c.event(msg(seq, null, 'me'))
+      c.event(tombstone)
+      c.event(later)
+      c.event(tombstone)
+    } else {
+      c.listMessages.mockResolvedValueOnce(ok({ history_generation: tombstone.history_generation,
+        as_of_seq: 16, observed_seq: 16, messages: [tombstone, later], has_more: false }))
+      await c.sync.getTimeline('A').loadLatest()
+    }
+    await flush()
+    expect(list).toHaveBeenCalledTimes(1)
+    pending.resolve(baseline(13, 1))
+    await first
+    expect(c.unread.get('A')).toMatchObject({ unreadCount: null, mentionUnreadCount: null })
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(c.unread.get('A')).toMatchObject({ unreadCount: 0, mentionUnreadCount: 0 })
+    if (source === 'replayed Create') c.event(tombstone)
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(list).toHaveBeenCalledTimes(2)
+  } finally { await c.sync.close() }
+})
+
+it('a replayed mutation already covered by Unread causes no list read', async () => {
+  const c = unreadClient()
+  c.rows.splice(0, 1, row({ as_of_seq: 10 }))
+  try {
+    await c.boot()
+    c.unreadApi.listChannels.mockClear()
+    c.handlers[0].onEvent({ type: 'message', kind: 'delete', seq: 5, message: {
+      ...msg(1), version: 5, deleted: true,
+    } })
+    c.event(msg(4, null, 'me'))
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(c.unreadApi.listChannels).not.toHaveBeenCalled()
+    expect(c.unread.get('A')).toMatchObject({ asOfSeq: 10, unreadCount: 3 })
+  } finally { await c.sync.close() }
+})
 
 it('a current Topic projection cancels the failed summary retry', async () => {
   const c = unreadClient(); await c.boot()

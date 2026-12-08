@@ -922,6 +922,58 @@ it('a rejected hydrated Create fences an already in-flight latest snapshot and r
   expect(d.get().channels.A.messages.find(m => m.id === 'id19000')).not.toHaveProperty('body')
 })
 
+it('fences a reordered live Edit after its tombstone retires', () => {
+  const d = boot(19_499)
+  const original = record(19_000)
+  d.feed({ type: 'settle_history', channel: 'A', messages: [
+    { ...original, version: 21_000, deleted: true },
+    ...Array.from({ length: 1500 }, (_, i) => ({ ...record(20_000 + i), version: 22_002 + i })),
+  ] })
+  expect(d.get().channels.A.retiredVersions).toContainEqual({ start: 19_000, end: 19_000 })
+  const edit: Input = { type: 'event', connection: d.connection, event: {
+    type: 'message', seq: 19_500, kind: 'edit',
+    message: { ...original, version: 19_500, body: 'secret', mentions: [{ member_id: 'me', name: 'Me' }] },
+  } }
+  const result = step(d.get(), edit)
+  expect(result.records.get('A')).toBeUndefined()
+  expect(result.state.channels.A.versions[original.id]).toBeUndefined()
+  const request = id(result.effects, 'fetch_history')
+  const recovered = step(result.state, { type: 'history_result', request, page: {
+    history_generation: original.history_generation, as_of_seq: 24_000, observed_seq: 24_000,
+    messages: [record(24_000)], has_more: true,
+  } })
+  expect(recovered.state.channels.A.latest).toBeUndefined()
+  const repeat = step(recovered.state, edit)
+  expect(repeat.records.get('A')).toBeUndefined()
+  expect(repeat.effects).not.toContainEqual(expect.objectContaining({ type: 'fetch_history', page: 'latest' }))
+})
+
+it('admits a retired identity’s Delete and keeps covering history in flight', () => {
+  const d = boot(22_000)
+  const original = record(19_000)
+  d.feed({ type: 'settle_history', channel: 'A', messages: [
+    { ...original, version: 19_500 },
+    ...Array.from({ length: 51 }, (_, i) => ({ ...record(1000 + i), version: 20_000 + i })),
+  ] })
+  d.feed({ type: 'unwatch', channel: 'A' })
+  d.feed({ type: 'watch', channel: 'A' })
+  expect(d.get().channels.A.retiredVersions).toContainEqual({ start: 19_000, end: 19_000 })
+  const request = id(d.feed({ type: 'refresh', channel: 'A' }), 'fetch_history')
+  const message = { ...original, version: 22_001, deleted: true }
+  const result = step(d.get(), { type: 'event', connection: d.connection, event: {
+    type: 'message', seq: 22_001, kind: 'delete', message,
+  } })
+  expect(result.state.channels.A).toMatchObject({ latest: request, cursor: 22_001 })
+  expect(result.records.get('A')).toEqual([expect.objectContaining({ id: original.id, deleted: true })])
+  const read = step(result.state, { type: 'history_result', request, page: {
+    history_generation: original.history_generation, as_of_seq: message.version, observed_seq: message.version,
+    messages: [message], has_more: true,
+  } })
+  expect(read.state.channels.A.messages.find(m => m.id === original.id))
+    .toMatchObject({ version: message.version, deleted: true })
+  expect(read.effects).not.toContainEqual(expect.objectContaining({ type: 'fetch_history', page: 'latest' }))
+})
+
 it('an authoritative latest snapshot releases covered overflow fences for late own-send ACKs', () => {
   for (const has_more of [false, true]) {
     const d = boot()
@@ -1057,6 +1109,50 @@ it('recovers malformed Edit and Delete positions without publishing them', () =>
     const replay = step(fresh.state, { type: 'event', connection: d.connection, event: { ...event, message: valid } })
     expect(replay.state.channels.A).toMatchObject({ cursor: 101, mutationSeq: 101, messages: [record(100)] })
     expect(replay.records.get('A')).toEqual([expect.objectContaining({ id: valid.id, deleted: valid.deleted })])
+  }
+})
+
+it('ignores malformed Edit/Delete envelopes from another history generation in gap fill', () => {
+  for (const kind of ['edit', 'delete'] as const) {
+    const d = boot()
+    d.event(102)
+    const request = id(d.feed({ type: 'timer_elapsed', id: d.get().channels.A.wait! }), 'fetch_history')
+    const current = record(101)
+    const result = step(d.get(), { type: 'events_result', request, page: {
+      history_generation: current.history_generation, has_more: false, events: [
+        { type: 'message', kind, seq: 101, message: {
+          ...current, history_generation: '00000000-0000-4000-8000-000000000516',
+        } },
+        { type: 'message', kind: 'create', seq: 101, message: current },
+      ],
+    } })
+    expect(result.state.channels.A.cursor).toBe(102)
+    expect(result.records.get('A')).toContainEqual(current)
+    expect(result.effects).not.toContainEqual(expect.objectContaining({ type: 'fetch_history', page: 'latest' }))
+  }
+})
+
+it('restarts repeated malformed Edit, Delete and Reaction envelopes the same way', () => {
+  const original = record(100)
+  const events: Extract<Input, { type: 'event' }>['event'][] = [
+    { type: 'message', kind: 'edit', seq: 101, message: original },
+    { type: 'message', kind: 'delete', seq: 101, message: { ...original, version: 101 } },
+    { type: 'message', kind: 'reaction', seq: 101, reactions_version: 100,
+      channel_id: 'A', history_generation: original.history_generation, message_id: fixtureUuid(original.id),
+      actor_member_id: fixtureUuid('me'), operation_id: fixtureUuid('reaction-1'), emoji: '👍', present: true, deleted: false, reactions: [] },
+  ]
+  for (const event of events) {
+    const d = boot()
+    let state = d.get()
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const result = step(state, { type: 'event', connection: d.connection, event: { ...event } })
+      expect(result.effects.map(effect => effect.type)).toEqual(['unsubscribe', 'fetch_history'])
+      const recovered = step(result.state, { type: 'history_result', request: id(result.effects, 'fetch_history'), page: {
+        history_generation: original.history_generation, as_of_seq: 100, observed_seq: 100, messages: [original], has_more: true,
+      } })
+      expect(recovered.effects.map(effect => effect.type)).toEqual(['subscribe'])
+      state = recovered.state
+    }
   }
 })
 

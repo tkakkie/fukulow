@@ -224,7 +224,7 @@ it('covering Topic evidence restores both badges and permits a fresh presentatio
   const c = await localVisit()
   try {
     // This fixture runs without the activity controller's shared summary target.
-    vi.spyOn(c.topicsApi, 'getTopicSummary').mockResolvedValue(http(503))
+    c.topicsApi.getTopicSummary = vi.fn(async () => http(503))
     const covering = deferred<Result<TopicSummaryResponse>>()
     c.unreadApi.markRead.mockResolvedValue(ok({ history_generation, read_seq: 3 }))
     c.unreadApi.getTopicSummary.mockResolvedValueOnce(http(503)).mockResolvedValueOnce(ok(read(3, 2, 1)))

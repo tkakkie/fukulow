@@ -1,5 +1,5 @@
 import { vi } from 'vitest'
-import type { Message, Result, TopicSummary, UnreadChannel } from './api'
+import type { Message, MessagePage, Result, TopicSummary, UnreadChannel } from './api'
 import type { UnreadApi, UnreadScope } from './unread'
 import type { TopicsApi } from './topics'
 import type { TimelineApi } from './sync'
@@ -20,6 +20,9 @@ export function unreadClient(sendMessage?: TimelineApi['sendMessage']) {
   const handlers: RealtimeHandlers[] = []
   const history = [msg(1), msg(2, 'T'), msg(3, 'U')]
   const rows = [row()]
+  const listMessages = vi.fn(async (): Promise<Result<MessagePage>> => ok({
+    history_generation: row().history_generation, as_of_seq: 0, observed_seq: 0, messages: [], has_more: false,
+  }))
   const summaries = new Map([['T', summary('T', 2)], ['U', summary('U', 3)]])
   const unreadApi = {
     listChannels: vi.fn(async () => ok({ history_generation: '00000000-0000-4000-8000-000000000515', channels: [...rows] })),
@@ -41,10 +44,10 @@ export function unreadClient(sendMessage?: TimelineApi['sendMessage']) {
   const c = createUnreadSync({ selfId: 'me', organizationId: 'org', unreadApi, topicsApi, requestTimeoutMs: 1000, onSessionEnded,
     ...standaloneAccess(onSessionEnded),
     random: () => 0.5,
-    api: { listChannelEvents: async () => ({ ok: false, kind: 'network' }), listMessages: async () => ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 0, observed_seq: 0,  messages: [], has_more: false }), sendMessage: sendMessage ?? (async () => ({ ok: false, kind: 'network' })) },
+    api: { listChannelEvents: async () => ({ ok: false, kind: 'network' }), listMessages, sendMessage: sendMessage ?? (async () => ({ ok: false, kind: 'network' })) },
     connect(h) { handlers.push(h); return { send() {}, close() {} } },
   })
-  return { ...c, history, rows, summaries, unreadApi, topicsApi, handlers, onSessionEnded,
+  return { ...c, history, rows, summaries, unreadApi, topicsApi, handlers, onSessionEnded, listMessages,
     async boot() { await c.sync.start(); handlers[0].onReady(); await c.sync.watch('A'); await flush()
       handlers[0].onEvent({ history_generation: '00000000-0000-4000-8000-000000000515', type: 'subscribed', channel_id: 'A', caught_up_seq: 3 }); await flush() },
     event(m: Message) { handlers.at(-1)!.onEvent({ type: 'message', kind: 'create', seq: (m).created_seq, message: m }) },

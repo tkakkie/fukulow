@@ -239,9 +239,15 @@ export function createSync(options: SyncOptions) {
     if (result.sendTransitions) sendObservers.publish(result.sendTransitions, channelAccess.isBlocked)
     if (result.stateChanged) {
       let mutations: Set<string> | undefined
-      const events = input.type === 'event' ? [input.event] : input.type === 'events_result' ? input.page.events : []
-      for (const event of events) if (event.type === 'message' && 'message' in event && event.kind !== 'create') {
-        (mutations ??= new Set()).add(event.message.id)
+      if (input.type === 'history_result') {
+        for (const records of result.records.values()) for (const message of records) if (message.deleted) {
+          (mutations ??= new Set()).add(message.id)
+        }
+      } else {
+        const events = input.type === 'event' ? [input.event] : input.type === 'events_result' ? input.page.events : []
+        for (const event of events) if (event.type === 'message' && 'message' in event && (event.kind !== 'create' || event.message.deleted)) {
+          (mutations ??= new Set()).add(event.message.id)
+        }
       }
       listeners.forEach(l => l(result.changedChannels, result.records, result.moves, result.reactionUpdates, mutations))
     }

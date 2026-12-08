@@ -97,6 +97,42 @@ it('bounds repeated stale successful summaries after arrivals checkpoint their e
   } finally { await c.sync.close() }
 })
 
+it.each([false, true])('a stale Topic summary retries after concurrent mutations (activity: %s)', async shared => {
+  const activity = shared ? createActivity({ watched: () => true }) : undefined
+  const c = topicClient(activity)
+  const stale = deferred<Result<TopicSummaryResponse>>()
+  const read = c.topicsApi.getTopicSummary
+  const edit = (version: number) => ({
+    type: 'message', kind: 'edit', seq: version, message: { ...msg(10, 'T'), version },
+  } as const)
+  const response = (version: number) => ok({
+    history_generation: msg(10).history_generation, as_of_seq: version, observed_seq: version,
+    topic: { ...summary('T', 10, 3), latest_message: edit(version).message },
+  })
+  try {
+    await c.boot()
+    // The Channel has already observed the higher version of an unrelated Message.
+    c.handlers[0].onEvent({ type: 'message', kind: 'edit', seq: 16, message: { ...msg(8), version: 16 } })
+    read.mockReturnValueOnce(stale.promise).mockResolvedValue(response(15))
+    c.handlers[0].onEvent(edit(11))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(read).toHaveBeenCalledTimes(1)
+    for (const version of [12, 13, 14, 15, 15]) c.handlers[0].onEvent(edit(version))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(read).toHaveBeenCalledTimes(1)
+    stale.resolve(response(11))
+    await flush()
+    expect(c.topics.get('A').topic('T').summaryError).toBeNull()
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(c.topics.get('A').topics.find(t => t.topicId === 'T'))
+      .toMatchObject({ messageCount: 3, baseline: { asOfSeq: 15 } })
+    expect(read).toHaveBeenCalledTimes(2)
+    c.handlers[0].onEvent(edit(15))
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(read).toHaveBeenCalledTimes(2)
+  } finally { activity?.close(); c.topics.close(); await c.sync.close() }
+})
+
 it('handles a successful active-Topic summary evicted by 400 newer main Messages', async () => {
   const c = windowClient()
   try {
