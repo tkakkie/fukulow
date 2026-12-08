@@ -2,6 +2,8 @@ import type { Message, Result, TopicSummaryResponse, ReplyChainPage } from './ap
 import type { ChannelAccess } from './channel-access'
 import type { NavigationTarget } from './navigation-url'
 import { createRequestDeadlines } from './request-deadlines'
+import { knownMessageState } from './identity-order'
+import type { createSync } from './sync'
 
 type TargetState = { status: 'idle' | 'loading' | 'ready' | 'unavailable' | 'error'; name: string; targetId?: string; anchor?: Message }
 const idle: TargetState = { status: 'idle', name: '' }
@@ -12,7 +14,7 @@ type Reads = {
 }
 
 /** Resolves URL hints without rendering Topic/Reply content, owned/fenced by the Organization session. */
-export function createNavigationTargets(reads: Reads, channelAccess?: ChannelAccess) {
+export function createNavigationTargets(reads: Reads, channelAccess?: ChannelAccess, sync?: ReturnType<typeof createSync>) {
   let state = { topic: idle, reply: idle }
   let generation = 0
   let key = ''
@@ -21,6 +23,16 @@ export function createNavigationTargets(reads: Reads, channelAccess?: ChannelAcc
   const deadlines = createRequestDeadlines()
   const listeners = new Set<() => void>()
   const publish = () => listeners.forEach(listener => listener())
+  const stopSync = sync?.subscribe((changed, records) => {
+    const held = state.reply.anchor
+    if (!held || !changed.has(held.channel_id)) return
+    const channel = sync.get().channels[held.channel_id]
+    const message = records?.get(held.channel_id)?.find(m => m.id === held.id) ?? held
+    const anchor = channel?.state === 'unavailable' ? undefined : knownMessageState(channel, held, message)
+    if (anchor === held) return
+    state = { ...state, reply: { ...state.reply, anchor } }
+    publish()
+  })
   const stopAccess = channelAccess?.subscribe(change => {
     if (closed || currentTarget?.channelId !== change.channelId) return
     if (change.kind === 'revoke') {
@@ -55,6 +67,7 @@ export function createNavigationTargets(reads: Reads, channelAccess?: ChannelAcc
       return
     }
     const accessGen = channel && channelAccess ? channelAccess.generation(channel) : undefined
+    const versionEpoch = channel ? sync?.get().channels[channel]?.versionEpoch : undefined
     state = {
       topic: channel && target.topicId ? { status: 'loading', name: '' } : idle,
       reply: channel && reply ? { status: 'loading', name: '', targetId: reply } : idle,
@@ -66,11 +79,13 @@ export function createNavigationTargets(reads: Reads, channelAccess?: ChannelAcc
       const unavailable = !result.ok && result.kind === 'http' && (result.status === 403 || result.status === 404)
       // Resource-not-found affects this hint only; Channel/Organization denial keeps C9/C10 semantics.
       if (unavailable && result.error !== 'topic_not_found' && result.error !== 'reply_chain_not_found' && result.error !== 'organization_unavailable') reads.channelUnavailable(channel)
-      const anchor =
+      const message =
         slot === 'reply' && result.ok
           ? ((result.data as ReplyChainPage).messages.find(m => m.id === reply) ??
               (result.data as ReplyChainPage).messages[0])
           : undefined
+      const channelState = sync?.get().channels[channel]
+      const anchor = message && channelState?.versionEpoch === versionEpoch && knownMessageState(channelState, undefined, message)
       state = {
         ...state,
         [slot]: {
@@ -96,6 +111,6 @@ export function createNavigationTargets(reads: Reads, channelAccess?: ChannelAcc
       state = { topic: idle, reply: idle }; publish()
       if (currentTarget) void load(currentTarget)
     },
-    close() { closed = true; stopAccess?.(); generation++; deadlines.cancel(); listeners.clear() },
+    close() { closed = true; stopSync?.(); stopAccess?.(); generation++; deadlines.cancel(); listeners.clear() },
   }
 }

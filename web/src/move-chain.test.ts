@@ -249,7 +249,8 @@ it.each([
   try {
     c.event(message)
     if (!message.deleted) c.handlers[0].onEvent({ type: 'message', kind: 'edit', seq: 22, message })
-    expect(c.replies.get('A').messages.at(-1)).toMatchObject({ id: message.id, version: message.version, deleted: message.deleted })
+    if (message.deleted) expect(c.replies.get('A').messages.some(m => m.id === message.id)).toBe(false)
+    else expect(c.replies.get('A').messages.at(-1)).toMatchObject({ id: message.id, version: message.version, deleted: false })
     expect(c.replies.get('A').chainVersion).toBe(20)
   } finally {
     view.mockRestore()

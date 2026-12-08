@@ -618,3 +618,29 @@ describe('createSearchController', () => {
 afterEach(() => {
   vi.useRealTimers()
 })
+
+it('updates retained Search hits and discards a pre-Delete Search page', async () => {
+  const { replyClient, root, ok } = await import('./reply-test-helpers')
+  const c = replyClient()
+  await c.boot()
+  const held = root()
+  const hit = { channel_kind: 'channel' as const, message: held }
+  const page = deferred<ReturnType<typeof ok<SearchPage>>>()
+  const searchApi = vi.fn<typeof searchMessages>()
+    .mockResolvedValueOnce(ok({ hits: [hit], next_cursor: 'more' })).mockReturnValueOnce(page.promise)
+  const controller = createSearchController({ source: createDefaultSearchSource('org', { searchApi, sync: c.sync }) })
+  try {
+    await controller.submit('test')
+    const edited = { ...held, version: 2, body: 'revised', edited_at: '2026-01-02T00:00:00Z' }
+    c.handlers[0].onEvent({ type: 'message', kind: 'edit', seq: 2, message: edited })
+    expect(controller.get().items[0].message).toEqual(edited)
+
+    const loading = controller.loadMore()
+    c.handlers[0].onEvent({ type: 'message', kind: 'delete', seq: 3, message: { ...edited, deleted: true, version: 3 } })
+    expect(controller.get().items).toEqual([])
+    page.resolve(ok({ hits: [hit], next_cursor: null }))
+    await loading
+    expect(controller.get().items).toEqual([])
+    expect(controller.get().status).toBe('empty')
+  } finally { controller.destroy(); await c.sync.close() }
+})

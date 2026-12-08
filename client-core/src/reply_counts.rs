@@ -24,6 +24,9 @@ pub enum CountInput {
         roots: BTreeSet<String>,
     },
     Reset,
+    ResetRoots {
+        roots: BTreeSet<String>,
+    },
     Begin {
         tickets: Vec<CountTicket>,
     },
@@ -84,6 +87,15 @@ impl ReplyCounts {
             }
         }
     }
+    fn reset_root(&mut self, root: &str) {
+        let generation = self.generation();
+        if let Some(held) = self.roots.get_mut(root) {
+            *held = Root {
+                generation,
+                ..Root::default()
+            };
+        }
+    }
     pub fn step(&mut self, input: CountInput) -> CountView {
         match input {
             CountInput::Track { roots } => {
@@ -104,14 +116,12 @@ impl ReplyCounts {
             CountInput::Reset => {
                 let ids: Vec<_> = self.roots.keys().cloned().collect();
                 for id in ids {
-                    let generation = self.generation();
-                    self.roots.insert(
-                        id,
-                        Root {
-                            generation,
-                            ..Root::default()
-                        },
-                    );
+                    self.reset_root(&id);
+                }
+            }
+            CountInput::ResetRoots { roots } => {
+                for id in roots {
+                    self.reset_root(&id);
                 }
             }
             CountInput::Begin { tickets } => self.pending(tickets, true),
@@ -125,7 +135,7 @@ impl ReplyCounts {
                     && r.generation == ticket.generation
                 {
                     r.pending = false;
-                    if watermark >= r.floor && r.baseline.is_none_or(|(w, _)| watermark >= w) {
+                    if watermark >= r.floor && r.baseline.is_none_or(|(w, _)| watermark > w) {
                         r.baseline = Some((watermark, count));
                         r.evidence.retain(|_, seq| *seq > watermark);
                     }
@@ -134,7 +144,7 @@ impl ReplyCounts {
             CountInput::Seed { root, seq } => {
                 if let Some(r) = self.roots.get_mut(&root)
                     && seq >= r.floor
-                    && r.baseline.is_none_or(|(w, _)| seq >= w)
+                    && r.baseline.is_none_or(|(w, _)| seq > w)
                 {
                     r.baseline = Some((seq, 0));
                     r.evidence.retain(|_, evidence_seq| *evidence_seq > seq);
@@ -148,7 +158,6 @@ impl ReplyCounts {
                     r.evidence.entry(id).or_insert(seq);
                 }
             }
-            // #160/#141/#287: mutation deltas and tombstone/Move delivery remain open.
             // Require a fresh snapshot covering the mutation instead of guessing a delta.
             CountInput::Invalidate { root, seq } => {
                 if self

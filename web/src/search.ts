@@ -90,11 +90,25 @@ export function createSearchController(options: SearchControllerOptions) {
     state = next
     listeners.forEach((listener) => listener())
   }
+  const stopHits = options.source.subscribeHits?.(update => {
+    const items = state.items.flatMap(hit => {
+      const current = update(hit)
+      return current ? [current] : []
+    })
+    if (items.length === state.items.length && items.every((hit, i) => hit === state.items[i])) return
+    const status = state.status === 'results' && items.length === 0 && state.nextCursor === null ? 'empty' : state.status
+    publish({ ...state, items, status })
+  })
 
   const abortInFlight = () => {
     inFlight?.abort()
     inFlight = null
   }
+  const visibleHits = (hits: readonly SearchHit[]) => hits.flatMap(hit => {
+    if (revokedChannels.has(hit.message.channel_id)) return []
+    const current = options.source.currentHit ? options.source.currentHit(hit) : hit
+    return current ? [current] : []
+  })
 
   async function runWithTimeout(
     request: Omit<SearchRequest, 'signal'>,
@@ -177,7 +191,7 @@ export function createSearchController(options: SearchControllerOptions) {
 
     if (response.ok) {
       const { hits, next_cursor } = response.page
-      const visible = hits.filter((h) => !revokedChannels.has(h.message.channel_id))
+      const visible = visibleHits(hits)
       publish({
         ...state,
         status: visible.length > 0 || next_cursor !== null ? 'results' : 'empty',
@@ -263,7 +277,7 @@ export function createSearchController(options: SearchControllerOptions) {
       const seen = new Set(state.items.map((h) => h.message.id))
       const merged = [
         ...state.items,
-        ...hits.filter((h) => !revokedChannels.has(h.message.channel_id) && !seen.has(h.message.id)),
+        ...visibleHits(hits).filter(h => !seen.has(h.message.id)),
       ]
       publish({
         ...state,
@@ -383,6 +397,7 @@ export function createSearchController(options: SearchControllerOptions) {
     close,
     clear,
     destroy(): void {
+      stopHits?.()
       destroyed = true
       abortInFlight()
       revokedChannels.clear()

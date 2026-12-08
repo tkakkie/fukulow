@@ -1,5 +1,5 @@
 use crate::{engine::Step, *};
-use fukulow_api::Message;
+use fukulow_api::{Message, MessageStateKind};
 use std::{collections::BTreeMap, rc::Rc};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -8,6 +8,8 @@ pub(crate) enum Source {
     Ack,
     Stream,
     Events,
+    MutationStream,
+    MutationEvents,
     Projection(Option<i64>),
 }
 
@@ -21,6 +23,7 @@ pub(super) fn same_message(a: &Message, b: &Message) -> bool {
         && a.sender == b.sender
         && a.body == b.body
         && a.created_at == b.created_at
+        && a.edited_at == b.edited_at
         && a.topic_id == b.topic_id
         && a.reply_to == b.reply_to
         && a.reply_root_id == b.reply_root_id
@@ -49,14 +52,30 @@ impl Step<'_> {
         true
     }
 
-    /// A Create's envelope position is its creation position; a mismatched Create is
-    /// dropped rather than moving the cursor past a different event.
-    pub(crate) fn envelope_consistent(
-        kind: fukulow_api::MessageStateKind,
+    pub(crate) fn envelope_consistent(kind: MessageStateKind, seq: i64, message: &Message) -> bool {
+        match kind {
+            // Replay can hydrate a Create with a later version or tombstone.
+            MessageStateKind::Create => message.created_seq == seq,
+            MessageStateKind::Edit | MessageStateKind::Delete => {
+                message.created_seq < seq
+                    && seq <= message.version
+                    && (!matches!(kind, MessageStateKind::Delete) || message.deleted)
+            }
+        }
+    }
+    pub(super) fn merge_message_position(
+        &mut self,
+        kind: MessageStateKind,
         seq: i64,
-        message: &Message,
-    ) -> bool {
-        !matches!(kind, fukulow_api::MessageStateKind::Create) || message.created_seq == seq
+        message: Message,
+        source: Source,
+    ) {
+        let source = match (kind, source) {
+            (MessageStateKind::Create, _) => source,
+            (_, Source::Stream) => Source::MutationStream,
+            _ => Source::MutationEvents,
+        };
+        self.merge_event(message.channel_id, vec![message], source, Some(seq));
     }
     pub fn merge_move(&mut self, event: fukulow_api::MessageMoveEvent, source: Source) {
         if event.seq < 1 || event.version != event.seq {
@@ -163,6 +182,7 @@ impl Step<'_> {
                 if m.deleted {
                     m.body = None;
                     m.mentions = None;
+                    m.edited_at = None;
                 }
                 m
             })
@@ -194,10 +214,11 @@ impl Step<'_> {
         let mut recovery = false;
         let mut incoming: BTreeMap<Uuid, Message> = BTreeMap::new();
         for m in &valid {
-            if incoming
-                .get(&m.id)
-                .is_none_or(|held| m.version > held.version)
-            {
+            if incoming.get(&m.id).is_none_or(|held| {
+                (!held.deleted || m.deleted)
+                    && (m.version > held.version
+                        || (m.version == held.version && m.deleted && !held.deleted))
+            }) {
                 incoming.insert(m.id, m.clone());
             }
         }
@@ -207,17 +228,24 @@ impl Step<'_> {
         let c = self.channel(id);
         let mut messages = None;
         for mut m in incoming {
+            let position = c
+                .messages
+                .partition_point(|entry| entry.created_seq < m.created_seq);
+            let held = c.messages.get(position).filter(|entry| entry.id == m.id);
             if c.moved_roots
                 .get(&m.reply_root_id.unwrap_or(m.id))
                 .is_some_and(|seq| m.version < *seq)
+                || held.is_some_and(|held| held.version > m.version || (held.deleted && !m.deleted))
             {
                 continue;
             }
             // An evicted root floor makes unheld stream or ACK state ambiguous.
             // Keep its position as a gap target until a covering event read hydrates it.
-            if matches!(source, Source::Ack | Source::Stream)
-                && m.version < c.retired_move_through
-                && !c.messages.iter().any(|held| held.id == m.id)
+            if matches!(
+                source,
+                Source::Ack | Source::Stream | Source::MutationStream
+            ) && m.version < c.retired_move_through
+                && held.is_none()
             {
                 let seq = if source == Source::Ack {
                     Some(m.created_seq)
@@ -233,18 +261,20 @@ impl Step<'_> {
             if m.version > m.created_seq || m.deleted {
                 c.mutation_seq = c.mutation_seq.max(m.version);
             }
-            if let Some((version, deleted, _)) = c.versions.get(&m.id) {
-                if *version > m.version || (*deleted && !m.deleted) {
-                    continue;
-                }
-            } else if !c.messages.iter().any(|held| held.id == m.id)
+            if let Some((version, deleted, _)) = c.versions.get(&m.id)
+                && (*version > m.version || (*deleted && !m.deleted))
+            {
+                continue;
+            }
+            // A mutation may renew version evidence without re-entering a retired window.
+            if held.is_none()
                 && (c
                     .retired_through
                     .is_some_and(|through| m.created_seq <= through)
                     || c.retired_versions
                         .iter()
                         .any(|r| r.start <= m.created_seq && m.created_seq <= r.end))
-                && (source == Source::Stream || source == Source::Ack)
+                && matches!(source, Source::Stream | Source::Ack)
             {
                 recovery = true;
                 continue;
@@ -255,18 +285,14 @@ impl Step<'_> {
             {
                 Rc::make_mut(&mut c.versions).insert(m.id, (m.version, m.deleted, m.created_seq));
             }
-            let position = c
-                .messages
-                .partition_point(|entry| entry.created_seq < m.created_seq);
-            if let Some(held) = c.messages.get(position).filter(|entry| entry.id == m.id) {
-                if held.version > m.version {
-                    continue;
-                }
-                if held.version == m.version {
+            if let Some(held) = held {
+                if held.version == m.version && held.deleted == m.deleted {
                     let mentions = m.mentions;
+                    let edited_at = m.edited_at;
                     m = (**held).clone();
                     if !m.deleted {
                         m.mentions = mentions;
+                        m.edited_at = m.edited_at.or(edited_at);
                     }
                 }
                 accepted.push(m.clone());
@@ -275,7 +301,10 @@ impl Step<'_> {
                 }
             } else {
                 accepted.push(m.clone());
-                if matches!(source, Source::Projection(_)) {
+                if matches!(
+                    source,
+                    Source::Projection(_) | Source::MutationStream | Source::MutationEvents
+                ) {
                     continue;
                 }
             }
@@ -361,8 +390,10 @@ impl Step<'_> {
                 }),
         );
         let mut merged = coalesce(ranges);
-        if (source == Source::Stream || source == Source::Events)
-            && let Some(mut cursor) = c.cursor
+        if matches!(
+            source,
+            Source::Stream | Source::Events | Source::MutationStream | Source::MutationEvents
+        ) && let Some(mut cursor) = c.cursor
             && cursor
                 .checked_add(1)
                 .is_some_and(|next| positions.contains(&next))

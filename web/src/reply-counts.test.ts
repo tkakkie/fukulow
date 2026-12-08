@@ -456,17 +456,17 @@ it('a Reply count generation denial reuses Organization recovery and converges o
   await c.close()
 })
 
-it('sync snapshot expiry resets Reply counts through the R5 recovery path and fences the pending snapshot', async () => {
+it('main history expiry leaves a covering Reply count request in flight', async () => {
   const c = await client(), old = deferred<Result<ReplyCountPage>>()
   c.project([reply(600)])
-  c.read.mockReturnValueOnce(old.promise).mockResolvedValueOnce(ok(page(1, 7)))
+  c.read.mockReturnValueOnce(old.promise)
   c.handlers[0].onEvent({ type: 'message', kind: 'edit', seq: 2, message: { ...root(), version: 2 } }); await flush()
   const signal = c.read.mock.calls.at(-1)![2], epoch = c.sync.get().historyEpoch, connection = c.sync.get().connection
   c.listMessages.mockResolvedValueOnce({ ok: false, kind: 'http', status: 409, error: 'snapshot_expired' })
   await c.sync.getTimeline('A').loadLatest(); await flush()
-  expect(signal.aborted).toBe(true)
-  expect(c.counts.get('A').id1).toBe(7)
-  old.resolve(ok(page(9000, 9000))); await flush()
+  expect(signal.aborted).toBe(false)
+  expect(c.counts.get('A').id1).toBeNull()
+  old.resolve(ok(page(2, 7))); await flush()
   expect(c.counts.get('A').id1).toBe(7)
   expect(c.sync.get()).toMatchObject({ historyEpoch: epoch, connection })
   expect(c.sync.get().channels.A.cursor).toBe(2)
@@ -712,4 +712,31 @@ it('re-grant after A9 revoke discards a late pre-revoke Reply count response and
   expect(c.counts.get('A').id1).toBe(7)
   expect(c.counts.get('A').id2).not.toBe(88)
   await c.close()
+})
+
+it('counts surviving Replies after deleting the root and then a Reply', async () => {
+  const c = await client(page(1, 0))
+  try {
+    c.event(reply(2))
+    c.event(reply(3))
+    expect(c.counts.get('A').id1).toBe(2)
+    c.read.mockResolvedValueOnce(ok(page(4, 2)))
+    c.handlers[0].onEvent({ type: 'message', kind: 'delete', seq: 4, message: { ...root(), version: 4, deleted: true } })
+    expect(c.counts.get('A').id1).toBeNull()
+    await flush()
+    expect(c.counts.get('A').id1).toBe(2)
+
+    const pending = deferred<Result<ReplyCountPage>>()
+    c.read.mockReturnValueOnce(pending.promise)
+    const deletion = { type: 'message', kind: 'delete', seq: 5, message: { ...reply(2), version: 5, deleted: true } } as const
+    c.handlers[0].onEvent(deletion)
+    c.handlers[0].onEvent(deletion)
+    expect(c.counts.get('A').id1).toBeNull()
+    await flush()
+    pending.resolve(ok(page(5, 1)))
+    await flush()
+    expect(c.counts.get('A').id1).toBe(1)
+    c.event(reply(2))
+    expect(c.counts.get('A').id1).toBe(1)
+  } finally { await c.close() }
 })

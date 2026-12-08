@@ -892,7 +892,7 @@ it('retiring odd creations 1 through 801 never silently loses create 2', () => {
   expect(state.channels.A.messages).toContainEqual(record(3))
 })
 
-it('a rejected mutation fences an already in-flight latest snapshot and requires a replacement', () => {
+it('a rejected hydrated Create fences an already in-flight latest snapshot and requires a replacement', () => {
   const d = boot(22_000)
   d.feed({ type: 'settle_history', channel: 'A', messages: [
     { ...record(19_000), version: 19_500 },
@@ -902,7 +902,7 @@ it('a rejected mutation fences an already in-flight latest snapshot and requires
   expect(d.get().channels.A.messages.some(m => m.id === 'id19000')).toBe(false)
   const stale = id(d.feed({ type: 'refresh', channel: 'A' }), 'fetch_history')
   const effects = d.feed({ type: 'event', connection: d.connection, event: {
-    type: 'message', seq: 22_001, kind: 'delete', message: { ...record(19_000), version: 22_001, deleted: true },
+    type: 'message', seq: 19_000, kind: 'create', message: { ...record(19_000), version: 22_001, deleted: true },
   } })
   const fresh = id(effects, 'fetch_history')
   expect(fresh).not.toBe(stale)
@@ -913,7 +913,7 @@ it('a rejected mutation fences an already in-flight latest snapshot and requires
   } })
   expect(d.get().channels.A.messages).toBe(before)
   expect(d.get().channels.A.latest).toBe(fresh)
-  expect(d.get().channels.A.cursor).toBe(22_001)
+  expect(d.get().channels.A.cursor).toBe(22_000)
   d.feed({ type: 'history_result', request: fresh, page: { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([{ ...record(19_000), version: 22_001, deleted: true }]).at(-1)?.created_seq ?? 0, observed_seq: ([{ ...record(19_000), version: 22_001, deleted: true }]).at(-1)?.created_seq ?? 0,
     messages: [{ ...record(19_000), version: 22_001, deleted: true }], has_more: false,
   } })
@@ -953,9 +953,9 @@ it('a held identity accepts version 9 after its version 5 evidence retires', () 
   d.feed({ type: 'settle_history', channel: 'A', messages: Array.from({ length: 1500 }, (_, i) => ({ ...record(1000 + i), version: 10_000 + i })) })
   expect(d.get().channels.A.versions.id1).toBeUndefined()
   expect(d.get().channels.A.messages.find(m => m.id === 'id1')?.version).toBe(5)
-  d.feed({ type: 'event', connection: d.connection, event: { type: 'message', seq: 101, kind: 'edit', message: { ...record(1), version: 9, body: 'new' } } })
+  d.feed({ type: 'event', connection: d.connection, event: { type: 'message', seq: 9, kind: 'edit', message: { ...record(1), version: 9, body: 'new' } } })
   expect(d.get().channels.A.messages.find(m => m.id === 'id1')).toMatchObject({ version: 9, body: 'new' })
-  expect(d.get().channels.A.cursor).toBe(101)
+  expect(d.get().channels.A.cursor).toBe(100)
 })
 
 it('drops a Create envelope whose seq differs from its created_seq', () => {
@@ -971,4 +971,111 @@ it('drops a Create envelope whose seq differs from its created_seq', () => {
     { type: 'message', seq: 102, kind: 'create', message: record(102) },
   ] } })
   expect(result.state.channels.A.cursor).toBe(100)
+})
+
+it('unheld Edit and Delete accept covering history in Wasm', () => {
+  for (const kind of ['edit', 'delete'] as const) for (const startsBefore of [false, true]) for (const [version, deleted] of [[100, false], [101, false], [102, false], [101, true], [102, true]] as const) {
+    if (kind === 'edit' && deleted) continue
+    const d = boot()
+    const loadOlder = () => d.feed({ type: 'load_older', channel: 'A' })
+    let effects = startsBefore ? loadOlder() : undefined
+    const initial = record(1)
+    const mutation = { ...initial, version: 101, deleted: kind === 'delete', body: 'edited',
+      edited_at: kind === 'edit' ? '2026-01-02T00:00:00Z' : undefined }
+    d.feed({ type: 'event', connection: d.connection, event: { type: 'message', kind, seq: 101, message: mutation } })
+    expect(d.get().channels.A).toMatchObject({ cursor: 101, mutationSeq: 101, messages: [record(100)],
+      versions: { id1: [101, kind === 'delete', 1] } })
+    effects ??= loadOlder()
+    expect(effects).toContainEqual(expect.objectContaining({ type: 'fetch_history', page: 'before', seq: 100 }))
+    const result = step(d.get(), { type: 'history_result', request: id(effects, 'fetch_history'),
+      page: { history_generation: initial.history_generation, as_of_seq: 102, observed_seq: 102, has_more: true,
+        messages: [{ ...mutation, version, deleted }, record(99)] } })
+    const admitted = result.records.get('A')?.find(m => m.id === initial.id)
+    if (version < 101 || (kind === 'delete' && !deleted)) expect(admitted).toBeUndefined()
+    else {
+      expect(admitted).toMatchObject({ version, deleted })
+      if (deleted) {
+        expect(admitted).not.toHaveProperty('body')
+        expect(admitted).not.toHaveProperty('mentions')
+      } else expect(admitted?.edited_at).toBe(mutation.edited_at)
+    }
+    expect(result.state.channels.A.messages).toContainEqual(record(99))
+    expect(step(result.state, { type: 'load_older', channel: 'A' }).effects)
+      .toContainEqual(expect.objectContaining({ type: 'fetch_history', page: 'before', seq: admitted ? 1 : 99 }))
+  }
+})
+
+it('fills reordered Edit/Delete positions around a hydrated Create and Move, then reconnects and resets the epoch', () => {
+  const d = boot()
+  const history_generation = record(100).history_generation
+  const tombstone = { ...record(5), version: 104, deleted: true }
+  const remove = { type: 'message', kind: 'delete', seq: 104, message: tombstone } as const
+  d.feed({ type: 'event', connection: d.connection, event: remove })
+  d.event(105)
+  expect(d.get().channels.A.cursor).toBe(100)
+  const fill = id(d.feed({ type: 'timer_elapsed', id: d.get().channels.A.wait! }), 'fetch_history')
+  const created = { ...record(101), version: 103, topic_id: 'destination', body: 'current',
+    edited_at: '2026-01-03T00:00:00Z' }
+  d.feed({ type: 'events_result', request: fill, page: { history_generation, has_more: false, events: [
+    { type: 'message', kind: 'create', seq: 101, message: created },
+    { type: 'message', kind: 'edit', seq: 102, message: tombstone },
+    moveEvent(103, created.id), remove,
+  ] } })
+  expect(d.get().channels.A).toMatchObject({ cursor: 105, mutationSeq: 104, messages: [record(100), created, record(105)] })
+
+  const wait = id(d.feed({ type: 'socket_closed', connection: d.connection, code: 1001 }), 'wait')
+  const connection = id(d.feed({ type: 'timer_elapsed', id: wait }), 'connect')
+  expect(d.feed({ type: 'connection_ready', connection })).toContainEqual(expect.objectContaining({ type: 'subscribe', after_seq: 105 }))
+  d.feed({ type: 'event', connection, event: remove })
+  const next = '00000000-0000-4000-8000-000000000516'
+  const latest = id(d.feed({ type: 'event', connection, event: {
+    type: 'subscribed', history_generation: next, channel_id: 'A', caught_up_seq: 5,
+  } }), 'fetch_history')
+  const live = { ...record(5), history_generation: next }
+  d.feed({ type: 'history_result', request: latest, page: {
+    history_generation: next, as_of_seq: 5, observed_seq: 5, messages: [live], has_more: false,
+  } })
+  expect(d.get().channels.A).toMatchObject({ cursor: 5, mutationSeq: 0, messages: [live] })
+})
+
+it('recovers malformed Edit and Delete positions without publishing them', () => {
+  for (const [kind, seq, message] of [
+    ['edit', 101, record(101)], ['edit', 101, { ...record(1), version: 100 }],
+    ['delete', 101, { ...record(1), version: 101 }],
+    ['delete', 101, { ...record(101), deleted: true }],
+    ['delete', 101, { ...record(1), version: 100, deleted: true }],
+  ] as const) {
+    const d = boot()
+    const event = { type: 'message', kind, seq, message } as const
+    const out = step(d.get(), { type: 'event', connection: d.connection, event })
+    expect(out.records.size).toBe(0)
+    expect(out.state.channels.A.cursor).toBeNull()
+    const valid = { ...record(1), version: 101, deleted: kind === 'delete' }
+    const fresh = step(out.state, { type: 'history_result', request: id(out.effects, 'fetch_history'), page: {
+      history_generation: valid.history_generation, as_of_seq: 100, observed_seq: 100, messages: [record(100)], has_more: true,
+    } })
+    const replay = step(fresh.state, { type: 'event', connection: d.connection, event: { ...event, message: valid } })
+    expect(replay.state.channels.A).toMatchObject({ cursor: 101, mutationSeq: 101, messages: [record(100)] })
+    expect(replay.records.get('A')).toEqual([expect.objectContaining({ id: valid.id, deleted: valid.deleted })])
+  }
+})
+
+it('does not reinsert an edited identity evicted from a full history window', () => {
+  const d = boot(400)
+  const history_generation = record(1).history_generation
+  const load = id(d.feed({ type: 'refresh', channel: 'A' }), 'fetch_history')
+  d.feed({ type: 'history_result', request: load, page: { history_generation, as_of_seq: 400, observed_seq: 400,
+    messages: Array.from({ length: 400 }, (_, i) => record(i + 1)), has_more: false } })
+  d.event(401)
+  const edited = { ...record(1), version: 402, body: 'recovered through history', edited_at: '2026-01-02T00:00:00Z' }
+  d.feed({ type: 'event', connection: d.connection, event: { type: 'message', kind: 'edit', seq: 402, message: edited } })
+  expect(d.get().channels.A.messages[0]).toEqual(record(2))
+  expect(d.get().channels.A.messages.at(-1)).toEqual(record(401))
+  const paging = d.feed({ type: 'load_older', channel: 'A' })
+  expect(paging).toContainEqual(expect.objectContaining({ type: 'fetch_history', page: 'before', seq: 2 }))
+  d.feed({ type: 'history_result', request: id(paging, 'fetch_history'), page: {
+    history_generation, as_of_seq: 402, observed_seq: 402, messages: [edited], has_more: false,
+  } })
+  expect(d.get().channels.A.messages[0]).toEqual(edited)
+  expect(d.get().channels.A.cursor).toBe(402)
 })

@@ -1336,3 +1336,37 @@ it('refetches baseline W100 for Message90 mutations v101', async () => {
     await c.sync.close()
   }
 })
+
+it.each([
+  { wasRead: false, mentioned: false }, { wasRead: false, mentioned: true },
+  { wasRead: true, mentioned: false }, { wasRead: true, mentioned: true },
+])('refetches Unread and Mention unread after Edit and Delete (read=$wasRead, mention=$mentioned)', async ({ wasRead, mentioned }) => {
+  const c = unreadClient()
+  const message = { ...msg(1), mentions: mentioned ? [{ member_id: 'me', name: 'Member' }] : [] }
+  const unread = Number(!wasRead), mentions = Number(!wasRead && mentioned), read_seq = Number(wasRead)
+  const baseline = (as_of_seq: number, unread: number, mentions: number) => row({
+    as_of_seq, read_seq, unread_count: unread, main_unread_count: unread,
+    mention_unread_count: mentions, main_mention_unread_count: mentions,
+  })
+  c.history[0] = message
+  c.rows[0] = baseline(3, unread, mentions)
+  await c.boot()
+  try {
+    const expected = (unreadCount: number | null, mentionUnreadCount: number | null) => ({
+      position: read_seq, unreadCount, mentionUnreadCount,
+    })
+    expect(c.unread.get('A').main).toMatchObject(expected(unread, mentions))
+    const edited = { ...message, version: 4, body: 'edited', edited_at: '2026-01-02T00:00:00Z' }
+    c.rows[0] = baseline(4, unread, mentions)
+    c.handlers[0].onEvent({ type: 'message', kind: 'edit', seq: 4, message: edited })
+    expect(c.unread.get('A').main).toMatchObject(expected(null, null))
+    await flush()
+    expect(c.unread.get('A').main).toMatchObject(expected(unread, mentions))
+
+    c.rows[0] = baseline(5, 0, 0)
+    c.handlers[0].onEvent({ type: 'message', kind: 'delete', seq: 5, message: { ...edited, version: 5, deleted: true } })
+    expect(c.unread.get('A').main).toMatchObject(expected(null, null))
+    await flush()
+    expect(c.unread.get('A').main).toMatchObject(expected(0, 0))
+  } finally { await c.sync.close() }
+})

@@ -327,18 +327,11 @@ describe('retained inactive projection windows (#1183)', () => {
       await flush()
 
       const row = c.topics.get('A').lines.find(l => l.kind === 'message' && l.message.id === m2.id)
-      expect(row).toBeDefined()
-      expect(row?.kind === 'message' && row.message.deleted).toBe(true)
-      expect(row?.kind === 'message' && row.message.body).toBeUndefined()
-      expect(row?.kind === 'message' && row.message.mentions).toBeUndefined()
+      expect(row).toBeUndefined()
 
-      // A stale copy at version 2 cannot resurrect the deleted body or mentions.
       c.handlers[0].onEvent({ type: 'message', kind: 'create', seq: 2, message: m2 })
       await flush()
-      const afterStale = c.topics.get('A').lines.find(l => l.kind === 'message' && l.message.id === m2.id)
-      expect(afterStale?.kind === 'message' && afterStale.message.deleted).toBe(true)
-      expect(afterStale?.kind === 'message' && afterStale.message.body).toBeUndefined()
-      expect(afterStale?.kind === 'message' && afterStale.message.mentions).toBeUndefined()
+      expect(c.topics.get('A').lines.some(l => l.kind === 'message' && l.message.id === m2.id)).toBe(false)
     } finally {
       await c.sync.close()
     }

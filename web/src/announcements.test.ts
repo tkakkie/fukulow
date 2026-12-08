@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   createAnnouncementController,
+  COALESCE_WINDOW_MS,
+
   createLiveAnnouncementQueue,
   formatLiveMessageAnnouncement,
   formatMessagePreview,
@@ -834,4 +836,19 @@ it('discards a deferred body when its current Message state is a tombstone', () 
     messages: [{ ...msg(1, 'other', 'removed content'), body: undefined }] })
   expect(result.state.deferredMessages).toEqual([])
   expect(result.announcement).toBeNull()
+})
+
+it.each(['edit', 'delete'])('drops the old body from a pending preview on %s', kind => {
+  vi.useFakeTimers()
+  const announce = vi.fn()
+  const controller = createAnnouncementController({ onAnnounce: announce })
+  try {
+    const input = { viewId: 'c1', status: 'ready' as const, live: true, selfId: 'me' }
+    controller.onTimelineUpdated({ ...input, messages: [] })
+    controller.onTimelineUpdated({ ...input, messages: [msg(1, 'other', 'old')] })
+    controller.onTimelineUpdated({ ...input, messages: kind === 'edit' ? [msg(1, 'other', 'revised')] : [] })
+    vi.advanceTimersByTime(COALESCE_WINDOW_MS)
+    if (kind === 'edit') expect(announce).toHaveBeenCalledExactlyOnceWith('メンバー: revised')
+    else expect(announce).not.toHaveBeenCalled()
+  } finally { controller.destroy(); vi.useRealTimers() }
 })

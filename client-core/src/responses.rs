@@ -100,11 +100,18 @@ impl Step<'_> {
                     return;
                 }
                 // Validate before any record from this page can settle a send or reach projections.
-                if result.events.iter().any(|event| {
-                    matches!(event, fukulow_api::ServerEvent::Reaction(event)
-                        if event.channel_id == id
+                if result.events.iter().any(|event| match event {
+                    fukulow_api::ServerEvent::Reaction(event) => {
+                        event.channel_id == id
                             && event.history_generation == result.history_generation
-                            && !Self::reaction_position_consistent(event))
+                            && !Self::reaction_position_consistent(event)
+                    }
+                    fukulow_api::ServerEvent::Message { seq, kind, message } => {
+                        message.channel_id == id
+                            && !matches!(kind, fukulow_api::MessageStateKind::Create)
+                            && !Self::envelope_consistent(*kind, *seq, message)
+                    }
+                    _ => false,
                 }) {
                     self.restart_channel_history(id);
                     return;
@@ -114,9 +121,10 @@ impl Step<'_> {
                     match event {
                         fukulow_api::ServerEvent::Message { seq, kind, message }
                             if message.channel_id == id
+                                && message.history_generation == result.history_generation
                                 && Self::envelope_consistent(kind, seq, &message) =>
                         {
-                            self.merge_event(id, vec![message], Source::Events, Some(seq));
+                            self.merge_message_position(kind, seq, message, Source::Events);
                         }
                         fukulow_api::ServerEvent::Move(event)
                             if event.channel_id == id

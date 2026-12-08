@@ -121,6 +121,17 @@ impl Step<'_> {
             let id = message.id;
             if message.deleted {
                 if channel
+                    .versions
+                    .get(&id)
+                    .is_some_and(|(version, _, _)| *version > message.version)
+                    || channel
+                        .messages
+                        .iter()
+                        .any(|held| held.id == id && held.version > message.version)
+                {
+                    continue;
+                }
+                if channel
                     .reactions
                     .get(&id)
                     .is_some_and(|state| state.aggregate.is_some())

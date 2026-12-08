@@ -24,7 +24,7 @@ type SummaryWindow = {
   readonly messages: ReadonlyMap<number, Pick<Message, 'topic_id'>>
   readonly baselines: ReadonlyMap<string, Readonly<TopicBaseline>>
   readonly topics: ReadonlyMap<string, { notFound: boolean }>
-  readonly evidence: { readonly floor: number; readonly sequences: ReadonlyMap<string, readonly { readonly end: number }[]> }
+  readonly evidence: { readonly floor: number; readonly sequences: ReadonlyMap<string, readonly { readonly end: number }[]>; readonly mutations: ReadonlyMap<string, number> }
   readonly evidenceRefresh: Set<string>
   readonly summaryThrough: Map<string, number>
   readonly topicLatestCreate: ReadonlyMap<string, number>
@@ -82,7 +82,7 @@ export function createTopicSummaries<W extends SummaryWindow>(options: SummaryOp
   }
   const needsSummary = (w: W, topicId: string) => {
     const baseline = w.baselines.get(topicId)
-    if (!baseline || baseline.asOfSeq < w.evidence.floor) return true
+    if (!baseline || baseline.asOfSeq < Math.max(w.evidence.floor, w.evidence.mutations.get(topicId) ?? 0)) return true
     const known = w.evidence.sequences.get(topicId)?.at(-1)?.end ?? 0
     return known > baseline.summary.latest_message.created_seq && w.messages.get(known)?.topic_id !== topicId &&
       known > (w.summaryThrough.get(topicId) ?? 0)
