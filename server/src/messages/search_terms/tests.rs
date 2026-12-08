@@ -17,6 +17,7 @@ mod repair_cases;
 
 pub(super) static AFTER_SNAPSHOT: Gates<Uuid> = Gates::new();
 pub(super) static AFTER_EXTRAS_PAGE: Gates<Uuid> = Gates::new();
+pub(super) static PAGE_RETRY: Gates<Uuid> = Gates::new();
 pub(super) static AFTER_MISSING_MESSAGE: Gates<Uuid> = Gates::new();
 pub(super) static AFTER_INSERT_BATCH: Gates<Uuid> = Gates::new();
 pub(super) static BEFORE_LOCK: Gates<Uuid> = Gates::new();

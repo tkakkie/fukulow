@@ -29,7 +29,7 @@ Host-side examples: [nginx](../../deploy/external-nginx.conf), [Traefik](../../d
 
 ### Search term maintenance
 
-Run `fukulow-server search-terms verify|repair <organization UUID>` with the `fukulow_app` URL in `DATABASE_URL` or via `docker compose exec -T app`. Traffic may continue. Verify is read-only. Repair re-verifies. Rerun if interrupted. Exit 0 means clean, 1 mismatch, 2 incomplete/error. Counts cover completed checks. Wrong timestamps count as extra. Each pass reports failure totals and ≤20 IDs with reasons. PostgreSQL `log_min_duration_statement` can log terms.
+Run `fukulow-server search-terms verify|repair <organization UUID>` with the `fukulow_app` `DATABASE_URL` or via `docker compose exec -T app`. Traffic may continue. Verify is read-only. Repair re-verifies. Rerun if interrupted. Exit 0 clean, 1 mismatch, 2 incomplete/error. Counts cover completed checks. Wrong timestamps are extra. Each pass shows failure totals and ≤20 IDs with reasons. `log_min_duration_statement` can log terms.
 
 ### Create replay cutover (#620)
 
@@ -262,7 +262,7 @@ After approval measure a representative encrypted dump before fixing the propose
 
 An abandoned partial freezes pruning when newest upload reaches six hours, even after a successful retry. Pause backup/copy writers and automatic pruning. Inspect the exact prefix and confirm no upload is still active. Verify a separate complete replacement with the shared predicate and full archive read-back/hash. Preserve ≥30 verified backups, a fresh newest capture and latest drilled copy/source. Record the prefix/reason privately. If still locked, resume scheduled backups with pruning frozen, then repeat all checks after expiry. Once every object is past its 35/40-day prefix lock, remove only that abandoned prefix, marker first if present, then manifest/archive. Never bypass locks or fabricate markers. Re-list and validate, resolve other malformed prefixes, resume writers/checker and confirm freeze alert clears. On any failed check keep pruning frozen and investigate.
 
-Platform/channel outages or missed messages can hide alerts. Use daily alive and weekly manual newest-capture checks during early dogfooding. Inspect growth at 70%. At 90% promptly reduce optimized image variants, consider stronger compression or regenerable data exclusions, then seek paid-usage approval or move provider. Keep image originals for download. Never delete originals, cut retention or refuse backups to save cost. R2 has no spending cap and alerts cannot enforce a billing ceiling. Standard only, with no billable setting enabled.
+Platform/channel outages or missed messages can hide alerts. Use daily alive and weekly manual newest-capture checks during early dogfooding. Inspect growth at 70%. At 90% promptly reduce optimized image variants, consider stronger compression or regenerable data exclusions, then seek paid-usage approval or move provider. Keep originals downloadable. Never delete them, cut retention or refuse backups to save cost. R2 has no spending cap. Alerts cannot cap bills.
 
 Credential-free VPS wiring pending activation
 - `node scripts/backup-r2-daily.ts <operator-config>` reads owned 0600 external JSON with absolute file paths using `directory` (0700), `recipientFile` (owned 0600 public age recipient), `curlConfigFile`, `baseUrl`, `notifierConfigFile`. On failure attempt `backup-failed` and exit 1 with fixed diagnostics. Success prints fixed text. The local lock covers all work including final newest read-back.
@@ -273,7 +273,7 @@ Credential-free VPS wiring pending activation
 
 ### Mock stage and production gates (#316)
 
-Adapter tests use local fakes. Before production verify provider checksum, pagination, retention, analytics query/schema/permissions (including actionType grouping), DO lifecycle and Free CPU/subrequest budgets in an approved real environment. [Activation gate](#operator-runbook-and-production-hold-316)
+Adapter tests use local fakes. Before production verify provider pagination, retention, analytics query/schema/permissions (including actionType grouping), DO lifecycle and Free CPU/subrequest budgets in an approved real environment. Require SigV4, checksum and Bucket Lock denial checks, and confirm enforcement during the 35/40-day lock windows. [Activation gate](#operator-runbook-and-production-hold-316)
 
 ### Disposable restore drill
 

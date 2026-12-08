@@ -73,6 +73,7 @@ const FAILURE_SAMPLES: usize = 20;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Failures {
+    /// Counts failures, skipping sampled IDs seen again. Unsampled IDs can recur.
     pub total: u64,
     pub samples: Vec<(Uuid, Failure)>,
 }
@@ -81,14 +82,19 @@ impl Failures {
     fn record<T>(&mut self, id: Uuid, result: Result<T, Failure>) -> Result<Option<T>, Failure> {
         match result {
             Ok(value) => Ok(Some(value)),
-            Err(error) if error.recoverable() => {
-                self.total += 1;
-                if self.samples.len() < FAILURE_SAMPLES {
-                    self.samples.push((id, error));
+            Err(error) => {
+                if !self.samples.iter().any(|(sampled, _)| *sampled == id) {
+                    self.total += 1;
+                    if self.samples.len() < FAILURE_SAMPLES {
+                        self.samples.push((id, error));
+                    }
                 }
-                Ok(None)
+                if error.recoverable() {
+                    Ok(None)
+                } else {
+                    Err(error)
+                }
             }
-            Err(error) => Err(error),
         }
     }
 }
@@ -120,14 +126,28 @@ pub struct Changes {
 }
 
 #[derive(Debug, PartialEq, Eq)]
+pub struct VerifyError {
+    pub reason: Failure,
+    pub partial: Option<Report>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
 pub enum RepairOutcome {
     Verified {
         changes: Changes,
         failures: Failures,
         report: Report,
     },
+    Aborted {
+        changes: Changes,
+        failures: Failures,
+        verification: Option<Report>,
+        reason: Failure,
+    },
     CommitUnconfirmed {
-        verification: Result<Report, Failure>,
+        changes: Changes,
+        failures: Failures,
+        verification: Result<Report, VerifyError>,
     },
 }
 
@@ -148,29 +168,61 @@ async fn preflight(pool: &PgPool, org: Uuid) -> Result<(), Failure> {
     Ok(())
 }
 
-pub async fn verify(pool: &PgPool, organization: Uuid) -> Result<Report, Failure> {
-    preflight(pool, organization).await?;
-    scan::run(pool, organization, None).await
+pub async fn verify(pool: &PgPool, organization: Uuid) -> Result<Report, VerifyError> {
+    preflight(pool, organization)
+        .await
+        .map_err(|reason| VerifyError {
+            reason,
+            partial: None,
+        })?;
+    let mut report = Report::default();
+    match scan::run(pool, organization, &mut report, None).await {
+        Ok(()) => Ok(report),
+        Err(reason) => Err(VerifyError {
+            reason,
+            partial: Some(report),
+        }),
+    }
 }
 
 pub async fn repair(pool: &PgPool, organization: Uuid) -> Result<RepairOutcome, Failure> {
     preflight(pool, organization).await?;
     let mut changes = Changes::default();
-    match scan::run(pool, organization, Some(&mut changes)).await {
-        Ok(initial) => {
+    let mut initial = Report::default();
+    let result = scan::run(pool, organization, &mut initial, Some(&mut changes)).await;
+    let failures = initial.failures;
+    match result {
+        Ok(()) => {
             #[cfg(test)]
             tests::BEFORE_FINAL_VERIFY.pause(organization).await;
-            let report = scan::run(pool, organization, None).await?;
-            Ok(RepairOutcome::Verified {
-                changes,
-                failures: initial.failures,
-                report,
-            })
+            let mut report = Report::default();
+            Ok(
+                match scan::run(pool, organization, &mut report, None).await {
+                    Ok(()) => RepairOutcome::Verified {
+                        changes,
+                        failures,
+                        report,
+                    },
+                    Err(reason) => RepairOutcome::Aborted {
+                        changes,
+                        failures,
+                        verification: Some(report),
+                        reason,
+                    },
+                },
+            )
         }
         Err(Failure::UnconfirmedConnection) => Ok(RepairOutcome::CommitUnconfirmed {
+            changes,
+            failures,
             verification: verify(pool, organization).await,
         }),
-        Err(error) => Err(error),
+        Err(reason) => Ok(RepairOutcome::Aborted {
+            changes,
+            failures,
+            verification: None,
+            reason,
+        }),
     }
 }
 

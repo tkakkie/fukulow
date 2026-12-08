@@ -1,6 +1,132 @@
 use super::*;
 
 #[fukulow_test::test]
+async fn search_term_scan_retries_the_same_extra_page_after_two_timeouts(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    let m = f.post(f.channel, "ab").await;
+    let extras = storage::TERM_PAGE as i64 + 1;
+    sqlx::query(
+        "INSERT INTO message_search_terms (organization_id,channel_id,message_id,created_at,term)
+         SELECT organization_id,channel_id,id,created_at,lpad(to_hex(n),3,'0')
+         FROM messages CROSS JOIN generate_series(1,$3::bigint) n
+         WHERE organization_id=$1 AND id=$2",
+    )
+    .bind(f.org)
+    .bind(id(&m))
+    .bind(extras)
+    .execute(&f.pools.admin)
+    .await
+    .unwrap();
+
+    let page = AFTER_EXTRAS_PAGE.register(f.org);
+    let first_retry = PAGE_RETRY.register(f.org);
+    let task = tokio::spawn({
+        let pool = f.pools.app.clone();
+        let org = f.org;
+        async move { verify(&pool, org).await }
+    });
+    page.entered().await;
+    let mut blocker = f.pools.admin.begin().await.unwrap();
+    sqlx::query("LOCK TABLE message_search_terms IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+    page.release();
+    first_retry.entered().await;
+    let second_retry = PAGE_RETRY.register(f.org);
+    first_retry.release();
+    second_retry.entered().await;
+    blocker.rollback().await.unwrap();
+    second_retry.release();
+
+    assert_eq!(
+        task.await.unwrap().unwrap(),
+        Report {
+            messages_scanned: 1,
+            extra: extras as u64,
+            ..Report::default()
+        }
+    );
+}
+
+#[fukulow_test::test]
+async fn search_term_scan_retries_message_ids_after_a_timeout(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    let m = f.post(f.channel, "x").await;
+    sqlx::query(
+        "INSERT INTO messages (organization_id,id,channel_id,sender,client_message_id,body,seq)
+         SELECT organization_id,gen_random_uuid(),channel_id,sender,gen_random_uuid(),'ab',n+1
+         FROM messages CROSS JOIN generate_series(1,$3::bigint) n
+         WHERE organization_id=$1 AND id=$2",
+    )
+    .bind(f.org)
+    .bind(id(&m))
+    .bind(storage::MESSAGE_PAGE)
+    .execute(&f.pools.admin)
+    .await
+    .unwrap();
+    let boundary = sqlx::query_scalar(
+        "SELECT id FROM messages WHERE organization_id=$1 ORDER BY id OFFSET $2 LIMIT 1",
+    )
+    .bind(f.org)
+    .bind(storage::MESSAGE_PAGE - 1)
+    .fetch_one(&f.pools.admin)
+    .await
+    .unwrap();
+    let page = AFTER_MISSING_MESSAGE.register(boundary);
+    let retry = PAGE_RETRY.register(f.org);
+    let task = tokio::spawn({
+        let pool = f.pools.app.clone();
+        let org = f.org;
+        async move { verify(&pool, org).await }
+    });
+    page.entered().await;
+    let mut blocker = f.pools.admin.begin().await.unwrap();
+    sqlx::query("LOCK TABLE messages IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+    page.release();
+    retry.entered().await;
+    blocker.rollback().await.unwrap();
+    retry.release();
+
+    assert_eq!(
+        task.await.unwrap().unwrap(),
+        Report {
+            messages_scanned: storage::MESSAGE_PAGE as u64 + 1,
+            missing: storage::MESSAGE_PAGE as u64,
+            ..Report::default()
+        }
+    );
+}
+
+#[fukulow_test::test]
+async fn search_term_scan_counts_sampled_failures_once_across_pages(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    let text: String = (0x20000..0x20000 + 700)
+        .filter_map(char::from_u32)
+        .collect();
+    let large = f.post(f.channel, &text).await;
+    assert!(f.rows().await.len() > 2 * storage::TERM_PAGE);
+    let others = [f.post(f.channel, "aa").await, f.post(f.channel, "bb").await];
+    sqlx::query("UPDATE messages SET body=repeat('x',4001) WHERE organization_id=$1")
+        .bind(f.org)
+        .execute(&f.pools.admin)
+        .await
+        .unwrap();
+
+    let report = verify(&f.pools.app, f.org).await.unwrap();
+    assert!(!report.consistent());
+    assert_eq!(report.failures.total, 3);
+    let mut samples = report.failures.samples;
+    samples.sort_by_key(|sample| sample.0);
+    let mut wanted = [id(&large), id(&others[0]), id(&others[1])];
+    wanted.sort();
+    assert_eq!(samples, wanted.map(|id| (id, Failure::InvalidBody)));
+}
+
+#[fukulow_test::test]
 async fn repair_rolls_back_on_failure_and_interruption_then_retries(pool: PgPool) {
     let f = Fixture::new(pool).await;
     let m = f.post(f.channel, "ababa").await;
@@ -219,13 +345,24 @@ async fn repair_keeps_the_first_batch_when_a_large_message_times_out(pool: PgPoo
 #[fukulow_test::test]
 async fn repair_aborts_on_connection_loss(pool: PgPool) {
     let f = Fixture::new(pool).await;
-    let mut messages = [f.post(f.channel, "ab").await, f.post(f.channel, "cd").await];
+    let mut messages = [
+        f.post(f.channel, "ab").await,
+        f.post(f.channel, "cd").await,
+        f.post(f.channel, "ef").await,
+    ];
     messages.sort_by_key(id);
     for message in &messages {
         f.extra(message, "zz").await;
     }
-    let before = f.rows().await;
-    let gate = AFTER_LOCK.register(id(&messages[0]));
+    sqlx::query("UPDATE messages SET body=repeat('x',4001) WHERE organization_id=$1 AND id=$2")
+        .bind(f.org)
+        .bind(id(&messages[0]))
+        .execute(&f.pools.admin)
+        .await
+        .unwrap();
+    let mut expected = f.rows().await;
+    expected.retain(|row| row.1 != id(&messages[1]) || row.2 != "zz");
+    let gate = AFTER_LOCK.register(id(&messages[2]));
     let task = tokio::spawn({
         let pool = f.pools.app.clone();
         let org = f.org;
@@ -242,8 +379,26 @@ async fn repair_aborts_on_connection_loss(pool: PgPool) {
     .unwrap();
     assert!(terminated);
     gate.release();
-    assert_eq!(task.await.unwrap(), Err(Failure::Connection));
-    assert_eq!(f.rows().await, before);
+    assert_eq!(
+        task.await.unwrap(),
+        Ok(RepairOutcome::Aborted {
+            changes: Changes {
+                batches: 1,
+                removed: 1,
+                inserted: 0
+            },
+            failures: Failures {
+                total: 2,
+                samples: vec![
+                    (id(&messages[0]), Failure::InvalidBody),
+                    (id(&messages[2]), Failure::Connection),
+                ],
+            },
+            verification: None,
+            reason: Failure::Connection,
+        })
+    );
+    assert_eq!(f.rows().await, expected);
 }
 
 #[fukulow_test::test]

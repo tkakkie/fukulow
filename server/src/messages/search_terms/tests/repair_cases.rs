@@ -219,7 +219,10 @@ async fn repair_keeps_organizations_byte_identical_under_rls_and_bypass(pool: Pg
         }
         assert_eq!(
             verify(pool, Uuid::new_v4()).await,
-            Err(Failure::UnknownOrganization)
+            Err(VerifyError {
+                reason: Failure::UnknownOrganization,
+                partial: None,
+            })
         );
         assert_eq!(
             repair(pool, Uuid::new_v4()).await,
@@ -494,7 +497,10 @@ async fn repair_fails_closed_on_writer_parity_error(pool: PgPool) {
     .unwrap();
     assert_eq!(
         verify(&f.pools.app, f.org).await,
-        Err(Failure::IncompatibleDatabase)
+        Err(VerifyError {
+            reason: Failure::IncompatibleDatabase,
+            partial: None,
+        })
     );
     assert_eq!(
         repair(&f.pools.app, f.org).await,

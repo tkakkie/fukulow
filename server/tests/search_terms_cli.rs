@@ -68,11 +68,7 @@ fn search_terms_cli_requires_exactly_one_organization_uuid() {
     assert!(invalid.stdout.is_empty());
 }
 
-#[fukulow_test::test]
-async fn search_terms_cli_reports_consistent_mismatch_and_error_without_payloads(pool: PgPool) {
-    let pools = test_support::TestPools::new(pool).await;
-    let url = pools.app.connect_options().to_url_lossy();
-    let owner = &pools.admin;
+async fn seed_message(owner: &PgPool, body: &str) -> (Uuid, Uuid) {
     let org = Uuid::new_v4();
     let account = Uuid::new_v4();
     let member = Uuid::new_v4();
@@ -96,15 +92,25 @@ async fn search_terms_cli_reports_consistent_mismatch_and_error_without_payloads
         .bind(org).bind(channel).execute(owner).await.unwrap();
     sqlx::query(
         "INSERT INTO messages (organization_id,id,channel_id,sender,client_message_id,body,seq)
-        VALUES ($1,$2,$3,$4,gen_random_uuid(),'search-repair-private-body',1)",
+        VALUES ($1,$2,$3,$4,gen_random_uuid(),$5,1)",
     )
     .bind(org)
     .bind(message)
     .bind(channel)
     .bind(member)
+    .bind(body)
     .execute(owner)
     .await
     .unwrap();
+    (org, message)
+}
+
+#[fukulow_test::test]
+async fn search_terms_cli_reports_consistent_mismatch_and_error_without_payloads(pool: PgPool) {
+    let pools = test_support::TestPools::new(pool).await;
+    let url = pools.app.connect_options().to_url_lossy();
+    let owner = &pools.admin;
+    let (org, message) = seed_message(owner, "search-repair-private-body").await;
     sqlx::query("INSERT INTO message_search_terms (organization_id,channel_id,message_id,created_at,term)
         SELECT organization_id,channel_id,id,created_at,'☠☃' FROM messages WHERE organization_id=$1 AND id=$2")
         .bind(org).bind(message).execute(owner).await.unwrap();
@@ -145,4 +151,63 @@ async fn search_terms_cli_reports_consistent_mismatch_and_error_without_payloads
     let incomplete = run(url.as_str(), "verify", org, 2);
     assert!(incomplete.contains("pass=verification failure_total=23"));
     assert_eq!(incomplete.matches("reason=invalid_body").count(), 20);
+}
+
+#[fukulow_test::test]
+async fn search_terms_cli_reports_progress_when_final_verification_aborts(pool: PgPool) {
+    let pools = test_support::TestPools::new(pool).await;
+    let url = pools.app.connect_options().to_url_lossy();
+    let owner = &pools.admin;
+    let (org, message) = seed_message(owner, "ab").await;
+    let invalid = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO messages (organization_id,id,channel_id,sender,client_message_id,body,seq)
+         SELECT organization_id,$3,channel_id,sender,gen_random_uuid(),repeat('x',4001),2
+         FROM messages WHERE organization_id=$1 AND id=$2",
+    )
+    .bind(org)
+    .bind(message)
+    .bind(invalid)
+    .execute(owner)
+    .await
+    .unwrap();
+
+    sqlx::query(
+        "INSERT INTO message_search_terms (organization_id,channel_id,message_id,created_at,term)
+         SELECT organization_id,channel_id,id,created_at,lpad(to_hex(n),3,'0')
+         FROM messages CROSS JOIN generate_series(1,512) n
+         WHERE organization_id=$1 AND id=$2",
+    )
+    .bind(org)
+    .bind(invalid)
+    .execute(owner)
+    .await
+    .unwrap();
+
+    // The term appears only after repair commits. Its next read-only scan fails.
+    sqlx::raw_sql(
+        "CREATE FUNCTION test_fail_verification() RETURNS boolean LANGUAGE plpgsql AS $$
+         BEGIN
+           IF current_setting('transaction_read_only') = 'on' THEN
+             RAISE EXCEPTION 'injected verification error';
+           END IF;
+           RETURN true;
+         END $$;
+         CREATE POLICY test_fail_verification ON message_search_terms AS RESTRICTIVE FOR SELECT
+         USING (CASE WHEN term = 'ab' THEN test_fail_verification() ELSE true END);",
+    )
+    .execute(owner)
+    .await
+    .unwrap();
+
+    let incomplete = run(url.as_str(), "repair", org, 2);
+    assert!(incomplete.contains("batches_changed=1 removed=0 inserted=1 status=incomplete"));
+    for pass in ["repair", "verification"] {
+        assert!(incomplete.contains(&format!(
+            "pass={pass} failure_total=1\nmessage={invalid} reason=invalid_body"
+        )));
+    }
+    assert!(incomplete.contains("verification=incomplete messages_scanned=0"));
+    assert!(incomplete.contains("status=incomplete reason=database_error"));
+    assert!(!incomplete.contains("injected verification error"));
 }

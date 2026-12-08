@@ -23,33 +23,56 @@ use super::{
 pub(super) async fn run(
     pool: &PgPool,
     org: Uuid,
+    report: &mut Report,
     changes: Option<&mut Changes>,
-) -> Result<Report, Failure> {
+) -> Result<(), Failure> {
     let mut scan = Scan {
         pool,
         org,
-        report: Report::default(),
+        report,
         changes,
     };
     scan.extras().await?;
-    scan.missing().await?;
-    Ok(scan.report)
+    scan.missing().await
 }
 
 struct Scan<'a> {
     pool: &'a PgPool,
     org: Uuid,
-    report: Report,
+    report: &'a mut Report,
     changes: Option<&'a mut Changes>,
 }
 
 impl Scan<'_> {
+    async fn read_page<T, F: Future<Output = Result<T, Failure>>>(
+        &self,
+        mut read: impl FnMut() -> F,
+    ) -> Result<T, Failure> {
+        for _ in 0..2 {
+            match read().await {
+                Err(Failure::Timeout) => {
+                    #[cfg(test)]
+                    super::tests::PAGE_RETRY.pause(self.org).await;
+                }
+                result => return result,
+            }
+        }
+        read().await
+    }
+
     async fn extras(&mut self) -> Result<(), Failure> {
+        let (pool, org) = (self.pool, self.org);
         let mut after = None;
         let mut membership = Membership::default();
         loop {
-            let mut tx = storage::snapshot(self.pool, self.org).await?;
-            let rows = storage::terms(&mut tx, self.org, after.as_ref()).await?;
+            let cursor = after.as_ref();
+            let (mut tx, rows) = self
+                .read_page(|| async move {
+                    let mut tx = storage::snapshot(pool, org).await?;
+                    let rows = storage::terms(&mut tx, org, cursor).await?;
+                    Ok((tx, rows))
+                })
+                .await?;
             let Some(last) = rows.last() else { break };
             after = Some(last.clone());
             let mut groups: BTreeMap<Uuid, Vec<TermRow>> = BTreeMap::new();
@@ -129,11 +152,17 @@ impl Scan<'_> {
     }
 
     async fn missing(&mut self) -> Result<(), Failure> {
+        let (pool, org) = (self.pool, self.org);
         let mut after = None;
         loop {
-            let mut tx = storage::snapshot(self.pool, self.org).await?;
-            let ids = storage::message_ids(&mut tx, self.org, after).await?;
-            tx.rollback().await?;
+            let ids = self
+                .read_page(|| async move {
+                    let mut tx = storage::snapshot(pool, org).await?;
+                    let ids = storage::message_ids(&mut tx, org, after).await?;
+                    tx.rollback().await?;
+                    Ok(ids)
+                })
+                .await?;
             let Some(last) = ids.last() else { break };
             after = Some(*last);
             for id in ids {
@@ -199,4 +228,35 @@ async fn reread_keys(
     let mut existing = existing.into_iter();
     rows.retain(|_| existing.next().flatten().is_some());
     Ok((message, rows))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn search_term_pages_retry_only_timeouts_up_to_three_attempts() {
+        let pool = PgPool::connect_lazy("postgres://localhost/unused").unwrap();
+        let scan = Scan {
+            pool: &pool,
+            org: Uuid::new_v4(),
+            report: &mut Report::default(),
+            changes: None,
+        };
+        for (failure, expected_attempts) in [
+            (Failure::Timeout, 3),
+            (Failure::Connection, 1),
+            (Failure::Database, 1),
+        ] {
+            let mut attempts = 0;
+            let result = scan
+                .read_page(|| {
+                    attempts += 1;
+                    std::future::ready(Err::<(), _>(failure))
+                })
+                .await;
+            assert_eq!(result, Err(failure));
+            assert_eq!(attempts, expected_attempts);
+        }
+    }
 }
