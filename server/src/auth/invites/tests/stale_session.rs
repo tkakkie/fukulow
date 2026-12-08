@@ -140,9 +140,10 @@ async fn stale_cookie_recovery(pool: sqlx::PgPool, existing: bool) {
                     json!({"error":"invite_sign_in_required"})
                 );
                 assert_eq!(counts(&pool).await, before);
-                let password_hash = hash_password(PASSWORD.into(), &PASSWORD_WORKERS)
-                    .await
-                    .unwrap();
+                let password_hash =
+                    hash_password(PASSWORD.into(), &PASSWORD_WORKERS, Entropy::default())
+                        .await
+                        .unwrap();
                 sqlx::query("UPDATE accounts SET password_hash=$1 WHERE id=$2")
                     .bind(password_hash)
                     .bind(id)

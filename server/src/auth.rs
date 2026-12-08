@@ -44,9 +44,10 @@ mod password;
 pub mod security;
 #[cfg(test)]
 mod text_input_tests;
+pub(crate) use password::PasswordWorkers;
 #[cfg(test)]
 use password::check_password;
-use password::{PasswordWorkers, hash_password};
+use password::hash_password;
 mod session;
 mod setup;
 mod sign_in;
@@ -59,7 +60,7 @@ pub use cleanup::SessionCleanup;
 use credential::cookie_name;
 use credential::{COOKIE, SECURE_COOKIE};
 pub use deferred_auth::{DeferredOrganizationAuth, SendAuth, SessionFirstOrganizationAuth};
-use entropy::fill_random;
+pub(crate) use entropy::Entropy;
 pub use error::{ApiError, ErrorBody};
 pub(crate) use error::{ApiErrorDetail, RetryAfterSeconds};
 pub(crate) use identity::ALL_ROLES;
@@ -73,17 +74,13 @@ pub(crate) use session::report_session_check_failure;
 pub use session::{SessionChanges, SubscriptionRecheck, SubscriptionScope};
 pub(crate) use setup::{__path_setup, __path_setup_status};
 pub use setup::{SetupRequest, SetupStatus, setup, setup_status};
-#[cfg(test)]
-use setup::{setup_with_hash, setup_with_workers};
 pub(crate) use sign_in::{__path_native_sign_in, __path_sign_in};
 pub use sign_in::{NativeSessionResponse, SessionResponse, SignInRequest, native_sign_in, sign_in};
-#[cfg(test)]
-use sign_in::{sign_in_with_entropy, web_sign_in_with_entropy};
 pub(crate) use sign_out::__path_sign_out;
 pub use sign_out::sign_out;
 pub use throttle::{AccountSecurityThrottle, SignInThrottle};
 
-static PASSWORD_WORKERS: PasswordWorkers = PasswordWorkers::new();
+pub(crate) static PASSWORD_WORKERS: PasswordWorkers = PasswordWorkers::new();
 
 /// Deactivate a Member by Account id for Invite tests, bypassing HTTP administration guards.
 #[cfg(test)]
@@ -172,54 +169,13 @@ mod tests {
         );
     }
 
-    // The real app uses the process-global PASSWORD_WORKERS. These saturation tests
-    // need an isolated semaphore so holding every permit cannot stall parallel tests.
-    // This router uses the same handlers and extractors as crate::app, passing only
-    // those password workers explicitly, and matches its JSON body limit. Other routes and
-    // the static fallback do not participate in setup or sign-in requests.
+    // Saturation tests hold permits on isolated workers to avoid stalling other tests.
     pub(super) fn app_with_workers(
-        state: AppState,
+        mut state: AppState,
         workers: &'static PasswordWorkers,
     ) -> axum::Router {
-        app_with_workers_and_entropy(state, workers, fill_random)
-    }
-
-    pub(super) fn app_with_workers_and_entropy(
-        state: AppState,
-        workers: &'static PasswordWorkers,
-        entropy: impl Fn(&mut [u8]) -> Result<(), ApiError> + Clone + Send + Sync + 'static,
-    ) -> axum::Router {
-        let web_entropy = entropy.clone();
-        axum::Router::new()
-            .route(
-                "/api/v1/setup",
-                axum::routing::post(move |State(state), ApiJson(input)| {
-                    setup_with_workers(state, input, workers)
-                }),
-            )
-            .route(
-                "/api/v1/session",
-                axum::routing::post(move |State(state), peer, headers, ApiJson(input)| {
-                    let entropy = web_entropy.clone();
-                    async move {
-                        web_sign_in_with_entropy(state, peer, headers, input, workers, entropy)
-                            .await
-                    }
-                }),
-            )
-            .route(
-                "/api/v1/native/session",
-                axum::routing::post(move |State(state), peer, headers, ApiJson(input)| {
-                    let entropy = entropy.clone();
-                    async move {
-                        sign_in_with_entropy(state, peer, headers, input, workers, entropy)
-                            .await
-                            .map(IntoResponse::into_response)
-                    }
-                }),
-            )
-            .layer(axum::extract::DefaultBodyLimit::max(16 * 1024))
-            .with_state(state)
+        state.password_workers = workers;
+        crate::app(state, Default::default())
     }
 
     #[fukulow_test::test]
@@ -229,32 +185,8 @@ mod tests {
             atomic::{AtomicUsize, Ordering},
         };
 
-        for partial in [false, true] {
-            let calls = Arc::new(AtomicUsize::new(0));
-            let observed = calls.clone();
-            let app = axum::Router::new()
-                .route(
-                    "/api/v1/setup",
-                    axum::routing::post(move |State(state), ApiJson(input)| {
-                        let observed = observed.clone();
-                        setup_with_hash(state, input, move |password| {
-                            password::hash_password_with_entropy(
-                                password,
-                                &PASSWORD_WORKERS,
-                                move |bytes| {
-                                    observed.fetch_add(1, Ordering::SeqCst);
-                                    assert_eq!(bytes.len(), 16);
-                                    if partial {
-                                        bytes[..8].fill(0xab);
-                                    }
-                                    Err(ApiError::internal())
-                                },
-                            )
-                        })
-                    }),
-                )
-                .with_state(AppState::for_test(pool.clone()).await);
-            let request = Request::post("/api/v1/setup")
+        let request = || {
+            Request::post("/api/v1/setup")
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(axum::body::Body::from(
                     json!({
@@ -264,8 +196,22 @@ mod tests {
                     })
                     .to_string(),
                 ))
-                .unwrap();
-            let response = app.oneshot(request).await.unwrap();
+                .unwrap()
+        };
+        for partial in [false, true] {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let observed = calls.clone();
+            let mut state = AppState::for_test(pool.clone()).await;
+            state.entropy = Entropy::new(move |bytes| {
+                observed.fetch_add(1, Ordering::SeqCst);
+                assert_eq!(bytes.len(), 16);
+                if partial {
+                    bytes[..8].fill(0xab);
+                }
+                Err(ApiError::internal())
+            });
+            let app = crate::app(state, Default::default());
+            let response = app.oneshot(request()).await.unwrap();
             assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
             assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
             assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
@@ -285,26 +231,15 @@ mod tests {
             assert_eq!(calls.load(Ordering::SeqCst), 1);
         }
         // Entropy failure must leave bootstrap available to a subsequent request.
-        let response = setup_with_workers(
-            AppState::for_test(pool).await,
-            SetupRequest {
-                setup_token: Some("setup-token-test-only".into()),
-                organization_name: "Entropy test".into(),
-                name: "Owner".into(),
-                email: "owner@example.com".into(),
-                password: "correct horse battery staple".into(),
-            },
-            &PASSWORD_WORKERS,
-        )
-        .await
-        .unwrap();
+        let app = crate::app(AppState::for_test(pool).await, Default::default());
+        let response = app.oneshot(request()).await.unwrap();
         assert_eq!(response.status(), StatusCode::CREATED);
     }
 
     #[tokio::test]
     async fn password_verification_records_failures_for_known_and_unknown_accounts() {
         let password = "correct horse battery staple";
-        let stored = hash_password(password.into(), &crate::auth::PASSWORD_WORKERS)
+        let stored = hash_password(password.into(), &PASSWORD_WORKERS, Entropy::default())
             .await
             .unwrap();
         for stored in [Some(stored), None] {
@@ -321,6 +256,7 @@ mod tests {
                             stored.clone(),
                             attempt,
                             PASSWORD_WORKERS.acquire().await.unwrap(),
+                            Entropy::default(),
                         )
                         .await
                         .unwrap()
@@ -336,6 +272,7 @@ mod tests {
                         stored.clone(),
                         attempt,
                         PASSWORD_WORKERS.acquire().await.unwrap(),
+                        Entropy::default(),
                     )
                     .await
                     .unwrap()

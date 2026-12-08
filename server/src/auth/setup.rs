@@ -14,8 +14,7 @@ use crate::AppState;
 
 use super::{
     Action, Actor, ApiError, ApiJson, ErrorBody, Identity, Member, Organization,
-    OrganizationCapabilities, PASSWORD_WORKERS, PasswordWorkers, Resource, Role, authorization,
-    email, hash_password,
+    OrganizationCapabilities, Resource, Role, authorization, email, hash_password,
     input::{valid_new_password, validate_name_length, validate_text},
 };
 
@@ -86,24 +85,6 @@ pub async fn setup(
     State(state): State<AppState>,
     ApiJson(input): ApiJson<SetupRequest>,
 ) -> Result<Response, ApiError> {
-    setup_with_workers(state, input, &PASSWORD_WORKERS).await
-}
-
-pub(super) async fn setup_with_workers(
-    state: AppState,
-    input: SetupRequest,
-    workers: &'static PasswordWorkers,
-) -> Result<Response, ApiError> {
-    setup_with_hash(state, input, |password| hash_password(password, workers)).await
-}
-
-pub(super) async fn setup_with_hash<
-    Hash: std::future::Future<Output = Result<String, ApiError>>,
->(
-    state: AppState,
-    input: SetupRequest,
-    hash_password: impl FnOnce(String) -> Hash,
-) -> Result<Response, ApiError> {
     authorization::require(Actor::Anonymous, Action::Public, Resource::Global)?;
     let supplied = input
         .setup_token
@@ -134,7 +115,8 @@ pub(super) async fn setup_with_hash<
             None,
         ));
     }
-    let password_hash = hash_password(input.password).await?;
+    let password_hash =
+        hash_password(input.password, state.password_workers, state.entropy).await?;
     let organization_id = Uuid::new_v4();
     let id = crate::database::organization(&state.pool, organization_id, async |tx: &mut sqlx::PgConnection| {
         // Global bootstrap is a tenant-scope exception. The table lock also

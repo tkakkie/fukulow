@@ -1,6 +1,5 @@
 use super::{
-    AccountAuth, ApiError, ApiJson, ErrorBody, PASSWORD_WORKERS, PasswordWorkers,
-    RetryAfterSeconds,
+    AccountAuth, ApiError, ApiJson, Entropy, ErrorBody, RetryAfterSeconds,
     input::{valid_new_password, validate_current_password},
     password::{PasswordPermit, check_and_hash_password},
     throttle::SecurityAttempt,
@@ -49,15 +48,6 @@ pub async fn change_password(
     auth: AccountAuth,
     ApiJson(input): ApiJson<ChangePasswordRequest>,
 ) -> Result<Response, ApiError> {
-    change_password_with_workers(state, auth, input, &PASSWORD_WORKERS).await
-}
-
-async fn change_password_with_workers(
-    state: AppState,
-    auth: AccountAuth,
-    input: ChangePasswordRequest,
-    workers: &'static PasswordWorkers,
-) -> Result<Response, ApiError> {
     if !valid_new_password(&input.new_password) {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
@@ -70,7 +60,6 @@ async fn change_password_with_workers(
         auth,
         input.current_password,
         Some(input.new_password),
-        workers,
     )
     .await
 }
@@ -93,7 +82,7 @@ pub async fn revoke_others(
     auth: AccountAuth,
     ApiJson(input): ApiJson<RevokeOtherSessionsRequest>,
 ) -> Result<Response, ApiError> {
-    secure_account(state, auth, input.current_password, None, &PASSWORD_WORKERS).await
+    secure_account(state, auth, input.current_password, None).await
 }
 
 async fn secure_account(
@@ -101,7 +90,6 @@ async fn secure_account(
     auth: AccountAuth,
     current_password: String,
     new_password: Option<String>,
-    workers: &'static PasswordWorkers,
 ) -> Result<Response, ApiError> {
     super::authorization::require(
         super::Actor::Account,
@@ -113,8 +101,9 @@ async fn secure_account(
         .account_security_throttle
         .begin(auth.token_hash.clone(), auth.account_id)
         .map_err(ApiError::throttled)?;
-    let permit = workers.acquire().await?;
+    let permit = state.password_workers.acquire().await?;
     // Own COMMIT and every notification independently of the HTTP caller.
+    let entropy = state.entropy;
     let work = async move {
         let hashes = update_and_revoke(
             &state.pool,
@@ -123,6 +112,7 @@ async fn secure_account(
             new_password,
             attempt,
             permit,
+            entropy,
         )
         .await?;
         for hash in hashes {
@@ -147,6 +137,7 @@ async fn update_and_revoke(
     new_password: Option<String>,
     attempt: SecurityAttempt,
     permit: PasswordPermit,
+    entropy: Entropy,
 ) -> Result<Vec<Vec<u8>>, ApiError> {
     let mut checkout = crate::database::acquire(pool).await?;
     let mut tx = sqlx::Connection::begin(&mut *checkout).await?;
@@ -161,8 +152,15 @@ async fn update_and_revoke(
     if current.is_none() {
         return Err(ApiError::unauthorized());
     }
-    let (valid, hash) =
-        check_and_hash_password(current_password, stored, attempt, permit, new_password).await?;
+    let (valid, hash) = check_and_hash_password(
+        current_password,
+        stored,
+        attempt,
+        permit,
+        new_password,
+        entropy,
+    )
+    .await?;
     if !valid {
         return Err(ApiError(
             StatusCode::FORBIDDEN,

@@ -97,6 +97,7 @@ async fn invite_nul_fields_skip_operation_database_and_password_work(pool: sqlx:
     let state = AppState::for_test(pool.clone()).await;
     let captured = std::sync::Arc::new(std::sync::Mutex::new(None));
     let observed = captured.clone();
+    // Capture the extracted Auth before closing the pool to isolate Invite operations.
     let app = Router::new()
         .route(
             "/api/v1/orgs/{org}/invites",

@@ -1,8 +1,8 @@
-use super::*;
+use crate::auth::{Entropy, PASSWORD_WORKERS, hash_password};
 use uuid::Uuid;
 
 pub(crate) async fn set_password(pool: &sqlx::PgPool, account: Uuid, password: &str) {
-    let hash = super::super::hash_password(password.into(), &PASSWORD_WORKERS)
+    let hash = hash_password(password.into(), &PASSWORD_WORKERS, Entropy::default())
         .await
         .unwrap();
     sqlx::query("UPDATE accounts SET password_hash=$2 WHERE id=$1")

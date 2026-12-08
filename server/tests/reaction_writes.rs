@@ -2,10 +2,12 @@ use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode, header},
 };
-use fukulow_server::{AppState, ServeOptions, app, database::PoolConfig};
+use fukulow_server::{ServeOptions, app, database::PoolConfig};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 use uuid::Uuid;
+
+mod support;
 
 #[tokio::test]
 async fn production_reaction_writes_are_disabled_before_database_access() {
@@ -15,10 +17,7 @@ async fn production_reaction_writes_are_disabled_before_database_access() {
     let pools = PoolConfig::configured(None, None)
         .unwrap()
         .connect_lazy_split(options, None);
-    let app = app(
-        AppState::new(pools, "setup-token-test-only".into(), Default::default()),
-        ServeOptions::default(),
-    );
+    let app = app(support::app_state(pools), ServeOptions::default());
     for (org, body) in [(Uuid::nil().to_string(), "{}"), ("invalid".into(), "{")] {
         let response = app
             .clone()

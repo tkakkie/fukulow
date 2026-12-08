@@ -229,8 +229,27 @@ function pinnedV52(): ReturnType<typeof loadManifest>['frozen'] {
   return doc.frozen;
 }
 
-test('leak v53 pins the typed API errors with v52 schema and conditions', () => {
+function pinnedV53(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('../manifest-d3r-leak-v53.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), 'ce193ea94788e63eb60fd8cae81e425b68a9985b7661b7bf96e003fa3fc0fd51');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+test('leak v54 pins the AppState auth wiring with v53 schema and conditions', () => {
   const {version, sourceHashes, ...conditions} = loadManifest().frozen;
+  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV53();
+  assert.deepEqual([previousVersion, version], [53, 54]);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path), previousSources.map(source => source.path));
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r-leak/manifest.ts', 'load/search-engines/d3r/manifest.ts', sources.auth].sort());
+});
+
+test('leak v53 pins the typed API errors with v52 schema and conditions', () => {
+  const {version, sourceHashes, ...conditions} = pinnedV53();
   const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV52();
   assert.deepEqual([previousVersion, version], [52, 53]);
   assert.deepEqual(conditions, previousConditions);

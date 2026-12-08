@@ -66,6 +66,8 @@ pub fn spawn_revocation_holds_sampler() -> Option<tokio::task::JoinHandle<()>> {
 
 #[derive(Clone)]
 pub struct AppState {
+    password_workers: &'static auth::PasswordWorkers,
+    entropy: auth::Entropy,
     pub pool: sqlx::PgPool,
     pub send_preflight_pool: sqlx::PgPool,
     pub shutdown: shutdown::Shutdown,
@@ -92,6 +94,8 @@ impl AppState {
             pools.channel_list_concurrency(),
         );
         Self {
+            password_workers: &auth::PASSWORD_WORKERS,
+            entropy: Default::default(),
             pool: pools.general,
             send_preflight_pool: pools.send_preflight,
             cookie_secure: true,
