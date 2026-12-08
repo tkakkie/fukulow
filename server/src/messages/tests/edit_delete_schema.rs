@@ -1,4 +1,5 @@
 use super::*;
+use sqlx::Acquire;
 
 #[fukulow_test::test]
 async fn deleting_erases_payload_and_tombstones_cannot_be_restored(pool: PgPool) {
@@ -99,10 +100,10 @@ async fn message_runtime_role_can_update_edited_at_but_cannot_update_immutable_c
     let ack = sent(&app, &token, channel, input(Uuid::new_v4(), "original")).await;
     let id: Uuid = serde_json::from_value(ack["id"].clone()).unwrap();
     let runtime = crate::test_app_pool(pool.clone()).await;
-    let mut conn = runtime.acquire().await.unwrap();
-    sqlx::query("SELECT set_config('fukulow.organization_id',$1,false)")
+    let mut tx = runtime.begin().await.unwrap();
+    sqlx::query("SELECT set_config('fukulow.organization_id',$1,true)")
         .bind(org.to_string())
-        .execute(&mut *conn)
+        .execute(&mut *tx)
         .await
         .unwrap();
     let edited: bool = sqlx::query_scalar(
@@ -111,7 +112,7 @@ async fn message_runtime_role_can_update_edited_at_but_cannot_update_immutable_c
     )
     .bind(org)
     .bind(id)
-    .fetch_one(&mut *conn)
+    .fetch_one(&mut *tx)
     .await
     .unwrap();
     assert!(edited);
@@ -127,12 +128,13 @@ async fn message_runtime_role_can_update_edited_at_but_cannot_update_immutable_c
         "reply_to_id",
         "reply_root_id",
     ] {
+        let mut savepoint = tx.begin().await.unwrap();
         let error = sqlx::query(&format!(
             "UPDATE messages SET {column}={column} WHERE organization_id=$1 AND id=$2"
         ))
         .bind(org)
         .bind(id)
-        .execute(&mut *conn)
+        .execute(&mut *savepoint)
         .await
         .unwrap_err();
         assert_eq!(
@@ -140,6 +142,7 @@ async fn message_runtime_role_can_update_edited_at_but_cannot_update_immutable_c
             Some("42501"),
             "{column}"
         );
+        savepoint.rollback().await.unwrap();
     }
 }
 
