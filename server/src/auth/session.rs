@@ -14,6 +14,8 @@ use uuid::Uuid;
 use hooks::{ActivityHook, SubscriptionHook};
 pub use hooks::{SubscriptionRecheck, SubscriptionScope};
 
+pub(super) const SESSION_SECONDS: u32 = 30 * 24 * 60 * 60;
+
 const RECHECK_INTERVAL: Duration = Duration::from_secs(30);
 const CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -291,10 +293,7 @@ async fn deadline(
     ).await.map_err(|_| InternalError::Deadline)??;
     Ok(match row {
         Some((seconds, active)) if seconds.is_finite() && seconds > 0.0 => (
-            Some(
-                checked_at
-                    + Duration::from_secs_f64(seconds.min(f64::from(super::SESSION_SECONDS))),
-            ),
+            Some(checked_at + Duration::from_secs_f64(seconds.min(f64::from(SESSION_SECONDS)))),
             active,
         ),
         _ => (None, false),

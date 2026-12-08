@@ -166,3 +166,20 @@ impl From<tokio::task::JoinError> for ApiError {
         crate::database::InternalError::from(error).into()
     }
 }
+
+pub(crate) struct RetryAfterSeconds;
+
+impl utoipa::PartialSchema for RetryAfterSeconds {
+    fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+        use utoipa::openapi::schema::{KnownFormat, Object, SchemaFormat, Type};
+
+        Object::builder()
+            .schema_type(Type::Integer)
+            .format(Some(SchemaFormat::KnownFormat(KnownFormat::Int64)))
+            .minimum(Some(1.0))
+            .build()
+            .into()
+    }
+}
+
+impl ToSchema for RetryAfterSeconds {}

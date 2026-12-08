@@ -1,5 +1,5 @@
 {
-  "sha256": "c3612bd8340a01839ba349001ca7d8c578f55cac88a5b112058f2ef6da8e830a",
+  "sha256": "1aa64b427c7c305e39a3c583dd91828bb9f986871ff27847e48eb2d3bbacc46b",
   "frozen": {
     "version": 47,
     "schemaCommit": "66e6e266477b1a860358b1d735ad271e7d4f6489",
@@ -135,7 +135,7 @@
     "sourceHashes": [
       {
         "path": ".gitattributes",
-        "sha256": "edbd88c38b42206099118799536c42062f1898def796ac521db31c8de618e659"
+        "sha256": "e916ebb8e126f1d7e72c3e206bf555cbff43f280b0b05c0b360c731b4af0c12b"
       },
       {
         "path": ".node-version",
@@ -143,7 +143,7 @@
       },
       {
         "path": "deploy/db-grants.sql",
-        "sha256": "3f6de4c91c5b268199083d015d11f7f962fab232ae4ea90da12d62d1cd7e50ef"
+        "sha256": "45e7a73abd7409de875013c17848eadde011beb3b2aba864c1a78c90ff1ee4db"
       },
       {
         "path": "deploy/db-role-settings.sql",
@@ -243,7 +243,7 @@
       },
       {
         "path": "load/search-engines/d3r-leak/manifest.ts",
-        "sha256": "ab144ec7f0b6b0c3a0a248a9b6f2dcbf04a40a72fd7a47ba50b39af6413e3c79"
+        "sha256": "e2cba30744c3db4c18d517d12c463cfea56a685fbb18d580769d4623dd78ee3e"
       },
       {
         "path": "load/search-engines/d3r-leak/options.ts",
@@ -303,7 +303,7 @@
       },
       {
         "path": "load/search-engines/d3r/path.ts",
-        "sha256": "22d276a7170069f09a3f3bdb41a16e98d7abec126c7ac3327d1c21326b1b8b6f"
+        "sha256": "18892e82076c1848f9334b1370986e0ae7a2e871d38dd2cec180f2e65508cc6b"
       },
       {
         "path": "load/search-engines/d3r/rls.ts",
@@ -343,7 +343,7 @@
       },
       {
         "path": "load/search-engines/manifest.ts",
-        "sha256": "9f57ecea74e210a5d59361017ef5ba6f1171243015dbd0b58a2b8988796e6cc5"
+        "sha256": "0174fa012108487097b2cabf21ad8b91c93351628d8fe8ea0476dcd8ceb7591a"
       },
       {
         "path": "load/search-engines/pgroonga.sql",
@@ -391,7 +391,7 @@
       },
       {
         "path": "load/search-engines/summarize.ts",
-        "sha256": "1a349499d445d51471c1519caad30f31006f4e0842f32c7ea2f65465802f4934"
+        "sha256": "d70ff238e2fa6c0b1f1e3718dc515caee5d4c2cc55d850f355c0d7b1eb69fef3"
       },
       {
         "path": "load/search-engines/trgm.sql",
@@ -582,12 +582,8 @@
         "sha256": "92ee8517189c598eedc42726b1ac74407544becf221fae6e884b77fa033ab24e"
       },
       {
-        "path": "server/migrations/202612080001_message_edit_delete.sql",
-        "sha256": "b6a867b1cc35e08aeb6f3578f4fbb4547adccf85fb37ba8f2a3bc7b683759c84"
-      },
-      {
         "path": "server/src/auth.rs",
-        "sha256": "c520e4daa6cc2dcfd7d216af34f685b264ab76cf72bbe6c08e08a13bd87e27a8"
+        "sha256": "04ecd837811177a84c5e579513e58dcfc53318e63d37b349fe11df20142816b1"
       },
       {
         "path": "server/src/auth/authorization.rs",
@@ -599,7 +595,11 @@
       },
       {
         "path": "server/src/auth/error.rs",
-        "sha256": "64c02c3adf9f3b8893acf39cbeb6beb658861d5d569dd0aac83164dae29558be"
+        "sha256": "24d4873e7797ce6ebe2663c3f266348a46e739ffb8e6b46e333008d78f8a1d36"
+      },
+      {
+        "path": "server/src/auth/identity.rs",
+        "sha256": "22f33a422719f9da8c12f9e75099f2a48aefd88422f4477f6af25d1726d1848b"
       },
       {
         "path": "server/src/channels.rs",
@@ -615,7 +615,7 @@
       },
       {
         "path": "server/src/messages/search.rs",
-        "sha256": "bda4225e6930497721ac08ceb6ebcc55b6bd13d233d178683dd7db1122460cb4"
+        "sha256": "6808cf827b027f4dcbd65941f4725dbe4a032889728b1add846526a840b3ddc8"
       },
       {
         "path": "server/src/messages/search/d3r.rs",
