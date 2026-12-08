@@ -1,6 +1,7 @@
 use super::{
     AccountAuth, ApiError, ApiJson, ErrorBody, PASSWORD_WORKERS, PasswordWorkers,
     RetryAfterSeconds,
+    input::{valid_new_password, validate_current_password},
     password::{PasswordPermit, check_and_hash_password},
     throttle::SecurityAttempt,
 };
@@ -57,7 +58,7 @@ async fn change_password_with_workers(
     input: ChangePasswordRequest,
     workers: &'static PasswordWorkers,
 ) -> Result<Response, ApiError> {
-    if input.new_password.chars().count() < 12 || input.new_password.len() > 1024 {
+    if !valid_new_password(&input.new_password) {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
             "invalid_new_password",
@@ -107,9 +108,7 @@ async fn secure_account(
         super::Action::Account,
         super::Resource::Global,
     )?;
-    if current_password.is_empty() || current_password.len() > 1024 {
-        return Err(ApiError::bad_request());
-    }
+    validate_current_password(&current_password)?;
     let attempt = state
         .account_security_throttle
         .begin(auth.token_hash.clone(), auth.account_id)

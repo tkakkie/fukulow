@@ -1,4 +1,8 @@
 use super::*;
+use super::{
+    entropy::{generate_token, hash_token},
+    input::{valid_new_password, validate_name_length},
+};
 
 pub mod cleanup;
 pub mod management;
@@ -89,12 +93,10 @@ pub async fn create_invite(
         organizations::lock_organization(&mut *tx, org).await?;
         member_access::current_actor(&mut *tx, &auth, Action::Invite(input.role)).await?;
         check_invite_quota(tx, org, input.role).await?;
-        let mut random = [0; 32];
-        fill_random(&mut random)?;
-        let token: String = random.iter().map(|b| format!("{b:02x}")).collect();
+        let token = generate_token(fill_random)?;
         let id = Uuid::new_v4();
         let expires_at: String = sqlx::query_scalar("INSERT INTO invites (organization_id,id,email,role,token_hash,created_by) VALUES ($1,$2,$3,$4,$5,$6) RETURNING to_char(expires_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')")
-            .bind(org).bind(id).bind(email).bind(input.role).bind(Sha256::digest(token.as_bytes()).to_vec()).bind(auth.identity.member.id).fetch_one(&mut *tx).await?;
+            .bind(org).bind(id).bind(email).bind(input.role).bind(hash_token(&token)).bind(auth.identity.member.id).fetch_one(&mut *tx).await?;
         Ok::<_, ApiError>((id, token, expires_at))
     }).await?;
     Ok((
@@ -193,9 +195,8 @@ pub async fn accept_invite(
     let hash = Sha256::digest(input.token.as_bytes()).to_vec();
     let supplied_email = email(&input.email)?;
     let name = input.name.trim();
-    if name.is_empty() || name.chars().count() > 200 || name.contains('\0') {
-        return Err(ApiError::bad_request());
-    }
+    validate_name_length(name)?;
+    validate_text(name)?;
     // Validate before expensive hashing, then validate again under the consumption lock.
     let (invited_email, _, _) = crate::database::organization_read_only(
         &state.pool,
@@ -220,7 +221,7 @@ pub async fn accept_invite(
             ));
         }
         let password = input.password.ok_or_else(ApiError::bad_request)?;
-        if password.chars().count() < 12 || password.len() > 1024 {
+        if !valid_new_password(&password) {
             return Err(ApiError::bad_request());
         }
         Some(hash_password(password, &PASSWORD_WORKERS).await?)

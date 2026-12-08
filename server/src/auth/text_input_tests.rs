@@ -181,3 +181,52 @@ async fn nul_password_remains_usable_for_setup_and_both_sign_in_endpoints(pool: 
         assert_eq!(response.status(), StatusCode::OK);
     }
 }
+
+#[fukulow_test::test]
+async fn setup_and_sign_in_check_name_characters_and_password_bytes(pool: sqlx::PgPool) {
+    let app = crate::app(AppState::for_test(pool).await, Default::default());
+    let setup = "/api/v1/setup";
+    let name = "字".repeat(200);
+    let password = format!("{} ", "字".repeat(341));
+    let oversized_password = format!("{password} ");
+    for (field, value) in [
+        ("organization_name", "字".repeat(201)),
+        ("name", "字".repeat(201)),
+        ("password", "字".repeat(11)),
+        ("password", oversized_password.clone()),
+    ] {
+        let mut input = setup_input();
+        input[field] = json!(value);
+        let response = app.clone().oneshot(request(setup, &input)).await.unwrap();
+        assert_error(response, StatusCode::BAD_REQUEST, "invalid input").await;
+    }
+    let mut input = setup_input();
+    input["organization_name"] = json!(format!(" {name} "));
+    input["name"] = json!(format!(" {name} "));
+    input["password"] = json!(password);
+    let response = app.clone().oneshot(request(setup, &input)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+    let identity: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(identity["organization"]["name"], name);
+    assert_eq!(identity["member"]["name"], name);
+
+    for path in ["/api/v1/session", "/api/v1/native/session"] {
+        for (password, status, error) in [
+            ("", StatusCode::BAD_REQUEST, "invalid input"),
+            (
+                &oversized_password,
+                StatusCode::BAD_REQUEST,
+                "invalid input",
+            ),
+            ("x", StatusCode::UNAUTHORIZED, "invalid credentials"),
+        ] {
+            let input = json!({"email": input["email"], "password": password});
+            let response = app.clone().oneshot(request(path, &input)).await.unwrap();
+            assert_error(response, status, error).await;
+        }
+        let input = json!({"email": input["email"], "password": password});
+        let response = app.clone().oneshot(request(path, &input)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+}

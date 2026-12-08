@@ -176,3 +176,36 @@ async fn nul_invite_token_keeps_404_without_database_work() {
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
     assert_eq!(body(response).await, json!({"error":"invite_unavailable"}));
 }
+
+#[fukulow_test::test]
+async fn invite_acceptance_checks_trimmed_name_and_new_password_boundaries(pool: sqlx::PgPool) {
+    let org = org(&pool).await;
+    let (_, _, _, owner) = account(&pool, org, Role::Owner).await;
+    let app = crate::app(AppState::for_test(pool).await, Default::default());
+    let path = format!("/api/v1/orgs/{org}/invites/accept");
+    let name = "字".repeat(200);
+    let max_password = format!("{} ", "字".repeat(341));
+    for (email, password) in [
+        ("min@example.com", "字".repeat(12)),
+        ("max@example.com", max_password.clone()),
+    ] {
+        let invitation = invite(&app, org, &owner, email, Role::Member).await;
+        let mut input = super::accept_input(&invitation, email);
+        input["name"] = json!(format!(" {name} "));
+        input["password"] = json!(password);
+        for (field, value) in [
+            ("name", " ".into()),
+            ("name", "字".repeat(201)),
+            ("password", "字".repeat(11)),
+            ("password", format!("{max_password} ")),
+        ] {
+            let mut invalid = input.clone();
+            invalid[field] = json!(value);
+            let response = req(&app, "POST", &path, None, invalid).await;
+            assert_invalid(response, StatusCode::BAD_REQUEST).await;
+        }
+        let response = req(&app, "POST", &path, None, input).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(body(response).await["member"]["name"], name);
+    }
+}

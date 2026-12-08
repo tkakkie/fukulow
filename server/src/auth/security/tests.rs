@@ -431,6 +431,44 @@ mod signin_race;
 mod throttle;
 
 #[fukulow_test::test]
+async fn security_verifies_nonempty_current_passwords_through_1024_bytes(pool: PgPool) {
+    let f = fixture(&pool).await;
+    let max_password = format!("{} ", "字".repeat(341));
+    for ((method, path), token) in OPERATIONS.into_iter().zip([&f.current, &f.bearer]) {
+        for password in ["x", &max_password] {
+            error(
+                call(
+                    &f.app,
+                    method,
+                    path,
+                    Some(token),
+                    false,
+                    body(path, password),
+                )
+                .await,
+                StatusCode::FORBIDDEN,
+                "current_password_incorrect",
+            )
+            .await;
+        }
+        error(
+            call(
+                &f.app,
+                method,
+                path,
+                Some(token),
+                false,
+                body(path, &format!("{max_password} ")),
+            )
+            .await,
+            StatusCode::BAD_REQUEST,
+            "invalid input",
+        )
+        .await;
+    }
+}
+
+#[fukulow_test::test]
 async fn password_change_accepts_setup_character_and_utf8_byte_boundaries(pool: PgPool) {
     let f = fixture(&pool).await;
     let mut current = PASSWORD.to_owned();

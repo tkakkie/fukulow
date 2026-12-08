@@ -15,7 +15,8 @@ use crate::AppState;
 use super::{
     Action, Actor, ApiError, ApiJson, ErrorBody, Identity, Member, Organization,
     OrganizationCapabilities, PASSWORD_WORKERS, PasswordWorkers, Resource, Role, authorization,
-    email, hash_password, validate_text,
+    email, hash_password,
+    input::{valid_new_password, validate_name_length, validate_text},
 };
 
 #[derive(Deserialize, ToSchema)]
@@ -119,13 +120,9 @@ pub(super) async fn setup_with_hash<
     validate_text(&input.name)?;
     let organization_name = input.organization_name.trim();
     let name = input.name.trim();
-    if organization_name.is_empty()
-        || organization_name.chars().count() > 200
-        || name.is_empty()
-        || name.chars().count() > 200
-        || input.password.chars().count() < 12
-        || input.password.len() > 1024
-    {
+    validate_name_length(organization_name)?;
+    validate_name_length(name)?;
+    if !valid_new_password(&input.password) {
         return Err(ApiError::bad_request());
     }
     // Global bootstrap fast path: completed setup never consumes password workers
