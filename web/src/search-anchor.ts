@@ -179,11 +179,50 @@ export function createSearchAnchor(sync: ReturnType<typeof createSync>, reads: R
       if (!request.isCurrent()) return
       if (!result.ok) return fail(result)
       if (overtaken(result.data.as_of_seq)) return fail(expired)
-      const message = result.data.messages.find(m => contains(target, m))
-      const reply = message && knownMessageState(channelFor(target), view?.reply, message)
-      if (result.data.root_id === target.replyRootId && reply && contains(target, reply)) {
+      if (result.data.root_id !== target.replyRootId) {
+        missing(w)
+        return
+      }
+      const isDeletedReplyTarget = (m: Message | undefined): m is Message =>
+        Boolean(
+          m &&
+          m.id === target.messageId &&
+          m.deleted &&
+          m.channel_id === target.channelId &&
+          (m.reply_root_id ?? m.id) === target.replyRootId,
+        )
+      const rawHit = result.data.messages.find(m => m.id === target.messageId)
+      const reply = rawHit && knownMessageState(channelFor(target), view?.reply, rawHit)
+      if (reply && (contains(target, reply) || isDeletedReplyTarget(reply))) {
         publish({ ...w, reply, asOfSeq: result.data.as_of_seq, status: 'ready', paging: false })
-      } else missing(w)
+        return
+      }
+      if (!rawHit) {
+        const knownTombstone =
+          (isDeletedReplyTarget(view?.reply) ? view?.reply : undefined) ??
+          channelFor(target)?.messages.find(m => isDeletedReplyTarget(m)) ??
+          (sync.messageKnownDeleted?.(channel, target.messageId)
+            ? {
+                id: target.messageId,
+                client_message_id: '',
+                channel_id: target.channelId,
+                sender: '',
+                created_seq: target.createdSeq,
+                version: result.data.as_of_seq,
+                created_at: '',
+                deleted: true,
+                topic_id: target.topicId ?? null,
+                reply_to: target.messageId === target.replyRootId ? null : target.replyRootId,
+                reply_root_id: target.messageId === target.replyRootId ? null : target.replyRootId,
+                history_generation: result.data.history_generation,
+              }
+            : undefined)
+        if (knownTombstone) {
+          publish({ ...w, reply: knownTombstone, asOfSeq: result.data.as_of_seq, status: 'ready', paging: false })
+          return
+        }
+      }
+      missing(w)
       return
     }
     const refreshing = mode === 'refresh'
@@ -303,7 +342,19 @@ export function createSearchAnchor(sync: ReturnType<typeof createSync>, reads: R
     const heldHit = w.reply ?? w.messages.find(m => m.id === w.target.messageId)
     const hitUpdate = incoming.find(m => m.id === w.target.messageId)
     const canonicalHit = hitUpdate && knownMessageState(channel, heldHit, hitUpdate)
-    if (canonicalHit && !contains(w.target, canonicalHit)) { missing(w); return }
+    if (canonicalHit && !contains(w.target, canonicalHit)) {
+      if (
+        w.target.replyRootId &&
+        canonicalHit.deleted &&
+        canonicalHit.channel_id === w.target.channelId &&
+        (canonicalHit.reply_root_id ?? canonicalHit.id) === w.target.replyRootId
+      ) {
+        if (canonicalHit !== w.reply) publish({ ...w, reply: canonicalHit })
+        return
+      }
+      missing(w)
+      return
+    }
     const watermark = w.asOfSeq
     // A continuation's new W only covers that page, so it cannot supersede a Move elsewhere in the window.
     const topicMove = w.target.topicId && !w.target.replyRootId && moves?.some(move =>

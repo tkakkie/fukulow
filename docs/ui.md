@@ -82,9 +82,10 @@ Compose screens from the shared components (one per kind) in `web/src/ui/`: Butt
 
 - Use the native element when it provides the behaviour (`<dialog>`, `<details>`, `<form>` submit, `required`); script only the rules in this doc (IME, busy, focus targets). A native element never relaxes §6 or §9.
 
-- `Button` accepts optional `tabindex` (`0 | -1`) and `buttonRef` so composite widgets can exclude secondary pointer buttons from `Tab` while keeping a programmatic return-focus target.
-- `MessageRow` takes `focusable`, `rovingTabindex`, `onrowfocus`, `onrowkeydown`, `onopenreplies`. Each timeline gives one confirmed row `tabindex={0}` (active, else latest, §9); `Tab` enters without clearing drafts, and active-row links and Reaction chips share `tabindex={0}`. Row `Enter`/`R` passes `rowRef`; clicking reply (`tabindex={-1}`) passes `buttonRef`.
-- Reactions (#629): `ReactionBar` shows count chips under Messages, highlighting own ones (`aria-current="true"` read-only; `aria-pressed="true"` when writable) in `--tint`/`--on-tint`. Chips open `ReactorListDialog` (paged, `名前（無効）` for deactivated Members). While `reactionWritesEnabled` is false, write controls and picker stay hidden; when enabled, chips toggle (300 ms settle, one in flight per (Message, emoji), 20-distinct limit allowing joins) and `ReactionPickerDialog` uses the shared catalog.
+- `Button` accepts `tabindex` (`0 | -1`) and `buttonRef` to keep pointer buttons out of `Tab` but focusable.
+- `MessageRow` gives each timeline one confirmed row `tabindex={0}` (active, else latest, §9); `Tab` enters without clearing drafts, and active-row links, Reaction chips and actions share `tabindex={0}`. Row `Enter`/`R` passes `rowRef`; reply click (`tabindex={-1}`) passes `buttonRef`.
+- Reactions (#629): `ReactionBar` shows count chips (`aria-current="true"` read-only; `aria-pressed="true"` writable) in `--tint`/`--on-tint`, opening paged `ReactorListDialog` (`名前（無効）`). `reactionWritesEnabled` gates writes and `ReactionPickerDialog` (300 ms settle, one in flight per (Message, emoji), 20-distinct limit allowing joins).
+- Edit/Delete (#287): edited Messages show muted `(編集済み)` without re-announcing; deleted roots show `このメッセージは削除されました` without meta/actions; `messageWritesEnabled` gates `編集`/`削除`, `E`/`Delete`, inline edit (`Esc` -> row focus) and delete `<dialog>` (cancel focused).
 - `Timeline`, `TopicView` and `ReplyPanel` share the Timeline and Viewport Controllers (§8).
 - Sender labels: show authorized Messages once positioned after a short bounded wait for first-page author names, rendering `メンバー` for pending or unknown authors and updating labels in place when names arrive without remounting rows or re-announcing; see §10 for deactivated authors.
 

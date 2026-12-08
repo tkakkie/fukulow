@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Channel, DmDiscovery, Member, Message, ReactionEmoji } from './api'
+  import type { MessageEditAdapter } from './message-edit.svelte'
   import type { ReactionsAdapter } from './reactions.svelte'
   import type { TimelineSearchVisit } from './timeline-send'
   import type { channelMembersAdapter } from './channel-members.svelte'
@@ -27,6 +28,9 @@
     currentReplies = null,
     currentUnread = null,
     reactions = null,
+    messageEdit = null,
+    canDeleteAny = false,
+    dmSendDisabled = false,
     channelMemberModel,
     moveChain,
     activeTopicId = null,
@@ -53,6 +57,7 @@
     onopenreplies,
     onopenreactors,
     onopenreactionpicker,
+    onrequestdelete,
     onretrytarget,
     onretryreplyload,
     ongoToChannelList,
@@ -72,6 +77,9 @@
     currentReplies?: RepliesAdapter | null
     currentUnread?: UnreadAdapter | null
     reactions?: ReactionsAdapter | null
+    messageEdit?: MessageEditAdapter | null
+    canDeleteAny?: boolean
+    dmSendDisabled?: boolean
     channelMemberModel?: ReturnType<typeof channelMembersAdapter>
     moveChain?: (channel: string, anchor: string, destination: MoveDestination) => Promise<MoveResult>
     activeTopicId?: string | null
@@ -98,6 +106,7 @@
     onopenreplies?: (message: Message, opener?: HTMLElement | null) => void
     onopenreactors?: (channelId: string, message: Message, emoji: ReactionEmoji, opener?: HTMLElement | null) => void
     onopenreactionpicker?: (channelId: string, message: Message, opener?: HTMLElement | null) => void
+    onrequestdelete?: (channelId: string, message: Message, senderName: string, afterDelete: () => void, opener?: HTMLElement | null) => void
     onretrytarget?: () => void
     onretryreplyload?: () => void
     ongoToChannelList?: () => void
@@ -120,6 +129,9 @@
       replies={currentReplies}
       topics={currentTopics}
       {reactions}
+      {messageEdit}
+      {canDeleteAny}
+      {dmSendDisabled}
       {moveChain}
       {onannounce}
       channelId={selected.id}
@@ -143,6 +155,7 @@
       {onopenreplies}
       {onopenreactors}
       {onopenreactionpicker}
+      {onrequestdelete}
       {onretrytarget}
       {ongoToChannelList}
       {onrecheckmembership}

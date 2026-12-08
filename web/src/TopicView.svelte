@@ -4,7 +4,10 @@
   import { onMount, tick, untrack } from 'svelte'
   import { createSubscriber } from 'svelte/reactivity'
   import type { Message, ReactionEmoji } from './api'
+  import type { MessageEditAdapter } from './message-edit.svelte'
+  import { canDeleteMessage, canEditMessage } from './message-permissions'
   import type { ReactionsAdapter } from './reactions.svelte'
+  import { resolvePostDeleteFocusId } from './reply-anchor'
   import { resolveRovingMessageId } from './composer-keys'
   import Composer from './Composer.svelte'
   import VirtualRows from './ui/VirtualRows.svelte'
@@ -31,6 +34,7 @@
   import SearchAnchorStatus from './ui/SearchAnchorStatus.svelte'
   import Button from './ui/Button.svelte'
   import EmptyState from './ui/EmptyState.svelte'
+  import MessageEditForm from './ui/MessageEditForm.svelte'
   import MessageRow from './ui/MessageRow.svelte'
   import ReadMarker from './ui/ReadMarker.svelte'
   import Skeleton from './ui/Skeleton.svelte'
@@ -43,6 +47,9 @@
     replies = null,
     unread = null,
     reactions = null,
+    messageEdit = null,
+    canDeleteAny = false,
+    archived = false,
     channelId,
     topicId,
     topicName,
@@ -63,6 +70,7 @@
     onopenreplies,
     onopenreactors,
     onopenreactionpicker,
+    onrequestdelete,
     onretrytopicmeta,
     search,
     ongoToChannelList,
@@ -75,6 +83,9 @@
     replies?: RepliesAdapter | null
     unread?: UnreadAdapter | null
     reactions?: ReactionsAdapter | null
+    messageEdit?: MessageEditAdapter | null
+    canDeleteAny?: boolean
+    archived?: boolean
     channelId: string
     topicId: string
     topicName: string
@@ -95,6 +106,7 @@
     onopenreplies?: (message: Message, opener?: HTMLElement | null) => void
     onopenreactors?: (channelId: string, message: Message, emoji: ReactionEmoji, opener?: HTMLElement | null) => void
     onopenreactionpicker?: (channelId: string, message: Message, opener?: HTMLElement | null) => void
+    onrequestdelete?: (channelId: string, message: Message, senderName: string, afterDelete: () => void, opener?: HTMLElement | null) => void
     onretrytopicmeta?: () => void
     search?: SearchPresentation
     ongoToChannelList?: () => void
@@ -105,6 +117,7 @@
 
   const currentChannelId = $derived(channelId)
   const currentTopicId = $derived(topicId)
+  const editState = $derived(messageEdit?.writesEnabled ? messageEdit.state : null)
   const s = $derived(channel.timeline)
   const tc = $derived(channel.topic(currentTopicId))
   const composerState = $derived(tc.composer)
@@ -646,14 +659,37 @@
           {@const rowReactions = reactions ? reactions.displayReactions(currentChannelId, m) : []}
           {@const rowAddDisabled = targetUnavailable || (reactionAddDisabled ?? sendDisabled)}
           {@const rowRemoveDisabled = targetUnavailable || reactionRemoveDisabled}
+          {@const rowEditing = editState !== null && editState.origin === 'topic' && editState.channelId === currentChannelId && editState.messageId === m.id && editState.conflict?.kind !== 'deleted' && !editState.generationReset}
+          {@const rowCanEdit = canEditMessage({
+            writesEnabled: Boolean(messageEdit?.writesEnabled),
+            message: m,
+            selfId,
+            archived,
+            unavailable: targetUnavailable || Boolean(channel.revoked),
+          })}
+          {@const rowCanDelete = canDeleteMessage({
+            writesEnabled: Boolean(onrequestdelete),
+            message: m,
+            selfId,
+            canDeleteAny,
+            archived,
+            unavailable: targetUnavailable || Boolean(channel.revoked),
+          })}
           <MessageRow
             senderName={resolveSenderName ? resolveSenderName(m.sender) : undefined}
             createdAt={m.created_at}
+            editedAt={m.edited_at}
             searchMatch={searchId === m.id}
             body={m.body ?? ''}
             mentions={m.mentions}
             {resolveMentionName}
             {selfId}
+            editing={rowEditing}
+            editDraft={rowEditing ? editState!.draft : ''}
+            editBusy={rowEditing ? editState!.busy : false}
+            editError={rowEditing ? editState!.error : null}
+            editConflict={rowEditing ? editState!.conflict : null}
+            editSaveBlocked={rowEditing ? (archived || editState!.archived || editState!.conflictUnresolved || editState!.generationReset) : false}
             replyCount={replyCounts[m.reply_root_id ?? m.id] ?? null}
             reactions={rowReactions}
             reactionWritesEnabled={Boolean(reactions?.writesEnabled)}
@@ -677,6 +713,24 @@
               : undefined}
             onopenreactionpicker={reactions?.writesEnabled && onopenreactionpicker && !rowAddDisabled
               ? (opener) => onopenreactionpicker(currentChannelId, m, opener)
+              : undefined}
+            onedit={rowCanEdit && messageEdit
+              ? () => messageEdit.start(currentChannelId, m, 'topic', topicId)
+              : undefined}
+            oneditinput={rowEditing && messageEdit ? (v) => messageEdit.setDraft(v) : undefined}
+            oneditsave={rowEditing && messageEdit ? () => { if (!archived) void messageEdit.save().catch(console.error) } : undefined}
+            oneditcancel={rowEditing && messageEdit ? () => { messageEdit.cancel() } : undefined}
+            ondelete={rowCanDelete && onrequestdelete
+              ? (opener) => {
+                  const nextId = resolvePostDeleteFocusId(focusableMessageIds, m.id)
+                  const sender = resolveSenderName ? resolveSenderName(m.sender) : ''
+                  onrequestdelete(currentChannelId, m, sender, () => {
+                    void tick().then(() => {
+                      if (nextId && focusableMessageIds.includes(nextId)) void focusMessage(nextId).catch(console.error)
+                      else focusTarget(composerRef)
+                    })
+                  }, opener)
+                }
               : undefined}
             onrowfocus={() => {
               activeRowId = m.id
@@ -713,6 +767,18 @@
   {/if}
 
   {#snippet composer()}
+    {#if editState && messageEdit && editState.origin === 'topic' && editState.channelId === currentChannelId && editState.originScopeId === topicId && (editState.conflict?.kind === 'deleted' || editState.generationReset || !view.messages.some(m => m.id === editState.messageId))}
+      <MessageEditForm
+        value={editState.draft}
+        busy={editState.busy}
+        error={editState.error}
+        conflict={editState.conflict}
+        saveBlocked={archived || editState.archived || editState.conflictUnresolved || editState.generationReset}
+        oninput={(v) => messageEdit.setDraft(v)}
+        onsave={() => { if (!archived) void messageEdit.save().catch(console.error) }}
+        oncancel={() => { messageEdit.cancel(); focusTarget(composerRef) }}
+      />
+    {/if}
     <Composer
       {members}
       {onmentionrequest}

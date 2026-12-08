@@ -138,6 +138,7 @@ export interface SyncCore {
   hasPending(): boolean
   historyIssue(): number | undefined
   reactionBaselineStale(channel: string, observedSeq?: number): boolean
+  messageKnownDeleted(channel: string, messageId: string): boolean
   subscribeIssued(connection: number, channel: string, id: number): void
   step(input: Input): CoreResult
 }

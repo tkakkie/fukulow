@@ -4,7 +4,10 @@
   import { tick } from 'svelte'
   import { createSubscriber } from 'svelte/reactivity'
   import type { Message, ReactionEmoji } from './api'
+  import type { MessageEditAdapter } from './message-edit.svelte'
+  import { canDeleteMessage, canEditMessage } from './message-permissions'
   import type { ReactionsAdapter } from './reactions.svelte'
+  import { resolvePostDeleteFocusId } from './reply-anchor'
   import { resolveRovingMessageId } from './composer-keys'
   import Composer from './Composer.svelte'
   import ReplyMoveDialog from './ReplyMoveDialog.svelte'
@@ -26,6 +29,7 @@
   import TimelineFrame from './TimelineFrame.svelte'
   import Button from './ui/Button.svelte'
   import EmptyState from './ui/EmptyState.svelte'
+  import MessageEditForm from './ui/MessageEditForm.svelte'
   import MessageRow from './ui/MessageRow.svelte'
   import Skeleton from './ui/Skeleton.svelte'
   import StatusBanner from './ui/StatusBanner.svelte'
@@ -36,6 +40,9 @@
     replies,
     topics = null,
     reactions = null,
+    messageEdit = null,
+    canDeleteAny = false,
+    dmSendDisabled = false,
     moveChain,
     onannounce,
     channelId,
@@ -59,6 +66,7 @@
     onopenreplies,
     onopenreactors,
     onopenreactionpicker,
+    onrequestdelete,
     onretrytarget,
     ongoToChannelList,
     onrecheckmembership,
@@ -68,6 +76,9 @@
     replies: RepliesAdapter
     topics?: TopicsAdapter | null
     reactions?: ReactionsAdapter | null
+    messageEdit?: MessageEditAdapter | null
+    canDeleteAny?: boolean
+    dmSendDisabled?: boolean
     moveChain?: (channel: string, anchor: string, destination: MoveDestination) => Promise<MoveResult>
     onannounce?: (message: string) => void
     channelId: string
@@ -91,6 +102,7 @@
     onopenreplies?: (message: Message, opener?: HTMLElement | null) => void
     onopenreactors?: (channelId: string, message: Message, emoji: ReactionEmoji, opener?: HTMLElement | null) => void
     onopenreactionpicker?: (channelId: string, message: Message, opener?: HTMLElement | null) => void
+    onrequestdelete?: (channelId: string, message: Message, senderName: string, afterDelete: () => void, opener?: HTMLElement | null) => void
     onretrytarget?: () => void
     ongoToChannelList?: () => void
     onrecheckmembership?: () => void
@@ -100,6 +112,7 @@
   const s = $derived(channel.timeline)
   const rState = $derived(replies.state)
   const tState = $derived(topics ? topics.state : null)
+  const editState = $derived(messageEdit?.writesEnabled ? messageEdit.state : null)
 
   let moveButtonRef = $state<HTMLButtonElement | null>(null)
   let moveDialog = $state<{ open: () => boolean } | null>(null)
@@ -136,7 +149,13 @@
 
   $effect(() => {
     const key = currentKey
-    if (isCurrentAnchor && !rState.moveInvalidated && rState.messages.length > 0) {
+    if (
+      isCurrentAnchor &&
+      !rState.moveInvalidated &&
+      !rState.unavailable &&
+      s.status !== 'unavailable' &&
+      !organizationUnavailable
+    ) {
       retained = {
         key,
         rootId: rState.rootId,
@@ -174,21 +193,28 @@
           (matchedAnchor ? matchedAnchor.topic_id : null) ??
           (retained.key === currentKey ? retained.topicId : null),
   )
+  const useRetainedForUnavailable = $derived(
+    (rState.unavailable || s.status === 'unavailable' || organizationUnavailable) &&
+      retained.key === currentKey,
+  )
   const historyMessages = $derived(
     isMoveInvalidated || (searchReply && !resolvedAnchor)
       ? []
-      : isCurrentAnchor && rState.messages.length > 0
+      : isCurrentAnchor && !useRetainedForUnavailable
         ? rState.messages
-        : retained.key === currentKey
+        : useRetainedForUnavailable
           ? retained.messages
           : [],
   )
-  // The active navigation anchor is retained separately from the bounded history.
-  const visibleMessages = $derived(
-    !isMoveInvalidated && isCurrentAnchor && rState.anchor?.id === anchorMessageId && !historyMessages.some(m => m.id === anchorMessageId)
+  // The active navigation anchor is retained separately from the bounded history, except deleted Replies never show.
+  const visibleMessages = $derived.by(() => {
+    const base = !isMoveInvalidated && isCurrentAnchor && rState.anchor?.id === anchorMessageId &&
+      (!rState.anchor.deleted || rState.anchor.id === effectiveRootId) &&
+      !historyMessages.some(m => m.id === anchorMessageId)
       ? [...historyMessages, rState.anchor].sort((a, b) => a.created_seq - b.created_seq)
-      : historyMessages,
-  )
+      : historyMessages
+    return base.filter(m => !m.deleted || m.id === effectiveRootId)
+  })
   const replyCounts = $derived(replies.counts ?? {})
   const chainMessageIds = $derived(
     new Set([anchorMessageId, effectiveRootId, ...visibleMessages.map((m) => m.id)]),
@@ -225,7 +251,19 @@
     }
   })
 
-  const canSendReply = $derived(!targetUnavailable && isCurrentAnchor)
+  const targetResolution = $derived(
+    !targetUnavailable && isCurrentAnchor && !isMoveInvalidated
+      ? (replies.sendTarget
+          ? replies.sendTarget(anchorMessageId)
+          : {
+              sendTargetId: rState.anchor && !rState.anchor.deleted ? rState.anchor.id : null,
+              noLiveReplyReason: null,
+            })
+      : { sendTargetId: null, noLiveReplyReason: null },
+  )
+  const sendTargetId = $derived(targetResolution.sendTargetId)
+  const noLiveReplyReason = $derived(targetResolution.noLiveReplyReason)
+  const canSendReply = $derived(!targetUnavailable && sendTargetId !== null)
   const currentTopicName = $derived(
     effectiveTopicId
       ? (tState?.topics.find((t) => t.topicId === effectiveTopicId)?.baseline?.summary.name ?? 'トピック')
@@ -312,7 +350,7 @@
   let scrollEl = $state<HTMLElement | null>(null)
   let confirmReplaceId = $state<string | null>(null)
   let activeRowId = $state<string | null>(null)
-  const focusableMessageIds = $derived(visibleMessages.map((m) => m.id))
+  const focusableMessageIds = $derived(visibleMessages.filter((m) => !m.deleted).map((m) => m.id))
   let mountedIds = $state<string[]>([])
   const rovingRowId = $derived(resolveRovingMessageId(focusableMessageIds.filter(id => mountedIds.includes(id)), activeRowId))
 
@@ -461,8 +499,8 @@
   )
 
   async function handleSubmit(): Promise<boolean> {
-    if (!canSendReply) return false
-    return sends.submit(observer => rc.submitObserved(observer, anchorMessageId))
+    if (!canSendReply || !sendTargetId) return false
+    return sends.submit(observer => rc.submitObserved(observer, sendTargetId))
   }
 
 </script>
@@ -556,43 +594,86 @@
         onfocuslost={() => focusTarget(composerRef)}
       >
         {#snippet children(m)}
-          {@const rowReactions = reactions ? reactions.displayReactions(channelId, m) : []}
+          {@const rowReactions = !m.deleted && reactions ? reactions.displayReactions(channelId, m) : []}
           {@const rowAddDisabled = targetUnavailable || (reactionAddDisabled ?? sendDisabled)}
           {@const rowRemoveDisabled = targetUnavailable || (reactionRemoveDisabled ?? archived)}
+          {@const rowEditing = !m.deleted && editState !== null && editState.origin === 'reply' && editState.channelId === channelId && editState.messageId === m.id && editState.conflict?.kind !== 'deleted' && !editState.generationReset}
+          {@const rowCanEdit = canEditMessage({
+            writesEnabled: Boolean(messageEdit?.writesEnabled),
+            message: m,
+            selfId,
+            archived,
+            unavailable: targetUnavailable || Boolean(channel.revoked),
+            dmSendDisabled,
+          })}
+          {@const rowCanDelete = canDeleteMessage({
+            writesEnabled: Boolean(onrequestdelete),
+            message: m,
+            selfId,
+            canDeleteAny,
+            archived,
+            unavailable: targetUnavailable || Boolean(channel.revoked),
+          })}
           <MessageRow
+            deletedPlaceholder={m.deleted}
             searchMatch={searchReply && m.id === anchorMessageId && !m.deleted}
-            senderName={resolveSenderName ? resolveSenderName(m.sender) : undefined}
-            createdAt={m.created_at}
-            body={m.body ?? ''}
-            mentions={m.mentions}
+            senderName={m.deleted ? undefined : (resolveSenderName ? resolveSenderName(m.sender) : undefined)}
+            createdAt={m.deleted ? undefined : m.created_at}
+            editedAt={m.deleted ? null : m.edited_at}
+            body={m.deleted ? '' : (m.body ?? '')}
+            mentions={m.deleted ? [] : m.mentions}
             {resolveMentionName}
             {selfId}
-            replyCount={replyCounts[m.reply_root_id ?? m.id] ?? null}
+            editing={rowEditing}
+            editDraft={rowEditing ? editState!.draft : ''}
+            editBusy={rowEditing ? editState!.busy : false}
+            editError={rowEditing ? editState!.error : null}
+            editConflict={rowEditing ? editState!.conflict : null}
+            editSaveBlocked={rowEditing ? (archived || editState!.archived || editState!.conflictUnresolved || editState!.generationReset) : false}
+            replyCount={m.deleted ? null : (replyCounts[m.reply_root_id ?? m.id] ?? null)}
             reactions={rowReactions}
-            reactionWritesEnabled={Boolean(reactions?.writesEnabled)}
+            reactionWritesEnabled={!m.deleted && Boolean(reactions?.writesEnabled)}
             reactionAddDisabled={rowAddDisabled}
             reactionRemoveDisabled={rowRemoveDisabled}
-            reactionError={reactions ? reactions.errorFor(channelId, m.id) : null}
-            focusable
-            rovingTabindex={rovingRowId === m.id ? 0 : -1}
-            onopenreplies={onopenreplies && !targetUnavailable
+            reactionError={!m.deleted && reactions ? reactions.errorFor(channelId, m.id) : null}
+            focusable={!m.deleted}
+            rovingTabindex={!m.deleted && rovingRowId === m.id ? 0 : -1}
+            onopenreplies={!m.deleted && onopenreplies && !targetUnavailable
               ? (opener) => onopenreplies(m, opener)
               : undefined}
-            onopenreactors={onopenreactors && !targetUnavailable
+            onopenreactors={!m.deleted && onopenreactors && !targetUnavailable
               ? (emoji, opener) => onopenreactors(channelId, m, emoji, opener)
               : undefined}
-            ontogglereaction={reactions?.writesEnabled && (!rowAddDisabled || !rowRemoveDisabled)
+            ontogglereaction={!m.deleted && reactions?.writesEnabled && (!rowAddDisabled || !rowRemoveDisabled)
               ? (emoji) => {
                   const isRemove = rowReactions.some(r => r.emoji === emoji && r.reactedByMe)
                   if (isRemove ? rowRemoveDisabled : rowAddDisabled) return
                   reactions.toggle(channelId, m, emoji)
                 }
               : undefined}
-            onopenreactionpicker={reactions?.writesEnabled && onopenreactionpicker && !rowAddDisabled
+            onopenreactionpicker={!m.deleted && reactions?.writesEnabled && onopenreactionpicker && !rowAddDisabled
               ? (opener) => onopenreactionpicker(channelId, m, opener)
               : undefined}
+            onedit={rowCanEdit && messageEdit
+              ? () => messageEdit.start(channelId, m, 'reply', effectiveRootId)
+              : undefined}
+            oneditinput={rowEditing && messageEdit ? (v) => messageEdit.setDraft(v) : undefined}
+            oneditsave={rowEditing && messageEdit ? () => { if (!archived) void messageEdit.save().catch(console.error) } : undefined}
+            oneditcancel={rowEditing && messageEdit ? () => { messageEdit.cancel() } : undefined}
+            ondelete={rowCanDelete && onrequestdelete
+              ? (opener) => {
+                  const nextId = resolvePostDeleteFocusId(focusableMessageIds, m.id)
+                  const sender = resolveSenderName ? resolveSenderName(m.sender) : ''
+                  onrequestdelete(channelId, m, sender, () => {
+                    void tick().then(() => {
+                      if (nextId && focusableMessageIds.includes(nextId)) void focusMessage(nextId).catch(console.error)
+                      else focusTarget(composerRef)
+                    })
+                  }, opener)
+                }
+              : undefined}
             onrowfocus={() => {
-              activeRowId = m.id
+              if (!m.deleted) activeRowId = m.id
             }}
             onrowkeydown={handleRowKeydown}
           />
@@ -626,8 +707,22 @@
   {/if}
 
   {#snippet composer()}
+    {#if editState && messageEdit && editState.origin === 'reply' && editState.channelId === channelId && editState.originScopeId === effectiveRootId && (editState.conflict?.kind === 'deleted' || editState.generationReset || !visibleMessages.some(m => !m.deleted && m.id === editState.messageId))}
+      <MessageEditForm
+        value={editState.draft}
+        busy={editState.busy}
+        error={editState.error}
+        conflict={editState.conflict}
+        saveBlocked={archived || editState.archived || editState.conflictUnresolved || editState.generationReset}
+        oninput={(v) => messageEdit.setDraft(v)}
+        onsave={() => { if (!archived) void messageEdit.save().catch(console.error) }}
+        oncancel={() => { messageEdit.cancel(); focusTarget(composerRef) }}
+      />
+    {/if}
     {#if archived && !targetUnavailable}
       <StatusBanner message="このチャンネルはアーカイブされています。メッセージを送信できませんが、履歴は引き続き閲覧できます。" />
+    {:else if noLiveReplyReason && !targetUnavailable}
+      <StatusBanner message={noLiveReplyReason} />
     {/if}
     <Composer
       {members}
@@ -636,7 +731,7 @@
       placeholder="返信を入力"
       value={composerState.draft}
       error={composerState.composerError}
-      disabled={targetUnavailable || sendDisabled}
+      disabled={targetUnavailable || sendDisabled || Boolean(noLiveReplyReason)}
       submitDisabled={!canSendReply}
       oninput={(b) => rc.setDraft(b)}
       onsubmit={handleSubmit}

@@ -17,6 +17,7 @@ import {
   type ShortcutIdForScope,
   type ShortcutScope,
 } from './keymap'
+import { messageWritesEnabled as defaultMessageWritesEnabled } from './message-writes'
 
 /** IME composition keyCode used by browsers when an IME processes the key event (`docs/ui.md` §6, §9). */
 export const IME_COMPOSING_KEY_CODE = 229
@@ -132,12 +133,15 @@ export function matchShortcutDefinitions<Id extends string>(
   options: {
     readonly platform?: KeymapPlatform | 'any'
     readonly inNonEmptyText?: boolean
+    readonly messageWritesEnabled?: boolean
   } = {},
 ): Id | null {
   if (event.defaultPrevented || isImeComposing(event)) return null
   const platform = options.platform ?? detectPlatform()
   const inNonEmptyText = options.inNonEmptyText ?? false
+  const messageWritesEnabled = options.messageWritesEnabled ?? defaultMessageWritesEnabled
   for (const def of definitions) {
+    if (def.requiresMessageWrites && !messageWritesEnabled) continue
     if (inNonEmptyText && !def.allowInNonEmptyTextField) continue
     if (def.chords.some((chord) => chordMatches(chord, event, platform))) {
       return def.id
@@ -168,9 +172,14 @@ export function matchShortcutInScope<S extends ShortcutScope>(
   options: {
     readonly platform?: KeymapPlatform | 'any'
     readonly inNonEmptyText?: boolean
+    readonly messageWritesEnabled?: boolean
   } = {},
 ): ShortcutIdForScope<S> | null {
-  return matchShortcutDefinitions(getShortcutsForScope(scope), event, options)
+  return matchShortcutDefinitions(
+    getShortcutsForScope(scope, { messageWritesEnabled: options.messageWritesEnabled }),
+    event,
+    options,
+  )
 }
 
 /**
@@ -192,11 +201,17 @@ export function matchGlobalShortcut(
  * Enforces the row-target rule: acts only when the row itself is the event target,
  * never a control inside it (`docs/ui.md` §9).
  */
-export function matchMessageRowShortcut(event: KeyEventLike): MessageRowShortcutId | null {
+export function matchMessageRowShortcut(
+  event: KeyEventLike,
+  options: { readonly messageWritesEnabled?: boolean } = {},
+): MessageRowShortcutId | null {
   if (event.target !== undefined && event.currentTarget !== undefined && event.target !== event.currentTarget) {
     return null
   }
-  return matchShortcutInScope('message-row', event, { platform: 'other' })
+  return matchShortcutInScope('message-row', event, {
+    platform: 'other',
+    messageWritesEnabled: options.messageWritesEnabled,
+  })
 }
 
 /** Matches Composer shortcuts (`Enter`, `Shift+Enter`, and `↑` when the Composer is empty). */

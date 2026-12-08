@@ -14,6 +14,7 @@ import type { ListMessagesQuery, Message, MessagePage, ReactionResponse, Result,
 import { connectRealtime, type Connection, type RealtimeHandlers } from './realtime'
 import { createCore, inputMessages } from '#sync-core'
 import { accessOutcome, syncDelay } from './core-wasm'
+import { clearMessageFormatCache } from './message-format'
 import { messageBodyError, topicNameError } from './message-rules'
 import { createSendObservers, type SendObserver, type SubmitReceipt } from './send-observers'
 import type { SyncCore } from './protocol-types'
@@ -163,8 +164,17 @@ export function createSync(options: SyncOptions) {
       })
     }
     const previousRequest = input.type === 'history_failed' ? core.request(input.request) : undefined
+    let learnsDeletion = false
+    const incomingForDeletion = input.type === 'settle_history' ? input.messages : inputMessages(input)
+    for (const m of incomingForDeletion) {
+      if (m.deleted && !core.messageKnownDeleted(m.channel_id, m.id)) {
+        learnsDeletion = true
+        break
+      }
+    }
     const result = core.step(input)
     state = core.get()
+    if (learnsDeletion) clearMessageFormatCache()
     if (input.type === 'session_start' || input.type === 'session_replaced' || input.type === 'stop') {
       for (const channel of Object.keys(previous.channels)) channelAccess.setUnavailable(channel, false)
     }
@@ -197,6 +207,7 @@ export function createSync(options: SyncOptions) {
     const extraChanged = new Set<string>()
     let notifyChangedComposers: (() => void) | undefined
     if (input.type === 'session_start' || input.type === 'session_replaced' || input.type === 'stop') {
+      clearMessageFormatCache()
       for (const channel of olderErrors) extraChanged.add(channel)
       olderErrors.clear()
       pendingTopics.clear()
@@ -241,12 +252,12 @@ export function createSync(options: SyncOptions) {
       let mutations: Set<string> | undefined
       if (input.type === 'history_result' || input.type === 'settle_history') {
         for (const records of result.records.values()) for (const message of records) if (message.deleted) {
-          (mutations ??= new Set()).add(message.id)
+          ;(mutations ??= new Set()).add(message.id)
         }
       } else {
         const events = input.type === 'event' ? [input.event] : input.type === 'events_result' ? input.page.events : []
         for (const event of events) if (event.type === 'message' && 'message' in event && (event.kind !== 'create' || event.message.deleted)) {
-          (mutations ??= new Set()).add(event.message.id)
+          ;(mutations ??= new Set()).add(event.message.id)
         }
       }
       listeners.forEach(l => l(result.changedChannels, result.records, result.moves, result.reactionUpdates, mutations))
@@ -697,6 +708,7 @@ export function createSync(options: SyncOptions) {
       return dispatchObservation({ type: 'history_generation', generation }) !== 'reset'
     },
     reactionBaselineStale,
+    messageKnownDeleted: (channel: string, messageId: string) => core.messageKnownDeleted(channel, messageId),
     applyReactionAck: (channel: string, response: ReactionResponse, issue: number, subscription: number) =>
       channelAccess.isRevoked(channel) ? Promise.resolve() : dispatch({ type: 'reaction_ack', channel, response, issue, subscription }),
     settleHistory,

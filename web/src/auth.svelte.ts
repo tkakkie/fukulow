@@ -20,6 +20,8 @@ import { initCore } from '#sync-core'
 import { dmsAdapter, type DmsAdapter } from './dms.svelte'
 import { createMembers, watchMemberAccess, type MemberListAccess } from './members'
 import { membersAdapter } from './members.svelte'
+import { messageDeleteAdapter, type MessageDeleteAdapter } from './message-delete.svelte'
+import { messageEditAdapter, type MessageEditAdapter } from './message-edit.svelte'
 import { clearMessageFormatCache } from './message-format'
 import { syncAdapter, type SyncAdapter } from './sync.svelte'
 import { reactionsAdapter, reactorListAdapter, type ReactionsAdapter, type ReactorListAdapter } from './reactions.svelte'
@@ -46,6 +48,8 @@ export type SessionModel = {
   replies?(id: string): RepliesAdapter
   reactions?: ReactionsAdapter
   reactorList?: ReactorListAdapter
+  messageEdit?: MessageEditAdapter
+  messageDelete?: MessageDeleteAdapter
   moveChain?(channel: string, anchor: string, destination: MoveDestination): Promise<MoveResult>
   unread?(id: string): UnreadAdapter
   channelMembers?(id: string): ReturnType<typeof createChannelMembers>
@@ -108,6 +112,8 @@ const defaults: AuthDeps = {
       moveChain: session.moveChain,
       reactions: reactionsAdapter(session.reactions),
       reactorList: reactorListAdapter(session.reactorList),
+      messageEdit: messageEditAdapter(session.messageEdit),
+      messageDelete: messageDeleteAdapter(session.messageDelete),
       unread(id: string) {
         let adapter = unreadAdapters.get(id)
         if (!adapter) unreadAdapters.set(id, (adapter = unreadAdapter(session.unread, id)))

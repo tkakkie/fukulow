@@ -344,6 +344,42 @@ export type MoveChainResponse = components['schemas']['MoveChainResponse']
 export const moveChain = (organizationId: string, channelId: string, anchor: string, body: MoveChainRequest, f: typeof fetch = fetch) =>
   call<MoveChainResponse>(f, `${channelPath(organizationId, channelId)}/messages/${encodeURIComponent(anchor)}/move`, json(body), true, 200)
 
+export type EditMessageRequest = components['schemas']['EditMessageRequest']
+export type DeleteMessageRequest = components['schemas']['DeleteMessageRequest']
+export type MessageMutationResponse = components['schemas']['MessageMutationResponse']
+
+export const editMessage = (
+  organizationId: string,
+  channelId: string,
+  messageId: string,
+  body: EditMessageRequest,
+  f: typeof fetch = fetch,
+  signal?: AbortSignal,
+) =>
+  call<MessageMutationResponse>(
+    f,
+    `${channelPath(organizationId, channelId)}/messages/${encodeURIComponent(messageId)}/edit`,
+    { ...json(body), ...(signal ? { signal } : {}) },
+    true,
+    200,
+  )
+
+export const deleteMessage = (
+  organizationId: string,
+  channelId: string,
+  messageId: string,
+  body: DeleteMessageRequest,
+  f: typeof fetch = fetch,
+  signal?: AbortSignal,
+) =>
+  call<MessageMutationResponse>(
+    f,
+    `${channelPath(organizationId, channelId)}/messages/${encodeURIComponent(messageId)}/delete`,
+    { ...json(body), ...(signal ? { signal } : {}) },
+    true,
+    200,
+  )
+
 export type ChannelMember = components['schemas']['ChannelMember']
 export type ChannelMemberList = components['schemas']['ChannelMemberList']
 export type ChangeChannelManagerRequest = components['schemas']['ChangeChannelManagerRequest']

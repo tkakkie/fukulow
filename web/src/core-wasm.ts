@@ -143,6 +143,7 @@ export function createCore(selfId: string): SyncCore {
     hasPending: () => core.hasPending(),
     historyIssue: () => core.historyIssue(),
     reactionBaselineStale: (channel, observedSeq) => core.reactionBaselineStale(coreId(channel), observedSeq),
+    messageKnownDeleted: (channel, messageId) => core.messageKnownDeleted(coreId(channel), coreId(messageId)),
     subscribeIssued: (connection, channel, id) => core.subscribeIssued(connection, coreId(channel), id),
     step(input: Input): CoreResult {
       const incomingBodies: string[] = []

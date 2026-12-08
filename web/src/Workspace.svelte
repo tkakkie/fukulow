@@ -56,9 +56,12 @@
     resolveMobileLevel,
   } from './workspace-routing'
   import Button from './ui/Button.svelte'
+  import DeleteMessageDialog from './ui/DeleteMessageDialog.svelte'
+  import Dialog from './ui/Dialog.svelte'
   import Panel from './ui/Panel.svelte'
   import ReactionPickerDialog from './ui/ReactionPickerDialog.svelte'
   import ReactorListDialog from './ui/ReactorListDialog.svelte'
+  import { canDeleteAnyMessage } from './message-permissions'
 
   // The session's controllers outlive this component: unmounting it never closes the connection.
   let {
@@ -218,6 +221,15 @@
       : '',
   )
   const organizationUnavailable = $derived(session.sync.unavailable)
+  const canDeleteAny = $derived(
+    canDeleteAnyMessage({
+      channel: selected,
+      role: organization?.member.role,
+      archived: selectedArchived,
+      archiveStatePending,
+      unavailable: organizationUnavailable || currentTimeline?.status === 'unavailable' || Boolean(currentChannel?.revoked),
+    }),
+  )
   const otherOrg = $derived(organizations.find((o) => o.organization_id !== currentOrganizationId))
 
   const announcements = workspaceAnnouncementsAdapter({ onAnnounce: msg => onannounce?.(msg) })
@@ -273,11 +285,44 @@
     reactionPickerTarget = { channelId, messageId: message.id }
   }
 
+  let pendingDeleteAfter = $state<(() => void) | null>(null)
+  const deleteDialogState = $derived(session.messageDelete?.writesEnabled ? session.messageDelete.state : null)
+  const pendingEditSwitch = $derived(session.messageEdit?.writesEnabled ? session.messageEdit.pendingSwitch : null)
+
+  function handleRequestDelete(
+    channelId: string,
+    message: Message,
+    sender: string,
+    afterDelete: () => void,
+  ) {
+    if (!session.messageDelete?.writesEnabled) return
+    pendingDeleteAfter = afterDelete
+    session.messageDelete.open(channelId, message, sender)
+  }
+
+  async function handleConfirmDelete() {
+    if (!session.messageDelete?.writesEnabled || selectedArchived) return
+    const after = pendingDeleteAfter
+    const res = await session.messageDelete.confirm()
+    if (res.ok) {
+      pendingDeleteAfter = null
+      after?.()
+    }
+  }
+
+  function handleCancelDelete() {
+    if (session.messageDelete?.cancel()) {
+      pendingDeleteAfter = null
+    }
+  }
+
   $effect(() => {
     void selectedChannelId
     void organizationUnavailable
     session.reactorList?.close()
     reactionPickerTarget = null
+    session.messageEdit?.onNavigate(selectedChannelId)
+    session.messageDelete?.onNavigate(selectedChannelId)
   })
 
   $effect(() => {
@@ -1115,6 +1160,9 @@
       {currentReplies}
       {currentUnread}
       reactions={session.reactions ?? null}
+      messageEdit={session.messageEdit ?? null}
+      {canDeleteAny}
+      {dmSendDisabled}
       activeTopicId={route?.topicId ?? null}
       {resolvedTopicName}
       topicStatus={session.navigationTargets?.state.topic.status ?? 'idle'}
@@ -1163,6 +1211,7 @@
       onopenreplies={handleOpenReplies}
       onopenreactors={session.reactorList ? handleOpenReactors : undefined}
       onopenreactionpicker={session.reactions?.writesEnabled ? handleOpenReactionPicker : undefined}
+      onrequestdelete={session.messageDelete?.writesEnabled ? handleRequestDelete : undefined}
       onretrytopicmeta={() => {
         if (route) void session.navigationTargets?.load(route, true)
       }}
@@ -1199,6 +1248,9 @@
           {currentReplies}
           {currentUnread}
           reactions={session.reactions ?? null}
+          messageEdit={session.messageEdit ?? null}
+          {canDeleteAny}
+          {dmSendDisabled}
           {channelMemberModel}
           moveChain={session.moveChain}
           activeTopicId={route?.topicId ?? null}
@@ -1225,6 +1277,7 @@
           onopenreplies={handleOpenReplies}
           onopenreactors={session.reactorList ? handleOpenReactors : undefined}
           onopenreactionpicker={session.reactions?.writesEnabled ? handleOpenReactionPicker : undefined}
+          onrequestdelete={session.messageDelete?.writesEnabled ? handleRequestDelete : undefined}
           onretrytarget={() => {
             if (searchReply) void session.searchAnchor?.retry()
             else if (route) void session.navigationTargets?.load(route, true)
@@ -1257,6 +1310,7 @@
   <ShortcutListDialog
     open={shortcutListOpen}
     platform={keymapPlatform}
+    messageWritesEnabled={Boolean(session.messageEdit?.writesEnabled || session.messageDelete?.writesEnabled)}
     returnFocusFallback={mainComposerRef}
     onclose={() => { shortcutListOpen = false }}
   />
@@ -1290,6 +1344,34 @@
         }
       }}
       onclose={() => { reactionPickerTarget = null }}
+    />
+  {/if}
+  {#if session.messageDelete?.writesEnabled}
+    <DeleteMessageDialog
+      open={Boolean(deleteDialogState)}
+      busy={deleteDialogState?.busy ?? false}
+      senderName={deleteDialogState?.senderName ?? ''}
+      body={deleteDialogState?.body ?? ''}
+      error={deleteDialogState?.error ?? null}
+      versionConflict={deleteDialogState?.versionConflict ?? false}
+      conflictUnresolved={deleteDialogState?.conflictUnresolved ?? false}
+      alreadyDeleted={deleteDialogState?.alreadyDeleted ?? false}
+      archived={Boolean(deleteDialogState?.archived) || selectedArchived}
+      returnFocusFallback={mainComposerRef}
+      onconfirm={() => void handleConfirmDelete().catch(console.error)}
+      oncancel={handleCancelDelete}
+    />
+  {/if}
+  {#if session.messageEdit?.writesEnabled}
+    <Dialog
+      open={Boolean(pendingEditSwitch)}
+      title="編集中の内容を破棄しますか？"
+      description="別のメッセージの編集を始めると、現在入力中の編集内容は失われます。"
+      cancelLabel="キャンセル"
+      confirmLabel="破棄して切り替え"
+      returnFocusFallback={mainComposerRef}
+      onconfirm={() => { session.messageEdit?.confirmSwitch() }}
+      oncancel={() => { session.messageEdit?.cancelSwitch() }}
     />
   {/if}
 </div>
