@@ -14,6 +14,7 @@ import {
 import {
   checkMutationValidity,
   DEFAULT_MUTATION_TIMEOUT_MS,
+  isMutationTargetDeleted,
   isStaleMutationResponse,
   mutationHistoryObservation,
   type FetchCurrentMessageApi,
@@ -183,7 +184,9 @@ export function createMessageDelete(sync: MessageMutationSync, options: MessageD
           changed = true
         }
         const current = resolveCurrentMessage(active.channelId, active.messageId)
-        if (current?.deleted && markAlreadyDeleted(active)) changed = true
+        if (isMutationTargetDeleted(sync, active.channelId, active.messageId, current) && markAlreadyDeleted(active)) {
+          changed = true
+        }
         if (changed) notify()
         return
       }
@@ -200,7 +203,11 @@ export function createMessageDelete(sync: MessageMutationSync, options: MessageD
       changed = true
     }
     const current = resolveCurrentMessage(active.channelId, active.messageId)
-    if (current && applyLiveMessageUpdate(current)) changed = true
+    if (isMutationTargetDeleted(sync, active.channelId, active.messageId, current)) {
+      if (markAlreadyDeleted(active)) changed = true
+    } else if (current && applyLiveMessageUpdate(current)) {
+      changed = true
+    }
     if (changed) notify()
   }
 
@@ -397,7 +404,7 @@ export function createMessageDelete(sync: MessageMutationSync, options: MessageD
 
     if (result.kind === 'http' && result.status === 409 && result.error === 'version_conflict') {
       const latest = resolveCurrentMessage(channelId, messageId)
-      if (latest?.deleted) {
+      if (isMutationTargetDeleted(sync, channelId, messageId, latest)) {
         active.busy = false
         markAlreadyDeleted(active)
         notify()
@@ -448,7 +455,10 @@ export function createMessageDelete(sync: MessageMutationSync, options: MessageD
           return { ok: false }
         }
         if (!active.alreadyDeleted) {
-          if (fetched.ok) {
+          const latest = resolveCurrentMessage(channelId, messageId)
+          if (isMutationTargetDeleted(sync, channelId, messageId, latest)) {
+            markAlreadyDeleted(active)
+          } else if (fetched.ok) {
             if (fetched.data.deleted) {
               markAlreadyDeleted(active)
             } else if (fetched.data.version > active.expectedVersion) {

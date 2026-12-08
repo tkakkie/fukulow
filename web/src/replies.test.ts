@@ -761,3 +761,88 @@ it('cancels an armed read deadline when dismiss closes the Reply panel', async (
     vi.useRealTimers()
   }
 })
+
+it('refreshes at most once per read operation on repeated page-2 or page-3+ snapshot_expired, resets on manual retry, and succeeds after one expiry', async () => {
+  const gen = root().history_generation
+  const pageData = (afterSeq: number, asOfSeq: number) => {
+    if (afterSeq === 0) return ok(replyPage({ history_generation: gen, as_of_seq: asOfSeq, observed_seq: asOfSeq, root_id: root().id, messages: [root()], has_more: true }))
+    if (afterSeq === 1) return ok(replyPage({ history_generation: gen, as_of_seq: asOfSeq, observed_seq: asOfSeq, root_id: root().id, messages: [reply(2)], has_more: true }))
+    return ok(replyPage({ history_generation: gen, as_of_seq: asOfSeq, observed_seq: asOfSeq, root_id: root().id, messages: [reply(3)], has_more: false }))
+  }
+
+  // Case 1: page 2 expires every time -> exactly 1 auto-refresh (4 calls: p1, p2-exp, p1, p2-exp), then error; manual retry gets fresh 1-refresh budget
+  {
+    const c = replyClient(); await c.boot()
+    try {
+      let calls = 0
+      c.listReplyChain.mockImplementation(async (...args: unknown[]) => {
+        const q = args[2] as { after_seq?: number; as_of_seq?: number } | undefined
+        calls++
+        if (calls > 20) return { ok: false, kind: 'network' }
+        if ((q?.after_seq ?? 0) === 1 && q?.as_of_seq !== undefined) {
+          return { ok: false, kind: 'http', status: 409, error: 'snapshot_expired' }
+        }
+        return pageData(q?.after_seq ?? 0, 10 + calls)
+      })
+      await c.replies.open('A', root())
+      await c.replies.loadLatest('A')
+      expect(calls).toBe(4)
+      expect(c.replies.get('A').error).toBe(true)
+
+      // Manual retry gets a fresh budget of 1 automatic refresh: p2-exp -> p1 -> p2-exp (+3 calls = 7)
+      await c.replies.loadLatest('A')
+      expect(calls).toBe(7)
+      expect(c.replies.get('A').error).toBe(true)
+    } finally { await c.sync.close() }
+  }
+
+  // Case 2: page 3 expires every time -> successful page 2 must NOT reset budget (6 calls: p1, p2, p3-exp, p1, p2, p3-exp), then error; manual retry succeeds when server stops expiring
+  {
+    const c = replyClient(); await c.boot()
+    try {
+      let calls = 0
+      let expirePage3 = true
+      c.listReplyChain.mockImplementation(async (...args: unknown[]) => {
+        const q = args[2] as { after_seq?: number; as_of_seq?: number } | undefined
+        calls++
+        if (calls > 20) return { ok: false, kind: 'network' }
+        if ((q?.after_seq ?? 0) === 2 && q?.as_of_seq !== undefined && expirePage3) {
+          return { ok: false, kind: 'http', status: 409, error: 'snapshot_expired' }
+        }
+        return pageData(q?.after_seq ?? 0, 20 + calls)
+      })
+      await c.replies.open('A', root())
+      await c.replies.loadLatest('A')
+      expect(calls).toBe(6)
+      expect(c.replies.get('A').error).toBe(true)
+
+      expirePage3 = false
+      await c.replies.loadLatest('A')
+      expect(c.replies.get('A').error).toBe(false)
+      expect(c.replies.get('A').messages.map(m => m.id)).toEqual(['id1', 'id2', 'id3'])
+    } finally { await c.sync.close() }
+  }
+
+  // Case 3: one expiry on page 3, then success on refresh
+  {
+    const c = replyClient(); await c.boot()
+    try {
+      let calls = 0
+      let expiredOnce = false
+      c.listReplyChain.mockImplementation(async (...args: unknown[]) => {
+        const q = args[2] as { after_seq?: number; as_of_seq?: number } | undefined
+        calls++
+        if ((q?.after_seq ?? 0) === 2 && q?.as_of_seq !== undefined && !expiredOnce) {
+          expiredOnce = true
+          return { ok: false, kind: 'http', status: 409, error: 'snapshot_expired' }
+        }
+        return pageData(q?.after_seq ?? 0, 30 + calls)
+      })
+      await c.replies.open('A', root())
+      await c.replies.loadLatest('A')
+      expect(calls).toBe(6)
+      expect(c.replies.get('A').error).toBe(false)
+      expect(c.replies.get('A').messages.map(m => m.id)).toEqual(['id1', 'id2', 'id3'])
+    } finally { await c.sync.close() }
+  }
+})

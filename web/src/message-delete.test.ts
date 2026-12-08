@@ -468,4 +468,79 @@ describe('createMessageDelete (#287)', () => {
     expect(ctrl.get()?.body).toBe('')
     expect(ctrl.get()?.senderName).toBe('')
   })
+
+  it('clears preview body for a projection-only Reply known deleted by sync in non-archived, archived, and conflict-read paths', async () => {
+    const replyMsg = makeMessage({ id: 'r1', version: 1, body: 'secret reply', created_seq: 10, reply_to: 'root1', reply_root_id: 'root1' })
+
+    // Case 1: non-archived reconciliation when resolver no longer finds the Reply
+    let knownDeleted = false
+    const { sync, emitMessage } = makeSync([])
+    sync.messageKnownDeleted = (_ch, id) => id === 'r1' && knownDeleted
+    const api = vi.fn<MessageDeleteApi>()
+    const ctrl = createMessageDelete(sync, {
+      api,
+      writesEnabled: true,
+      resolveMessage: () => (knownDeleted ? undefined : replyMsg),
+    })
+    ctrl.open('c1', replyMsg, 'Alice')
+
+    knownDeleted = true
+    emitMessage(makeMessage({ id: 'unrelated', version: 1 }))
+    expect(ctrl.get()?.alreadyDeleted).toBe(true)
+    expect(ctrl.get()?.body).toBe('')
+    expect(ctrl.get()?.senderName).toBe('')
+    expect(await ctrl.confirm()).toEqual({ ok: false })
+    expect(api).not.toHaveBeenCalled()
+
+    // Case 2: archived branch reconciliation when resolver no longer finds the Reply
+    let knownDeleted2 = false
+    let archived = false
+    const channelListeners = new Set<() => void>()
+    const { sync: sync2, emitMessage: emit2 } = makeSync([])
+    sync2.messageKnownDeleted = (_ch, id) => id === 'r1' && knownDeleted2
+    const ctrl2 = createMessageDelete(sync2, {
+      api: vi.fn<MessageDeleteApi>(),
+      writesEnabled: true,
+      isChannelArchived: () => archived,
+      subscribeChannels: (l) => { channelListeners.add(l); return () => channelListeners.delete(l) },
+      resolveMessage: () => (knownDeleted2 ? undefined : replyMsg),
+    })
+    ctrl2.open('c1', replyMsg, 'Alice')
+    archived = true
+    channelListeners.forEach(l => l())
+    expect(ctrl2.get()?.archived).toBe(true)
+
+    knownDeleted2 = true
+    emit2(makeMessage({ id: 'unrelated', version: 1 }))
+    expect(ctrl2.get()?.alreadyDeleted).toBe(true)
+    expect(ctrl2.get()?.body).toBe('')
+    expect(ctrl2.get()?.senderName).toBe('')
+
+    // Case 3: conflict read completes with stale live v2 after sync marks r1 deleted
+    let knownDeleted3 = false
+    const { sync: sync3 } = makeSync([])
+    sync3.messageKnownDeleted = (_ch, id) => id === 'r1' && knownDeleted3
+    let resolveFetch!: (r: Result<Message>) => void
+    const fetchMessage = vi.fn(() => new Promise<Result<Message>>(r => { resolveFetch = r }))
+    const api3 = vi.fn<MessageDeleteApi>()
+      .mockResolvedValueOnce({ ok: false, kind: 'http', status: 409, error: 'version_conflict' })
+    const ctrl3 = createMessageDelete(sync3, {
+      api: api3,
+      fetchMessage,
+      writesEnabled: true,
+      resolveMessage: () => (knownDeleted3 ? undefined : replyMsg),
+    })
+    ctrl3.open('c1', replyMsg, 'Alice')
+
+    const pending = ctrl3.confirm()
+    await vi.waitFor(() => expect(fetchMessage).toHaveBeenCalledTimes(1))
+    knownDeleted3 = true
+    resolveFetch({ ok: true, data: makeMessage({ id: 'r1', version: 2, body: 'stale v2', created_seq: 10, reply_to: 'root1', reply_root_id: 'root1' }) })
+    expect(await pending).toEqual({ ok: false })
+    expect(ctrl3.get()?.alreadyDeleted).toBe(true)
+    expect(ctrl3.get()?.body).toBe('')
+    expect(ctrl3.get()?.senderName).toBe('')
+    expect(await ctrl3.confirm()).toEqual({ ok: false })
+    expect(api3).toHaveBeenCalledTimes(1)
+  })
 })

@@ -16,6 +16,7 @@ import {
 import {
   checkMutationValidity,
   DEFAULT_MUTATION_TIMEOUT_MS,
+  isMutationTargetDeleted,
   isStaleMutationResponse,
   mutationHistoryObservation,
   type FetchCurrentMessageApi,
@@ -224,7 +225,7 @@ export function createMessageEdit(sync: MessageMutationSync, options: MessageEdi
       }
       if (invalid === 'history_reset') {
         clearOperation(active)
-        if (pendingSwitch !== null) {
+        if (pendingSwitch !== null && pendingSwitch.historyEpoch !== sync.get().historyEpoch) {
           pendingSwitch = null
           changed = true
         }
@@ -260,7 +261,10 @@ export function createMessageEdit(sync: MessageMutationSync, options: MessageEdi
           changed = true
         }
         const current = resolveCurrentMessage(active.channelId, active.messageId)
-        if (current?.deleted && markDeleted(active, current.version)) changed = true
+        if (isMutationTargetDeleted(sync, active.channelId, active.messageId, current)) {
+          const version = Math.max(active.baseVersion, active.conflict?.currentVersion ?? 0, current?.version ?? 0)
+          if (markDeleted(active, version)) changed = true
+        }
         if (changed) notify()
         return
       }
@@ -285,7 +289,12 @@ export function createMessageEdit(sync: MessageMutationSync, options: MessageEdi
       changed = true
     }
     const current = resolveCurrentMessage(active.channelId, active.messageId)
-    if (current && applyLiveMessageUpdate(current)) changed = true
+    if (isMutationTargetDeleted(sync, active.channelId, active.messageId, current)) {
+      const version = Math.max(active.baseVersion, active.conflict?.currentVersion ?? 0, current?.version ?? 0)
+      if (markDeleted(active, version)) changed = true
+    } else if (current && applyLiveMessageUpdate(current)) {
+      changed = true
+    }
     if (changed) notify()
   }
 
@@ -600,9 +609,10 @@ export function createMessageEdit(sync: MessageMutationSync, options: MessageEdi
 
     if (result.kind === 'http' && result.status === 409 && result.error === 'version_conflict') {
       const latest = resolveCurrentMessage(channelId, messageId)
-      if (latest?.deleted) {
+      if (isMutationTargetDeleted(sync, channelId, messageId, latest)) {
         active.busy = false
-        markDeleted(active, latest.version)
+        const version = Math.max(expectedVersion, active.baseVersion, active.conflict?.currentVersion ?? 0, latest?.version ?? 0)
+        markDeleted(active, version)
         notify()
         return false
       }
@@ -648,28 +658,39 @@ export function createMessageEdit(sync: MessageMutationSync, options: MessageEdi
           return false
         }
         if (active.conflict?.kind !== 'deleted') {
-          const observedVersion = active.conflict
-            ? Math.max(active.baseVersion, active.conflict.currentVersion)
-            : active.baseVersion
-          if (fetched.ok) {
-            if (fetched.data.deleted) {
-              markDeleted(active, fetched.data.version)
-            } else if (fetched.data.version > observedVersion) {
-              active.conflict = {
-                kind: 'updated',
-                currentBody: fetched.data.body ?? '',
-                currentVersion: fetched.data.version,
-              }
-              active.conflictUnresolved = false
-              active.error = editErrorMessage(result)
-              if (active.operationExpectedVersion !== fetched.data.version) {
-                clearOperation(active)
+          const latest = resolveCurrentMessage(channelId, messageId)
+          if (isMutationTargetDeleted(sync, channelId, messageId, latest)) {
+            const version = Math.max(
+              active.baseVersion,
+              active.conflict?.currentVersion ?? 0,
+              latest?.version ?? 0,
+              fetched.ok ? fetched.data.version : 0,
+            )
+            markDeleted(active, version)
+          } else {
+            const observedVersion = active.conflict
+              ? Math.max(active.baseVersion, active.conflict.currentVersion)
+              : active.baseVersion
+            if (fetched.ok) {
+              if (fetched.data.deleted) {
+                markDeleted(active, fetched.data.version)
+              } else if (fetched.data.version > observedVersion) {
+                active.conflict = {
+                  kind: 'updated',
+                  currentBody: fetched.data.body ?? '',
+                  currentVersion: fetched.data.version,
+                }
+                active.conflictUnresolved = false
+                active.error = editErrorMessage(result)
+                if (active.operationExpectedVersion !== fetched.data.version) {
+                  clearOperation(active)
+                }
+              } else if (active.conflictUnresolved) {
+                active.error = MESSAGE_CONFLICT_FETCH_FAILED
               }
             } else if (active.conflictUnresolved) {
               active.error = MESSAGE_CONFLICT_FETCH_FAILED
             }
-          } else if (active.conflictUnresolved) {
-            active.error = MESSAGE_CONFLICT_FETCH_FAILED
           }
         }
         notify()

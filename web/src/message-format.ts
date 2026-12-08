@@ -73,11 +73,6 @@ export function clearMessageFormatCache(): void {
   tokenCache.clear()
 }
 
-export function evictMessageFormatCache(body: string, mentions?: Message['mentions']): void {
-  const { key } = buildAcceptedSet(mentions, false)
-  tokenCache.delete(`${key}\0${body}`)
-}
-
 function buildAcceptedSet(
   mentions: Message['mentions'] | undefined,
   pending = false,

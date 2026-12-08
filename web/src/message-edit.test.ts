@@ -623,4 +623,107 @@ describe('createMessageEdit (#287)', () => {
     expect(ctrl.get()?.origin).toBe('reply')
     expect(ctrl.get()?.originScopeId).toBe('r1')
   })
+
+  it('treats a projection-only Reply known deleted by sync as deleted in reconciliation and after a conflict read', async () => {
+    const replyMsg = makeMessage({ id: 'r1', version: 1, body: 'projection reply', created_seq: 10, reply_to: 'root1', reply_root_id: 'root1' })
+
+    // Case 1: non-archived reconciliation when resolver no longer finds the Reply
+    let knownDeleted = false
+    const { sync, emitMessage } = makeSync([])
+    sync.messageKnownDeleted = (_ch, id) => id === 'r1' && knownDeleted
+    const api = vi.fn<MessageEditApi>()
+    const ctrl = createMessageEdit(sync, {
+      api,
+      writesEnabled: true,
+      resolveMessage: () => (knownDeleted ? undefined : replyMsg),
+    })
+    ctrl.start('c1', replyMsg, 'reply', 'root1')
+    ctrl.setDraft('my reply draft')
+
+    knownDeleted = true
+    emitMessage(makeMessage({ id: 'unrelated', version: 1 }))
+    expect(ctrl.get()?.conflict?.kind).toBe('deleted')
+    expect(ctrl.get()?.baseBody).toBe('')
+    expect(ctrl.get()?.draft).toBe('my reply draft')
+    expect(await ctrl.save()).toBe(false)
+    expect(api).not.toHaveBeenCalled()
+
+    // Case 2: archived branch reconciliation when resolver no longer finds the Reply
+    let knownDeleted2 = false
+    let archived = false
+    const channelListeners = new Set<() => void>()
+    const { sync: sync2, emitMessage: emit2 } = makeSync([])
+    sync2.messageKnownDeleted = (_ch, id) => id === 'r1' && knownDeleted2
+    const ctrl2 = createMessageEdit(sync2, {
+      api: vi.fn<MessageEditApi>(),
+      writesEnabled: true,
+      isChannelArchived: () => archived,
+      subscribeChannels: (l) => { channelListeners.add(l); return () => channelListeners.delete(l) },
+      resolveMessage: () => (knownDeleted2 ? undefined : replyMsg),
+    })
+    ctrl2.start('c1', replyMsg, 'reply', 'root1')
+    ctrl2.setDraft('archived reply draft')
+    archived = true
+    channelListeners.forEach(l => l())
+    expect(ctrl2.get()?.archived).toBe(true)
+
+    knownDeleted2 = true
+    emit2(makeMessage({ id: 'unrelated', version: 1 }))
+    expect(ctrl2.get()?.conflict?.kind).toBe('deleted')
+    expect(ctrl2.get()?.baseBody).toBe('')
+    expect(ctrl2.get()?.draft).toBe('archived reply draft')
+
+    // Case 3: conflict read completes with stale live v2 after sync marks r1 deleted (without sync notification)
+    let knownDeleted3 = false
+    const { sync: sync3 } = makeSync([])
+    sync3.messageKnownDeleted = (_ch, id) => id === 'r1' && knownDeleted3
+    let resolveFetch!: (r: Result<Message>) => void
+    const fetchMessage = vi.fn(() => new Promise<Result<Message>>(r => { resolveFetch = r }))
+    const api3 = vi.fn<MessageEditApi>()
+      .mockResolvedValueOnce({ ok: false, kind: 'http', status: 409, error: 'version_conflict' })
+    const ctrl3 = createMessageEdit(sync3, {
+      api: api3,
+      fetchMessage,
+      writesEnabled: true,
+      resolveMessage: () => (knownDeleted3 ? undefined : replyMsg),
+    })
+    ctrl3.start('c1', replyMsg, 'reply', 'root1')
+    ctrl3.setDraft('conflict reply draft')
+
+    const pending = ctrl3.save()
+    await vi.waitFor(() => expect(fetchMessage).toHaveBeenCalledTimes(1))
+    knownDeleted3 = true
+    resolveFetch({ ok: true, data: makeMessage({ id: 'r1', version: 2, body: 'stale v2', created_seq: 10, reply_to: 'root1', reply_root_id: 'root1' }) })
+    expect(await pending).toBe(false)
+    expect(ctrl3.get()?.conflict?.kind).toBe('deleted')
+    expect(ctrl3.get()?.conflict?.currentBody).toBeNull()
+    expect(ctrl3.get()?.draft).toBe('conflict reply draft')
+    expect(await ctrl3.save()).toBe(false)
+    expect(api3).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps a current-epoch queued edit switch across sync updates while an older-epoch dirty draft stays open', () => {
+    const { sync, bumpEpoch, emitMessage } = makeSync([
+      makeMessage({ id: 'm1', version: 1, body: 'first' }),
+      makeMessage({ id: 'm2', version: 1, body: 'second' }),
+    ])
+    const ctrl = createMessageEdit(sync, { api: vi.fn<MessageEditApi>(), writesEnabled: true })
+    ctrl.start('c1', makeMessage({ id: 'm1', version: 1, body: 'first' }))
+    ctrl.setDraft('dirty first')
+
+    // History resets to epoch 2; old dirty draft stays open
+    bumpEpoch()
+    expect(ctrl.get()?.generationReset).toBe(true)
+
+    // User starts editing m2 in epoch 2 -> queued switch in epoch 2
+    expect(ctrl.start('c1', makeMessage({ id: 'm2', version: 1, body: 'second' }))).toBe('confirm')
+    expect(ctrl.getPendingSwitch()?.message.id).toBe('m2')
+
+    // Ordinary sync update in epoch 2 must NOT cancel the current-epoch queued switch
+    emitMessage(makeMessage({ id: 'm2', version: 1, body: 'second' }))
+    expect(ctrl.getPendingSwitch()?.message.id).toBe('m2')
+    expect(ctrl.confirmSwitch()).toBe(true)
+    expect(ctrl.get()?.messageId).toBe('m2')
+    expect(ctrl.get()?.generationReset).toBe(false)
+  })
 })

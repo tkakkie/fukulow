@@ -20,7 +20,7 @@ export const repliesApi = (organizationId: string): RepliesApi => ({
 })
 // Half a default page leaves context on both sides of a descendant in one read.
 const ANCHOR_CONTEXT = 25
-const MAX_EXPIRY_RESTARTS = 2
+const MAX_EXPIRY_RESTARTS = 1
 const beforeAnchor = (anchor: Message) => anchor.reply_root_id ? Math.max(0, anchor.created_seq - ANCHOR_CONTEXT) : 0
 const observedThrough = (c: ChannelState | undefined) => Math.max(c?.cursor ?? 0, c?.heldThrough ?? 0)
 const chain = (anchor: Message, channel: ChannelState | undefined) => ({ anchor, requestedAnchorId: anchor.id, anchorCurrent: true, openedThrough: channel?.cursor ?? 0, rootId: anchor.reply_root_id ?? anchor.id,
@@ -376,7 +376,6 @@ export function createReplies(sync: Sync, options: { api: RepliesApi; requestTim
         if (trimMessages(w.messages, REPLY_MESSAGE_LIMIT)) w.hasOlder = true
         mergeStream(channel, w)
         if (!w.hasMore) { w.hasNewer = false; w.newerCount = 0; w.expiryRestarts = 0 }
-        else if (requestedW !== undefined) { w.expiryRestarts = 0 }
         advanceMoveBaseline(w, sync.get().channels[channel])
       }
       notify(new Set([channel]))
@@ -491,7 +490,7 @@ export function createReplies(sync: Sync, options: { api: RepliesApi; requestTim
     },
     loadMore(channel: string, place?: () => boolean) {
       const w = chains.get(channel)
-      if (w?.error) w.expiryRestarts = 0
+      if (w && !inFlight.has(w)) w.expiryRestarts = 0
       return loadMore(channel, place)
     },
     moveTarget(channel: string, anchor: string) {
@@ -513,12 +512,12 @@ export function createReplies(sync: Sync, options: { api: RepliesApi; requestTim
     setPinned(channel: string, pinned: boolean) { const w = chains.get(channel); if (w) w.following = pinned },
     loadLatest(channel: string, place?: () => boolean) {
       const w = chains.get(channel)
-      if (w?.error) w.expiryRestarts = 0
+      if (w && !inFlight.has(w)) w.expiryRestarts = 0
       return loadLatest(channel, place)
     },
     loadOlder(channel: string) {
       const w = chains.get(channel)
-      if (w?.error) w.expiryRestarts = 0
+      if (w) w.expiryRestarts = 0
       return loadOlder(channel)
     },
     dismiss(channel: string) { const w = chains.get(channel); if (w) release(w); chains.delete(channel); deadlines.cancel(channel); notify(new Set([channel])) },

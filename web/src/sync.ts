@@ -14,7 +14,7 @@ import type { ListMessagesQuery, Message, MessagePage, ReactionResponse, Result,
 import { connectRealtime, type Connection, type RealtimeHandlers } from './realtime'
 import { createCore, inputMessages } from '#sync-core'
 import { accessOutcome, syncDelay } from './core-wasm'
-import { clearMessageFormatCache, evictMessageFormatCache } from './message-format'
+import { clearMessageFormatCache } from './message-format'
 import { messageBodyError, topicNameError } from './message-rules'
 import { createSendObservers, type SendObserver, type SubmitReceipt } from './send-observers'
 import type { SyncCore } from './protocol-types'
@@ -249,24 +249,18 @@ export function createSync(options: SyncOptions) {
     if (result.stateChanged) {
       let mutations: Set<string> | undefined
       let clearWholeCache = false
-      const handleDeletion = (channel: string, messageId: string) => {
-        if (previouslyKnownDeleted?.has(messageId)) return
-        const prev = previous.channels[channel]?.messages.find(m => m.id === messageId)
-        if (prev && !prev.deleted && prev.body !== undefined) {
-          evictMessageFormatCache(prev.body, prev.mentions)
-        } else {
-          clearWholeCache = true
-        }
+      const handleDeletion = (messageId: string) => {
+        if (!previouslyKnownDeleted?.has(messageId)) clearWholeCache = true
       }
       if (input.type === 'history_result' || input.type === 'settle_history') {
-        for (const [channel, records] of result.records) for (const message of records) if (message.deleted) {
-          handleDeletion(channel, message.id)
+        for (const records of result.records.values()) for (const message of records) if (message.deleted) {
+          handleDeletion(message.id)
           ;(mutations ??= new Set()).add(message.id)
         }
       } else {
         const events = input.type === 'event' ? [input.event] : input.type === 'events_result' ? input.page.events : []
         for (const event of events) if (event.type === 'message' && 'message' in event && (event.kind !== 'create' || event.message.deleted)) {
-          if (event.message.deleted) handleDeletion(event.message.channel_id, event.message.id)
+          if (event.message.deleted) handleDeletion(event.message.id)
           ;(mutations ??= new Set()).add(event.message.id)
         }
       }

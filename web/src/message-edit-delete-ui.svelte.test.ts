@@ -845,7 +845,7 @@ describe('Edit and Delete UI components (#287)', () => {
     const after = tokenizeMessageBody('cached secret text', [])
     expect(after).not.toBe(before)
 
-    // Evicting a held Message leaves unrelated live Messages cached, and replaying an already-known tombstone does not clear the cache
+    // Newly learned Delete clears the whole formatting cache (including older versions), while replaying an already-known tombstone does not
     const unrelated = tokenizeMessageBody('unrelated live body', [])
     const heldLive = { ...record(3, 'a'), id: 'm3', sender: 'me', body: 'held secret body', version: 3 }
     net.event({ type: 'message', kind: 'create', seq: 3, message: heldLive })
@@ -859,11 +859,12 @@ describe('Edit and Delete UI components (#287)', () => {
     })
     await settle()
     expect(tokenizeMessageBody('held secret body', [])).not.toBe(heldBefore)
-    expect(tokenizeMessageBody('unrelated live body', [])).toBe(unrelated)
+    const unrelatedAfter = tokenizeMessageBody('unrelated live body', [])
+    expect(unrelatedAfter).not.toBe(unrelated)
 
     // Receiving the already-known tombstone again via settleHistory must not clear unrelated live cache entries
     await rawSession.sync.settleHistory('a', [{ ...heldLive, version: 4, deleted: true, body: undefined, mentions: undefined }])
-    expect(tokenizeMessageBody('unrelated live body', [])).toBe(unrelated)
+    expect(tokenizeMessageBody('unrelated live body', [])).toBe(unrelatedAfter)
     rawSession.close()
   })
 

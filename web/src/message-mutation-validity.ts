@@ -15,6 +15,7 @@ export type MessageMutationSync = {
   historyIssue(): number | undefined
   observeHistoryResult(result: HistoryObservation, issue: number | undefined, lifetime: AccessLifetime): HistoryObservationResult | undefined
   settleHistory(channel: string, messages: Message[]): Promise<unknown>
+  messageKnownDeleted?: (channel: string, messageId: string) => boolean
 }
 
 export type FetchCurrentMessageApi = (
@@ -79,4 +80,13 @@ export function isStaleMutationResponse(
   if (decision === 'stale') return true
   if (issue !== undefined && sync.historyIssue() !== issue) return true
   return sync.get().historyEpoch !== startEpoch
+}
+
+export function isMutationTargetDeleted(
+  sync: Pick<MessageMutationSync, 'messageKnownDeleted'>,
+  channelId: string,
+  messageId: string,
+  current?: { deleted?: boolean },
+): boolean {
+  return current?.deleted === true || sync.messageKnownDeleted?.(channelId, messageId) === true
 }
