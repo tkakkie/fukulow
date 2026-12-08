@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { bodies } from './bodies.ts';
-import { fixedSlots, g12, g3, g4a, g4b, operations, s6, schedule, targets, type Slot } from './plan.ts';
+import { fixedSlots, g12, g3, g4a, g4b, operations, s6, schedule, targets, writeArms, type Slot } from './plan.ts';
 
 function terms(body: string, length: number) {
   const chars = [...body.normalize('NFKC').toLowerCase()];
@@ -54,10 +54,15 @@ test('G1/G2 deal round-robin and leave S6 at 0.25/s and 0.05/s', () => {
 });
 
 test('G3 deals warm-up and measured traffic across disjoint S6 cohorts', () => {
-  const slots = fixedSlots([...g3.sends, ...g3.mutations], g3.warmupSeconds, g3.measuredSeconds);
+  const slots = fixedSlots([...g3.sends, ...g3.mutations], g3.warmupSeconds, g3.measuredSeconds, g3.tailSeconds);
   const measured = slots.filter(slot => slot.measured);
+  const from = g3.warmupSeconds * 1000, to = from + g3.measuredSeconds * 1000;
   assert.deepEqual(operations.map(op => measured.filter(row => row.operation === op).length), [30000, 1500, 600]);
-  assert.deepEqual(operations.map(op => slots.filter(row => !row.measured && row.operation === op).length), [12000, 600, 240]);
+  assert.deepEqual(operations.map(op => slots.filter(row => row.atMs < from && row.operation === op).length), [12000, 600, 240]);
+  assert.ok(slots.every(row => row.measured === (row.atMs >= from && row.atMs < to)));
+  const tail = slots.filter(row => row.atMs >= to);
+  assert.equal(tail[0].atMs, to);
+  assert.deepEqual(operations.map(op => tail.filter(row => row.operation === op).length), [300, 15, 6]);
   assert.equal(maximumCount(measured.filter(s => s.member < 300)) / g3.measuredSeconds, 1 / 3);
   assert.ok(1 / 3 <= 0.34);
   assert.equal(maximumCount(measured.filter(s => s.member >= 300)) / g3.measuredSeconds, 0.14);
@@ -98,4 +103,8 @@ test('all five rounds are retained and the arm orders rotate', () => {
   assert.deepEqual(formal.map(row => row.sendImpact[0]), ['send-only', 'mixed', 'send-only', 'mixed', 'send-only']);
   assert.deepEqual(formal.map(row => row.replay), formal.map(row => row.sendImpact));
   assert.deepEqual(schedule('rehearsal'), formal.slice(0, 1));
+  for (const {writes} of formal) {
+    assert.deepEqual(writeArms(writes).map(arm => arm.block),
+      [...writes.map(op => `G1-${op}`), ...writes.map(op => `G2-${op}`)]);
+  }
 });

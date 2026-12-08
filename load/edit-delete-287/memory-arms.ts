@@ -1,7 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { checkedTicks, collectTicks, processProbe } from './process-series.ts';
 import { elapsedWall, logs, throughput } from './diagnostics.ts';
-import { poolCuts, poolResources } from './pool.ts';
+import { enclosingCuts, poolCuts, poolResources } from './pool.ts';
 import { fixed, sender, type Context } from './write-load.ts';
 import { peakSlot, steadySlots, type Scale } from './workload.ts';
 import { operations, type Operation } from './plan.ts';
@@ -73,7 +73,8 @@ export async function steadyArm(context: Context, profile: Scale, native: boolea
     throughput(rows.flatMap(row => row.completedMs !== null && (row.status === 200 || row.status === 201) ?
       [row.completedMs - row.scheduledMs] : []), completed, measuredSeconds * 1000,
     rows.filter(row => row.status === 429 || row.status === 503).length, writer);
-  const writer = {cuts: pool.filter(cut => cut.pool === 'send_admitted'), ...poolResources(pool, wall(start), measuredSeconds)};
+  const writer = {cuts: pool.filter(cut => cut.pool === 'send_admitted'),
+    ...poolResources(enclosingCuts(pool, wall(start), wall(end)))};
   return {accepted: result.accepted.map(row => row.entry), raw: {...await probe.health(), rss, ticks, pool, requests,
     diagnostic: {total: summarize(measured, accepted, writer), byOperation: Object.fromEntries(operations.map(operation =>
       [operation, summarize(measured.filter(row => row.operation === operation),

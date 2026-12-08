@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { waitFields } from '../pool-before-after-diagnostic-logs.ts';
 import { enclosingCuts, histogramDelta, poolCuts, poolResources } from './pool.ts';
+import { poolWait, waitEdgesMs, waitPercentile } from './decisions.ts';
 import { checkedTicks, collectTicks, counter, cpuIntervals, type Tick } from './process-series.ts';
 import { cpuChange } from './impact.ts';
 import { searchOutcome } from './database-io.ts';
@@ -59,26 +60,52 @@ test('uses complete cuts of each pool and retains cumulative wait thresholds', (
   const cuts = enclosingCuts(rows, 1500, 3500);
   assert.deepEqual(cuts.map(pool => [pool[0].at, pool.at(-1)?.at]), [[1000, 4000], [1010, 4010], [1020, 4020]]);
   assert.deepEqual(histogramDelta(cuts), waitFields.map((_, i) => 9 * (i + 1)));
-  assert.deepEqual(poolResources(rows, 1500, 2), {active: [6, 6], activePeak: 9, poolTimeouts: 0});
+  assert.deepEqual(poolResources(cuts), {active: [6, 6, 6, 6, 6, 6, 6, 6, 6, 6], activePeak: 9, poolTimeouts: 0});
   assert.equal(histogramDelta(enclosingCuts(rows.filter(row => row.sequence !== 2), 1500, 3500)), undefined);
-  assert.deepEqual(poolResources(rows.slice(0, -1), 1500, 2), {});
+  assert.deepEqual(poolResources(enclosingCuts(rows.slice(0, -1), 1500, 3500)), {});
 });
 
 test('pool occupancy tolerates jitter but requires a full contiguous sequence from every pool', () => {
   const rows = ['general', 'send_preflight', 'send_admitted'].flatMap(pool =>
-    [-2, 998, 2002, 2998, 4000].map((at, i, times) => ({
-      pool, at: 1000 + at, sequence: i + 1, elapsedMs: i ? at - times[i - 1] : 1000,
-      active: i, peak: i, timeouts: 0, wait: waitFields.map(() => 0),
+    Array.from({length: 301}, (_, i) => ({
+      pool, at: 999 + i * 1001, sequence: i + 1, elapsedMs: 1001,
+      active: i === 300 ? 2 : 1, peak: 2, timeouts: 0, wait: waitFields.map(() => 0),
     })));
-  assert.deepEqual(poolResources(rows, 1000, 3).active, [3, 6, 9]);
+  const resources = (cuts: typeof rows) => poolResources(enclosingCuts(cuts, 1000, 301_000));
+  assert.equal(rows.filter(row => row.pool === 'general' && row.at >= 1000 && row.at < 301_000).length, 299);
+  assert.equal(resources(rows).active?.length, 301);
+  assert.equal(resources(rows).active?.at(-1), 6);
   const missed = rows.filter(row => row.pool !== 'general' || row.sequence !== 3);
-  assert.deepEqual(poolResources(missed, 1000, 3), {});
-  // Tokio can skip a cut without a sequence gap. Retain enough rows to isolate that failure.
-  const skip = rows.map(row => row.pool === 'general' && row.sequence === 3 ?
-    {...row, at: row.at + 750, elapsedMs: row.elapsedMs + 750} : row);
-  assert.deepEqual(poolResources(skip, 1000, 3), {});
-  const short = rows.map(row => row.sequence === 4 ? {...row, at: 4000} : row);
-  assert.deepEqual(poolResources(short, 1000, 3), {});
+  assert.deepEqual(resources(missed), {});
+  // Tokio can skip a cut without a sequence gap.
+  assert.deepEqual(resources(missed.map(row => row.pool === 'general' && row.sequence > 3 ?
+    {...row, sequence: row.sequence - 1} : row)), {});
+});
+
+test('pool wait uses cumulative differences from all pools and conservative bucket bounds', () => {
+  const rows = (p95: number, p99: number, gap = 1000) =>
+    ['general', 'send_preflight', 'send_admitted'].flatMap(pool => [0, 1, 2].map(i => {
+      const additions = i === 1 && pool === 'send_admitted' ? [p95, p99, 500] : i ? [1, 1, 1] : [];
+      return {pool, at: 1000 + i * gap, sequence: i + 1, elapsedMs: gap, active: 0, peak: 0, timeouts: 0,
+        wait: [...waitEdgesMs.map(edge => 73 + (i === 2 ? 3 : 0) + additions.reduce((n, ms, index) =>
+          n + (ms <= edge ? [95, 4, 1][index] : 0), 0)), 73 + (i === 2 ? 103 : additions.length ? 100 : 0)]};
+    }));
+  const check = (p95: number, p99: number) => poolWait(enclosingCuts(rows(p95, p99), 1000, 2000));
+  assert.deepEqual([5, 10, 25].map(ms => check(ms, 50)), ['PASS', 'PASS', 'FAIL']);
+  assert.deepEqual([25, 50, 100].map(ms => check(10, ms)), ['PASS', 'PASS', 'FAIL']);
+  const totals = histogramDelta(enclosingCuts(rows(25, 50), 1000, 2000))!;
+  assert.deepEqual([10, 15, 25].map(limit => waitPercentile(totals, 0.95, limit)), ['FAIL', 'NOT EVALUATED', 'PASS']);
+  assert.equal(poolWait(enclosingCuts(rows(10, 50, 1499), 1000, 2000)), 'PASS');
+  assert.equal(poolWait(enclosingCuts(rows(10, 50, 1500), 1000, 2000)), 'NOT EVALUATED');
+  assert.equal(poolWait(enclosingCuts(rows(10, 50), 999, 2000)), 'NOT EVALUATED');
+  assert.equal(poolWait(enclosingCuts(rows(10, 50), 1000, 3001)), 'NOT EVALUATED');
+  const good = rows(10, 50);
+  const mutate = (index: number, change: Partial<typeof good[number]>) =>
+    poolWait(enclosingCuts(good.map((row, i) => i === index ? {...row, ...change} : row), 1000, 2000));
+  assert.equal(mutate(6, {wait: []}), 'NOT EVALUATED');
+  assert.equal(mutate(6, {wait: waitEdgesMs.map(() => 0).concat(73)}), 'NOT EVALUATED');
+  assert.equal(mutate(7, {sequence: 3}), 'NOT EVALUATED');
+  assert.equal(mutate(7, {at: 1000}), 'NOT EVALUATED');
 });
 
 test('attributes diagnostic time to write transactions, excluding reads and rollbacks', () => {

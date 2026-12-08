@@ -4,7 +4,7 @@ import { blockSlots, impactSlots, peakSlot, scale, steadySlots, targetCapacity }
 import { fixtureSql } from './fixture.ts';
 import { operations } from './plan.ts';
 import { replayOperations } from './replay-arm.ts';
-import { requireResolvedCriteria, waitEdgesMs } from './decisions.ts';
+import { waitEdgesMs } from './decisions.ts';
 import { replayRatio } from './judge.ts';
 
 test('fixtures contain the exact requested count and reserve one owned Message per planned mutation', () => {
@@ -50,9 +50,10 @@ test('G4a has one lane per Channel and deals exactly two operations per Member',
   assert.ok([...use.values()].every(n => n === 2));
 });
 
-test('pending criteria block both Ubuntu modes without disabling tiny replay', () => {
-  assert.throws(requireResolvedCriteria, /G3[^\n]+\nG6/);
-  assert.throws(() => replayOperations(1000, true, false), /replay mix/);
+test('G6 uses the approved replay mix and keeps the tiny smoke mix', () => {
+  const formal = replayOperations(1000, true, false);
+  assert.deepEqual(operations.map(operation => formal.filter(row => row === operation).length), [667, 238, 95]);
+  for (const positions of [999, 1001]) assert.throws(() => replayOperations(positions, true, false), /replay mix/);
   assert.deepEqual(replayOperations(4, false, true), ['send', 'send', 'send', 'send']);
   assert.deepEqual(replayOperations(4, true, true), ['send', 'edit', 'delete', 'send']);
   assert.deepEqual(waitEdgesMs, [0.1, 0.5, 1, 5, 10, 25, 50, 100, 500, 1000, 5000]);

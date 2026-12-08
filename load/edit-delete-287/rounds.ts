@@ -6,7 +6,7 @@ import type { Fixture } from './fixture.ts';
 import { cpuChange, impactArm } from './impact.ts';
 import type { Round } from './judge.ts';
 import { peakArm, steadyArm } from './memory-arms.ts';
-import { rotate, schedule, type Mode } from './plan.ts';
+import { rotate, schedule, writeArms, type Mode } from './plan.ts';
 import { replayArm } from './replay-arm.ts';
 import type { Restore, RunStack } from './stack.ts';
 import { blockSlots, type Scale } from './workload.ts';
@@ -34,7 +34,7 @@ export async function runRounds(options: Options) {
   for (const order of schedule(options.mode)) {
     const row: Round = {round: order.round, typical: {}, maximum: {}, impact: {}, peak: {maximum: {}, expansion: {}},
       replay: {}, checks: {}};
-    const begin = async (block: Block, diagnostic = false) => {
+    const begin = async (block: Block | 'G1' | 'G2', diagnostic = false) => {
       signal.throwIfAborted();
       await options.guard();
       const start = performance.now();
@@ -53,23 +53,18 @@ export async function runRounds(options: Options) {
     };
 
     try {
-      for (const [block, size] of [['G1', 'typical'], ['G2', 'maximum']] as const) {
+      for (const {block, size, operation} of writeArms(order.writes)) {
         const context = await begin(block);
         const watched = watchedRelations(stack);
-        const send = sender(context);
-        const accepted: Accepted[] = [];
-        for (const operation of order.writes) {
-          const slots = blockSlots(profile, size, operation);
-          const rate = profile.writes[size].rate;
-          const before = snapshot(stack, watched), start = elapsedWall();
-          const result = await fixed(context, send, slots, size, {[operation]: rate}, slots.length * 1000 / rate);
-          const after = snapshot(stack, watched);
-          const database = databaseWindow(stack, before, after, start, elapsedWall());
-          row[size]![operation] = {requests: result.requests, walBytes: database.wal.lsnBytes};
-          accepted.push(...result.accepted.map(item => item.entry));
-          record({round: row.round, block, operation, database});
-        }
-        await check(block, context, accepted);
+        const slots = blockSlots(profile, size, operation);
+        const rate = profile.writes[size].rate;
+        const before = snapshot(stack, watched), start = elapsedWall();
+        const result = await fixed(context, sender(context), slots, size, {[operation]: rate}, slots.length * 1000 / rate);
+        const after = snapshot(stack, watched);
+        const database = databaseWindow(stack, before, after, start, elapsedWall());
+        row[size]![operation] = {requests: result.requests, walBytes: database.wal.lsnBytes};
+        record({round: row.round, block, operation, database});
+        await check(block, context, result.accepted.map(item => item.entry));
       }
       for (const arm of order.sendImpact) {
         const block = `G3-${arm}` as const, context = await begin(block);

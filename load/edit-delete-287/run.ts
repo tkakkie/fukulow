@@ -1,7 +1,6 @@
 import { resolve } from 'node:path';
 import { outsideCheckout } from '../harness-core/checkout.ts';
 import { root } from '../first-paint-1487/docker.ts';
-import { requireResolvedCriteria } from './decisions.ts';
 import { smoke } from './smoke.ts';
 import { ubuntu } from './ubuntu.ts';
 
@@ -16,8 +15,5 @@ if (import.meta.main) {
   const output = resolve(out);
   if (!outsideCheckout(output, root, 'resolve')) throw new Error('Run output must be outside the checkout');
   if (mode === '--smoke') await smoke(output, pins);
-  else {
-    requireResolvedCriteria();
-    await ubuntu(mode === '--formal' ? 'formal' : 'rehearsal', output, pins, rehearsal, approval);
-  }
+  else await ubuntu(mode === '--formal' ? 'formal' : 'rehearsal', output, pins, rehearsal, approval);
 }

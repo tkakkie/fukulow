@@ -9,7 +9,7 @@ import type { Scale } from './workload.ts';
 
 export function replayOperations(positions: number, mixed: boolean, smoke: boolean): Operation[] {
   if (!mixed) return Array<Operation>(positions).fill('send');
-  const mix = replayMix.counts(smoke);
+  const mix = replayMix(smoke);
   if (!mix || !Object.values(mix).every(value => Number.isSafeInteger(value) && value > 0) ||
       mix.send + mix.edit + mix.delete !== positions) throw new Error('Missing or invalid G6 replay mix');
   // Interleave each kind over the replay span rather than clustering one kind at a page boundary.

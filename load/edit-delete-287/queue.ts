@@ -9,7 +9,6 @@ import { sets796 } from '../harness-core/frequency-layout.ts';
 import { clientScope } from '../revocation-holds-placement.ts';
 import { isUbuntuHostBusy } from '../reactions-629/ubuntu-claim.ts';
 import { projectLabel } from './cleanup.ts';
-import { requireResolvedCriteria } from './decisions.ts';
 import { checkFormalFiles } from './gate.ts';
 import type { Mode } from './plan.ts';
 import type { MeasurementPins } from './pins.ts';
@@ -37,7 +36,6 @@ if (import.meta.main) {
   if ((modeArg !== '--rehearsal' && modeArg !== '--formal') || !directory || !marker ||
     !date || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(date)) || !quote?.trim() || extra.length)
     throw new Error('Usage: queue.ts --rehearsal|--formal <kit> <HOST-BUSY> <go date> <quoted go>');
-  requireResolvedCriteria();
   const mode = modeArg === '--formal' ? 'formal' : 'rehearsal', kit = resolve(directory);
   const pins = JSON.parse(readFileSync(join(kit, 'pins.json'), 'utf8')) as MeasurementPins;
   if (mode === 'formal') checkFormalFiles(pins, join(kit, 'rehearsal'), join(kit, 'formal-go.json'));

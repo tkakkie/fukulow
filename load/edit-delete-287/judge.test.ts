@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { judge, judgeCorrectness, judgeImpact, judgeImpactResources, judgePeak, judgeSteady, judgeTraffic, judgeWrite } from './judge.ts';
+import { correctnessBlocks, judge, judgeCorrectness, judgeImpact, judgeImpactResources, judgePeak, judgeReplay, judgeSteady, judgeTraffic, judgeWrite } from './judge.ts';
 import type { ImpactArm, PeakArm, Round } from './judge.ts';
+import { waitEdgesMs } from './decisions.ts';
+import { deliveryLatencies } from './impact.ts';
 import { fixedSlots, g12, g3, g4a, g4b, operations, type Operation, type Slot } from './plan.ts';
 import { expectedStatus, type RequestSample } from './traffic.ts';
 
 const values = (n: number, value: number) => Array<number>(n).fill(value);
 const around = (limit: number, step = 1) => [limit - step, limit, limit + step];
 const verdicts = ['PASS', 'PASS', 'FAIL'];
-const blockedVerdicts = ['NOT EVALUATED', 'NOT EVALUATED', 'FAIL'];
 const mib = 1024 ** 2;
 
 function requests(slots: readonly Slot[], duration: (slot: Slot, index: number) => number): RequestSample[] {
@@ -100,26 +101,56 @@ test('G3 applies both percentiles, CPU limits, pool activity, and RSS to each ar
 
 function sendImpact(mixed: boolean, p95: number, p99: number): ImpactArm {
   const lanes = mixed ? [...g3.sends, ...g3.mutations] : g3.sends;
-  const slots = fixedSlots(lanes, g3.warmupSeconds, g3.measuredSeconds);
+  const slots = fixedSlots(lanes, g3.warmupSeconds, g3.measuredSeconds, g3.tailSeconds);
   let sends = 0;
-  return {...impactResources(), requests: requests(slots, slot =>
-    slot.measured && slot.operation === 'send' && ++sends > 28500 ? p99 : p95), deliveryMs: values(495000, 100)};
+  const wallFrom = 1000, wallTo = wallFrom + g3.measuredSeconds * 1000;
+  const poolCuts = ['general', 'send_preflight', 'send_admitted'].flatMap(pool =>
+    Array.from({length: 301}, (_, i) => ({pool, at: wallFrom + i * 1000, sequence: i + 1, elapsedMs: 1000,
+      wait: [...waitEdgesMs.map(edge => edge >= 10 ? i : 0), i], active: 1, peak: 2, timeouts: 0})));
+  return {...impactResources(), watcherError: false, wallFrom, wallTo, poolCuts, requests: requests(slots, slot => {
+    if (slot.atMs >= (g3.warmupSeconds + g3.measuredSeconds) * 1000) return 10_000;
+    return slot.measured && slot.operation === 'send' && ++sends > 28500 ? p99 : p95;
+  }), deliveryMs: values(495000, 100)};
 }
 
-test('G3 known Send limits fail even while full pool evidence is unavailable', () => {
+test('G3 judges both arms and keeps tail slots out of Send latency', () => {
   const base = sendImpact(false, 100, 250);
+  const mixed = sendImpact(true, 100, 250);
   for (const isMixed of [false, true]) {
     for (const [limit, lower, upper] of [[100, 100, 250], [250, 100, 250]] as const) {
       const results = around(limit).map(value => {
         const arm = sendImpact(isMixed, limit === 100 ? value : lower, limit === 250 ? value : upper);
-        return judgeImpact(isMixed ? {baseline: base, mixed: arm} : {baseline: arm, mixed: base});
+        return judgeImpact(isMixed ? {baseline: base, mixed: arm} : {baseline: arm, mixed});
       });
-      assert.deepEqual(results, blockedVerdicts);
+      assert.deepEqual(results, verdicts, `mixed=${isMixed}, limit=${limit}`);
     }
   }
   const compare = sendImpact(false, 50, 100);
-  assert.deepEqual(around(55).map(v => judgeImpact({baseline: compare, mixed: sendImpact(true, v, 100)})), blockedVerdicts);
-  assert.deepEqual(around(110).map(v => judgeImpact({baseline: compare, mixed: sendImpact(true, 50, v)})), blockedVerdicts);
+  assert.deepEqual(around(55).map(v => judgeImpact({baseline: compare, mixed: sendImpact(true, v, 100)})), verdicts);
+  assert.deepEqual(around(110).map(v => judgeImpact({baseline: compare, mixed: sendImpact(true, 50, v)})), verdicts);
+  assert.equal(judgeImpact({baseline: base, mixed: {...mixed, poolCuts: undefined}}), 'NOT EVALUATED');
+  const tailStart = (g3.warmupSeconds + g3.measuredSeconds) * 1000;
+  const withTailChange = (n: number, change: Partial<RequestSample>) => {
+    let left = n;
+    const samples = mixed.requests!.map(row => row.scheduledMs >= tailStart && row.operation === 'send' && left-- > 0 ?
+      {...row, ...change} : row);
+    return judgeImpact({baseline: base, mixed: {...mixed, requests: samples}});
+  };
+  const skipped = {startedMs: null, completedMs: null, status: null, error: null};
+  assert.deepEqual([2, 3, 4].map(n => withTailChange(n, skipped)), verdicts);
+  assert.equal(withTailChange(1, {status: 429}), 'FAIL');
+  assert.equal(withTailChange(1, {status: null, error: 'TimeoutError'}), 'FAIL');
+});
+
+test('delivery samples stop at the measured window even when tail receipts arrive', () => {
+  const slots = fixedSlots(g3.sends, g3.warmupSeconds, g3.measuredSeconds, g3.tailSeconds);
+  const end = (g3.warmupSeconds + g3.measuredSeconds) * 1000;
+  const boundary = slots.filter(slot => slot.atMs === end - 10 || slot.atMs === end);
+  const accepted = boundary.map((slot, i) => ({slot: {...slot, channel: 0},
+    entry: {message: {id: String(i), version: i + 1}}})) as Parameters<typeof deliveryLatencies>[1]['accepted'];
+  const receipts = boundary.map((slot, i) => ({id: String(i), seq: i + 1, atMs: slot.atMs + 50}));
+  assert.deepEqual(deliveryLatencies([{member: 349, channel: 0, receipts}],
+    {requests: requests(boundary, () => 1), accepted, zero: 0}), {deliveryMs: [50], watcherError: false});
 });
 
 const peakArm = (limit: number, idle = 0): PeakArm => ({totalMs: 200, anonBytes: [limit - 1, limit], idleAnon: idle,
@@ -146,11 +177,28 @@ test('G4b judges the last versus first five minutes and the absolute cap', () =>
   assert.equal(judgeSteady({...normal, rss: values(900, 1000), restarted: true}), 'FAIL');
 });
 
-test('G6 stays unevaluated and G7 fails any mismatch before the next restore', () => {
-  assert.equal(judge('rehearsal', [{round: 1}]).rounds[0].gates.G6, 'NOT EVALUATED');
+test('G6 requires exact counts and judges the replay ratio', () => {
+  const evidence = (counts: Record<Operation, number>, ms: number) =>
+    ({counts, latencyMs: values(1000, ms), errors: 0, positioned: 1000});
+  const baseline = evidence({send: 1000, edit: 0, delete: 0}, 100);
+  const counts = {send: 667, edit: 238, delete: 95};
+  assert.deepEqual(around(110).map(ms => judgeReplay({'send-only': baseline, mixed: evidence(counts, ms)})), verdicts);
+  for (const adjustment of [-1, 1]) for (const operation of ['edit', 'delete'] as const) {
+    assert.equal(judgeReplay({'send-only': baseline, mixed: evidence({...counts, send: counts.send - adjustment,
+      [operation]: counts[operation] + adjustment}, 100)}), 'NOT EVALUATED');
+  }
+});
+
+test('G7 requires a passing check after every arm', () => {
   assert.equal(judgeCorrectness(undefined), 'NOT EVALUATED');
-  for (const key of ['loggedOnce', 'stateMatches', 'searchConsistent'] as const) {
-    assert.equal(judgeCorrectness({G2: {loggedOnce: true, stateMatches: true, searchConsistent: true, [key]: false}}), 'FAIL');
+  const passed = {loggedOnce: true, stateMatches: true, searchConsistent: true};
+  const checks = Object.fromEntries(correctnessBlocks.map(block => [block, passed]));
+  assert.equal(judgeCorrectness(checks), 'PASS');
+  for (const block of correctnessBlocks) {
+    assert.equal(judgeCorrectness({...checks, [block]: undefined}), 'NOT EVALUATED');
+    for (const key of ['loggedOnce', 'stateMatches', 'searchConsistent'] as const) {
+      assert.equal(judgeCorrectness({...checks, [block]: {...passed, [key]: false}}), 'FAIL');
+    }
   }
 });
 

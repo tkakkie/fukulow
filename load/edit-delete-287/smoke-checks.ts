@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { judgeTraffic, type Round } from './judge.ts';
-import { operations } from './plan.ts';
+import { correctnessBlocks, judgeTraffic, type Round } from './judge.ts';
+import { operations, writeArms } from './plan.ts';
 import { blockSlots, impactLanes, impactSlots, scale, steadySlots } from './workload.ts';
 
 export function verifySmoke(out: string) {
@@ -10,7 +10,7 @@ export function verifySmoke(out: string) {
   const provenance = readFileSync(join(out, 'provenance.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
   const profile = scale(true);
   const restores = provenance.flatMap(entry => entry.restore ? [entry.restore.generation] : []);
-  assert.equal(restores.length, 17);
+  assert.equal(restores.length, 21);
   assert.equal(new Set(restores).size, restores.length);
   assert.ok(provenance.some(entry => entry.interruption?.resources === 'removed' && entry.interruption?.scratch === 'removed'));
   for (const size of ['typical', 'maximum'] as const) for (const operation of operations) {
@@ -18,13 +18,18 @@ export function verifySmoke(out: string) {
       {[operation]: profile.writes[size].rate});
     assert.equal(traffic.status, 'PASS', `${size} ${operation} traffic`);
   }
-  assert.equal(Object.keys(row.checks ?? {}).length, 13);
+  assert.deepEqual(Object.keys(row.checks ?? {}).sort(), [...correctnessBlocks].sort());
+  assert.deepEqual(provenance.flatMap(entry => {
+    if (!/^(G1|G2)-(send|edit|delete)$/.test(entry.block)) return [];
+    return entry.correctness ? [`check ${entry.block}`] : typeof entry.restoreMs === 'number' ? [`restore ${entry.block}`] : [];
+  }), writeArms(operations).flatMap(({block}) => [`restore ${block}`, `check ${block}`]));
   assert.ok(Object.values(row.checks ?? {}).every(check => check.loggedOnce && check.stateMatches && check.searchConsistent),
     JSON.stringify(row.checks));
   for (const mixed of [false, true]) {
     const arm = mixed ? row.impact?.mixed : row.impact?.baseline;
     assert.equal(judgeTraffic(arm?.requests, impactSlots(profile, mixed),
-      Object.fromEntries(impactLanes(profile, mixed).map(lane => [lane.operation, lane.rate]))).status, 'PASS');
+      Object.fromEntries(impactLanes(profile, mixed).map(lane => [lane.operation, lane.rate])),
+      (profile.impact.warmupSeconds + profile.impact.measuredSeconds) * 1000).status, 'PASS');
     assert.ok(arm?.oom === false && arm.restarted === false);
     assert.ok(arm?.watcherError === false && arm.deliveryMs?.length && arm.appCpu?.length && arm.dbCpu?.length
       && arm.rss?.length && arm.poolCuts?.length, JSON.stringify({watcherError: arm?.watcherError, appCpu: arm?.appCpu,

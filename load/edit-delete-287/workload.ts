@@ -32,7 +32,7 @@ export function impactLanes(profile: Scale, mixed: boolean) {
 
 export function impactSlots(profile: Scale, mixed: boolean): Positioned[] {
   const {warmupSeconds, measuredSeconds, channels} = profile.impact;
-  return fixedSlots(impactLanes(profile, mixed), warmupSeconds, measuredSeconds)
+  return fixedSlots(impactLanes(profile, mixed), warmupSeconds, measuredSeconds, g3.tailSeconds)
     .map(slot => ({...slot, channel: channels === g3.channels ? watcherChannel(slot.member) : slot.member % channels}));
 }
 

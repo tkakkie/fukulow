@@ -1,5 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { elapsedWall, logs } from './diagnostics.ts';
+import { g3, poolCutToleranceMs } from './plan.ts';
 import { enclosingCuts, histogramDelta, poolCuts, poolResources } from './pool.ts';
 import { checkedTicks, collectTicks, cpuIntervals, processProbe } from './process-series.ts';
 import { watchChannel } from './watch.ts';
@@ -59,7 +60,8 @@ export async function impactArm(context: Context, profile: Scale, mixed: boolean
     const wallFrom = performance.timeOrigin + start;
     const sampler = collectTicks(start, 1000, () => end, signal, probe.impact);
     const job = fixed(context, send, slots, 'typical',
-      Object.fromEntries(impactLanes(profile, mixed).map(lane => [lane.operation, lane.rate])), end - zero, zero);
+      Object.fromEntries(impactLanes(profile, mixed).map(lane => [lane.operation, lane.rate])),
+      end - zero + g3.tailSeconds * 1000, zero);
     const [ticks, result] = await together(sampler, job);
     const counts = Array<number>(channels).fill(0);
     result.accepted.forEach(({slot}) => counts[slot.channel]++);
@@ -68,7 +70,7 @@ export async function impactArm(context: Context, profile: Scale, mixed: boolean
     signal.throwIfAborted();
     const {deliveryMs, watcherError} = deliveryLatencies(watchers, result);
     const drained = elapsedWall();
-    await delay(1150, undefined, {signal});
+    await delay(poolCutToleranceMs, undefined, {signal});
     const cuts = poolCuts(logs(stack.app, armStarted - 30_000));
     const wallTo = wallFrom + measuredSeconds * 1000;
     const enclosed = enclosingCuts(cuts, wallFrom, wallTo);
@@ -83,7 +85,7 @@ export async function impactArm(context: Context, profile: Scale, mixed: boolean
     return {accepted: result.accepted.map(row => row.entry), raw: {
       ...await probe.health(),
       requests: result.requests, ticks, poolCuts: cuts, wallFrom, wallTo, poolHistogramEnclosing, poolCutOverhang,
-      ...poolResources(cuts, wallFrom, measuredSeconds), poolTimeouts, deliveryMs,
+      ...poolResources(enclosed), poolTimeouts, deliveryMs,
       watcherError: watcherError || waits.some(row => row.status === 'rejected'),
       appCpu: cells && cpuIntervals(cells, timestamps, 0), dbCpu: cells && cpuIntervals(cells, timestamps, 1),
       rss: cells?.slice(1).map(row => row[2]),

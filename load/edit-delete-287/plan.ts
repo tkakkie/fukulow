@@ -12,7 +12,9 @@ export const g12 = {
   typical: {count: 1000, rate: 5, members: 20},
   maximum: {count: 1000, rate: 1, members: 20},
 };
-export const g3 = {warmupSeconds: 120, measuredSeconds: 300, sockets: 350, channels: 20,
+export const poolCutToleranceMs = 2000;
+export const g3 = {warmupSeconds: 120, measuredSeconds: 300, tailSeconds: poolCutToleranceMs / 1000 + 1,
+  sockets: 350, channels: 20,
   sends: [{operation: 'send', rate: 100, members: 300, firstMember: 0}] satisfies Lane[],
   mutations: [{operation: 'edit', rate: 5, members: 50, firstMember: 300},
     {operation: 'delete', rate: 2, members: 50, firstMember: 300}] satisfies Lane[],
@@ -37,15 +39,21 @@ export function schedule(mode: Mode) {
     replay: rotate(['send-only', 'mixed'] as const, round)}));
 }
 
-export function fixedSlots(lanes: readonly Lane[], warmupSeconds: number, measuredSeconds: number): Slot[] {
-  const slots = lanes.flatMap(lane => Array.from({length: lane.rate * (warmupSeconds + measuredSeconds)}, (_, i) => ({
+export const writeArms = (order: readonly Operation[]) =>
+  (['G1', 'G2'] as const).flatMap(gate => order.map(operation => ({
+    block: `${gate}-${operation}` as const, size: gate === 'G1' ? 'typical' as const : 'maximum' as const, operation,
+  })));
+
+export function fixedSlots(lanes: readonly Lane[], warmupSeconds: number, measuredSeconds: number, tailSeconds = 0): Slot[] {
+  const endMs = (warmupSeconds + measuredSeconds) * 1000;
+  const slots = lanes.flatMap(lane => Array.from({length: lane.rate * (warmupSeconds + measuredSeconds + tailSeconds)}, (_, i) => ({
     atMs: i * 1000 / lane.rate, operation: lane.operation, lane,
   }))).sort((a, b) => a.atMs - b.atMs);
   const next = new Map<number, number>();
   return slots.map(({atMs, operation, lane: {members, firstMember}}) => {
     const ordinal = next.get(firstMember) ?? 0;
     next.set(firstMember, ordinal + 1);
-    return {atMs, operation, member: firstMember + ordinal % members, measured: atMs >= warmupSeconds * 1000};
+    return {atMs, operation, member: firstMember + ordinal % members, measured: atMs >= warmupSeconds * 1000 && atMs < endMs};
   });
 }
 

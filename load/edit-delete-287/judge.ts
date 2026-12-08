@@ -1,8 +1,8 @@
-import { poolWindow } from './decisions.ts';
-import type { PoolCut } from './pool.ts';
+import { poolWait } from './decisions.ts';
+import { enclosingCuts, poolResources, type PoolCut } from './pool.ts';
 import { replayP95, type ReplayEvidence } from './replay-evidence.ts';
 import { nearestRank } from '../harness-core/nearest-rank.ts';
-import { fixedSlots, g12, g3, g4a, g4b, operations, schedule, watcherChannel, type Mode, type Operation, type Slot } from './plan.ts';
+import { fixedSlots, g12, g3, g4a, g4b, operations, schedule, watcherChannel, writeArms, type Mode, type Operation, type Slot } from './plan.ts';
 import { expectedStatus, type RequestSample } from './traffic.ts';
 
 export type Verdict = 'PASS' | 'FAIL' | 'NOT EVALUATED';
@@ -23,7 +23,8 @@ const bound = (value: unknown, limit: unknown): Verdict => nonnegative(value) &&
 export type FixedRates = Partial<Record<Operation, number>>;
 export type TrafficResult = {status: Verdict; byOperation: Record<Operation, number[]>; accepted: Slot[]};
 
-export function judgeTraffic(samples: readonly RequestSample[] | undefined, slots: readonly Slot[], rates: FixedRates): TrafficResult {
+export function judgeTraffic(samples: readonly RequestSample[] | undefined, slots: readonly Slot[], rates: FixedRates,
+  tailStartsMs = Infinity): TrafficResult {
   const byOperation: TrafficResult['byOperation'] = {send: [], edit: [], delete: []};
   const accepted: Slot[] = [];
   if (!Array.isArray(samples)) return {status: missing, byOperation, accepted};
@@ -31,7 +32,8 @@ export function judgeTraffic(samples: readonly RequestSample[] | undefined, slot
   const seen = new Set<string>();
   const counts = new Map<string, {scheduled: number; started: number}>();
   const counter = (slot: Slot) => {
-    const key = `${slot.operation}/${slot.measured}`;
+    const phase = slot.atMs >= tailStartsMs ? 'tail' : slot.measured ? 'measured' : 'warmup';
+    const key = `${slot.operation}/${phase}`;
     const count = counts.get(key) ?? {scheduled: 0, started: 0};
     counts.set(key, count);
     return count;
@@ -106,23 +108,27 @@ export function judgeImpactResources(arm: ImpactArm | undefined, expectedDeliver
     combine([bound(mean(rows), 6), bound(percentile(rows, 0.99), 8)]) : missing;
   return combine([processHealth(arm), bound(percentile(delivery, 0.95), 200), bound(percentile(delivery, 0.99), 500), cpu(arm?.appCpu), cpu(arm?.dbCpu),
     series(arm?.rss, g3.measuredSeconds) ? bound(peak(arm.rss), maxRss) : missing,
-    series(arm?.active, g3.measuredSeconds) ? bound(percentile(arm.active, 0.95), 24) : missing,
+    series(arm?.active, arm?.active?.length ?? 0) ? bound(percentile(arm.active, 0.95), 24) : missing,
     bound(arm?.activePeak, 32), bound(arm?.poolTimeouts, 0)]);
 }
 
 function impactArm(arm: ImpactArm | undefined, isMixed: boolean) {
   const lanes = isMixed ? [...g3.sends, ...g3.mutations] : g3.sends;
-  const sample = judgeTraffic(arm?.requests, fixedSlots(lanes, g3.warmupSeconds, g3.measuredSeconds),
-    Object.fromEntries(lanes.map(lane => [lane.operation, lane.rate])));
+  const sample = judgeTraffic(arm?.requests, fixedSlots(lanes, g3.warmupSeconds, g3.measuredSeconds, g3.tailSeconds),
+    Object.fromEntries(lanes.map(lane => [lane.operation, lane.rate])), (g3.warmupSeconds + g3.measuredSeconds) * 1000);
   const latency = [percentile(sample.byOperation.send, 0.95), percentile(sample.byOperation.send, 0.99)];
   const watchers = Array<number>(g3.channels).fill(0);
   for (let member = 0; member < g3.sockets; member++) watchers[watcherChannel(member)]++;
   const expectedDeliveries = sample.accepted.reduce((total, slot) =>
     total + (slot.operation === 'send' ? watchers[watcherChannel(slot.member)] - 1 : 0), 0);
-  const pool = Array.isArray(arm?.poolCuts) && nonnegative(arm.wallFrom) && arm.wallTo === arm.wallFrom + g3.measuredSeconds * 1000 ?
-    poolWindow.evaluate(arm.poolCuts, arm.wallFrom, arm.wallTo) : missing;
+  const windows = Array.isArray(arm?.poolCuts) && nonnegative(arm.wallFrom) && arm.wallTo === arm.wallFrom + g3.measuredSeconds * 1000 ?
+    enclosingCuts(arm.poolCuts, arm.wallFrom, arm.wallTo) : [];
+  const {active, activePeak, poolTimeouts} = poolResources(windows);
+  const resources = {...arm, active, activePeak,
+    poolTimeouts: (poolTimeouts ?? 0) > 0 ? poolTimeouts : arm?.poolTimeouts};
+  const pool = poolWait(windows);
   return {latency, status: combine([pool, arm?.watcherError === true ? fail : arm?.watcherError === false ? pass : missing, sample.status, bound(latency[0], 100), bound(latency[1], 250),
-    judgeImpactResources(arm, expectedDeliveries)])};
+    judgeImpactResources(resources, expectedDeliveries)])};
 }
 
 export function judgeImpact(impact: Round['impact']) {
@@ -160,7 +166,7 @@ export function judgeSteady(arm: SteadyArm | undefined) {
     bound(mean(rss.slice(-300)), 1.05 * mean(rss.slice(0, 300)))]);
 }
 
-const correctnessBlocks = ['G1', 'G2', 'G3-send-only', 'G3-mixed', 'G4a-maximum-send', 'G4a-maximum-edit',
+export const correctnessBlocks = [...writeArms(operations).map(arm => arm.block), 'G3-send-only', 'G3-mixed', 'G4a-maximum-send', 'G4a-maximum-edit',
   'G4a-maximum-delete', 'G4a-expansion-send', 'G4a-expansion-edit', 'G4a-expansion-delete', 'G4b',
   'G6-send-only', 'G6-mixed'] as const;
 

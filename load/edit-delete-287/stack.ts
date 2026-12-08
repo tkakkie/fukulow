@@ -66,7 +66,7 @@ export async function withStack<T>(options: {scratch: string; app: string; db?: 
     const raw = docker(['inspect', '--format', '{{.HostConfig.NanoCpus}} {{.HostConfig.Memory}}', stack.app, stack.db]);
     assert.equal(raw, limits.map(([cpu, memory]) => `${cpu * 1e9} ${memory * 1024 ** 3}`).join('\n'));
     verifyAppSettings(JSON.parse(docker(['inspect', '--format', '{{json .Config.Env}}', stack.app])));
-    record({app, db: dbImage, limits: resources, owner});
+    record({app, db: dbImage, limits: resources, owner, ...(db && {sharedAppAndDbCpuSet: composePlacement.cpuset})});
     const copy = async (program: string) => {
       signal.throwIfAborted();
       assert.equal(docker(['volume', 'inspect', '--format', `{{index .Labels "${projectLabel}"}}`, volume]), owner);
