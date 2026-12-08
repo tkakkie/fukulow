@@ -1,8 +1,9 @@
 use super::{AppState, Budget, SocketGate, SocketLimits, Uuid, socket_client::Client};
+use crate::test_support::http::bearer_json_request;
 use axum::{
     Router,
-    body::{Body, to_bytes},
-    http::{Request, StatusCode, header},
+    body::to_bytes,
+    http::{StatusCode, header},
     response::Response,
 };
 use serde_json::{Value, json};
@@ -10,7 +11,6 @@ use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use tokio::{net::TcpListener, task::JoinHandle};
 use tokio_tungstenite::tungstenite::{self, client::IntoClientRequest};
-use tower::ServiceExt;
 
 const UNMETERED: Budget = Budget {
     burst: 1 << 40,
@@ -201,18 +201,7 @@ pub(super) async fn request(
     input: Value,
 ) -> Response {
     let path = scoped_path(path, token);
-    app.clone()
-        .oneshot(
-            Request::builder()
-                .method(method)
-                .uri(&path)
-                .header(header::AUTHORIZATION, format!("Bearer {token}"))
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(input.to_string()))
-                .unwrap(),
-        )
-        .await
-        .unwrap()
+    bearer_json_request(app, method, &path, token, input).await
 }
 pub(super) async fn send(f: &Fixture, token: &str, channel: Uuid, key: Uuid, body: &str) -> Value {
     let response = request(

@@ -1,5 +1,7 @@
 mod database_roles;
 
+use super::session_credentials::{bearer_value, session_token};
+
 use super::support::{
     PASSWORD, app_state, body, request, router, setup, sign_in, sign_in_from, two_organizations,
 };
@@ -45,7 +47,7 @@ async fn one_account_has_independent_members_and_roles_in_multiple_organizations
     let pools = TestPools::new(admin).await;
     let app = router(&pools.app);
     let (first, second) = two_organizations(&pools.admin, &app).await;
-    let response = sign_in(&app, "", PASSWORD).await;
+    let response = sign_in(&app, PASSWORD).await;
     assert_eq!(response.status(), StatusCode::OK);
     let session = body(response).await;
     assert_eq!(
@@ -55,7 +57,7 @@ async fn one_account_has_independent_members_and_roles_in_multiple_organizations
             .len(),
         2
     );
-    let auth = format!("Bearer {}", session["token"].as_str().unwrap());
+    let auth = bearer_value(session_token(&session));
     for (organization, name, role) in [
         (
             first["organization"]["organization_id"]
@@ -121,8 +123,8 @@ async fn check_tenant_denials(app_pool: &PgPool, first: &Value) {
     .unwrap();
     sqlx::query("INSERT INTO users (organization_id,id,account_id,name,role) VALUES ($1,$2,$3,'Foreign member','owner')").bind(foreign).bind(shared_id).bind(account).execute(&mut *foreign_scoped).await.unwrap();
     foreign_scoped.commit().await.unwrap();
-    let session = body(sign_in(&app, "", PASSWORD).await).await;
-    let auth = format!("Bearer {}", session["token"].as_str().unwrap());
+    let session = body(sign_in(&app, PASSWORD).await).await;
+    let auth = bearer_value(session_token(&session));
     let mut first_scoped = scoped(app_pool, first_id).await;
     let guard = additional_owner(&mut first_scoped, first_id).await;
     first_scoped.commit().await.unwrap();
@@ -180,16 +182,9 @@ async fn multiple_organizations_do_not_make_account_sign_in_ambiguous(admin: PgP
     two_organizations(&pools.admin, &app).await;
     for _ in 0..6 {
         assert_eq!(
-            sign_in_from(
-                &app,
-                "192.0.2.1:1234",
-                None,
-                "owner@example.com",
-                PASSWORD,
-                None
-            )
-            .await
-            .status(),
+            sign_in_from(&app, "192.0.2.1:1234", "owner@example.com", PASSWORD, None)
+                .await
+                .status(),
             StatusCode::OK
         );
     }

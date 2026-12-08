@@ -10,6 +10,7 @@ mod auth {
     mod failures;
     mod membership;
     mod migrations;
+    mod session_credentials;
     mod sessions;
     mod support;
     mod throttle;

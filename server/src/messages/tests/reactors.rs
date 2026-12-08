@@ -1,7 +1,8 @@
 use super::{
     authors::{deactivate, grant, revoke, role},
-    reaction_writes::{error, snapshot},
+    reaction_writes::snapshot,
     reactions::seed_reaction,
+    support::assert_error_code as error,
     *,
 };
 use crate::{
@@ -65,16 +66,7 @@ impl Fixture {
     }
 
     async fn dm(&self, peer: Uuid) -> Uuid {
-        let response = request(
-            &self.app,
-            "POST",
-            "/api/v1/dms",
-            &self.token,
-            json!({"member_id":peer}),
-        )
-        .await;
-        assert_eq!(response.status(), StatusCode::CREATED);
-        serde_json::from_value(body(response).await["id"].clone()).unwrap()
+        create_dm(&self.app, &self.token, peer).await
     }
 
     async fn list(&self, token: &str, suffix: &str) -> Response {

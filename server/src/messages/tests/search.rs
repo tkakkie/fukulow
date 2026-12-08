@@ -1,4 +1,6 @@
 use super::super::search::{SearchEngine, SearchQuery, d3r::D3rEngine, search};
+use super::support::assert_error_code as error;
+use super::support::message_id as id;
 use super::*;
 use crate::test_support::{Gates, TestPools};
 use axum::Extension;
@@ -133,12 +135,6 @@ async fn page(
     value
 }
 
-async fn error(response: Response, status: StatusCode, code: &str) {
-    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
-    assert_eq!(response.status(), status);
-    assert_eq!(body(response).await, json!({"error":code}));
-}
-
 fn ids(page: &Value) -> Vec<Uuid> {
     page["hits"]
         .as_array()
@@ -149,10 +145,6 @@ fn ids(page: &Value) -> Vec<Uuid> {
             id(&hit["message"])
         })
         .collect()
-}
-
-fn id(message: &Value) -> Uuid {
-    serde_json::from_value(message["id"].clone()).unwrap()
 }
 
 async fn bulk(

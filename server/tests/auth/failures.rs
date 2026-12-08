@@ -1,3 +1,4 @@
+use super::session_credentials::{bearer_value, session_token};
 use super::support::{PASSWORD, body, request, router, setup, setup_input, sign_in};
 use crate::test_support::TestPools;
 use axum::{
@@ -24,18 +25,8 @@ async fn auth_extractor_database_failures_return_generic_500_on_all_protected_en
     let pools = TestPools::new(admin).await;
     let app = router(&pools.app);
     let identity = setup(&app).await;
-    let session = body(
-        sign_in(
-            &app,
-            identity["organization"]["organization_id"]
-                .as_str()
-                .unwrap(),
-            PASSWORD,
-        )
-        .await,
-    )
-    .await;
-    let authorization = format!("Bearer {}", session["token"].as_str().unwrap());
+    let session = body(sign_in(&app, PASSWORD).await).await;
+    let authorization = bearer_value(session_token(&session));
     let headers = [
         ("authorization", authorization.as_str()),
         ("host", "chat.example"),
@@ -117,19 +108,9 @@ async fn public_endpoint_database_failures_return_generic_500(admin: PgPool) {
 async fn sign_out_database_failure_returns_generic_500_and_preserves_session(admin: PgPool) {
     let pools = TestPools::new(admin).await;
     let app = router(&pools.app);
-    let identity = setup(&app).await;
-    let session = body(
-        sign_in(
-            &app,
-            identity["organization"]["organization_id"]
-                .as_str()
-                .unwrap(),
-            PASSWORD,
-        )
-        .await,
-    )
-    .await;
-    let authorization = format!("Bearer {}", session["token"].as_str().unwrap());
+    setup(&app).await;
+    let session = body(sign_in(&app, PASSWORD).await).await;
+    let authorization = bearer_value(session_token(&session));
     let headers = [("authorization", authorization.as_str())];
     sqlx::raw_sql("CREATE FUNCTION fail_session_delete() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected session deletion failure'; END $$; CREATE TRIGGER fail_session_delete BEFORE DELETE ON account_sessions FOR EACH ROW EXECUTE FUNCTION fail_session_delete();")
         .execute(&pools.admin).await.unwrap();

@@ -1,5 +1,6 @@
 use super::admission::CHANNEL_QUEUE_CAP;
 use super::*;
+pub(super) use crate::test_support::http::body;
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -9,6 +10,7 @@ use axum::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
+use support::{assert_admission_unavailable, create_dm};
 use tower::ServiceExt;
 
 mod admission;
@@ -41,9 +43,9 @@ mod timeline_authors;
 pub(super) mod unread;
 
 pub(super) use support::{
-    apply_migrations_after, assert_error, body, channel, concurrent_sends, fixture, input, list,
-    member, migrate_after, organization, request, router, scoped_path, seed_legacy_creates, send,
-    sent,
+    apply_migrations_after, assert_error, channel, concurrent_sends, fixture, input, list, member,
+    message_id, migrate_after, organization, request, router, scoped_path, seed_legacy_creates,
+    send, sent,
 };
 
 #[tokio::test]
