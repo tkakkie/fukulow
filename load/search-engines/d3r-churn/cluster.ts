@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -13,6 +15,8 @@ import { snapshotLaunch } from '../d3r/snapshot.ts';
 import { names as baseNames, placement } from '../d3r-leak/cluster.ts';
 import { ownershipLabel, timeouts } from '../runtime.ts';
 import { appSettings, base, db, k6Reference, sourceCommit } from './design.ts';
+import { roleFiles } from './fixture-inputs.ts';
+import { pinnedSource } from './product.ts';
 import type { Options } from './options.ts';
 import { postgresArgs } from './postgres-settings.ts';
 
@@ -134,17 +138,20 @@ export async function waitForBackfillExtraction(server: string, smoke: boolean, 
   throw unfinished;
 }
 
-export async function start(resources: Names, images: Images, session?: string, from?: string) {
+export async function start(resources: Names, images: Images, out: string, session?: string, from?: string) {
   const {server, data, client, network, socket: socketVolume, migrate} = resources;
   const pgPassword = randomUUID(), appPassword = randomUUID();
   const launch = from ? snapshotLaunch(from) : {args: [], options: []};
   for (const volume of [data, socketVolume]) docker('volume', 'create', '--label', ownershipLabel, volume);
   docker('network', 'create', '--internal', '--label', ownershipLabel, network);
   const mount = `type=volume,source=${socketVolume},target=${socket}`;
-  const deploy = ['init-db-roles.sh', 'db-roles.sql', 'db-role-settings.sql', 'db-grants.sql'];
+  const deploy = join(out, 'pinned-db-roles');
+  mkdirSync(deploy, {mode: 0o700});
+  for (const path of roleFiles) writeFileSync(join(deploy, basename(path)), pinnedSource(path),
+    {mode: path.endsWith('.sh') ? 0o755 : 0o644});
   command('docker', ['run', '-d', ...isolatedArgs(server, 'server', !!session), '--network', network,
     '--network-alias', 'db', '--mount', `type=volume,source=${data},target=${dataDir}`, '--mount', mount,
-    ...deploy.flatMap(file => ['-v', `${process.cwd()}/deploy/${file}:${file.endsWith('.sh') ?
+    ...roleFiles.map(path => basename(path)).flatMap(file => ['-v', `${join(deploy, file)}:${file.endsWith('.sh') ?
       '/docker-entrypoint-initdb.d/10-db-roles.sh' : '/opt/fukulow/' + file}:ro`]),
     '-e', 'POSTGRES_USER=fukulow', '-e', `POSTGRES_DB=${db}`, '-e', 'POSTGRES_PASSWORD', '-e', 'POSTGRES_APP_PASSWORD',
     ...launch.options, images.pg, ...launch.args, 'postgres', ...postgresArgs], undefined,

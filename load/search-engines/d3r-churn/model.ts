@@ -1,16 +1,13 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Sql } from '../d3r/engine.ts';
-import { literal } from '../seed.ts';
 import { db, full, modelLabel } from './design.ts';
-import { modelTiming, type ModelKind, type ModelTiming } from './model-timing.ts';
+import { modelTiming, type ModelTiming } from './model-timing.ts';
+import { scheduler, type Dispatch } from './model-schedule.ts';
+import { modelSql, type Target } from './model-sql.ts';
 import { withSession } from './session.ts';
 
-type Target = {kind: ModelKind; organization: string; message: string};
 const id = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
-export const editTermsPath = 'server/src/messages/search/edit_terms.sql';
-const editTermsSql = readFileSync(new URL(`../../../${editTermsPath}`, import.meta.url), 'utf8');
 
 export async function planModel(sql: Sql) {
   await sql('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;');
@@ -44,40 +41,6 @@ export async function planModel(sql: Sql) {
 }
 export type ModelPlan = Omit<Awaited<ReturnType<typeof planModel>>, 'targets'>;
 
-export function bindEditTerms(sql: string, values: readonly [string, string, string, string, string]) {
-  const seen = new Set<string>();
-  const bound = sql.replace(/\$\d+/g, placeholder => {
-    assert.match(placeholder, /^\$[1-5]$/, `Unexpected Edit term SQL placeholder ${placeholder}`);
-    seen.add(placeholder);
-    return values[Number(placeholder.slice(1)) - 1];
-  });
-  assert.equal(seen.size, values.length, 'Missing Edit term SQL placeholder');
-  assert.doesNotMatch(bound, /\$\d+/, 'Unbound Edit term SQL placeholder');
-  return bound;
-}
-
-export function modelSql(target: Target, body: string) {
-  const edit = target.kind === 'Edit';
-  const value = literal(body);
-  const org = literal(target.organization);
-  const message = literal(target.message);
-  const key = `organization_id = ${org} AND id = ${message}`;
-  const termSql = edit ? bindEditTerms(editTermsSql, [
-    org,
-    `(SELECT channel_id FROM public.messages WHERE ${key})`,
-    `(SELECT created_at::text FROM public.messages WHERE ${key})`,
-    message,
-    `ARRAY(SELECT t.term FROM public.messages m CROSS JOIN LATERAL public.fukulow_search_terms(m.body) AS t(term) WHERE m.organization_id = ${org} AND m.id = ${message} AND NOT m.deleted)`,
-  ]) : `DELETE FROM public.message_search_terms WHERE organization_id = ${org} AND message_id = ${message};\n`;
-  return `BEGIN;
-SELECT set_config('fukulow.organization_id', ${org}, true);
-UPDATE public.messages SET ${edit
-    ? `body = CASE WHEN body = ${value} THEN ${value} || ' [edit model]' ELSE ${value} END`
-    : "body = '', deleted = true"} WHERE ${key} AND NOT deleted RETURNING id;
-${termSql}
-COMMIT;`;
-}
-
 export function validateModelResult(target: Target, result: string) {
   const updated = `${target.organization}\n${target.message}`;
   if (target.kind === 'Delete') {
@@ -87,13 +50,10 @@ export function validateModelResult(target: Target, result: string) {
   const [organization, message, counts, ...rest] = result.split('\n');
   assert.equal(`${organization}\n${message}`, updated, 'MODEL did not update its selected Message');
   const fields = counts?.split('|') ?? [];
-  assert.ok(rest.length === 0 && fields.length === 3 &&
+  assert.ok(rest.length === 0 && fields.length === 4 &&
     fields.every(value => /^\d+$/.test(value) && Number.isSafeInteger(Number(value))),
     'Missing or malformed MODEL Edit term row counts');
-}
-
-export function plannedSlot(index: number, operations: number) {
-  return Math.floor(index * (full.rate * full.modelSeconds) / operations);
+  assert.equal(fields[0], fields[3], 'MODEL Edit deleted term count differs from product expectation');
 }
 
 async function sessions<T>(container: string, count: number, work: (sql: Sql[]) => Promise<T>,
@@ -108,6 +68,8 @@ async function sessions<T>(container: string, count: number, work: (sql: Sql[]) 
 export async function runModel(container: string, targets: Target[], bodies: string[], smoke: boolean,
   runWindow: (work: (start: number, signal: AbortSignal) => Promise<void>) => Promise<void>,
   recordTiming: (timing: ModelTiming) => void) {
+  const dispatchUs: number[] = [];
+  let originUs = 0;
   const achieved = {edit: 0, delete: 0, total: 0};
   await sessions(container, smoke ? 1 : full.modelSessions, async connections => {
     await runWindow(async (start, signal) => {
@@ -115,8 +77,8 @@ export async function runModel(container: string, targets: Target[], bodies: str
       const active = new Set<Promise<void>>();
       const errors: unknown[] = [];
       const timing = smoke ? undefined : modelTiming(start, full.modelSeconds, connections.length);
-      let previousSlot = -1;
-      const slotMs = 1000 / full.rate;
+      const startUs = originUs = Math.ceil(start * 1000);
+      const schedule = scheduler(startUs, targets.length, signal);
       try {
         try {
           for (const [index, target] of targets.entries()) {
@@ -124,29 +86,30 @@ export async function runModel(container: string, targets: Target[], bodies: str
             if (errors.length) throw errors[0];
             if (!available.length) await Promise.race(active);
             if (errors.length) throw errors[0];
-            let completed: ((endedMs: number) => void) | undefined;
-            if (!smoke) {
-              const slot = Math.max(previousSlot + 1, plannedSlot(index, targets.length));
-              const scheduledMs = start + slot * slotMs;
-              const wait = scheduledMs - performance.now();
-              if (wait > 0) await delay(Math.ceil(wait), undefined, {signal});
-              const dispatchedMs = performance.now();
-              previousSlot = Math.max(slot, Math.floor((dispatchedMs - start) / slotMs));
-              if (previousSlot >= full.modelSeconds * full.rate) break;
-              completed = timing?.dispatch(target.kind, scheduledMs, dispatchedMs);
-            }
-            const sql = available.pop()!;
-            const task = (async () => {
-              const result = await sql(modelSql(target, bodies[index % bodies.length]));
-              validateModelResult(target, result);
-              achieved[target.kind === 'Edit' ? 'edit' : 'delete']++;
-              achieved.total++;
-            })().catch(error => { errors.push(error); }).finally(() => {
-              active.delete(task);
-              available.push(sql);
-              completed?.(performance.now());
-            });
-            active.add(task);
+            const statement = modelSql(target, bodies[index % bodies.length]);
+            const dispatch = (slot?: Dispatch) => {
+              if (errors.length) throw errors[0];
+              const sql = available.pop()!;
+              const result = sql(statement);
+              let completed: ((endedMs: number) => void) | undefined;
+              if (slot && timing) {
+                dispatchUs.push(slot.actualUs);
+                completed = timing.dispatch(target.kind, (startUs + slot.plannedUs) / 1000,
+                  (startUs + slot.actualUs) / 1000);
+              }
+              const task = result.then(output => {
+                validateModelResult(target, output);
+                achieved[target.kind === 'Edit' ? 'edit' : 'delete']++;
+                achieved.total++;
+              }).catch(error => { errors.push(error); }).finally(() => {
+                active.delete(task);
+                available.push(sql);
+                completed?.(performance.now());
+              });
+              active.add(task);
+            };
+            if (smoke) dispatch();
+            else if (!await schedule(index, dispatch)) break;
           }
         } finally {
           await Promise.all(active);
@@ -158,5 +121,6 @@ export async function runModel(container: string, targets: Target[], bodies: str
       }
     });
   });
-  return {label: modelLabel, achieved, achievedPerSecond: smoke ? null : achieved.total / full.modelSeconds};
+  return {label: modelLabel, achieved, dispatchOriginUs: smoke ? null : originUs, dispatchUs,
+    achievedPerSecond: smoke ? null : achieved.total / full.modelSeconds};
 }

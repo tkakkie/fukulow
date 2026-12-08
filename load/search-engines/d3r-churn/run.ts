@@ -58,7 +58,7 @@ async function supervise(args: Options, argv: string[], resources: Names, lock?:
     let cleanupVerified = false;
     try {
       cleanup(resources);
-      for (const path of ['staged-backfill', 'fixture-messages.tsv']) rmSync(join(args.out, path), {force: true, recursive: true});
+      for (const path of ['staged-backfill', 'fixture-messages.tsv', 'pinned-db-roles']) rmSync(join(args.out, path), {force: true, recursive: true});
       cleanupVerified = true;
     } catch (error) {
       errors.push(error instanceof Error ? error.message : String(error));

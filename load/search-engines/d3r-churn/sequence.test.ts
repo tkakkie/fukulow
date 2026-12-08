@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { full, modelLabel } from './design.ts';
-import { planModel, plannedSlot } from './model.ts';
+import { planModel } from './model.ts';
+import { plannedSlot } from './model-schedule.ts';
 import { sequence, snapshots } from './sequence.ts';
 
 test('rehearsal reaches MODEL, idle, VACUUM and REINDEX after unsustained W1 Sends', async () => {

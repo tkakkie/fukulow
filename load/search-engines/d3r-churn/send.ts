@@ -10,13 +10,14 @@ import { docker } from '../bench.ts';
 import { org } from '../seed.ts';
 import { isolatedArgs, verifyImage, type Images, type Names } from './cluster.ts';
 import type { DropContext } from './drop-context.ts';
-import { full } from './design.ts';
+import { full, w1Vus } from './design.ts';
 import { loadEmail, loadPassword } from './fixture.ts';
 import type { Options } from './options.ts';
 import { rawSendDirectory, rawSendFile } from './send-series.ts';
 
 export function sendConfig(smoke: boolean) {
-  return {...workload(smoke ? 'hot' : 'many', true), rates: [full.rate], seconds: full.sendSeconds};
+  return {...workload(smoke ? 'hot' : 'many', true), rates: [full.rate], seconds: full.sendSeconds,
+    ...(!smoke ? {preAllocatedVUs: w1Vus} : {})};
 }
 
 export async function send(resources: Names, images: Images, args: Options, sendIds: string[],

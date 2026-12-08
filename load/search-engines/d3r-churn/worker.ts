@@ -60,7 +60,7 @@ async function run(args: Options, resources: Names, sqlGroups: SessionEvidence) 
     }
     note(receipt ? 'Restoring the verified Phase A backfill' : 'Preparing the Phase A fixture');
     const session = smoke ? undefined : callerLock().session;
-    const live = await start(resources, images, session, receipt ? stage : undefined);
+    const live = await start(resources, images, args.out, session, receipt ? stage : undefined);
     save(join(args.out, 'placement.json'), live.placement);
     evidence.initial = identity(resources, images);
     verifyMigrationHistory(resources);

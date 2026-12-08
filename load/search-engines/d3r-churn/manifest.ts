@@ -2,29 +2,31 @@ import assert from 'node:assert/strict';
 import { readdirSync } from 'node:fs';
 import { dirname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { command } from '../bench.ts';
 import { manifestFile as leakManifest } from '../d3r-leak/manifest.ts';
 import { manifestFile as d3rManifest } from '../d3r/manifest.ts';
-import { readSource, sources } from '../d3r/path.ts';
+import { readSource } from '../d3r/path.ts';
 import { hash } from '../manifest.ts';
-import { appSettings, base, full, k6Reference, queries, sampleSeconds, sessionOverrides, sourceCommit } from './design.ts';
+import { appSettings, base, full, k6Reference, queries, sampleSeconds, sessionOverrides, sourceCommit, w1Vus } from './design.ts';
 import { fixtureSourceFiles, roleFiles } from './fixture-inputs.ts';
-import { editTermsPath } from './model.ts';
+import { modelSources } from './model-sql.ts';
+import { catchUpRate } from './model-schedule.ts';
+import { pgDiagnostics } from './pg-diagnostics.ts';
+import { sources } from './product-search.ts';
+import { pinnedSource, productMigrations } from './product.ts';
+export { git } from './product.ts';
 import { postgres } from './postgres-settings.ts';
 
-export const manifestFile = 'load/search-engines/manifest-d3r-churn-v32.json';
-const editTermsBlob = 'f51a9780b316117bd5d3c6253a1500243895b29b';
+export const manifestFile = 'load/search-engines/manifest-d3r-churn-v33.json';
 const directory = 'load/search-engines/d3r-churn';
 const buildInputs = ['Dockerfile', '.dockerignore', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml',
   'about.toml', 'deny.toml', 'LICENSE-MIT', 'LICENSE-APACHE', 'scripts/third-party-notices.ts',
   ...roleFiles];
 // Resolve the checkout from this file so `npm --prefix load test` and the repository root agree.
 const checkout = fileURLToPath(new URL('../../../', import.meta.url));
-export const git = (...args: string[]) => command('git', ['-C', checkout, ...args]);
-
 function sourceFiles() {
   const files = new Set([...buildInputs, d3rManifest, leakManifest, ...base.sourceHashes.map(source => source.path),
-    ...fixtureSourceFiles, ...Object.values(sources), editTermsPath,
+    ...fixtureSourceFiles, ...Object.values(sources), ...modelSources, ...productMigrations(),
+    'contract/reactions/emoji.json', 'openapi.json', 'server/src/lib.rs',
     'server/tests/auth.rs', 'server/src/main.rs', 'server/src/database.rs', 'Makefile',
     'load/search-m1.ts', 'load/dms-storage.ts', 'load/throughput.ts',
     ...readdirSync(resolve(checkout, directory)).filter(file => file.endsWith('.ts') && !file.endsWith('.test.ts')).map(file => `${directory}/${file}`)]);
@@ -39,10 +41,13 @@ function sourceFiles() {
 }
 
 export function snapshot() {
-  return {version: 32, experiment: '#689 item 4c Phase A', sourceCommit, node: base.node,
+  return {version: 33, experiment: '#689 item 4c Phase A', sourceCommit, node: base.node,
     postgres: {image: base.image, ...postgres}, sessionOverrides, appSettings, k6: k6Reference,
     generator: base.generator, phases: full, sampleSeconds, queries,
-    migrations: base.migrations, sourceHashes: sourceFiles().map(path => ({path, sha256: hash(readSource(path))}))};
+    w1Vus, catchUpRate, pgDiagnostics,
+    migrations: productMigrations(), sourceHashes: sourceFiles().map(path => ({
+      path, sha256: hash(path.startsWith('load/') ? readSource(path) : pinnedSource(path)),
+    }))};
 }
 
 export function loadManifest(text = readSource(manifestFile)) {
@@ -58,14 +63,10 @@ export function loadManifest(text = readSource(manifestFile)) {
 }
 
 export function verifyProduct() {
-  // The app image is built separately at sourceCommit. The shared Search inputs
-  // and manifests used by this checkout must match that tree.
-  const paths = [...roleFiles, ...base.migrations, ...Object.values(sources), d3rManifest, leakManifest];
-  assert.equal(git('diff', '--name-only', sourceCommit, '--', ...paths), '', 'Live product inputs or Search manifests differ from the pinned commit');
-  // The MODEL Edit uses the separately pinned product SQL added after the app image's commit.
-  assert.equal(git('hash-object', '--no-filters', '--', editTermsPath), editTermsBlob,
-    'MODEL Edit term SQL differs from the pinned product blob');
-  const migrations = git('ls-tree', '-r', '--name-only', sourceCommit, 'server/migrations').split('\n').filter(path => path.endsWith('.sql'));
-  assert.deepEqual(migrations, base.migrations, 'Pinned product migration list differs from d3r v31');
+  const migrations = productMigrations();
+  assert.deepEqual(migrations.slice(0, base.migrations.length), base.migrations, 'Pinned product did not extend the registered migrations');
+  for (const path of [d3rManifest, leakManifest]) {
+    assert.equal(readSource(path), pinnedSource(path), 'Historical Search manifest differs from pinned product');
+  }
   assert.ok(readSource('Makefile').includes(`K6_IMAGE := ${k6Reference}\n`), 'W1 k6 image pin differs from M1/S1');
 }

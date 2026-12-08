@@ -5,6 +5,7 @@ import { full, modelLabel, queries, sampleSeconds, stages, type Stage } from './
 import type { Consistency } from './fixture.ts';
 import type { Identity } from './identity.ts';
 import type { ModelPlan, runModel } from './model.ts';
+import { validDispatches } from './model-schedule.ts';
 import type { ModelKind, ModelTiming } from './model-timing.ts';
 import { count, type Window } from './sampler.ts';
 import type { ScopeIdentity } from './search-scope.ts';
@@ -114,6 +115,10 @@ export function report(mode: Stage, rows: number, evidence: Evidence, exit: Exit
   if (ran(modelLabel) && (!model || model.label !== modelLabel || model.population !== messages || model.seed !== full.seed ||
       !isDeepStrictEqual(model.planned, {edit, delete: remove, total: edit + remove}) ||
       !isDeepStrictEqual(model.achieved, model.planned))) invalid.push('Missing or incomplete W2 MODEL workload evidence');
+  if (mode !== 'smoke' && ran(modelLabel) && (!model ||
+      !validDispatches(model.dispatchUs, model.achieved.total, model.planned.total))) {
+    invalid.push('Missing or invalid W2 MODEL dispatch rate evidence');
+  }
   const w1 = evidence.checks?.W1;
   const w2 = evidence.checks?.[modelLabel];
   if ((ran(consistencyStage('W1')) && !checked(w1, messages)) ||

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { workload } from '../../search-m1-report.ts';
 import { hash } from '../manifest.ts';
-import { begin, scopeContext, scopeSql, searchTimeout } from '../d3r/path.ts';
+import { begin, scopeContext, scopeSql, searchTimeout } from './product-search.ts';
 import { channel, org } from '../seed.ts';
 
 const actor = [1, 2] as const;
