@@ -220,7 +220,7 @@ export function rustPlacement(file: string, t: RustTest, files: Map<string, Rust
   if (!places) return refuse('is not in the Rust module tree: no `mod` declaration reaches the file from a supported crate root')
   if (unsure) return refuse(`module tree position is ambiguous (${unsure})`)
   for (const { binary } of places) {
-    const opaque = tree.opaque.get(binary)
+    const opaque = tree.opaque.get(binary.startsWith('tests/') ? binary : 'src')
     if (opaque) return refuse(`module tree cannot be resolved for ${binary} (${opaque})`)
   }
   return { runs: true, expect: places.map((p) => names(p.binary, p.modPath)) }

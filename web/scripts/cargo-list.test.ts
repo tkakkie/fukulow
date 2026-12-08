@@ -202,6 +202,21 @@ echo 'unexpected stderr' >&2
     expect(c('server/tests/support/pools/child.rs::real')[0]).toContain('not in the Rust module tree')
   })
 
+  it('refuses a nested integration file reached through an opaque source tree', () => {
+    const r = makeRoot({
+      'server/src/lib.rs': `
+macro_rules! hide { ($($t:tt)*) => {}; }
+hide!(#[path = "../tests/support/shared.rs"] mod shared;);
+mod shared { ${t} }
+`,
+      'server/tests/support/shared.rs': t,
+    })
+    const c = checker(r, [lib('shared::real')])
+    expect(c('server/tests/support/shared.rs::real')).toEqual([
+      expect.stringContaining('module tree cannot be resolved for src/lib.rs (server/src/lib.rs: macro_rules!'),
+    ])
+  })
+
   it.each([
     ['missing target', 'support/missing.rs'],
     ['absolute path', '/support/pools.rs'],
