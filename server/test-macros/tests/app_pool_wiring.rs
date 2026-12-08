@@ -2,7 +2,8 @@
 
 use std::{fs, path::Path};
 use syn::{
-    Expr, ExprCall, ExprField, ExprStruct, FnArg, Ident, ItemFn, Member, Pat, Type, visit::Visit,
+    Expr, ExprAssign, ExprCall, ExprField, ExprStruct, FnArg, Ident, ItemFn, Member, Pat, Type,
+    visit::Visit,
 };
 
 #[derive(Default)]
@@ -24,6 +25,16 @@ struct AppPoolWiring {
 }
 
 impl AppPoolWiring {
+    fn check_pool_field(&mut self, member: &Member, pool: &Expr) {
+        if let Member::Named(name) = member {
+            if name == "pool" {
+                self.check_pool("AppState.pool", pool);
+            } else if name == "send_preflight_pool" {
+                self.check_pool("AppState.send_preflight_pool", pool);
+            }
+        }
+    }
+
     fn check_pool(&mut self, location: &'static str, pool: &Expr) {
         let mut admin = AdminPoolReference::default();
         admin.visit_expr(pool);
@@ -81,12 +92,17 @@ impl<'ast> Visit<'ast> for AppPoolWiring {
             .is_some_and(|segment| segment.ident == "AppState")
         {
             for field in &expr.fields {
-                if matches!(&field.member, Member::Named(name) if name == "pool") {
-                    self.check_pool("AppState.pool", &field.expr);
-                }
+                self.check_pool_field(&field.member, &field.expr);
             }
         }
         syn::visit::visit_expr_struct(self, expr);
+    }
+
+    fn visit_expr_assign(&mut self, expr: &'ast ExprAssign) {
+        if let Expr::Field(field) = expr.left.as_ref() {
+            self.check_pool_field(&field.member, &expr.right);
+        }
+        syn::visit::visit_expr_assign(self, expr);
     }
 
     fn visit_expr_call(&mut self, expr: &'ast ExprCall) {
@@ -196,4 +212,39 @@ fn app_pool_wiring_check_detects_admin_test_parameters() {
             "app_state"
         ]
     );
+}
+
+#[test]
+fn app_pool_wiring_check_detects_admin_pool_assignments() {
+    let syntax = syn::parse_quote! {
+        #[fukulow_test::test]
+        async fn example(admin: PgPool) {
+            let pools = TestPools::new(admin.clone()).await;
+            let mut state = support::app_state(test_support::app_pools(pools.app));
+            state.pool = pools.admin.clone();
+            state.send_preflight_pool = admin.clone();
+        }
+    };
+    let mut wiring = AppPoolWiring::default();
+    wiring.visit_file(&syntax);
+    assert_eq!(
+        wiring.violations,
+        ["AppState.pool", "AppState.send_preflight_pool"]
+    );
+}
+
+#[test]
+fn app_pool_wiring_check_accepts_restricted_pool_assignments() {
+    let syntax = syn::parse_quote! {
+        fn example(pools: TestPools) {
+            let mut state = support::app_state(test_support::app_pools(pools.app.clone()));
+            state.pool = pools.app.clone();
+            state.send_preflight_pool = state.pool.clone();
+            let mut fixture = Fixture { pool: pools.admin.clone() };
+            fixture.pool = pools.app.clone();
+        }
+    };
+    let mut wiring = AppPoolWiring::default();
+    wiring.visit_file(&syntax);
+    assert!(wiring.violations.is_empty());
 }
