@@ -48,9 +48,22 @@ function verifyImage(arm: Arm, id: string) {
 type Pin = ReturnType<typeof inputs> & { id: string }
 export type Pins = { harness: string; images: Record<Arm, Pin> }
 
+export function verifyImagePins(images: Pins['images']) {
+  if (!images || Object.keys(images).length !== arms.length || images.parent?.id === images.fix?.id) {
+    throw new Error('Image pins mismatch')
+  }
+  for (const arm of arms) {
+    const pin = images[arm]
+    if (pin?.revision !== source[arm] || typeof pin.id !== 'string' || !imageId.test(pin.id)) {
+      throw new Error(`Image pin mismatch for ${arm}`)
+    }
+  }
+}
+
 export function readPins(file: string, harness: string): Pins {
   const pins = JSON.parse(readFileSync(file, 'utf8')) as Pins
-  if (pins.harness !== harness || new Set(arms.map(arm => pins.images[arm].id)).size !== arms.length) throw new Error('Image pins mismatch')
+  if (pins.harness !== harness) throw new Error('Image pins mismatch')
+  verifyImagePins(pins.images)
   for (const arm of arms) {
     const { id, ...build } = pins.images[arm]
     if (!isDeepStrictEqual(build, inputs(arm))) throw new Error(`Build inputs mismatch for ${arm}`)

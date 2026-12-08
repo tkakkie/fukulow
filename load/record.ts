@@ -144,7 +144,7 @@ try {
   writeFileSync(`${output}/server-source.patch`, command('git', ['-C', env.LOAD_SERVER_SOURCE, 'diff', 'HEAD']));
   const metadata = {
     hostNode: process.version,
-    harness: harnessHashes(['Makefile', 'Dockerfile', 'compose.yml', 'deploy/Caddyfile', 'deploy/nginx.conf', 'deploy/nginx-acme.sh', 'web/scripts/first-paint.ts', 'load/scenario.ts', 'load/record.ts', 'load/scheduler.ts',
+    harness: harnessHashes(['Makefile', 'Dockerfile', 'compose.yml', 'deploy/Caddyfile', 'deploy/nginx.conf', 'deploy/nginx-acme.sh', 'web/scripts/first-paint.ts', 'web/scripts/first-paint-stack.ts', 'load/scenario.ts', 'load/record.ts', 'load/scheduler.ts',
       'load/seed.ts', 'load/session-layout.ts', 'load/proxy-target.ts', 'load/proxy-judgment.ts', 'load/proxy-results.ts', 'load/proxy-compare.ts', 'load/proxy-run.ts', 'load/generator.ts', 'load/app-evidence.ts', 'load/throughput.ts', 'load/throughput-summary.ts', 'load/sessions.ts', 'web/src/reconnect.ts', 'load/compat.ts', 'load/delivery.ts', 'load/summary.ts', 'load/compose.yml',
       'web/scripts/first-paint-probe.ts', 'web/scripts/first-paint-extract.ts', 'web/scripts/first-paint-scenarios-summary.ts', 'web/scripts/first-paint-summary.ts', 'web/scripts/first-paint-startup-init.ts', 'web/scripts/read-reasons.ts', 'web/scripts/measure-stats.ts', 'web/scripts/mixed-traces.ts',
       'web/scripts/first-paint-scenarios.ts', 'web/scripts/first-paint-scenario-browser.ts', 'web/scripts/first-paint-scenario-extract.ts',
