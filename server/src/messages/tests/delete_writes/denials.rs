@@ -1,4 +1,17 @@
 use super::*;
+use crate::channels::activity::{Notice, Registration};
+use futures_util::FutureExt;
+
+fn expect_activity(observer: &Registration, channel_id: Uuid, seq: i64) {
+    assert_eq!(
+        observer
+            .next()
+            .now_or_never()
+            .flatten()
+            .map(|frame| frame.event),
+        Some(Notice::ChannelActivity { channel_id, seq })
+    );
+}
 
 async fn role(f: &Fixture, actor: Uuid, role: &str) {
     sqlx::query("UPDATE users SET role=$3 WHERE organization_id=$1 AND id=$2")
@@ -71,6 +84,10 @@ async fn scoped_denial(
         _ = observer.next() => panic!("denied Delete produced activity"),
         _ = std::future::ready(()) => {}
     }
+    // Exercise the same publisher without changing the fixture's Messages.
+    activity.message_mutated(f.state.pool.clone(), f.org, channel, 1);
+    activity.drained().await;
+    expect_activity(&observer, channel, 1);
     limit.advance(std::time::Duration::from_secs(30));
 }
 
@@ -476,6 +493,8 @@ async fn delete_rechecks_membership_revision_and_deactivation_after_preflight(po
             reader.events.try_recv().unwrap().seq,
             accepted.outcome_version
         );
+        activity.drained().await;
+        expect_activity(&observer, f.channel, accepted.outcome_version);
     }
 }
 

@@ -4,24 +4,51 @@ use hooks::Phase;
 #[fukulow_test::test]
 async fn edit_live_and_replay_deny_guest_without_public_grant(pool: PgPool) {
     let f = fixture(&pool).await;
-    let (_, token) = guest(&pool, &f).await;
-    let mut blocked = f.server.connect(&token).await;
-    let mut live = f.server.connect(&f.token).await;
-    let original = post(&f, f.channel).await;
-    subscribe(&mut blocked, f.channel, 1).await;
-    denied(&mut blocked, f.channel).await;
-    subscribe(&mut live, f.channel, 1).await;
-    ready(&mut live, f.channel, 1).await;
+    let (guest, token) = guest(&pool, &f).await;
+    let barrier = channel(&pool, f.organization, f.member, false).await;
+    sqlx::query(
+        "INSERT INTO channel_members (organization_id,channel_id,member_id) VALUES ($1,$2,$3)",
+    )
+    .bind(f.organization)
+    .bind(barrier)
+    .bind(guest)
+    .execute(&pool)
+    .await
+    .unwrap();
+    edit_denied(&f, f.channel, &token, barrier, &f.token).await;
+}
 
-    let updated = edit(&mutation_app(&f), &f.token, f.channel, &original, "edited").await;
+#[fukulow_test::test]
+async fn edit_live_and_replay_deny_dm_nonparticipant(pool: PgPool) {
+    let f = fixture(&pool).await;
+    let (peer, peer_token) = member(&pool, f.organization).await;
+    let dm = super::super::dms::open(&f, peer).await;
+    let (_, outsider_token) = member(&pool, f.organization).await;
+    edit_denied(&f, dm, &outsider_token, f.channel, &peer_token).await;
+}
+
+async fn edit_denied(f: &Fixture, channel: Uuid, token: &str, barrier: Uuid, reader_token: &str) {
+    let mut blocked = f.server.connect(token).await;
+    let mut live = f.server.connect(reader_token).await;
+    let original = post(f, channel).await;
+    subscribe(&mut blocked, channel, 1).await;
+    denied(&mut blocked, channel).await;
+    subscribe(&mut live, channel, 1).await;
+    ready(&mut live, channel, 1).await;
+
+    let updated = edit(&mutation_app(f), &f.token, channel, &original, "edited").await;
     let live_edit = expect_live_edit(&mut live, &updated).await;
     f.state.message_delivery.flush().await;
-    silent(&mut blocked).await;
+    subscribe(&mut blocked, channel, 1).await;
+    denied(&mut blocked, channel).await;
+    // A successful subscribe drains queued live events before its acknowledgment.
+    subscribe(&mut blocked, barrier, 0).await;
+    ready(&mut blocked, barrier, 0).await;
 
-    let mut replay = f.server.connect(&token).await;
-    subscribe(&mut replay, f.channel, 1).await;
-    denied(&mut replay, f.channel).await;
-    expect_replay_edit(&f, f.channel, &live_edit).await;
+    let mut replay = f.server.connect(token).await;
+    subscribe(&mut replay, channel, 1).await;
+    denied(&mut replay, channel).await;
+    expect_replay_edit(f, reader_token, channel, &live_edit).await;
 }
 
 #[fukulow_test::test]
@@ -94,6 +121,22 @@ async fn queued_edit_denial(pool: &PgPool, loss: Loss) {
     subscribe(&mut replay, channel, 1).await;
     replay_gate.entered().await;
     apply_loss(pool, &f, viewer, channel, loss).await;
+    if matches!(loss, Loss::Inactive | Loss::StaleRevision) {
+        // A reconnect would authenticate again. Read the Edit page with the sockets' original revision.
+        let page = messages::authorized_replay_page(
+            &f.state.pool,
+            f.organization,
+            (viewer, 0),
+            channel,
+            1,
+            2,
+        )
+        .await;
+        assert!(
+            matches!(page, Err(messages::MessageError::OrganizationUnavailable)),
+            "expected database denial after Membership loss, got {page:?}"
+        );
+    }
     f.state
         .session_changes
         .recheck_subscriptions(
@@ -119,7 +162,7 @@ async fn queued_edit_denial(pool: &PgPool, loss: Loss) {
     }
     assert_eq!(event(&mut live_control).await["message"], original);
     let live_edit = expect_live_edit(&mut live_control, &updated).await;
-    expect_replay_edit(&f, channel, &live_edit).await;
+    expect_replay_edit(&f, &f.token, channel, &live_edit).await;
 }
 
 async fn guest(pool: &PgPool, f: &Fixture) -> (Uuid, String) {
@@ -185,8 +228,8 @@ async fn expect_live_edit(socket: &mut Client, updated: &Value) -> Value {
     frame
 }
 
-async fn expect_replay_edit(f: &Fixture, channel: Uuid, live_edit: &Value) {
-    let mut replay = f.server.connect(&f.token).await;
+async fn expect_replay_edit(f: &Fixture, token: &str, channel: Uuid, live_edit: &Value) {
+    let mut replay = f.server.connect(token).await;
     subscribe(&mut replay, channel, 1).await;
     assert_eq!(&event(&mut replay).await, live_edit);
     ready(&mut replay, channel, 2).await;
