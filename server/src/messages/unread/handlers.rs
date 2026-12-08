@@ -59,8 +59,7 @@ pub async fn list_channels(
     auth: Auth,
     query: Result<Query<ChannelListQuery>, QueryRejection>,
 ) -> Result<Response, ApiError> {
-    let Query(query) =
-        query.map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid input", None))?;
+    let Query(query) = query.map_err(|_| ApiError::bad_request())?;
     let list = {
         let _ticket = state
             .channel_list_admission

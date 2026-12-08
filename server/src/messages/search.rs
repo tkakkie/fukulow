@@ -262,7 +262,7 @@ async fn visible_scopes(
         .await?
         .ok_or_else(ApiError::organization_unavailable)?;
     if filter.is_some() && scopes.is_empty() {
-        return Err(ApiError(StatusCode::NOT_FOUND, "channel not found", None).into());
+        return Err(ApiError::channel_not_found().into());
     }
     Ok(scopes)
 }

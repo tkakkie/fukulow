@@ -29,14 +29,14 @@ impl Scope {
         let mut nonce = [0; NONCE_LEN];
         SystemRandom::new()
             .fill(&mut nonce)
-            .map_err(|_| internal_error())?;
-        let mut bytes = serde_json::to_vec(position).map_err(|_| internal_error())?;
+            .map_err(|_| ApiError::internal())?;
+        let mut bytes = serde_json::to_vec(position).map_err(|_| ApiError::internal())?;
         key.seal_in_place_append_tag(
             Nonce::assume_unique_for_key(nonce),
             Aad::from(&self.0),
             &mut bytes,
         )
-        .map_err(|_| internal_error())?;
+        .map_err(|_| ApiError::internal())?;
         Ok(nonce
             .into_iter()
             .chain(bytes)
@@ -78,8 +78,4 @@ pub(super) fn new_key() -> Result<LessSafeKey, &'static str> {
 
 fn invalid_cursor() -> ApiError {
     ApiError(StatusCode::BAD_REQUEST, "invalid_cursor", None)
-}
-
-fn internal_error() -> ApiError {
-    ApiError(StatusCode::INTERNAL_SERVER_ERROR, "internal error", None)
 }

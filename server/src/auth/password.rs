@@ -89,8 +89,8 @@ pub(super) async fn hash_password_with_entropy(
         hash_password_sync_with_entropy(password.as_bytes(), entropy)
     })
     .await
-    .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "internal error", None))?
-    .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "internal error", None))
+    .map_err(|_| ApiError::internal())?
+    .map_err(|_| ApiError::internal())
 }
 
 pub(super) async fn check_password(
@@ -181,7 +181,7 @@ async fn verify_and_hash(
         Ok((valid, hash))
     })
     .await
-    .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "internal error", None))?
+    .map_err(|_| ApiError::internal())?
 }
 
 fn hash_password_sync(password: &[u8]) -> Result<String, ApiError> {
@@ -199,7 +199,7 @@ fn hash_password_sync_with_entropy(
     password_hasher()
         .hash_password_with_salt(password, &salt)
         .map(|hash| hash.to_string())
-        .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "internal error", None))
+        .map_err(|_| ApiError::internal())
 }
 
 // Preserve the pre-migration algorithm and costs independently of crate defaults.
@@ -339,11 +339,7 @@ mod tests {
                         if partial {
                             bytes[..8].fill(0xab);
                         }
-                        Err(ApiError(
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            "internal error",
-                            None,
-                        ))
+                        Err(ApiError::internal())
                     })
                 },
             )

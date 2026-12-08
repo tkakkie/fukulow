@@ -247,11 +247,7 @@ mod tests {
                                     if partial {
                                         bytes[..8].fill(0xab);
                                     }
-                                    Err(ApiError(
-                                        StatusCode::INTERNAL_SERVER_ERROR,
-                                        "internal error",
-                                        None,
-                                    ))
+                                    Err(ApiError::internal())
                                 },
                             )
                         })
