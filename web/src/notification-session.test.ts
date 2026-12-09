@@ -1,0 +1,241 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { fakeNetwork, ok, settle } from './adapter-test-helpers.svelte'
+import { createAuth, type AuthDeps } from './auth.svelte'
+import { identity, member } from './auth-test-helpers'
+import { channelsAdapter } from './channels.svelte'
+import { createDesktopNotifications } from './desktop-notifications'
+import type { ChannelEventPage, MessagePage, Result } from './api'
+import { browserNotifications, create, eventPage, history, listRow, mentioned } from './notification-test-helpers'
+import { createSession, type SessionOptions } from './session'
+import { syncAdapter } from './sync.svelte'
+import { deferred } from './topic-test-helpers'
+import { topicsAdapter } from './topics.svelte'
+
+beforeEach(() => vi.useFakeTimers())
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.useRealTimers()
+})
+
+function setup(organizationId = 'o') {
+  const net = fakeNetwork()
+  const options = net.options()
+  const rows = [listRow('A', 0)]
+  options.channelsApi!.listChannels = async () => ok({ history_generation: history, channels: rows.map(row => ({ ...row })) })
+  const pendingEvents = deferred<Result<ChannelEventPage>>()
+  const pendingClick = deferred<Result<MessagePage>>()
+  const readEvents = vi.fn(() => pendingEvents.promise)
+  options.sync!.api!.listChannelEvents = readEvents
+  const readMessage = vi.fn(() => pendingClick.promise)
+  const readHistory = options.sync!.api!.listMessages
+  options.sync!.api!.listMessages = (channel, query) => query?.after_seq !== undefined ? readMessage() : readHistory(channel, query)
+  const onEnded = vi.fn()
+  const navigate = vi.fn()
+  function start(notifications: SessionOptions['notifications'], signal?: AbortSignal) {
+    return createSession({ ...options, selfId: 'me', organizationId, notifications, onEnded, accountSignal: signal })
+  }
+  return { net, readEvents, pendingEvents, readMessage, pendingClick, onEnded, navigate, start,
+    async ready(confirm = true) {
+      net.socket.onReady()
+      net.event({ type: 'activity_ready' })
+      await settle()
+      await vi.advanceTimersByTimeAsync(201)
+      expect(net.subscribeCount('A')).toBe(1)
+      if (confirm) net.subscribed('A', 0)
+    },
+    async advanceBaseline(session: ReturnType<typeof createSession>, w: number) {
+      rows[0] = listRow('A', w, { mention_unread_count: 1 })
+      await session.channels.load()
+      await vi.advanceTimersByTimeAsync(200)
+    },
+  }
+}
+
+async function active(confirm = true) {
+  const browser = browserNotifications()
+  const account = createDesktopNotifications()
+  const c = setup()
+  await account.setEnabled(true)
+  const session = c.start({ account, navigate: c.navigate })
+  await c.ready(confirm)
+  return { ...c, ...browser, account, session }
+}
+
+it('uses only post-subscribed live frames and never notifies from subscription replay', async () => {
+  const c = await active(false)
+  c.net.event(create(mentioned(1)))
+  c.net.subscribed('A', 1)
+  expect(c.shown).toHaveLength(0)
+  c.net.event(create(mentioned(2)))
+  c.net.event(create(mentioned(2)))
+  expect(c.shown).toHaveLength(1)
+  c.session.close()
+})
+
+it('C8 clamp closes the Channel notification and fences late event results', async () => {
+  const c = await active()
+  c.net.event(create(mentioned(1)))
+  c.net.event(create(mentioned(2)))
+  await c.advanceBaseline(c.session, 3)
+  expect(c.readEvents).toHaveBeenCalledOnce()
+  c.net.socket.onClose(1001)
+  await vi.advanceTimersByTimeAsync(500)
+  expect(c.net.sockets).toHaveLength(2)
+  c.net.socket.onReady()
+  c.net.event({ type: 'activity_ready' })
+  expect(c.net.socket.sent).toContainEqual({ type: 'subscribe', channel_id: 'A', after_seq: 2, history_generation: history })
+  c.net.subscribed('A', 1)
+  expect(c.shown.every(n => n.close.mock.calls.length === 1)).toBe(true)
+  c.pendingEvents.resolve(ok(eventPage([create(mentioned(3))])))
+  await settle()
+  expect(c.shown).toHaveLength(2)
+  c.session.close()
+})
+
+it.each([
+  ['channel_access_revoked', (c: Awaited<ReturnType<typeof active>>) => c.net.event({ type: 'channel_access_revoked', channel_id: 'A' })],
+  ['channel_access_lost', (c: Awaited<ReturnType<typeof active>>) => c.net.event({ type: 'channel_access_lost', channel_id: 'A' })],
+  ['history_generation_changed', (c: Awaited<ReturnType<typeof active>>) => c.net.event({ type: 'error', code: 'history_generation_changed', channel_id: 'A' })],
+  ['4001', (c: Awaited<ReturnType<typeof active>>) => c.net.socket.onClose(4001)],
+  ['4003', (c: Awaited<ReturnType<typeof active>>) => c.net.socket.onClose(4003)],
+])('%s closes notifications and fences late reads', async (_name, lose) => {
+  const c = await active()
+  c.net.event(create(mentioned(1)))
+  c.net.event(create(mentioned(2)))
+  expect(c.shown).toHaveLength(2)
+  c.shown[0].onclick?.()
+  expect(c.readMessage).toHaveBeenCalledOnce()
+  await c.advanceBaseline(c.session, 3)
+  expect(c.readEvents).toHaveBeenCalledOnce()
+  lose(c)
+  expect(c.shown[1].close).toHaveBeenCalledOnce()
+  c.pendingEvents.resolve(ok(eventPage([create(mentioned(3))])))
+  c.pendingClick.resolve(ok({ history_generation: history, messages: [mentioned(1)], has_more: false, as_of_seq: 3, observed_seq: 3 }))
+  await settle()
+  expect(c.shown).toHaveLength(2)
+  expect(c.navigate).not.toHaveBeenCalled()
+  if (_name === '4001') expect(c.account.get()).toBe('off')
+  else expect(c.account.get()).toBe('on')
+  c.session.close()
+})
+
+const readDenials = [
+  ['401', 401, undefined],
+  ['organization_unavailable', 404, 'organization_unavailable'],
+  ['Channel 404', 404, 'channel not found'],
+  ['history_generation_changed 409', 409, 'history_generation_changed'],
+] as const
+
+it.each(readDenials)('%s from the notification read closes its scope and fences pending click authorization', async (_name, status, error) => {
+  const c = await active()
+  c.net.event(create(mentioned(1)))
+  c.net.event(create(mentioned(2)))
+  expect(c.shown).toHaveLength(2)
+  c.shown[0].onclick?.()
+  await c.advanceBaseline(c.session, 3)
+  expect(c.readEvents).toHaveBeenCalledOnce()
+  c.pendingEvents.resolve({ ok: false, kind: 'http', status, error })
+  await settle()
+  expect(c.shown[1].close).toHaveBeenCalledOnce()
+  c.pendingClick.resolve(ok({ history_generation: history, messages: [mentioned(1)], has_more: false, as_of_seq: 3, observed_seq: 3 }))
+  await settle()
+  expect(c.shown).toHaveLength(2)
+  expect(c.navigate).not.toHaveBeenCalled()
+  if (status === 401) {
+    expect(c.onEnded).toHaveBeenCalledOnce()
+    expect(c.account.get()).toBe('off')
+  } else if (error === 'organization_unavailable') {
+    expect(c.session.sync.get().organization).toBe('unavailable')
+  }
+  c.session.close()
+})
+
+it('Organization switching closes old notifications, keeps opt-in and ignores late data from the old Organization', async () => {
+  const old = await active()
+  old.net.event(create(mentioned(1)))
+  await old.advanceBaseline(old.session, 2)
+  expect(old.readEvents).toHaveBeenCalledOnce()
+  old.session.close()
+  const next = setup('o2')
+  const nextSession = next.start({ account: old.account, navigate: next.navigate })
+  await next.ready()
+  old.pendingEvents.resolve(ok(eventPage([create(mentioned(2))])))
+  await settle()
+  expect(old.shown).toHaveLength(1)
+  expect(old.shown[0].close).toHaveBeenCalledOnce()
+  expect(old.account.get()).toBe('on')
+  next.net.event(create(mentioned(1)))
+  expect(old.shown.map(n => n.data.organizationId)).toEqual(['o', 'o2'])
+  nextSession.close()
+})
+
+it.each([false, true])('a retired notification read follows C6 only for the same Account Session (replaced=%s)', async replaced => {
+  const browser = browserNotifications()
+  const old = setup()
+  const account = createDesktopNotifications()
+  const oldAccount = new AbortController()
+  await account.setEnabled(true)
+  const oldSession = old.start({ account, navigate: old.navigate }, oldAccount.signal)
+  await old.ready()
+  await old.advanceBaseline(oldSession, 1)
+  expect(old.readEvents).toHaveBeenCalledOnce()
+  oldSession.close()
+  if (replaced) {
+    account.reset()
+    oldAccount.abort()
+    await account.setEnabled(true)
+  }
+  const next = setup('o2')
+  const newSession = next.start({ account, navigate: next.navigate })
+  await next.ready()
+  next.net.event(create(mentioned(1)))
+  expect(browser.shown).toHaveLength(1)
+  old.pendingEvents.resolve({ ok: false, kind: 'http', status: 401 })
+  await settle()
+  expect(old.onEnded).toHaveBeenCalledTimes(replaced ? 0 : 1)
+  expect(browser.shown[0].close).toHaveBeenCalledTimes(replaced ? 0 : 1)
+  expect(account.get()).toBe(replaced ? 'on' : 'off')
+  newSession.close()
+})
+
+it('turns notifications off on sign-out and on Account Session replacement', async () => {
+  const browser = browserNotifications()
+  const first = setup(), second = setup()
+  let network = first
+  const started: ReturnType<typeof createSession>[] = []
+  const signOut = deferred<boolean>()
+  const deps: AuthDeps = {
+    restore: async () => ({ screen: 'app', identity: identity('me') }),
+    signIn: async () => ok({ identity: identity('next'), expires_in: 100 }),
+    setupAndSignIn: vi.fn(),
+    signOut: () => signOut.promise,
+    getOrganization: async () => ok(member('me')),
+    openSession(_self, _ended, _org, _drafts, _identity, _role, signal, _capability, _initial, selection) {
+      const session = network.start(selection?.notifications, signal)
+      started.push(session)
+      return { close: session.close, channels: channelsAdapter(session.channels, session.channelCreation),
+        sync: syncAdapter(session.sync), topics: id => topicsAdapter(session.topics, id) }
+    },
+  }
+  const auth = createAuth(deps)
+  await auth.load()
+  await auth.notifications.setEnabled(true)
+  await first.ready()
+  first.net.event(create(mentioned(1)))
+  expect(browser.shown).toHaveLength(1)
+  network = second
+  await auth.submitSignIn('next@example.com', 'test')
+  expect(auth.notifications.state).toBe('off')
+  expect(browser.shown[0].close).toHaveBeenCalledOnce()
+  await auth.notifications.setEnabled(true)
+  await second.ready()
+  second.net.event(create(mentioned(1)))
+  expect(browser.shown).toHaveLength(2)
+  const ended = auth.signOut()
+  expect(auth.notifications.state).toBe('off')
+  expect(browser.shown[1].close).toHaveBeenCalledOnce()
+  signOut.resolve(true)
+  expect(await ended).toBe(true)
+  expect(auth.view.screen).toBe('signin')
+  for (const session of started) session.close()
+})

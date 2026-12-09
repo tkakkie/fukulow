@@ -28,7 +28,7 @@ Write shared web UI rules beyond code and tests (#200), including layout, naviga
 | `×`, `Esc` | replace with the current main URL without `panel` (never pops, so main cannot change); older entries stay, so Browser Back may reopen a panel | unchanged | closed | the control that opened the panel; if gone, the main Composer |
 | Browser/OS Back | the browser pops | from the URL | from the URL | as for the matching row above |
 | Direct link or reload | one entry, no synthetic parents | from the URL | from the URL | Composer; in-app `‹` replaces with the parent level (panel -> view -> チャンネル list), so it never leaves the app |
-- Desktop notification click ([N6](spec/realtime.md#desktop-notifications-413-approved-not-implemented-p3)): focus the page. If `data` differs from the current Session or Organization, open nothing; else do an authorized read fenced like N6 and open the scope by the URL rules or follow C6/C9/C10. Never navigate from `data` alone.
+- Desktop notification click focuses the page. Matching Session and Organization ids permit an authorized, [N6-fenced](spec/realtime.md#desktop-notifications-413) read. Open the authorized scope by the URL rules or follow C6/C9/C10.
 - Every view change is announced once through the page live region (§6): `# チャンネル名` or `トピック名`.
 
 ## 3. Responsive

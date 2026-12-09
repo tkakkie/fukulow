@@ -50,6 +50,7 @@ export function createSections(options: {
   activity: Activity
   list: ReturnType<typeof createChannels>['authorizedList']
   observeAccess(result: api.Result<unknown>): void
+  onChannelDenied?(channel: string): void
   random?: () => number
   timeoutMs?: number
 }) {
@@ -175,6 +176,7 @@ export function createSections(options: {
 
   function placementRefusal(channel: string, result: Extract<Failure, { kind: 'http' }>) {
     if (result.status === 404 && result.error === 'channel not found') {
+      options.onChannelDenied?.(channel)
       hideChannel(channel)
       invalidate('access')
       options.list.invalidate()

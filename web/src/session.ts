@@ -16,6 +16,7 @@ import type { startInitialSelection, StartupChannels } from './startup-read'
 import { createMoveChain, type MoveChainApi } from './move-chain'
 import { createMessageDelete, type MessageDeleteApi } from './message-delete'
 import { createMessageEdit, type MessageEditApi } from './message-edit'
+import { connectNotifications, type SessionNotifications } from './notification-session'
 import { createReactions, type ReactionWriteApi } from './reactions'
 import { createReactorList, type ReactorListApi } from './reactor-list'
 import { repliesApi, type RepliesApi } from './replies'
@@ -83,6 +84,7 @@ export type SessionOptions = {
   initialCanCreateChannels?: boolean
   onIdentity?: (identity: api.Identity) => void
   onIdentityInvalidated?: () => void
+  notifications?: SessionNotifications
   sync?: Partial<SyncOptions>
 }
 
@@ -90,8 +92,10 @@ export type SessionOptions = {
 export function createSession(options: SessionOptions) {
   const organizationId = options.organizationId ?? ''
   let closed = false
+  let notifications: ReturnType<typeof connectNotifications> | undefined
   let closeSections: (() => void) | undefined
   const notifyEnded = createSessionEndReporter(() => {
+    options.notifications?.account.reset()
     closeSections?.()
     channelCreation.close()
     activity.close()
@@ -122,6 +126,17 @@ export function createSession(options: SessionOptions) {
   const observeHistory = <T>(run: () => Promise<api.Result<T>>) => observeResponse(run)
   const channelAccess = createChannelAccess()
   const channelRevokeListeners = new Set<(channelId: string) => void>()
+  function revokeChannel(id: string) {
+    options.staged?.retireGrant?.(id)
+    channelAccess.revoke(id)
+    options.initialTimeline?.discard(id)
+    sections.hideChannel(id); dms?.access(id, true); channels.revoke(id); unread.activityRevoke(id)
+    for (const listener of [...channelRevokeListeners]) listener(id)
+    const channel = sync.get().channels[id]
+    if (channel?.watched && !channel.subscription && channel.cursor === null && channel.state !== 'unavailable') {
+      void sync.channelUnavailable(id)
+    }
+  }
   const activity = createActivity({
     kind: id => isDm(id) ? 'dm' : channels.isOrdinary(id) ? 'channel' : undefined,
     watched: id => sync.get().channels[id]?.subscription?.confirmed === true,
@@ -141,19 +156,10 @@ export function createSession(options: SessionOptions) {
       if (notice.topic_id !== null) topics.activityTopicRead(notice.channel_id, notice.topic_id, notice.read_seq)
       unread.activityRead(notice.channel_id, notice.topic_id, notice.read_seq, true)
     },
-    revoke: id => {
-      options.staged?.retireGrant?.(id)
-      channelAccess.revoke(id)
-      options.initialTimeline?.discard(id)
-      sections.hideChannel(id); dms?.access(id, true); channels.revoke(id); unread.activityRevoke(id)
-      for (const listener of [...channelRevokeListeners]) listener(id)
-      const channel = sync.get().channels[id]
-      if (channel?.watched && !channel.subscription && channel.cursor === null && channel.state !== 'unavailable') {
-        void sync.channelUnavailable(id)
-      }
-    },
+    revoke: revokeChannel,
     access: id => {
       options.staged?.retireGrant?.(id)
+      notifications?.fence(id)
       channelAccess.grant(id)
       options.initialTimeline?.discard(id)
       dms?.access(id); unread.activityAccess(id); topics.activityAccess(id); channels.refreshOpen()
@@ -196,6 +202,7 @@ export function createSession(options: SessionOptions) {
     },
     checkMembership: options.sync?.checkMembership ?? (() => observe(() => api.getOrganizationMe(organizationId))),
     onSessionEnded: notifyEnded,
+    onAmbiguousChannelLoss: id => notifications?.fence(id),
     reportOrganizationUnavailable,
     reportSyncAccess: reportAccess,
   })
@@ -307,8 +314,10 @@ export function createSession(options: SessionOptions) {
   let initialChannels = options.initialChannels
   let activityReady = false
   let listSuperseded = false
-  const readChannels = (signal?: AbortSignal, readId?: string) =>
-    observe(() => options.channelsApi ? source.listChannels(signal, readId) : unreadSource.listChannels(signal, readId))
+  function readChannels(signal?: AbortSignal, readId?: string) {
+    const load = () => observe(() => options.channelsApi ? source.listChannels(signal, readId) : unreadSource.listChannels(signal, readId))
+    return notifications?.list(load, data => data.channels) ?? load()
+  }
   function loadInitial(signal: AbortSignal) {
     const initial = initialChannels
     initialChannels = undefined
@@ -333,7 +342,10 @@ export function createSession(options: SessionOptions) {
     {
       listChannels: readChannels,
       createChannel: body => observe(() => source.createChannel(body)),
-      listArchivedChannels: listArchivedChannels && ((signal, readId) => observe(() => listArchivedChannels(signal, readId))),
+      listArchivedChannels: listArchivedChannels && ((signal, readId) => {
+        const load = () => observe(() => listArchivedChannels(signal, readId))
+        return notifications?.list(load, data => data.channels) ?? load()
+      }),
       getChannel: getChannel && ((id, signal) => observe(() => getChannel(id, signal))),
       updateChannel: updateChannel && (async (id, body) => {
         const result = await updateChannel(id, body)
@@ -381,6 +393,7 @@ export function createSession(options: SessionOptions) {
         return state.connected && state.connection !== null ? state.connection : null
       },
       coversUnread: rows => rows.every(row => !hasUnread(row) || unread.activityCoversListBaseline(row)),
+      onListSnapshot: (rows, data, archived) => notifications?.ordinaryList(rows, data, archived),
     },
   )
   const fetchCurrentMessage = async (
@@ -480,17 +493,23 @@ export function createSession(options: SessionOptions) {
   const channelCreation = createChannelCreation(options.initialCanCreateChannels ?? false, channels.create)
   const sections = createSections({
     api: options.sectionsApi ?? sectionsApi(organizationId), activity, list: channels.authorizedList, observeAccess: reportAccess,
+    onChannelDenied: id => notifications?.fence(id),
     random: options.sync?.random, timeoutMs: options.sync?.requestTimeoutMs,
   })
   closeSections = sections.close
   const dmSource = options.dmsApi ?? dmsApi(organizationId)
   dms = createDms({ api: {
-    list: (query, signal) => observe(() => dmSource.list({ history_generation: history?.get().historyGeneration, ...query }, signal)),
+    list: (query, signal) => {
+      const load = () => observe(() => dmSource.list({ history_generation: history?.get().historyGeneration, ...query }, signal))
+      return notifications?.list(load, data => data.dms) ?? load()
+    },
     changes: (query, signal) => observe(() => dmSource.changes(query, signal)),
     open: (body, signal) => observe(() => dmSource.open(body, signal)),
   }, activity, watched: id => sync.get().channels[id]?.subscription?.confirmed === true,
   waitForReady: true,
-  baseline: (dm, replace) => { restoreUnwatchedAccess(dm.id); unread.activityDmSnapshot(dm, replace) },
+  baseline: (dm, replace) => {
+    restoreUnwatchedAccess(dm.id); unread.activityDmSnapshot(dm, replace); notifications?.dmBaseline(dm)
+  },
   processed: identity => {
     if (channels.get().selectedId === identity.id) channels.refreshOpen()
     topicComposition.resolveDm(identity.id)
@@ -502,10 +521,34 @@ export function createSession(options: SessionOptions) {
     channels.selectHint(id)
     if (same && sync.get().channels[id]?.state === 'unavailable') void sync.watch(id)
   }, random: options.sync?.random, timeoutMs: options.sync?.requestTimeoutMs })
+  if (options.notifications) {
+    notifications = connectNotifications({
+      ...options.notifications, organizationId, selfId: options.selfId, sync, unread, timeline, reportAccess,
+      timeoutMs: options.sync?.requestTimeoutMs, random: options.sync?.random,
+      refreshLists: () => {
+        channels.authorizedList.invalidate()
+        channels.refreshArchived()
+        dms?.refresh()
+      },
+      channelDenied: id => {
+        const channel = sync.get().channels[id]
+        revokeChannel(id)
+        if (channel?.watched) void sync.channelUnavailable(id)
+        activity.invalidate('channels', 'access')
+        activity.invalidate('dms', 'access')
+        activity.invalidate('sections', 'access')
+        channels.refreshArchived()
+      },
+    })
+  }
+  const stopNotificationDms = options.notifications && dms.subscribe(() => {
+    if (options.notifications?.account.enabled()) notifications?.retainDms(new Set(dms?.get().rows.map(row => row.identity.id)))
+  })
   const stopActivity = sync.onActivity(activity.notice)
   function retireOrganization() {
     if (closed || unavailable) return false
     unavailable = true
+    notifications?.close()
     channelCreation.close()
     activity.close(); capabilities.close()
     reactions.close(); reactorList.close()
@@ -677,6 +720,7 @@ export function createSession(options: SessionOptions) {
   followSelection()
   void channels.ensure()
   sections.hold()
+  notifications?.start()
   return {
     sync, topics, replies, moveChain, reactions, reactorList, messageEdit, messageDelete, replyCounts, unread, channels, channelCreation, sections, dms, navigationTargets, searchAnchor, searchSource,
     memberListAccess,
@@ -714,6 +758,7 @@ export function createSession(options: SessionOptions) {
     },
     close() {
       closed = true
+      stopNotificationDms?.(); notifications?.close()
       channelCreation.close()
       stopActivity(); activity.close(); capabilities.close()
       navigationTargets.close(); replyCounts.close()

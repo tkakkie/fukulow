@@ -1,0 +1,188 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { ok } from './adapter-test-helpers.svelte'
+import type { ChannelEventPage, Dm, MessagePage, Result } from './api'
+import { createDesktopNotifications } from './desktop-notifications'
+import { createNotificationDelivery } from './notification-delivery'
+import { notificationEvent } from './notification-events'
+import { browserNotifications, create, eventPage, history, listRow, mentioned } from './notification-test-helpers'
+import { moveEvent } from './protocol-test-helpers'
+import { deferred } from './topic-test-helpers'
+
+beforeEach(() => vi.useFakeTimers())
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.useRealTimers()
+})
+
+async function setup() {
+  const browser = browserNotifications()
+  const account = createDesktopNotifications()
+  const readEvents = vi.fn<Parameters<typeof createNotificationDelivery>[0]['readEvents']>()
+  const readMessage = vi.fn<Parameters<typeof createNotificationDelivery>[0]['readMessage']>()
+  const navigate = vi.fn()
+  const readPosition = vi.fn((_channel: string, _topic: string | null): number | undefined => undefined)
+  const delivery = createNotificationDelivery({ account, organizationId: 'org', selfId: 'me',
+    allowed: () => true, history: () => history, readPosition, readEvents, readMessage, navigate, deleted: () => false, random: () => 0 })
+  await account.setEnabled(true)
+  return {
+    ...browser, account, delivery, readEvents, readMessage, navigate, readPosition,
+    baseline: (w: number, mentions = 0) => delivery.baseline(listRow('A', w, { mention_unread_count: mentions }), delivery.capture()),
+    message: (message: ReturnType<typeof mentioned>) => delivery.event(notificationEvent(create(message))!),
+    seqs: () => browser.shown.map(notification => JSON.parse(notification.options.tag!)[2] as number),
+  }
+}
+
+it('only displays hidden-page DM or Mention creates and decides a visible Message once', async () => {
+  const c = await setup()
+  c.message(mentioned(10))
+  c.baseline(10)
+  c.message(mentioned(10))
+  c.document.visibilityState = 'visible'
+  c.message(mentioned(11))
+  c.document.visibilityState = 'hidden'
+  c.message(mentioned(11))
+  c.message(mentioned(12, 'A', { sender: 'me' }))
+  c.message(mentioned(13, 'A', { deleted: true }))
+  c.message(mentioned(14, 'A', { mentions: [] }))
+  c.message(mentioned(15, 'A', { version: 17, body: 'Secret body' }))
+  const dm: Dm = { ...listRow('B', 0), kind: 'dm', peer: { id: 'other', name: 'Other', active: true } }
+  c.delivery.baseline(dm, c.delivery.capture())
+  c.message(mentioned(1, 'B', { mentions: [] }))
+
+  expect(c.shown.map(n => n.title)).toEqual(['新しいメンションがあります', '新しいダイレクトメッセージがあります'])
+  expect(c.shown[0].options).toEqual({ tag: '["org","A",15]', data: {
+    sessionId: expect.any(String), organizationId: 'org', channelId: 'A', messageId: 'id15',
+  } })
+  c.account.reset()
+  expect(c.shown.every(n => n.close.mock.calls.length === 1)).toBe(true)
+  c.delivery.close()
+})
+
+it('applies the held read position to its own scope, including a Topic without a held position', async () => {
+  const c = await setup()
+  c.baseline(10)
+  c.baseline(20)
+  c.readPosition.mockImplementation((_channel, topic) => topic === null || topic === 'read-topic' ? 90 : undefined)
+  c.message(mentioned(11))
+  c.message(mentioned(12, 'A', { topic_id: 'read-topic' }))
+  c.message(mentioned(13, 'A', { topic_id: 'unheld-topic' }))
+  expect(c.seqs()).toEqual([13])
+  c.delivery.close()
+})
+
+it('deduplicates across sources and advances only through gap-free event positions of every kind', async () => {
+  const c = await setup()
+  c.baseline(10)
+  c.message(mentioned(13))
+  c.message(mentioned(13))
+  c.baseline(14, 1)
+  c.readEvents.mockResolvedValueOnce(ok(eventPage([create(mentioned(11)), moveEvent(12), create(mentioned(13)), create(mentioned(14))])))
+  await vi.advanceTimersByTimeAsync(200)
+  expect(c.readEvents.mock.calls[0][1]).toEqual({ after_seq: 10, limit: 50, history_generation: history })
+  expect(c.seqs()).toEqual([13, 11, 14])
+  c.message(mentioned(11))
+  c.message(mentioned(14))
+  expect(c.seqs()).toEqual([13, 11, 14])
+  c.baseline(15, 1)
+  c.readEvents.mockResolvedValueOnce(ok(eventPage([create(mentioned(15))])))
+  await vi.advanceTimersByTimeAsync(200)
+  expect(c.readEvents.mock.calls[1][1].after_seq).toBe(14)
+  c.delivery.close()
+})
+
+it('coalesces a burst into one read and one follow-up, bounds each page to 50 and skips a truncated tail', async () => {
+  const c = await setup()
+  const first = deferred<Result<ChannelEventPage>>()
+  c.readEvents.mockReturnValueOnce(first.promise)
+  c.baseline(0)
+  for (let w = 1; w <= 100; w++) c.baseline(w, 1)
+  await vi.advanceTimersByTimeAsync(200)
+  expect(c.readEvents).toHaveBeenCalledOnce()
+  for (let w = 101; w <= 200; w++) c.baseline(w, 1)
+  await vi.advanceTimersByTimeAsync(2000)
+  expect(c.readEvents).toHaveBeenCalledOnce()
+  first.resolve(ok(eventPage(Array.from({ length: 50 }, (_, i) => create(mentioned(i + 1))), true)))
+  c.readEvents.mockResolvedValueOnce(ok(eventPage(Array.from({ length: 50 }, (_, i) => create(mentioned(i + 101))), true)))
+  await vi.advanceTimersByTimeAsync(201)
+  expect(c.readEvents.mock.calls.map(([, query]) => [query.after_seq, query.limit])).toEqual([[0, 50], [100, 50]])
+  c.message(mentioned(151))
+  c.message(mentioned(201))
+  expect(c.seqs()).toEqual([...Array.from({ length: 50 }, (_, i) => i + 1), ...Array.from({ length: 50 }, (_, i) => i + 101), 201])
+  c.delivery.close()
+})
+
+it('checkpoints decided Creates when the gap evidence exceeds 200', async () => {
+  const c = await setup()
+  c.baseline(0)
+  for (let seq = 2; seq <= 402; seq += 2) c.message(mentioned(seq))
+  c.message(mentioned(1))
+  c.message(mentioned(402))
+  expect(c.seqs()).toHaveLength(201)
+  c.delivery.close()
+})
+
+it('requires a fresh baseline after revocation and re-grant and rejects the previous epoch', async () => {
+  const c = await setup()
+  c.baseline(0)
+  c.message(mentioned(1))
+  const staleList = c.delivery.capture()
+  c.delivery.fence('A')
+  c.delivery.fence('A')
+  expect(c.shown[0].close).toHaveBeenCalledOnce()
+  c.delivery.baseline(listRow('A', 1), staleList)
+  c.message(mentioned(2))
+  c.baseline(3)
+  c.message(mentioned(3))
+  c.message(mentioned(4))
+  expect(c.seqs()).toEqual([1, 4])
+  c.delivery.close()
+})
+
+it('rejects a non-contiguous page atomically and retries through A10 backoff', async () => {
+  const c = await setup()
+  c.baseline(0)
+  c.baseline(3, 1)
+  c.readEvents.mockResolvedValueOnce(ok(eventPage([create(mentioned(1)), create(mentioned(3))])))
+  c.readEvents.mockResolvedValueOnce({ ok: false, kind: 'network', retryAfterMs: 1000 })
+  c.readEvents.mockResolvedValueOnce(ok(eventPage([create(mentioned(1)), create(mentioned(2)), create(mentioned(3))])))
+  await vi.advanceTimersByTimeAsync(200)
+  expect(c.shown).toHaveLength(0)
+  await vi.advanceTimersByTimeAsync(500)
+  expect(c.readEvents).toHaveBeenCalledTimes(2)
+  await vi.advanceTimersByTimeAsync(999)
+  expect(c.readEvents).toHaveBeenCalledTimes(2)
+  await vi.advanceTimersByTimeAsync(1)
+  expect(c.seqs()).toEqual([1, 2, 3])
+  c.delivery.close()
+})
+
+it('focuses on click and uses only the authorized current scope from the response', async () => {
+  const c = await setup()
+  c.baseline(0)
+  c.message(mentioned(1))
+  const read = deferred<Result<MessagePage>>()
+  c.readMessage.mockReturnValueOnce(read.promise)
+  c.shown[0].onclick?.()
+  expect(c.focus).toHaveBeenCalledOnce()
+  expect(c.navigate).not.toHaveBeenCalled()
+  expect(c.readMessage.mock.calls[0][1]).toEqual({ after_seq: 0, limit: 1, history_generation: history })
+  read.resolve(ok({ messages: [mentioned(1, 'A', { topic_id: 'moved' })], as_of_seq: 1, observed_seq: 1, has_more: false, history_generation: history }))
+  await vi.advanceTimersByTimeAsync(0)
+  expect(c.navigate).toHaveBeenCalledExactlyOnceWith('A', 'moved')
+  c.delivery.close()
+})
+
+it('focuses without a read when the notification ids do not match its Session or Organization', async () => {
+  const c = await setup()
+  c.baseline(0)
+  c.message(mentioned(1))
+  c.message(mentioned(2))
+  c.shown[0].data.sessionId = 'previous-session'
+  c.shown[1].data.organizationId = 'other-organization'
+  c.shown[0].onclick?.()
+  c.shown[1].onclick?.()
+  expect(c.focus).toHaveBeenCalledTimes(2)
+  expect(c.readMessage).not.toHaveBeenCalled()
+  expect(c.navigate).not.toHaveBeenCalled()
+  c.delivery.close()
+})

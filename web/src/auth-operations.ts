@@ -13,6 +13,7 @@ type AccountLifecycle = {
   generation(): number
   selection(): number
   loading(): void
+  signingOut?(): void
   show(state: AuthState): Promise<void>
   ended(generation: number): void
   accepted(identity: Identity): Promise<void>
@@ -61,6 +62,7 @@ export function createAuthOperations(deps: Dependencies, account: AccountLifecyc
       return { value: true, read: account.show({ screen: 'app', identity: result.data.identity }) }
     }),
     signOut: ({ reportError = true } = {}) => run(false, async current => {
+      account.signingOut?.()
       const selection = account.selection()
       const ok = await deps.signOut()
       if (!current()) return { value: false }
@@ -71,6 +73,7 @@ export function createAuthOperations(deps: Dependencies, account: AccountLifecyc
       return { value: true, read: account.show({ screen: 'signin' }) }
     }),
     signOutAndContinue: (model: Invitation) => run(undefined, async current => {
+      account.signingOut?.()
       const ok = await model.signOutAndContinue(deps.signOut, current)
       return { value: undefined, read: ok && current() ? account.show({ screen: 'signin' }) : undefined }
     }),

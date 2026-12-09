@@ -45,6 +45,7 @@ Writing rules and the other parts: [index](../invariants.md).
 | Clear send deadlines before dispatching responses. Keep only the current attempt for late ACK, fenced by C8, C9 and unwatch. | `web/src/send-transitions.test.ts::clears a timely send deadline before waiting for history reset effects`, `web/src/send-transitions.test.ts::fences a held 201 after deadline by %s lifetime` |
 | Mismatched current ACK leaves the same key unknown and retryable. | `web/src/send-transitions.test.ts::a mismatched ACK $field leaves the same key unknown and retryable` |
 | Unknown retains the send observer for later proof. | `web/src/send-transitions.test.ts::retains the observer for unknown and settles only once with echo-first=%s` |
+| Notification delivery and clicks fence lost access, history and Account Sessions. | `web/src/notification-session.test.ts::%s closes notifications and fences late reads` |
 
 ## Activity reconciliation
 

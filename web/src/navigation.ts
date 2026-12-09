@@ -81,6 +81,15 @@ export function createNavigation(browser: NavigationBrowser = window) {
     },
     getOpener: () => opener,
     getReturningTopicId: () => returningTopicId,
+    openNotificationScope(organizationId: string, channelId: string, topicId: string | null) {
+      const old = snapshot.target
+      const target = { organizationId, channelId, topicId, panel: null }
+      if (old?.organizationId !== organizationId || old.channelId !== channelId || old.topicId !== topicId || old.panel || snapshot.searchResult) {
+        browser.history.pushState(null, '', serializeNavigation(target))
+      }
+      opener = null
+      publish(target, 'composer')
+    },
     openSearchResult(organizationId: string, result: SearchResultTarget) {
       const old = snapshot.target
       const previousTab = result.replyRootId && old?.organizationId === organizationId && old.channelId === result.channelId

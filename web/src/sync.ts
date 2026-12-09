@@ -24,12 +24,12 @@ export { foldTopicName, MESSAGE_BODY_MAX, messageBodyError, TOPIC_NAME_MAX, topi
 export type { ChannelComposerState, TopicComposerState }
 
 export type TimelineApi = {
-  listChannelEvents(channel: string, query: api.ListChannelEventsQuery): Promise<Result<api.ChannelEventPage>>
+  listChannelEvents(channel: string, query: api.ListChannelEventsQuery, signal?: AbortSignal): Promise<Result<api.ChannelEventPage>>
   listMessages(channel: string, query?: ListMessagesQuery, signal?: AbortSignal): Promise<Result<MessagePage>>
   sendMessage(channel: string, body: SendMessageRequest): Promise<Result<Message>>
 }
 export const timelineApi = (organizationId: string): TimelineApi => ({
-  listChannelEvents: (channel, query) => api.listChannelEvents(organizationId, channel, query),
+  listChannelEvents: (channel, query, signal) => api.listChannelEvents(organizationId, channel, query, undefined, signal),
   listMessages: (channel, query, signal) => api.listMessages(organizationId, channel, query, undefined, signal),
   sendMessage: (channel, body) => api.sendMessage(organizationId, channel, body),
 })
@@ -46,6 +46,7 @@ export type SyncOptions = {
   connectGate?: Promise<void>
   newId?: () => string
   onSessionEnded?: () => void
+  onAmbiguousChannelLoss?: (channel: string) => void
   reportSyncAccess?: (result: Result<unknown>, source?: SyncAccessSource) => void
   reportOrganizationUnavailable?: (apply: () => Promise<void>) => void
   onSendResponse?: (channel: string, result: Result<Message>) => void
@@ -198,6 +199,10 @@ export function createSync(options: SyncOptions) {
       } else {
         const close = result.effects.find(e => e.type === 'close_connection')
         if (!close) return Promise.resolve()
+        if ((input.event.type === 'channel_access_lost' ||
+          (input.event.type === 'error' && input.event.code === 'channel_not_found')) && input.event.channel_id) {
+          options.onAmbiguousChannelLoss?.(input.event.channel_id)
+        }
         input = { type: 'socket_closed', connection: close.connection, code: 1006 }
       }
     }

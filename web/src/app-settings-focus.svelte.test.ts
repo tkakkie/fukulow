@@ -24,6 +24,7 @@ type FakeAuthController = {
   error: string
   members: null
   security: ReturnType<typeof accountSecurityAdapter> | null
+  bindNotificationPage: () => void
   load: () => Promise<void>
   selectOrganization: (id: string) => Promise<void>
   submitSetup: () => Promise<boolean>
@@ -164,6 +165,7 @@ function makeAuth(): FakeAuthController {
     acceptInvitation: vi.fn(async () => false),
     signOutAndContinue: vi.fn(async () => {}),
     hasUnsavedChanges: () => false,
+    bindNotificationPage: () => {},
   }
 }
 
