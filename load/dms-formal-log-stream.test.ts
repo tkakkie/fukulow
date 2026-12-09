@@ -142,11 +142,20 @@ esac
   process.env.PATH = `${bin}:${path}`;
   t.after(() => { process.env.PATH = path; });
   const stop = startDbLogStream(execute, 'db-1', join(dir, 'db.log'), join(dir, 'raw'), { limits: { ...fast, markerWaitMs: 3_000 } });
-  await sleep(300);
-  assert.equal(spawnSync('pgrep', ['-f', token]).status, 0, 'the follower runs during the seed');
-  const record = await stop();
+  let record;
+  try {
+    const deadline = performance.now() + 5_000;
+    let status = spawnSync('pgrep', ['-f', token]).status;
+    while (status === 1 && performance.now() < deadline) {
+      await sleep(25);
+      status = spawnSync('pgrep', ['-f', token]).status;
+    }
+    assert.equal(status, 0, 'the follower runs during the seed');
+  } finally {
+    record = await stop();
+  }
   assert.deepEqual([record.status, record.marker, record.failures], ['complete', 'seen', []]);
-  assert.notEqual(spawnSync('pgrep', ['-f', token]).status, 0, 'no follower survives the stop');
+  assert.equal(spawnSync('pgrep', ['-f', token]).status, 1, 'no follower survives the stop');
   assert.deepEqual(readFileSync(join(dir, 'db.log'), 'utf8').trim().split('\n'), [seedLines[1], seedLines[2], seedLines[4]]);
 });
 

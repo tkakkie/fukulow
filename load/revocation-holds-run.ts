@@ -13,13 +13,13 @@ import { encloseClockBrackets, intersectClockBrackets, runUncertaintyMs, THRESHO
 import { installGate, removeDatabase, seedMembers, Session, startDatabase, waitReady, type Database } from './revocation-burst-db.ts';
 import { Relay } from './revocation-burst-relay.ts';
 import { startRssSampler } from './revocation-burst-rss.ts';
-import { emptyLog, readLogLine, type ServerPoolSample } from './revocation-holds-log.ts';
+import { emptyLog, readLogLine, type ServerLog, type ServerPoolSample } from './revocation-holds-log.ts';
 import { BYSTANDERS, CELLS, DURATIONS, restoreAccount, runId, stallBody, targetSockets, TIMELINE, type PlannedRun, type Stall } from './revocation-holds-plan.ts';
 import { M1PoolStopped, poolStopMonitor, sendAdmission } from './revocation-holds-m1-stop.ts';
 import { stallReadouts } from './revocation-holds-m1-readouts.ts';
 import type { M1Slot } from './revocation-holds-m1-plan.ts';
 import { NativeStall } from './revocation-holds-native-stall.ts';
-import { requirePreflight, requireReadbacks, requireSendBuffers, startStall, targetSendBuffers, type Setup } from './revocation-holds-setup.ts';
+import { requirePreflight, requireReadbacks, requireSendBuffers, SetupAbort, startStall, targetSendBuffers, type Setup } from './revocation-holds-setup.ts';
 import { reconcileStall, type StallSend, type StallSnapshot } from './revocation-holds-e6.ts';
 import { snapshotStallRows } from './revocation-holds-stall-rows.ts';
 import { openSockets } from './revocation-holds-sockets.ts';
@@ -75,17 +75,29 @@ async function pool<T>(items: T[], limit: number, work: (item: T) => Promise<voi
 }
 
 type Calibration = { server: [number, number]; wall: [number, number] };
+async function sampleServerClock(base: string, samples: number[]) {
+  const index = samples.length, before = now();
+  const response = await fetch(`${base}/api/v1/health`, { signal: AbortSignal.timeout(5_000) });
+  const after = now();
+  if (!response.ok || await response.text() !== 'ok') throw new Error('clock calibration health request failed');
+  for (let attempt = 0; samples.length === index && attempt < 100; attempt++) await sleep(20);
+  if (samples.length !== index + 1) throw new Error('missing or ambiguous server clock sample');
+  return { index, before, after };
+}
+
+async function sendBufferLogPosition(base: string, log: ServerLog) {
+  // The health sample and the listener readbacks share the server's stderr stream.
+  try { await sampleServerClock(base, log.clock); }
+  catch (error) { throw new SetupAbort(`SA1: could not synchronize SO_SNDBUF readbacks: ${(error as Error).message}`); }
+  return log.sendBuffers.length;
+}
+
 async function calibrateClock(base: string, samples: number[], walls: (number | undefined)[]): Promise<Calibration> {
   // Same serial health-request brackets as load/revocation-burst.ts. The same log line's tracing
   // timestamp calibrates the server wall clock for events without server_ms.
   const brackets: ClockSample[] = [], wallBrackets: ClockSample[] = [];
   for (let i = 0; i < 8; i++) {
-    const index = samples.length, before = now();
-    const response = await fetch(`${base}/api/v1/health`, { signal: AbortSignal.timeout(5_000) });
-    const after = now();
-    if (!response.ok || await response.text() !== 'ok') throw new Error('clock calibration health request failed');
-    for (let attempt = 0; samples.length === index && attempt < 100; attempt++) await sleep(20);
-    if (samples.length !== index + 1) throw new Error('missing or ambiguous server clock sample');
+    const { index, before, after } = await sampleServerClock(base, samples);
     brackets.push({ beforeMs: before, afterMs: after, serverMs: samples[index] });
     wallBrackets.push({ beforeMs: before, afterMs: after, serverMs: walls[index] ?? NaN });
   }
@@ -251,6 +263,8 @@ async function prepare(ctx: Context, run: PlannedRun, dir: string, expected: Ret
   ctx.active.helper = helper;
   const proxyPorts = await startStall(() => helper.listening());
   check('helper', () => helper.pid);
+  // A target can reuse a closed fixture HTTP connection's loopback port.
+  const sendBufferStart = sendBuffer === undefined ? 0 : await sendBufferLogPosition(base, log);
   const sockets = await openSockets(ctx.active, fixture, run, started.appPort, proxyPorts, subscriptions => {
     const diagnostics = subscriptions.map(row => ({ ...row, upstreamPort: helper.upstreamPort(row.socket) }));
     writeFileSync(resolve(dir, 'target-subscriptions.json'), JSON.stringify(diagnostics));
@@ -261,7 +275,8 @@ async function prepare(ctx: Context, run: PlannedRun, dir: string, expected: Ret
     if (i > 1200 || ctx.interrupted()) break; // floor 1 reports bystanders that never became ready
     await sleep(100);
   }
-  const sendBuffers = targetSendBuffers(stallReadbacks, log.sendBuffers);
+  const sendBufferEnd = sendBuffer === undefined ? log.sendBuffers.length : await sendBufferLogPosition(base, log);
+  const sendBuffers = targetSendBuffers(stallReadbacks, log.sendBuffers.slice(sendBufferStart, sendBufferEnd));
   writeFileSync(resolve(dir, 'send-buffer-readbacks.json'), JSON.stringify({ requested: sendBuffer ?? null, targets: sendBuffers }));
   const effectiveSendBuffer = sendBuffer === undefined ? undefined : requireSendBuffers(sendBuffers, expected?.sendBuffer);
   const calibrationErrors: string[] = [];
