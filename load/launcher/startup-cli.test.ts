@@ -12,7 +12,7 @@ const supervisor = fileURLToPath(new URL('./startup-supervisor.ts', import.meta.
 const owner = '12345678-1234-1234-1234-123456789abc'
 const commit = '123456789abcdef'
 
-function fixture(t: TestContext, scenario: 'clean' | 'late' | 'stalled' | 'linux') {
+function fixture(t: TestContext, scenario: 'clean' | 'late' | 'stalled' | 'linux' | 'killed') {
   const root = mkdtempSync(join(tmpdir(), 'fp1367-launch-'))
   const bin = join(root, 'bin')
   const chainDir = join(root, 'chain')
@@ -20,6 +20,7 @@ function fixture(t: TestContext, scenario: 'clean' | 'late' | 'stalled' | 'linux
   const out = join(root, 'output')
   const teardown = join(chainDir, 'matrix-teardown')
   const status = join(teardown, 'status.json')
+  const matrixProcess = join(root, 'matrix-process.json')
   const argv = ['node', 'web/scripts/first-paint-startup-matrix.ts', 'config.json', '--rehearsal']
   for (const directory of [bin, chainDir, join(root, 'web/scripts')]) mkdirSync(directory, { recursive: true })
   const put = (path: string, body: string) => writeFileSync(join(root, path), body)
@@ -32,14 +33,16 @@ function fixture(t: TestContext, scenario: 'clean' | 'late' | 'stalled' | 'linux
     writeFileSync('gate-claim', readFileSync(process.env.FUKULOW_HOST_BUSY, 'utf8'))
   `)
   put(argv[1], `
-    import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+    import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
     import { setTimeout as sleep } from 'node:timers/promises'
     const [config, mode] = process.argv.slice(2)
     const { out } = JSON.parse(readFileSync(config, 'utf8'))
     if (mode !== '--rehearsal' || out !== process.env.FUKULOW_STARTUP_OUTPUT) throw Error('wrong matrix argv or output')
     mkdirSync(out)
     writeFileSync(out + '/matrix.json', JSON.stringify({ outcome: 'COMPLETE', owner: process.env.FUKULOW_LAUNCH_SESSION }))
-    ${scenario === 'late' ? 'await sleep(120_000)' : ''}
+    ${scenario === 'killed' ? `writeFileSync('matrix-process.tmp', JSON.stringify({ matrix: process.pid, supervisor: process.ppid }))
+    renameSync('matrix-process.tmp', 'matrix-process.json')` : ''}
+    ${scenario === 'late' || scenario === 'killed' ? 'await sleep(120_000)' : ''}
   `)
   put('host.mjs', `
     import os from 'node:os'
@@ -86,7 +89,8 @@ function fixture(t: TestContext, scenario: 'clean' | 'late' | 'stalled' | 'linux
   let child: ChildProcess | undefined
   let stoppedPid: number | undefined
   t.after(() => {
-    for (const pid of [stoppedPid, child?.exitCode === null && child.signalCode === null ? child.pid : undefined]) {
+    const matrix = existsSync(matrixProcess) ? JSON.parse(readFileSync(matrixProcess, 'utf8')).matrix as number : undefined
+    for (const pid of [matrix, stoppedPid, child?.exitCode === null && child.signalCode === null ? child.pid : undefined]) {
       if (pid) try { process.kill(pid, 'SIGKILL') } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error
       }
@@ -108,7 +112,7 @@ function fixture(t: TestContext, scenario: 'clean' | 'late' | 'stalled' | 'linux
     })
     return { child, done }
   }
-  return { root, chainDir, hostBusy, out, teardown, status, argv, put, start,
+  return { root, chainDir, hostBusy, out, teardown, status, argv, put, start, matrixProcess,
     stopSupervisor(pid: number) { process.kill(pid, 'SIGSTOP'); stoppedPid = pid },
     supervisorExited() { stoppedPid = undefined },
     launch: () => start(launch, ['--queue', 'queue.json']) }
@@ -185,4 +189,27 @@ describe('supervised startup CLI', { concurrency: true }, () => {
     assert.equal(JSON.parse(readFileSync(f.status, 'utf8')).confirmed, false)
     assert.equal(existsSync(f.hostBusy), true)
   })
+
+  it('launcher keeps the exact claim when only the supervisor is killed and the matrix survives without Docker resources',
+    { timeout: 45_000 }, async t => {
+      const { chainDir, hostBusy, launch, matrixProcess, status } = fixture(t, 'killed')
+      const { done } = launch()
+      const log = join(chainDir, 'chain.log')
+      await waitForFile(matrixProcess, () => readFileSync(log, 'utf8'))
+      await waitForFile(status, () => readFileSync(log, 'utf8'))
+      const { matrix, supervisor } = JSON.parse(readFileSync(matrixProcess, 'utf8'))
+      const claim = readFileSync(hostBusy, 'utf8')
+      process.kill(supervisor, 'SIGKILL')
+
+      const result = await done
+      assert.equal(result.code, 3, result.stdout + result.stderr)
+      assert.throws(() => process.kill(supervisor, 0), { code: 'ESRCH' })
+      assert.equal(process.kill(-matrix, 0), true)
+      assert.deepEqual(JSON.parse(readFileSync(status, 'utf8')), {
+        owner: JSON.parse(readFileSync(join(chainDir, 'session.json'), 'utf8')).id,
+        confirmed: false, reason: `matrix group ${matrix} started; teardown is pending`,
+      })
+      assert.match(readFileSync(log, 'utf8'), /HOST-BUSY kept:.*startup supervisor teardown unconfirmed/)
+      assert.equal(readFileSync(hostBusy, 'utf8'), claim)
+    })
 })

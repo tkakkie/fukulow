@@ -9,6 +9,9 @@ import { verifyChromiumAffinity } from '../../load/startup-1367-diag/browser-aff
 import { macBrowserGroup, macProcesses } from '../../load/startup-1367-diag/mac-browser-processes.ts'
 import { browserMarker, readBrowserReceipt, type StartupOwnership } from '../../load/startup-1367-diag/ownership.ts'
 
+import { recordStartupAffinity, type VerifyStartupAffinity } from './first-paint-startup-affinity-receipt.ts'
+import { startupSmokeWorker } from './first-paint-startup-smoke-mode.ts'
+
 function headlessShell() {
   const require = createRequire(import.meta.url)
   const core = dirname(require.resolve('playwright-core/package.json'))
@@ -34,10 +37,11 @@ function headlessShell() {
 const browserHost = { platform: process.platform, executable: headlessShell, verifyChromiumAffinity, macProcesses }
 
 export function startupChromium(output: string, ownership: StartupOwnership, invalidate: (error: unknown) => Promise<void>,
-  host = browserHost) {
+  host: typeof browserHost & { readAffinity?: (path: string) => string; listAffinity?: (path: string) => string[] } = browserHost) {
   const wrapper = join(output, 'launch-chromium')
   const receipt = join(ownership.directory, `browser-${process.pid}`)
   const cpus = host.platform === 'linux' ? sets796.client : undefined
+  const inject = startupSmokeWorker(process.env, host.platform) === 'guard'
   const marker = browserMarker(ownership.owner)
   writeFileSync(wrapper, [
     '#!/usr/bin/env bash',
@@ -59,10 +63,19 @@ export function startupChromium(output: string, ownership: StartupOwnership, inv
     throw error
   }
   let failed: Promise<never> | undefined
-  const verifyAffinity = cpus ? async () => {
+  let launched = false
+  const verifyAffinity: VerifyStartupAffinity | undefined = cpus ? async (boundary, run) => {
     if (failed) return failed
-    try { host.verifyChromiumAffinity(readBrowserReceipt(receipt).pid, ownership.owner, cpus) }
-    catch (error) { failed = invalid(error); return failed }
+    try {
+      const leader = readBrowserReceipt(receipt).pid
+      // first-paint.ts calls the guard after launch and during unscored warm-up/cache priming.
+      const phase = boundary ?? (launched ? undefined : 'after-launch')
+      if (phase) {
+        recordStartupAffinity(output, phase, run, leader, ownership.owner, cpus, inject, host.verifyChromiumAffinity,
+          host.readAffinity, host.listAffinity)
+      } else host.verifyChromiumAffinity(leader, ownership.owner, cpus)
+      launched = true
+    } catch (error) { failed = invalid(error); return failed }
   } : undefined
 
   async function forgetClosedGroup() {
@@ -86,7 +99,7 @@ export function startupChromium(output: string, ownership: StartupOwnership, inv
     },
     verifyAffinity,
     async close(browser: Pick<Browser, 'close'>) {
-      try { await verifyAffinity?.() }
+      try { await verifyAffinity?.('before-close') }
       finally {
         try {
           await browser.close()
