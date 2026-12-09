@@ -10,7 +10,8 @@ type Stats=Record<string,Record<string,number>>;
 type BackendWal = { wal_bytes: number; wal_fpi: number; wal_records: number };
 const stamp = (name: string) => `SELECT extract(epoch FROM clock_timestamp())*1000 AS ${name} \\gset\n`;
 
-export async function measureAccess(db: Database, name: string, writer: Session, p: Point, paired: boolean, tracking: FunctionTracking | null) {
+export async function measureAccess(db: Database, name: string, writer: Session, p: Point, paired: boolean,
+    tracking: FunctionTracking | null, tableStats = stats) {
   const send = new Session(db.name, name);
   const observer = new Session(db.name, name, 'postgres');
   try {
@@ -20,7 +21,7 @@ export async function measureAccess(db: Database, name: string, writer: Session,
     ]);
     // Fail-closed RLS control before any context is supplied.
     if(await writer.query('SELECT count(*) FROM channels;')!=='0')throw new Error('RLS missing-context failure');
-    const before=JSON.parse(await observer.query(stats)) as Stats;
+    const before=JSON.parse(await observer.query(tableStats)) as Stats;
     const frontierBefore = tracking === 'pl' ? await frontierSnapshot(observer) : undefined;
     const writerPid = paired ? Number(await writer.query('SELECT pg_backend_pid();')) : 0;
     const backendWal = async (): Promise<BackendWal> => {
@@ -63,7 +64,7 @@ export async function measureAccess(db: Database, name: string, writer: Session,
     // Flush request was issued by each writer after commit; clear observer's
     // statistics snapshot before reading the per-table totals.
     await observer.query('SELECT pg_stat_clear_snapshot();');
-    const after=JSON.parse(await observer.query(stats)) as Stats;
+    const after=JSON.parse(await observer.query(tableStats)) as Stats;
     const walAfter = paired ? await backendWal() : undefined;
     const frontier = frontierBefore && { trackFunctions: role.trackFunctions, before: frontierBefore, after: await frontierSnapshot(observer) };
     const writerWal = walBefore && walAfter && {

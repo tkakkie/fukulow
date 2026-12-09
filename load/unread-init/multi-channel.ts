@@ -27,11 +27,14 @@ export function orderProbeChannels(point: Point, sorted: FixtureChannel[]): Prob
     : c.fixtureIndex === 1 ? 1 : null }));
 }
 
-export async function measureMultiChannel(db: Database, seed: string, point: Point, tracking: FunctionTracking = 'none') {
+export async function measureMultiChannel<Evidence>(db: Database, seed: string, point: Point, tracking: FunctionTracking = 'none',
+    proof?: { switchState: (clone: string) => unknown;
+      before: (writer: Session, observer: Session) => Promise<() => Promise<Evidence>> }) {
   const name = tracking === 'pl' ? 'multi_frontier_trial' : 'multi_trial';
   const baselineName = 'multi_baseline';
   db.clone(name, seed);
   try {
+    const writerSwitch = proof?.switchState(name);
     if (accessChannelCount(point) === 1) db.sql(seedControls(channels), name);
     const targets = orderProbeChannels(point, JSON.parse(db.sql(probeChannelsSql, name)));
     const statement = ({ fixtureIndex }: FixtureChannel) =>
@@ -40,7 +43,9 @@ export async function measureMultiChannel(db: Database, seed: string, point: Poi
     const baseline = new Session(db.name, baselineName);
     const baselines = new Map<number, number>();
     const roles: Record<string, RuntimeRole> = {};
+    let baselineSwitch;
     try {
+      baselineSwitch = proof?.switchState(baselineName);
       roles.multiSenderBaseline = await captureRuntimeRole(baseline, 'multiSenderBaseline');
       for (const target of targets) baselines.set(target.fixtureIndex, await warmSenderBaseline(baseline, statement(target)));
     } finally {
@@ -82,6 +87,7 @@ export async function measureMultiChannel(db: Database, seed: string, point: Poi
         } while (performance.now() < deadline);
         throw new Error(message);
       };
+      const finish = await proof?.before(writer, observer);
       const changed = watch(writer.query(`${begin}\n${accessSql};\n${probeLocksSql(channels)}`));
       const firstLock = (locks: LockSample[]) => locks.find(l => l.application === multiWriter && l.fixtureIndex === first.fixtureIndex);
       let releaseLocks: LockSample[] = [];
@@ -130,7 +136,9 @@ export async function measureMultiChannel(db: Database, seed: string, point: Poi
         return { ...target, latencyMs, baselineMs, addedWaitMs: latencyMs - baselineMs,
           observedWait: waiting.has(target.fixtureIndex) };
       });
-      return { samples, roles, frontier, releaseLocks, acquired, allSendersReachedMs };
+      const writerEvidence = await finish?.();
+      return { samples, roles, frontier, releaseLocks, acquired, allSendersReachedMs,
+        ...(proof && { writerSwitch, baselineSwitch, writerEvidence, accessSql, senderSql: targets.map(statement) }) };
     } finally {
       await writer.close();
       await Promise.allSettled([observer.close(), ...senders.map(({ session }) => session.close())]);

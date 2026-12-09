@@ -89,7 +89,7 @@ function wrapMentionPage(page: string, order: string, source: typeof serverSourc
   ]);
 }
 
-export function projectionSql(readSource = serverSource): string {
+export function projectionSql(readSource = serverSource, newer = false, visibilitySql?: string): string {
   const file = projectionFile;
   const source = readSource(file);
   const projection = /^pub\(in crate::messages\) fn page_sql\(\) -> String \{\s*page_sql_in_direction\(false\)\s*\}\s*pub\(in crate::messages\) fn page_sql_in_direction\(newer: bool\) -> String \{\n([\s\S]*?)\n\}/m.exec(source)?.[1];
@@ -115,12 +115,12 @@ export function projectionSql(readSource = serverSource): string {
     throw new Error(`${file} source drift: expected projection format arguments and mentions::page_sql call`);
   }
 
-  // readArgs uses the older-page direction with no cursor. Keep the range
-  // expression as written so PostgreSQL handles the NULL cursor at execution.
-  const order = 'DESC';
-  const range = (position: string, bigint = '') => `${position} <= LEAST($5${bigint}, $6${bigint} - 1)`;
-  // The fixture only uses ordinary Channels.
-  const visibility = `SELECT EXISTS (SELECT 1 FROM channels c JOIN users u ON u.organization_id=c.organization_id
+  const order = newer ? 'ASC' : 'DESC';
+  const range = (position: string, bigint = '') => newer
+    ? `${position} > $6${bigint} AND ${position} <= $5${bigint}`
+    : `${position} <= LEAST($5${bigint}, $6${bigint} - 1)`;
+  // Historical D paired reads used this equivalent predicate on ordinary Channels.
+  const visibility = visibilitySql ?? `SELECT EXISTS (SELECT 1 FROM channels c JOIN users u ON u.organization_id=c.organization_id
     WHERE c.organization_id=$1 AND c.id=$4 AND u.id=$2 AND u.membership_revision=$3 AND u.deactivated_at IS NULL
     AND ((c.visibility='public' AND u.role<>'guest') OR EXISTS(SELECT 1 FROM channel_members cm WHERE cm.organization_id=$1 AND cm.channel_id=$4 AND cm.member_id=$2 AND cm.membership_revision=$3)))`;
   const page = interpolateSql(template, file, [
@@ -159,7 +159,7 @@ PREPARE counts(uuid,uuid,bigint,uuid[]) AS ${counts};
 PREPARE projection(uuid,uuid,bigint,uuid,bigint,bigint,bigint,bool,uuid) AS ${projection};`;}
 export const argsQuery=`SELECT json_build_object('org',${org},'member',${member},'revision',(SELECT membership_revision FROM users WHERE organization_id=${org} AND id=${member}),'channel',${channel},'w',(SELECT seq FROM channel_message_sequences WHERE organization_id=${org} AND channel_id=${channel}),'channels',(SELECT array_agg(id ORDER BY id)::text FROM channels WHERE organization_id=${org}));`;
 export function readArgs(a:Record<string,string|number>){return {counts:`('${a.org}','${a.member}',${a.revision},'${a.channels}'::uuid[])`,projection:`('${a.org}','${a.member}',${a.revision},'${a.channel}',${a.w},NULL,51,true,NULL)`};}
-export function postGrant(topics:number,initial=topics,analyze=true) {return `
+export function postGrant(topics:number,initial=topics,analyze=true,preserveHistory=false) {return `
 -- Post-grant history: own sends, other sends, direct Mentions and main timeline.
 INSERT INTO messages (organization_id,id,channel_id,seq,sender,client_message_id,body,topic_id,created_at)
 SELECT ${org},md5('new-'||c.id||'-'||g)::uuid,c.id,${initial}+1+g,
@@ -169,7 +169,7 @@ FROM channels c,generate_series(1,${topics}+2)g WHERE c.organization_id=${org};
 INSERT INTO message_mentions (organization_id,channel_id,message_id,member_id)
 SELECT organization_id,channel_id,id,${member} FROM messages WHERE organization_id=${org} AND body='new' AND seq%2=0;
 UPDATE channel_message_sequences SET seq=${initial}+${topics}+3 WHERE organization_id=${org};
-UPDATE topics t SET last_seq=m.seq,message_count=2 FROM messages m WHERE m.organization_id=${org} AND m.body='new' AND m.topic_id=t.id AND t.organization_id=${org};
+UPDATE topics t SET last_seq=m.seq,message_count=${preserveHistory ? 't.message_count+1' : '2'} FROM messages m WHERE m.organization_id=${org} AND m.body='new' AND m.topic_id=t.id AND t.organization_id=${org};
 ${analyze?'ANALYZE;':''}`;}
 export const sparse=`INSERT INTO topic_read_positions (organization_id,channel_id,member_id,topic_id,read_seq)
 SELECT ${org},t.channel_id,${member},t.id,t.last_seq FROM topics t WHERE t.organization_id=${org} AND split_part(t.name,' ',2)::int%10=0
