@@ -304,8 +304,8 @@ struct StepDelta<'a> {
     changed_channels: &'a [Uuid],
     effects: Vec<EffectDelta<'a>>,
     records: Vec<(Uuid, Vec<MessageDelta<'a>>)>,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    learned_deletion: bool,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    deleted_bodies: &'a [Uuid],
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     reaction_updates: &'a BTreeMap<Uuid, BTreeMap<Uuid, ReactionUpdate>>,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
@@ -362,7 +362,7 @@ impl Boundary {
             effects,
             changed_channels,
             records,
-            learned_deletion,
+            deleted_bodies,
             reaction_updates,
             send_transitions,
             moves,
@@ -400,7 +400,7 @@ impl Boundary {
             changed_channels,
             effects,
             records,
-            learned_deletion: *learned_deletion,
+            deleted_bodies,
             reaction_updates,
             send_transitions,
             moves,

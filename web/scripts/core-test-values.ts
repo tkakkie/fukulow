@@ -21,7 +21,7 @@ export function createValues() {
       return [[encode ? key : symbols.get(key) ?? key,
         keys.has(key) && typeof child === 'string' && encode ? coreId(child) : visit(child, encode, key)]]
     }))
-    return !encode && typeof value === 'string' && (keys.has(field) || field === 'changedChannels' || field === 'records')
+    return !encode && typeof value === 'string' && (keys.has(field) || field === 'changedChannels' || field === 'records' || field === 'deletedBodies')
       ? symbols.get(value) ?? value : value
   }
   return {

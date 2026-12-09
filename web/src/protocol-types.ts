@@ -124,7 +124,7 @@ export type ReactionFields = Pick<Message, 'reactions_version' | 'reactions' | '
 export type ReactionUpdates = Readonly<Record<string, Readonly<Record<string, ReactionFields>>>>
 export type CoreResult = {
   effects: Effect[]; changedChannels: ReadonlySet<string>; records: ReadonlyMap<string, Message[]>
-  learnedDeletion?: true
+  deletedBodies?: string[]
   reactionUpdates?: ReactionUpdates
   moves?: readonly MoveVersion[]; stateChanged: boolean; socketDelivery?: SocketDelivery
   sendTransitions?: readonly SendTransition[]

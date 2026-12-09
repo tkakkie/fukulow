@@ -96,8 +96,7 @@ fn known_deleted(channel: &ChannelView, id: Uuid) -> bool {
             .is_some_and(|state| state.deleted)
 }
 
-fn learn_deletion(channel: &mut ChannelView, id: Uuid) -> bool {
-    let learned = !known_deleted(channel, id);
+fn learn_deletion(channel: &mut ChannelView, id: Uuid) {
     Rc::make_mut(&mut channel.reactions).insert(
         id,
         Reactions {
@@ -105,7 +104,6 @@ fn learn_deletion(channel: &mut ChannelView, id: Uuid) -> bool {
             ..Reactions::default()
         },
     );
-    learned
 }
 
 impl Core {
@@ -133,13 +131,14 @@ impl Step<'_> {
         messages: &mut [Message],
         observed_seq: Option<i64>,
     ) {
+        let self_id = self.core.session.self_id;
         let channel = self.channel(channel_id);
         let covered = observed_seq
             .zip(channel.stream_base)
             .is_some_and(|(observed, start)| observed >= start);
         let awaiting_coverage = channel.stream_base.is_none() && observed_seq.is_some();
         let mut changed = Vec::new();
-        let mut learned_deletion = false;
+        let mut deleted_bodies = Vec::new();
         for message in messages.iter_mut().filter(|m| m.channel_id == channel_id) {
             let id = message.id;
             if message.deleted {
@@ -166,7 +165,11 @@ impl Step<'_> {
                 {
                     changed.push(id);
                 }
-                learned_deletion |= learn_deletion(channel, id);
+                learn_deletion(channel, id);
+                deleted_bodies.push(id);
+                if message.sender == self_id {
+                    deleted_bodies.push(message.client_message_id);
+                }
             } else if !known_deleted(channel, id) {
                 let version = message.reactions_version.unwrap_or_default();
                 if version > 0 || ((covered || awaiting_coverage) && message.my_reactions.is_some())
@@ -205,7 +208,7 @@ impl Step<'_> {
                 message.my_reactions = None;
             }
         }
-        self.out.learned_deletion |= learned_deletion;
+        self.out.deleted_bodies.extend(deleted_bodies);
         self.refresh_cached_reactions(channel_id, &changed);
     }
 
@@ -250,14 +253,16 @@ impl Step<'_> {
         let stale = self
             .core
             .reaction_baseline_stale(id, Some(response.observed_seq));
-        let channel = self.channel(id);
         let message = response.message_id;
+        if response.deleted {
+            self.out.deleted_bodies.push(message);
+        }
+        let channel = self.channel(id);
         if known_deleted(channel, message) {
             return;
         }
         if response.deleted {
-            let learned_deletion = learn_deletion(channel, message);
-            self.out.learned_deletion |= learned_deletion;
+            learn_deletion(channel, message);
         } else {
             let state = Rc::make_mut(&mut channel.reactions)
                 .entry(message)
@@ -271,6 +276,9 @@ impl Step<'_> {
     }
 
     pub(super) fn observe_reaction_event(&mut self, event: MessageReactionEvent) {
+        if event.deleted {
+            self.out.deleted_bodies.push(event.message_id);
+        }
         let own = event.actor_member_id == self.core.session.self_id;
         let channel = self.channel(event.channel_id);
         if known_deleted(channel, event.message_id) {
@@ -286,8 +294,7 @@ impl Step<'_> {
                 state.delta(event.seq, event.emoji, event.present);
             }
         } else {
-            let learned_deletion = learn_deletion(channel, event.message_id);
-            self.out.learned_deletion |= learned_deletion;
+            learn_deletion(channel, event.message_id);
         }
         self.refresh_cached_reactions(event.channel_id, &[event.message_id]);
     }

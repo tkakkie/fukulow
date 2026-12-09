@@ -73,6 +73,16 @@ export function clearMessageFormatCache(): void {
   tokenCache.clear()
 }
 
+export function clearMessageFormatCacheForDeletedBodies(ids: readonly string[]): void {
+  const deleted = new Set(ids)
+  for (const key of tokenCache.keys()) {
+    if (deleted.has(key.slice(0, key.indexOf('\0')))) {
+      clearMessageFormatCache()
+      return
+    }
+  }
+}
+
 function buildAcceptedSet(
   mentions: Message['mentions'] | undefined,
   pending = false,
@@ -622,10 +632,12 @@ export function tokenizeMessageBody(
   body: string | null | undefined,
   mentions?: Message['mentions'],
   pending = false,
+  bodyId = '',
 ): BlockToken[] {
   const raw = body ?? ''
   const { set: accepted, key: acceptedKey } = buildAcceptedSet(mentions, pending)
-  const cacheKey = `${acceptedKey}\0${raw}`
+  // Retain the body identity in the LRU key so Deletes can find older formatted versions.
+  const cacheKey = `${bodyId}\0${acceptedKey}\0${raw}`
 
   const cached = tokenCache.get(cacheKey)
   if (cached !== undefined) {

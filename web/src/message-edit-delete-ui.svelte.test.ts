@@ -816,8 +816,8 @@ describe('Edit and Delete UI components (#287)', () => {
   it('clears the message formatting cache when sync observes a deleted Message', async () => {
     const net = fakeNetwork()
     const msg = { ...record(1, 'a'), id: 'm1', sender: 'me', body: 'cached secret text' }
-    const before = tokenizeMessageBody('cached secret text', [])
-    expect(tokenizeMessageBody('cached secret text', [])).toBe(before)
+    const before = tokenizeMessageBody(msg.body, msg.mentions, false, msg.id)
+    expect(tokenizeMessageBody(msg.body, msg.mentions, false, msg.id)).toBe(before)
 
     const rawSession = createSession({
       ...net.options('me'),
@@ -842,7 +842,7 @@ describe('Edit and Delete UI components (#287)', () => {
     await settle()
 
     // Cache was cleared on deletion, so tokenizing the same string produces a fresh array reference
-    const after = tokenizeMessageBody('cached secret text', [])
+    const after = tokenizeMessageBody(msg.body, msg.mentions, false, msg.id)
     expect(after).not.toBe(before)
 
     // Newly learned Delete clears the whole formatting cache (including older versions), while replaying an already-known tombstone does not
@@ -850,7 +850,7 @@ describe('Edit and Delete UI components (#287)', () => {
     const heldLive = { ...record(3, 'a'), id: 'm3', sender: 'me', body: 'held secret body', version: 3 }
     net.event({ type: 'message', kind: 'create', seq: 3, message: heldLive })
     await settle()
-    const heldBefore = tokenizeMessageBody('held secret body', [])
+    const heldBefore = tokenizeMessageBody(heldLive.body, heldLive.mentions, false, heldLive.id)
     net.event({
       type: 'message',
       kind: 'delete',
@@ -858,13 +858,13 @@ describe('Edit and Delete UI components (#287)', () => {
       message: { ...heldLive, version: 4, deleted: true, body: undefined, mentions: undefined },
     })
     await settle()
-    expect(tokenizeMessageBody('held secret body', [])).not.toBe(heldBefore)
     const unrelatedAfter = tokenizeMessageBody('unrelated live body', [])
     expect(unrelatedAfter).not.toBe(unrelated)
 
     // Receiving the already-known tombstone again via settleHistory must not clear unrelated live cache entries
     await rawSession.sync.settleHistory('a', [{ ...heldLive, version: 4, deleted: true, body: undefined, mentions: undefined }])
     expect(tokenizeMessageBody('unrelated live body', [])).toBe(unrelatedAfter)
+    expect(tokenizeMessageBody(heldLive.body, heldLive.mentions, false, heldLive.id)).not.toBe(heldBefore)
     rawSession.close()
   })
 
@@ -887,7 +887,7 @@ describe('Edit and Delete UI components (#287)', () => {
         net.lists[0].resolve(ok({ channels: [channel('a')], history_generation: HISTORY_GENERATION }))
         await session.sync.watch('a')
         await settle()
-        const cached = tokenizeMessageBody(message.body, message.mentions)
+        const cached = tokenizeMessageBody(message.body, message.mentions, false, message.id)
         const reaction = {
           history_generation: HISTORY_GENERATION, message_id: message.id,
           operation_id: 'reaction-op', emoji: '👍', present: true, reactions_version: 2, deleted: true,
@@ -909,16 +909,16 @@ describe('Edit and Delete UI components (#287)', () => {
         expect(session.sync.messageKnownDeleted('a', message.id), source).toBe(true)
         expect(session.sync.get().channels.a.messages.find(m => m.id === message.id), source)
           .toMatchObject({ body: message.body, deleted: false })
-        const recached = tokenizeMessageBody(message.body, message.mentions)
+        const recached = tokenizeMessageBody(message.body, message.mentions, false, message.id)
         expect.soft(recached, source).not.toBe(cached)
-        expect(tokenizeMessageBody(message.body, message.mentions), source).toBe(recached)
+        expect(tokenizeMessageBody(message.body, message.mentions, false, message.id), source).toBe(recached)
 
         const unrelated = tokenizeMessageBody('unrelated after Reaction tombstone', [])
         await session.sync.settleHistory('a', [{ ...record(1, 'a'), version: 3, deleted: true, body: undefined, mentions: undefined }])
         const removed = session.sync.get().channels.a.messages.find(m => m.id === message.id)
         expect(removed?.deleted, source).toBe(true)
         expect(removed?.body, source).toBeUndefined()
-        expect.soft(tokenizeMessageBody(message.body, message.mentions), source).not.toBe(recached)
+        expect.soft(tokenizeMessageBody(message.body, message.mentions, false, message.id), source).not.toBe(recached)
         expect.soft(tokenizeMessageBody('unrelated after Reaction tombstone', []), source).not.toBe(unrelated)
       } finally {
         session.close()
