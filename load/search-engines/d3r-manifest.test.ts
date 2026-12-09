@@ -261,8 +261,27 @@ function pinnedV52(): ReturnType<typeof loadManifest>['frozen'] {
   return doc.frozen;
 }
 
+function pinnedV53(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('./manifest-v53.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '4b98fc90554aed9232987677d84c0663327f49b905fb17b90a08a0b0b474f560');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+test('v54 pins the Session tag auth sources with v53 run conditions', () => {
+  const {version, sourceHashes, ...conditions} = loadManifest().frozen;
+  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV53();
+  assert.deepEqual([previousVersion, version], [53, 54]);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path), previousSources.map(source => source.path));
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r/manifest.ts', sources.auth, sources.organizationAuth].sort());
+});
+
 test('v53 pins read-position grants with v52 run conditions', () => {
-  const {version, migrations, sourceHashes, ...conditions} = loadManifest().frozen;
+  const {version, migrations, sourceHashes, ...conditions} = pinnedV53();
   const {version: previousVersion, migrations: previousMigrations, sourceHashes: previousSources,
     ...previousConditions} = pinnedV52();
   const migration = 'server/migrations/202612090005_unread_position_grants.sql';

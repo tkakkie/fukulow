@@ -269,8 +269,28 @@ function pinnedV57(): ReturnType<typeof loadManifest>['frozen'] {
   return doc.frozen;
 }
 
-test('leak v58 pins read-position grant sources with v57 schema and conditions', () => {
+function pinnedV58(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('../manifest-d3r-leak-v58.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), 'fcb6d4fc988a38001c55ded24761fb77087e37456b6b72e5f3fbe6a8af8ace41');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+test('leak v59 pins the Session tag auth sources with v58 schema and conditions', () => {
   const {version, sourceHashes, ...conditions} = loadManifest().frozen;
+  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV58();
+  assert.deepEqual([previousVersion, version], [58, 59]);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path), previousSources.map(source => source.path));
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r-leak/manifest.ts', 'load/search-engines/d3r/manifest.ts', sources.auth,
+      sources.organizationAuth].sort());
+});
+
+test('leak v58 pins read-position grant sources with v57 schema and conditions', () => {
+  const {version, sourceHashes, ...conditions} = pinnedV58();
   const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV57();
   assert.deepEqual([previousVersion, version], [57, 58]);
   assert.deepEqual(conditions, previousConditions);
