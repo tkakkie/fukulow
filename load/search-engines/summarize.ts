@@ -191,7 +191,7 @@ export function summarize(root: string, publication: 'evaluation'|'smoke' = 'eva
   }
   if (!manifestHash || runs.some(r=>r.manifestHash!==manifestHash || (r.runKind ?? 'evaluation')!==kind)) throw new Error('Result manifest hash mismatch');
   if (manifest.frozen.b1) {
-    const approved = ['manifest-v11.json','manifest-v13.json','manifest-b1-v14.json','manifest-b1-v15.json','manifest-b1-v16.json','manifest-b1-v17.json'].some(file=>{
+    const approved = ['manifest-v11.json','manifest-v13.json','manifest-b1-v14.json','manifest-b1-v15.json','manifest-b1-v16.json','manifest-b1-v17.json','manifest-b1-v18.json'].some(file=>{
       const frozen = JSON.parse(readFileSync(new URL(file,import.meta.url),'utf8'));
       return manifestHash===frozen.sha256;
     });

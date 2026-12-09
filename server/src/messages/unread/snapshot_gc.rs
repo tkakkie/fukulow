@@ -1,16 +1,17 @@
 use std::{future::Future, time::Duration};
 
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use crate::database;
 
 const PERIOD: Duration = Duration::from_secs(60);
+const DEADLINE: Duration = Duration::from_secs(2);
 const VISIT_BATCHES: usize = 4;
 
 type SnapshotKey = (Uuid, i64, Uuid);
 
-pub async fn run(pool: PgPool, cancelled: impl Future<Output = ()>) {
+pub async fn run(pool: PgPool, cancelled: impl Future<Output = ()> + Send) {
     let mut interval = tokio::time::interval(PERIOD);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     tokio::pin!(cancelled);
@@ -23,13 +24,9 @@ pub async fn run(pool: PgPool, cancelled: impl Future<Output = ()>) {
             _ = &mut cancelled => return,
             _ = interval.tick() => {}
         }
-        let result = async {
+        let work = async {
             if active_org.is_none() {
-                active_org =
-                    sqlx::query_scalar("SELECT public.unread_snapshot_gc_organization($1)")
-                        .bind(previous_org)
-                        .fetch_one(&pool)
-                        .await?;
+                active_org = next_organization(&pool, previous_org).await?;
                 if active_org.is_none() {
                     previous_org = None;
                 }
@@ -45,14 +42,35 @@ pub async fn run(pool: PgPool, cancelled: impl Future<Output = ()>) {
                 }
             }
             Ok::<_, database::InternalError>(())
-        }
-        .await;
-        if result.is_err() {
-            tracing::warn!(target: "fukulow", event = "unread_snapshot_gc_failed");
-            previous_org = active_org.take();
-            after = None;
+        };
+        tokio::select! {
+            biased;
+            _ = &mut cancelled => return,
+            result = tokio::time::timeout(DEADLINE, work) => {
+                if !matches!(result, Ok(Ok(()))) {
+                    tracing::warn!(target: "fukulow", event = "unread_snapshot_gc_failed");
+                    previous_org = active_org.take();
+                    after = None;
+                }
+            }
         }
     }
+}
+
+async fn next_organization(
+    pool: &PgPool,
+    after: Option<Uuid>,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    database::read_only(pool, async |tx: &mut PgConnection| {
+        sqlx::query("SET LOCAL statement_timeout = '1s'")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query_scalar("SELECT public.unread_snapshot_gc_organization($1)")
+            .bind(after)
+            .fetch_one(tx)
+            .await
+    })
+    .await
 }
 
 pub(in crate::messages) async fn batch(
@@ -60,7 +78,13 @@ pub(in crate::messages) async fn batch(
     organization: Uuid,
     after: Option<SnapshotKey>,
 ) -> Result<Option<SnapshotKey>, database::InternalError> {
-    database::organization(pool, organization, async |tx| {
+    database::organization_detached(pool, organization, async |tx: &mut PgConnection| {
+        sqlx::query("SET LOCAL statement_timeout = '1s'")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("SET LOCAL transaction_timeout = '1500ms'")
+            .execute(&mut *tx)
+            .await?;
         sqlx::query_as("SELECT * FROM public.unread_snapshot_gc($1, $2, $3, $4)")
             .bind(organization)
             .bind(after.map(|key| key.0))
