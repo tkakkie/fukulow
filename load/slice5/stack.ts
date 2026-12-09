@@ -43,7 +43,7 @@ async function startVerifiedMigration(dc: (...args: string[]) => string, gate: s
 }
 
 export async function startStack(o: { arm?: Arm; id: string; project: string; source: string; image: string; privateDir: string;
-  burst: number; refill: number; labels?: Record<string, string>; port?: string; diagnostic?: boolean;
+  burst: number; refill: number; labels?: Record<string, string>; port?: string; diagnostic?: boolean; largerAppLogs?: boolean;
   appEnvironment?: Record<string, string>; dbOptions?: string[];
   prepareDatabase?: (sql: (query: string) => string) => void;
   ubuntu?: { placement: { cgroup_parent: string; cpuset: string }; verify: VerifyPlacement; verifyMigration?: boolean;
@@ -63,7 +63,7 @@ export async function startStack(o: { arm?: Arm; id: string; project: string; so
     chmodSync(migrationGate, 0o755);
   }
   writeFileSync(override, JSON.stringify({ services: {
-    app: { labels, ...placement, ...(o.diagnostic && { logging: { options: { 'max-size': '40m' } } }), environment: { FUKULOW_CLIENT_IP_HEADER: 'x-load-client-ip', FUKULOW_TRUSTED_PROXIES: '0.0.0.0/0,::/0', ...o.appEnvironment } },
+    app: { labels, ...placement, ...((o.diagnostic || o.largerAppLogs) && { logging: { options: { 'max-size': '40m' } } }), environment: { FUKULOW_CLIENT_IP_HEADER: 'x-load-client-ip', FUKULOW_TRUSTED_PROXIES: '0.0.0.0/0,::/0', ...o.appEnvironment } },
     migrate: { labels, ...placement, ...(migrationGate && { volumes: [`${migrationGate}:${placementGateMount}:ro`],
       entrypoint: ['/bin/sh', '-c', placementGateCommand.replaceAll('$', () => '$$'), 'migrate', 'fukulow-server', 'migrate'] }) },
     db: { labels, ...placement, command: [...dbCommand(o.diagnostic), ...(o.dbOptions ?? [])],

@@ -6,7 +6,8 @@ import { diagnosticRunComplete, reconcileDiagnostic, statementProblems, verifyDi
 import { appLogAnchor, retainedAppLog, selectVmClockReading } from './diagnostic.ts';
 import { rehearsalPlan, stepId, type Step } from './plan.ts';
 import { remainingArmsSkipped, type ReadLanes } from './diagnostic-mode.ts';
-import { canRerun, statusFlags } from './run.ts';
+import { statusFlags } from './judge.ts';
+import { canRerun } from './run.ts';
 import { renderDiagnostic } from './report.ts';
 import type { DiagnosticSummary } from './diagnostic-integrity.ts';
 import { reconcileRequests, type ClientOutcome, type Dispatch, type ServerOutcome } from './diagnostic-requests.ts';
