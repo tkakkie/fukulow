@@ -3,7 +3,7 @@ import test from 'node:test';
 import type { Sample } from './blocks.ts';
 import type { Census } from './census.ts';
 import { planFacts } from './explain.ts';
-import { frozenCensus, matchesR6Visibility } from './joint-fixture.ts';
+import { assertCensusParity, frozenCensus, matchesR6Visibility } from './joint-fixture.ts';
 import { jointCold, observeJoint, type JointBlock } from './joint-observations.ts';
 import { jointCells } from './joint-plan.ts';
 import { stableVisibility } from './validity.ts';
@@ -84,6 +84,9 @@ test('missing blocks, duplicate blocks, sparse samples and malformed timeouts in
   assert.equal(partial.cells[0].a3, 'NOT DECIDABLE');
   samples[0].data.production[2].ms = null;
   assert.match(verify(samples).errors[0], /sample slot/);
+  samples[0].data.production[2] = production();
+  samples[0].data.warmOff[1].explain = diagnostic().explain;
+  assert.match(verify(samples).errors[0], /sample slot/);
 });
 
 test('off-quartet warm D3 records the diagnostic guard elapsed lower bound', () => {
@@ -110,11 +113,26 @@ test('a V1 guard timeout keeps completed plans available for counter and fingerp
   const censored = verify(records, historical);
   assert.deepEqual(censored.errors, []);
   assert.equal(censored.cells[0].a3, 'NOT DECIDABLE');
+  assert.equal(censored.cells[0].fingerprint, 'PASS');
 
   Object.assign(records[1].data.warmOn!.explain!.Plan, {'Subplan Name': 'CTE candidates'});
   const drift = verify(records, historical);
   assert.equal(drift.cells[0].a3, 'FAIL');
   assert.match(drift.errors.join('\n'), /Historical fingerprint drift.*T1-224-V1/);
+});
+
+test('a historical fingerprint is unresolved when all plans are censored', () => {
+  const records = entries();
+  for (const {block, data} of records) {
+    const timeout: Sample = block === 'T' ? {...production(), outcome: '> 60 s', ms: null, guardElapsedMs: 60001}
+      : {...production(), outcome: 'search_timeout', ms: 2001};
+    data.warmOff = data.warmOff.map(() => timeout);
+    if (block === 'T') data.cold = data.warmOn = timeout;
+  }
+  const result = verify(records, {'T1-224-V1': {selection: 0, driving: 0, probes: 0, visits: 0}});
+  assert.deepEqual(result.errors, []);
+  assert.equal(result.cells[0].fingerprint, 'NOT DECIDABLE');
+  assert.equal(result.cells[0].planCheck, 'NOT DECIDABLE');
 });
 
 test('census bytes, plan mode, fingerprints, visibility, vacuum and reset drift are rejected', () => {
@@ -134,6 +152,14 @@ test('census bytes, plan mode, fingerprints, visibility, vacuum and reset drift 
   assert.ok(!stableVisibility(base, {...base, statsReset: 'reset'}));
   assert.ok(!stableVisibility(base, {...base, vacuum: 3}));
   assert.ok(!stableVisibility(base, {...base, autovacuum: 1}));
+});
+
+test('live census parity rejects changes to gram counts, the winner or the match count', () => {
+  const [query] = census.queries;
+  assert.doesNotThrow(() => assertCensusParity(query, {api: 1}, 'api', 1));
+  assert.throws(() => assertCensusParity(query, {api: 2}, 'api', 1), /Census gram counts drift/);
+  assert.throws(() => assertCensusParity(query, {api: 1}, '開発', 1), /Census driver drift/);
+  assert.throws(() => assertCensusParity(query, {api: 1}, 'api', 0), /Census match count drift/);
 });
 
 test('A3 compares separately counted absence seeks across cycles and modes', () => {

@@ -1,6 +1,9 @@
 import { createHash } from 'node:crypto';
+import assert from 'node:assert/strict';
+import { criteria, samples } from './joint-criteria.ts';
 import { cycles, order, planHashes, seed, type QueryId, type Scope } from './plan.ts';
 import { candidates, jointPages, type Arm } from './joint-pages.ts';
+import { sourcePin } from './variants.ts';
 
 export const hash = (text: string | Buffer) => createHash('sha256').update(text).digest('hex');
 export const quartet = ['T1', 'T2a', 'T2b', 'T3'] as const;
@@ -23,11 +26,16 @@ export const jointCells: JointCell[] = [
 export const jointOrder = order(jointCells);
 export const criteriaHash = '9dcd59dce002c2ca022ed7674ed11ca945c594ce1bab65ab66b4b5b56823cc7c';
 export const r6CensusHash = '7e38b710181c61f1e6f6a566f932261057562ee5744adfbf8d20902d11b3eb3b';
+// SHA-256 of page.sql at the two pins used by d48c853c.
+const r6SqlHashes = {
+  V0: '067b779b115400e6236d1e6e0b88f467cf3186a16360b52ec4ce6fe4d28c5ee9',
+  V1: '11896bff97ad2cf97d7a137c949a22f83661ca097c848a151f369a7801a077dc',
+};
 
 export function jointPlan(pages = jointPages()) {
-  return {label: 'DIAGNOSTIC', planHashes, criteriaHash, r6CensusHash, seed, cycles,
-    sqlHashes: Object.fromEntries(Object.entries(pages).map(([arm, sql]) => [arm, hash(sql)])),
+  const sqlHashes = Object.fromEntries(Object.entries(pages).map(([arm, sql]) => [arm, hash(sql)])) as Record<Arm, string>;
+  for (const arm of ['V0', 'V1'] as const) assert.equal(sqlHashes[arm], r6SqlHashes[arm], `${arm} SQL differs from r6`);
+  return {label: 'DIAGNOSTIC', planHashes, criteriaHash, criteria, r6CensusHash, sourcePin, seed, cycles, sqlHashes,
     cells: jointCells, coldRestarts: jointCells.length * cycles * 2, order: jointOrder,
-    perCycle: {P: {cold: 1, warm: 3, quartetWarmOff: 3, guardMs: 2000},
-      T: {coldOn: 1, warmOn: 1, warmOff: 3, guardMs: 60000}}};
+    perCycle: samples};
 }
