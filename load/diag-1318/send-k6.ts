@@ -16,6 +16,7 @@ const walOutcomes = input.walArrivalMs === undefined ? undefined : {
   refusals: {429: new Counter('wal_refused_429'), 500: new Counter('wal_refused_500'), 503: new Counter('wal_refused_503')},
   transport: new Map(walTransportCodes.map(code => [code, new Counter(`wal_transport_${code}`)])),
   unexpected: new Counter('wal_unexpected_outcome'),
+  loggedUnexpected: false,
 };
 
 export const options: Options = {
@@ -44,7 +45,11 @@ export default function () {
     else if (typeof outcome === 'number') walOutcomes.transport.get(outcome)!.add(1);
     else {
       walOutcomes.unexpected.add(1);
-      console.log(`WAL_UNEXPECTED_OUTCOME status=${response?.status} error_code=${response?.error_code}`);
+      if (!walOutcomes.loggedUnexpected) {
+        walOutcomes.loggedUnexpected = true;
+        const error = JSON.stringify(String(response?.error ?? '').slice(0, 200));
+        console.log(`WAL_UNEXPECTED_OUTCOME status=${response?.status} error_code=${response?.error_code} error=${error}`);
+      }
     }
   }
 }

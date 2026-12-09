@@ -59,7 +59,8 @@ test('WAL check rejects transport breakdowns with missing, malformed or unknown 
   for (const transportByCode of [undefined, null, [], 1]) {
     assert.throws(() => parse({...overloaded, transportByCode}), /invalid transport counts/);
   }
-  for (const code of ['0', '1020', '1199', '1404', '1625', '01212', '9999']) {
+  for (const code of ['0', '1020', '1101', '1199', '1300', '1301', '1310', '1311', '1404',
+    '1600', '1610', '1624', '1625', '1630', '1650', '1664', '01212', '9999']) {
     assert.throws(() => parse({...overloaded, transportByCode: {...overloaded.transportByCode, [code]: 0}}),
       /unexpected k6 transport error code/);
   }
@@ -74,11 +75,25 @@ test('WAL Send classifies ACKs, refusals and transport failures by their k6 code
   for (const status of [429, 500, 503]) {
     assert.equal(walSendOutcome({status, error_code: 1000 + status}), status);
   }
-  for (const code of [1050, 1101, 1201, 1211, 1212, 1220, 1301, 1624]) {
+  for (const code of [1010, 1050, 1100, 1200, 1201, 1202, 1210, 1211, 1212, 1213, 1220]) {
     assert.equal(walSendOutcome({status: 0, error_code: code, error: 'request failed'}), code);
   }
-  for (const error of ['EOF', 'unexpected EOF']) {
-    assert.equal(walSendOutcome({status: 0, error_code: 1000, error}), 1000);
+  for (const code of [1101, 1300, 1301, 1310, 1311, 1600, 1610, 1624, 1630, 1650, 1664]) {
+    assert.equal(walSendOutcome({status: 0, error_code: code, error: 'request failed'}), 'unexpected', String(code));
+  }
+});
+
+test('WAL Send accepts only known HTTP/1 connection-close texts for generic k6 errors', () => {
+  for (const error of ['EOF', 'unexpected EOF', 'http: server closed idle connection',
+    "http: can't write HTTP request on broken connection", 'net/http: HTTP/1.x transport connection broken: unexpected EOF',
+    'net/http: Transport failed to read from server: EOF', 'Post "http://app:8080/send": EOF',
+    'Post "http://app:8080/send": net/http: HTTP/1.x transport connection broken: unexpected EOF']) {
+    assert.equal(walSendOutcome({status: 0, error_code: 1000, error}), 1000, error);
+  }
+  for (const error of ['context canceled', 'unsupported protocol scheme ""', 'TypeError: EOF', 'lookup app: no such host',
+    'Post "http://app:8080/send": context canceled', 'net/http: HTTP/1.x transport connection broken: context canceled',
+    'net/http: HTTP/1.x transport connection broken: malformed HTTP response']) {
+    assert.equal(walSendOutcome({status: 0, error_code: 1000, error}), 'unexpected', error);
   }
 });
 

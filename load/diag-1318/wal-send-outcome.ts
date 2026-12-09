@@ -1,15 +1,20 @@
 export const walTimeoutCode = 1050;
 
-// k6 2.4.0's network codes. Reserved codes and request/configuration errors are invalid.
+// k6 2.4.0's plain HTTP network codes, including transient DNS failures.
 export const walTransportCodes = [
-  1000, 1010, walTimeoutCode, 1100, 1101,
-  1200, 1201, 1202, 1210, 1211, 1212, 1213, 1220, 1300, 1301, 1310, 1311, 1600,
-  // Each HTTP/2 family has a generic code plus 14 protocol error codes.
-  ...[1610, 1630, 1650].flatMap(base => Array.from({length: 15}, (_, offset) => base + offset)),
+  1000, 1010, walTimeoutCode, 1100, 1200, 1201, 1202, 1210, 1211, 1212, 1213, 1220,
 ];
 const transportCodes = new Set(walTransportCodes);
 
 type WalSendResponse = {status: number; error_code?: number; error?: string};
+
+function isHttp1ConnectionClose(error: string) {
+  // k6 normally unwraps Go errors. Match only known connection-close texts if a wrapper survives.
+  const cause = error.replace(/^Post "http:\/\/app:8080\/[^"\r\n]*": /, '');
+  return cause === 'http: server closed idle connection' ||
+    cause === "http: can't write HTTP request on broken connection" ||
+    /^(?:(?:net\/http: HTTP\/1\.x transport connection broken|net\/http: Transport failed to read from server): )?(?:EOF|unexpected EOF)$/.test(cause);
+}
 
 export function walSendOutcome(response: WalSendResponse | null | undefined) {
   if (!response) return 'unexpected';
@@ -19,6 +24,6 @@ export function walSendOutcome(response: WalSendResponse | null | undefined) {
       (code === 0 || code === undefined || code === 1000 + status)) return status;
   if (status !== 0 || code === undefined || !transportCodes.has(code) || !error?.trim()) return 'unexpected';
   // k6 also uses 1000 for non-network errors such as a canceled context.
-  if (code === 1000 && error !== 'EOF' && error !== 'unexpected EOF') return 'unexpected';
+  if (code === 1000 && !isHttp1ConnectionClose(error)) return 'unexpected';
   return code;
 }
