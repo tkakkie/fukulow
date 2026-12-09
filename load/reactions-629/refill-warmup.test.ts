@@ -50,6 +50,10 @@ mark launched
 if [ "$mode" != warm-blocked ]; then
   mark warmed
   printf '%s\\n' replay-refill-warmed
+  if [ "$mode" = exit-during-prepare ]; then
+    while ! grep -qx prepare "$path-events"; do sleep 0.01; done
+    exit 6
+  fi
   if ! read -r reply; then mark eof; exit 1; fi
   [ "$reply" = start ] || exit 9
   mark timed
@@ -65,7 +69,8 @@ exit 137
     while (!events().includes(event) && performance.now() < deadline) await delay(10);
     assert.ok(events().includes(event), `missing event: ${event}`);
   };
-  const run = (prepare = async () => { mark('prepare'); }, signal?: AbortSignal, timeoutMs = 2_000,
+  const run = (prepare: (signal: AbortSignal) => Promise<void> = async () => { mark('prepare'); },
+    signal?: AbortSignal, timeoutMs = 2_000,
     before = () => mark('before')) =>
     runWarmedRefill(mode, path, [], prepare, before, () => mark('after'), { executable, timeoutMs, signal });
   return { run, events, mark, waitFor };
@@ -100,6 +105,21 @@ for (const [mode, code] of [['early-error', 7], ['early-zero', null]] as const) 
     assert.deepEqual(child.events(), ['launched', 'cleanup']);
   });
 }
+
+test('child exit after warm-up aborts pending preparation before returning its exit code', async t => {
+  const child = refillChild(t, 'exit-during-prepare');
+  const result = await child.run(async signal => {
+    const aborted = new Promise<void>(resolve => signal?.addEventListener('abort', () => resolve(), { once: true }));
+    child.mark('prepare');
+    await aborted;
+    child.mark('prepare-aborted');
+    await delay(50);
+    child.mark('prepare-settled');
+    signal.throwIfAborted();
+  });
+  assert.equal(result.exitCode, 6);
+  assert.deepEqual(child.events(), ['launched', 'warmed', 'prepare', 'prepare-aborted', 'prepare-settled', 'cleanup']);
+});
 
 for (const [mode, blockedAt] of [['warm-blocked', 'launched'], ['timed-blocked', 'timed']] as const) {
   test(`refill stops the container process on timeout during ${mode}`, async t => {

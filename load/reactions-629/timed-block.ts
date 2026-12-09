@@ -48,10 +48,15 @@ export async function timedBlock(input: ReplayArm, unit: ReplayUnit, cohort: num
       const record: RecordEvidence = (name, value) => save(half === undefined ? name : `${name}-half-${half}`, value);
       const recordHost = (value: HostEvidence) => saveHost(value, half);
       let hostEvidence: HostEvidence | undefined;
-      const qualify = async () => {
-        hostEvidence = await deps.waitForQuietHost(host, recordHost, {
-          sessionRecheckCalls: unit.surface === 'websocket' ? preflight.sessionRecheckCalls : undefined, signal,
+      const qualify = async (qualificationSignal = signal) => {
+        const evidence = await deps.waitForQuietHost(host, value => {
+          if (!qualificationSignal?.aborted) recordHost(value);
+        }, {
+          sessionRecheckCalls: unit.surface === 'websocket' ? preflight.sessionRecheckCalls : undefined,
+          signal: qualificationSignal,
         });
+        qualificationSignal?.throwIfAborted();
+        hostEvidence = evidence;
         const window = hostEvidence.sessionWindow;
         if (split && (!window || (previousWindow && (window.calls <= previousWindow.calls || window.openAt < previousWindow.closeAt)))) {
           throw new Error('Missing fresh WebSocket Session recheck window');
@@ -88,9 +93,11 @@ export async function timedBlock(input: ReplayArm, unit: ReplayUnit, cohort: num
       if (refill) {
         ({ samples, requests, placementMismatch } = await collectRefillEvidence(refill, async () => {
           await warm();
-          return refill.benchmark(count, async () => {
-            save('explain', await refill.explain(signal));
-            await qualify();
+          return refill.benchmark(count, async prepareSignal => {
+            const explain = await refill.explain(prepareSignal);
+            prepareSignal.throwIfAborted();
+            save('explain', explain);
+            await qualify(prepareSignal);
           }, begin, end, signal);
         }, count, record));
       } else {

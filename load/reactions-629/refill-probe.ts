@@ -53,7 +53,8 @@ export function refillProbe(stack: Stack & HostStack, arm: Arm, fixture: ReplayF
     probe,
     explain: (signal?: AbortSignal) =>
       boundedExec('docker', readArgs, commandBudget(signal), readScript('EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ')),
-    async benchmark(count: number, qualify: () => Promise<void>, before: () => void, after: () => void, signal?: AbortSignal) {
+    async benchmark(count: number, qualify: (signal: AbortSignal) => Promise<void>,
+      before: () => void, after: () => void, signal?: AbortSignal) {
       signal?.throwIfAborted();
       const path = '/tmp/replay-' + randomUUID();
       const script = refillScript(prepare, queries);

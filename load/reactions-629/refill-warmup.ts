@@ -22,7 +22,7 @@ export function refillScript(prepare: readonly string[], queries: readonly strin
 
 type RefillOptions = { signal?: AbortSignal; executable?: string; timeoutMs?: number };
 
-export async function runWarmedRefill(client: string, path: string, args: string[], prepare: () => Promise<void>,
+export async function runWarmedRefill(client: string, path: string, args: string[], prepare: (signal: AbortSignal) => Promise<void>,
   before: () => void, after: () => void, { signal, executable = 'docker', timeoutMs = 180_000 }: RefillOptions = {}) {
   signal?.throwIfAborted();
   const execution = exec(executable, ['exec', '-i', client, 'sh', '-c', refillLaunchCommand, 'refill', path, ...args]);
@@ -57,7 +57,15 @@ export async function runWarmedRefill(client: string, path: string, args: string
     signal?.throwIfAborted();
     if (warmup === 'warmed') {
       clearTimeout(timer);
-      const qualified = await Promise.race([prepare().then(() => 'qualified' as const), exited, stopped]);
+      const preparation = new AbortController();
+      const prepareSignal = signal ? AbortSignal.any([signal, preparation.signal]) : preparation.signal;
+      const prepared = prepare(prepareSignal).then(() => 'qualified' as const);
+      const qualified = await Promise.race([prepared, exited, stopped]);
+      if (qualified === 'exited') {
+        preparation.abort();
+        // Keep caller cancellation responsive even if preparation ignores its signal.
+        await Promise.race([prepared.catch(() => {}), stopped]);
+      }
       signal?.throwIfAborted();
       if (qualified === 'qualified') {
         before();
