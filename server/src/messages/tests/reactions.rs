@@ -149,6 +149,8 @@ async fn reaction_read_pages_observe_latest_counts_and_own_set_at_fixed_w(pool: 
 #[fukulow_test::test]
 async fn reaction_positions_hydrate_current_state_on_replay_refill_and_rest(pool: PgPool) {
     let (app, org, sender, channel, author) = fixture(&pool).await;
+    let other_actor = Uuid::new_v4();
+    member(&pool, org, other_actor).await;
     let root = sent(
         &app,
         &author,
@@ -156,13 +158,14 @@ async fn reaction_positions_hydrate_current_state_on_replay_refill_and_rest(pool
         input(Uuid::new_v4(), "reaction target"),
     )
     .await;
+    seed_reaction(&pool, org, channel, &root, other_actor, "😮").await;
     seed_reaction(&pool, org, channel, &root, sender, "👍").await;
-    seed_reaction(&pool, org, channel, &root, sender, "😮").await;
+    seed_reaction(&pool, org, channel, &root, other_actor, "👍").await;
     let tombstone = sent(&app, &author, channel, input(Uuid::new_v4(), "deleted")).await;
     seed_reaction(&pool, org, channel, &tombstone, sender, "👍").await;
     let tombstone_id: Uuid = serde_json::from_value(tombstone["id"].clone()).unwrap();
     // Leave the rows in place to prove the read-side tombstone fence.
-    sqlx::query("UPDATE messages SET deleted=true,version=5 WHERE organization_id=$1 AND id=$2")
+    sqlx::query("UPDATE messages SET deleted=true,version=6 WHERE organization_id=$1 AND id=$2")
         .bind(org)
         .bind(tombstone_id)
         .execute(&pool)
@@ -178,9 +181,9 @@ async fn reaction_positions_hydrate_current_state_on_replay_refill_and_rest(pool
         )
         .unwrap()
     };
-    let shared = wire(replay_page(&app_pool, org, channel, 0, 5).await.unwrap());
+    let shared = wire(replay_page(&app_pool, org, channel, 0, 6).await.unwrap());
     let replay = wire(
-        authorized_replay_page(&app_pool, org, (sender, 0), channel, 0, 5)
+        authorized_replay_page(&app_pool, org, (sender, 0), channel, 0, 6)
             .await
             .unwrap(),
     );
@@ -193,29 +196,55 @@ async fn reaction_positions_hydrate_current_state_on_replay_refill_and_rest(pool
     .await;
     assert_eq!(shared, replay);
     assert_eq!(shared, rest["events"]);
-    assert_eq!(shared[0]["message"]["reactions_version"], 3);
+    assert_eq!(shared[0]["message"]["reactions_version"], 4);
     assert_eq!(shared[0]["message"]["reactions"], shared[1]["reactions"]);
     let create_only = wire(replay_page(&app_pool, org, channel, 0, 1).await.unwrap());
     assert_eq!(create_only, json!([shared[0]]));
-    for (index, emoji) in [(1, "👍"), (2, "😮")] {
+    assert!(shared[0]["message"].get("my_reactions").is_none());
+    for (index, emoji, actor) in [
+        (1, "😮", other_actor),
+        (2, "👍", sender),
+        (3, "👍", other_actor),
+    ] {
         let event = &shared[index];
         assert_eq!(event["seq"], (index + 1) as i64);
         assert_eq!(event["kind"], "reaction");
         assert_eq!(event["message_id"], root["id"]);
-        assert_eq!(event["actor_member_id"], json!(sender));
+        assert_eq!(event["actor_member_id"], json!(actor));
         assert_eq!(event["emoji"], emoji);
         assert_eq!(event["present"], true);
-        assert_eq!(event["reactions_version"], 3);
+        assert_eq!(event["reactions_version"], 4);
         assert_eq!(
             event["reactions"],
-            json!([{"emoji":"👍","count":1},{"emoji":"😮","count":1}])
+            json!([{"emoji":"👍","count":2},{"emoji":"😮","count":1}])
         );
         assert!(event.get("my_reactions").is_none());
     }
-    for deleted in [&shared[3]["message"], &shared[4]] {
+    for deleted in [&shared[4]["message"], &shared[5]] {
         assert_eq!(deleted["deleted"], true);
         assert!(deleted.get("reactions").is_none());
         assert!(deleted.get("my_reactions").is_none());
+    }
+    for (after, limit, end, has_more) in [
+        (0, 1, 1, true),
+        (1, 2, 3, true),
+        (3, 2, 5, true),
+        (5, 2, 6, false),
+        (6, 2, 6, false),
+        (0, 200, 6, false),
+    ] {
+        let page = read(
+            &app,
+            &author,
+            &format!("/channels/{channel}/events?after_seq={after}&limit={limit}"),
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(
+            page["events"],
+            json!(&shared.as_array().unwrap()[after..end])
+        );
+        assert_eq!(page["has_more"], has_more);
     }
     let history = read(
         &app,
@@ -237,17 +266,17 @@ async fn reaction_positions_hydrate_current_state_on_replay_refill_and_rest(pool
     )
     .await;
     let foreign_id: Uuid = serde_json::from_value(foreign["id"].clone()).unwrap();
-    sqlx::query("UPDATE messages SET reactions_version=3 WHERE organization_id=$1 AND id=$2")
-        .bind(org)
-        .bind(foreign_id)
-        .execute(&pool)
-        .await
-        .unwrap();
+    // The batch can see this count under Organization RLS, but the Channel
+    // state lookup must still leave the corrupt position unhydrated.
+    assert_eq!(
+        seed_reaction(&pool, org, other, &foreign, sender, "👍").await,
+        2
+    );
     sqlx::query("UPDATE channel_log SET message_id=$3 WHERE organization_id=$1 AND channel_id=$2 AND event_seq=2")
         .bind(org).bind(channel).bind(foreign_id).execute(&pool).await.unwrap();
-    assert!(replay_page(&app_pool, org, channel, 0, 5).await.is_err());
+    assert!(replay_page(&app_pool, org, channel, 0, 6).await.is_err());
     assert!(
-        authorized_replay_page(&app_pool, org, (sender, 0), channel, 0, 5)
+        authorized_replay_page(&app_pool, org, (sender, 0), channel, 0, 6)
             .await
             .is_err()
     );
@@ -259,6 +288,105 @@ async fn reaction_positions_hydrate_current_state_on_replay_refill_and_rest(pool
     )
     .await;
     assert_eq!(denied, json!({"error":"internal error"}));
+}
+
+#[fukulow_test::test]
+async fn replay_distinguishes_empty_reaction_state_from_never_reacted(pool: PgPool) {
+    let (app, org, actor, channel, token) = fixture(&pool).await;
+    let root = sent(&app, &token, channel, input(Uuid::new_v4(), "reacted")).await;
+    assert_eq!(
+        seed_reaction(&pool, org, channel, &root, actor, "👍").await,
+        2
+    );
+    let id = support::message_id(&root);
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("DELETE FROM message_reactions WHERE organization_id=$1 AND message_id=$2")
+        .bind(org)
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM message_reaction_counts WHERE organization_id=$1 AND message_id=$2")
+        .bind(org)
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE messages SET reactions_version=3 WHERE organization_id=$1 AND id=$2")
+        .bind(org)
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE channel_message_sequences SET seq=3 WHERE organization_id=$1 AND channel_id=$2",
+    )
+    .bind(org)
+    .bind(channel)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO channel_log (organization_id,channel_id,event_seq,kind,message_id,sender,operation_id,emoji,present)
+         VALUES ($1,$2,3,'reaction',$3,$4,gen_random_uuid(),'👍',false)",
+    ).bind(org).bind(channel).bind(id).bind(actor).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    sent(
+        &app,
+        &token,
+        channel,
+        input(Uuid::new_v4(), "never reacted"),
+    )
+    .await;
+
+    let page = read(
+        &app,
+        &token,
+        &format!("/channels/{channel}/events?after_seq=0"),
+        StatusCode::OK,
+    )
+    .await;
+    let events = page["events"].as_array().unwrap();
+    assert_eq!(events.len(), 4);
+    assert_eq!(events[0]["message"]["reactions"], json!([]));
+    assert_eq!(events[0]["message"]["reactions_version"], 3);
+    for event in &events[1..3] {
+        assert_eq!(event["reactions"], json!([]));
+        assert_eq!(event["reactions_version"], 3);
+        assert_eq!(event["actor_member_id"], json!(actor));
+        assert!(event.get("my_reactions").is_none());
+    }
+    assert_eq!(events[1]["present"], true);
+    assert_eq!(events[2]["present"], false);
+    assert!(events[3]["message"].get("reactions").is_none());
+    assert!(events[3]["message"].get("reactions_version").is_none());
+
+    let scoped = crate::test_app_pool(pool.clone()).await;
+    let create_only = replay_page(&scoped, org, channel, 0, 1).await.unwrap();
+    assert_eq!(
+        serde_json::to_value(create_only[0].clone().into_wire()).unwrap(),
+        events[0]
+    );
+}
+
+#[fukulow_test::test]
+async fn replay_reaction_arrays_reject_malformed_rows(pool: PgPool) {
+    for (emojis, counts) in [
+        ("ARRAY['👍']", "ARRAY[]::bigint[]"),
+        ("ARRAY[]::text[]", "ARRAY[1::bigint]"),
+        ("NULL::text[]", "ARRAY[]::bigint[]"),
+        ("ARRAY[]::text[]", "NULL::bigint[]"),
+        ("ARRAY[NULL::text]", "ARRAY[1::bigint]"),
+        ("ARRAY['👍']", "ARRAY[NULL::bigint]"),
+    ] {
+        let row = sqlx::query(&format!(
+            "SELECT {emojis} AS reaction_emojis, {counts} AS reaction_counts"
+        ))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(super::super::reactions::read::replay_counts_from_row(&row).is_err());
+    }
 }
 
 #[fukulow_test::test]

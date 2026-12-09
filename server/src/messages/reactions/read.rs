@@ -6,9 +6,7 @@ use uuid::Uuid;
 
 use crate::messages::row::message_from_row;
 
-// Replay supplies one target per distinct Message. A Create can reuse that
-// aggregate or probe its own key if the Reaction positions lie outside the page.
-pub(in crate::messages) fn replay_counts_sql(message: &str) -> String {
+pub(super) fn receipt_counts_sql(message: &str) -> String {
     format!(
         "(
         SELECT COALESCE(jsonb_agg(jsonb_build_object('emoji', emoji, 'count', count)
@@ -17,6 +15,45 @@ pub(in crate::messages) fn replay_counts_sql(message: &str) -> String {
               WHERE organization_id=$1 AND message_id={message} OFFSET 0) counts
     )"
     )
+}
+
+const COUNT_ARRAYS: &str = r#"array_agg(emoji ORDER BY emoji COLLATE "C") AS emojis,
+                             array_agg(count ORDER BY emoji COLLATE "C") AS counts"#;
+
+pub(in crate::messages) fn replay_count_batch_sql() -> String {
+    format!(
+        "SELECT message_id, {COUNT_ARRAYS}
+         FROM message_reaction_counts batch_counts
+         WHERE organization_id=$1 AND message_id=ANY(ARRAY(SELECT id FROM targets))
+         GROUP BY message_id"
+    )
+}
+
+// A Message with no Reaction position on this page needs only one keyed scan.
+pub(in crate::messages) fn replay_count_fallback_sql() -> String {
+    format!(
+        "SELECT {COUNT_ARRAYS}
+        FROM (SELECT emoji, count FROM message_reaction_counts
+              WHERE s.id IS NULL AND m.reactions_version > 0 AND NOT m.deleted
+                AND organization_id=$1 AND message_id=m.id OFFSET 0) counts"
+    )
+}
+
+pub(in crate::messages) fn replay_counts_from_row(
+    row: &PgRow,
+) -> Result<Vec<ReactionCount>, sqlx::Error> {
+    let emojis: Vec<String> = row.try_get("reaction_emojis")?;
+    let counts: Vec<i64> = row.try_get("reaction_counts")?;
+    if emojis.len() != counts.len() {
+        return Err(sqlx::Error::Protocol(
+            "reaction array length mismatch".into(),
+        ));
+    }
+    Ok(emojis
+        .into_iter()
+        .zip(counts)
+        .map(|(emoji, count)| ReactionCount { emoji, count })
+        .collect())
 }
 
 pub(in crate::messages) fn message_with_version(row: &PgRow) -> Result<Message, sqlx::Error> {

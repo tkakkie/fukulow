@@ -220,6 +220,9 @@ pub(super) async fn record_reaction(
 // Merge bounded position scans before hydrating current Message state. Read
 // one extra key so a duplicate at the page boundary cannot escape validation.
 // OFFSET 0 keeps the state lookup correlated under generic RLS plans (#515).
+// Each state comes from a Reaction on this scoped log_page and joins at least
+// that position by log Message id. FULL JOIN prevents rescans of the states
+// and preserves log positions with missing state for hydration to reject.
 fn page_sql(channel: usize, authorized: bool) -> String {
     let (after, through, limit) = (channel + 1, channel + 2, channel + 3);
     let access = if authorized { "AND access.visible" } else { "" };
@@ -242,12 +245,19 @@ fn page_sql(channel: usize, authorized: bool) -> String {
         ), log_page AS MATERIALIZED (
             SELECT *, lead(event_seq) OVER (ORDER BY event_seq) = event_seq AS duplicate
             FROM candidates ORDER BY event_seq LIMIT ${limit}
-        ), targets AS (
+        ), targets AS MATERIALIZED (
             SELECT DISTINCT message_id AS id, channel_id FROM log_page WHERE kind='reaction'
+        ), reaction_counts AS MATERIALIZED (
+            {reaction_counts}
         ), reaction_states AS MATERIALIZED (
             SELECT t.id, m.reactions_version, m.deleted,
-                CASE WHEN NOT m.deleted THEN {reaction_counts} END AS reactions
-            FROM targets t CROSS JOIN LATERAL (
+                CASE WHEN summary.message_id IS NULL THEN ARRAY[]::text[] ELSE summary.emojis END AS emojis,
+                CASE WHEN summary.message_id IS NULL THEN ARRAY[]::bigint[] ELSE summary.counts END AS counts
+            FROM targets t
+            -- Targets are unique by id in this single Channel. Counts group only
+            -- those ids, so FULL JOIN keeps exactly one row per target and rules out nested loops.
+            FULL JOIN reaction_counts summary ON summary.message_id=t.id
+            CROSS JOIN LATERAL (
                 SELECT reactions_version, deleted FROM messages
                 WHERE organization_id=$1 AND id=t.id AND channel_id=t.channel_id OFFSET 0
             ) m
@@ -256,9 +266,12 @@ fn page_sql(channel: usize, authorized: bool) -> String {
             l.actor_member_id,l.emoji,l.present,l.channel_id AS log_channel_id,
             m.reactions_version AS state_reactions_version,{message_columns},
             s.reactions_version AS current_reactions_version, s.deleted AS reaction_deleted,
-            CASE WHEN l.kind='reaction' THEN s.reactions
-                 WHEN m.reactions_version > 0 AND NOT m.deleted THEN COALESCE(s.reactions, {state_counts})
-            END AS reactions
+            CASE WHEN l.kind='reaction' OR s.id IS NOT NULL THEN s.emojis
+                 WHEN m.reactions_version > 0 AND NOT m.deleted
+                 THEN COALESCE(fallback.emojis, ARRAY[]::text[]) END AS reaction_emojis,
+            CASE WHEN l.kind='reaction' OR s.id IS NOT NULL THEN s.counts
+                 WHEN m.reactions_version > 0 AND NOT m.deleted
+                 THEN COALESCE(fallback.counts, ARRAY[]::bigint[]) END AS reaction_counts
         FROM log_page l LEFT JOIN LATERAL (
             SELECT * FROM messages
             WHERE organization_id=l.organization_id AND channel_id=l.channel_id AND seq=l.event_seq AND l.kind='create'
@@ -268,11 +281,12 @@ fn page_sql(channel: usize, authorized: bool) -> String {
                 AND l.kind IN ('edit','delete')
             OFFSET 0
         ) m ON true
-        LEFT JOIN reaction_states s ON s.id=CASE WHEN l.kind='reaction' THEN l.message_id ELSE m.id END
+        FULL JOIN reaction_states s ON s.id=CASE WHEN l.kind='reaction' THEN l.message_id ELSE m.id END
+        CROSS JOIN LATERAL ({state_counts}) fallback
         ORDER BY l.event_seq"#,
         message_columns = REPLAY_MESSAGE_COLUMNS.as_str(),
-        reaction_counts = super::reactions::read::replay_counts_sql("t.id"),
-        state_counts = super::reactions::read::replay_counts_sql("m.id"),
+        reaction_counts = super::reactions::read::replay_count_batch_sql(),
+        state_counts = super::reactions::read::replay_count_fallback_sql(),
     )
 }
 
@@ -348,7 +362,7 @@ fn hydrate_message(
         let version = row.try_get("state_reactions_version")?;
         if version > 0 {
             message.reactions_version = Some(version);
-            message.reactions = Some(row.try_get::<sqlx::types::Json<_>, _>("reactions")?.0);
+            message.reactions = Some(super::reactions::read::replay_counts_from_row(row)?);
         }
     }
     Ok(ChannelEvent::message_state(position, kind, message))
@@ -379,7 +393,7 @@ fn hydrate_reaction(
         reactions: if deleted {
             None
         } else {
-            Some(row.try_get::<sqlx::types::Json<_>, _>("reactions")?.0)
+            Some(super::reactions::read::replay_counts_from_row(row)?)
         },
     };
     Ok(ChannelEvent::reaction(event))
