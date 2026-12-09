@@ -7,11 +7,28 @@ import { test, type TestContext } from 'node:test';
 import { readSource } from '../d3r/path.ts';
 import { receiptFile, snapshotFile, snapshotIdentity } from '../d3r/snapshot.ts';
 import { loadArchive } from './archive.ts';
-import { fixtureInputs } from './fixture-inputs.ts';
-import { loadManifest } from './manifest.ts';
+import { authFixtureSources, fixtureInputs } from './fixture-inputs.ts';
+import type { loadManifest } from './manifest.ts';
 
 const image = 'sha256:' + '1'.repeat(64);
 const inputs = fixtureInputs(100, image);
+type Frozen = ReturnType<typeof loadManifest>['frozen'];
+
+function previousInputs(version: 32 | 33) {
+  const frozen: Frozen = JSON.parse(readSource(`load/search-engines/manifest-d3r-churn-v${version}.json`)).frozen;
+  const files = inputs.sourceHashes.map(({path}) => path).filter(path =>
+    path !== authFixtureSources.passwordHash && (version === 33 || path !== 'load/search-engines/d3r-churn/backfill.ts'));
+  const hashes = new Map(frozen.sourceHashes.map(({path, sha256}) => [path, sha256]));
+  return {...inputs, productCommit: frozen.sourceCommit,
+    migrations: frozen.migrations.map(path => ({path, sha384: createHash('sha384').update(readSource(path)).digest('hex')})),
+    sourceHashes: files.map(file => {
+      const path = file === authFixtureSources.password ? 'server/tests/auth.rs' : file;
+      const sha256 = hashes.get(path);
+      assert.ok(sha256, path);
+      return {path, sha256};
+    }),
+  };
+}
 
 async function archive(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), 'd3r-churn-archive-test-'));
@@ -41,21 +58,24 @@ test('a harness-only manifest revision does not invalidate fixture reuse', async
 
 test('the v32 product and SQLx history require a fresh v33 backfill', async t => {
   const {dir, stage, receipt, write} = await archive(t);
-  const prior: ReturnType<typeof loadManifest>['frozen'] =
-    JSON.parse(readSource('load/search-engines/manifest-d3r-churn-v32.json')).frozen;
-  const files = inputs.sourceHashes.filter(({path}) => path !== 'load/search-engines/d3r-churn/backfill.ts');
-  const oldHashes = new Map(prior.sourceHashes.map(({path, sha256}) => [path, sha256]));
-  const previous = {...inputs, productCommit: prior.sourceCommit,
-    migrations: prior.migrations.map(path => ({path, sha384: createHash('sha384').update(readSource(path)).digest('hex')})),
-    sourceHashes: files.map(({path}) => ({path, sha256: oldHashes.get(path)})),
-  };
-  assert.deepEqual(inputs.migrations.slice(0, prior.migrations.length), previous.migrations);
-  assert.equal(inputs.migrations.length - previous.migrations.length, 4);
+  const v32 = previousInputs(32);
+  const v33 = previousInputs(33);
+  assert.deepEqual(v33.migrations.slice(0, v32.migrations.length), v32.migrations);
+  assert.equal(v33.migrations.length - v32.migrations.length, 4);
   const record = {...receipt.record, indexes: {...receipt.record.indexes, message_search_terms_maintenance: 6}};
-  write({...receipt, provenance: {fixtureInputs: previous}, record});
+  write({...receipt, provenance: {fixtureInputs: v32}, record});
+  await assert.rejects(loadArchive(dir, stage, v33), /fixtureInputs mismatch/);
+  write({...receipt, provenance: {fixtureInputs: v33}, record});
+  await assert.rejects(loadArchive(dir, stage, v33), /archive verification mismatch/);
+});
+
+test('the v33 product and SQLx history require a fresh v34 backfill', async t => {
+  const {dir, stage, receipt, write} = await archive(t);
+  const v33 = previousInputs(33);
+  assert.deepEqual(inputs.migrations.slice(0, v33.migrations.length), v33.migrations);
+  assert.equal(inputs.migrations.length - v33.migrations.length, 5);
+  write({...receipt, provenance: {fixtureInputs: v33}});
   await assert.rejects(loadArchive(dir, stage, inputs), /fixtureInputs mismatch/);
-  write({...receipt, record});
-  await assert.rejects(loadArchive(dir, stage, inputs), /archive verification mismatch/);
 });
 
 test('fixture identity rejects changed generation, product, database, migration and source inputs', async t => {

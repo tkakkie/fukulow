@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { test } from 'node:test';
@@ -8,7 +8,6 @@ import { readSource } from '../d3r/path.ts';
 import { hash } from '../manifest.ts';
 import { full } from './design.ts';
 import { git, loadManifest, manifestFile, verifyProduct } from './manifest.ts';
-import { pinnedSource } from './product.ts';
 import { options } from './options.ts';
 import { postgresArgs } from './postgres-settings.ts';
 
@@ -130,7 +129,10 @@ test('v32 registers 16 MODEL sessions and repins the diagnostic harness changes'
     ['design.ts', 'manifest.ts', 'model-timing.ts', 'model.ts', 'report.ts', 'worker.ts'].map(file => directory + file));
 });
 
-test('the merged checkout still uses the pinned product migration and Search inputs', () => verifyProduct());
+test('the merged checkout still uses the pinned product migration and Search inputs', () => {
+  git('merge-base', '--is-ancestor', loadManifest().frozen.sourceCommit, 'HEAD');
+  verifyProduct();
+});
 
 test('full-size modes refuse --messages and formal refuses without the launcher', () => {
   const out = resolve(tmpdir(), 'churn-formal-no-launch');
@@ -164,21 +166,48 @@ test('v33 preserves the registered v32 experiment with the approved pin and sche
   for (const path of [...migrations, 'openapi.json', 'web/src/api-schema.d.ts', 'deploy/db-grants.sql',
     'server/src/messages/search/edit_terms.sql', 'server/src/messages/search/delete_terms.rs',
     'server/src/messages/edit/storage.rs', 'server/src/messages/delete/storage.rs']) {
-    assert.equal(sourceHashes.find(source => source.path === path)?.sha256, hash(pinnedSource(path)), path);
+    const source: string = execFileSync('git', ['show', `${sourceCommit}:${path}`],
+      {cwd: new URL('../../../', import.meta.url), encoding: 'utf8', timeout: 10_000});
+    assert.equal(sourceHashes.find(source => source.path === path)?.sha256, hash(source), path);
   }
 });
 
-test('v34 preserves every v33 experiment setting and repins only report-only diagnostics', () => {
-  const {version, sourceHashes, ...settings} = loadManifest().frozen;
+test('v34 preserves every v33 experiment setting with the product repin and report-only diagnostics', () => {
+  const {version, sourceCommit, migrations, sourceHashes, ...settings} = loadManifest().frozen;
   const prior: ReturnType<typeof loadManifest>['frozen'] =
     JSON.parse(readSource('load/search-engines/manifest-d3r-churn-v33.json')).frozen;
-  const {version: priorVersion, sourceHashes: priorHashes, ...priorSettings} = prior;
+  const {version: priorVersion, sourceCommit: priorCommit, migrations: priorMigrations,
+    sourceHashes: priorHashes, ...priorSettings} = prior;
   assert.equal(version, priorVersion + 1);
+  assert.equal(sourceCommit, '76a136291a3d351f77e83c29522f643072321179');
   assert.deepEqual(settings, priorSettings);
+  const addedMigrations = [
+    'server/migrations/202612090001_unread_snapshots.sql',
+    'server/migrations/202612090002_unread_snapshot_maintenance.sql',
+    'server/migrations/202612090003_unread_snapshot_recount.sql',
+    'server/migrations/202612090004_unread_snapshot_gc.sql',
+    'server/migrations/202612090005_unread_position_grants.sql',
+  ];
+  assert.deepEqual(migrations, [...priorMigrations, ...addedMigrations]);
+  const churn = 'load/search-engines/d3r-churn/';
+  const diagnosticPaths = ['diagnostic-artifact.ts', 'event-loop-delay.ts', 'manifest.ts', 'model-dispatch-diagnostic.ts',
+    'model-schedule.ts', 'model-session-timing.ts', 'model.ts', 'pg-diagnostics-session.ts', 'pg-diagnostics.ts',
+    'session.ts', 'windows.ts', 'worker.ts'].map(file => churn + file);
+  const repinPaths = ['design.ts', 'fixture-inputs.ts', 'fixture.ts', 'product.ts'].map(file => churn + file);
   const priorByPath = new Map(priorHashes.map(({path, sha256}) => [path, sha256]));
-  assert.deepEqual(sourceHashes.filter(({path}) => priorByPath.has(path)).map(({path}) => path), [...priorByPath.keys()]);
-  assert.deepEqual(sourceHashes.filter(({path, sha256}) => priorByPath.get(path) !== sha256).map(({path}) => path),
-    ['diagnostic-artifact.ts', 'event-loop-delay.ts', 'manifest.ts', 'model-dispatch-diagnostic.ts', 'model-schedule.ts',
-      'model-session-timing.ts', 'model.ts', 'pg-diagnostics-session.ts', 'pg-diagnostics.ts', 'session.ts', 'windows.ts',
-      'worker.ts'].map(file => `load/search-engines/d3r-churn/${file}`));
+  const currentPaths = new Set(sourceHashes.map(({path}) => path));
+  assert.deepEqual([...priorByPath.keys()].filter(path => !currentPaths.has(path)), ['server/tests/auth.rs']);
+  assert.deepEqual(sourceHashes.filter(({path, sha256}) => priorByPath.get(path) !== sha256).map(({path}) => path), [
+    ...diagnosticPaths, ...repinPaths, ...addedMigrations,
+    '.gitattributes', 'deploy/db-grants.sql',
+    'load/launcher/rehearsal-gate.ts', 'load/move/breakdown-plan.ts', 'load/move/diagnostic-mode.ts',
+    'load/move/run-selection.ts', 'load/pool-before-after-summary.ts', 'load/pool-stats-schema.ts',
+    'load/revocation-holds-log.ts', 'load/revocation-holds-trace.ts',
+    'load/search-engines/d3r-leak/arms.ts', 'load/search-engines/d3r-leak/cluster.ts', 'load/search-engines/d3r-leak/design.ts',
+    'load/search-engines/d3r-leak/manifest.ts', 'load/search-engines/d3r/backfill.ts', 'load/search-engines/d3r/engine.ts',
+    'load/search-engines/d3r/manifest.ts', 'load/search-engines/d3r/path.ts', 'load/search-engines/d3r/session.ts',
+    'load/search-engines/manifest.ts', 'load/search-engines/summarize.ts', 'load/slice5/ubuntu-options.ts',
+    'server/src/auth.rs', 'server/src/auth/error.rs', 'server/src/lib.rs', 'server/src/main.rs', 'server/src/messages/search.rs',
+    'server/tests/auth/credentials.rs', 'server/tests/auth/support.rs',
+  ].sort());
 });

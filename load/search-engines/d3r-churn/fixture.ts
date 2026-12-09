@@ -10,13 +10,18 @@ import { hash, appSessionSettings } from '../manifest.ts';
 import { copySql, finishSql, fixtureSql, generate, literal, member, org } from '../seed.ts';
 import { appSql, owner, type Names } from './cluster.ts';
 import { db, full, sessionOverrides } from './design.ts';
-import { migrationInputs } from './fixture-inputs.ts';
+import { authFixtureSources, migrationInputs } from './fixture-inputs.ts';
 import { withSession } from './session.ts';
 
-const authFixture = pinnedSource('server/tests/auth.rs');
+function authFixtureValue(path: string, declaration: RegExp) {
+  const value = pinnedSource(path).match(declaration)?.[1];
+  assert.ok(value, `Pinned auth test fixture is missing its synthetic credential in ${path}`);
+  return value;
+}
+
 export const loadEmail = 'synthetic-1-1@example.invalid';
-export const loadPassword = authFixture.match(/^const PASSWORD: &str = "([^"]+)";$/m)![1];
-const fixturePasswordHash = authFixture.match(/^const ARGON2_053_PHC: &str = "([^"]+)";$/m)![1];
+export const loadPassword = authFixtureValue(authFixtureSources.password, /^pub\(super\) const PASSWORD: &str = "([^"]+)";$/m);
+const fixturePasswordHash = authFixtureValue(authFixtureSources.passwordHash, /^const ARGON2_053_PHC: &str = "([^"]+)";$/m);
 
 export const normalizationSql = `BEGIN;
   WITH removed AS (

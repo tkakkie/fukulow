@@ -8,10 +8,14 @@ import { postgres } from './postgres-settings.ts';
 
 const generator = 'load/search-engines/seed.ts';
 export const roleFiles = ['deploy/init-db-roles.sh', 'deploy/db-roles.sql', 'deploy/db-role-settings.sql', 'deploy/db-grants.sql'];
+export const authFixtureSources = {
+  password: 'server/tests/auth/support.rs',
+  passwordHash: 'server/tests/auth/credentials.rs',
+};
 export const fixtureSourceFiles = [
   'load/search-engines/d3r-churn/fixture.ts',
   'load/search-engines/d3r-churn/backfill.ts', 'load/search-engines/d3r/backfill.ts', 'load/search-engines/d3r/path.ts', 'load/search-engines/d3r/rls.ts',
-  sources.engine, 'server/tests/auth.rs', ...roleFiles,
+  sources.engine, ...Object.values(authFixtureSources), ...roleFiles,
 ];
 
 export function migrationInputs() {
