@@ -148,9 +148,9 @@ test('delivery samples stop at the measured window even when tail receipts arriv
   const boundary = slots.filter(slot => slot.atMs === end - 10 || slot.atMs === end);
   const accepted = boundary.map((slot, i) => ({slot: {...slot, channel: 0},
     entry: {message: {id: String(i), version: i + 1}}})) as Parameters<typeof deliveryLatencies>[1]['accepted'];
-  const receipts = boundary.map((slot, i) => ({id: String(i), seq: i + 1, atMs: slot.atMs + 50}));
+  const receipts = boundary.map((slot, i) => ({id: String(i), seq: i + 1, atMs: slot.atMs + 50, kind: 'create' as const}));
   assert.deepEqual(deliveryLatencies([{member: 349, channel: 0, receipts}],
-    {requests: requests(boundary, () => 1), accepted, zero: 0}), {deliveryMs: [50], watcherError: false});
+    {requests: requests(boundary, () => 1), accepted, zero: 0}), {deliveryMs: [50], watcherError: false, editedAtMismatch: false});
 });
 
 const peakArm = (limit: number, idle = 0): PeakArm => ({totalMs: 200, anonBytes: [limit - 1, limit], idleAnon: idle,

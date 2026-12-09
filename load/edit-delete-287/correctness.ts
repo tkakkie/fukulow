@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import type { ChannelEventPage } from '../../web/src/api-schema.d.ts';
-import type { Accepted } from './traffic.ts';
+import { invalidEditedAt, type Accepted } from './traffic.ts';
 
 export function checkReplay(page: ChannelEventPage, after: number, accepted: readonly Accepted[]) {
   assert.equal(page.has_more, false);
@@ -12,6 +12,7 @@ export function checkReplay(page: ChannelEventPage, after: number, accepted: rea
     const entry = byVersion.get(event.seq);
     assert.ok(entry);
     assert.equal(event.kind, entry.operation === 'send' ? 'create' : entry.operation);
+    if (event.message.edited_at !== entry.message.edited_at) throw new Error(invalidEditedAt);
     for (const field of ['id', 'history_generation', 'version', 'created_seq', 'body', 'deleted', 'sender'] as const) {
       assert.equal(event.message[field], entry.message[field]);
     }
@@ -22,13 +23,13 @@ export async function verifyWrites(sql: (query: string) => Promise<string>, org:
   heads: readonly number[], accepted: readonly Accepted[]) {
   const expected = accepted.map(({key, operation, message, expected}) => ({key, op: operation, id: message.id,
     channel: expected.channel, member: expected.member, seq: message.created_seq, version: message.version,
-    body: expected.body ?? ''}));
+    body: expected.body ?? '', edited_at: message.edited_at ?? null}));
   const scope = channels.map((channel, i) => ({channel, head: heads[i]}));
   const literal = (value: object) => "'" + JSON.stringify(value).replaceAll("'", "''") + "'::jsonb";
   assert.match(org, /^[a-f0-9-]{36}$/);
   return JSON.parse(await sql(`WITH expected AS MATERIALIZED (
     SELECT * FROM jsonb_to_recordset(${literal(expected)})
-    AS e(key uuid, op text, id uuid, channel uuid, member uuid, seq bigint, version bigint, body text)
+    AS e(key uuid, op text, id uuid, channel uuid, member uuid, seq bigint, version bigint, body text, edited_at text)
   ), scope AS (
     SELECT * FROM jsonb_to_recordset(${literal(scope)}) AS s(channel uuid, head bigint)
   ), positions AS MATERIALIZED (
@@ -52,6 +53,8 @@ export async function verifyWrites(sql: (query: string) => Promise<string>, org:
     'stateMatches', NOT EXISTS (
       SELECT 1 FROM expected e LEFT JOIN messages m ON m.organization_id='${org}' AND m.channel_id=e.channel
         AND m.id=e.id AND m.sender=e.member AND m.seq=e.seq AND m.version=e.version
-        AND m.body=e.body AND m.deleted=(e.op='delete') WHERE m.id IS NULL));`)) as
+        AND m.body=e.body AND m.deleted=(e.op='delete')
+        AND to_char(m.edited_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') IS NOT DISTINCT FROM e.edited_at
+      WHERE m.id IS NULL));`)) as
     {loggedOnce: boolean; stateMatches: boolean};
 }

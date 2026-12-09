@@ -11,7 +11,7 @@ import { replayArm } from './replay-arm.ts';
 import type { Restore, RunStack } from './stack.ts';
 import { blockSlots, type Scale } from './workload.ts';
 import { fixed, sender, type Context } from './write-load.ts';
-import type { Accepted } from './traffic.ts';
+import { invalidEditedAt, type Accepted, type RequestSample } from './traffic.ts';
 
 type Block = keyof NonNullable<Round['checks']>;
 type Options = {
@@ -44,10 +44,12 @@ export async function runRounds(options: Options) {
       record({round: row.round, block, diagnostic, restoreMs: performance.now() - start});
       return {stack, fixture, generation, signal};
     };
-    const check = async (block: Block, context: Context, accepted: Accepted[]) => {
+    const check = async (block: Block, context: Context, accepted: Accepted[],
+      responses: readonly Pick<RequestSample, 'error'>[], editedAtMismatch = false) => {
       signal.throwIfAborted();
       const started = performance.now();
       const result = await correctness(context, accepted, record);
+      result.stateMatches = result.stateMatches && !editedAtMismatch && !responses.some(row => row.error === invalidEditedAt);
       row.checks![block] = result;
       record({round: row.round, block, accepted: accepted.length, correctness: result, correctnessMs: performance.now() - started});
     };
@@ -64,13 +66,14 @@ export async function runRounds(options: Options) {
         const database = databaseWindow(stack, before, after, start, elapsedWall());
         row[size]![operation] = {requests: result.requests, walBytes: database.wal.lsnBytes};
         record({round: row.round, block, operation, database});
-        await check(block, context, result.accepted.map(item => item.entry));
+        await check(block, context, result.accepted.map(item => item.entry), result.requests);
       }
       for (const arm of order.sendImpact) {
         const block = `G3-${arm}` as const, context = await begin(block);
         const result = await impactArm(context, profile, arm === 'mixed', !smoke);
         row.impact![arm === 'mixed' ? 'mixed' : 'baseline'] = result.raw;
-        await check(block, context, result.accepted);
+        await check(block, context, result.accepted, 'requests' in result.raw ? result.raw.requests : [],
+          result.editedAtMismatch);
       }
       record({round: row.round, block: 'G3', cpuChange: {
         app: cpuChange(row.impact?.baseline?.appCpu, row.impact?.mixed?.appCpu),
@@ -80,17 +83,17 @@ export async function runRounds(options: Options) {
         const block = `G4a-${kind}-${operation}` as const, context = await begin(block);
         const result = await peakArm(context, profile, kind, operation, !smoke);
         row.peak![kind]![operation] = result.raw;
-        await check(block, context, result.accepted);
+        await check(block, context, result.accepted, result.raw.outcomes);
       }
       const steady = await begin('G4b');
       const result = await steadyArm(steady, profile, !smoke);
       row.steady = result.raw;
-      await check('G4b', steady, result.accepted);
+      await check('G4b', steady, result.accepted, result.raw.requests);
       for (const arm of order.replay) {
         const block = `G6-${arm}` as const, context = await begin(block);
         const result = await replayArm(context, profile, arm === 'mixed', smoke);
         row.replay![arm] = result.raw;
-        await check(block, context, result.accepted);
+        await check(block, context, result.accepted, result.raw.preparation, result.editedAtMismatch);
       }
       // Statement logging perturbs latency and WAL. Collect it on separately restored, report-only arms.
       for (const [block, size] of [['G1', 'typical'], ['G2', 'maximum']] as const) {

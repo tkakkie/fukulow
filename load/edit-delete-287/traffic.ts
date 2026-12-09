@@ -16,6 +16,17 @@ export type Accepted = {operation: Operation; key: string; message: Message; exp
 
 export const expectedStatus = (operation: Operation) => operation === 'send' ? 201 : 200;
 export const channelPath = (organization: string, channel: string) => `/api/v1/orgs/${organization}/channels/${channel}`;
+export const invalidEditedAt = 'InvalidEditedAt';
+
+function validEditedAt(operation: Operation, value: unknown) {
+  if (operation !== 'edit') return value === undefined;
+  if (typeof value !== 'string' || value.length !== 27 ||
+      !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/.test(value)) return false;
+  // Validate the calendar date without using JavaScript's millisecond precision for equality.
+  const milliseconds = value.slice(0, 23) + 'Z';
+  const date = new Date(milliseconds);
+  return Number.isFinite(date.getTime()) && date.toISOString() === milliseconds;
+}
 
 export async function write(base: string, organization: string, w: Write, signal: AbortSignal) {
   const key = randomUUID();
@@ -42,6 +53,7 @@ export async function write(base: string, organization: string, w: Write, signal
     if (status !== expectedStatus(operation)) return {status, error: null};
     const value = JSON.parse(text) as Message | MessageMutationResponse;
     const message = 'message' in value ? value.message : value;
+    if (!validEditedAt(operation, message.edited_at)) return {status, error: invalidEditedAt};
     if (message.channel_id !== w.channel || message.history_generation !== generation || message.sender !== w.member ||
         message.deleted !== (operation === 'delete') || message.body !== body ||
         !Number.isSafeInteger(message.created_seq) || !Number.isSafeInteger(message.version) ||

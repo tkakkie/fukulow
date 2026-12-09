@@ -1,4 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises';
+import type { MessageStateEvent } from '../../web/src/api-schema.d.ts';
 import { elapsedWall, logs } from './diagnostics.ts';
 import { g3, poolCutToleranceMs } from './plan.ts';
 import { enclosingCuts, histogramDelta, poolCuts, poolResources } from './pool.ts';
@@ -8,26 +9,30 @@ import { fixed, sender, type Context } from './write-load.ts';
 import { impactSlots, impactLanes, type Scale } from './workload.ts';
 import { together } from './memory-arms.ts';
 
-type Receipt = {seq: number; id: string; atMs: number};
+type Receipt = {seq: number; id: string; atMs: number; kind: MessageStateEvent['kind']; editedAt?: string};
 type Watcher = {member: number; channel: number; receipts: Receipt[]};
 
 export function deliveryLatencies(watchers: Watcher[], result: Awaited<ReturnType<typeof fixed>>) {
   const deliveries: number[] = [];
   const starts = new Map(result.requests.map(row => [`${row.operation}/${row.scheduledMs}`, row.startedMs]));
-  const sent = result.accepted.filter(row => row.slot.operation === 'send');
-  const index = new Map(sent.map(row => [`${row.slot.channel}/${row.entry.message.version}`, row]));
-  let watcherError = false;
+  const index = new Map(result.accepted.map(row => [`${row.slot.channel}/${row.entry.message.version}`, row]));
+  let watcherError = false, editedAtMismatch = false;
   for (const watcher of watchers) {
     for (const receipt of watcher.receipts) {
-      const send = index.get(`${watcher.channel}/${receipt.seq}`);
-      if (!send || receipt.id !== send.entry.message.id) { watcherError = true; continue; }
-      if (!send.slot.measured || watcher.member === send.slot.member) continue;
-      const start = starts.get(`send/${send.slot.atMs}`);
+      const write = index.get(`${watcher.channel}/${receipt.seq}`);
+      if (!write || receipt.id !== write.entry.message.id ||
+          receipt.kind !== (write.slot.operation === 'send' ? 'create' : write.slot.operation)) {
+        watcherError = true;
+        continue;
+      }
+      if (receipt.editedAt !== write.entry.message.edited_at) editedAtMismatch = true;
+      if (write.slot.operation !== 'send' || !write.slot.measured || watcher.member === write.slot.member) continue;
+      const start = starts.get(`send/${write.slot.atMs}`);
       if (start === undefined || start === null || receipt.atMs < result.zero + start) watcherError = true;
       else deliveries.push(receipt.atMs - result.zero - start);
     }
   }
-  return {deliveryMs: deliveries, watcherError};
+  return {deliveryMs: deliveries, watcherError: watcherError || editedAtMismatch, editedAtMismatch};
 }
 
 export async function impactArm(context: Context, profile: Scale, mixed: boolean, native: boolean) {
@@ -42,13 +47,14 @@ export async function impactArm(context: Context, profile: Scale, mixed: boolean
         const receipts: Receipt[] = [];
         const watch = await watchChannel(stack.base, fixture.organization, fixture.channels[channel], generation,
           fixture.heads[channel], fixture.tokens[member], signal, (event, atMs) => {
-            if (event.kind === 'create') receipts.push({seq: event.seq, id: event.message.id, atMs});
+            receipts.push({seq: event.seq, id: event.message.id, atMs, kind: event.kind, editedAt: event.message.edited_at});
           });
         watchers.push({member, channel, receipts, watch});
         if (watch.acknowledged !== fixture.heads[channel]) throw new Error('Watcher began at the wrong position');
       });
       const outcomes = await Promise.allSettled(batch);
-      if (outcomes.some(row => row.status === 'rejected')) return {accepted: [], raw: {watcherError: true}};
+      if (outcomes.some(row => row.status === 'rejected')) return {accepted: [], editedAtMismatch: false,
+        raw: {watcherError: true}};
       signal.throwIfAborted();
     }
     const probe = await processProbe(stack, native, signal);
@@ -68,7 +74,7 @@ export async function impactArm(context: Context, profile: Scale, mixed: boolean
     const waits = await Promise.allSettled(watchers.map(({watch, channel}) => watch.received(counts[channel])));
     for (const {watch} of watchers) watch.close();
     signal.throwIfAborted();
-    const {deliveryMs, watcherError} = deliveryLatencies(watchers, result);
+    const {deliveryMs, watcherError, editedAtMismatch} = deliveryLatencies(watchers, result);
     const drained = elapsedWall();
     await delay(poolCutToleranceMs, undefined, {signal});
     const cuts = poolCuts(logs(stack.app, armStarted - 30_000));
@@ -82,7 +88,7 @@ export async function impactArm(context: Context, profile: Scale, mixed: boolean
       throughDrain.reduce((total, rows) => total + rows.at(-1)!.timeouts, 0) : undefined;
     const cells = checkedTicks(ticks, start, 1000, measuredSeconds + 1, 3);
     const timestamps = ticks.map(row => (row.started + row.finished) / 2);
-    return {accepted: result.accepted.map(row => row.entry), raw: {
+    return {accepted: result.accepted.map(row => row.entry), editedAtMismatch, raw: {
       ...await probe.health(),
       requests: result.requests, ticks, poolCuts: cuts, wallFrom, wallTo, poolHistogramEnclosing, poolCutOverhang,
       ...poolResources(enclosed), poolTimeouts, deliveryMs,

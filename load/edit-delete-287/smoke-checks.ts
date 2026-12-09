@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { correctnessBlocks, judgeTraffic, type Round } from './judge.ts';
+import { correctnessBlocks, judgeCorrectness, judgeTraffic, type Round } from './judge.ts';
 import { operations, writeArms } from './plan.ts';
 import { blockSlots, impactLanes, impactSlots, scale, steadySlots } from './workload.ts';
 
@@ -23,8 +23,7 @@ export function verifySmoke(out: string) {
     if (!/^(G1|G2)-(send|edit|delete)$/.test(entry.block)) return [];
     return entry.correctness ? [`check ${entry.block}`] : typeof entry.restoreMs === 'number' ? [`restore ${entry.block}`] : [];
   }), writeArms(operations).flatMap(({block}) => [`restore ${block}`, `check ${block}`]));
-  assert.ok(Object.values(row.checks ?? {}).every(check => check.loggedOnce && check.stateMatches && check.searchConsistent),
-    JSON.stringify(row.checks));
+  assert.equal(judgeCorrectness(row.checks), 'PASS', JSON.stringify(row.checks));
   for (const mixed of [false, true]) {
     const arm = mixed ? row.impact?.mixed : row.impact?.baseline;
     assert.equal(judgeTraffic(arm?.requests, impactSlots(profile, mixed),
@@ -46,8 +45,10 @@ export function verifySmoke(out: string) {
         JSON.stringify({operation, ...arm}));
     }
   }
-  assert.equal(row.replay?.mixed?.latencyMs.length, 2);
-  assert.equal(row.replay?.['send-only']?.latencyMs.length, 2);
+  for (const arm of ['mixed', 'send-only'] as const) {
+    assert.equal(row.replay?.[arm]?.errors, 0);
+    assert.equal(row.replay?.[arm]?.latencyMs.length, profile.replay.reads);
+  }
   const diagnostic = provenance.filter(entry => entry.label === 'DIAGNOSTIC');
   assert.equal(diagnostic.length, 4);
   assert.ok(diagnostic.every(entry => entry.complete && entry.transactions.times.length === 2 &&

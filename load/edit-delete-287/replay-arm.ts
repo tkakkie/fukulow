@@ -3,7 +3,7 @@ import { checkReplay } from './correctness.ts';
 import { replayMix } from './decisions.ts';
 import { sender, type Context } from './write-load.ts';
 import { watchChannel } from './watch.ts';
-import type { Accepted } from './traffic.ts';
+import { invalidEditedAt, type Accepted } from './traffic.ts';
 import type { Operation } from './plan.ts';
 import type { Scale } from './workload.ts';
 
@@ -33,6 +33,7 @@ export async function replayArm(context: Context, profile: Scale, mixed: boolean
   }
   const raw: ReplayEvidence = {latencyMs: [], errors: positions - accepted.length, positioned: accepted.length,
     counts: {send: 0, edit: 0, delete: 0}};
+  let editedAtMismatch = false;
   for (const entry of accepted) raw.counts[entry.operation]++;
   if (!raw.errors) for (let i = 0; i < reads; i++) {
     signal.throwIfAborted();
@@ -44,11 +45,12 @@ export async function replayArm(context: Context, profile: Scale, mixed: boolean
         checkReplay({events: client.frames.map(row => row.event), history_generation: generation, has_more: false}, head, accepted);
         raw.latencyMs.push(client.replayMs);
       } finally { client.close(); }
-    } catch {
+    } catch (error) {
       signal.throwIfAborted();
+      if (error instanceof Error && error.message === invalidEditedAt) editedAtMismatch = true;
       raw.errors++;
     }
   }
-  return {accepted, raw: {...raw, preparation}};
+  return {accepted, editedAtMismatch, raw: {...raw, preparation}};
 }
 
