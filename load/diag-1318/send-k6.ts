@@ -3,6 +3,7 @@ import { SharedArray } from 'k6/data';
 import { Counter, Trend } from 'k6/metrics';
 import type { Options } from 'k6/options';
 import { httpOutcome, publish, uuid } from '../seed.ts';
+import { walSendOutcome, walTransportCodes } from './wal-send-outcome.ts';
 
 const input = JSON.parse(open('/inputs/send.json')) as {
   organization: string; channels: string[]; rate: number; seconds: number; walArrivalMs?: number;
@@ -12,8 +13,9 @@ const attempts = new Counter('stage_w_attempted'), accepted = new Counter('stage
 const inWindow = new Counter('stage_w_accepted_in_window');
 const latency = new Trend('stage_w_ack_ms', true);
 const walOutcomes = input.walArrivalMs === undefined ? undefined : {
-  http429: new Counter('wal_refused_429'), http500: new Counter('wal_refused_500'), http503: new Counter('wal_refused_503'),
-  timeouts: new Counter('wal_client_timeouts'), unexpected: new Counter('wal_unexpected_outcome'),
+  refusals: {429: new Counter('wal_refused_429'), 500: new Counter('wal_refused_500'), 503: new Counter('wal_refused_503')},
+  transport: new Map(walTransportCodes.map(code => [code, new Counter(`wal_transport_${code}`)])),
+  unexpected: new Counter('wal_unexpected_outcome'),
 };
 
 export const options: Options = {
@@ -31,18 +33,19 @@ export default function () {
   const issued = Date.now();
   const response = publish('http://app:8080', input.organization, input.channels[i % input.channels.length], __ENV.STAGE_W_TOKEN, 0,
     {client_message_id: uuid(), body: bodies[i % bodies.length]}, 'stage-w');
-  const outcome = httpOutcome(response, 201);
+  const outcome = walOutcomes ? walSendOutcome(response) : httpOutcome(response, 201);
   const ok = outcome === 'accepted';
   const end = Date.now();
   accepted.add(Number(ok));
   inWindow.add(Number(ok && end < start + input.seconds * 1000));
   if (ok) latency.add(end - issued);
   if (!ok && walOutcomes) {
-    if (outcome === 'clientTimeouts') walOutcomes.timeouts.add(1);
-    else if (response.status === 429) walOutcomes.http429.add(1);
-    else if (response.status === 500) walOutcomes.http500.add(1);
-    else if (response.status === 503) walOutcomes.http503.add(1);
-    else walOutcomes.unexpected.add(1);
+    if (outcome === 429 || outcome === 500 || outcome === 503) walOutcomes.refusals[outcome].add(1);
+    else if (typeof outcome === 'number') walOutcomes.transport.get(outcome)!.add(1);
+    else {
+      walOutcomes.unexpected.add(1);
+      console.log(`WAL_UNEXPECTED_OUTCOME status=${response?.status} error_code=${response?.error_code}`);
+    }
   }
 }
 
@@ -53,7 +56,10 @@ export function handleSummary(summary: {metrics: Record<string, {values: Record<
     acceptedInWindow: value('stage_w_accepted_in_window') ?? 0, iterations: value('iterations') ?? 0,
     dropped: value('dropped_iterations') ?? 0, ackCount: value('stage_w_ack_ms') ?? 0,
     http429: value('wal_refused_429') ?? 0, http500: value('wal_refused_500') ?? 0, http503: value('wal_refused_503') ?? 0,
-    timeouts: value('wal_client_timeouts') ?? 0, unexpected: value('wal_unexpected_outcome') ?? 0,
+    transportByCode: Object.fromEntries(walTransportCodes
+      .map(code => [code, value(`wal_transport_${code}`)] as const)
+      .filter(([, total]) => total !== undefined)),
+    unexpected: value('wal_unexpected_outcome') ?? 0,
     p50: value('stage_w_ack_ms', 'med') ?? null, p95: value('stage_w_ack_ms', 'p(95)') ?? null,
     p99: value('stage_w_ack_ms', 'p(99)') ?? null,
   }) + '\n'};

@@ -152,12 +152,14 @@ cell records `pg_ls_waldir()` bytes at window start. The cumulative log must
 show the forced opening checkpoint after that cell's own marker.
 
 Each cell reconciles 75,000 scheduled Sends to HTTP 201 ACKs, HTTP 429/500/503
-refusals, k6 drops and unfinished Sends (HTTP timeouts or interrupted
-iterations). k6's cutoff falls between the last planned arrival and the
-300-second endpoint. Any count mismatch, other HTTP status or non-timeout
-transport failure invalidates the run. PostgreSQL inserts can include Sends
-whose client timed out, and ACKs during k6 grace can arrive after the ending
-counter sample. The report includes both ACK counts and the counter deltas.
+refusals, k6 drops and unfinished Sends. Unfinished Sends include interrupted
+iterations and transport failures, which the report counts by k6 error code
+including HTTP timeouts (1050). k6's cutoff falls between the last planned arrival
+and the 300-second endpoint. A count mismatch, unexpected HTTP status, or
+missing or unrecognized transport error invalidates the run. PostgreSQL inserts
+can include Sends that failed at the client, and ACKs during k6 grace can arrive
+after the ending counter sample. The report includes both ACK counts and the
+counter deltas.
 
 The sampler records late or missed interior observations, including observer
 timeouts. It requires opening and ending counters within five seconds and
