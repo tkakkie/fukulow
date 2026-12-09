@@ -628,12 +628,29 @@ async fn purge_probe_and_batch_deny_foreign_and_unexpired_rows(pool: PgPool) {
     seed(&pool, foreign, 1, 0).await;
     let app = crate::test_app_pool(pool.clone()).await;
 
-    assert!(!receipts::has_expired(&app, local).await.unwrap());
-    assert_eq!(receipts::purge(&app, local).await.unwrap(), 0);
+    // This test checks scope and expiry. Separate tests exercise the database deadline.
+    assert!(
+        !receipts::has_expired_with_timeout(&app, local, 0)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        receipts::purge_with_timeout(&app, local, 0).await.unwrap(),
+        0
+    );
     assert_eq!(remaining(&pool, local).await, 1);
     assert_eq!(remaining(&pool, foreign).await, 1);
-    assert!(receipts::has_expired(&app, foreign).await.unwrap());
-    assert_eq!(receipts::purge(&app, foreign).await.unwrap(), 1);
+    assert!(
+        receipts::has_expired_with_timeout(&app, foreign, 0)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        receipts::purge_with_timeout(&app, foreign, 0)
+            .await
+            .unwrap(),
+        1
+    );
     assert_eq!(remaining(&pool, local).await, 1);
 }
 
