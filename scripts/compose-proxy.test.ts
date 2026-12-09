@@ -242,6 +242,7 @@ test('both proxies enforce browser headers with removal weakening and inheritanc
       assert.throws(() => checkProxyHeaders(profile, source.replace(declaration, '')), undefined, `${profile} removed ${name}`)
       const weakened = name === 'Permissions-Policy' ? declaration.replace('camera=()', 'camera=(self)') : declaration.replace('same-origin', 'unsafe-none')
       assert.throws(() => checkProxyHeaders(profile, source.replace(declaration, weakened)), undefined, `${profile} weakened ${name}`)
+      if (name === 'Permissions-Policy') assert.throws(() => checkProxyHeaders(profile, source.replace(declaration, declaration.replace('clipboard-read=()', 'clipboard-read=(self)'))), undefined, `${profile} allowed clipboard-read`)
       if (profile === 'nginx') {
         assert.throws(() => checkProxyHeaders(profile, source.replace(declaration, declaration.replace(' always;', ';'))))
         assert.throws(() => checkProxyHeaders(profile, source.replace(`    proxy_hide_header ${name};`, '')))
