@@ -3,14 +3,18 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
-import { isDeepStrictEqual, parseArgs } from 'node:util';
+import { isDeepStrictEqual } from 'node:util';
 import { gzipSync } from 'node:zlib';
 import { restoreExtension, type CResults } from './c-extension.ts';
 import { proveAcl, proveInitializer, switchState } from './c-evidence.ts';
-import { cFixture, cMatrix, pointId } from './c-fixture.ts';
+import { cFixture, pointId } from './c-fixture.ts';
 import { compareOracles, cOrder, scorePoint, type Arm, type CPair, type TrialMetrics } from './c-gates.ts';
 import { cReadSources, cReadSql } from './c-read-sql.ts';
 import { measureLifecycle } from './c-lifecycle.ts';
+import { cOptions } from './c-options.ts';
+import { planEstimate } from './c-plan-estimate.ts';
+import { planLabel, planPoint, planReport, planSummaryTable } from './c-plan-report.ts';
+import { planTrial, plansPerCell } from './c-plan-trial.ts';
 import { cTrial } from './c-trial.ts';
 import { Database, docker, image } from './database.ts';
 import { grantsFile, resolveArm, sha256 } from './paired-arms.ts';
@@ -20,43 +24,34 @@ import { fullReadRepetitions, lookSchedule, pairedEstimate, pilotPairs } from '.
 import { senderBaselineMethod } from './sender-timing.ts';
 import { mutation, org, revoke, sender } from './sql.ts';
 
-const { values: args } = parseArgs({ options: {
-  full: { type: 'boolean' }, rehearsal: { type: 'boolean' }, tiny: { type: 'boolean' }, estimate: { type: 'boolean' },
-  revision: { type: 'string' }, out: { type: 'string' }, extend: { type: 'string' }, points: { type: 'string' },
-} });
-if ([args.full, args.rehearsal, args.estimate, args.extend !== undefined].filter(Boolean).length !== 1
-    || args.tiny && !args.rehearsal || Boolean(args.extend) !== Boolean(args.points)) {
-  throw new Error('choose --estimate, --rehearsal [--tiny], --full, or --extend DIR --points ID[,ID...]');
-}
+const { args, planOnly, rehearsal, points } = cOptions(process.argv.slice(2));
 if (args.estimate) {
-  const matrix = cMatrix(false);
-  console.log(JSON.stringify({ points: matrix, lookSchedule, originalWorkloadEstimate: pairedEstimate(matrix,
-    lookSchedule[0].cumulativePairs, fullReadRepetitions), lifecycleEstimateExcluded: true }, null, 2));
+  console.log(JSON.stringify(planOnly ? { points, planOnlyEstimate: planEstimate(points) }
+    : { points, lookSchedule, originalWorkloadEstimate: pairedEstimate(points,
+      lookSchedule[0].cumulativePairs, fullReadRepetitions), lifecycleEstimateExcluded: true }, null, 2));
   process.exit(0);
 }
 const command = (name: string, ...argv: string[]) => execFileSync(name, argv, { encoding: 'utf8' }).trim();
 const repo = realpathSync(command('git', 'rev-parse', '--show-toplevel'));
 if (realpathSync(process.cwd()) !== repo) throw new Error('run from the worktree root');
 const common = dirname(realpathSync(command('git', 'rev-parse', '--git-common-dir')));
-const rehearsal = args.rehearsal === true;
 const revision = args.revision ?? (rehearsal ? command('git', 'rev-parse', 'HEAD') : '');
 const dirty = command('git', 'status', '--short');
 const pinnedNode = readFileSync('.node-version', 'utf8').trim();
 if (!rehearsal && (process.platform !== 'linux' || !/^[0-9a-f]{40}$/.test(revision) || dirty ||
     revision !== command('git', 'rev-parse', 'HEAD') || process.version !== `v${pinnedNode}`)) {
-  throw new Error('formal C requires the registered clean HEAD SHA on Ubuntu with pinned Node');
+  throw new Error(`${planOnly ? 'plan rehearsal' : 'formal C'} requires the registered clean HEAD SHA on Ubuntu with pinned Node`);
 }
 const available = () => {
-  if (rehearsal && [repo, common].some(root => existsSync(join(root, 'runs/HOST-BUSY')))) {
-    throw new Error('HOST-BUSY is held; wait before the local rehearsal');
+  if ((rehearsal || planOnly) && [repo, common].some(root => existsSync(join(root, 'runs/HOST-BUSY')))) {
+    throw new Error(`HOST-BUSY is held; wait before the ${planOnly ? 'plan' : 'local'} rehearsal`);
   }
 };
 available();
 
 const extension = args.extend ? restoreExtension(args.extend, args.points!) : undefined;
-const look = rehearsal ? null : extension?.look ?? lookSchedule[0];
-const repetitions = rehearsal ? 3 : fullReadRepetitions;
-const points = cMatrix(rehearsal, args.tiny);
+const look = rehearsal || planOnly ? null : extension?.look ?? lookSchedule[0];
+const repetitions = planOnly ? plansPerCell : rehearsal ? 3 : fullReadRepetitions;
 const selected = extension?.selected ?? points.map(pointId);
 if (!args.out) throw new Error('--out must name a fresh directory outside Git');
 const out = resolve(args.out);
@@ -72,7 +67,7 @@ const write = (file: string, bytes: string | Buffer) => writeFileSync(join(out, 
 const save = (file: string, object: unknown) => write(file, json(object));
 const temp = mkdtempSync(join(tmpdir(), 'fukulow-1330c-source-'));
 const db = new Database();
-const label = rehearsal ? 'REHEARSAL / NOT EVIDENCE' : 'HYBRID C PAIRED MEASUREMENT';
+const label = planOnly ? planLabel : rehearsal ? 'REHEARSAL / NOT EVIDENCE' : 'HYBRID C PAIRED MEASUREMENT';
 let interrupted = false;
 for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, () => { interrupted = true; });
 const check = () => {
@@ -82,7 +77,9 @@ const check = () => {
 
 const results: CResults = { complete: false, rehearsal, points, look, lookSchedule, readRepetitions: repetitions,
   selected, records: { ...extension?.source.records }, parent: extension?.parent };
+const planRecords: Record<string, ReturnType<typeof planPoint>> = {};
 try {
+  if (planOnly) save('results.json', planReport(points, planRecords, false));
   const product = resolveArm(repo, revision, temp, cReadSources);
   const source = (file: string) => readFileSync(join(temp, 'server/src', file), 'utf8');
   const readSql = cReadSql(source);
@@ -104,7 +101,7 @@ try {
   const pins = {
     product, arms: { eager: product.commit, c: product.commit }, sourceHashes, node: process.version, pinnedNode,
     sqlx: command('sqlx', '--version'), image, imageID: docker('inspect', '--format', '{{.Image}}', db.name),
-    postgres: db.sql('SELECT version();'), host, repetitions, senderBaselineMethod,
+    postgres: db.sql('SELECT version();'), host, ...(planOnly ? { plansPerCell } : { repetitions, senderBaselineMethod }),
     docker: JSON.parse(docker('info', '--format', '{"version":{{json .ServerVersion}},"cpus":{{json .NCPU}},"memory":{{json .MemTotal}}}')),
     readSqlHash: sha256(json(readSql)),
     fixtureHashes: Object.fromEntries(points.map(point => [pointId(point), sha256(cFixture(point))])),
@@ -128,7 +125,30 @@ try {
     console.log(`Point ${index + 1}/${points.length} ${id}`);
     const seed = cFixture(point);
     write(`${id}-fixture.sql`, seed);
-    save(`${id}-workload.json`, { mutation: point.operation === 'regrant' ? [revoke, mutation(point)] : [mutation(point)], sender });
+    save(`${id}-workload.json`, { mutation: point.operation === 'regrant' ? [revoke, mutation(point)] : [mutation(point)],
+      ...(planOnly ? { postAccessMessage: sender } : { sender }) });
+    if (planOnly) {
+      const order = cOrder(index, 0);
+      const trials = new Map<Arm, Awaited<ReturnType<typeof planTrial>>>();
+      for (const arm of order) {
+        check();
+        const prefix = `${id}-${arm}`;
+        const topicFile = (stage: string) => join(out, `${prefix}-${stage}-topic-positions.jsonl.gz`);
+        const trial = await planTrial(db, point, seed, arm === 'c', readSql, topicFile, check);
+        const { oracle: _oracle, ...evidence } = trial;
+        write(`${prefix}-plans.json.gz`, gzipSync(json({ label, point, arm, ...evidence })));
+        trials.set(arm, trial);
+      }
+      const eager = trials.get('eager')!;
+      const c = trials.get('c')!;
+      const record = planPoint(point, order, { eager, c });
+      planRecords[id] = record;
+      save('results.json', planReport(points, planRecords, false));
+      if (record.oracleDifferences.length) {
+        throw new Error(`${id} oracle differences: ${record.oracleDifferences.join(', ')}`);
+      }
+      continue;
+    }
     for (const arm of ['eager', 'c'] as const) {
       const name = `c_seed_${arm}`;
       db.clone(name, 'c_base');
@@ -189,14 +209,21 @@ try {
     for (const arm of ['eager', 'c']) db.drop(`c_seed_${arm}`);
   }
   check();
-  const scores = Object.values(results.records).map(r => r.score);
-  const rustGate = inconclusive('requires separately pinned green Rust race, denial, migration, conversion and restore evidence');
-  const verdict = combined([...scores.map(p => ({ verdict: p.verdict, reason: pointId(p.point) })), rustGate]);
-  const rehearsalGate = rehearsal ? combined(scores.map(s => ({ verdict: s.rehearsal, reason: pointId(s.point) }))) : undefined;
-  save('host-after.json', hostState());
-  save('results.json', { ...results, complete: true, verdict, rustGate, rehearsalGate });
-  console.log(`${label} · ${rehearsalGate ?? verdict} · ${join(out, 'results.json')}`);
-  if (verdict === 'fail' || rehearsal && rehearsalGate !== 'pass') process.exitCode = 1;
+  if (planOnly) {
+    const report = planReport(points, planRecords, true);
+    save('host-after.json', hostState());
+    save('results.json', report);
+    console.log(`${label} · ${join(out, 'results.json')}\n${planSummaryTable(points, report.summary)}`);
+  } else {
+    const scores = Object.values(results.records).map(r => r.score);
+    const rustGate = inconclusive('requires separately pinned green Rust race, denial, migration, conversion and restore evidence');
+    const verdict = combined([...scores.map(p => ({ verdict: p.verdict, reason: pointId(p.point) })), rustGate]);
+    const rehearsalGate = rehearsal ? combined(scores.map(s => ({ verdict: s.rehearsal, reason: pointId(s.point) }))) : undefined;
+    save('host-after.json', hostState());
+    save('results.json', { ...results, complete: true, verdict, rustGate, rehearsalGate });
+    console.log(`${label} · ${rehearsalGate ?? verdict} · ${join(out, 'results.json')}`);
+    if (verdict === 'fail' || rehearsal && rehearsalGate !== 'pass') process.exitCode = 1;
+  }
 } catch (error) {
   save('failure.json', { label, error: String(error) });
   throw error;

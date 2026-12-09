@@ -87,6 +87,23 @@ async function args(session: Pick<Session, 'query'>, index: number) {
 
 export async function readTrial(db: Pick<Database, 'sql'>, name: string, writer: Pick<Session, 'query'>, baselineReader: Pick<Session, 'query'>,
     point: CPoint, sql: CReadSql, repetitions: number, topicFile: (stage: string) => string) {
+  const read = await collectReadTrial(db, name, writer, baselineReader, point, sql, repetitions, topicFile,
+    ({ stage, cell, mode, plans, flags }): ReadTrialCell => ({ cell: `${stage}/${cell}/${mode}`, plans,
+      sampleMs: plans.map(([p]) => p['Execution Time']), flags }));
+  return { ...read, cacheCondition: 'One unmeasured EXPLAIN ANALYZE immediately precedes each timed cell; no cache flush.' };
+}
+
+interface CapturedCell {
+  stage: string;
+  cell: string;
+  mode: typeof modes[number];
+  plans: Plan[][];
+  flags: ReturnType<typeof cPlanFlags>;
+}
+
+export async function collectReadTrial<T>(db: Pick<Database, 'sql'>, name: string, writer: Pick<Session, 'query'>,
+    baselineReader: Pick<Session, 'query'>, point: CPoint, sql: CReadSql, captures: number, topicFile: (stage: string) => string,
+    capture: (cell: CapturedCell) => T, onStage?: (stage: string) => void) {
   await writer.query(`${begin}${postGrant(point.topics, frontier(point), false, true)} COMMIT;`);
   db.sql('ANALYZE;', name);
   await writer.query(prepareReads(sql));
@@ -94,7 +111,7 @@ export async function readTrial(db: Pick<Database, 'sql'>, name: string, writer:
   const values = new Map<number, Awaited<ReturnType<typeof args>>>();
   for (const index of new Set(cases.map(c => c.memberIndex))) values.set(index, await args(writer, index));
   const oracle: Record<string, unknown> = {};
-  const reads: ReadTrialCell[] = [];
+  const reads: T[] = [];
   const bindings: Record<string, string> = {};
   for (const stage of readStages(point)) {
     if (stage !== 'baseline') {
@@ -105,6 +122,7 @@ export async function readTrial(db: Pick<Database, 'sql'>, name: string, writer:
       }
       db.sql('ANALYZE;', name);
     }
+    onStage?.(stage);
     if (stage === 'baseline') await snapshotTopicPositions(baselineReader, normalizedTopics);
     oracle[`${stage}/parents`] = JSON.parse(await writer.query(`${begin}${normalizedParents} COMMIT;`));
     for (const cell of cases) {
@@ -143,12 +161,12 @@ FROM (${bound}) q; COMMIT;`);
         const explain = `${begin} SET LOCAL plan_cache_mode='force_${mode}_plan';
 EXPLAIN (ANALYZE,BUFFERS,TIMING OFF,SETTINGS,FORMAT JSON) EXECUTE ${bindings[cell.name]}; COMMIT;\n`;
         await writer.query(explain);
-        const plans = documents(await writer.query(explain.repeat(repetitions))) as Plan[][];
-        if (plans.length !== repetitions) throw new Error('missing read plans');
+        const plans = documents(await writer.query(explain.repeat(captures))) as Plan[][];
+        if (plans.length !== captures) throw new Error('missing read plans');
         const flags = plans.flatMap(([plan]) => cPlanFlags(plan, query === 'counts' ? 'counts' : 'projection',
           point.topics, channelIds.length, limit));
-        reads.push({ cell: `${stage}/${cell.name}/${mode}`, plans, sampleMs: plans.map(([p]) => p['Execution Time']),
-          flags: flags.filter((f, i) => flags.findIndex(g => g.kind === f.kind && g.node === f.node && g.detail === f.detail) === i) });
+        reads.push(capture({ stage, cell: cell.name, mode, plans,
+          flags: flags.filter((f, i) => flags.findIndex(g => g.kind === f.kind && g.node === f.node && g.detail === f.detail) === i) }));
       }
     }
     if (stage !== 'baseline') {
@@ -158,9 +176,8 @@ EXPLAIN (ANALYZE,BUFFERS,TIMING OFF,SETTINGS,FORMAT JSON) EXECUTE ${bindings[cel
   }
   oracle['baseline/topic-positions'] = await captureTopicPositions(baselineReader, topicFile('baseline'));
   const preparedStatements: PreparedCounter[] = JSON.parse(await writer.query(stats));
-  requirePlanCounters(point, repetitions, preparedStatements);
-  return { reads, oracle, bindings, preparedStatements,
-    cacheCondition: 'One unmeasured EXPLAIN ANALYZE immediately precedes each timed cell; no cache flush.' };
+  requirePlanCounters(point, captures, preparedStatements);
+  return { reads, oracle, bindings, preparedStatements };
 }
 
 export const ownerCounts = `counts(${org},${memberId(0)},0,ARRAY[${channel}])`;

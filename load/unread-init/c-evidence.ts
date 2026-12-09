@@ -68,33 +68,37 @@ export function assertInitializer(p: CPoint, enabled: boolean, before: Counters,
 export async function proveInitializer(db: Database, name: string, seed: string, p: CPoint, enabled: boolean) {
   db.clone(name, seed);
   try {
-    const state = switchState(db, name, enabled);
-    enableFrontierTracking(db, name);
-    const session = new Session(db.name, name);
-    try {
-      const role = await captureRuntimeRole(session, 'untimedInitializer', 'pl');
-      const before = JSON.parse(db.sql(initializerCounters, name)) as Counters;
-      const sql = p.operation === 'regrant' ? `${revoke}\n${mutation(p)}` : mutation(p);
-      await session.query(`${begin}${sql}; COMMIT; SELECT pg_stat_force_next_flush();`);
-      const after = JSON.parse(db.sql(initializerCounters, name)) as Counters;
-      assertInitializer(p, enabled, before, after);
-      const route = await captureRoute(session, p, enabled);
-      const recount = JSON.parse(await session.query(`${begin}
+    return await proveInitializerOnClone(db, name, p, enabled);
+  } finally {
+    db.drop(name);
+  }
+}
+
+export async function proveInitializerOnClone(db: Database, name: string, p: CPoint, enabled: boolean) {
+  const state = switchState(db, name, enabled);
+  enableFrontierTracking(db, name);
+  const session = new Session(db.name, name);
+  try {
+    const role = await captureRuntimeRole(session, 'untimedInitializer', 'pl');
+    const before = JSON.parse(db.sql(initializerCounters, name)) as Counters;
+    const sql = p.operation === 'regrant' ? `${revoke}\n${mutation(p)}` : mutation(p);
+    await session.query(`${begin}${sql}; COMMIT; SELECT pg_stat_force_next_flush();`);
+    const after = JSON.parse(db.sql(initializerCounters, name)) as Counters;
+    assertInitializer(p, enabled, before, after);
+    const route = await captureRoute(session, p, enabled);
+    const recount = JSON.parse(await session.query(`${begin}
 SELECT coalesce(json_agg(q),'[]') FROM (SELECT * FROM message_counts_check(${org}) LIMIT 20) q; COMMIT;`));
-      if (recount.length) throw new Error(`A3/inherited recount differs: ${JSON.stringify(recount)}`);
-      const foreignScope = await session.query(`BEGIN;
+    if (recount.length) throw new Error(`A3/inherited recount differs: ${JSON.stringify(recount)}`);
+    const foreignScope = await session.query(`BEGIN;
 DO $$ BEGIN PERFORM set_config('fukulow.organization_id',md5('foreign')::text,true); END $$;
 SELECT (SELECT count(*) FROM unread_snapshots WHERE organization_id=${org}) +
        (SELECT count(*) FROM unread_snapshot_totals WHERE organization_id=${org}) +
        (SELECT count(*) FROM unread_snapshot_own WHERE organization_id=${org});
 COMMIT;`);
-      if (foreignScope !== '0') throw new Error('snapshot RLS exposed another Organization');
-      return { state, role, before, after, route, recount, foreignScope };
-    } finally {
-      await session.close();
-    }
+    if (foreignScope !== '0') throw new Error('snapshot RLS exposed another Organization');
+    return { state, role, before, after, route, recount, foreignScope };
   } finally {
-    db.drop(name);
+    await session.close();
   }
 }
 
