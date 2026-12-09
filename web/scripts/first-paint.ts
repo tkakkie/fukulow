@@ -1,7 +1,7 @@
 // Issue #345 first-paint and timeline-ready waterfall measurement.
 // Reproducible one-line command from the repository root:
 //   node web/scripts/first-paint.ts
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash, randomInt, randomUUID, X509Certificate } from 'node:crypto'
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { arch, cpus, platform, release, tmpdir, totalmem } from 'node:os'
@@ -452,7 +452,10 @@ async function main(pilot?: PaintPilot): Promise<void> {
       let guarded: ReturnType<typeof startupChromium> | undefined
       try { if (ownedStartup) guarded = startupChromium(outDir, ownedStartup, invalidateChromium) }
       catch (error) { await invalidateChromium(error); throw error }
-      const startupProxy = startupCapture ? await startStartupProxy(new URL(baseUrl), startupCapture.fault, startupCapture.target, undefined, startupCapture.faultMode) : undefined
+      const requestTracing = process.env.FIRST_PAINT_STARTUP_TRACES === '1' ||
+        (!!startupCapture?.mode && process.env.FIRST_PAINT_STARTUP_TRACES !== '0')
+      const startupProxy = startupCapture ? await startStartupProxy(new URL(baseUrl), startupCapture.fault,
+        startupCapture.target, undefined, startupCapture.faultMode, requestTracing) : undefined
       const browser = await chromium.launch({
         ...guarded?.options,
         headless: true,
@@ -575,7 +578,12 @@ async function main(pilot?: PaintPilot): Promise<void> {
               })
               return configurePageNetwork(page.context(), page, 'warm', network)
             },
-          }, resultsPath, { ...reportEnvelope, baseUrl: navigationOrigin })
+          }, resultsPath, { ...reportEnvelope, baseUrl: navigationOrigin }, () => {
+            const { status, stdout, stderr } = spawnSync('docker', [...composeFlags, 'logs', '--no-color', '--no-log-prefix', 'app'], {
+              cwd: root, env, encoding: 'utf8', timeout: 15_000, maxBuffer: 64 * 1024 * 1024,
+            })
+            return status === 0 ? `${stdout}\n${stderr}` : ''
+          })
           return
         }
 

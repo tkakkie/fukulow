@@ -112,7 +112,8 @@ export function checkStartupRehearsal(directory: string) {
         !checkStartupInterleave(Object.fromEntries(group.map((member) => [member.arm, raw.get(startupCellId(member))])),
           group.map(({ arm }) => arm))) throw new Error(`${id}: missing same-round interleaved group evidence`)
   }
-  const summaries = summarizeStartupMatrix(selected, true, planned).map((cell) => ({ ...cell, reports: selected[cell.id].reports }))
+  const summaries = summarizeStartupMatrix(selected, true, planned, manifest.requestTracing === true)
+    .map((cell) => ({ ...cell, reports: selected[cell.id].reports }))
   if (!isDeepStrictEqual(JSON.parse(JSON.stringify(summaries)), json(join(directory, 'summary.json'))) ||
       renderStartupSummary(summaries, true) !== readFileSync(join(directory, 'summary.md'), 'utf8')) {
     throw new Error('Rehearsal summary disagrees with cell reports')

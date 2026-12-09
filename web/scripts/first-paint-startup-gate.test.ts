@@ -109,7 +109,7 @@ afterEach(() => {
   directory = undefined
 })
 
-function matrix(diagnostic = true) {
+function matrix(diagnostic = true, requestTracing = false) {
   const tFaultModes = diagnostic ? ['first-only', 'all-matching-T'] as const : ['first-only'] as const
   const planned = plannedStartupCells(tFaultModes)
   const dir = directory = mkdtempSync(join(tmpdir(), 'fp1367-gate-test-'))
@@ -120,6 +120,7 @@ function matrix(diagnostic = true) {
     mode: '--rehearsal', label: STARTUP_REHEARSAL_LABEL, outcome: 'COMPLETE', startupFaultRevision: STARTUP_FAULT_REVISION,
     seed: 1367, scoredRuns: 5, warmupRuns: 12, images, imageRevisions: source, tFaultModes, order,
     ...(diagnostic ? { diagnostic: 'DIAGNOSTIC' } : {}),
+    ...(requestTracing ? { requestTracing } : {}),
     pins: Object.fromEntries(Object.entries(source).map(([arm, sha]) => [arm, { sha, image: arm }])),
     attempts: [{ round: 1, makeUp: false, order: order[0], hostFailures: [], voidCells: [], cells: order[0].map((id) => ({ id, settleWaitSeconds: 15, load1AtStart: 2, inCellLoad1Max: 2 })) }] as RoundLog[],
   }
@@ -135,7 +136,8 @@ function matrix(diagnostic = true) {
     selected[id] = { runs: validStartupRuns(result.rawCells[startupCellKey(cell)]), reports: [relativePath], failures: [] }
   }
   function writeSummaries() {
-    const summaries = summarizeStartupMatrix(selected, true, planned).map((cell) => ({ ...cell, reports: selected[cell.id].reports }))
+    const summaries = summarizeStartupMatrix(selected, true, planned, requestTracing)
+      .map((cell) => ({ ...cell, reports: selected[cell.id].reports }))
     writeFileSync(manifestPath, JSON.stringify({ ...manifest, rehearsalChecks: summarizeStartupCriteria(summaries, true) }))
     writeFileSync(summaryPath, JSON.stringify(summaries))
     writeFileSync(join(dir, 'summary.md'), renderStartupSummary(summaries, true))
@@ -192,9 +194,11 @@ it.each([
 })
 
 it.each([false, true])('checks the exact rehearsal cell set with all-matching-T enabled=%s', (diagnostic) => {
-  const { dir } = matrix(diagnostic)
+  const { dir } = matrix(diagnostic, diagnostic)
   const summaries = checkStartupRehearsal(dir)
   expect(summaries).toHaveLength(diagnostic ? 120 : 104)
+  expect(summaries.every(({ requestTraces }) =>
+    diagnostic ? requestTraces?.navigations.length === 5 : requestTraces === undefined)).toBe(true)
   expect(summaries.every(({ status, criteria }) => status === STARTUP_REHEARSAL_LABEL && !Object.keys(criteria).length)).toBe(true)
   const legacy = {
     C1: { MET: 40 }, C2: { 'NOT MET': 16 }, C3: { 'NOT MET': 20 }, C4: { 'NOT MET': 36 },

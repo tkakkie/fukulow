@@ -10,6 +10,7 @@ import { STARTUP_PATH_TAKEN } from './first-paint-startup-path.ts'
 import { summarizeMetrics, summarizeStartupDiagnostics } from './first-paint-startup-diagnostics.ts'
 import { nearestRank } from './measure-stats.ts'
 import { cappedStartupTimes } from './first-paint-startup-stats.ts'
+import { summarizeStartupRequestTraces } from './first-paint-startup-request-summary.ts'
 
 type Navigation = ScheduleResult[string]['runs'][number]
 type Verdict = 'MET' | 'NOT MET' | 'NOT EVALUATED'
@@ -74,7 +75,7 @@ function timingPasses(actual: number | null, baseline: number | null) {
   return actual !== null && baseline !== null && actual <= baseline * 1.10
 }
 
-export function summarizeStartupMatrix(result: ScheduleResult, rehearsal: boolean, planned = startupCells) {
+export function summarizeStartupMatrix(result: ScheduleResult, rehearsal: boolean, planned = startupCells, requestTracing = false) {
   const target = (rehearsal ? 1 : FORMAL_ROUNDS) * SCORED_NAVIGATIONS
   return planned.map((cell) => {
     const id = startupCellId(cell)
@@ -147,6 +148,7 @@ export function summarizeStartupMatrix(result: ScheduleResult, rehearsal: boolea
       criteria: rehearsal ? {} : criteria,
       ...(rehearsal ? { rehearsalChecks: criteria } : {}),
       timelineVisibleMs: timeline, fcpMs: fcp, readCounts, timelineStarts, zeroAddedReads, proxyUpstreamMs,
+      ...(requestTracing ? { requestTraces: summarizeStartupRequestTraces(cell, runs) } : {}),
       diagnostics: summarizeStartupDiagnostics(runs),
       listVisibleMs: percentiles(runs.map((run) => run.observation?.listVisibleMs ?? null)),
       socketReadyMs: percentiles(runs.map((run) => run.observation?.socketReadyMs ?? null)),
@@ -201,10 +203,12 @@ export function summarizeStartupCriteria(cells: StartupSummary[], rehearsal: boo
 
 export function renderStartupSummary(cells: StartupSummary[], rehearsal: boolean) {
   const lines = [`# Startup matrix${rehearsal ? ` — ${STARTUP_REHEARSAL_LABEL}` : ''}`, '']
+  const traced = cells.some((cell) => cell.requestTraces)
   lines.push('Times are navigation-relative milliseconds. Transfer bytes count body bytes at the proxy on each leg.',
     'Upstream dispatch is when the proxy creates its HTTP request.',
     'A11 timing covers the post-Ready Channel-list reconcile. A lower-bound readiness time produces an estimate of the margin.',
-    'The proxy has no server work or browser-received body byte measurement.', '')
+    traced ? 'Request records in summary.json cover traffic observed by the capture proxy, with socket setup timings on its upstream leg.' :
+      'The proxy has no server work or browser-received body byte measurement.', '')
   for (const [arm, totals] of Object.entries(summarizeStartupCriteria(cells, rehearsal))) {
     lines.push(`## ${arm} C1–C7`, '', ...Object.entries(totals).map(([id, counts]) =>
       `- ${id} ${Object.entries(counts).map(([verdict, count]) => `${verdict} ${count}`).join(', ')}`), '')
@@ -228,12 +232,29 @@ export function renderStartupSummary(cells: StartupSummary[], rehearsal: boolean
           `- Readiness basis ${source}. Gate ${show(margins.gateMs)}, headers ${show(margins.headersMs)}, body ${show(margins.bodyMs)}`),
         ...Object.entries(cell.diagnostics.transfers).filter(([, row]) => row.streams > 0).map(([kind, row]) =>
           `- ${kind} (${row.streams} streams). Upstream dispatch ${show(row.upstreamDispatchMs)}, completion ${show(row.upstreamCompletionMs)}, body bytes ${show(row.upstreamBodyBytes)}. Downstream body bytes ${show(row.downstreamBodyBytes)}. Browser abort signal ${show(row.browserAbortSignalMs)}, browser failure ${show(row.browserFailureMs)}, proxy cancellation ${show(row.proxyCancellationMs)}, teardown ${show(row.proxyTeardownMs)}`),
-        '- Server work not-measured. Browser-received body bytes not-measured.',
+        traced ? '- Server CPU and browser-received body bytes not-measured.' :
+          '- Server work not-measured. Browser-received body bytes not-measured.',
         ...(cell.zeroAddedReads ? [`- Zero added Timeline reads ${cell.zeroAddedReads}`] : []),
-        ...Object.entries(rehearsal ? cell.rehearsalChecks ?? {} : cell.criteria).map(([id, result]) => `- ${id} ${result}`), '')
+        ...Object.entries(rehearsal ? cell.rehearsalChecks ?? {} : cell.criteria).map(([id, result]) => `- ${id} ${result}`),
+        ...requestTraceLines(cell.requestTraces), '')
     }
   }
   return lines.join('\n')
+}
+
+function requestTraceLines(traces: StartupSummary['requestTraces']) {
+  if (!traces) return []
+  const { upstream, c7, endpoints } = traces
+  const totals = (row: typeof upstream) =>
+    `sum ${timing(row.sumMs)}, union ${timing(row.unionMs)}, overlap ${timing(row.overlapMs)}`
+  return [
+    `- Completed upstream intervals per navigation (ms). ${totals(upstream)}.`,
+    ...(c7 ? [`- C7 request intervals per navigation (ms). ${totals(c7)} (sum n=${c7.sumMs.observed}, union n=${c7.unionMs.observed}). ` +
+      `Dispatch to headers ${timing(c7.dispatchToHeadersMs)}, headers to upstream end ${timing(c7.headersToEndMs)}.`] : []),
+    ...Object.entries(c7?.endpoints ?? endpoints).map(([path, row]) =>
+      `- ${path} (${row.requests} requests). Body bytes upstream/downstream ${row.upstreamBodyBytes.total ?? 'unavailable'}/${row.downstreamBodyBytes.total ?? 'unavailable'}. ` +
+      `Dispatch to headers ${timing(row.phasesMs.dispatchToHeaders)}, headers to upstream end ${timing(row.phasesMs.headersToEnd)}, app handler ${timing(row.appHandlerMs)}.`),
+  ]
 }
 
 function timelineStarts(values: StartupSummary['timelineStarts']) {
@@ -251,7 +272,7 @@ function show(stats: ReturnType<typeof summarizeMetrics>) {
   return parts.join(', ') || 'not-measured'
 }
 
-function timing(value: ReturnType<typeof percentiles>) {
+function timing(value: Pick<ReturnType<typeof percentiles>, 'p50' | 'p95'>) {
   return value.p50 === null ? 'not-measured' : `p50 ${value.p50.toFixed(2)}, p95 ${value.p95?.toFixed(2)}`
 }
 

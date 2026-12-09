@@ -79,6 +79,7 @@ export async function runStartupMatrix(args: string[]) {
   })
 
   const rehearsal = mode === '--rehearsal'
+  const requestTracing = process.env.FIRST_PAINT_STARTUP_TRACES !== '0'
   if (rehearsal) console.log(STARTUP_REHEARSAL_LABEL)
   const rounds = rehearsal ? 1 : FORMAL_ROUNDS
   const planned = plannedStartupCells(config.tFaultModes)
@@ -98,7 +99,8 @@ export async function runStartupMatrix(args: string[]) {
     const path = join(output, 'matrix.json')
     const scratch = `${path}.${process.pid}.tmp`
     writeFileSync(scratch, JSON.stringify({
-      mode, label: rehearsal ? STARTUP_REHEARSAL_LABEL : undefined, outcome, failure, startupFaultRevision: STARTUP_FAULT_REVISION, seed: config.seed, order, attempts,
+      mode, label: rehearsal ? STARTUP_REHEARSAL_LABEL : undefined, outcome, failure, startupFaultRevision: STARTUP_FAULT_REVISION,
+      requestTracing, seed: config.seed, order, attempts,
       ...(rehearsal ? { rehearsalChecks: checks } : { criteria: checks }),
       makeUpPlacement: 'End of run. All members of each interleaved group are made up together.',
       tFaultModes: config.tFaultModes, ...(config.tFaultModes.includes('all-matching-T') ? { diagnostic: STARTUP_DIAGNOSTIC_LABEL } : {}),
@@ -147,11 +149,11 @@ export async function runStartupMatrix(args: string[]) {
         symlinkSync(relative(output, dirname(reports[0])), dir, 'dir')
       }
     }
-    const summary = summarizeStartupMatrix(selected, rehearsal, planned).map((cell) => ({
+    const summary = summarizeStartupMatrix(selected, rehearsal, planned, requestTracing).map((cell) => ({
       ...cell, reports: selected[cell.id].reports.map((report) => relative(output, report)),
     }))
     checks = summarizeStartupCriteria(summary, rehearsal)
-    writeFileSync(join(output, 'summary.json'), JSON.stringify(summary, null, 2))
+    writeFileSync(join(output, 'summary.json'), JSON.stringify(summary, null, requestTracing ? undefined : 2))
     writeFileSync(join(output, 'summary.md'), renderStartupSummary(summary, rehearsal))
     if (rehearsal) {
       record('CHECKING_REHEARSAL')
