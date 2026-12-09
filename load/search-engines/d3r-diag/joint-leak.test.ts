@@ -15,7 +15,9 @@ test('formal #689 verdicts need a valid report mapped to the frozen candidate SQ
   const report = 'verdict.json';
   const short = {V2: {sqlHash: sqlHashes.V2, report}};
   const long = {Full: {sqlHash: sqlHashes.Full, report}};
+  assert.deepEqual(jointLeak(map, sqlHashes).gates, {short: {}, long: {}});
   writeFileSync(map, JSON.stringify({short, long}));
+  assert.deepEqual(jointLeak(map, sqlHashes).gates, {short: {V2: 'NOT DECIDABLE'}, long: {Full: 'NOT DECIDABLE'}});
   writeFileSync(join(temp, report), JSON.stringify({validity: 'INVALID', verdict: 'PASS'}));
   assert.deepEqual(jointLeak(map, sqlHashes).gates, {short: {V2: 'NOT DECIDABLE'}, long: {Full: 'NOT DECIDABLE'}});
   writeFileSync(join(temp, report), JSON.stringify({validity: 'VALID', verdict: 'PASS'}));

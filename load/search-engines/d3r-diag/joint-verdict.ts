@@ -1,3 +1,4 @@
+import { criteria, productionPerCycle } from './joint-criteria.ts';
 import { candidates, hasAbsence, type Candidate } from './joint-pages.ts';
 import { matches, misses, pairId, pairs, quartet } from './joint-plan.ts';
 import { median } from './validity.ts';
@@ -12,23 +13,29 @@ export const any = (gates: Gate[]): Gate => gates.includes('PASS') ? 'PASS'
 export const all = (gates: Gate[]): Gate => gates.includes('FAIL') ? 'FAIL'
   : gates.includes('NOT DECIDABLE') ? 'NOT DECIDABLE' : 'PASS';
 const censored = (series: Timed[]) => series.some(x => x.censored);
-const mid = (series: Timed[]) => median(series.map(x => x.ms))!;
+// Integer nanoseconds preserve the inclusive cutoffs for decimal psql and EXPLAIN times.
+const ns = (ms: number) => Math.round(ms * 1_000_000);
+const mid = (series: Timed[]) => median(series.map(x => ns(x.ms)))!;
 
 export function material(v1: Timed[], vf: Timed[], mode: typeof modes[number]): Gate {
   if (censored(vf)) return 'NOT DECIDABLE';
-  if (mid(v1) - mid(vf) >= Math.max(mode === 'warm' ? 5 : 50, 0.10 * mid(vf))) return 'PASS';
+  const forced = mid(vf);
+  const overhead = mid(v1) - forced;
+  if (overhead >= ns(criteria.d1.floorMs[mode]) && overhead * 100 >= criteria.d1.percent * forced) return 'PASS';
   return censored(v1) ? 'NOT DECIDABLE' : 'FAIL';
 }
 
 export function recovers(v1: Timed[], vf: Timed[], candidate: Timed[]): Gate {
   if ([v1, vf, candidate].some(censored)) return 'NOT DECIDABLE';
-  const overhead = mid(v1) - mid(vf);
-  return pass(overhead > 0 && mid(candidate) <= mid(v1) - overhead / 2);
+  const baseline = mid(v1);
+  const overhead = baseline - mid(vf);
+  return pass(overhead > 0 && (baseline - mid(candidate)) * 100 >= overhead * criteria.d4.percent);
 }
 
 export function risk({cold, production}: Timings) {
-  if (censored(production) || cold.some(x => x.ms >= 2000)) return 'OUT';
-  if (cold.some(x => x.ms >= 1600) || production.some((x, i) => i % 4 !== 0 && x.ms >= 1000)) return 'AT RISK';
+  if (censored(production) || cold.some(x => x.ms >= criteria.risk.coldOutMs)) return 'OUT';
+  if (cold.some(x => x.ms >= criteria.risk.coldAtRiskMs) ||
+      production.some((x, i) => i % productionPerCycle !== 0 && x.ms >= criteria.risk.warmAtRiskMs)) return 'AT RISK';
   return 'SAFE';
 }
 
@@ -36,9 +43,11 @@ const riskOrder = ['SAFE', 'AT RISK', 'OUT'];
 export function regression(v1: Timings, candidate: Timings) {
   const worseClass = riskOrder.indexOf(risk(candidate)) > riskOrder.indexOf(risk(v1));
   const newTimeouts = candidate.production.flatMap((x, i) => x.censored && !v1.production[i].censored
-    ? [{cycle: Math.floor(i / 4) + 1, position: i % 4}] : []);
-  const cold = pass(mid(candidate.cold) <= 1.10 * mid(v1.cold) + 20);
-  const warm = !censored(candidate.warm) && mid(candidate.warm) <= 1.10 * mid(v1.warm) + 2 ? 'PASS'
+    ? [{cycle: Math.floor(i / productionPerCycle) + 1, position: i % productionPerCycle}] : []);
+  const within = (mode: typeof modes[number]) => mid(candidate[mode]) * 100 <=
+    criteria.d3.percentOfV1 * mid(v1[mode]) + ns(criteria.d3.slackMs[mode]) * 100;
+  const cold = pass(within('cold'));
+  const warm = !censored(candidate.warm) && within('warm') ? 'PASS'
     : censored(v1.warm) ? 'NOT DECIDABLE' : 'FAIL';
   return {status: all([pass(!worseClass && !newTimeouts.length), cold, warm]), worseClass, newTimeouts, cold, warm};
 }
@@ -52,7 +61,7 @@ export function judgeJoint({timings, eligibility, empty, leak}: Evidence) {
     [mode, material(timings[`${query}-224-V1`][mode], timings[`${query}-224-Vf`][mode], mode)]))}));
   const d1 = any(d1Comparisons.flatMap(query => Object.values(query.modes)));
   const results = candidates.map(arm => {
-    const d4Queries = (['T2a', 'T2b'] as const).map(query => {
+    const d4Queries = criteria.d4.queries.map(query => {
       const comparisons = modes.map(mode => [mode, recovers(timings[`${query}-224-V1`][mode],
         timings[`${query}-224-Vf`][mode], timings[`${query}-224-${arm}`][mode])] as const);
       return {query, modes: Object.fromEntries(comparisons), status: all(comparisons.map(([, gate]) => gate))};

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import type { Census } from './census.ts';
+import type { Census, CensusQuery } from './census.ts';
+import type { Counts } from './census-rules.ts';
 import { censusFixtureFacts, censusSql } from './census-sql.ts';
 import { chosen } from './exactness.ts';
 import { ownerSql, type Fixture } from './fixture.ts';
@@ -22,6 +23,13 @@ export function frozenCensus(bytes: Buffer, fixtureHash: string): Census {
   return data;
 }
 
+export function assertCensusParity(query: CensusQuery, counts: Counts, driver: string, matches?: number) {
+  const id = `${query.id}/${query.scope}`;
+  assert.deepEqual(counts, query.counts, `Census gram counts drift: ${id}`);
+  assert.equal(driver, query.chosen[16384], `Census driver drift: ${id}`);
+  if (matches !== undefined) assert.equal(matches, query.matches, `Census match count drift: ${id}`);
+}
+
 export async function verifyJointCensus(fixture: Fixture, data: Census, matchCounts: boolean) {
   assert.deepEqual(censusFixtureFacts(fixture), data.facts);
   const pages = buildPages();
@@ -30,10 +38,8 @@ export async function verifyJointCensus(fixture: Fixture, data: Census, matchCou
     for (const c of data.queries) {
       const counts = await db.counts(c.grams, c.scope);
       const driver = await chosen(query, fixture, pages, c.scope, c.tokens, c.ranked, 'V1');
-      assert.deepEqual(counts, c.counts, `Census gram counts drift: ${c.id}/${c.scope}`);
-      assert.equal(driver, c.chosen[16384], `Census driver drift: ${c.id}/${c.scope}`);
-      if (matchCounts) assert.equal((await db.matches(c.tokens, c.scope, false)).count, c.matches,
-        `Census match count drift: ${c.id}/${c.scope}`);
+      const matches = matchCounts ? (await db.matches(c.tokens, c.scope, false)).count : undefined;
+      assertCensusParity(c, counts, driver, matches);
     }
   });
 }

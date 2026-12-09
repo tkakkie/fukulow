@@ -1,8 +1,9 @@
-import { type CensusQuery } from './census.ts';
-import { type HostCheck } from './host.ts';
-import { type Counters, type Fixture } from './fixture.ts';
-import { type Visibility } from './stats.ts';
-import { type Sample } from './blocks.ts';
+import type { Sample } from './blocks.ts';
+import type { CensusQuery } from './census.ts';
+import type { Counters, Fixture } from './fixture.ts';
+import type { HostCheck } from './host.ts';
+import { criteria } from './joint-criteria.ts';
+import type { Visibility } from './stats.ts';
 
 export const fingerprintV1 = {
   'T1-224-V1': {driving: 4704, probes: 2490, visits: 21, selection: 32768},
@@ -21,7 +22,8 @@ export function stableVisibility(start: Visibility, end: Visibility) {
   if (![start, end].every(v => v.pages > 0 && v.allVisible >= 0 && v.allVisible <= v.pages)) return false;
   // Work with counts to preserve the inclusive boundary at 0.1 percentage points.
   const shift = BigInt(start.allVisible) * BigInt(end.pages) - BigInt(end.allVisible) * BigInt(start.pages);
-  return (shift < 0 ? -shift : shift) * 1000n <= BigInt(start.pages) * BigInt(end.pages) &&
+  return (shift < 0 ? -shift : shift) * BigInt(100 / criteria.validity.visibilityDriftPoints) <=
+    BigInt(start.pages) * BigInt(end.pages) &&
     start.vacuum === end.vacuum && start.autovacuum === end.autovacuum && start.statsReset === end.statsReset;
 }
 
@@ -32,7 +34,7 @@ export function median(values: number[]) {
 }
 export function coldReads(samples: number[]) {
   const mid = median(samples);
-  return mid !== null && mid > 0 && samples.every(read => read >= 0.5 * mid);
+  return mid !== null && mid > 0 && samples.every(read => read >= criteria.validity.coldReadMedianFraction * mid);
 }
 export const provenCold = (proof: {restarted: boolean; dropped: boolean; postmaster?: string}, postmaster: string) =>
   proof.restarted && proof.dropped && !!proof.postmaster && Date.parse(proof.postmaster) === Date.parse(postmaster);
