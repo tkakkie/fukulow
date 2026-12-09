@@ -6,7 +6,7 @@ use axum::{
     response::Response,
 };
 
-const PERMISSIONS_POLICY: &str = "accelerometer=(), autoplay=(), camera=(), clipboard-read=(), clipboard-write=(), display-capture=(), encrypted-media=(), fullscreen=(), geolocation=(), gyroscope=(), hid=(), idle-detection=(), magnetometer=(), microphone=(), midi=(), payment=(), picture-in-picture=(), screen-wake-lock=(), serial=(), usb=(), web-share=(), xr-spatial-tracking=()";
+const PERMISSIONS_POLICY: &str = "accelerometer=(), autoplay=(), camera=(), clipboard-read=(), clipboard-write=(self), display-capture=(), encrypted-media=(), fullscreen=(), geolocation=(), gyroscope=(), hid=(), idle-detection=(), magnetometer=(), microphone=(), midi=(), payment=(), picture-in-picture=(), screen-wake-lock=(), serial=(), usb=(), web-share=(), xr-spatial-tracking=()";
 
 // Host is validated as an authority and restricted to CSP source characters before reflection.
 fn websocket_source(headers: &HeaderMap, secure: bool) -> Option<String> {
@@ -149,6 +149,8 @@ mod tests {
                 );
                 assert!(!headers.contains_key(header::STRICT_TRANSPORT_SECURITY));
                 assert_eq!(headers["permissions-policy"], PERMISSIONS_POLICY);
+                assert!(PERMISSIONS_POLICY.contains("clipboard-read=(),"));
+                assert!(PERMISSIONS_POLICY.contains("clipboard-write=(self),"));
                 assert_eq!(headers["cross-origin-opener-policy"], "same-origin");
                 if path.starts_with("/api/") {
                     assert_eq!(headers[header::CACHE_CONTROL], "no-store");
