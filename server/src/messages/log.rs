@@ -220,10 +220,9 @@ pub(super) async fn record_reaction(
 // Merge bounded position scans before hydrating current Message state. Read
 // one extra key so a duplicate at the page boundary cannot escape validation.
 // OFFSET 0 keeps the state lookup correlated under generic RLS plans (#515).
-// Each state has a non-null Message id from a Reaction on this same scoped
-// log_page. That position survives the lateral LEFT JOIN and matches by log
-// Message id even if its Message columns are null. FULL JOIN prevents rescans
-// of the states per position and still exposes missing states to hydration.
+// Each state comes from a Reaction on this scoped log_page and joins at least
+// that position by log Message id. FULL JOIN prevents rescans of the states
+// and preserves log positions with missing state for hydration to reject.
 fn page_sql(channel: usize, authorized: bool) -> String {
     let (after, through, limit) = (channel + 1, channel + 2, channel + 3);
     let access = if authorized { "AND access.visible" } else { "" };
@@ -246,7 +245,7 @@ fn page_sql(channel: usize, authorized: bool) -> String {
         ), log_page AS MATERIALIZED (
             SELECT *, lead(event_seq) OVER (ORDER BY event_seq) = event_seq AS duplicate
             FROM candidates ORDER BY event_seq LIMIT ${limit}
-        ), targets AS (
+        ), targets AS MATERIALIZED (
             SELECT DISTINCT message_id AS id, channel_id FROM log_page WHERE kind='reaction'
         ), reaction_counts AS MATERIALIZED (
             {reaction_counts}
@@ -254,11 +253,14 @@ fn page_sql(channel: usize, authorized: bool) -> String {
             SELECT t.id, m.reactions_version, m.deleted,
                 CASE WHEN summary.message_id IS NULL THEN ARRAY[]::text[] ELSE summary.emojis END AS emojis,
                 CASE WHEN summary.message_id IS NULL THEN ARRAY[]::bigint[] ELSE summary.counts END AS counts
-            FROM targets t CROSS JOIN LATERAL (
+            FROM targets t
+            -- Targets are unique by id in this single Channel. Counts group only
+            -- those ids, so FULL JOIN keeps exactly one row per target and rules out nested loops.
+            FULL JOIN reaction_counts summary ON summary.message_id=t.id
+            CROSS JOIN LATERAL (
                 SELECT reactions_version, deleted FROM messages
                 WHERE organization_id=$1 AND id=t.id AND channel_id=t.channel_id OFFSET 0
             ) m
-            LEFT JOIN reaction_counts summary ON summary.message_id=t.id
         )
         SELECT l.event_seq,l.duplicate,l.kind,l.message_id,l.source_topic_id,l.destination_topic_id,l.operation_id,
             l.actor_member_id,l.emoji,l.present,l.channel_id AS log_channel_id,

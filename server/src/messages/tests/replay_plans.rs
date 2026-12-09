@@ -269,6 +269,13 @@ fn check_page_work(root: &Value, case: &str, limit: i64, kind: &str, failures: &
     };
     let batch_loops = batch["Actual Loops"].as_i64().unwrap();
     let fallback_loops = fallback["Actual Loops"].as_i64().unwrap();
+    // The scan's loop count excludes rows skipped by the one-time filter. In the
+    // dense Reaction fixture, only a trailing Create can lack its paired Reaction.
+    if kind == "reaction" && fallback_loops > 1 {
+        failures.push(format!(
+            "{case}: expected at most one Create fallback count scan, got {fallback_loops}: {fallback}"
+        ));
+    }
     let batch_index = if batch["Node Type"] == "Bitmap Heap Scan" {
         index(&batch["Plans"][0])
     } else {
@@ -363,10 +370,11 @@ fn check_page_work(root: &Value, case: &str, limit: i64, kind: &str, failures: &
 }
 
 fn check_reaction_attachment(node: &Value, case: &str, failures: &mut Vec<String>) {
-    if node["CTE Name"] == "reaction_states"
+    let cte = node["CTE Name"].as_str().unwrap_or_default();
+    if matches!(cte, "reaction_states" | "reaction_counts")
         && node["Actual Loops"].as_i64().is_some_and(|loops| loops > 1)
     {
-        failures.push(format!("{case}: repeated scan of Reaction states: {node}"));
+        failures.push(format!("{case}: repeated scan of {cte}: {node}"));
     }
     for child in node["Plans"].as_array().into_iter().flatten() {
         check_reaction_attachment(child, case, failures);

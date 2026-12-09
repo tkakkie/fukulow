@@ -266,12 +266,12 @@ async fn reaction_positions_hydrate_current_state_on_replay_refill_and_rest(pool
     )
     .await;
     let foreign_id: Uuid = serde_json::from_value(foreign["id"].clone()).unwrap();
-    sqlx::query("UPDATE messages SET reactions_version=4 WHERE organization_id=$1 AND id=$2")
-        .bind(org)
-        .bind(foreign_id)
-        .execute(&pool)
-        .await
-        .unwrap();
+    // The batch can see this count under Organization RLS, but the Channel
+    // state lookup must still leave the corrupt position unhydrated.
+    assert_eq!(
+        seed_reaction(&pool, org, other, &foreign, sender, "👍").await,
+        2
+    );
     sqlx::query("UPDATE channel_log SET message_id=$3 WHERE organization_id=$1 AND channel_id=$2 AND event_seq=2")
         .bind(org).bind(channel).bind(foreign_id).execute(&pool).await.unwrap();
     assert!(replay_page(&app_pool, org, channel, 0, 6).await.is_err());
