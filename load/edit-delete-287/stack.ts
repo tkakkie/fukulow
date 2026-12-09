@@ -5,28 +5,58 @@ import { readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { docker } from '../first-paint-1487/docker.ts';
+import { cpuList } from '../harness-core/cpusets.ts';
+import { measurementSlice } from '../harness-core/frequency-layout.ts';
 import { boundedExec } from '../reactions-629/bounded-exec.ts';
 import { archiveRuntime } from '../reactions-629/runner-stack.ts';
 import { verifyStackContainer } from '../reactions-629/ubuntu-placement.ts';
 import { startStack } from '../slice5/stack.ts';
-import { composePlacement, type Placement } from '../slice5/ubuntu-placement.ts';
+import type { Placement } from '../slice5/ubuntu-placement.ts';
 import { revision } from './pins.ts';
 import { resources, s6 } from './plan.ts';
 import { ownedProject, projectLabel } from './cleanup.ts';
 
 const exec = promisify(execFile);
-const limits = [[resources.appCpu, resources.appMemoryGiB], [resources.dbCpu, resources.dbMemoryGiB]];
+// Split the six #796 server CPUs evenly. CPUs 4 and 12 are SMT siblings.
+const appCpuSet = [2, 4, 10];
+const cpuSets = {app: appCpuSet, migrate: appCpuSet, db: [6, 12, 14]};
+const limits = {app: [resources.appCpu, resources.appMemoryGiB], db: [resources.dbCpu, resources.dbMemoryGiB]};
 export type RunStack = Awaited<ReturnType<typeof startStack>>;
 export type Restore = (organization: string, diagnostic?: boolean) => Promise<string>;
+
+export function stackLimits(measured: boolean) {
+  return measured ? {...resources, appCpu: cpuSets.app.length, dbCpu: cpuSets.db.length, cpuSets} : resources;
+}
 
 export function configureCompose(contents: string, database: string, measured: boolean) {
   const parts = contents.split(/(?=^  (?:app|migrate|db):\n)/m);
   assert.equal(parts.length, 4);
-  const settings = ([cpu, memory]: number[]) => `    cpus: ${cpu}\n    mem_limit: ${memory}g\n`;
-  parts[1] = parts[1].replace('  app:\n', '  app:\n' + settings(limits[0]));
-  parts[3] = parts[3].replace('  db:\n', '  db:\n' + settings(limits[1]));
+  for (const [index, service] of (['app', 'migrate', 'db'] as const).entries()) {
+    const [cpu, memory] = service === 'migrate' ? [] : limits[service];
+    const placement = measured ? `    cpuset: "${cpuList(cpuSets[service])}"\n    cgroup_parent: ${measurementSlice}\n` : '';
+    const quota = !measured && cpu !== undefined ? `    cpus: ${cpu}\n` : '';
+    const memoryLimit = memory === undefined ? '' : `    mem_limit: ${memory}g\n`;
+    const header = `  ${service}:\n`;
+    parts[index + 1] = parts[index + 1].replace(header, header + placement + quota + memoryLimit);
+  }
   if (measured) parts[3] = parts[3].replace(/^    image: .*$/m, `    image: ${database}`);
   return parts.join('');
+}
+
+type ComposeService = {cpus?: number | string; deploy?: {resources?: {limits?: {cpus?: number | string}}}};
+
+export function checkComposeCpuQuotas(config: string, daemonCpuCount: number) {
+  if (!Number.isSafeInteger(daemonCpuCount) || daemonCpuCount <= 0) throw new Error('Invalid Docker NCPU');
+  const {services} = JSON.parse(config) as {services: Record<string, ComposeService>};
+  for (const [name, service] of Object.entries(services)) {
+    for (const quota of [service.cpus, service.deploy?.resources?.limits?.cpus]) {
+      if (quota === undefined) continue;
+      const cpus = Number(quota);
+      if (!Number.isFinite(cpus) || cpus > daemonCpuCount || (cpus !== 0 && cpus < 0.01)) {
+        throw new Error(`Docker would refuse ${name} CPU quota ${quota} with NCPU ${daemonCpuCount}`);
+      }
+    }
+  }
 }
 
 export function verifyAppSettings(env: string[]) {
@@ -38,15 +68,19 @@ export function verifyAppSettings(env: string[]) {
 }
 
 export async function withStack<T>(options: {scratch: string; app: string; db?: string; signal: AbortSignal;
-  record: (data: object) => void; owner?: string}, action: (stack: RunStack, saveSnapshot: () => Promise<void>, restore: Restore) => Promise<T>) {
-  const {scratch, app, db, signal, record} = options;
+  record: (data: object) => void; owner?: string; daemonCpuCount?: number},
+  action: (stack: RunStack, saveSnapshot: () => Promise<void>, restore: Restore) => Promise<T>) {
+  const {scratch, app, db, signal, record, daemonCpuCount} = options;
   const source = join(scratch, 'runtime');
   archiveRuntime(revision, source, Boolean(db));
   const compose = join(source, 'load/compose.yml');
   writeFileSync(compose, configureCompose(readFileSync(compose, 'utf8'), db ?? '', Boolean(db)));
   const owner = options.owner ?? randomUUID();
   const owned = ownedProject(owner);
-  const verify = (container: string, role: Placement['role']) => verifyStackContainer(container, role, placement => record({placement}));
+  const verify = (container: string, role: Placement['role'], service?: keyof typeof cpuSets) => {
+    assert.ok(service, 'Missing service for #287 placement verification');
+    verifyStackContainer(container, role, placement => record({placement: {...placement, service}}), cpuSets[service]);
+  };
   const archive = join(scratch, 'fixture.tar');
   signal.throwIfAborted();
   return owned.run(async () => {
@@ -55,7 +89,8 @@ export async function withStack<T>(options: {scratch: string; app: string; db?: 
       dbOptions: ['-c', 'log_autovacuum_min_duration=0', '-c', 'log_timezone=UTC', '-c', 'log_parameter_max_length=0',
         '-c', 'log_line_prefix=%m [%c] %u %d | ', '-c', 'max_connections=64',
         '-c', 'checkpoint_timeout=5min', '-c', 'max_wal_size=1GB'],
-      ...(db && {ubuntu: {placement: composePlacement, verify, verifyMigration: true}})});
+      ...(db && {ubuntu: {verify, verifyMigration: true,
+        checkCompose: config => checkComposeCpuQuotas(config, daemonCpuCount ?? NaN)}})});
     const volume = owned.ids('volume').find(name => name.endsWith('_db-data'));
     assert.ok(volume && owned.ids('container').length === 3);
     for (const container of [stack.app, stack.dc('ps', '--all', '-q', 'migrate')]) {
@@ -64,9 +99,9 @@ export async function withStack<T>(options: {scratch: string; app: string; db?: 
     const dbImage = docker(['inspect', '--format', '{{.Image}}', stack.db]);
     if (db) assert.equal(dbImage, db);
     const raw = docker(['inspect', '--format', '{{.HostConfig.NanoCpus}} {{.HostConfig.Memory}}', stack.app, stack.db]);
-    assert.equal(raw, limits.map(([cpu, memory]) => `${cpu * 1e9} ${memory * 1024 ** 3}`).join('\n'));
+    assert.equal(raw, Object.values(limits).map(([cpu, memory]) => `${db ? 0 : cpu * 1e9} ${memory * 1024 ** 3}`).join('\n'));
     verifyAppSettings(JSON.parse(docker(['inspect', '--format', '{{json .Config.Env}}', stack.app])));
-    record({app, db: dbImage, limits: resources, owner, ...(db && {sharedAppAndDbCpuSet: composePlacement.cpuset})});
+    record({app, db: dbImage, limits: stackLimits(Boolean(db)), owner});
     const copy = async (program: string) => {
       signal.throwIfAborted();
       assert.equal(docker(['volume', 'inspect', '--format', `{{index .Labels "${projectLabel}"}}`, volume]), owner);
@@ -86,7 +121,7 @@ export async function withStack<T>(options: {scratch: string; app: string; db?: 
     };
     const start = async (service: 'app' | 'db') => {
       await composeExec('up', '-d', '--no-deps', '--pull', 'never', '--wait', '--wait-timeout', '90', service);
-      if (db) verify(stack[service], 'server');
+      if (db) verify(stack[service], 'server', service);
     };
     return action(stack, async () => {
       await stop();

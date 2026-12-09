@@ -25,8 +25,8 @@ export function placementProblem(entry: Placement) {
 }
 
 export function verifyContainer(name: string, role: Role, save: (entry: Placement) => void,
-  inspect = docker, read = (path: string) => readFileSync(path, 'utf8')) {
-  const entry: Placement = { name, role, expected: sets796[role] };
+  inspect = docker, read = (path: string) => readFileSync(path, 'utf8'), expected = sets796[role]) {
+  const entry: Placement = { name, role, expected };
   try {
     const [pid, configured, parent, id] = JSON.parse(inspect('inspect', '--format', placementInspectFormat, name));
     entry.parent = parent;
