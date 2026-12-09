@@ -1,12 +1,77 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { controlRates, overheadWindows, samplerWindows } from './breakdown-control.ts';
-import { appEvidence } from './diagnostic-evidence.ts';
-import { plan } from './plan.ts';
+import { appEvidence, dbEvidence, dbSampleIntervalMs } from './diagnostic-evidence.ts';
+import { plan, stepId, type Step } from './plan.ts';
 import { breakdownArm, channelQueueCriterion } from './breakdown-summary.ts';
 import { renderBreakdown } from './breakdown-report.ts';
 import { timerOverhead } from './breakdown-timer-overhead.ts';
 import type { ClientOutcome } from './diagnostic-requests.ts';
+import { diagnosticCounters, type Stream } from './diagnostic-stream.ts';
+import type { Outcome } from './metrics.ts';
+
+function readFailureArm(...failures: Exclude<Outcome, 'accepted'>[]) {
+  const p = { ...plan(true), seconds: 20, sendRate: 0.05, channelRate: 0.35, readerRate: 1 };
+  const step: Step = { part: 'D', size: 100, round: 1, arm: 'baseline' };
+  const start = 1000, end = start + p.seconds * 1000;
+  const lane = (attempted: number) => ({ attempted, accepted: attempted, rejected503: 0, rejected429: 0,
+    otherErrors: 0, clientTimeouts: 0, transportErrors: 0, droppedIterations: 0, p95: 1, p99: 1 });
+  const lanes = { send: lane(1), reader: lane(p.seconds + p.drain), channels: lane(7), topics: lane(1) };
+  lanes.channels.accepted -= failures.length;
+  for (const failure of failures) lanes.channels[failure]++;
+  const points = (sum: number, count = sum) => ({ sum, count, first: start, last: end });
+  const series: Stream['series'] = Object.fromEntries(Object.entries(lanes).map(([name, row]) => [name, {
+    ...Object.fromEntries(diagnosticCounters.map(key => [`move_${key}`, points(row[key], row.attempted)])),
+    move_success_ms: points(row.accepted), iterations: points(row.attempted),
+  }]));
+  series.topic0 = { iterations: points(1), move_topic_reads: points(1) };
+  const dispatch = { id: `${stepId(step)}-send-0`, scenario: 'send' as const, at: start };
+  const samples = Array.from({ length: 15_000 / dbSampleIntervalMs + 1 }, (_, i) =>
+    ({ at: start + i * dbSampleIntervalMs, waits: [] }));
+  const clockReading = (at: number) => ({ hostBeforeMs: at, hostAfterMs: at, vmMs: at,
+    offsetMs: 0, roundTripMs: 0, readingCount: 3 });
+  const snapshot = { at: start, wal: { stats_reset: null }, io: [], info: { dealloc: 0, stats_reset: null },
+    settings: Object.fromEntries(['track_io_timing', 'track_wal_io_timing', 'log_lock_waits',
+      'compute_query_id', 'pg_stat_statements.track_utility'].map(name => [name, 'on'])) };
+  return breakdownArm(p, step, { lanes, started: start, topicReaders: [1],
+    scenarioDrops: { send: 0, reader: 0, channels: 0, topic0: 0 } }, {
+    since: new Date(start).toISOString(), window: { start, end }, failures: [],
+    clock: { start: clockReading(start), end: clockReading(end), wallMs: end - start, monotonicMs: end - start, driftMs: 0 },
+    containers: { samples: [], summary: {} },
+    app: { ...appEvidence('', undefined, undefined, true), anchorRetained: true, truncationSigns: 0 },
+    k6: { stream: { series, invalidPoints: 0, latencies: {} }, invalidRequests: 0, dispatches: {}, vus: [], drops: [],
+      completed503: { send: 0, move: 0, channels: 0, reader: 0, topic0: 0, topic1: 0, topic2: 0, topic3: 0 },
+      requestDispatches: [dispatch], requestOutcomes: [{ ...dispatch, at: start + 1, terminal: 'response', status: 201, durationMs: 1 }] },
+    postgres: { ...dbEvidence(samples, []), samples, failures: 0, skippedTicks: 0, schedule: samplerWindows(start, false),
+      steadyCoverageMs: 15_000, statementsAvailable: false },
+  }, {
+    before: snapshot, after: { ...snapshot, at: end }, statementCountersIntact: true, failures: [],
+    statements: ['COMMIT', 'Message insert'].map((name, i) => ({ step: name, queryId: String(i), topLevel: true,
+      calls: 1, totalMs: 1, minMs: 1, maxMs: 1, stddevMs: 0, rows: 1, walBytes: 1 })),
+    cost: { calls: samples.length, execMs: 1 }, lock: { retained: true, events: [] }, committed: { count: 1, at: end },
+    wal: { wal_bytes: 1 }, io: [{ backend: 'client backend', object: 'relation', context: 'normal', delta: { reads: 1 } }],
+  }, undefined, 'stock');
+}
+
+test('uncorrelated read 503s and timeouts are a coverage limitation in a complete capture', () => {
+  const arm = readFailureArm('rejected503', 'clientTimeouts');
+  assert.deepEqual(arm.coverageLimitations, ['channels: unexplained read failures']);
+  assert.deepEqual(arm.captureProblems, []);
+});
+
+test('read 429s, transport errors and HTTP 500s make the capture incomplete and appear in the lane table', () => {
+  for (const [failure, counts] of [
+    ['rejected429', '1 | 0 | 0'], ['transportErrors', '0 | 1 | 0'], ['otherErrors', '0 | 0 | 1'],
+  ] as const) {
+    const arm = readFailureArm('rejected503', failure);
+    assert.deepEqual(arm.coverageLimitations, [], failure);
+    assert.deepEqual(arm.captureProblems, ['channels: unexplained read failures'], failure);
+    const report = renderBreakdown('a'.repeat(40), [arm], [], false, []);
+    assert.match(report.markdown, /Capture incomplete\. channels: unexplained read failures\./);
+    assert.ok(report.markdown.includes('| 503 | Client timeouts | 429 | Transport errors | Other errors |'));
+    assert.ok(report.markdown.includes(`| channels | 7 | 5 | 1 | 0 | ${counts} | 0 |`));
+  }
+});
 
 test('stock INFO aggregates preserve only the allowlisted queue count without requiring diagnostic HTTP IDs', () => {
   const timestamp = '2026-12-09T00:00:02.000Z';

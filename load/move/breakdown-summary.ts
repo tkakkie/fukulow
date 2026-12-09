@@ -60,7 +60,13 @@ export function breakdownArm(p: Plan, step: Step, summary?: DiagnosticSummary, c
   const useLog = capture?.app?.anchorRetained && !capture.app.truncationSigns && !capture.app.invalidLines;
   const observed = useLog ? capture.app?.channelQueue?.at(-1)?.count ?? null : null;
   const workProblems = diagnosticIntegrity(p, step, 'all', summary, k6?.stream, summary?.moveVerified === true, {});
-  const coverageLimitations = workProblems.filter(item => item.endsWith(': unexplained read failures'));
+  const coverageLimitations = (['reader', 'channels', 'topics'] as const).flatMap(lane => {
+    const row = summary?.lanes[lane];
+    const issue = `${lane}: unexplained read failures`;
+    return row && row.attempted - row.accepted === row.rejected503 + row.clientTimeouts &&
+      row.rejected429 === 0 && row.transportErrors === 0 && row.otherErrors === 0 && workProblems.includes(issue)
+      ? [issue] : [];
+  });
   const clientGood = !!k6 && k6.stream.invalidPoints === 0 && !clientProblems(k6, id) &&
     outcomes.filter(row => row.scenario === 'send' && row.status === 201).length === accepted &&
     outcomes.filter(row => row.scenario === 'send' && row.status === 503).length === send?.rejected503 &&
