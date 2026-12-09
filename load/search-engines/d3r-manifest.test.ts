@@ -253,8 +253,31 @@ function pinnedV51(): ReturnType<typeof loadManifest>['frozen'] {
   return doc.frozen;
 }
 
+function pinnedV52(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('./manifest-v52.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), 'cdca277205e833ad8acee46276bb6c2901c102104f451ab7c9f7c3c8a38c8c0e');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+test('v53 pins read-position grants with v52 run conditions', () => {
+  const {version, migrations, sourceHashes, ...conditions} = loadManifest().frozen;
+  const {version: previousVersion, migrations: previousMigrations, sourceHashes: previousSources,
+    ...previousConditions} = pinnedV52();
+  const migration = 'server/migrations/202612090005_unread_position_grants.sql';
+  assert.deepEqual([previousVersion, version], [52, 53]);
+  assert.deepEqual(migrations, [...previousMigrations, migration]);
+  assert.deepEqual(conditions, previousConditions);
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.map(source => source.path), [...before.keys(), migration].sort());
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['.gitattributes', 'deploy/db-grants.sql', 'load/search-engines/d3r/manifest.ts', 'load/search-engines/manifest.ts',
+      'load/search-engines/summarize.ts', migration]);
+});
+
 test('v52 pins the stored Unread snapshot density cutoff with v51 run conditions', () => {
-  const {version, sourceHashes, ...conditions} = loadManifest().frozen;
+  const {version, sourceHashes, ...conditions} = pinnedV52();
   const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV51();
   assert.deepEqual([previousVersion, version], [51, 52]);
   assert.deepEqual(conditions, previousConditions);
