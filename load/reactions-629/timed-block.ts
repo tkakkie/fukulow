@@ -42,14 +42,13 @@ export async function timedBlock(input: ReplayArm, unit: ReplayUnit, cohort: num
     const warm = async () => {
       const pages = await traffic(isRefill ? readers * warmups : warmups, 0, false);
       if (judgeRequests(pages.map(page => page.outcome)).status !== 'PASS') throw new Error('Incomplete replay warm-up');
-      save('explain', refill ? refill.explain() : deps.authorizedExplain(input, unit.page(0, warmups)));
+      if (!refill) save('explain', deps.authorizedExplain(input, unit.page(0, warmups)));
     };
     const runInterval = async (perLane: number, offset: number, half?: number, previousWindow?: SessionWindow) => {
       const record: RecordEvidence = (name, value) => save(half === undefined ? name : `${name}-half-${half}`, value);
       const recordHost = (value: HostEvidence) => saveHost(value, half);
       let hostEvidence: HostEvidence | undefined;
-      const prepare = async () => {
-        if (half !== 2) await warm();
+      const qualify = async () => {
         hostEvidence = await deps.waitForQuietHost(host, recordHost, {
           sessionRecheckCalls: unit.surface === 'websocket' ? preflight.sessionRecheckCalls : undefined, signal,
         });
@@ -88,11 +87,15 @@ export async function timedBlock(input: ReplayArm, unit: ReplayUnit, cohort: num
       let placementMismatch: boolean | undefined;
       if (refill) {
         ({ samples, requests, placementMismatch } = await collectRefillEvidence(refill, async () => {
-          await prepare();
-          return refill.benchmark(count, begin, end);
+          await warm();
+          return refill.benchmark(count, async () => {
+            save('explain', refill.explain());
+            await qualify();
+          }, begin, end);
         }, count, record));
       } else {
-        await prepare();
+        if (half !== 2) await warm();
+        await qualify();
         begin();
         const pages = await traffic(perLane, offset, true);
         end();

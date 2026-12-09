@@ -1,18 +1,16 @@
-import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { promisify } from 'node:util';
 import { command, type Stack } from '../slice5/stack.ts';
 import { config, type Arm } from './config.ts';
 import type { PageRead, Position } from './http-replay.ts';
 import type { HostStack } from './host-profile.ts';
 import { boundedExec, commandBudget } from './bounded-exec.ts';
 import type { MixedPage } from './mixed-overlay.ts';
+import { refillScript, runWarmedRefill } from './refill-warmup.ts';
 import { checksum, type ReplayFixture } from './replay-fixture.ts';
 import { roles } from './runner-stack.ts';
 import { statementSources } from './statement-sources.ts';
 import { pgbenchPlacement, pgbenchPlacementCommand, refillSocket } from './ubuntu-refill.ts';
 
-const exec = promisify(execFile);
 const separator = '\x1f';
 const q = (value: string) => "'" + value.replaceAll("'", "''") + "'";
 
@@ -56,10 +54,9 @@ export function refillProbe(stack: Stack & HostStack, arm: Arm, fixture: ReplayF
   return {
     probe,
     explain: () => read('EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) '),
-    async benchmark(count: number, before: () => void, after: () => void) {
+    async benchmark(count: number, qualify: () => Promise<void>, before: () => void, after: () => void) {
       const path = '/tmp/replay-' + randomUUID();
-      const script = ['\\if :replay_iteration = 0', ...prepare,
-        '\\endif', '\\set replay_iteration :replay_iteration + 1', ...queries].join('\n') + '\n';
+      const script = refillScript(prepare, queries);
       const client = stack.refillClient ?? stack.db;
       const benchmark = stack.refillClient ? ['sh', '-c', pgbenchPlacementCommand, 'refill'] : ['pgbench'];
       const clientCommand = (args: string[], input?: string) => stack.refillClient
@@ -68,14 +65,9 @@ export function refillProbe(stack: Stack & HostStack, arm: Arm, fixture: ReplayF
       const written = clientCommand(['exec', '-i', client, 'sh', '-c', 'cat > "$1"', 'refill', path], script);
       if (typeof written !== 'string') await written;
       try {
-        before();
-        const process = await exec('docker', ['exec', client, ...benchmark, ...connection, '-n', '-M', 'simple', '-c', '1',
-          '-j', '1', '-t', String(count), '-l', '--failures-detailed', '--verbose-errors', '--max-tries=1',
-          '--log-prefix=' + path, '-D', 'replay_iteration=0', '-f', path], { timeout: 180000 }).then(
-          ({ stdout, stderr }) => ({ exitCode: 0, stdout, stderr }),
-          error => ({ exitCode: error.code ?? null, stdout: error.stdout ?? '', stderr: error.stderr || error.message }),
-        );
-        after();
+        const process = await runWarmedRefill(['exec', '-i', client, ...benchmark, ...connection, '-n', '-M', 'simple', '-c', '1',
+          '-j', '1', '-t', String(count + 1), '-l', '--failures-detailed', '--verbose-errors', '--max-tries=1',
+          '--log-prefix=' + path, '-D', 'replay_iteration=0', '-f', path], qualify, before, after);
         const readLog = clientCommand(['exec', client, 'sh', '-c',
           'for log in "$1".*; do if [ -f "$log" ]; then cat "$log" || exit; fi; done', 'refill', path]);
         const log = typeof readLog === 'string' ? readLog : await readLog;

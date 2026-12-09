@@ -10,7 +10,7 @@ const probe: Probe = {
   outcome: { surface: 'shared-refill', transportError: false, afterSeq: 10, positions,
     requested: 50, throughSeq: 12, sqlSucceeded: true },
 };
-const pgbench = { log: '0 1 375 0 1 2\n0 2 500 0 1 3', exitCode: 0, stdout: '', stderr: '' };
+const pgbench = { log: '0 1 7000 0 1 1\n0 2 375 0 1 2\n0 3 500 0 1 3', exitCode: 0, stdout: '', stderr: '' };
 
 test('an incomplete untimed refill pass is INVALID before timing', async () => {
   for (const outcome of [
@@ -29,6 +29,7 @@ test('an incomplete untimed refill pass is INVALID before timing', async () => {
 test('any failed timed refill iteration is INVALID and its failure output is retained', async () => {
   for (const failed of [
     ...['failed', 'serialization', 'deadlock'].map(failure => ({ ...pgbench, log: pgbench.log.replace('375', failure) })),
+    { ...pgbench, log: pgbench.log.replace('7000', 'failed') },
     { ...pgbench, log: '0 1 375 0 1 2', exitCode: 2, stderr: 'client 0 aborted: SQL error' },
     { ...pgbench, log: '0 1 375 0 1 2' },
   ]) {
