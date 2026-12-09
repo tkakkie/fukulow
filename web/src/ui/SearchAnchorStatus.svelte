@@ -8,13 +8,21 @@
 </script>
 
 {#if view?.status === 'missing'}
-  <StatusBanner
-    tone="danger"
-    role="alert"
-    message="このメッセージは表示できません。"
-    actionLabel="最新のメッセージへ"
-    onaction={onlatest}
-  />
+  {#if search.target.source === 'link'}
+    <StatusBanner
+      tone="info"
+      role={null}
+      message="リンク先のメッセージは見つかりませんでした。"
+    />
+  {:else}
+    <StatusBanner
+      tone="danger"
+      role="alert"
+      message="このメッセージは表示できません。"
+      actionLabel="最新のメッセージへ"
+      onaction={onlatest}
+    />
+  {/if}
 {:else if view?.status === 'error' || view?.pageError === 'newer' || view?.pageError === 'refresh'}
   <StatusBanner
     tone="danger"

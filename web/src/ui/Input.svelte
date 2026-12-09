@@ -8,6 +8,7 @@
     placeholder,
     required = false,
     disabled = false,
+    readonly = false,
     minlength,
     maxlength,
     autocomplete,
@@ -30,6 +31,7 @@
     placeholder?: string
     required?: boolean
     disabled?: boolean
+    readonly?: boolean
     minlength?: number
     maxlength?: number
     autocomplete?: AutoFill
@@ -62,6 +64,7 @@
       {placeholder}
       {required}
       {disabled}
+      {readonly}
       {minlength}
       {maxlength}
       {value}
@@ -83,6 +86,7 @@
       {placeholder}
       {required}
       {disabled}
+      {readonly}
       {minlength}
       {maxlength}
       {autocomplete}

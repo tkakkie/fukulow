@@ -83,6 +83,11 @@ export function shouldOpenRepliesFromRowKey(event: KeyEventLike): boolean {
   return matchMessageRowShortcut(event) === 'message-open-replies'
 }
 
+/** Plain `L` on a focused Message row copies its Message link (`docs/ui.md` §9). */
+export function shouldCopyLinkFromRowKey(event: KeyEventLike): boolean {
+  return matchMessageRowShortcut(event) === 'message-copy-link'
+}
+
 /** Plain `E` on a focused Message row starts inline Edit when edit writes are enabled and allowed. */
 export function shouldEditFromRowKey(
   event: KeyEventLike,

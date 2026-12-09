@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { createNavigation, type NavigationBrowser, type NavigationIntent } from './navigation'
-import { parseNavigation, serializeNavigation, type NavigationTarget } from './navigation-url'
+import { parseInAppUrl, parseNavigation, serializeNavigation, type NavigationTarget } from './navigation-url'
 
 const base: NavigationTarget = { organizationId: 'org', channelId: 'channel', topicId: null, panel: null }
 function harness(target: NavigationTarget = base) {
@@ -36,6 +36,87 @@ describe('navigation URLs', () => {
   it('rejects malformed paths and ignores unknown panels without trusting access', () => {
     for (const path of ['/', '/o/a/c/b/extra', '/o/%/c/b', '/o/a/c/%2F']) expect(parseNavigation(path)).toBeNull()
     expect(parseNavigation('/o/foreign/c/private?panel=unknown')).toEqual({ organizationId: 'foreign', channelId: 'private', topicId: null, panel: null })
+  })
+  it('round trips message link m/s query parameters and marks malformed channel links invalid', () => {
+    const withLink: NavigationTarget = {
+      ...base,
+      messageLink: { messageId: 'msg-123', createdSeq: 42 },
+    }
+    expect(serializeNavigation(withLink)).toBe('/o/org/c/channel?m=msg-123&s=42')
+    expect(parseNavigation(serializeNavigation(withLink))).toEqual(withLink)
+
+    const withPanelAndLink: NavigationTarget = {
+      ...base,
+      panel: 'overview',
+      messageLink: { messageId: 'msg-123', createdSeq: 42 },
+    }
+    expect(parseNavigation(serializeNavigation(withPanelAndLink))).toEqual(withPanelAndLink)
+
+    for (const malformed of [
+      '/o/org/c/channel?m=msg-123',
+      '/o/org/c/channel?s=42',
+      '/o/org/c/channel?m=&s=42',
+      '/o/org/c/channel?m=msg-123&s=0',
+      '/o/org/c/channel?m=msg-123&s=-5',
+      '/o/org/c/channel?m=msg-123&s=abc',
+      '/o/org/c/channel?m=msg-123&s=1.5',
+      '/o/org/c/channel?m=bad/id&s=42',
+      '/o/org/c/channel?m=bad%20id&s=42',
+    ]) {
+      const parsed = parseNavigation(malformed)
+      expect(parsed?.messageLink?.invalid, malformed).toBe(true)
+      expect(serializeNavigation(parsed!), malformed).toBe('/o/org/c/channel')
+    }
+    expect(parseNavigation('/o/org?m=msg-123&s=42')?.messageLink).toBeUndefined()
+  })
+  it('parseInAppUrl accepts only same-origin valid app URLs and rejects malformed message links', () => {
+    const origin = 'https://chat.example.com'
+    expect(parseInAppUrl('https://chat.example.com/o/org/c/ch?m=m1&s=7', origin)).toEqual({
+      organizationId: 'org',
+      channelId: 'ch',
+      topicId: null,
+      panel: null,
+      messageLink: { messageId: 'm1', createdSeq: 7 },
+    })
+    expect(parseInAppUrl('https://chat.example.com/o/org/c/ch/t/t1', origin)).toEqual({
+      organizationId: 'org',
+      channelId: 'ch',
+      topicId: 't1',
+      panel: null,
+    })
+    for (const externalOrNonApp of [
+      'https://other.example.com/o/org/c/ch?m=m1&s=7',
+      'http://chat.example.com/o/org/c/ch?m=m1&s=7',
+      'https://chat.example.com/api/v1/health',
+      'https://chat.example.com/invite/token',
+      'https://chat.example.com/',
+      'mailto:user@example.com',
+      'https://chat.example.com/o/org/c/ch?m=m1',
+      'https://chat.example.com/o/org/c/ch?s=7',
+      'https://chat.example.com/o/org/c/ch?m=m1&s=0',
+      'https://chat.example.com/o/org/c/ch?m=bad/id&s=7',
+      'https://chat.example.com/o/org?m=m1&s=7',
+    ]) {
+      expect(parseInAppUrl(externalOrNonApp, origin), externalOrNonApp).toBeNull()
+    }
+  })
+})
+
+describe('Message link history navigation', () => {
+  it('openSearchResult with replace uses replaceState and preserves link source; openUrl pushes and navigate strips m/s', () => {
+    const h = harness({ ...base, messageLink: { messageId: 'm1', createdSeq: 5 } })
+    h.nav.openSearchResult('org', { channelId: 'channel', topicId: 't1', messageId: 'm1', createdSeq: 5, source: 'link' }, { replace: true })
+    expect(h.calls).toEqual(['replace'])
+    expect(h.nav.get().target).toEqual({ organizationId: 'org', channelId: 'channel', topicId: 't1', panel: null })
+    expect(h.nav.get().searchResult?.source).toBe('link')
+
+    h.nav.openUrl({ organizationId: 'org', channelId: 'ch2', topicId: null, panel: null, messageLink: { messageId: 'm2', createdSeq: 9 } })
+    expect(h.calls).toEqual(['replace', 'push'])
+    expect(h.nav.get().target?.messageLink).toEqual({ messageId: 'm2', createdSeq: 9 })
+
+    h.nav.navigate({ type: 'channel', organizationId: 'org', channelId: 'ch2' })
+    expect(h.nav.get().target?.messageLink).toBeUndefined()
+    h.nav.destroy()
   })
 })
 

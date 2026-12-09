@@ -156,6 +156,15 @@ const BASE_SHORTCUTS = [
     allowInNonEmptyTextField: false,
   },
   {
+    id: 'message-copy-link',
+    category: 'messages',
+    scopes: ['message-row'],
+    label: 'メッセージのリンクをコピー',
+    where: 'メッセージ行にフォーカス中',
+    chords: [{ key: 'l' }],
+    allowInNonEmptyTextField: false,
+  },
+  {
     id: 'composer-focus-latest',
     category: 'composer',
     scopes: ['composer'],

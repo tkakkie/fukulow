@@ -13,6 +13,7 @@ export type PaletteCommand =
   | { readonly kind: 'select-topic'; readonly topicId: string }
   | { readonly kind: 'toggle-panel' }
   | { readonly kind: 'open-shortcuts' }
+  | { readonly kind: 'copy-message-link' }
   | { readonly kind: 'nav-prev' }
   | { readonly kind: 'nav-next' }
   | { readonly kind: 'nav-prev-unread' }
@@ -51,6 +52,7 @@ export type PaletteTopicInput = {
 
 export type PaletteActionAvailability = {
   readonly togglePanel: boolean
+  readonly copyMessageLink?: boolean
   readonly navPrev: boolean
   readonly navNext: boolean
   readonly navPrevUnread: boolean
@@ -111,6 +113,17 @@ export function buildPaletteItems(input: PaletteSourceInput): PaletteItem[] {
       shortcut: formatShortcut('toggle-panel', platform),
       keywords: ['パネル', '右パネル', 'panel'],
       command: { kind: 'toggle-panel' },
+    })
+  }
+
+  if (input.availability.copyMessageLink) {
+    items.push({
+      id: 'action:copy-message-link',
+      group: 'action',
+      label: 'メッセージのリンクをコピー',
+      shortcut: formatShortcut('message-copy-link', platform),
+      keywords: ['リンク', 'コピー', 'メッセージ', 'url', 'link', 'copy'],
+      command: { kind: 'copy-message-link' },
     })
   }
 
